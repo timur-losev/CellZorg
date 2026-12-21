@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use core_analysis_lucene::chain::{Chain, Tokenizer};
+use core_analysis_lucene::chain::{Chain, TokenFilter, Tokenizer};
 use core_analysis_lucene::{Analyzed, Analyzer};
 use es_data::analysis::{
     build_custom_analyzer, definition_settings, AnalysisError, AnalysisMode, BuildContext, IndexAnalyzers, NameOrDefinition,
@@ -412,7 +412,15 @@ impl TokenList {
         TokenList { last_position: -1, last_offset: 0, tokens: Vec::new(), max_token_count: limits.max_token_count }
     }
 
-    fn add(&mut self, analyzed: Analyzed, attributes: Option<&BTreeSet<String>>, gap: i32, offset_gap: i32) -> Result<(), EsException> {
+    /// `keyword_attribute`: the stream has a KeywordAttribute
+    fn add(
+        &mut self,
+        analyzed: Analyzed,
+        attributes: Option<&BTreeSet<String>>,
+        keyword_attribute: bool,
+        gap: i32,
+        offset_gap: i32,
+    ) -> Result<(), EsException> {
         for t in analyzed.tokens {
             if t.position_increment > 0 {
                 self.last_position += t.position_increment as i64;
@@ -430,11 +438,12 @@ impl TokenList {
                 // extractExtendedAttributes: the attributes other than the
                 // term, offsets, increment and type, sorted by name
                 let extended = [
-                    ("bytes", Value::from(bytes_ref_string(t.term.as_bytes()))),
-                    ("positionLength", Value::from(t.position_length)),
-                    ("termFrequency", Value::from(1)),
+                    Some(("bytes", Value::from(bytes_ref_string(t.term.as_bytes())))),
+                    keyword_attribute.then(|| ("keyword", Value::Bool(t.keyword))),
+                    Some(("positionLength", Value::from(t.position_length))),
+                    Some(("termFrequency", Value::from(1))),
                 ];
-                for (key, value) in extended {
+                for (key, value) in extended.into_iter().flatten() {
                     if include.is_empty() || include.contains(&key.to_lowercase()) {
                         token.insert(key.into(), value);
                     }
@@ -472,7 +481,7 @@ fn simple_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
     let mut list = TokenList::new(limits);
     for text in r.text.iter().flatten() {
         check_char_count(text, limits)?;
-        list.add(analyzer.analyze(text), None, analyzer.position_increment_gap, analyzer.offset_gap)?;
+        list.add(analyzer.analyze(text), None, false, analyzer.position_increment_gap, analyzer.offset_gap)?;
     }
     Ok(list.tokens)
 }
@@ -496,9 +505,11 @@ fn detail_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
         let mut filter_lists: Vec<TokenList> = components.filters.iter().map(|_| TokenList::new(limits)).collect();
         for text in &texts {
             check_char_count(text, limits)?;
-            tokenizer_list.add(tokenize(&components.tokenizer, text), Some(&include), gap, offset_gap)?;
+            tokenizer_list.add(tokenize(&components.tokenizer, text), Some(&include), false, gap, offset_gap)?;
             for (i, list) in filter_lists.iter_mut().enumerate() {
-                list.add(stacked(i + 1).analyze(text), Some(&include), gap, offset_gap)?;
+                let chain = stacked(i + 1);
+                let keyword = chain.filters.iter().any(TokenFilter::adds_keyword_attribute);
+                list.add(chain.analyze(text), Some(&include), keyword, gap, offset_gap)?;
             }
         }
         detail.insert("custom_analyzer".into(), Value::Bool(true));
@@ -511,7 +522,11 @@ fn detail_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
         let mut list = TokenList::new(limits);
         for text in &texts {
             check_char_count(text, limits)?;
-            list.add(analyzer.analyze(text), Some(&include), analyzer.position_increment_gap, analyzer.offset_gap)?;
+            let keyword = match &analyzer.analyzer {
+                Analyzer::Chain(chain) => chain.filters.iter().any(TokenFilter::adds_keyword_attribute),
+                _ => false,
+            };
+            list.add(analyzer.analyze(text), Some(&include), keyword, analyzer.position_increment_gap, analyzer.offset_gap)?;
         }
         detail.insert("custom_analyzer".into(), Value::Bool(false));
         detail.insert("analyzer".into(), token_list(&analyzer.name, list));

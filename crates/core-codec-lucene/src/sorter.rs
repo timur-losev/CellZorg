@@ -6,6 +6,7 @@
 //   lucene/core/src/java/org/apache/lucene/util/IntroSelector.java
 //   lucene/core/src/java/org/apache/lucene/util/RadixSelector.java
 //   lucene/core/src/java/org/apache/lucene/util/MathUtil.java (log base 2)
+//   lucene/core/src/java/org/apache/lucene/util/CollectionUtil.java (introSort, ListIntroSorter)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -138,6 +139,36 @@ fn partition3<S: PivotOps>(s: &mut S, from: isize, to: isize, pivot: isize) -> (
 }
 
 /// IntroSorter.sort(from, to)
+/// CollectionUtil.introSort(list, comparator): ListIntroSorter over the
+/// slice (not stable beyond the insertion sort of short runs).
+pub fn intro_sort_slice<T: Clone>(v: &mut [T], cmp: impl Fn(&T, &T) -> Ordering) {
+    struct ListSorter<'a, T, F> {
+        v: &'a mut [T],
+        cmp: F,
+        pivot: Option<T>,
+    }
+    impl<T: Clone, F: Fn(&T, &T) -> Ordering> PivotOps for ListSorter<'_, T, F> {
+        fn swap(&mut self, i: usize, j: usize) {
+            self.v.swap(i, j);
+        }
+        fn set_pivot(&mut self, i: usize) {
+            self.pivot = Some(self.v[i].clone());
+        }
+        fn compare_pivot(&mut self, j: usize) -> Ordering {
+            (self.cmp)(self.pivot.as_ref().expect("a pivot"), &self.v[j])
+        }
+        // ListIntroSorter.compare: the two elements, the pivot untouched
+        fn compare(&mut self, i: usize, j: usize) -> Ordering {
+            (self.cmp)(&self.v[i], &self.v[j])
+        }
+    }
+    if v.len() <= 1 {
+        return;
+    }
+    let len = v.len();
+    intro_sort(&mut ListSorter { v, cmp, pivot: None }, 0, len);
+}
+
 pub(crate) fn intro_sort<S: PivotOps>(s: &mut S, from: usize, to: usize) {
     assert!(to >= from, "'to' must be >= 'from'");
     let max_depth = 2 * log2((to - from) as i64);

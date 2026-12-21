@@ -76,6 +76,8 @@ pub struct Token {
     /// a multi-word synonym in a token graph)
     pub position_length: u32,
     pub token_type: TokenType,
+    /// KeywordAttribute: marked a keyword (stemmers leave it as is)
+    pub keyword: bool,
 }
 
 /// ReusableStringReader: a bulk read returns min(requested, remaining)
@@ -326,6 +328,7 @@ impl StandardTokenizer {
                     position_increment: self.skipped_positions + 1,
                     position_length: 1,
                     token_type,
+                    keyword: false,
                 });
             }
             // a too-long term is skipped but still consumes a position

@@ -1,0 +1,1595 @@
+[
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "analyzer": "english",
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "ngram",
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "edge_ngram",
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 2,
+    "max_gram": 3,
+    "token_chars": [
+     "letter",
+     "digit"
+    ]
+   },
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 1,
+    "max_gram": 2,
+    "token_chars": "punctuation,symbol"
+   },
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edge_ngram",
+    "min_gram": 2,
+    "max_gram": 10,
+    "token_chars": [
+     "letter"
+    ]
+   },
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "porter_stem"
+   ],
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 5
+    }
+   ],
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "ngram",
+     "min_gram": 1,
+     "max_gram": 2,
+     "preserve_original": true
+    }
+   ],
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 3,
+     "side": "back"
+    }
+   ],
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "reverse"
+   ],
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "analyzer": "english",
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "ngram",
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "edge_ngram",
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 2,
+    "max_gram": 3,
+    "token_chars": [
+     "letter",
+     "digit"
+    ]
+   },
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 1,
+    "max_gram": 2,
+    "token_chars": "punctuation,symbol"
+   },
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edge_ngram",
+    "min_gram": 2,
+    "max_gram": 10,
+    "token_chars": [
+     "letter"
+    ]
+   },
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "porter_stem"
+   ],
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 5
+    }
+   ],
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "ngram",
+     "min_gram": 1,
+     "max_gram": 2,
+     "preserve_original": true
+    }
+   ],
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 3,
+     "side": "back"
+    }
+   ],
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "reverse"
+   ],
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "analyzer": "english",
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "ngram",
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "edge_ngram",
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 2,
+    "max_gram": 3,
+    "token_chars": [
+     "letter",
+     "digit"
+    ]
+   },
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 1,
+    "max_gram": 2,
+    "token_chars": "punctuation,symbol"
+   },
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edge_ngram",
+    "min_gram": 2,
+    "max_gram": 10,
+    "token_chars": [
+     "letter"
+    ]
+   },
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "porter_stem"
+   ],
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 5
+    }
+   ],
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "ngram",
+     "min_gram": 1,
+     "max_gram": 2,
+     "preserve_original": true
+    }
+   ],
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 3,
+     "side": "back"
+    }
+   ],
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "reverse"
+   ],
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "analyzer": "english",
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "ngram",
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "edge_ngram",
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 2,
+    "max_gram": 3,
+    "token_chars": [
+     "letter",
+     "digit"
+    ]
+   },
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 1,
+    "max_gram": 2,
+    "token_chars": "punctuation,symbol"
+   },
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edge_ngram",
+    "min_gram": 2,
+    "max_gram": 10,
+    "token_chars": [
+     "letter"
+    ]
+   },
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "porter_stem"
+   ],
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 5
+    }
+   ],
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "ngram",
+     "min_gram": 1,
+     "max_gram": 2,
+     "preserve_original": true
+    }
+   ],
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 3,
+     "side": "back"
+    }
+   ],
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "reverse"
+   ],
+   "text": "generalization conditional relational hopeful controllable adjustment happiness"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "analyzer": "english",
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "ngram",
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "edge_ngram",
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 2,
+    "max_gram": 3,
+    "token_chars": [
+     "letter",
+     "digit"
+    ]
+   },
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 1,
+    "max_gram": 2,
+    "token_chars": "punctuation,symbol"
+   },
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edge_ngram",
+    "min_gram": 2,
+    "max_gram": 10,
+    "token_chars": [
+     "letter"
+    ]
+   },
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "porter_stem"
+   ],
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 5
+    }
+   ],
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "ngram",
+     "min_gram": 1,
+     "max_gram": 2,
+     "preserve_original": true
+    }
+   ],
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 1,
+     "max_gram": 3,
+     "side": "back"
+    }
+   ],
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "reverse"
+   ],
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "token_chars": [
+     "whitespace",
+     "other_symbol"
+    ]
+   },
+   "text": "R2-D2 costs $5.99 (cheap!) + tax = ¥6 — ok? «»_x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "token_chars": [
+     "custom"
+    ],
+    "custom_token_chars": "😀ab-"
+   },
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edge_ngram",
+    "token_chars": [
+     "Uppercase_Letter ",
+     "lowercase_letter"
+    ]
+   },
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edge_ngram",
+    "min_gram": 1,
+    "max_gram": 30
+   },
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edge_ngram",
+    "min_gram": 1,
+    "max_gram": 3,
+    "token_chars": [
+     "letter"
+    ]
+   },
+   "filter": [
+    "lowercase"
+   ],
+   "explain": true,
+   "text": "Quick Fox"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "explain": true,
+   "text": "Jumped jumping",
+   "filter": [
+    {
+     "type": "keyword_marker",
+     "keywords": [
+      "Jumped"
+     ],
+     "keywords_case": true
+    },
+    "porter_stem"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "text": "Jumped jumping",
+   "filter": [
+    {
+     "type": "keyword_marker",
+     "keywords": [
+      "jumped"
+     ],
+     "ignore_case": true
+    },
+    "porter_stem"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "analyzer": "english",
+   "explain": true,
+   "text": "Running foxes"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "porter_stem",
+    "lowercase"
+   ],
+   "explain": true,
+   "attributes": [
+    "keyword"
+   ],
+   "text": "Running foxes"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "standard",
+   "filter": [
+    "lowercase",
+    {
+     "type": "keyword_marker",
+     "keywords": [
+      "running"
+     ]
+    },
+    "porter_stem"
+   ],
+   "explain": true,
+   "text": "Running foxes"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "nGram",
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "edgeNGram",
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "nGram"
+   },
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edgeNGram"
+   },
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "token_chars": [
+     "custom"
+    ]
+   },
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "token_chars": [
+     "Letter ",
+     "nope"
+    ]
+   },
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 1,
+    "max_gram": 4
+   },
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 0,
+    "max_gram": 1
+   },
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 2,
+    "max_gram": 1
+   },
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "edge_ngram",
+    "min_gram": 3,
+    "max_gram": 2
+   },
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": "x"
+   },
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "min_gram": 0
+    }
+   ],
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edge_ngram",
+     "side": "middle"
+    }
+   ],
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "edgeNGram"
+    }
+   ],
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "nGram"
+    }
+   ],
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "ngram",
+     "min_gram": 1,
+     "max_gram": 3
+    }
+   ],
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    {
+     "type": "keyword_marker"
+    }
+   ],
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "edge_ngram",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "a, b"
+     ]
+    }
+   ],
+   "text": "x"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_analyze",
+  "body": {
+   "tokenizer": "whitespace",
+   "filter": [
+    "porter_stem",
+    {
+     "type": "synonym",
+     "synonyms": [
+      "foxes, dogs"
+     ]
+    }
+   ],
+   "text": "foxes"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng1",
+  "body": {
+   "settings": {
+    "index": {
+     "max_ngram_diff": 3
+    },
+    "analysis": {
+     "tokenizer": {
+      "t3": {
+       "type": "ngram",
+       "min_gram": 1,
+       "max_gram": 4,
+       "token_chars": [
+        "letter"
+       ]
+      },
+      "e": {
+       "type": "edge_ngram",
+       "min_gram": 2,
+       "max_gram": 6,
+       "token_chars": [
+        "letter",
+        "digit"
+       ]
+      }
+     },
+     "filter": {
+      "eg": {
+       "type": "edge_ngram",
+       "min_gram": 2,
+       "max_gram": 4
+      },
+      "ng": {
+       "type": "ngram",
+       "min_gram": 1,
+       "max_gram": 3
+      },
+      "km": {
+       "type": "keyword_marker",
+       "keywords": [
+        "running",
+        "Jumps"
+       ],
+       "ignore_case": true
+      }
+     },
+     "analyzer": {
+      "a_t3": {
+       "tokenizer": "t3",
+       "filter": [
+        "lowercase"
+       ]
+      },
+      "a_e": {
+       "tokenizer": "e"
+      },
+      "a_eg": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "lowercase",
+        "eg"
+       ]
+      },
+      "a_ng": {
+       "tokenizer": "standard",
+       "filter": [
+        "ng"
+       ]
+      },
+      "a_porter": {
+       "tokenizer": "standard",
+       "filter": [
+        "lowercase",
+        "km",
+        "porter_stem"
+       ]
+      },
+      "en2": {
+       "type": "english",
+       "stem_exclusion": [
+        "running"
+       ],
+       "stopwords": [
+        "a",
+        "the"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_t3",
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_t3",
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_t3",
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_e",
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_e",
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_e",
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_eg",
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_eg",
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_eg",
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_ng",
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_ng",
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_ng",
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_porter",
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_porter",
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "a_porter",
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "en2",
+   "text": "The quick brown foxes jumped over the lazy dogs"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "en2",
+   "text": "Running runs ran runner's John's JOHN’S caresses ponies ties agreed disabled"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "analyzer": "en2",
+   "text": "a 😀b😀c 𝐀𝐀 x yz"
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ng1/_analyze",
+  "body": {
+   "tokenizer": {
+    "type": "ngram",
+    "min_gram": 1,
+    "max_gram": 4
+   },
+   "text": "abcd"
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng1"
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "tokenizer": {
+      "t": {
+       "type": "ngram",
+       "min_gram": 1,
+       "max_gram": 3
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "index.max_ngram_diff": 2,
+    "analysis": {
+     "tokenizer": {
+      "t": {
+       "type": "ngram",
+       "min_gram": 1,
+       "max_gram": 3
+      }
+     },
+     "analyzer": {
+      "x": {
+       "tokenizer": "t"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "tokenizer": {
+      "t": {
+       "type": "ngram",
+       "min_gram": 0,
+       "max_gram": 1
+      }
+     },
+     "analyzer": {
+      "x": {
+       "tokenizer": "t"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "tokenizer": {
+      "t": {
+       "type": "edgeNGram"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "x": {
+       "tokenizer": "edgeNGram"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "tokenizer": {
+      "t": {
+       "type": "ngram",
+       "token_chars": [
+        "nope"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "g": {
+       "type": "ngram",
+       "min_gram": 1,
+       "max_gram": 5
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "index.max_ngram_diff": -1
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "g": {
+       "type": "edge_ngram",
+       "min_gram": 0
+      }
+     },
+     "analyzer": {
+      "x": {
+       "tokenizer": "standard",
+       "filter": [
+        "g"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "filter": {
+      "g": {
+       "type": "edge_ngram"
+      },
+      "s": {
+       "type": "synonym",
+       "synonyms": [
+        "a, b"
+       ]
+      }
+     },
+     "analyzer": {
+      "x": {
+       "tokenizer": "standard",
+       "filter": [
+        "g",
+        "s"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ng2",
+  "body": {
+   "settings": {
+    "analysis": {
+     "analyzer": {
+      "x": {
+       "type": "english",
+       "stem_exclusion": "_none_",
+       "stopwords": "_none_"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ng2",
+  "compare": false
+ }
+]

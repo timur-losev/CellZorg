@@ -6,7 +6,8 @@
 // point whose Character.toLowerCase differs; --chartables the code point
 // ranges of Character.isLetter and Character.isWhitespace (the JDK's Unicode
 // data, which CharTokenizer subclasses consult) and the code points
-// Character.toLowerCase and Character.toUpperCase change.
+// Character.toLowerCase and Character.toUpperCase change, then the ranges of
+// Character.getType and Character's general category constants.
 // Output format is shared with `analyze-dump` (crates/core-analysis-lucene).
 //
 // Usage: java -cp "<es>/lib/*;test-oracles" AnalyzeDump <file> [maxTokenLength]
@@ -68,6 +69,33 @@ public class AnalyzeDump {
         }
     }
 
+    /**
+     * Inclusive hex ranges of Character.getType (surrogates included), as
+     * "type lo hi category", then each public static byte field of Character
+     * whose name does not start with DIRECTIONALITY, as "field name value".
+     */
+    static void types(PrintWriter out) throws Exception {
+        int start = 0;
+        int type = Character.getType(0);
+        for (int cp = 1; cp <= 0x110000; cp++) {
+            int t = cp <= 0x10FFFF ? Character.getType(cp) : -1;
+            if (t != type) {
+                ln(out, "type " + Integer.toHexString(start) + " " + Integer.toHexString(cp - 1) + " " + type);
+                start = cp;
+                type = t;
+            }
+        }
+        for (java.lang.reflect.Field f : Character.class.getFields()) {
+            int m = f.getModifiers();
+            if (f.getName().startsWith("DIRECTIONALITY") == false
+                && java.lang.reflect.Modifier.isPublic(m)
+                && java.lang.reflect.Modifier.isStatic(m)
+                && f.getType() == byte.class) {
+                ln(out, "field " + f.getName() + " " + f.getByte(null));
+            }
+        }
+    }
+
     /** Every code point the case mapping changes, with its mapping (surrogates excluded). */
     static void mappings(PrintWriter out, String name, java.util.function.IntUnaryOperator f) {
         for (int cp = 0; cp <= 0x10FFFF; cp++) {
@@ -93,6 +121,7 @@ public class AnalyzeDump {
             ranges(out, "whitespace", Character::isWhitespace);
             mappings(out, "lower", Character::toLowerCase);
             mappings(out, "upper", Character::toUpperCase);
+            types(out);
             out.flush();
             return;
         }

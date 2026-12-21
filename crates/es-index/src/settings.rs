@@ -37,7 +37,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (the norms default),
 //     DateFieldMapper.java (indexType), KeywordFieldMapper.java (shouldUseHostnameSkipper)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (the search limits:
-//     MAX_RESULT_WINDOW_SETTING .. MAX_SLICES_PER_SCROLL)
+//     MAX_RESULT_WINDOW_SETTING .. MAX_SLICES_PER_SCROLL, MAX_NGRAM_DIFF_SETTING)
 //   server/src/main/java/org/elasticsearch/index/engine/EngineConfig.java (INDEX_CODEC_SETTING)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java
 //     (INDEX_MAPPING_TOTAL_FIELDS_LIMIT_SETTING, INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT_SETTING)
@@ -361,6 +361,8 @@ pub struct CreateIndexSettings {
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
+/// IndexSettings.MAX_NGRAM_DIFF_SETTING
+pub const INDEX_MAX_NGRAM_DIFF: &str = "index.max_ngram_diff";
 pub const INDEX_NUMBER_OF_REPLICAS: &str = "index.number_of_replicas";
 pub const INDEX_REFRESH_INTERVAL: &str = "index.refresh_interval";
 pub const INDEX_NUMBER_OF_ROUTING_SHARDS: &str = "index.number_of_routing_shards";
@@ -413,7 +415,7 @@ pub const INDEX_ROUTING_PATH: &str = "index.routing_path";
 /// IndexSettings: the int settings that bound what a search request may
 /// ask of an index (dynamic), as (key, default, minimum). The rescore
 /// window falls back to the result window.
-pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 12] = [
+pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 13] = [
     (INDEX_MAX_RESULT_WINDOW, 10_000, 1),
     ("index.max_inner_result_window", 100, 1),
     (INDEX_MAX_RESCORE_WINDOW, 10_000, 1),
@@ -430,6 +432,9 @@ pub const SEARCH_LIMIT_SETTINGS: [(&str, i64, i64); 12] = [
     // highlighters' limits
     (INDEX_HIGHLIGHT_MAX_ANALYZED_OFFSET, 1_000_000, 1),
     (INDEX_HIGHLIGHT_MAX_NUMBER_OF_FRAGMENTS, 10_000, 1),
+    // MAX_NGRAM_DIFF_SETTING: the n-gram filters' spread of grams (read
+    // when the index's analyzers are built)
+    ("index.max_ngram_diff", 1, 0),
 ];
 pub const INDEX_HIGHLIGHT_MAX_ANALYZED_OFFSET: &str = "index.highlight.max_analyzed_offset";
 pub const INDEX_HIGHLIGHT_MAX_NUMBER_OF_FRAGMENTS: &str = "index.highlight.max_number_of_fragments";
@@ -1004,9 +1009,11 @@ pub fn index_analyzers(
 
 impl CreateIndexSettings {
     /// The index.analysis.* settings given, as the index's settings keep
-    /// them.
+    /// them, and index.max_ngram_diff when given (the n-gram factories
+    /// read it from the IndexSettings).
     pub fn analysis_settings_map(&self) -> BTreeMap<String, SettingValue> {
-        self.analysis_settings
+        let mut map: BTreeMap<String, SettingValue> = self
+            .analysis_settings
             .iter()
             .filter_map(|(k, raw)| {
                 let v = match raw {
@@ -1016,7 +1023,11 @@ impl CreateIndexSettings {
                 };
                 Some((k.clone(), v))
             })
-            .collect()
+            .collect();
+        if let Some((k, v)) = self.limit_settings.iter().find(|(k, _)| k == INDEX_MAX_NGRAM_DIFF) {
+            map.insert(k.clone(), SettingValue::Str(v.clone()));
+        }
+        map
     }
 
     /// The analyzers an index of these settings is built with.
@@ -1063,7 +1074,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 61] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 62] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1096,6 +1107,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 61] = [
     SEARCH_LIMIT_SETTINGS[9].0,
     SEARCH_LIMIT_SETTINGS[10].0,
     SEARCH_LIMIT_SETTINGS[11].0,
+    SEARCH_LIMIT_SETTINGS[12].0,
     CODEC_FORMAT_SETTINGS[0],
     CODEC_FORMAT_SETTINGS[1],
     CODEC_FORMAT_SETTINGS[2],

@@ -3737,7 +3737,7 @@ mod tests {
         assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "token_count"}}})).unwrap_err().error_type, "feature_not_supported");
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "de"}}})).is_err());
-        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "english"}}})).is_err());
+        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "french"}}})).is_err());
     }
 
     fn keyword_normalizer_of(m: &Mapping, field: &str) -> (Option<String>, bool, bool) {

@@ -13,7 +13,9 @@
 //     PreBuiltTokenizers}.java
 //   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/{CommonAnalysisPlugin,
 //     LowerCaseTokenFilterFactory,UpperCaseTokenFilterFactory,ASCIIFoldingTokenFilterFactory,
-//     TrimTokenFilterFactory,KeywordTokenizerFactory,WhitespaceTokenizerFactory,LetterTokenizerFactory,
+//     TrimTokenFilterFactory,EdgeNGramTokenFilterFactory,NGramTokenFilterFactory,ReverseTokenFilterFactory,
+//     PorterStemTokenFilterFactory,KeywordMarkerTokenFilterFactory,EnglishAnalyzerProvider,KeywordTokenizerFactory,WhitespaceTokenizerFactory,LetterTokenizerFactory,
+//     NGramTokenizerFactory,EdgeNGramTokenizerFactory,CharMatcher,
 //     StopAnalyzerProvider,SimpleAnalyzerProvider,WhitespaceAnalyzerProvider,KeywordAnalyzerProvider,
 //     SynonymTokenFilterFactory,SynonymGraphTokenFilterFactory,ESSynonymMapBuilder,ESSolrSynonymParser,
 //     ESWordnetSynonymParser}.java
@@ -27,6 +29,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (buildFieldType: a
 //     keyword field's normalizer and search analyzers; normalizer_skip_store_original_value's default)
 //   server/src/main/java/org/elasticsearch/common/lucene/Lucene.java (WHITESPACE_ANALYZER)
+//   server/src/main/java/org/elasticsearch/index/analysis/Analysis.java (parseStemExclusion, getWordSet)
+//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (MAX_NGRAM_DIFF_SETTING)
 //
 // The analyzers and normalizers of an index: the components its
 // `index.analysis.*` settings define (char filters, tokenizers, token
@@ -55,7 +59,9 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use core_analysis_lucene::chain::{CharArraySet, Chain, TokenFilter, Tokenizer};
-use core_analysis_lucene::core::ENGLISH_STOP_WORDS;
+use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
+use core_analysis_lucene::ngram::CharClass;
+use core_codec_lucene::java_hash::JavaHashSet;
 use core_analysis_lucene::synonym::{self, RuleError, RuleSink, SynonymMapBuilder};
 use core_analysis_lucene::standard::DEFAULT_MAX_TOKEN_LENGTH;
 use core_analysis_lucene::{Analyzed, Analyzer};
@@ -233,10 +239,15 @@ const ANALYZER_TYPES: &[&str] = &[
 /// The pre-built analyzers (PreBuiltAnalyzers) besides the types.
 const PRE_BUILT_ANALYZERS: &[&str] = &["standard", "default", "keyword", "stop", "whitespace", "simple", "classic"];
 
-const PORTED_FILTERS: &[&str] =
-    &["lowercase", "uppercase", "asciifolding", "stop", "trim", "standard", "synonym", "synonym_graph"];
-const PORTED_TOKENIZERS: &[&str] = &["standard", "keyword", "whitespace", "letter"];
-const PORTED_ANALYZERS: &[&str] = &["default", "standard", "keyword", "whitespace", "simple", "stop"];
+const PORTED_FILTERS: &[&str] = &[
+    "lowercase", "uppercase", "asciifolding", "stop", "trim", "standard", "synonym", "synonym_graph", "edge_ngram",
+    "edgeNGram", "ngram", "nGram", "reverse", "porter_stem", "keyword_marker",
+];
+const PORTED_TOKENIZERS: &[&str] = &["standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram"];
+const PORTED_ANALYZERS: &[&str] = &["default", "standard", "keyword", "whitespace", "simple", "stop", "english"];
+
+/// IndexSettings.MAX_NGRAM_DIFF_SETTING's default
+pub const DEFAULT_MAX_NGRAM_DIFF: i32 = 1;
 
 fn registered(types: &[(&str, bool)], name: &str) -> Option<bool> {
     types.iter().find(|(n, _)| *n == name).map(|&(_, needs)| needs)
@@ -429,6 +440,11 @@ pub struct TokenFilterFactory {
     /// getSynonymFilter when it is not the factory itself: the filters the
     /// analyzer that parses a later synonym filter's rules runs for this one
     synonym_filter: Option<Vec<TokenFilter>>,
+    /// getSynonymFilter throws: the filter cannot be used to parse synonyms
+    rejects_synonyms: bool,
+    /// breaksFastVectorHighlighter: the filter breaks the offsets the fvh
+    /// highlighter reads
+    breaks_fvh: bool,
     /// a synonym or synonym_graph factory, specialized for each chain it is
     /// in (getChainAwareTokenFilterFactory)
     synonyms: Option<Arc<SynonymFactory>>,
@@ -442,6 +458,8 @@ impl TokenFilterFactory {
             create: Ok(filters),
             mode: AnalysisMode::All,
             synonym_filter: None,
+            rejects_synonyms: false,
+            breaks_fvh: false,
             synonyms: None,
         }
     }
@@ -504,10 +522,117 @@ fn named_stop_words(word: &str) -> Result<Option<&'static [&'static str]>, Analy
 /// The factory of a token filter type with its settings (the providers'
 /// get), or the exception its constructor throws.
 fn filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<TokenFilterFactory, AnalysisError> {
+    filter_factory_in(kind, name, s, DEFAULT_MAX_NGRAM_DIFF)
+}
+
+/// The grams of an n-gram factory (getAsInt of min_gram and max_gram,
+/// defaults 1 and 2), and create(): the filter, or the exception of its
+/// constructor's checks.
+fn grams(s: &ComponentSettings) -> Result<(i32, i32), AnalysisError> {
+    Ok((get_as_int(s, "min_gram", 1)?, get_as_int(s, "max_gram", 2)?))
+}
+
+fn gram_filter(min_gram: i32, max_gram: i32, filter: impl Fn(usize, usize) -> TokenFilter) -> Result<TokenFilter, AnalysisError> {
+    core_analysis_lucene::ngram::check_grams(min_gram, max_gram).map_err(AnalysisError::IllegalArgument)?;
+    Ok(filter(min_gram as usize, max_gram as usize))
+}
+
+/// A factory that may not parse synonyms (its getSynonymFilter throws).
+fn no_synonyms(name: &str, create: Result<Vec<TokenFilter>, AnalysisError>) -> TokenFilterFactory {
+    TokenFilterFactory {
+        name: name.into(),
+        create,
+        normalize: None,
+        mode: AnalysisMode::All,
+        synonym_filter: None,
+        rejects_synonyms: true,
+        breaks_fvh: false,
+        synonyms: None,
+    }
+}
+
+/// filter_factory in an index whose index.max_ngram_diff is
+/// `max_ngram_diff`.
+fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, max_ngram_diff: i32) -> Result<TokenFilterFactory, AnalysisError> {
     if !PORTED_FILTERS.contains(&kind) {
         return Err(not_supported(Component::Filter, kind));
     }
     Ok(match kind {
+        // EdgeNGramTokenFilterFactory: side=back wraps the filter in
+        // ReverseStringFilters
+        "edge_ngram" | "edgeNGram" => {
+            let (min_gram, max_gram) = grams(s)?;
+            let side = get(s, "side").map(|v| v.into_owned()).unwrap_or_else(|| "front".into());
+            let back = match side.as_str() {
+                "front" => false,
+                "back" => true,
+                other => return Err(AnalysisError::iae(format!("invalid side: {other}"))),
+            };
+            let preserve_original = get_as_boolean(s, "preserve_original", false)?;
+            let create = if kind == "edgeNGram" {
+                Err(AnalysisError::iae(
+                    "The [edgeNGram] token filter name was deprecated in 6.4 and cannot be used in new indices. Please change \
+                     the filter name to [edge_ngram] instead.",
+                ))
+            } else {
+                gram_filter(min_gram, max_gram, |min_gram, max_gram| TokenFilter::EdgeNGram { min_gram, max_gram, preserve_original })
+                    .map(|f| if back { vec![TokenFilter::Reverse, f, TokenFilter::Reverse] } else { vec![f] })
+            };
+            TokenFilterFactory { breaks_fvh: true, ..no_synonyms(name, create) }
+        }
+        // NGramTokenFilterFactory: the grams' spread bounded by the index
+        "ngram" | "nGram" => {
+            let (min_gram, max_gram) = grams(s)?;
+            let diff = max_gram.wrapping_sub(min_gram);
+            if diff > max_ngram_diff {
+                return Err(AnalysisError::iae(format!(
+                    "The difference between max_gram and min_gram in NGram Tokenizer must be less than or equal to: \
+                     [{max_ngram_diff}] but was [{diff}]. This limit can be set by changing the [index.max_ngram_diff] index \
+                     level setting."
+                )));
+            }
+            let preserve_original = get_as_boolean(s, "preserve_original", false)?;
+            let create = if kind == "nGram" {
+                Err(AnalysisError::iae(
+                    "The [nGram] token filter name was deprecated in 6.4 and cannot be used in new indices. Please change the \
+                     filter name to [ngram] instead.",
+                ))
+            } else {
+                gram_filter(min_gram, max_gram, |min_gram, max_gram| TokenFilter::NGram { min_gram, max_gram, preserve_original })
+                    .map(|f| vec![f])
+            };
+            no_synonyms(name, create)
+        }
+        "reverse" => TokenFilterFactory::plain(name, vec![TokenFilter::Reverse], false),
+        "porter_stem" => TokenFilterFactory::plain(name, vec![TokenFilter::PorterStem], false),
+        // KeywordMarkerTokenFilterFactory
+        "keyword_marker" => {
+            let ignore_case = get_as_boolean(s, "ignore_case", false)?;
+            if get(s, "keywords_pattern").is_some() {
+                if get(s, "keywords").is_some() || get(s, "keywords_path").is_some() {
+                    return Err(AnalysisError::iae("cannot specify both `keywords_pattern` and `keywords` or `keywords_path`"));
+                }
+                return Err(AnalysisError::NotSupported("[keywords_pattern] is not supported yet".into()));
+            }
+            if s.contains_key("keywords_path") {
+                return Err(AnalysisError::NotSupported("[keywords_path] is not supported yet".into()));
+            }
+            // Analysis.getWordSet: the list, as a set of keywords_case
+            if !s.contains_key("keywords") {
+                return Err(AnalysisError::iae(
+                    "keyword filter requires either `keywords`, `keywords_path`, or `keywords_pattern` to be configured",
+                ));
+            }
+            let words_case = get_as_boolean(s, "keywords_case", false)?;
+            let words = CharArraySet::new(get_as_list(s, "keywords").iter().map(String::as_str), words_case);
+            let keywords = CharArraySet::new(words.iter(), ignore_case);
+            let updateable = get_as_boolean(s, "updateable", false)?;
+            let mut f = TokenFilterFactory::plain(name, vec![TokenFilter::KeywordMarker { keywords: Arc::new(keywords) }], false);
+            if updateable {
+                f.mode = AnalysisMode::SearchTime;
+            }
+            f
+        }
         // LowerCaseTokenFilterFactory: the language is checked by create()
         "lowercase" => {
             let lang = get(s, "language").map(|l| l.into_owned());
@@ -524,6 +649,8 @@ fn filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<Token
                 create,
                 mode: AnalysisMode::All,
                 synonym_filter: None,
+                rejects_synonyms: false,
+                breaks_fvh: false,
                 synonyms: None,
             }
         }
@@ -539,6 +666,8 @@ fn filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<Token
                 // synonym rules are parsed without the originals too
                 // (LUCENE-7536)
                 synonym_filter: preserve_original.then(|| vec![TokenFilter::AsciiFolding { preserve_original: false }]),
+                rejects_synonyms: false,
+                breaks_fvh: false,
                 synonyms: None,
             }
         }
@@ -584,6 +713,11 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
             Ok(TokenFilterFactory::plain(name, vec![TokenFilter::AsciiFolding { preserve_original: false }], true))
         }
         "trim" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Trim], true)),
+        // singleton(name, false, false, ...): no synonym parsing
+        "edge_ngram" => Ok(no_synonyms(name, Ok(vec![TokenFilter::EdgeNGram { min_gram: 1, max_gram: 1, preserve_original: false }]))),
+        "ngram" => Ok(no_synonyms(name, Ok(vec![TokenFilter::NGram { min_gram: 1, max_gram: 2, preserve_original: false }]))),
+        "porter_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::PorterStem], false)),
+        "reverse" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Reverse], false)),
         "stop" => {
             let words = Arc::new(CharArraySet::new(ENGLISH_STOP_WORDS.iter().copied(), false));
             Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stop { stop_words: words }], false))
@@ -595,6 +729,8 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
             normalize: Some(Vec::new()),
             mode: AnalysisMode::All,
             synonym_filter: None,
+            rejects_synonyms: false,
+            breaks_fvh: false,
             synonyms: None,
         }),
         other => Err(not_supported(Component::Filter, other)),
@@ -659,6 +795,8 @@ fn synonym_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<Toke
         normalize: None,
         mode: if updateable { AnalysisMode::SearchTime } else { AnalysisMode::All },
         synonym_filter: None,
+        rejects_synonyms: false,
+        breaks_fvh: false,
         synonyms: Some(Arc::new(SynonymFactory {
             graph,
             source,
@@ -714,6 +852,10 @@ impl TokenFilterFactory {
         context: BuildContext,
     ) -> Result<TokenFilterFactory, AnalysisError> {
         let Some(factory) = self.synonyms.clone() else { return Ok(self) };
+        // buildSynonymAnalyzer: each earlier filter's getSynonymFilter
+        if let Some(f) = previous.iter().find(|f| f.rejects_synonyms) {
+            return Err(AnalysisError::iae(format!("Token filter [{}] cannot be used to parse synonyms", f.name)));
+        }
         let chain = tokenizer.map_err(|e| e.reason().to_string()).and_then(|tokenizer| {
             let mut filters = Vec::new();
             for f in previous {
@@ -764,6 +906,8 @@ impl TokenFilterFactory {
             // a synonym filter does not run while a later one parses its
             // rules (IDENTITY_FILTER)
             synonym_filter: Some(Vec::new()),
+            rejects_synonyms: false,
+            breaks_fvh: false,
             synonyms: None,
         })
     }
@@ -850,6 +994,86 @@ impl SynonymFactory {
 }
 
 fn tokenizer_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<TokenizerFactory, AnalysisError> {
+    tokenizer_factory_in(kind, name, s, DEFAULT_MAX_NGRAM_DIFF)
+}
+
+/// NGramTokenizerFactory.MATCHERS: the token_chars classes CharMatcher
+/// offers - letter, digit, whitespace, punctuation, symbol and each general
+/// category constant of java.lang.Character lowercased - in the order of
+/// their puts.
+fn token_char_matchers() -> Vec<(String, Vec<CharClass>)> {
+    // CharMatcher.Basic: PUNCTUATION and SYMBOL by Character.getType
+    const PUNCTUATION: &[u8] = &[21, 22, 24, 23, 20, 29, 30];
+    const SYMBOL: &[u8] = &[26, 25, 28, 27];
+    let mut m: Vec<(String, Vec<CharClass>)> = vec![
+        ("letter".into(), vec![CharClass::Letter]),
+        ("digit".into(), vec![CharClass::Category(JAVA_DECIMAL_DIGIT_NUMBER)]),
+        ("whitespace".into(), vec![CharClass::Whitespace]),
+        ("punctuation".into(), PUNCTUATION.iter().map(|&t| CharClass::Category(t)).collect()),
+        ("symbol".into(), SYMBOL.iter().map(|&t| CharClass::Category(t)).collect()),
+    ];
+    for &(field, value) in java_category_constants() {
+        let key = field.to_lowercase();
+        let entry = (key.clone(), vec![CharClass::Category(value)]);
+        match m.iter().position(|(k, _)| *k == key) {
+            Some(i) => m[i] = entry,
+            None => m.push(entry),
+        }
+    }
+    m
+}
+
+/// NGramTokenizerFactory.parseTokenChars: None without token_chars, else
+/// the classes a char may match any of.
+fn parse_token_chars(s: &ComponentSettings) -> Result<Option<Vec<CharClass>>, AnalysisError> {
+    let classes = get_as_list(s, "token_chars");
+    if classes.is_empty() {
+        return Ok(None);
+    }
+    let matchers = token_char_matchers();
+    let mut out: Vec<CharClass> = Vec::new();
+    for class in classes {
+        // toLowerCase(Locale.ROOT), then String.trim
+        let class = class.to_lowercase();
+        let class = class.trim_matches(|c: char| c <= ' ');
+        let found = match matchers.iter().find(|(k, _)| k == class) {
+            Some((_, m)) => m.clone(),
+            None => {
+                if class != "custom" {
+                    // the matchers' keys and "custom" collected into a
+                    // HashSet, in its iteration order
+                    let mut map = JavaHashSet::new();
+                    for (k, _) in &matchers {
+                        map.insert(k);
+                    }
+                    let mut set = JavaHashSet::new();
+                    for k in map.iter().chain(std::iter::once("custom")) {
+                        set.insert(k);
+                    }
+                    let all: Vec<&str> = set.iter().collect();
+                    return Err(AnalysisError::iae(format!(
+                        "Unknown token type: '{class}', must be one of [{}]",
+                        all.join(", ")
+                    )));
+                }
+                let Some(custom) = get(s, "custom_token_chars") else {
+                    return Err(AnalysisError::iae("Token type: 'custom' requires setting `custom_token_chars`"));
+                };
+                // customCharacters.chars(): the UTF-16 units
+                let mut units: Vec<u16> = custom.encode_utf16().collect();
+                units.sort_unstable();
+                units.dedup();
+                vec![CharClass::Units(units)]
+            }
+        };
+        out.extend(found);
+    }
+    Ok(Some(out))
+}
+
+/// tokenizer_factory in an index whose index.max_ngram_diff is
+/// `max_ngram_diff`.
+fn tokenizer_factory_in(kind: &str, name: &str, s: &ComponentSettings, max_ngram_diff: i32) -> Result<TokenizerFactory, AnalysisError> {
     if !PORTED_TOKENIZERS.contains(&kind) {
         return Err(not_supported(Component::Tokenizer, kind));
     }
@@ -859,6 +1083,38 @@ fn tokenizer_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<To
         "keyword" => Tokenizer::Keyword { buffer_size: get_as_int(s, "buffer_size", 256)?.into() },
         "whitespace" => Tokenizer::Whitespace { max_token_length: get_as_int(s, "max_token_length", max)?.into() },
         "letter" => Tokenizer::Letter,
+        // CommonAnalysisPlugin: the camel-case names are refused for
+        // indices created in 8.0 and later
+        "nGram" => {
+            return Err(AnalysisError::iae(
+                "The [nGram] tokenizer name was deprecated in 7.6. Please use the tokenizer name to [ngram] for indices \
+                 created in versions 8 or higher instead.",
+            ))
+        }
+        "edgeNGram" => {
+            return Err(AnalysisError::iae(
+                "The [edgeNGram] tokenizer name was deprecated in 7.6. Please use the tokenizer name to [edge_nGram] for \
+                 indices created in versions 8 or higher instead.",
+            ))
+        }
+        // NGramTokenizerFactory: the grams' spread bounded by the index
+        "ngram" => {
+            let (min_gram, max_gram) = grams(s)?;
+            let diff = max_gram.wrapping_sub(min_gram);
+            if diff > max_ngram_diff {
+                return Err(AnalysisError::iae(format!(
+                    "The difference between max_gram and min_gram in NGram Tokenizer must be less than or equal to: \
+                     [{max_ngram_diff}] but was [{diff}]. This limit can be set by changing the [index.max_ngram_diff] index \
+                     level setting."
+                )));
+            }
+            Tokenizer::NGram { min_gram, max_gram, edges_only: false, token_chars: parse_token_chars(s)? }
+        }
+        // EdgeNGramTokenizerFactory
+        "edge_ngram" => {
+            let (min_gram, max_gram) = grams(s)?;
+            Tokenizer::NGram { min_gram, max_gram, edges_only: true, token_chars: parse_token_chars(s)? }
+        }
         _ => unreachable!("every ported tokenizer type is handled"),
     };
     Ok(TokenizerFactory { name: name.into(), tokenizer })
@@ -868,8 +1124,21 @@ fn pre_configured_tokenizer(name: &str) -> Option<Result<TokenizerFactory, Analy
     if !PRE_CONFIGURED_TOKENIZERS.contains(&name) {
         return None;
     }
+    let ngram = |edges_only| Tokenizer::NGram { min_gram: 1, max_gram: 2, edges_only, token_chars: None };
     Some(match name {
         "standard" | "keyword" | "whitespace" | "letter" => tokenizer_factory(name, name, &ComponentSettings::new()),
+        // NGramTokenizer(); EdgeNGramTokenizer(DEFAULT_MIN_NGRAM_SIZE,
+        // DEFAULT_MAX_NGRAM_SIZE) for indices created in 7.3 and later
+        "ngram" => Ok(TokenizerFactory { name: name.into(), tokenizer: ngram(false) }),
+        "edge_ngram" => Ok(TokenizerFactory { name: name.into(), tokenizer: ngram(true) }),
+        "nGram" => Err(AnalysisError::iae(
+            "The [nGram] tokenizer name was deprecated in 7.6. Please use the tokenizer name to [ngram] for indices \
+             created in versions 8 or higher instead.",
+        )),
+        "edgeNGram" => Err(AnalysisError::iae(
+            "The [edgeNGram] tokenizer name was deprecated in 7.6. Please use the tokenizer name to [edge_ngram] for \
+             indices created in versions 8 or higher instead.",
+        )),
         other => Err(not_supported(Component::Tokenizer, other)),
     })
 }
@@ -927,6 +1196,9 @@ pub struct AnalyzerComponents {
     pub position_increment_gap: i32,
     /// CustomAnalyzer.getOffsetGap
     pub offset_gap: i32,
+    /// a filter factory breaks the fvh highlighter
+    /// (NamedAnalyzer.containsBrokenAnalysis)
+    pub breaks_fvh: bool,
 }
 
 impl NamedAnalyzer {
@@ -975,6 +1247,7 @@ impl NamedAnalyzer {
                 position_increment: 1,
                 position_length: 1,
                 token_type: core_analysis_lucene::TokenType::Word,
+                keyword: false,
             }],
             final_offset: len,
             final_position_increment: 0,
@@ -1054,6 +1327,27 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
                 tokenizer: Tokenizer::Letter,
                 filters: vec![TokenFilter::LowerCase, TokenFilter::Stop { stop_words: Arc::new(stop_words) }],
             };
+            NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), lower)
+        }
+        // EnglishAnalyzerProvider: EnglishAnalyzer(stop words, stem
+        // exclusions)
+        "english" => {
+            let stop_words = parse_stop_words(s, ENGLISH_STOP_WORDS, get_as_boolean(s, "stopwords_case", false)?)?;
+            // Analysis.parseStemExclusion
+            let exclusions = match get(s, "stem_exclusion").as_deref() {
+                Some("_none_") | None => CharArraySet::new([], false),
+                Some(_) => CharArraySet::new(get_as_list(s, "stem_exclusion").iter().map(String::as_str), false),
+            };
+            let mut filters = vec![
+                TokenFilter::EnglishPossessive,
+                TokenFilter::LowerCase,
+                TokenFilter::Stop { stop_words: Arc::new(stop_words) },
+            ];
+            if !exclusions.is_empty() {
+                filters.push(TokenFilter::KeywordMarker { keywords: Arc::new(exclusions) });
+            }
+            filters.push(TokenFilter::PorterStem);
+            let chain = Chain { tokenizer: Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 }, filters };
             NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), lower)
         }
         "keyword" => NamedAnalyzer::built_in(name, Analyzer::Keyword, Vec::new()),
@@ -1201,6 +1495,7 @@ fn custom_chain(
         filters: named_filters,
         position_increment_gap,
         offset_gap,
+        breaks_fvh: previous.iter().any(|f| f.breaks_fvh),
     };
     Ok(NamedAnalyzer {
         name: name.to_string(),
@@ -1287,8 +1582,11 @@ fn analyze_component<T>(
     component: Component,
     types: &[(&str, bool)],
     pre_configured: fn(&str) -> Option<Result<T, AnalysisError>>,
-    from_type: fn(&str, &str, &ComponentSettings) -> Result<T, AnalysisError>,
+    from_type: fn(&str, &str, &ComponentSettings, i32) -> Result<T, AnalysisError>,
 ) -> Result<T, AnalysisError> {
+    // the index's IndexSettings (index.max_ngram_diff), else the defaults
+    let diff = index.and_then(|ix| ix.max_ngram_diff).unwrap_or(DEFAULT_MAX_NGRAM_DIFF);
+    let from_type = |kind: &str, name: &str, s: &ComponentSettings| from_type(kind, name, s, diff);
     let prefix = match component {
         Component::Tokenizer => INDEX_ANALYSIS_TOKENIZER,
         Component::Filter => INDEX_ANALYSIS_FILTER,
@@ -1341,7 +1639,7 @@ fn analyze_component<T>(
 }
 
 /// No char filter is ported: one that resolves is refused.
-fn char_filter_from_type(kind: &str, _name: &str, _s: &ComponentSettings) -> Result<(), AnalysisError> {
+fn char_filter_from_type(kind: &str, _name: &str, _s: &ComponentSettings, _max_ngram_diff: i32) -> Result<(), AnalysisError> {
     Err(not_supported(Component::CharFilter, kind))
 }
 
@@ -1367,7 +1665,7 @@ pub fn build_custom_analyzer(
         Component::Tokenizer,
         TOKENIZER_TYPES,
         pre_configured_tokenizer,
-        tokenizer_factory,
+        tokenizer_factory_in,
     )?;
     for nod in char_filters {
         analyze_component(index, nod, Component::CharFilter, CHAR_FILTER_TYPES, pre_configured_char_filter, char_filter_from_type)?;
@@ -1375,7 +1673,7 @@ pub fn build_custom_analyzer(
     let mut factories: Vec<TokenFilterFactory> = Vec::new();
     let created_tokenizer = tokenizer_factory.create();
     for nod in filters {
-        let factory = analyze_component(index, nod, Component::Filter, FILTER_TYPES, pre_configured_filter, filter_factory)?;
+        let factory = analyze_component(index, nod, Component::Filter, FILTER_TYPES, pre_configured_filter, filter_factory_in)?;
         if normalizer && !factory.is_normalizing() {
             return Err(AnalysisError::iae(format!("Custom normalizer may not use filter [{}]", factory.name)));
         }
@@ -1401,6 +1699,7 @@ pub fn build_custom_analyzer(
         // and -1 (Analyzer's offset gap)
         position_increment_gap: 0,
         offset_gap: DEFAULT_OFFSET_GAP,
+        breaks_fvh: factories.iter().any(|f| f.breaks_fvh),
     };
     // produceAnalyzer: not a CustomAnalyzerProvider, so the NamedAnalyzer
     // takes TextFieldMapper's gap
@@ -1438,6 +1737,8 @@ pub struct IndexAnalyzers {
     whitespace_normalizers: HashMap<String, Arc<NamedAnalyzer>>,
     /// the index's `index.analysis.*` settings, as given
     settings: BTreeMap<String, SettingValue>,
+    /// index.max_ngram_diff (None: the default)
+    max_ngram_diff: Option<i32>,
 }
 
 /// What a name resolves to among an index's analyzers.
@@ -1464,7 +1765,11 @@ impl IndexAnalyzers {
         if analysis.is_empty() {
             return Ok(IndexAnalyzers::default());
         }
-        let factories = Self::factories(&analysis)?;
+        let max_ngram_diff = match settings.get("index.max_ngram_diff") {
+            Some(SettingValue::Str(v)) => java_parse_int(v),
+            _ => None,
+        };
+        let factories = Self::factories(&analysis, max_ngram_diff.unwrap_or(DEFAULT_MAX_NGRAM_DIFF))?;
         let context = BuildContext::CreateIndex;
 
         let analyzer_settings = java_order(get_groups(&analysis, INDEX_ANALYSIS_ANALYZER)?);
@@ -1533,12 +1838,12 @@ impl IndexAnalyzers {
         if let Some((name, _)) = analyzer_settings.iter().find(|(n, _)| n.starts_with('_')) {
             return Err(AnalysisError::iae(format!("analyzer name must not start with '_'. got \"{name}\"")));
         }
-        Ok(IndexAnalyzers { analyzers, normalizers, whitespace_normalizers, settings: analysis })
+        Ok(IndexAnalyzers { analyzers, normalizers, whitespace_normalizers, settings: analysis, max_ngram_diff })
     }
 
     /// buildCharFilterFactories, buildTokenizerFactories,
     /// buildTokenFilterFactories: every definition is built.
-    fn factories(analysis: &BTreeMap<String, SettingValue>) -> Result<Factories, AnalysisError> {
+    fn factories(analysis: &BTreeMap<String, SettingValue>, max_ngram_diff: i32) -> Result<Factories, AnalysisError> {
         // no char filter type is ported: a definition fails once its type
         // is known
         for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_CHAR_FILTER)?) {
@@ -1549,12 +1854,12 @@ impl IndexAnalyzers {
         let mut tokenizers = BTreeMap::new();
         for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_TOKENIZER)?) {
             let kind = component_type(Component::Tokenizer, &name, &s)?;
-            tokenizers.insert(name.clone(), tokenizer_factory(&kind, &name, &s)?);
+            tokenizers.insert(name.clone(), tokenizer_factory_in(&kind, &name, &s, max_ngram_diff)?);
         }
         let mut filters = BTreeMap::new();
         for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_FILTER)?) {
             let kind = component_type(Component::Filter, &name, &s)?;
-            filters.insert(name.clone(), filter_factory(&kind, &name, &s)?);
+            filters.insert(name.clone(), filter_factory_in(&kind, &name, &s, max_ngram_diff)?);
         }
         Ok(Factories { char_filters, tokenizers, filters })
     }
@@ -1579,7 +1884,7 @@ impl IndexAnalyzers {
         if out.names.is_empty() || preview {
             return out;
         }
-        let built = Self::factories(&self.settings)
+        let built = Self::factories(&self.settings, self.max_ngram_diff.unwrap_or(DEFAULT_MAX_NGRAM_DIFF))
             .and_then(|f| Ok((f, get_groups(&self.settings, INDEX_ANALYSIS_ANALYZER)?)));
         let (factories, groups) = match built {
             Ok(b) => b,
@@ -1789,6 +2094,41 @@ mod tests {
     }
 
     #[test]
+    fn ngram_tokenizers_take_their_token_chars() {
+        let list = |v: &[&str]| SettingValue::List(v.iter().map(|s| s.to_string()).collect());
+        let mut s = settings(&[
+            ("index.analysis.analyzer.n.tokenizer", "t"),
+            ("index.analysis.tokenizer.t.type", "ngram"),
+            ("index.analysis.tokenizer.t.min_gram", "2"),
+            ("index.analysis.tokenizer.t.max_gram", "3"),
+            ("index.analysis.tokenizer.t.custom_token_chars", "-"),
+            ("index.analysis.analyzer.e.tokenizer", "edge_ngram"),
+        ]);
+        s.insert("index.analysis.tokenizer.t.token_chars".into(), list(&["letter", " DIGIT", "custom"]));
+        let ia = IndexAnalyzers::build(&s, "i").unwrap();
+        let Resolved::Found(n) = ia.get("n") else { panic!() };
+        assert_eq!(tokens(&n, "a-1 b"), ["a-", "a-1", "-1"]);
+        let Resolved::Found(e) = ia.get("e") else { panic!() };
+        assert_eq!(tokens(&e, "ab c"), ["a", "ab"]);
+        // the spread of an ngram tokenizer's grams
+        let e = err(&[("index.analysis.tokenizer.t.type", "ngram"), ("index.analysis.tokenizer.t.max_gram", "4")]);
+        assert!(e.to_string().contains("must be less than or equal to: [1] but was [3]"), "{e}");
+        let e = err(&[
+            ("index.analysis.tokenizer.t.type", "edge_ngram"),
+            ("index.analysis.tokenizer.t.token_chars", "letter,nope"),
+        ]);
+        let msg = e.to_string();
+        assert!(msg.contains("Unknown token type: 'nope', must be one of ["), "{msg}");
+        for k in ["custom", "symbol", "math_symbol", "unassigned", "final_quote_punctuation"] {
+            assert!(msg.contains(k), "{k}");
+        }
+        let e = err(&[("index.analysis.tokenizer.t.type", "ngram"), ("index.analysis.tokenizer.t.token_chars", "custom")]);
+        assert!(e.to_string().contains("Token type: 'custom' requires setting `custom_token_chars`"));
+        let e = err(&[("index.analysis.tokenizer.t.type", "nGram")]);
+        assert!(e.to_string().contains("[nGram] tokenizer name was deprecated in 7.6"));
+    }
+
+    #[test]
     fn custom_analyzers_chain_their_components() {
         let mut s = settings(&[
             ("index.analysis.analyzer.a.tokenizer", "whitespace"),
@@ -1806,7 +2146,7 @@ mod tests {
         assert_eq!((a.position_increment_gap, a.offset_gap), (7, 1));
         assert_eq!(a.normalize("ÀB c"), "àb c");
         assert!(matches!(ia.get("standard"), Resolved::Found(_)));
-        assert!(matches!(ia.get("english"), Resolved::NotSupported(_)));
+        assert!(matches!(ia.get("french"), Resolved::NotSupported(_)));
         assert!(matches!(ia.get("nope"), Resolved::Missing));
     }
 

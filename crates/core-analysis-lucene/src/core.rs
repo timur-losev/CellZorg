@@ -22,7 +22,7 @@
 // the run starts the next token; offsets count UTF-16 units; end() reports
 // the value's length.
 
-use crate::java_char_tables::{LETTER, WHITESPACE};
+use crate::java_char_tables::{CATEGORY_FIELDS, GENERAL_CATEGORY, LETTER, WHITESPACE};
 use crate::standard::{java_to_lower, Analyzed, Token, TokenType, DEFAULT_MAX_TOKEN_LENGTH};
 
 /// EnglishAnalyzer.ENGLISH_STOP_WORDS_SET (StopAnalyzer's set in
@@ -54,6 +54,30 @@ pub fn java_is_letter(c: char) -> bool {
 /// Character.isWhitespace(int)
 pub fn java_is_whitespace(c: char) -> bool {
     in_ranges(WHITESPACE, c as u32)
+}
+
+/// Character.getType(int): the general category of a code point.
+pub fn java_general_category(cp: u32) -> u8 {
+    let i = GENERAL_CATEGORY.partition_point(|&(_, hi, _)| hi < cp);
+    match GENERAL_CATEGORY.get(i) {
+        Some(&(lo, _, t)) if lo <= cp => t,
+        _ => 0, // UNASSIGNED
+    }
+}
+
+/// Character.isDigit(int): DECIMAL_DIGIT_NUMBER
+pub fn java_is_digit(c: char) -> bool {
+    java_general_category(c as u32) == JAVA_DECIMAL_DIGIT_NUMBER
+}
+
+/// Character.DECIMAL_DIGIT_NUMBER
+pub const JAVA_DECIMAL_DIGIT_NUMBER: u8 = 9;
+
+/// java.lang.Character's public static byte fields but the DIRECTIONALITY_
+/// ones - the general category constants - with their values, in the
+/// order Class.getFields gives them.
+pub fn java_category_constants() -> &'static [(&'static str, u8)] {
+    CATEGORY_FIELDS
 }
 
 /// CharTokenizer: maximal runs of token chars, cut at `max_token_len`.
@@ -88,7 +112,7 @@ pub(crate) fn char_tokenize(text: &str, max_token_len: usize, is_token_char: fn(
 }
 
 fn word(term: String, start_offset: usize, end_offset: usize) -> Token {
-    Token { term, start_offset, end_offset, position_increment: 1, position_length: 1, token_type: TokenType::Word }
+    Token { term, start_offset, end_offset, position_increment: 1, position_length: 1, token_type: TokenType::Word, keyword: false }
 }
 
 /// LowerCaseFilter (CharacterUtils.toLowerCase: Character.toLowerCase(int)

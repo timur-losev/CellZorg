@@ -8,13 +8,16 @@
 //   DefaultHighlighter.java, HighlightUtils.java, HighlightField.java,
 //   PlainHighlighter.java, CustomQueryScorer.java,
 //   FastVectorHighlighter.java, SourceSimpleFragmentsBuilder.java,
-//   SourceScoreOrderFragmentsBuilder.java, SimpleFragmentsBuilder.java;
+//   SourceScoreOrderFragmentsBuilder.java, SimpleFragmentsBuilder.java,
+//   FragmentBuilderHelper.java;
 //   lucene/search/vectorhighlight/CustomFieldQuery.java;
 //   common/util/set/Sets.java (newHashSetWithExpectedSize);
 //   lucene/search/uhighlight/CustomUnifiedHighlighter.java,
 //   CustomFieldHighlighter.java, CustomPassageFormatter.java,
 //   BoundedBreakIteratorScanner.java, LimitedOffsetsEnum.java,
-//   QueryMaxAnalyzedOffset.java; search/SearchHit.java (`highlight`)
+//   QueryMaxAnalyzedOffset.java; search/SearchHit.java (`highlight`);
+//   index/query/SearchExecutionContext.java (getIndexAnalyzer: a masked
+//   field's index analyzer, Lucene.KEYWORD_ANALYZER for one without)
 //
 // The search request's `highlight` section and the fetch phase's unified
 // highlighter: the section parsed as its ObjectParsers parse it, the
@@ -33,8 +36,7 @@
 // Not served (explicit errors): the unified highlighter's term-extraction
 // mode, which Elasticsearch uses when weight matches are off (the index
 // setting, require_field_match false, a knn or script query in the
-// highlighted query); the unified highlighter's matched_fields; stored
-// fields as the value source; break iterators of a locale other than the
+// highlighted query); stored fields as the value source; break iterators of a locale other than the
 // root one.
 //
 // JVM artifacts not carried over: the per-request cache of highlighters
@@ -50,7 +52,7 @@ use core_codec_lucene::reader::{BoxErr, IndexReader};
 use core_codec_lucene::search::Query;
 use core_codec_lucene::vector_highlight::{self as vh, FlatSet, Flattener};
 use core_codec_lucene::uhighlight::{
-    highlight_offsets, multi_value_tokens, offsets_of_matches, AnalyzedValue, HighlightToken, Passage, PassageScorer,
+    highlight_offsets, multi_value_tokens, offsets_of_matches, OffsetMatch, AnalyzedValue, HighlightToken, Passage, PassageScorer,
     MULTIVAL_SEP_CHAR,
 };
 use core_analysis_lucene::Analyzer;
@@ -543,6 +545,68 @@ struct FieldPlan {
     fetcher: FieldFetcher,
     /// a source loader that reorders values (synthetic source)
     synthetic_source: bool,
+    /// the index analyzer breaks the fvh highlighter's offsets
+    /// (SearchExecutionContext.containsBrokenAnalysis)
+    broken_analysis: bool,
+    /// the unified highlighter's masked fields (matched_fields, in the
+    /// order of their HashSet), each analyzed by its own index analyzer
+    masked: Vec<MaskedField>,
+}
+
+/// A masked field: its name, index analyzer and position increment gap.
+struct MaskedField {
+    name: String,
+    analyzer: Analyzer,
+    position_increment_gap: u32,
+}
+
+/// What highlighting reads of a field type: its index analyzer, the
+/// analyzer's position increment gap, whether it is tokenized, and the
+/// offset source.
+struct FieldAnalysis {
+    analyzer: Analyzer,
+    position_increment_gap: u32,
+    tokenized: bool,
+    offset_source: OffsetSource,
+}
+
+/// The analysis of a field the highlighters read (None: a field type they
+/// do not serve).
+fn field_analysis(mapping: &Mapping, fm: &FieldMapping) -> Option<FieldAnalysis> {
+    let index_analyzer = || mapping.analysis.analyzer(fm.echo.index_analyzer_name());
+    let analysis = |analyzer, position_increment_gap, tokenized, offset_source| FieldAnalysis {
+        analyzer,
+        position_increment_gap,
+        tokenized,
+        offset_source,
+    };
+    Some(match &fm.kind {
+        LeafKind::Text { position_increment_gap, term_vector, index_options, .. } => {
+            // a source loader that reorders values (synthetic source)
+            // leaves only ANALYSIS
+            let source = if mapping.source.mode == es_data::mapping::SourceMode::Synthetic {
+                OffsetSource::Analysis
+            } else if *index_options == es_data::mapping::IndexOptionsParam::Offsets {
+                OffsetSource::Postings
+            } else if term_vector.contains("offsets") {
+                OffsetSource::TermVectors
+            } else {
+                OffsetSource::Analysis
+            };
+            analysis(index_analyzer().analyzer.clone(), *position_increment_gap, true, source)
+        }
+        LeafKind::MatchOnlyText => {
+            let a = index_analyzer();
+            analysis(a.analyzer.clone(), a.position_increment_gap.max(0) as u32, true, OffsetSource::Analysis)
+        }
+        // KeywordFieldMapper's index analyzer: its normalizer, or
+        // Lucene.KEYWORD_ANALYZER
+        LeafKind::Keyword { normalizer, .. } => match mapping.analysis.keyword_normalizer(normalizer.as_deref()) {
+            Some(n) => analysis(n.analyzer.clone(), n.position_increment_gap.max(0) as u32, false, OffsetSource::Analysis),
+            None => analysis(Analyzer::Keyword, 0, false, OffsetSource::Analysis),
+        },
+        _ => return None,
+    })
 }
 
 /// The highlighters of HighlightPlugin.
@@ -602,38 +666,29 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 )));
             }
             let index_analyzer = || mapping.analysis.analyzer(fm.echo.index_analyzer_name());
-            let (analyzer, position_increment_gap, tokenized, offset_source) = match &fm.kind {
-                LeafKind::Text { position_increment_gap, term_vector, index_options, .. } => {
-                    // a source loader that reorders values (synthetic
-                    // source) leaves only ANALYSIS
-                    let source = if mapping.source.mode == es_data::mapping::SourceMode::Synthetic {
-                        OffsetSource::Analysis
-                    } else if *index_options == es_data::mapping::IndexOptionsParam::Offsets {
-                        OffsetSource::Postings
-                    } else if term_vector.contains("offsets") {
-                        OffsetSource::TermVectors
-                    } else {
-                        OffsetSource::Analysis
-                    };
-                    (index_analyzer().analyzer.clone(), *position_increment_gap, true, source)
-                }
-                LeafKind::MatchOnlyText => {
-                    let a = index_analyzer();
-                    (a.analyzer.clone(), a.position_increment_gap.max(0) as u32, true, OffsetSource::Analysis)
-                }
-                // KeywordFieldMapper's index analyzer: its normalizer, or
-                // Lucene.KEYWORD_ANALYZER
-                LeafKind::Keyword { normalizer, .. } => match mapping.analysis.keyword_normalizer(normalizer.as_deref()) {
-                    Some(n) => (n.analyzer.clone(), n.position_increment_gap.max(0) as u32, false, OffsetSource::Analysis),
-                    None => (Analyzer::Keyword, 0, false, OffsetSource::Analysis),
-                },
-                _ => {
-                    return Err(EsException::not_supported(format!(
-                        "highlighting the [{type_name}] field [{}] is not supported yet",
-                        fm.full_path
-                    )))
-                }
+            let Some(FieldAnalysis { analyzer, position_increment_gap, tokenized, offset_source }) = field_analysis(mapping, fm)
+            else {
+                return Err(EsException::not_supported(format!(
+                    "highlighting the [{type_name}] field [{}] is not supported yet",
+                    fm.full_path
+                )));
             };
+            // the masked fields: Sets.newHashSetWithExpectedSize of
+            // matched_fields
+            let mut masked = Vec::new();
+            if let Some(matched) = options.matched_fields.as_ref().filter(|m| !m.is_empty()) {
+                let n = matched.len();
+                let mut set = JavaHashSet::with_capacity(if n < 2 { n + 1 } else { (n as f64 / 0.75 + 1.0) as usize });
+                for m in matched {
+                    set.insert(m);
+                }
+                for name in set.iter() {
+                    let analysis = mapped.iter().find(|(f, _)| f.full_path == name).and_then(|(f, _)| field_analysis(mapping, f));
+                    let (analyzer, position_increment_gap) =
+                        analysis.map_or((Analyzer::Keyword, 0), |a| (a.analyzer, a.position_increment_gap));
+                    masked.push(MaskedField { name: name.to_string(), analyzer, position_increment_gap });
+                }
+            }
             // HighlightUtils.loadFieldValues: the field type's value fetcher
             let fetcher = FieldFetcher::single(mapping, fm, source_path)?;
             let plan = FieldPlan {
@@ -647,6 +702,8 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 offset_source,
                 fetcher,
                 synthetic_source: mapping.source.mode == es_data::mapping::SourceMode::Synthetic,
+                broken_analysis: index_analyzer().components.as_ref().is_some_and(|c| c.breaks_fvh),
+                masked,
             };
             // a LinkedHashMap by field name: a later pattern's options
             // replace an earlier one's for the same field
@@ -739,7 +796,6 @@ impl HighlightPlan {
                     "Matched fields are not supported when [require_field_match] is set to [false]",
                 ));
             }
-            return Err(EsException::not_supported("highlighting with [matched_fields] is not supported yet"));
         }
         let query = match query {
             HighlightQuery::Query(q) => q,
@@ -759,10 +815,17 @@ impl HighlightPlan {
         }
         let query_max_offset = o.max_analyzed_offset.map(|m| if m < 0 { self.max_analyzed_offset } else { m });
         // highlightField: NoOpOffsetStrategy (the query reads nothing of
-        // the field) and no summary asked for
-        if !matches::reads_field(query, &field.name) && o.no_match_size == 0 {
+        // the field) and no summary asked for; masked fields make a
+        // MultiFieldsOffsetStrategy, never a no-op
+        if field.masked.is_empty() && !matches::reads_field(query, &field.name) && o.no_match_size == 0 {
             return Ok(None);
         }
+        // the offset source: with masked fields, the first one's
+        // (NONE_NEEDED when the query reads nothing of it)
+        let offset_source = match field.masked.first() {
+            Some(m) if !matches::reads_field(query, &m.name) => None,
+            _ => Some(field.offset_source),
+        };
         let values = self.load_values(field, input)?;
         if values.is_empty() {
             return Ok(None);
@@ -770,7 +833,7 @@ impl HighlightPlan {
         let content: Vec<u16> = values.join("\u{0}").encode_utf16().collect();
         let len = content.len() as i64;
         if query_max_offset.is_none_or(|m| m > self.max_analyzed_offset)
-            && field.offset_source == OffsetSource::Analysis
+            && offset_source == Some(OffsetSource::Analysis)
             && len > self.max_analyzed_offset as i64
         {
             return Err(EsException::illegal_argument(format!(
@@ -792,13 +855,25 @@ impl HighlightPlan {
             n => n as usize,
         };
         let offsets = {
-            let memory = self.memory_field(field, &content, query_max_offset)?;
             let failure = |e: core_codec_lucene::reader::BoxErr| {
                 crate::search::runtime_failure(e.as_ref(), query).unwrap_or_else(|| highlight_failure(e))
             };
-            let rewritten = matches::rewrite(input.reader, &memory, query).map_err(failure)?;
-            let found = matches::field_matches(input.reader, input.leaf, input.doc, &memory, &rewritten, cache).map_err(failure)?;
-            let mut offsets = offsets_of_matches(&found.unwrap_or_default());
+            // each masked field's offsets, then the field's own
+            // (MultiFieldsOffsetStrategy), merged as MultiOffsetsEnum's
+            // queue orders them
+            let mut lists = Vec::with_capacity(field.masked.len() + 1);
+            let sources = field
+                .masked
+                .iter()
+                .map(|m| (m.name.as_str(), &m.analyzer, m.position_increment_gap))
+                .chain(std::iter::once((field.name.as_str(), &field.analyzer, field.position_increment_gap)));
+            for (name, analyzer, gap) in sources {
+                let memory = Self::memory_field(name, analyzer, gap, &content, query_max_offset)?;
+                let rewritten = matches::rewrite(input.reader, &memory, query).map_err(failure)?;
+                let found = matches::field_matches(input.reader, input.leaf, input.doc, &memory, &rewritten, cache).map_err(failure)?;
+                lists.push(offsets_of_matches(&found.unwrap_or_default()));
+            }
+            let mut offsets = if lists.len() == 1 { lists.pop().expect("one") } else { merge_offsets(lists) };
             // LimitedOffsetsEnum: the matches up to the first starting past
             // the limit
             if let Some(max) = query_max_offset {
@@ -906,6 +981,7 @@ impl HighlightPlan {
             // ScoreOrderFragmentsBuilder, else SimpleFragmentsBuilder
             score_order: !whole && o.score_ordered,
             discrete_multi_value: TERM_VECTOR_MULTI_VALUE,
+            fix: field.broken_analysis.then_some(fix_weighted_frag_info as fn(vh::WeightedFragInfo) -> vh::WeightedFragInfo),
         };
         // SourceSimpleFragmentsBuilder.doGetFields
         let values = self.load_values(field, input)?;
@@ -1123,10 +1199,16 @@ impl HighlightPlan {
     /// field (AnalysisOffsetStrategy's multi-value token stream; the index
     /// analyzer limited by LimitTokenOffsetAnalyzer when the query sets a
     /// max_analyzed_offset).
-    fn memory_field(&self, field: &FieldPlan, content: &[u16], query_max_offset: Option<i32>) -> Result<MemoryField, EsException> {
+    fn memory_field(
+        name: &str,
+        analyzer: &Analyzer,
+        position_increment_gap: u32,
+        content: &[u16],
+        query_max_offset: Option<i32>,
+    ) -> Result<MemoryField, EsException> {
         let mut analyze = |value: &[u16]| -> Result<AnalyzedValue, String> {
             let text = String::from_utf16_lossy(value);
-            let analyzed = field.analyzer.analyze(&text);
+            let analyzed = analyzer.analyze(&text);
             let mut tokens: Vec<HighlightToken> = Vec::with_capacity(analyzed.tokens.len());
             for t in analyzed.tokens {
                 // LimitTokenOffsetFilter: the tokens up to the first one
@@ -1143,7 +1225,7 @@ impl HighlightPlan {
             }
             Ok(AnalyzedValue { tokens, final_position_increment: analyzed.final_position_increment })
         };
-        let tokens = multi_value_tokens(content, field.position_increment_gap, &mut analyze).map_err(EsException::internal)?;
+        let tokens = multi_value_tokens(content, position_increment_gap, &mut analyze).map_err(EsException::internal)?;
         let value = MemoryValue {
             tokens: tokens
                 .into_iter()
@@ -1157,7 +1239,7 @@ impl HighlightPlan {
             final_offset: content.len(),
         };
         let tv = memory_term_vector(&[value], 0, 1, true);
-        Ok(MemoryField::new(&field.name, tv.as_ref()))
+        Ok(MemoryField::new(name, tv.as_ref()))
     }
 
     /// buildHighlighter's break iterator, in SplittingBreakIterator over
@@ -1336,6 +1418,42 @@ impl BreakIterator for BoundedBreakIteratorScanner {
 
     fn following(&mut self, offset: i32) -> i32 {
         offset.max(self.inner_end)
+    }
+}
+
+/// FragmentBuilderHelper.fixWeightedFragInfo: with broken analysis, the
+/// phrases sorted by their first offset, the fragment starting at the
+/// first of them at the latest.
+fn fix_weighted_frag_info(mut info: vh::WeightedFragInfo) -> vh::WeightedFragInfo {
+    if info.sub_infos.is_empty() {
+        return info;
+    }
+    core_codec_lucene::sorter::intro_sort_slice(&mut info.sub_infos, |a, b| {
+        a.terms_offsets[0].start_offset.cmp(&b.terms_offsets[0].start_offset)
+    });
+    info.start_offset = info.sub_infos[0].terms_offsets[0].start_offset.min(info.start_offset);
+    info
+}
+
+/// OffsetsEnum.MultiOffsetsEnum: the head of each list taken in turn, the
+/// least by (start offset, end offset, term) first; a tie keeps the
+/// earlier list's.
+fn merge_offsets(lists: Vec<Vec<OffsetMatch>>) -> Vec<OffsetMatch> {
+    let key = |m: &OffsetMatch| (m.start_offset, m.end_offset, m.term.clone());
+    let mut heads = vec![0usize; lists.len()];
+    let mut out = Vec::with_capacity(lists.iter().map(Vec::len).sum());
+    loop {
+        let mut best: Option<usize> = None;
+        for (i, list) in lists.iter().enumerate() {
+            let Some(m) = list.get(heads[i]) else { continue };
+            best = match best {
+                Some(b) if key(&lists[b][heads[b]]) <= key(m) => Some(b),
+                _ => Some(i),
+            };
+        }
+        let Some(b) = best else { return out };
+        out.push(lists[b][heads[b]].clone());
+        heads[b] += 1;
     }
 }
 

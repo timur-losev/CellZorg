@@ -1,0 +1,587 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-mf1",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mf1",
+  "body": {
+   "settings": {
+    "index": {
+     "number_of_shards": 1,
+     "number_of_replicas": 0
+    },
+    "analysis": {
+     "filter": {
+      "my_edge_ngram": {
+       "type": "edge_ngram",
+       "min_gram": 2,
+       "max_gram": 20
+      }
+     },
+     "analyzer": {
+      "my_analyzer": {
+       "tokenizer": "whitespace",
+       "filter": [
+        "my_edge_ngram"
+       ]
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "title": {
+      "type": "text",
+      "fields": {
+       "english": {
+        "type": "text",
+        "analyzer": "english"
+       },
+       "ngram": {
+        "type": "text",
+        "analyzer": "my_analyzer"
+       }
+      }
+     },
+     "body": {
+      "type": "text"
+     },
+     "tv": {
+      "type": "text",
+      "term_vector": "with_positions_offsets",
+      "fields": {
+       "ng": {
+        "type": "text",
+        "analyzer": "my_analyzer",
+        "term_vector": "with_positions_offsets"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mf1/_doc/0?refresh=true",
+  "body": {
+   "title": "dancing with the stars",
+   "body": "Dancing with the Stars is a popular TV show",
+   "tv": "dancing with the stars"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mf1/_doc/1?refresh=true",
+  "body": {
+   "title": "dance with star",
+   "body": "Dancing with the Stars is a popular TV show",
+   "tv": "dance with star"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-mf1/_doc/2?refresh=true",
+  "body": {
+   "title": [
+    "stars and dancers",
+    "the dancing star"
+   ],
+   "tv": [
+    "stars and dancers",
+    "the dancing star"
+   ]
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "query_string": {
+     "query": "\"dancing with the stars\"",
+     "fields": [
+      "title^5",
+      "title.english"
+     ],
+     "phrase_slop": 2
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.english"
+      ]
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "query_string": {
+     "query": "dan with star",
+     "fields": [
+      "title^5",
+      "title.ngram",
+      "title.english"
+     ]
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.ngram",
+       "title.english"
+      ]
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.english": "dancers stars"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.english",
+       "title"
+      ],
+      "number_of_fragments": 0
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.ngram": "da"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.ngram"
+      ]
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.ngram": "sta"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.ngram",
+       "nope",
+       "body"
+      ]
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "tv.ng": "dan"
+    }
+   },
+   "highlight": {
+    "type": "fvh",
+    "fields": {
+     "tv": {
+      "matched_fields": [
+       "tv",
+       "tv.ng"
+      ]
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "tv.ng": "dan"
+    }
+   },
+   "highlight": {
+    "type": "fvh",
+    "fields": {
+     "tv.ng": {}
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "tv.ng": "st"
+    }
+   },
+   "highlight": {
+    "type": "fvh",
+    "fields": {
+     "tv.ng": {
+      "number_of_fragments": 0
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.english": "dancing"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title.english": {}
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.english": "stars"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.english"
+      ],
+      "pre_tags": [
+       "<b>"
+      ],
+      "post_tags": [
+       "</b>"
+      ]
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.english": "dance"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.english"
+      ],
+      "fragment_size": 10,
+      "number_of_fragments": 2
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.ngram": "sta"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.ngram"
+      ],
+      "max_analyzed_offset": 10
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.ngram": "sta"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.ngram"
+      ],
+      "no_match_size": 20
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "body": "popular"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.english"
+      ],
+      "no_match_size": 8
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "title.english": "dancing star"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.english"
+      ]
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "bool": {
+     "should": [
+      {
+       "match": {
+        "title": "with"
+       }
+      },
+      {
+       "match": {
+        "title.english": "stars"
+       }
+      }
+     ]
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": [
+       "title.english"
+      ]
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.english": "stars"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": "title.english"
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.english": "stars"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title": {
+      "matched_fields": []
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-mf1/_search",
+  "body": {
+   "query": {
+    "match": {
+     "title.english": "stars"
+    }
+   },
+   "highlight": {
+    "fields": {
+     "title*": {
+      "matched_fields": [
+       "title.english"
+      ]
+     }
+    }
+   },
+   "_source": false
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-mf1",
+  "compare": false
+ }
+]

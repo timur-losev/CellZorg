@@ -266,6 +266,7 @@ mod tests {
             position_increment: inc,
             position_length: len,
             token_type: TokenType::Word,
+            keyword: false,
         }
     }
 

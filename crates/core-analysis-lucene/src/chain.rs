@@ -5,7 +5,8 @@
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/{core/{KeywordTokenizer,WhitespaceTokenizer,
 //     LetterTokenizer,UpperCaseFilter},util/CharTokenizer,miscellaneous/{ASCIIFoldingFilter,TrimFilter}}.java
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/synonym/{SynonymFilter,SynonymGraphFilter}.java
-//     (the filters are in synonym.rs)
+//     (the filters are in synonym.rs); miscellaneous/SetKeywordMarkerFilter.java and
+//     miscellaneous/KeywordMarkerFilter.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -22,6 +23,7 @@ use std::sync::Arc;
 
 use crate::ascii_folding_table::FOLDING;
 use crate::core::{char_tokenize, java_is_letter, java_is_whitespace, keyword_analyze};
+use crate::ngram::{ngram_tokenize, CharClass};
 use crate::standard::{java_to_lower, java_to_upper, Analyzed, StandardTokenizer};
 use crate::synonym::{synonym_filter, synonym_graph_filter, SynonymMap};
 
@@ -41,6 +43,10 @@ pub enum Tokenizer {
     Whitespace { max_token_length: i64 },
     /// LetterTokenizer (CharTokenizer's default maximum, 255)
     Letter,
+    /// NGramTokenizer(minGram, maxGram), or EdgeNGramTokenizer when
+    /// `edges_only`; isTokenChar accepts a char any of `token_chars`
+    /// accepts, every char when None
+    NGram { min_gram: i32, max_gram: i32, edges_only: bool, token_chars: Option<Vec<CharClass>> },
 }
 
 impl Tokenizer {
@@ -65,16 +71,17 @@ impl Tokenizer {
                 }
             }
             Tokenizer::Letter => Ok(()),
+            Tokenizer::NGram { min_gram, max_gram, .. } => crate::ngram::check_grams(min_gram, max_gram),
         }
     }
 
     /// The tokens of a value and the end() state. The tokenizer must be
     /// valid.
     pub fn tokenize(&self, text: &str) -> Analyzed {
-        match *self {
+        match self {
             Tokenizer::Standard { max_token_length } => {
                 let mut tokenizer =
-                    StandardTokenizer::new(text, max_token_length as usize).expect("a validated tokenizer");
+                    StandardTokenizer::new(text, *max_token_length as usize).expect("a validated tokenizer");
                 let mut tokens = Vec::new();
                 while let Some(t) = tokenizer.next_token() {
                     tokens.push(t);
@@ -84,13 +91,20 @@ impl Tokenizer {
             }
             Tokenizer::Keyword { .. } => keyword_analyze(text),
             Tokenizer::Whitespace { max_token_length } => {
-                let (tokens, final_offset) = char_tokenize(text, max_token_length as usize, |c| !java_is_whitespace(c));
+                let (tokens, final_offset) = char_tokenize(text, *max_token_length as usize, |c| !java_is_whitespace(c));
                 Analyzed { tokens, final_offset, final_position_increment: 0 }
             }
             Tokenizer::Letter => {
                 let (tokens, final_offset) =
                     char_tokenize(text, crate::standard::DEFAULT_MAX_TOKEN_LENGTH, java_is_letter);
                 Analyzed { tokens, final_offset, final_position_increment: 0 }
+            }
+            Tokenizer::NGram { min_gram, max_gram, edges_only, token_chars } => {
+                let (min, max) = (*min_gram as usize, *max_gram as usize);
+                match token_chars {
+                    None => ngram_tokenize(text, min, max, *edges_only, |_| true),
+                    Some(classes) => ngram_tokenize(text, min, max, *edges_only, |c| classes.iter().any(|k| k.matches(c))),
+                }
             }
         }
     }
@@ -134,6 +148,10 @@ impl CharArraySet {
     pub fn is_empty(&self) -> bool {
         self.words.is_empty()
     }
+    /// The words as stored (lowercased when the set ignores case).
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(String::as_str)
+    }
 }
 
 fn lower(s: &str) -> String {
@@ -157,9 +175,28 @@ pub enum TokenFilter {
     Synonym { map: Arc<SynonymMap> },
     /// SynonymGraphFilter(input, map, false)
     SynonymGraph { map: Arc<SynonymMap> },
+    /// EdgeNGramTokenFilter(input, minGram, maxGram, preserveOriginal)
+    EdgeNGram { min_gram: usize, max_gram: usize, preserve_original: bool },
+    /// NGramTokenFilter(input, minGram, maxGram, preserveOriginal)
+    NGram { min_gram: usize, max_gram: usize, preserve_original: bool },
+    /// ReverseStringFilter
+    Reverse,
+    /// PorterStemFilter
+    PorterStem,
+    /// EnglishPossessiveFilter
+    EnglishPossessive,
+    /// SetKeywordMarkerFilter(input, keywordSet)
+    KeywordMarker { keywords: Arc<CharArraySet> },
 }
 
 impl TokenFilter {
+    /// The filter adds a KeywordAttribute to the stream
+    /// (SetKeywordMarkerFilter and PorterStemFilter do), which the
+    /// stream's attributes then report.
+    pub fn adds_keyword_attribute(&self) -> bool {
+        matches!(self, TokenFilter::KeywordMarker { .. } | TokenFilter::PorterStem)
+    }
+
     /// The filter over the stream of the stage before it.
     pub fn apply(&self, input: Analyzed) -> Analyzed {
         match self {
@@ -170,6 +207,24 @@ impl TokenFilter {
             TokenFilter::Stop { stop_words } => filtering(input, |t| !stop_words.contains(&t.term)),
             TokenFilter::Synonym { map } => synonym_filter(input, map),
             TokenFilter::SynonymGraph { map } => synonym_graph_filter(input, map),
+            TokenFilter::EdgeNGram { min_gram, max_gram, preserve_original } => {
+                crate::ngram::edge_ngram_filter(input, *min_gram, *max_gram, *preserve_original)
+            }
+            TokenFilter::NGram { min_gram, max_gram, preserve_original } => {
+                crate::ngram::ngram_filter(input, *min_gram, *max_gram, *preserve_original)
+            }
+            TokenFilter::Reverse => crate::ngram::reverse_filter(input),
+            TokenFilter::PorterStem => crate::en::porter_stem_filter(input),
+            TokenFilter::EnglishPossessive => crate::en::english_possessive_filter(input),
+            TokenFilter::KeywordMarker { keywords } => {
+                let mut input = input;
+                for t in &mut input.tokens {
+                    if keywords.contains(&t.term) {
+                        t.keyword = true;
+                    }
+                }
+                input
+            }
         }
     }
 }

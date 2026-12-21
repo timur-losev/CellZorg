@@ -68,7 +68,7 @@ pub mod stored_fields;
 pub mod string_helper;
 pub mod segment_infos;
 pub mod segment_writer;
-mod sorter;
+pub mod sorter;
 pub mod terms;
 pub mod terms_writer;
 pub mod term_vectors;

@@ -959,6 +959,8 @@ pub struct FragmentsBuilder<'a> {
     pub score_order: bool,
     /// setDiscreteMultiValueHighlighting
     pub discrete_multi_value: bool,
+    /// a subclass's makeFragment changing the frag info first
+    pub fix: Option<fn(WeightedFragInfo) -> WeightedFragInfo>,
 }
 
 impl FragmentsBuilder<'_> {
@@ -996,6 +998,10 @@ impl FragmentsBuilder<'_> {
         let mut buffer: Vec<u16> = Vec::new();
         let mut next_value = 0usize;
         for frag in frag_infos.into_iter().take(limit) {
+            let frag = match self.fix {
+                Some(fix) => fix(frag),
+                None => frag,
+            };
             fragments.push(self.make_fragment(&mut buffer, &mut next_value, &values, &frag)?);
         }
         Ok(Some(fragments))
@@ -1206,6 +1212,7 @@ mod tests {
             boundary_scanner: BoundaryScanner::Simple { max_scan: 20, chars: ".,!? \t\n".encode_utf16().collect() },
             score_order: false,
             discrete_multi_value: true,
+            fix: None,
         };
         b.create_fragments(&[text.to_string()], frags, n).unwrap().unwrap_or_default()
     }
