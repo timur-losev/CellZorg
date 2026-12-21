@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 3b50cc3 (YAML run 104), with `include`/`exclude` on terms aggregations (regular expressions, values, partitions) and terms aggregations on boolean fields.*
-
-*Since then: `missing` on terms aggregations; multi-search (`_msearch`), and indices options on search and count.*
+*Last updated 2026-12-21, at commit 472c30b (YAML run 105), with `missing` on terms aggregations, multi-search (`_msearch`), and indices options on search and count.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,667 of 2,595 (64.2%)**, run on 1cee430 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,674 of 2,595 (64.5%)**, run on 27491fe against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 196,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -122,6 +120,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | sliced scroll | 1667 (64.2%) |
 | 2026-12-21 | terms options | 1667 (64.2%) |
 | 2026-12-21 | include/exclude, boolean terms | 1667 (64.2%) |
+| 2026-12-21 | multi-search | 1674 (64.5%) |
 
 ## Milestones
 
