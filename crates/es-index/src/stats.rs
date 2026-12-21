@@ -111,6 +111,11 @@ impl XContentBuilder {
 
     /// startObject(name) with a name, startObject() without one (an
     /// array element, the root, or the value after `field_name`).
+    /// builder.humanReadable()
+    pub fn is_human(&self) -> bool {
+        self.human
+    }
+
     pub fn start_object(&mut self, name: Option<&str>) -> &mut Self {
         if let Some(name) = name {
             self.field_name(name);

@@ -8,6 +8,8 @@
 //   server/src/main/java/org/elasticsearch/ExceptionsHelper.java (status of plain Java exceptions,
 //     rethrowAndSuppress)
 //   server/src/main/java/org/elasticsearch/action/ActionRequestValidationException.java (message)
+//   server/src/main/java/org/elasticsearch/repositories/RepositoryException.java,
+//     RepositoryMissingException.java, RepositoryVerificationException.java (messages, status)
 //
 // The exceptions the node raises, as data: type name, message, HTTP status,
 // the `es.`-prefixed metadata (kept in java.util.HashMap iteration order,
@@ -211,6 +213,31 @@ impl EsException {
             cur = c;
         }
         cur
+    }
+}
+
+/// RepositoryException(repository, msg): "[repository] msg" ("_na" for no
+/// repository); 500, whatever its cause (ElasticsearchException.status
+/// only unwraps wrapper exceptions).
+pub fn repository(name: Option<&str>, msg: &str, cause: Option<EsException>) -> EsException {
+    let e = EsException::new("repository_exception", format!("[{}] {msg}", name.unwrap_or("_na")), 500);
+    match cause {
+        Some(c) => e.with_cause(c),
+        None => e,
+    }
+}
+
+/// RepositoryMissingException: "[repository] missing", 404.
+pub fn repository_missing(name: &str) -> EsException {
+    EsException::new("repository_missing_exception", format!("[{name}] missing"), 404)
+}
+
+/// RepositoryVerificationException: always 500.
+pub fn repository_verification(name: &str, msg: &str, cause: Option<EsException>) -> EsException {
+    let e = EsException::new("repository_verification_exception", format!("[{name}] {msg}"), 500);
+    match cause {
+        Some(c) => e.with_cause(c),
+        None => e,
     }
 }
 

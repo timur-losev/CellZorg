@@ -8,7 +8,8 @@
 //     HealthStatus, ImpactArea}.java, health/node/HealthIndicatorDisplayValues.java
 //   cluster/coordination/{StableMasterHealthIndicatorService, CoordinationDiagnosticsService
 //     (getMasterIsStableResult, getDetails), MasterHistory}.java
-//   snapshots/RepositoryIntegrityHealthIndicatorService.java (calculate)
+//   snapshots/RepositoryIntegrityHealthIndicatorService.java (calculate,
+//     RepositoryHealthAnalyzer), health/node/tracker/RepositoriesHealthTracker.java
 //   health/node/DiskHealthIndicatorService.java, health/node/tracker/DiskHealthTracker.java,
 //     health/metadata/HealthMetadata.java (Disk.getFreeBytes)
 //   health/node/ShardsCapacityHealthIndicatorService.java, indices/ShardLimitValidator.java (LimitGroup)
@@ -26,7 +27,8 @@
 //
 // * master_is_stable, the preflight indicator, is green: this node has
 //   been the master since it started, the only one in its history;
-// * repository_integrity: no snapshot repository can be registered here;
+// * repository_integrity: the registered repositories, as this node (the
+//   only one reporting repository health) finds them;
 // * disk: Elasticsearch's nodes report their disk health to the health
 //   node every `health.reporting.local.monitor.interval` (30s); this node
 //   reads its own at the request, the report its monitor would send next
@@ -115,6 +117,7 @@ impl HealthStatus {
 enum ImpactArea {
     Search,
     Ingest,
+    Backup,
     DeploymentManagement,
 }
 
@@ -123,6 +126,7 @@ impl ImpactArea {
         match self {
             ImpactArea::Search => "search",
             ImpactArea::Ingest => "ingest",
+            ImpactArea::Backup => "backup",
             ImpactArea::DeploymentManagement => "deployment_management",
         }
     }
@@ -172,6 +176,7 @@ enum Resource {
     Indices(Vec<String>),
     /// the nodes' id and name
     Nodes(Vec<(String, String)>),
+    SnapshotRepositories(Vec<String>),
 }
 
 /// Diagnosis
@@ -254,6 +259,13 @@ impl IndicatorResult {
                     b.start_object(Some("affected_resources"));
                     for r in &d.resources {
                         match r {
+                            Resource::SnapshotRepositories(values) => {
+                                b.start_array("snapshot_repositories");
+                                for v in values {
+                                    b.value_str(v);
+                                }
+                                b.end_array();
+                            }
                             Resource::Indices(values) => {
                                 b.start_array("indices");
                                 for v in values {
@@ -373,16 +385,124 @@ fn master_is_stable(node: &Node, verbose: bool) -> IndicatorResult {
 
 // ------------------------------------------------------------ repository_integrity
 
-/// RepositoryIntegrityHealthIndicatorService: no repository is registered
-fn repository_integrity() -> IndicatorResult {
-    create_indicator(
-        "repository_integrity",
-        HealthStatus::Green,
-        "No snapshot repositories configured.",
-        None,
-        Vec::new(),
-        Vec::new(),
-    )
+/// RepositoryIntegrityHealthIndicatorService.calculate: the registered
+/// repositories, corrupted ones from their generation, unknown and invalid
+/// ones as this node (the only one reporting repository health) finds them
+/// (RepositoriesHealthTracker): a type it does not implement is unknown, an
+/// fs repository it cannot create is invalid.
+fn repository_integrity(node: &Node, svc: &IndicesService, verbose: bool, size: usize) -> Result<IndicatorResult, EsException> {
+    const NAME: &str = "repository_integrity";
+    const HELP_URL: &str = "https://ela.st/fix-repository-integrity";
+    let repos = svc.repositories()?;
+    if repos.is_empty() {
+        return Ok(create_indicator(NAME, HealthStatus::Green, "No snapshot repositories configured.", None, Vec::new(), Vec::new()));
+    }
+    let corrupted: Vec<String> = repos
+        .iter()
+        .filter(|r| r.generation == es_index::repositories_metadata::CORRUPTED_REPO_GEN)
+        .map(|r| r.name.clone())
+        .collect();
+    let mut unknown = BTreeSet::new();
+    let mut invalid = BTreeSet::new();
+    for r in &repos {
+        if r.repo_type != "fs" {
+            unknown.insert(r.name.clone());
+        } else if crate::repositories::create_repository(node, r).is_err() {
+            invalid.insert(r.name.clone());
+        }
+    }
+    let status = if corrupted.is_empty() && unknown.is_empty() && invalid.is_empty() { HealthStatus::Green } else { HealthStatus::Yellow };
+    let symptom = if status == HealthStatus::Green {
+        "All repositories are healthy.".to_string()
+    } else {
+        let part = |kind: &str, n: usize| {
+            (n > 0).then(|| format!("[{n}] {kind} snapshot repositor{}", if n > 1 { "ies" } else { "y" }))
+        };
+        let parts: Vec<String> =
+            [part("corrupted", corrupted.len()), part("unknown", unknown.len()), part("invalid", invalid.len())].into_iter().flatten().collect();
+        format!("Detected {}.", parts.join(", and "))
+    };
+    let details = verbose.then(|| {
+        // a HashMap of the counts (and the first corrupted names)
+        let total = repos.len().to_string();
+        let corrupted_count = corrupted.len().to_string();
+        let corrupted_names = format!("[{}]", corrupted.iter().take(10).map(|n| crate::json::string(n)).collect::<Vec<_>>().join(","));
+        let unknown_count = unknown.len().to_string();
+        let invalid_count = invalid.len().to_string();
+        let mut members: Vec<(&str, &str)> = vec![("total_repositories", &total)];
+        if status != HealthStatus::Green {
+            members.extend([
+                ("corrupted_repositories", corrupted_count.as_str()),
+                ("corrupted", corrupted_names.as_str()),
+                ("unknown_repositories", unknown_count.as_str()),
+                ("invalid_repositories", invalid_count.as_str()),
+            ]);
+        }
+        let keys: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
+        let body: Vec<String> = core_codec_lucene::java_hash::hash_map_order(&keys)
+            .into_iter()
+            .map(|i| format!("{}:{}", crate::json::string(members[i].0), members[i].1))
+            .collect();
+        format!("{{{}}}", body.join(","))
+    });
+    let impacts = if status == HealthStatus::Green {
+        Vec::new()
+    } else {
+        vec![Impact {
+            indicator: NAME,
+            id: "backups_at_risk",
+            severity: 2,
+            description: "Data in the affected snapshot repositories may be lost and cannot be restored.".into(),
+            areas: &[ImpactArea::Backup],
+        }]
+    };
+    let mut diagnosis = Vec::new();
+    if verbose {
+        let this_node = || vec![(node.local.id.clone(), node.local.name.clone())];
+        if !corrupted.is_empty() {
+            diagnosis.push(Diagnosis {
+                definition: Definition::new(
+                    NAME,
+                    "corrupt_repo_integrity",
+                    "Multiple clusters are writing to the same repository.",
+                    "Remove the repository from the other cluster(s), or mark it as read-only in the other cluster(s), and then re-add the repository to this cluster.",
+                    HELP_URL,
+                ),
+                resources: vec![Resource::SnapshotRepositories(corrupted.iter().take(size).cloned().collect())],
+            });
+        }
+        if !unknown.is_empty() {
+            diagnosis.push(Diagnosis {
+                definition: Definition::new(
+                    NAME,
+                    "unknown_repository",
+                    "The repository uses an unknown type.",
+                    "Ensure that all required plugins are installed on the affected nodes.",
+                    HELP_URL,
+                ),
+                resources: vec![
+                    Resource::SnapshotRepositories(unknown.iter().take(size).cloned().collect()),
+                    Resource::Nodes(this_node().into_iter().take(size).collect()),
+                ],
+            });
+        }
+        if !invalid.is_empty() {
+            diagnosis.push(Diagnosis {
+                definition: Definition::new(
+                    NAME,
+                    "invalid_repository",
+                    "An exception occurred while trying to initialize the repository.",
+                    "Make sure all nodes in the cluster are in sync with each other.Refer to the nodes\u{2019} logs for detailed information on why the repository initialization failed.",
+                    HELP_URL,
+                ),
+                resources: vec![
+                    Resource::SnapshotRepositories(invalid.iter().take(size).cloned().collect()),
+                    Resource::Nodes(this_node().into_iter().take(size).collect()),
+                ],
+            });
+        }
+    }
+    Ok(create_indicator(NAME, status, symptom, details, impacts, diagnosis))
 }
 
 // ------------------------------------------------------------ disk
@@ -1053,7 +1173,7 @@ const INDICATORS: [&str; 7] = [
 fn calculate(node: &Node, svc: &IndicesService, name: &str, verbose: bool, size: usize) -> Result<IndicatorResult, EsException> {
     Ok(match name {
         "master_is_stable" => master_is_stable(node, verbose),
-        "repository_integrity" => repository_integrity(),
+        "repository_integrity" => repository_integrity(node, svc, verbose, size)?,
         "disk" => disk(node, svc, verbose, size),
         "shards_capacity" => shards_capacity(svc, verbose),
         "file_settings" => file_settings(),

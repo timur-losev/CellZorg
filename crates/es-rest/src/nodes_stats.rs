@@ -289,6 +289,8 @@ struct NodeStatsData {
     process: Option<ProcessStats>,
     fs: Option<FsStats>,
     allocations: Option<AllocationFigures>,
+    /// the registered repositories' names
+    repositories: Option<Vec<String>>,
 }
 
 /// NodeService.stats with the request's flags, then the master's
@@ -301,7 +303,12 @@ fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
     let fs = r.metrics.contains("fs").then(|| fs_stats(node.indices_service().ok().map(|i| i.data_path())));
     let allocations =
         if r.metrics.contains("allocations") { Some(allocation_figures(node.indices_service()?)?) } else { None };
-    Ok(NodeStatsData { timestamp, indices, os, process, fs, allocations })
+    let repositories = if r.metrics.contains("repositories") {
+        Some(crate::repositories::repository_names(node)?.into_iter().map(|(n, _)| n).collect())
+    } else {
+        None
+    };
+    Ok(NodeStatsData { timestamp, indices, os, process, fs, allocations, repositories })
 }
 
 /// GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]
@@ -366,8 +373,7 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
     }
     if r.metrics.contains("repositories") {
         // RepositoriesStats: one entry per registered repository
-        b.start_object(Some("repositories"));
-        b.end_object();
+        crate::repositories::render_repositories_stats(b, data.repositories.as_deref().unwrap_or_default());
     }
     if let Some(a) = &data.allocations {
         // NodeAllocationStats: every copy where the desired balance wants

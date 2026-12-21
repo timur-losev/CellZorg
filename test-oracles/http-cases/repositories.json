@@ -1,0 +1,1552 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp3",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/ZZ-rp4",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-ro",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/_all",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-rp1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories?v",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/repository_integrity",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-rp1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-rp1-loc",
+    "compress": true,
+    "a": {
+     "b": "1",
+     "c": [
+      1,
+      2
+     ]
+    },
+    "n": 1.5
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-rp1?flat_settings=true",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-rp2?verify=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-rp2-loc"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-rp3",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "deep/../zz-rp3-loc",
+    "max_snapshot_bytes_per_sec": "10mb",
+    "chunk_size": "1mb"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/ZZ-rp4?timeout=10s&master_timeout=10s",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-rp4-loc",
+    "readonly": false
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot?local=true",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-rp2,zz-rp1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-*,-zz-rp2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-rp3,zz-*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/*,-zz-rp1,-ZZ*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/-zz-rp1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-nope",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-nope,zz-rp1,zz-nope2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-nope*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/_ALL",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-rp1?bogus=1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-rp1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-rp1-loc",
+    "compress": true,
+    "a": {
+     "b": "1",
+     "c": [
+      1,
+      2
+     ]
+    },
+    "n": 1.5
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-rp3",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "deep/../zz-rp3-loc",
+    "max_snapshot_bytes_per_sec": "20mb",
+    "chunk_size": "1mb"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-rp2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-rp2-other"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-ro",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-ro-missing",
+    "readonly": true
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-ro/_verify",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-ro/_cleanup",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-rp2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-rp2-other",
+    "readonly": "true"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot/zz-rp2,zz-ro",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {}
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "settings": {
+    "location": "zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {}
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": "x"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": [
+    "x"
+   ]
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "nosuch",
+   "settings": {
+    "location": "zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "FS",
+   "settings": {
+    "location": "zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1?verify=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "nosuch"
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "../zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "a/../../zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "/elsewhere/zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "repositories.fs.location": "../zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz%23x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz%3Fx1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz%20x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz%2Cx1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz%2Ax1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz%23x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "settings": {}
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "compress": "maybe"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "support_url_repo": "1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "readonly": "yes"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "chunk_size": "1b"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "chunk_size": "abc"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "chunk_size": "-1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "io_buffer_size": "1kb"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "io_buffer_size": "1gb"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "io_buffer_size": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "max_number_of_snapshots": "0"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "max_number_of_snapshots": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "max_number_of_snapshots": "3000000000"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "max_snapshot_bytes_per_sec": "x"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "max_restore_bytes_per_sec": "1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "max_restore_bytes_per_sec": "-2b"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1?verify=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1",
+    "compress": "maybe"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-x1?verify=maybe",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-x1"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-rp1/_verify",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-rp2/_verify?timeout=5s&master_timeout=5s",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-nope/_verify",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-rp1/_cleanup",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-rp3/_cleanup",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_snapshot/zz-nope/_cleanup",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp1/*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp1/a*,b*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp1/snap1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp1/a*,snap1,b",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp1/x,y,z",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp1/_all",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-ro/*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-nope/snap1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp1/*?wait_for_completion=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-rp1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-rp1?v",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/snapshots/zz-nope",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories?v&s=type,id:desc",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories?h=t&format=json",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/repositories",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/repositories?human",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/repository_integrity",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/repository_integrity?verbose=false",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-nope",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-nope*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_snapshot/zz-rp2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "body": {
+   "type": "fs",
+   "settings": {
+    "location": "zz-rp2-loc"
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp*?timeout=10s",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/*",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_snapshot",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/repositories",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_nodes/stats/repositories",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_health_report/repository_integrity",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp2",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-rp3",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/ZZ-rp4",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-ro",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/_snapshot/zz-x1",
+  "mask": [
+   "\"(node_id|id)\":\"[A-Za-z0-9_-]{22}\"",
+   "\"[A-Za-z0-9_-]{22}\":\\{\"name\":\"(yaml-node|spike-node)\"\\}",
+   "\"cluster_name\":\"[^\"]*\"",
+   "^\\{\"_nodes\":.*?\"repositories\":"
+  ],
+  "compare": false
+ }
+]

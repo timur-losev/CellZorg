@@ -100,6 +100,9 @@ pub struct NodeSettings {
     /// cluster.routing.allocation.disk.watermark.{low,high,flood_stage}
     /// (DiskThresholdSettings; dynamic cluster settings in Elasticsearch)
     pub disk_watermarks: crate::disk_watermarks::DiskWatermarks,
+    /// path.repo (Environment.repoDirs): the roots of shared file system
+    /// repositories, absolute and normalized
+    pub repo_dirs: Vec<std::path::PathBuf>,
 }
 
 impl NodeSettings {
@@ -114,6 +117,7 @@ impl NodeSettings {
         let mut external_id = None;
         let mut given = crate::settings_xcontent::Settings::new();
         let mut disk_watermarks = crate::disk_watermarks::DiskWatermarks::default();
+        let mut repo_dirs = Vec::new();
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
             given.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string()));
@@ -132,6 +136,12 @@ impl NodeSettings {
                     })?
                 }
                 "action.auto_create_index" => auto_create_index = crate::auto_create::AutoCreate::parse(v)?,
+                // Environment: the final settings list each root as resolved
+                "path.repo" => {
+                    repo_dirs = crate::repositories::repo_dirs(v);
+                    let list = repo_dirs.iter().map(|d| d.display().to_string()).collect();
+                    given.insert(k.to_string(), es_codec::index_metadata::SettingValue::List(list));
+                }
                 crate::disk_watermarks::LOW_KEY | crate::disk_watermarks::HIGH_KEY | crate::disk_watermarks::FLOOD_STAGE_KEY => {
                     disk_watermarks.set(k, v)?
                 }
@@ -150,6 +160,7 @@ impl NodeSettings {
             given,
             http_address: "127.0.0.1:9200".into(),
             disk_watermarks,
+            repo_dirs,
         })
     }
 }
@@ -295,6 +306,8 @@ const SERVED_APIS: &[&str] = &[
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
     "cat.recovery", "indices.reload_search_analyzers", "msearch",
     "open_point_in_time", "close_point_in_time", "cluster.allocation_explain", "health_report",
+    "snapshot.create_repository", "snapshot.get_repository", "snapshot.delete_repository",
+    "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -621,6 +634,33 @@ impl Node {
             ("GET", ["_health_report", indicator]) => {
                 bind(r, &[("indicator", indicator)]);
                 ("health_report", Box::new(|r| crate::health_report::health_report(self, r)))
+            }
+            // the repository APIs (RestPutRepositoryAction and the others);
+            // GET /_snapshot/_status is the snapshot status API
+            ("PUT" | "POST", ["_snapshot", repository]) => {
+                bind(r, &[("repository", repository)]);
+                ("snapshot.create_repository", Box::new(|r| crate::repositories::put_repository(self, r)))
+            }
+            ("GET", ["_snapshot"]) => ("snapshot.get_repository", Box::new(|r| crate::repositories::get_repositories(self, r))),
+            ("GET", ["_snapshot", repository]) if *repository != "_status" => {
+                bind(r, &[("repository", repository)]);
+                ("snapshot.get_repository", Box::new(|r| crate::repositories::get_repositories(self, r)))
+            }
+            ("DELETE", ["_snapshot", repository]) => {
+                bind(r, &[("repository", repository)]);
+                ("snapshot.delete_repository", Box::new(|r| crate::repositories::delete_repository(self, r)))
+            }
+            ("DELETE", ["_snapshot", repository, snapshot]) => {
+                bind(r, &[("repository", repository), ("snapshot", snapshot)]);
+                ("snapshot.delete", Box::new(|r| crate::repositories::delete_snapshots(self, r)))
+            }
+            ("POST", ["_snapshot", repository, "_verify"]) => {
+                bind(r, &[("repository", repository)]);
+                ("snapshot.verify_repository", Box::new(|r| crate::repositories::verify_repository_action(self, r)))
+            }
+            ("POST", ["_snapshot", repository, "_cleanup"]) => {
+                bind(r, &[("repository", repository)]);
+                ("snapshot.cleanup_repository", Box::new(|r| crate::repositories::cleanup_repository(self, r)))
             }
             ("GET", ["_cluster", "pending_tasks"]) => {
                 ("cluster.pending_tasks", Box::new(|r| crate::cat_cluster::pending_tasks(self, r)))

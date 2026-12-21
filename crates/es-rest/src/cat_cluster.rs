@@ -8,19 +8,17 @@
 //   rest/action/cat/RestRepositoriesAction.java, rest/action/cat/RestSnapshotAction.java,
 //   rest/action/admin/cluster/RestPendingClusterTasksAction.java,
 //   action/admin/cluster/tasks/PendingClusterTasksResponse.java,
-//   repositories/ResolvedRepositories.java (resolve),
 //   action/admin/cluster/snapshots/get/GetSnapshotsRequest.java (validate),
-//   action/admin/cluster/snapshots/get/TransportGetSnapshotsAction.java (the missing check),
-//   repositories/RepositoryMissingException.java
+//   action/admin/cluster/snapshots/get/TransportGetSnapshotsAction.java (the missing check)
 //
 // The cat APIs over the cluster's nodes, its master, its plugins, its
 // pending cluster-state tasks and its snapshot repositories.
 //
 // The node runs alone and is its own elected master. It loads no plugins
-// (the nodes info API lists none) and cannot register a snapshot
-// repository: PUT /_snapshot/{repository} answers feature_not_supported.
-// Repository and snapshot listings are therefore truthfully empty, and a
-// named repository is missing. Cluster-state updates apply as they are
+// (the nodes info API lists none). The repositories come from the
+// registry (repositories.rs); the snapshots of a repository are listed
+// when it is empty (none) and fail otherwise, as its data is not read
+// yet. Cluster-state updates apply as they are
 // submitted, under the node's metadata lock; none waits in a queue, so
 // the pending tasks are always none (as number_of_pending_tasks in the
 // health API).
@@ -33,7 +31,6 @@ use es_index::errors::EsException;
 
 use crate::action::Node;
 use crate::cat::{build_response, cat_request, Table};
-use crate::glob::{glob_match, is_simple_match_pattern};
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
 use crate::local_node::TRANSPORT_PORT;
@@ -214,13 +211,20 @@ fn repositories_table(_: &RestRequest) -> Table {
 }
 
 /// RestRepositoriesAction: GET /_cat/repositories. Every registered
-/// repository: none.
-pub fn repositories(_node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+/// repository, in registration order.
+pub fn repositories(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     cat_request(req, repositories_table, |req| {
         let _master_timeout = req.param_as_time("master_timeout")?;
         let _local = req.param_as_bool("local", false)?;
         req.finish_prepare()?;
-        build_response(&repositories_table(req), req)
+        let mut table = repositories_table(req);
+        for (name, repo_type) in crate::repositories::repository_names(node)? {
+            table.start_row();
+            table.add_cell(name);
+            table.add_cell(repo_type);
+            table.end_row();
+        }
+        build_response(&table, req)
     })
 }
 
@@ -249,59 +253,14 @@ fn snapshots_table(_: &RestRequest) -> Table {
     table
 }
 
-/// ResolvedRepositories.ALL_PATTERN
-const ALL_PATTERN: &str = "_all";
-
-/// ResolvedRepositories.isMatchAll
-fn is_match_all(patterns: &[String]) -> bool {
-    patterns.is_empty() || (patterns.len() == 1 && (patterns[0].eq_ignore_ascii_case(ALL_PATTERN) || patterns[0] == "*"))
-}
-
-/// ResolvedRepositories.resolve over the registered repositories' names:
-/// the matching repositories, in registration order, and the concrete
-/// names that name none. A `-pattern` after a wildcard excludes.
-fn resolve_repositories<'r>(registered: &[&'r str], patterns: &[String]) -> (Vec<&'r str>, Vec<String>) {
-    if is_match_all(patterns) {
-        return (registered.to_vec(), Vec::new());
-    }
-    let mut missing = Vec::new();
-    let mut includes: Vec<&str> = Vec::new();
-    let mut excludes: Vec<&str> = Vec::new();
-    let mut seen_wildcard = false;
-    for pattern in patterns {
-        if seen_wildcard && pattern.len() > 1 && pattern.starts_with('-') {
-            excludes.push(&pattern[1..]);
-        } else {
-            if is_simple_match_pattern(pattern) {
-                seen_wildcard = true;
-            } else if !registered.contains(&pattern.as_str()) {
-                missing.push(pattern.clone());
-            }
-            includes.push(pattern);
-        }
-    }
-    let mut found: Vec<&'r str> = Vec::new();
-    for pattern in includes {
-        for &repository in registered {
-            if !found.contains(&repository)
-                && glob_match(pattern, repository)
-                && !excludes.iter().any(|e| glob_match(e, repository))
-            {
-                found.push(repository);
-            }
-        }
-    }
-    (found, missing)
-}
-
 /// RestSnapshotAction: GET /_cat/snapshots[/{repository}]. The snapshots
 /// of the matching repositories; a named repository that is not
 /// registered is missing (404).
-pub fn snapshots(_node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+pub fn snapshots(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     cat_request(req, snapshots_table, |req| {
         let _master_timeout = req.param_as_time("master_timeout")?;
         let repositories = match req.param("repository") {
-            None => vec![ALL_PATTERN.to_string()],
+            None => vec![crate::repositories::ALL_PATTERN.to_string()],
             Some(value) => split_string_by_comma(&value),
         };
         let _ignore_unavailable = req.param_as_bool("ignore_unavailable", false)?;
@@ -311,16 +270,10 @@ pub fn snapshots(_node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
         if repositories.is_empty() {
             return Err(EsException::validation(&["repositories are missing".to_string()]));
         }
-        let registered: [&str; 0] = [];
-        let (_found, missing) = resolve_repositories(&registered, &repositories);
-        if !missing.is_empty() {
-            // RepositoryMissingException(String.join(", ", missing))
-            return Err(EsException::new(
-                "repository_missing_exception",
-                format!("[{}] missing", missing.join(", ")),
-                404,
-            ));
-        }
+        let found = crate::repositories::resolve_registered(node, &repositories)?;
+        // the repositories' snapshots: an empty repository has none, one
+        // holding snapshots fails (its data is not read yet)
+        crate::repositories::ensure_no_snapshots(node, &found)?;
         build_response(&snapshots_table(req), req)
     })
 }
@@ -328,30 +281,6 @@ pub fn snapshots(_node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn strings(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn repositories_resolve_as_resolved_repositories_does() {
-        let registered = ["repo-a", "repo-b", "other"];
-        assert_eq!(resolve_repositories(&registered, &strings(&["_ALL"])), (registered.to_vec(), vec![]));
-        assert_eq!(resolve_repositories(&registered, &strings(&["*"])), (registered.to_vec(), vec![]));
-        assert_eq!(
-            resolve_repositories(&registered, &strings(&["repo-*", "-repo-b"])),
-            (vec!["repo-a"], vec![])
-        );
-        // an exclusion before any wildcard names a repository
-        assert_eq!(
-            resolve_repositories(&registered, &strings(&["-repo-b", "other"])),
-            (vec!["other"], strings(&["-repo-b"]))
-        );
-        assert_eq!(
-            resolve_repositories(&registered, &strings(&["other", "repo-*"])),
-            (vec!["other", "repo-a", "repo-b"], vec![])
-        );
-    }
 
     #[test]
     fn short_ids_take_four_characters() {

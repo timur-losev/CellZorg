@@ -25,6 +25,7 @@ pub mod legacy_templates;
 pub mod merge_policy;
 pub mod node_stats;
 pub mod recovery_state;
+pub mod repositories_metadata;
 pub mod routing;
 pub mod settings;
 pub mod shard;
