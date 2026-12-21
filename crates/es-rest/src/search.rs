@@ -40,6 +40,8 @@
 //     scroll context), search/query/QueryPhaseCollectorManager.java (forScroll: the docs after
 //     the last emitted one), action/search/FetchSearchPhase.java (getLastEmittedDocPerShard),
 //     action/search/SearchScrollAsyncAction.java (a round's reduce and response; scroll.rs)
+//   search/query/QueryPhaseCollectorManager.java (forCollapsing), action/search/ExpandSearchPhase.java
+//     (field collapsing and its group searches: collapse.rs)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -85,6 +87,7 @@ use es_index::blocks::{index_blocked_exception, BlockLevel};
 use es_index::errors::EsException;
 use es_index::routing::IndexRouting;
 use es_index::shard_metrics::ShardMetrics;
+use es_index::stats::JavaHashMap;
 use es_index::settings::{search_limit, INDEX_MAX_RESULT_WINDOW, INDEX_MAX_TERMS_COUNT};
 use es_data::json::{JVal, Node as JNode};
 use es_data::synthetic::{SegmentColumns, SynthError, SyntheticSource};
@@ -145,6 +148,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "min_score",
     "stats",
     "highlight",
+    "collapse",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -640,6 +644,8 @@ struct Translated {
     /// the slice, what it hashes, and whether it may give whole shards to
     /// a slice (SliceBuilder.optimizeByShard)
     slice: Option<(crate::slice::SliceSpec, crate::slice::Hashing, bool)>,
+    /// CollapseBuilder.build on the index (CollapseContext)
+    collapse: Option<crate::collapse::CollapsePlan>,
 }
 
 /// One inner hits definition as an index runs it
@@ -1089,8 +1095,8 @@ impl ShardRequest {
             }
         }
         if self.scroll {
-            // SearchSourceBuilder.validate in a scroll context (rescore and
-            // collapse fail earlier here, as not supported)
+            // SearchSourceBuilder.validate in a scroll context (rescore
+            // fails earlier here, as not supported)
             if self.track_total_hits_up_to.is_some_and(|t| t != TRACK_TOTAL_HITS_ACCURATE) {
                 errors.push("disabling [track_total_hits] is not allowed in a scroll context".to_string());
             }
@@ -1102,6 +1108,9 @@ impl ShardRequest {
             }
             if parsed.search_after.as_ref().is_some_and(|a| !a.is_empty()) {
                 errors.push("[search_after] cannot be used in a scroll context".to_string());
+            }
+            if parsed.collapse.is_some() {
+                errors.push("cannot use `collapse` in a scroll context".to_string());
             }
         }
         // a point in time search is never served here
@@ -1172,6 +1181,13 @@ impl ShardRequest {
         }
         // SearchService.parseSource: the sort, then the search_after values
         let sort = sort::build(&parsed.sort, mapping.as_deref(), &target.name, &uuid)?;
+        // SearchAfterBuilder.buildFieldDoc: once the values match the sort
+        // in number, a collapse sorts on its field alone
+        if let (Some(values), Some(spec), Some(s)) = (&parsed.search_after, &parsed.collapse, &sort) {
+            if let (Some(field), true) = (&spec.field, s.fields.len() == values.len()) {
+                crate::collapse::check_search_after(s, field)?;
+            }
+        }
         let search_after = match &parsed.search_after {
             Some(values) => Some(ShardSort::after_values(sort.as_ref(), values)?),
             None => None,
@@ -1199,6 +1215,11 @@ impl ShardRequest {
         if let Some(slice) = &parsed.slice {
             slice.rebuilt()?;
         }
+        // CollapseBuilder.build
+        let collapse = match &parsed.collapse {
+            Some(spec) if self.is_search => Some(crate::collapse::build(spec, mapping.as_deref(), &target.name)?),
+            _ => None,
+        };
         // DefaultSearchContext.preProcess (a count asks for no hits)
         let max_result_window = kinds.limits.max_result_window;
         let result_window = parsed.from + parsed.size;
@@ -1300,6 +1321,7 @@ impl ShardRequest {
             knn_in_query: query_knn.len(),
             suggest_only: parsed.suggest_only,
             knn_exact,
+            collapse,
         })
     }
 
@@ -1354,8 +1376,11 @@ impl ShardRequest {
 struct ShardResult {
     total: usize,
     hits: Vec<Hit>,
-    /// a sorted request's hits, with their sort values
+    /// a sorted request's hits, with their sort values (a collapse's: the
+    /// best doc of each group)
     sorted: Vec<SortedHit>,
+    /// a collapse's group values, one per sorted hit
+    groups: Vec<crate::collapse::GroupKey>,
     /// a sorted request's best score over all matches (track_scores)
     max_score: Option<f32>,
     aggs: Option<Vec<ShardAgg>>,
@@ -1602,6 +1627,8 @@ impl Node {
         let unsupported = params.check_supported(if is_search { "_search" } else { "_count" }).err();
         // the opening search's request, which each round runs again
         let mut stored_params = matches!(phase, ScrollPhase::Open(_)).then(|| params.clone());
+        // what a collapse's group searches copy (ExpandSearchPhase)
+        let outer_params = params.clone();
         let (mut request, stored_errors) = ShardRequest::of(&params, index.as_deref(), is_search, is_scroll);
         // a scroll round's request takes no typed_keys (it is not one of
         // RestSearchScrollAction's response parameters)
@@ -1639,7 +1666,7 @@ impl Node {
         // later, on the shards; the usage collected before it counts); the
         // node's own searches (an origin) do not come through the REST
         // layer
-        if is_search && !request.body.is_empty() && req.origin.is_none() && !continuing {
+        if is_search && !request.body.is_empty() && req.origin.is_none() && !continuing && !outer_params.internal {
             self.search_usage.update_usage(&usage);
         }
         if is_search && !continuing {
@@ -1894,6 +1921,7 @@ impl Node {
             let (query, named) = translated.shard_queries(&mut reader, &knn_hits, s, (slots[s], num_shards))?;
             let query = &query;
             let (mut hits, mut sorted, mut max_score) = (Vec::new(), Vec::new(), None);
+            let mut groups = Vec::new();
             let mut terminated_early = None;
             let (total, aggs);
             if translated.suggest_only {
@@ -1902,11 +1930,14 @@ impl Node {
             } else if !translated.limits.none() {
                 // QueryPhaseCollector: the documents min_score keeps, up to
                 // terminate_after
+                let collapsing = is_search && size > 0 && translated.collapse.is_some();
                 let shape = Shape {
                     size_zero: size == 0 || !is_search,
-                    up_to: if is_search { up_to } else { TRACK_TOTAL_HITS_ACCURATE },
+                    // a collapse (with hits to return) counts every collected doc
+                    up_to: if is_search && !collapsing { up_to } else { TRACK_TOTAL_HITS_ACCURATE },
                     aggs: !specs.is_empty(),
                     by_score: translated.sort.as_ref().is_none_or(|s| s.score_index() == Some(0)),
+                    complete: collapsing,
                 };
                 let collected =
                     crate::query_phase::collect(&mut reader, query, ES_DEFAULT_SIMILARITY, translated.limits, shape)?;
@@ -1935,7 +1966,11 @@ impl Node {
                         all.extend(docs.iter().map(|&(doc, score)| Hit { doc: leaf.doc_base + doc, score }));
                     }
                     all.sort_by(|a, b| b.score.partial_cmp(&a.score).expect("finite scores").then(a.doc.cmp(&b.doc)));
+                    let fd = metrics[s].as_ref().map(|m| &m.field_data);
                     match &translated.sort {
+                        _ if translated.collapse.is_some() => {
+                            (sorted, groups, max_score) = collapse_top(&mut reader, translated, &all, fd, s, from + size)?;
+                        }
                         Some(sort) => {
                             sort.check_missing()?;
                             max_score = all.first().map(|h| h.score);
@@ -1973,6 +2008,11 @@ impl Node {
                 };
                 if is_search && from + size > 0 {
                     match &translated.sort {
+                        _ if translated.collapse.is_some() => {
+                            let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
+                            let fd = metrics[s].as_ref().map(|m| &m.field_data);
+                            (sorted, groups, max_score) = collapse_top(&mut reader, translated, &all, fd, s, from + size)?;
+                        }
                         Some(sort) => {
                             // the comparators exist once the top-docs collector does
                             sort.check_missing()?;
@@ -2009,7 +2049,7 @@ impl Node {
                 Some(s) => s.execute(&mut reader)?,
                 None => Vec::new(),
             };
-            Ok(ShardResult { total, hits, sorted, max_score, aggs, reader, named: named_scores, terminated_early, suggest })
+            Ok(ShardResult { total, hits, sorted, groups, max_score, aggs, reader, named: named_scores, terminated_early, suggest })
         };
         // a shard whose query phase fails (a value its sort or aggregation
         // cannot convert, say) is a shard failure beside the others
@@ -2097,7 +2137,48 @@ impl Node {
         // FetchSearchPhase.getLastEmittedDocPerShard: each shard's last doc
         // in the returned window
         let mut emitted: Vec<Option<LastEmitted>> = vec![None; shards.len()];
-        let (window, max_score) = if !sorts.is_empty() {
+        let collapse_plan = shards.first().and_then(|&(_, t)| tr(t).collapse.as_ref());
+        let relevance = ShardSort::relevance();
+        let (window, max_score) = if collapse_plan.is_some() {
+            // TopFieldGroups.merge (relevance when the request does not
+            // sort), then getHits: a sort on the score alone is no sort by
+            // field (the hit's score is the group doc's)
+            let sorts: Vec<&ShardSort> = shards.iter().map(|&(_, t)| tr(t).sort.as_ref().unwrap_or(&relevance)).collect();
+            let mut keys: HashMap<(usize, i32), crate::collapse::GroupKey> = HashMap::new();
+            let shard_hits: Vec<Vec<SortedHit>> = results
+                .iter_mut()
+                .enumerate()
+                .map(|(i, r)| {
+                    for (h, k) in r.sorted.iter().zip(std::mem::take(&mut r.groups)) {
+                        keys.insert((i, h.doc), k);
+                    }
+                    std::mem::take(&mut r.sorted)
+                })
+                .collect();
+            let merged = sort::merge_all(&sorts, shard_hits)?;
+            let merged = crate::collapse::dedup_window(merged, |i, h| keys[&(i, h.doc)].clone(), from, size);
+            let formats = sorts.last().expect("a shard");
+            let by_field = !(sorts[0].fields.len() == 1 && sorts[0].fields[0].ty == sort::SortType::Score);
+            let score_index = sorts[0].score_index();
+            let track_scores = tr(shards[0].1).track_scores;
+            let window: Vec<WindowHit> = merged
+                .into_iter()
+                .map(|(shard, h)| {
+                    let score = match score_index {
+                        Some(j) => match h.values[j] {
+                            SortValue::Float(f) => Some(f),
+                            _ => None,
+                        },
+                        None => track_scores.then_some(h.score),
+                    };
+                    let sort = if by_field { Some(sort::render(&h.values, formats)?) } else { None };
+                    Ok(WindowHit { shard, doc: h.doc, score, sort })
+                })
+                .collect::<Result<_, EsException>>()?;
+            // the shards' max scores (none without hits to collect)
+            let max_score = if size == 0 { None } else { results.iter().filter_map(|r| r.max_score).reduce(f32::max) };
+            (window, max_score)
+        } else if !sorts.is_empty() {
             // mergeTopDocs by the sort values, then getHits: the score is
             // the _score entry's value, else the query's with track_scores
             let track_scores = tr(shards[0].1).track_scores;
@@ -2164,6 +2245,18 @@ impl Node {
             (window, max_score)
         };
 
+        // FetchContext.docValuesContext: a collapse fetches the doc values
+        // of its field (unless they are asked for by that name)
+        let docvalue_fields = match collapse_plan {
+            Some(plan) => {
+                let mut fields = docvalue_fields.unwrap_or_default();
+                if !fields.iter().any(|f| f.field == plan.field) {
+                    fields.push(FieldAndFormat { field: plan.field.clone(), format: None, include_unmapped: None });
+                }
+                Some(fields)
+            }
+            None => docvalue_fields,
+        };
         // the fetch phase: the window's stored _id / _routing / _source,
         // the _ignored doc values and the requested fields
         let mut stored: HashMap<(usize, usize), LeafFetch> = HashMap::new();
@@ -2266,6 +2359,36 @@ impl Node {
             }
         }
         let option_hits = hit_json.split_off(window_len);
+
+        // ExpandSearchPhase: each hit's group searched once per inner hits
+        // definition, the hits set as the hit's inner hits
+        if let Some(plan) = collapse_plan.filter(|p| !p.inner_hits.is_empty() && !hit_json.is_empty()) {
+            if pit_run.is_some() {
+                return Err(EsException::not_supported(
+                    "the [inner_hits] of a [collapse] over a point in time are not supported yet",
+                ));
+            }
+            let query = original_query(&request)?;
+            for hit in hit_json.iter_mut() {
+                // SearchHit.field(collapse field).getValue()
+                let value = serde_json::from_str::<Value>(hit)
+                    .ok()
+                    .and_then(|h| h.get("fields")?.get(&plan.field)?.get(0).cloned());
+                let mut by_name: JavaHashMap<String> = JavaHashMap::with_expected_size(plan.inner_hits.len());
+                for o in &plan.inner_hits {
+                    let body = crate::collapse::group_body(&plan.field, value.as_ref(), query.as_deref(), o);
+                    let params = crate::search_params::group_search_params(&outer_params, body.into_bytes())?;
+                    let group = self.run_search(req, true, index.clone(), params, Instant::now(), ScrollPhase::None)?;
+                    let hits = crate::collapse::members(&group.body)
+                        .into_iter()
+                        .find(|(k, _, _)| k == "hits")
+                        .map(|(_, _, v)| group.body[v].to_string())
+                        .expect("a search response's hits");
+                    by_name.put(o.name.as_deref().expect("a named definition"), format!(r#"{{"hits":{hits}}}"#));
+                }
+                *hit = crate::collapse::set_inner_hits(hit, &by_name);
+            }
+        }
 
         // the scroll's contexts keep the readers and the last emitted docs
         let take_reader = |r: &mut ShardResult| std::mem::replace(&mut r.reader, IndexReader { leaves: Vec::new(), keep_alive: None });
@@ -3170,6 +3293,8 @@ struct Parsed {
     suggest: Option<crate::suggest::SuggestSection>,
     /// the slice section (SliceBuilder)
     slice: Option<crate::slice::SliceSpec>,
+    /// the collapse section (CollapseBuilder)
+    collapse: Option<crate::collapse::CollapseSpec>,
 }
 
 /// The URL parameters applied on top of the body's.
@@ -3210,6 +3335,7 @@ fn parse_request(
     let mut highlight = None;
     let mut suggest = None;
     let mut slice = None;
+    let mut collapse = None;
     let mut has_aggs = false;
     let mut pit_given = false;
     if !body.is_empty() {
@@ -3279,6 +3405,7 @@ fn parse_request(
                 "highlight" => highlight = Some(crate::highlight::parse(node)?),
                 "suggest" => suggest = Some(crate::suggest::parse(node)?),
                 "slice" => slice = Some(crate::slice::parse(node)?),
+                "collapse" => collapse = Some(crate::collapse::parse(node)?),
                 // PointInTimeBuilder.fromXContent (its id is read when the
                 // search resolves its shards)
                 "pit" => {
@@ -3393,7 +3520,56 @@ fn parse_request(
         highlight,
         suggest,
         slice,
+        collapse,
     })
+}
+
+/// SearchSourceBuilder.query() as the request gives it: the URL's `q`
+/// (a query_string query) or the body's query, as JSON.
+fn original_query(request: &ShardRequest) -> Result<Option<String>, EsException> {
+    if let Some(q) = &request.q {
+        return Ok(Some(serde_json::json!({ "query_string": q }).to_string()));
+    }
+    if request.body.is_empty() {
+        return Ok(None);
+    }
+    let root = body_node(&request.body).map_err(dsl_exception)?;
+    let JVal::Obj(fields) = &root.val else { return Ok(None) };
+    Ok(fields.iter().find(|(k, _)| k == "query").map(|(_, node)| {
+        let mut out = String::new();
+        crate::retriever::write(node, &mut out);
+        out
+    }))
+}
+
+/// forCollapsing over a shard's collected docs (`all`, best score first):
+/// the best doc of each of the best `top_n` groups with its group value,
+/// and the shard's max score (relevance: the best group's; a sort: the
+/// best of every doc with track_scores, none without).
+fn collapse_top(
+    reader: &mut IndexReader,
+    translated: &Translated,
+    all: &[Hit],
+    field_data: Option<&es_index::fielddata::FieldDataCache>,
+    shard: usize,
+    top_n: usize,
+) -> Result<(Vec<SortedHit>, Vec<crate::collapse::GroupKey>, Option<f32>), EsException> {
+    let plan = translated.collapse.as_ref().expect("a collapse");
+    let relevance = ShardSort::relevance();
+    let sort = translated.sort.as_ref().unwrap_or(&relevance);
+    sort.check_missing()?;
+    let docs = sort.top_docs(reader, field_data, all, None, None, shard, usize::MAX)?;
+    let mut selector = crate::collapse::GroupSelector::new(plan);
+    let reader = &*reader;
+    let after = translated.search_after.as_deref();
+    let top = crate::collapse::top_groups(sort, docs, &mut |doc| selector.key(reader, doc), after, top_n)?;
+    let max_score = match &translated.sort {
+        None => top.first().map(|(h, _)| h.score),
+        Some(_) if translated.track_scores => all.iter().map(|h| h.score).reduce(f32::max),
+        Some(_) => None,
+    };
+    let (hits, keys) = top.into_iter().unzip();
+    Ok((hits, keys, max_score))
 }
 
 /// The body's query (or a retriever's): a knn query as the whole query,
@@ -3470,6 +3646,12 @@ fn track_section_usage(key: &str, node: &JNode, usage: &mut SearchUsage) {
             }
         }
         ("query" | "retriever" | "search_after" | "knn", _) => usage.track_section_usage(key),
+        // a collapse with its field
+        ("collapse", JVal::Obj(fields)) => {
+            if fields.iter().any(|(k, _)| k == "field") {
+                usage.track_section_usage(key)
+            }
+        }
         ("aggs" | "aggregations", JVal::Obj(fields)) => {
             if !fields.is_empty() {
                 usage.track_section_usage("aggs")

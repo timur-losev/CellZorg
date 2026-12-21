@@ -92,6 +92,9 @@ pub struct SearchParams {
     /// SearchRequest.allowPartialSearchResults, when the URL sets it (the
     /// cluster's default, true, otherwise)
     pub allow_partial_search_results: Option<bool>,
+    /// a search the node runs itself (a collapse's group searches): not
+    /// one the REST layer parsed, its usage not counted
+    pub internal: bool,
 }
 
 impl SearchParams {
@@ -498,6 +501,34 @@ fn body_track_total_hits(v: &Node) -> Result<i32, EsException> {
 
 /// RestCountAction.prepareRequest up to the unconsumed-parameter check.
 /// With a body the query comes from it and `q` is not read at all.
+/// ExpandSearchPhase's group search: `new SearchRequest(searchRequest)`
+/// with a source of its own. The request's options carry over (indices
+/// options, routing, partial results, the pre-filter size, the request
+/// cache) and so do the response parameters the hits render with
+/// (rest_total_hits_as_int, include_named_queries_score); the source's,
+/// and the URL's that RestSearchAction set on the source, do not.
+pub fn group_search_params(outer: &SearchParams, body: Vec<u8>) -> Result<SearchParams, EsException> {
+    let keys = body_source_and_fields(&body)?;
+    Ok(SearchParams {
+        body,
+        fetch_source: keys.source,
+        fetch_fields: keys.fields,
+        track_total_hits_up_to: keys.track_total_hits,
+        stored_fields: keys.stored_fields,
+        docvalue_fields: keys.docvalue_fields,
+        total_hits_as_int: outer.total_hits_as_int,
+        routing: outer.routing.clone(),
+        search_type_param: outer.search_type_param,
+        indices_options: outer.indices_options,
+        named_queries_score: outer.named_queries_score,
+        request_cache: outer.request_cache,
+        pre_filter_shard_size: outer.pre_filter_shard_size,
+        allow_partial_search_results: outer.allow_partial_search_results,
+        internal: true,
+        ..SearchParams::default()
+    })
+}
+
 pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException> {
     let mut p = SearchParams::default();
     req.param("index");

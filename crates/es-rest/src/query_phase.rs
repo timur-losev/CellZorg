@@ -85,6 +85,9 @@ pub(crate) struct Shape {
     pub aggs: bool,
     /// no sort, or one whose first field is the score
     pub by_score: bool,
+    /// the top-docs collector needs every doc (a collapse's
+    /// SinglePassGroupingCollector: ScoreMode.COMPLETE, no pruning)
+    pub complete: bool,
 }
 
 /// A shard's collection.
@@ -188,7 +191,7 @@ pub(crate) fn collect(
             // IndexSearcher.rewrite, multi-term queries expanded over the
             // reader (a failure fails the search that follows)
             let rewritten = core_codec_lucene::search::searcher_rewrite(reader, query).unwrap_or_else(|_| rewrite(query));
-            let threshold = if shape.by_score && has_inf_max_score(&rewritten) {
+            let threshold = if shape.complete || (shape.by_score && has_inf_max_score(&rewritten)) {
                 TRACK_TOTAL_HITS_ACCURATE
             } else if shape.up_to == TRACK_TOTAL_HITS_DISABLED {
                 1

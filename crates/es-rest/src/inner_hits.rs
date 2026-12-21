@@ -52,6 +52,11 @@ pub struct InnerHitOptions {
     /// an array (a single object given as one)
     pub fields: Option<Value>,
     pub source: Option<Value>,
+    /// a collapse's inner hits only (ExpandSearchPhase): the sort, the
+    /// highlight and the inner collapse's field, as given
+    pub sort: Option<Value>,
+    pub highlight: Option<Value>,
+    pub collapse: Option<String>,
 }
 
 impl Default for InnerHitOptions {
@@ -69,6 +74,9 @@ impl Default for InnerHitOptions {
             docvalue_fields: None,
             fields: None,
             source: None,
+            sort: None,
+            highlight: None,
+            collapse: None,
         }
     }
 }

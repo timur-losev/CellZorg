@@ -23,8 +23,8 @@
 // - `standard`: its query, under a bool query whose filter clauses are its
 //   `filter` queries when it has filters or a min_score (the query, if
 //   any, as the bool's must clause); then its search_after,
-//   terminate_after, sort and min_score into the source. Its `_name` is
-//   only used by compound retrievers.
+//   terminate_after, sort, min_score and collapse into the source. Its
+//   `_name` is only used by compound retrievers.
 // - `knn`: one knn section entry (field, query_vector, k, num_candidates,
 //   visit_percentage, similarity, rescore_vector), its filters and its
 //   `_name`; built with the retriever's k as the size (k is required). A
@@ -35,7 +35,7 @@
 // numbers as given, and the rest of the search reads that body.
 //
 // Not served, each an explicit error: the `rescorer` and `diversify`
-// retrievers, `collapse` (not served at all yet), the knn retriever's
+// retrievers, the knn retriever's
 // query_vector_builder and rescore_vector. Retrievers registered only by
 // x-pack plugins (rrf, linear, ...) cannot be listed from this repository's
 // sources: they answer as unknown, as the query names do.
@@ -72,6 +72,7 @@ pub(crate) struct Standard<'a> {
     /// the value, when it is not DEFAULT_TERMINATE_AFTER
     terminate_after: Option<&'a JNode>,
     sort: Option<&'a JNode>,
+    collapse: Option<&'a JNode>,
 }
 
 pub(crate) struct Knn<'a> {
@@ -220,7 +221,8 @@ fn parse_standard<'a>(object: &'a JNode, check: Option<QueryCheck>) -> Result<St
                 s.sort = Some(v);
             }
             "collapse" => {
-                return Err(EsException::not_supported("[collapse] of the [standard] retriever is not supported yet"));
+                crate::collapse::parse(v).map_err(wrap)?;
+                s.collapse = Some(v);
             }
             "_name" => {}
             "min_score" => {
@@ -249,7 +251,7 @@ fn parse_knn<'a>(object: &'a JNode, check: Option<QueryCheck>) -> Result<Knn<'a>
 }
 
 /// JSON text of a value, its numbers as given.
-fn write(n: &JNode, out: &mut String) {
+pub(crate) fn write(n: &JNode, out: &mut String) {
     match &n.val {
         JVal::Null => out.push_str("null"),
         JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -322,6 +324,7 @@ fn extracted(retriever: &Retriever) -> Vec<(&'static str, String)> {
                 ("terminate_after", s.terminate_after),
                 ("sort", s.sort),
                 ("min_score", s.min_score),
+                ("collapse", s.collapse),
             ] {
                 if let Some(node) = node {
                     let mut text = String::new();

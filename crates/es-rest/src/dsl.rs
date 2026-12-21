@@ -1173,6 +1173,10 @@ enum ValueType {
     Value,
     /// declareStringArray
     StringArray,
+    /// declareObject, declareField(.., OBJECT)
+    Object,
+    /// declareField(.., OBJECT_ARRAY)
+    ObjectArray,
 }
 
 /// ObjectParser.parseSub: a value of a type the field does not take fails
@@ -1185,6 +1189,8 @@ fn check_value_type(parser: &str, field: &str, ty: ValueType, v: &Value) -> Resu
         ValueType::Boolean => matches!(v, Value::Bool(_) | Value::String(_)),
         ValueType::Value => matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null),
         ValueType::StringArray => matches!(v, Value::Array(_) | Value::String(_)),
+        ValueType::Object => matches!(v, Value::Object(_)),
+        ValueType::ObjectArray => matches!(v, Value::Object(_) | Value::Array(_)),
     };
     if takes {
         return Ok(());
@@ -1903,17 +1909,34 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
 /// serves read here, the fetch options kept for the search to parse
 /// (their parsers read located nodes), the others refused.
 pub(crate) fn parse_inner_hit_builder(v: &Value) -> Result<crate::inner_hits::InnerHitOptions, DslError> {
-    const SERVED: &[&str] = &[
+    parse_inner_hit_builder_in(v, false)
+}
+
+/// InnerHitBuilder.fromXContent for a collapse's inner hits
+/// (ExpandSearchPhase), whose group searches also serve its sort,
+/// highlight and inner collapse: kept as given, the sort and highlight
+/// parsed by the caller.
+pub(crate) fn parse_expand_inner_hit_builder(v: &Value) -> Result<crate::inner_hits::InnerHitOptions, DslError> {
+    parse_inner_hit_builder_in(v, true)
+}
+
+fn parse_inner_hit_builder_in(v: &Value, expand: bool) -> Result<crate::inner_hits::InnerHitOptions, DslError> {
+    const BASE: &[&str] = &[
         "name", "ignore_unmapped", "from", "size", "explain", "version", "seq_no_primary_term", "track_scores",
         "stored_fields", "docvalue_fields", "fields", "_source",
     ];
-    const UNSERVED: &[&str] = &["script_fields", "sort", "highlight", "collapse"];
+    const EXPANDED: &[&str] = &[
+        "name", "ignore_unmapped", "from", "size", "explain", "version", "seq_no_primary_term", "track_scores",
+        "stored_fields", "docvalue_fields", "fields", "_source", "sort", "highlight", "collapse",
+    ];
+    let (served, unserved): (&[&str], &[&str]) =
+        if expand { (EXPANDED, &["script_fields"]) } else { (BASE, &["script_fields", "sort", "highlight", "collapse"]) };
     const P: &str = "inner_hits";
     let obj = v.as_object().expect("an object");
     let mut o = crate::inner_hits::InnerHitOptions::default();
     for (key, v) in obj {
-        if !SERVED.contains(&key.as_str()) {
-            check_keys(P, &serde_json::Map::from_iter([(key.clone(), v.clone())]), KeyStyle::ObjectParser, SERVED, UNSERVED)?;
+        if !served.contains(&key.as_str()) {
+            check_keys(P, &serde_json::Map::from_iter([(key.clone(), v.clone())]), KeyStyle::ObjectParser, served, unserved)?;
         }
         let field = |e: DslError| failed_to_parse_field(P, key, e);
         let int = |v: &Value| -> Result<i32, DslError> {
@@ -1980,6 +2003,28 @@ pub(crate) fn parse_inner_hit_builder(v: &Value) -> Result<crate::inner_hits::In
                     ));
                 }
                 o.source = Some(v.clone());
+            }
+            // declareField(.., OBJECT_ARRAY): SortBuilder.fromXContent
+            "sort" => {
+                check_value_type(P, key, ValueType::ObjectArray, v)?;
+                o.sort = Some(v.clone());
+            }
+            "highlight" => {
+                check_value_type(P, key, ValueType::Object, v)?;
+                o.highlight = Some(v.clone());
+            }
+            // the inner collapse: an object holding a `field` string and
+            // nothing else
+            "collapse" => {
+                check_value_type(P, key, ValueType::Object, v)?;
+                let inner = match v.as_object() {
+                    Some(m) if m.len() == 1 => m.get("field").and_then(Value::as_str),
+                    _ => None,
+                };
+                match inner {
+                    Some(f) => o.collapse = Some(f.to_string()),
+                    None => return Err(field(err("parsing_exception", "Invalid token in the inner collapse"))),
+                }
             }
             _ => unreachable!("checked"),
         }

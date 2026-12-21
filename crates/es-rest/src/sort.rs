@@ -758,6 +758,11 @@ impl SortField {
     fn name_text(&self) -> &str {
         self.name.as_deref().unwrap_or("null")
     }
+
+    /// SortField.getField(): the field's name (None for _score and _doc)
+    pub fn field_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
 }
 
 /// A shard's sort (SortAndFormats).
@@ -1485,6 +1490,18 @@ impl SortField {
 }
 
 impl ShardSort {
+    /// Sort.RELEVANCE: the score, best first (what a collapse groups by
+    /// when the request does not sort).
+    pub fn relevance() -> ShardSort {
+        ShardSort { fields: vec![SortField::score(false)] }
+    }
+
+    /// The comparators over two docs' values, in sort order (Less: `a`
+    /// comes first).
+    pub fn compare(&self, a: &[SortValue], b: &[SortValue]) -> Ordering {
+        compare_all(&self.merge_fields(), a, b)
+    }
+
     fn merge_fields(&self) -> Vec<MergeField> {
         self.fields.iter().map(|f| MergeField { ty: f.ty, reverse: f.reverse, missing_last: f.missing_last }).collect()
     }
@@ -1689,7 +1706,14 @@ fn parse_long_format(format: &ValueFormat, text: &str) -> Result<i64, EsExceptio
 /// shards' sorted hits (one list per shard, in shard order, with each
 /// shard's sort) in merged order (ties: shard index, then doc), `from`
 /// skipped, `size` kept. Returns (shard index, hit).
-pub fn merge(sorts: &[&ShardSort], mut hits: Vec<Vec<SortedHit>>, from: usize, size: usize) -> Result<Vec<(usize, SortedHit)>, EsException> {
+pub fn merge(sorts: &[&ShardSort], hits: Vec<Vec<SortedHit>>, from: usize, size: usize) -> Result<Vec<(usize, SortedHit)>, EsException> {
+    Ok(merge_all(sorts, hits)?.into_iter().skip(from).take(size).collect())
+}
+
+/// TopDocs.merge's order over every shard hit (the comparators of the
+/// first shard with hits, then the shard, then the doc): what
+/// TopFieldGroups.merge walks for a collapse.
+pub fn merge_all(sorts: &[&ShardSort], mut hits: Vec<Vec<SortedHit>>) -> Result<Vec<(usize, SortedHit)>, EsException> {
     let non_empty: Vec<usize> = (0..hits.len()).filter(|&s| !hits[s].is_empty()).collect();
     let Some(&first) = non_empty.first() else {
         return Ok(Vec::new());
@@ -1762,7 +1786,7 @@ pub fn merge(sorts: &[&ShardSort], mut hits: Vec<Vec<SortedHit>>, from: usize, s
     let mut all: Vec<(usize, SortedHit)> =
         hits.into_iter().enumerate().flat_map(|(s, shard_hits)| shard_hits.into_iter().map(move |h| (s, h))).collect();
     all.sort_by(|(sa, a), (sb, b)| compare_all(&fields, &a.values, &b.values).then(sa.cmp(sb)).then(a.doc.cmp(&b.doc)));
-    Ok(all.into_iter().skip(from).take(size).collect())
+    Ok(all)
 }
 
 /// A float in a JSON response: non-finite values as strings.
