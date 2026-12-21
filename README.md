@@ -23,13 +23,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 *Last updated 2026-12-21, at commit 3cdb05c (YAML run 116), with the health report API (the server's and the modules' health indicators).*
 
-*Since then: snapshot repositories, in progress.*
+*Since then: snapshot repositories (6a5a8c7).*
 
 | Measure | Value |
 |---|---|
 | Elasticsearch YAML REST tests passed | **1,773 of 2,595 (68.3%)**, run on 49ebd7f against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 8 crates, about 206,000 lines of Rust |
+| Code | 8 crates, about 207,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -166,7 +166,8 @@ A single node with one copy of each shard (primaries only).
 | Analysis | Partial | custom analyzers and normalizers from index settings (`index.analysis.*`) with the tokenizers standard, keyword, whitespace, letter, ngram and edge_ngram (with `token_chars`) and the token filters lowercase, uppercase, asciifolding, stop, trim, edge_ngram, ngram, reverse, porter_stem, keyword_marker and shingle (which turns graph queries off as in Elasticsearch); the built-in analyzers and the english analyzer; `index.max_ngram_diff` and `index.max_shingle_diff`; `default`, `default_search` and `default_search_quoted`; keyword normalizers (indexing, queries, `fields`, synthetic source); the `_analyze` API (also with `explain`); the synonym and synonym_graph filters with inline rules (Solr and WordNet formats) or rules from synonym sets; the synonyms management APIs (sets and rules in the `.synonyms` system index), with the reload of the search analyzers that use a set when it changes, and `_reload_search_analyzers`. Missing: char filters, the other filters and tokenizers, the other language analyzers, synonym filters that read synonym files |
 | Cluster APIs | Partial | `GET /`, cluster health, cluster state, nodes info, node statistics (indices at every level, OS, process, file system, allocations; no JVM, thread pool or transport figures), cluster statistics (`_cluster/stats`: shards, documents, store, segments, mapping, analysis and index version statistics, dense vector telemetry, search usage telemetry, the node figures this node can report), desired nodes, cluster allocation explain (the server's allocation deciders over this node's routing; the disk watermarks are node settings), the health report (the server's and the modules' indicators; x-pack indicators absent), cluster settings (the settings this node applies; others answer an explicit error), feature state reset (the server's features). No transport, no second node (M2) |
 | Cat APIs | Partial | the text tables and their options (`h`, `s`, `v`, `help`, `bytes`, `time`, `format`): aliases, count, health, templates, component templates, indices, shards, segments, master, node attributes, plugins, pending tasks, repositories, snapshots, recovery, allocation, field data. Missing: nodes, thread pools, circuit breakers, tasks |
-| Not started | | scripting (Painless), ingest, snapshots, security, ILM, ES\|QL, SQL |
+| Snapshots | Started | repositories: `path.repo` and the shared file system type; registering (with verification), listing, verifying, cleaning up and removing repositories, the snapshots of an empty repository, and the cat, node statistics and health views of them. Missing: creating, listing, restoring and deleting snapshots (the blob store repository format), the other repository types |
+| Not started | | scripting (Painless), ingest, security, ILM, ES\|QL, SQL |
 
 Anything not implemented answers with an explicit error (`feature_not_supported`,
 HTTP 400), never with a fake success. Known differences from Elasticsearch are
@@ -174,19 +175,17 @@ listed in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Next up
 
-1. Snapshot repositories: registering, listing, verifying and removing
-   shared file system repositories (`path.repo`).
-2. Snapshots: creating, listing, restoring and deleting them in the
+1. Snapshots: creating, listing, restoring and deleting them in the
    blob store repository format.
-3. The desired balance and cluster reroute APIs.
-4. Rescore (the `rescore` section and the rescorer retriever).
-5. The shard request cache.
-6. The remaining cat APIs (nodes, thread pools, circuit breakers,
+2. The desired balance and cluster reroute APIs.
+3. Rescore (the `rescore` section and the rescorer retriever).
+4. The shard request cache.
+5. The remaining cat APIs (nodes, thread pools, circuit breakers,
    tasks), as far as this node can report them truthfully.
-7. Passthrough aliases in the remaining queries and aggregations.
-8. HNSW graphs: writing and searching segments of more than 1,042
+6. Passthrough aliases in the remaining queries and aggregations.
+7. HNSW graphs: writing and searching segments of more than 1,042
    vectors.
-9. The columnar and logsdb_columnar index modes (about 110 failing YAML
+8. The columnar and logsdb_columnar index modes (about 110 failing YAML
    tests). They need the ColumNAR doc-values codec (`libs/columnar`,
    about 18,000 lines of Java), a port of its own. The logsdb mode is
    done.
