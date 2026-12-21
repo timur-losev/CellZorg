@@ -26,6 +26,7 @@ pub mod merge_policy;
 pub mod node_stats;
 pub mod recovery_state;
 pub mod repositories_metadata;
+pub mod repository_data;
 pub mod routing;
 pub mod settings;
 pub mod shard;

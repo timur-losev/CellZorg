@@ -38,10 +38,10 @@
 //
 // Snapshot repositories: registering, listing, verifying, cleaning up and
 // removing them. The node implements the shared file system type ("fs"),
-// rooted under path.repo. A repository's data (the index-N blobs a snapshot
-// writes) is not read yet: a repository that holds any is reported with an
-// explicit error wherever its data is needed, so an empty repository is
-// the only one this node works with (DIVERGENCES D-0062).
+// rooted under path.repo. A repository's root (its latest index-N blob,
+// repository_data.rs) is read; its snapshots are not yet: deleting or
+// listing them, and a cleanup with anything to remove, answer
+// feature_not_supported (DIVERGENCES D-0062).
 //
 // The repositories a cluster state lists are instantiated per request from
 // their metadata (Elasticsearch keeps live instances per cluster state).
@@ -62,7 +62,8 @@ use es_codec::index_metadata::SettingValue;
 use es_codec::settings_tree::flatten;
 use es_index::byte_size::{parse_bytes_size_value, ByteSizeValue, Unit};
 use es_index::errors::{repository, repository_missing, repository_verification, EsException};
-use es_index::repositories_metadata::{RepositoryMetadata, RepositorySettings, EMPTY_REPO_GEN, MISSING_UUID, UNKNOWN_REPO_GEN};
+use es_index::repositories_metadata::{RepositoryMetadata, RepositorySettings, EMPTY_REPO_GEN, UNKNOWN_REPO_GEN};
+use es_index::repository_data::RepositoryData;
 use es_index::settings::{parse_bool_setting, parse_int_setting};
 use es_index::stats::XContentBuilder;
 use es_index::uuids::random_base64_uuid;
@@ -99,11 +100,6 @@ pub(crate) struct FsRepository {
     read_only: bool,
 }
 
-/// RepositoryData as far as this node reads it: its generation and uuid.
-struct RepositoryData {
-    gen_id: i64,
-    uuid: String,
-}
 
 /// RepositoriesService.isReadOnly: Settings.getAsBoolean("readonly", null)
 fn is_read_only(settings: &RepositorySettings) -> Result<bool, EsException> {
@@ -411,19 +407,18 @@ impl FsRepository {
         Ok(latest)
     }
 
-    /// BlobStoreRepository.getRepositoryData: an empty repository is
-    /// RepositoryData.EMPTY; reading an index-N blob is not supported yet.
+    /// BlobStoreRepository.getRepositoryData: the latest index-N blob read
+    /// (RepositoryData.EMPTY for none).
     fn repository_data(&self) -> Result<RepositoryData, EsException> {
         let gen_id = self.latest_index_blob_id_io().map_err(|e| {
             repository(Some(&self.name), "Could not determine repository generation from root blobs", Some(io_cause(e)))
         })?;
-        if gen_id != EMPTY_REPO_GEN {
-            return Err(EsException::not_supported(format!(
-                "[{}] reading the data of a snapshot repository that holds snapshots (its index-{gen_id} blob) is not supported yet",
-                self.name
-            )));
+        if gen_id == EMPTY_REPO_GEN {
+            return Ok(RepositoryData::empty());
         }
-        Ok(RepositoryData { gen_id, uuid: MISSING_UUID.to_string() })
+        let read = |e: EsException| repository(Some(&self.name), "could not read repository data from index blob", Some(e));
+        let body = fs::read(self.root.join(format!("index-{gen_id}"))).map_err(|e| read(io_cause(e)))?;
+        es_index::repository_data::from_json(&body, gen_id).map_err(read)
     }
 }
 
@@ -694,17 +689,30 @@ pub fn cleanup_repository(node: &Node, req: &RestRequest) -> Result<Response, Es
     let io = |e: std::io::Error| repository(Some(&name), "Could not list the repository's blobs", Some(io_cause(e)));
     let root_blobs = repo.root_blobs("").map_err(io)?;
     let indices = repo.container(Some("indices")).map_err(io)?;
-    let index_containers = match fs::read_dir(&indices) {
-        Ok(entries) => entries.filter_map(Result::ok).filter(|e| e.metadata().is_ok_and(|m| m.is_dir())).count(),
-        Err(_) => 0,
+    let names: Vec<String> = match fs::read_dir(&indices) {
+        Ok(entries) => entries
+            .filter_map(Result::ok)
+            .filter(|e| e.metadata().is_ok_and(|m| m.is_dir()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(_) => Vec::new(),
     };
-    // staleRootBlobs over RepositoryData.EMPTY (no snapshot, generation -1)
+    let index_containers: std::collections::BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    // runCleanup: the surviving index ids are the containers, and no root
+    // blob is stale (staleRootBlobs)
+    let snapshot_uuids: std::collections::HashSet<&str> = data.snapshots.iter().map(|s| s.uuid.as_str()).collect();
     let stale = root_blobs.iter().any(|(blob, _)| {
-        blob.starts_with("pending-")
-            || (blob.ends_with(".dat") && (blob.starts_with("snap-") || blob.starts_with("meta-")))
-            || (blob.starts_with("index-") && blob["index-".len()..].parse::<i64>().is_ok_and(|n| data.gen_id > n))
+        if blob.starts_with("pending-") {
+            return true;
+        }
+        if let Some(rest) = blob.strip_suffix(".dat") {
+            let uuid = rest.strip_prefix("snap-").or_else(|| rest.strip_prefix("meta-"));
+            return uuid.is_some_and(|u| !snapshot_uuids.contains(u));
+        }
+        blob.strip_prefix("index-").and_then(|n| n.parse::<i64>().ok()).is_some_and(|n| data.gen_id > n)
     });
-    if stale || index_containers > 0 {
+    let surviving: std::collections::BTreeSet<&str> = data.indices.iter().map(|i| i.id.as_str()).collect();
+    if stale || index_containers != surviving {
         return Err(EsException::not_supported(format!(
             "[{name}] cleaning up a repository with unreferenced blobs is not supported yet (it rewrites the repository data)"
         )));
@@ -713,10 +721,11 @@ pub fn cleanup_repository(node: &Node, req: &RestRequest) -> Result<Response, Es
     Ok(Response::json(200, r#"{"results":{"deleted_bytes":0,"deleted_blobs":0}}"#.to_string()))
 }
 
-/// RestDeleteSnapshotAction: DELETE /_snapshot/{repository}/{snapshot}
-/// over an empty repository (one holding snapshots fails: its data is not
-/// read yet). Nothing matches: wildcards delete nothing, a concrete name is
-/// missing.
+/// RestDeleteSnapshotAction: DELETE /_snapshot/{repository}/{snapshot}.
+/// The names resolve against the repository's snapshots (no snapshot is
+/// ever in progress here); a concrete name that matches none is missing,
+/// nothing matched completes at once, and deleting a snapshot is not
+/// supported yet.
 pub fn delete_snapshots(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let name = req.param("repository").unwrap_or_default();
     let snapshots = split_string_by_comma(&req.param("snapshot").unwrap_or_default());
@@ -728,15 +737,25 @@ pub fn delete_snapshots(node: &Node, req: &RestRequest) -> Result<Response, EsEx
     }
     let meta = registered(node, &name)?;
     let repo = create_repository(node, &meta)?;
-    get_repository_data(node, &meta, &repo)?;
-    // the item's unmatched names, a HashSet: the first in its order fails
-    let unmatched: Vec<&str> = snapshots.iter().map(String::as_str).filter(|s| !is_simple_match_pattern(s)).collect();
-    let mut set = core_codec_lucene::java_hash::JavaHashSet::new();
-    for n in &unmatched {
-        set.insert(n);
+    let data = get_repository_data(node, &meta, &repo)?;
+    // resolveCompletedSnapshots: the item's matched snapshots and its
+    // unmatched names, a HashSet whose first name fails
+    let mut matched = 0;
+    let mut unmatched = core_codec_lucene::java_hash::JavaHashSet::new();
+    for s in &snapshots {
+        if is_simple_match_pattern(s) {
+            matched += data.snapshots.iter().filter(|id| glob_match(s, &id.name)).count();
+        } else if data.snapshot_named(s).is_some() {
+            matched += 1;
+        } else {
+            unmatched.insert(s);
+        }
     }
-    if let Some(first) = set.iter().next() {
+    if let Some(first) = unmatched.iter().next() {
         return Err(EsException::new("snapshot_missing_exception", format!("[{name}:{first}] is missing"), 404));
+    }
+    if matched > 0 {
+        return Err(EsException::not_supported(format!("[{name}] deleting snapshots is not supported yet")));
     }
     Ok(Response::json(200, r#"{"acknowledged":true}"#.to_string()))
 }
@@ -782,11 +801,15 @@ pub(crate) fn render_repositories_stats(b: &mut XContentBuilder, names: &[String
 }
 
 /// Each snapshot repository the patterns name must be one this node can
-/// list snapshots of: an empty one (it has none).
+/// list snapshots of: one without any (reading their SnapshotInfo blobs is
+/// not supported yet).
 pub(crate) fn ensure_no_snapshots(node: &Node, repos: &[RepositoryMetadata]) -> Result<(), EsException> {
     for meta in repos {
         let repo = create_repository(node, meta)?;
-        get_repository_data(node, meta, &repo)?;
+        let data = get_repository_data(node, meta, &repo)?;
+        if !data.snapshots.is_empty() {
+            return Err(EsException::not_supported(format!("[{}] listing the snapshots of a repository is not supported yet", meta.name)));
+        }
     }
     Ok(())
 }
