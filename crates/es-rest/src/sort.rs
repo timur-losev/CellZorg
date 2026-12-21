@@ -146,7 +146,15 @@ pub struct FieldSort {
     pub format: Option<String>,
 }
 
+/// ShardDocSortField.NAME
+pub(crate) const SHARD_DOC: &str = "_shard_doc";
+
 impl FieldSort {
+    /// SortBuilders.pitTiebreaker().unmappedType("long")
+    pub(crate) fn pit_tiebreaker() -> FieldSort {
+        FieldSort { unmapped_type: Some("long".to_string()), ..FieldSort::new(SHARD_DOC) }
+    }
+
     fn new(field: &str) -> FieldSort {
         FieldSort {
             field: field.to_string(),

@@ -55,6 +55,9 @@ A case is an object:
   save_scroll_id         a name under which each node's `_scroll_id` of
                          this response is kept: `${name}` in a later case's
                          path, body or raw body reads the same node's id
+  save_pit_id            a name under which each node's point in time id
+                         of this response (its `id`, else its `pit_id`) is
+                         kept, read back as `${name}` like a scroll id
   delay                  seconds to wait before sending the case to either
                          node: for effects ES applies asynchronously after
                          acknowledging the previous request (the refresh
@@ -78,6 +81,11 @@ Normalized before comparing:
                                              test ids must not be 20 long)
   Location /x/_doc/<20 chars>   -> <auto>
   "_scroll_id":"..."            -> <scroll>  (each node's own contexts)
+  "pit_id":"..." and an opened point in time's "id":"..." -> <pit ...>: the
+                                id decoded to its transport version and its
+                                shards (index[shard], context or not; sorted:
+                                ES writes them from a HashMap); the
+                                node, session and context ids are left out
   [[<22 chars>][N] searcherId   -> [[<session>][<id>] searcherId  (a scroll
                                 context's id: the node's session and counter)
 Each rule also matches the `"name" : value` layout of ?pretty output.
@@ -145,7 +153,61 @@ def call(port, case, saved=None):
 SEP = r"(\s*:\s*)"
 
 
+class _In:
+    def __init__(self, b):
+        self.b, self.i = b, 0
+
+    def byte(self):
+        self.i += 1
+        return self.b[self.i - 1]
+
+    def vint(self):
+        v = shift = 0
+        while True:
+            x = self.byte()
+            v |= (x & 0x7F) << shift
+            if x < 0x80:
+                return v
+            shift += 7
+
+    def string(self):
+        n = self.vint()
+        s = self.b[self.i:self.i + n].decode("utf-8", "replace")
+        self.i += n
+        return s
+
+    def opt_string(self):
+        return self.string() if self.byte() else None
+
+
+def pit_shape(text):
+    """A point in time id as `<pit vN a[0]+,b[1]->`: its version, then each
+    shard (+ with a context, - without)."""
+    import base64
+    try:
+        raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+        r = _In(raw)
+        version = r.vint()
+        shards = []
+        for _ in range(r.vint()):
+            index, _uuid, shard = r.string(), r.string(), r.vint()
+            r.opt_string()
+            alias = r.opt_string()
+            ctx = r.byte()
+            if ctx:
+                r.i += 8
+                r.string()
+                r.opt_string()
+            shards.append("%s%s[%d]%s" % (alias + ":" if alias else "", index, shard, "+" if ctx else "-"))
+        # a HashMap over ShardIds, whose order the index UUIDs salt
+        return "<pit v%d %s>" % (version, ",".join(sorted(shards)))
+    except Exception:  # not an id this tool reads: kept as is
+        return text
+
+
 def norm(body):
+    body = re.sub(r'"(pit_id)"' + SEP + r'"([A-Za-z0-9_=-]*)"', lambda m: '"%s"%s"%s"' % (m.group(1), m.group(2), pit_shape(m.group(3))), body)
+    body = re.sub(r'^\{"id"' + SEP + r'"([A-Za-z0-9_=-]{40,})"', lambda m: '{"id"%s"%s"' % (m.group(1), pit_shape(m.group(2))), body)
     body = re.sub(r'"took"' + SEP + r'\d+', r'"took"\g<1>0', body)
     body = re.sub(r'"(index_uuid|uuid|cluster_uuid|index\.uuid)"' + SEP + '"' + UUID + '"', r'"\1"\2"<uuid>"', body)
     body = re.sub(r'"((?:index\.)?creation_date)"' + SEP + r'"\d+"', r'"\1"\2"<date>"', body)
@@ -336,6 +398,13 @@ def run(path):
                 except ValueError:
                     saved[port][c["save_scroll_id"]] = ""
 
+        if c.get("save_pit_id"):
+            for port, r in ((9200, es), (9201, cz)):
+                try:
+                    d = json.loads(r[2])
+                    saved[port][c["save_pit_id"]] = d.get("id") or d.get("pit_id") or ""
+                except (ValueError, AttributeError):
+                    saved[port][c["save_pit_id"]] = ""
         if not c.get("compare", True):
             for _ in range(c.get("repeat", 1) - 1):
                 call(9200, c)

@@ -68,6 +68,8 @@ pub struct Node {
     pub search_usage: crate::search_usage::SearchUsageHolder,
     /// the node's scroll contexts (SearchService)
     pub scrolls: std::sync::Arc<crate::scroll::ScrollRegistry>,
+    /// the point in time contexts
+    pub pits: std::sync::Arc<crate::pit::PitRegistry>,
 }
 
 /// The node settings this node reads (`-E` on the command line).
@@ -210,7 +212,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, local, search_usage: Default::default(), scrolls: Default::default() })
+        Ok(Node { indices: Some(indices), statics, settings, local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
@@ -283,6 +285,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
     "cat.recovery", "indices.reload_search_analyzers", "msearch",
+    "open_point_in_time", "close_point_in_time",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -664,6 +667,8 @@ impl Node {
                 bind(r, &[("index", index), ("block", block)]);
                 ("indices.remove_block", Box::new(|r| crate::index_block::remove_index_block(self, r)))
             }
+            // RestClosePointInTimeAction (before an index's deletion)
+            ("DELETE", ["_pit"]) => ("close_point_in_time", Box::new(|r| self.close_point_in_time(r))),
             ("DELETE", []) => ("indices.delete", Box::new(|r| crate::admin::delete_index(self, r))),
             ("DELETE", [index]) => {
                 bind(r, &[("index", index)]);
@@ -782,6 +787,11 @@ impl Node {
             ("GET" | "POST", [index, "_msearch"]) => {
                 bind(r, &[("index", index)]);
                 ("msearch", Box::new(|r| self.msearch(r)))
+            }
+            ("POST", ["_pit"]) => ("open_point_in_time", Box::new(|r| self.open_point_in_time(r))),
+            ("POST", [index, "_pit"]) => {
+                bind(r, &[("index", index)]);
+                ("open_point_in_time", Box::new(|r| self.open_point_in_time(r)))
             }
             ("GET" | "POST", ["_count"]) => ("count", Box::new(|r| self.search_or_count(r, false))),
             ("GET" | "POST", [index, "_count"]) => {

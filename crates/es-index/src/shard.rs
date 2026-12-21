@@ -103,6 +103,8 @@ pub struct IndexShard {
     leases: RetentionLeases,
     persisted_leases: RetentionLeases,
     last_searcher_access: Instant,
+    /// index.search.idle.after
+    search_idle_after: Duration,
     /// pendingRefreshLocation: a scheduled refresh was skipped while the
     /// writes up to this sequence number were not searchable yet (the last
     /// write location then, kept as its seq_no)
@@ -227,6 +229,7 @@ impl IndexShard {
             leases,
             persisted_leases,
             last_searcher_access: now,
+            search_idle_after: SEARCH_IDLE_AFTER,
             refresh_pending: None,
             active: true,
             last_write: now,
@@ -352,7 +355,13 @@ impl IndexShard {
 
     /// IndexShard.isSearchIdle
     pub fn is_search_idle(&self) -> bool {
-        self.last_searcher_access.elapsed() >= SEARCH_IDLE_AFTER
+        self.last_searcher_access.elapsed() >= self.search_idle_after
+    }
+
+    /// IndexSettings.setSearchIdleAfter: index.search.idle.after as the
+    /// index's settings have it.
+    pub fn set_search_idle_after(&mut self, after: Duration) {
+        self.search_idle_after = after;
     }
 
     /// IndexShard.scheduledRefresh. `listener_needs_refresh`: a

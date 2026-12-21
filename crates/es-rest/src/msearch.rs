@@ -312,12 +312,12 @@ impl Node {
             // RestSearchAction.checkSearchType reads the outer request's
             item_params.search_type_param = outer.search_type.is_some();
             // parseSearchSource and validateSearchRequest, then the parser's end
-            let errors = crate::search::rest_checks(&item_params)?;
+            let index = header.indices.as_ref().map(|i| i.join(","));
+            let errors = crate::search::rest_checks(&item_params, index.as_deref())?;
             if let Some(at) = trailing {
                 return Err(unexpected_token_after(line, at));
             }
             item_params.pre_filter_shard_size = None;
-            let index = header.indices.as_ref().map(|i| i.join(","));
             items.push(Item { index, request, params: item_params });
             validation.extend(errors);
             from = next + 1;

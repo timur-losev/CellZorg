@@ -9,6 +9,7 @@
 //   rest/action/admin/indices/RestDeleteIndexAction.java,
 //     RestGetMappingAction.java, RestGetSettingsAction.java, RestGetAliasesAction.java,
 //     RestIndexPutAliasAction.java, RestCloseIndexAction.java, RestOpenIndexAction.java (routes())
+//   action/search/RestOpenPointInTimeAction.java (routes())
 //
 // Which Elasticsearch API a request reaches. Every route of the REST API
 // specification (rest_api_routes.rs, generated) and the routes cz serves
@@ -46,6 +47,8 @@ const EXTRA_ROUTES: &[SpecRoute] = &[
     // RestCloseIndexAction, RestOpenIndexAction
     SpecRoute { path: "/_close", methods: &["POST"], api: "indices.close" },
     SpecRoute { path: "/_open", methods: &["POST"], api: "indices.open" },
+    // RestOpenPointInTimeAction
+    SpecRoute { path: "/_pit", methods: &["POST"], api: "open_point_in_time" },
     // RestGetSettingsAction
     SpecRoute { path: "/{index}/_setting/{name}", methods: &["GET"], api: "indices.get_settings" },
     // RestGetAliasesAction

@@ -243,7 +243,7 @@ impl ScrollRegistry {
         contexts
             .into_iter()
             .map(|ctx| {
-                let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+                let id = self.next_context_id();
                 on_new_context(ctx.metrics.as_ref());
                 map.insert(id, ctx);
                 id
@@ -253,6 +253,12 @@ impl ScrollRegistry {
 
     pub(crate) fn session_id(&self) -> &str {
         &self.session_id
+    }
+
+    /// SearchService.idGenerator, which every reader context's id comes
+    /// from (point in time contexts too).
+    pub(crate) fn next_context_id(&self) -> i64 {
+        self.next_id.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     /// Takes a context out for a round (findReaderContext).
@@ -348,7 +354,7 @@ pub(crate) fn check_keep_alive_limit(keep_alive_ms: i64, max_ms: i64) -> Result<
 // ---- the scroll id ----
 
 /// StreamOutput.writeVInt
-fn write_vint(out: &mut Vec<u8>, mut v: u32) {
+pub(crate) fn write_vint(out: &mut Vec<u8>, mut v: u32) {
     while v & !0x7F != 0 {
         out.push(((v & 0x7F) | 0x80) as u8);
         v >>= 7;
@@ -358,7 +364,7 @@ fn write_vint(out: &mut Vec<u8>, mut v: u32) {
 
 /// StreamOutput.writeString: the UTF-16 unit count, then each unit in one
 /// to three bytes.
-fn write_string(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn write_string(out: &mut Vec<u8>, s: &str) {
     let units: Vec<u16> = s.encode_utf16().collect();
     write_vint(out, units.len() as u32);
     for c in units {
@@ -379,7 +385,7 @@ fn write_string(out: &mut Vec<u8>, s: &str) {
 const URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// Base64.getUrlEncoder(): the URL-safe alphabet, padded.
-fn base64_url_encode(data: &[u8]) -> String {
+pub(crate) fn base64_url_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
@@ -397,7 +403,7 @@ fn base64_url_encode(data: &[u8]) -> String {
 
 /// Base64.getUrlDecoder().decode over the id's ISO-8859-1 bytes: padding
 /// optional, anything else outside the alphabet refused.
-fn base64_url_decode(src: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn base64_url_decode(src: &[u8]) -> Result<Vec<u8>, String> {
     if src.is_empty() {
         return Ok(Vec::new());
     }
@@ -487,9 +493,9 @@ pub(crate) fn build_scroll_id(multi_shard: bool, contexts: &[ContextIdForNode]) 
 }
 
 /// A StreamInput over the decoded id.
-struct Input<'a> {
-    b: &'a [u8],
-    i: usize,
+pub(crate) struct Input<'a> {
+    pub b: &'a [u8],
+    pub i: usize,
 }
 
 impl Input<'_> {
@@ -503,14 +509,14 @@ impl Input<'_> {
         eof
     }
 
-    fn byte(&mut self) -> Result<u8, EsException> {
+    pub(crate) fn byte(&mut self) -> Result<u8, EsException> {
         let b = *self.b.get(self.i).ok_or_else(Input::eof)?;
         self.i += 1;
         Ok(b)
     }
 
     /// StreamInput.readVInt
-    fn vint(&mut self) -> Result<i32, EsException> {
+    pub(crate) fn vint(&mut self) -> Result<i32, EsException> {
         let mut v: u32 = 0;
         for shift in [0, 7, 14, 21] {
             let b = self.byte()?;
@@ -527,7 +533,7 @@ impl Input<'_> {
     }
 
     /// StreamInput.readArraySize
-    fn array_size(&mut self) -> Result<usize, EsException> {
+    pub(crate) fn array_size(&mut self) -> Result<usize, EsException> {
         let n = self.vint()?;
         if n < 0 {
             return Err(EsException::java("negative_array_size_exception", format!("array size must be positive but was: {n}")));
@@ -543,7 +549,7 @@ impl Input<'_> {
     }
 
     /// StreamInput.readString: UTF-16 units of one to three bytes each.
-    fn string(&mut self) -> Result<String, EsException> {
+    pub(crate) fn string(&mut self) -> Result<String, EsException> {
         let n = self.array_size()?;
         let mut units = Vec::with_capacity(n);
         for _ in 0..n {
@@ -568,7 +574,7 @@ impl Input<'_> {
         Ok(String::from_utf16_lossy(&units))
     }
 
-    fn long(&mut self) -> Result<i64, EsException> {
+    pub(crate) fn long(&mut self) -> Result<i64, EsException> {
         let mut v = [0u8; 8];
         for b in v.iter_mut() {
             *b = self.byte()?;

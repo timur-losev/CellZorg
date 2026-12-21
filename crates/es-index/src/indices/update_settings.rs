@@ -98,6 +98,8 @@ fn kind(key: &str) -> Option<Kind> {
         crate::settings::INDEX_QUERY_STRING_LENIENT => Some(Kind::Static),
         // IndexSettings.WEIGHT_MATCHES_MODE_ENABLED_SETTING: Dynamic
         crate::settings::INDEX_HIGHLIGHT_WEIGHT_MATCHES => Some(Kind::Dynamic),
+        // IndexSettings.INDEX_SEARCH_IDLE_AFTER: Dynamic
+        crate::settings::INDEX_SEARCH_IDLE_AFTER => Some(Kind::Dynamic),
         k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => Some(Kind::Static),
         // IndexScopedSettings: Setting.groupSetting("index.analysis.",
         // Property.IndexScope)
@@ -160,6 +162,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         crate::settings::INDEX_STORE_STATS_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
         crate::settings::INDEX_QUERY_STRING_LENIENT => parse_bool_setting(&text).map(|_| ()),
         crate::settings::INDEX_HIGHLIGHT_WEIGHT_MATCHES => parse_bool_setting(&text).map(|_| ()),
+        crate::settings::INDEX_SEARCH_IDLE_AFTER => crate::settings::parse_search_idle_after(&text).map(|_| ()),
         k if BLOCK_SETTINGS.contains(&k) => parse_bool_setting(&text).map(|_| ()),
         k if crate::settings::METADATA_SETTINGS.contains(&k) => crate::settings::parse_metadata_setting(k, &text),
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS => crate::settings::parse_auto_expand_replicas(&text).map(|_| ()),
@@ -410,6 +413,7 @@ impl IndicesService {
                             || k == crate::settings::INDEX_ROUTING_REBALANCE_ENABLE
                             || k == crate::settings::INDEX_QUERY_STRING_LENIENT
                             || k == crate::settings::INDEX_HIGHLIGHT_WEIGHT_MATCHES
+                            || k == crate::settings::INDEX_SEARCH_IDLE_AFTER
                             || crate::settings::is_search_limit(k)
                             || crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k.as_str())
                             || crate::translog_settings::TRANSLOG_SETTINGS.contains(&k.as_str())

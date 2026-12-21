@@ -27,7 +27,10 @@
 //   search/builder/SearchSourceBuilder.java (query(): the sub-searches; parseXContent: the keys
 //     read per token, throwUnknownKey)
 //   search/SearchService.java (parseSource: sort, track_scores, search_after; sort.rs)
-//   action/search/SearchRequest.java (validate: search_after with from)
+//   action/search/SearchRequest.java (validate: search_after with from, a point in time;
+//     rewrite: the point in time's _shard_doc tiebreaker)
+//   action/search/TransportOpenPointInTimeAction.java (the open phase: can_match, then a
+//     reader context per shard)
 //   search/SearchService.java (executeQueryPhase: a single shard fetches with its query;
 //     search.fetch_phase_chunked_enabled), action/search/SearchTransportService.java
 //     (sendExecuteFetch: chunked fetch), TransportSearchAction.adjustSearchType (knn: DFS)
@@ -122,6 +125,7 @@ const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
 const SEARCH_BODY_KEYS: &[&str] = &[
     "query",
     "slice",
+    "pit",
     "size",
     "from",
     "aggs",
@@ -965,12 +969,16 @@ struct ShardRequest {
     track_total_hits_up_to: Option<i32>,
     /// the request_cache URL parameter
     request_cache: Option<bool>,
+    /// the body names a point in time, and SearchRequest.validate's
+    /// errors of a search over one
+    pit: bool,
+    pit_errors: Vec<String>,
 }
 
 impl ShardRequest {
     /// The request of a search's (or count's) parameters, and the
     /// validation errors of its stored_fields and _source options.
-    fn of(params: &SearchParams, is_search: bool, is_scroll: bool) -> (ShardRequest, Vec<String>) {
+    fn of(params: &SearchParams, index: Option<&str>, is_search: bool, is_scroll: bool) -> (ShardRequest, Vec<String>) {
         let stored_errors = crate::fetch_doc_fields::validation_errors(
             params.stored_fields.as_ref(),
             params.fetch_source.as_ref().map(|f| f.fetch),
@@ -991,7 +999,20 @@ impl ShardRequest {
             scroll: is_scroll,
             track_total_hits_up_to: params.track_total_hits_up_to,
             request_cache: params.request_cache,
+            pit: false,
+            pit_errors: Vec::new(),
         };
+        let mut request = request;
+        if is_search && body_names_pit(&params.body) {
+            request.pit = true;
+            request.pit_errors = crate::pit::validation_errors(
+                is_scroll,
+                index,
+                params.indices_options,
+                params.routing.as_deref(),
+                params.not_yet.contains(&"preference"),
+            );
+        }
         (request, stored_errors)
     }
 
@@ -1084,7 +1105,7 @@ impl ShardRequest {
             }
         }
         // a point in time search is never served here
-        if parsed.slice.is_some() && !self.scroll {
+        if parsed.slice.is_some() && !self.scroll && !self.pit {
             errors.push("[slice] can only be used with [scroll] or [point-in-time] requests".to_string());
         }
         if parsed.from > 0 && parsed.search_after.is_some() {
@@ -1095,6 +1116,7 @@ impl ShardRequest {
         if self.scroll && self.request_cache == Some(true) {
             errors.push("[request_cache] cannot be used in a scroll context".to_string());
         }
+        errors.extend(self.pit_errors.iter().cloned());
         errors
     }
 
@@ -1432,6 +1454,134 @@ impl Node {
         Ok((project, targets, of_context))
     }
 
+    /// TransportOpenPointInTimeAction: the search shards of the request,
+    /// the can_match phase of its index filter (when it can rewrite to
+    /// match_none; every shard may be skipped), then a reader context on
+    /// each shard left. Returns the contexts, the UUIDs of the concrete
+    /// indices (the alias filters of the id), the number of shards and of
+    /// skipped ones.
+    pub(crate) fn open_pit_contexts(
+        &self,
+        r: &crate::pit::OpenRequest,
+    ) -> Result<(Vec<crate::pit::PitShard>, Vec<String>, usize, usize), EsException> {
+        let index = r.indices.join(",");
+        let (project, targets) = self.search_targets(Some(&index), r.routing.as_deref(), r.options, false)?;
+        if let Some(blocked) = read_blocked(&targets) {
+            return Err(blocked);
+        }
+        if let Some(t) = targets.iter().find(|t| t.filtering.as_ref().is_some_and(|f| !f.is_empty())) {
+            return Err(EsException::not_supported(format!(
+                "a point in time over the filtered aliases of [{}] is not supported yet",
+                t.name
+            )));
+        }
+        let mut shards: Vec<(u32, usize)> = Vec::new();
+        for (t, target) in targets.iter().enumerate() {
+            shards.extend(target.shards()?.into_iter().map(|s| (s, t)));
+        }
+        shards.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| targets[a.1].name.cmp(&targets[b.1].name))
+                .then_with(|| targets[a.1].uuid().cmp(&targets[b.1].uuid()))
+        });
+        let total = shards.len();
+        let body = r.index_filter.as_ref().map(|q| serde_json::json!({ "query": q }));
+        let source_query = match body.as_ref().and_then(|b| b.get("query")) {
+            Some(q) => SourceQuery::Dsl(q),
+            None => SourceQuery::None,
+        };
+        let mut skipped = 0;
+        if can_match::can_rewrite_to_match_none(&source_query) {
+            let mut kept = Vec::with_capacity(total);
+            for &(shard, t) in &shards {
+                if targets[t].can_match(shard, project.as_ref(), &source_query)? {
+                    kept.push((shard, t));
+                }
+            }
+            skipped = total - kept.len();
+            shards = kept;
+        }
+        // SearchService.openReaderContext: the keep alive, then a reader
+        // per shard; the contexts register once every shard has opened
+        if !shards.is_empty() {
+            let settings = self.indices.as_ref().map(|i| i.cluster_settings()).unwrap_or_default();
+            crate::scroll::check_keep_alive_limit(r.keep_alive_ms, settings.max_keep_alive_ms())?;
+        }
+        let mut opened = Vec::with_capacity(shards.len());
+        for &(shard, t) in &shards {
+            opened.push(targets[t].open_reader(shard)?);
+        }
+        let now = Instant::now();
+        let mut ids = Vec::with_capacity(shards.len());
+        for (reader, &(shard, t)) in opened.into_iter().zip(&shards) {
+            let target = &targets[t];
+            let id = self.scrolls.next_context_id();
+            self.pits.register(
+                id,
+                crate::pit::ShardPit {
+                    index: target.name.clone(),
+                    uuid: target.uuid(),
+                    shard,
+                    service: match &target.source {
+                        Resolved::Managed(svc) => Some(Arc::downgrade(svc)),
+                        Resolved::Static(_) => None,
+                    },
+                    reader: Some(reader),
+                    metrics: target.metrics(shard),
+                    keep_alive_ms: r.keep_alive_ms,
+                    last_access: now,
+                },
+            );
+            ids.push(crate::pit::PitShard {
+                index: target.name.clone(),
+                uuid: target.uuid(),
+                shard,
+                node: Some(self.local.id.clone()),
+                cluster_alias: None,
+                context: Some(crate::pit::ContextId {
+                    id,
+                    session_id: self.scrolls.session_id().to_string(),
+                    searcher_id: None,
+                }),
+            });
+        }
+        let uuids = targets.iter().map(Target::uuid).collect();
+        Ok((ids, uuids, total, skipped))
+    }
+
+    /// The targets of a search over a point in time: the indices of its
+    /// contexts, unfiltered (a point in time over a filtered alias is never
+    /// opened here), and each context's target.
+    fn pit_targets(
+        &self,
+        run: &crate::pit::PitRun,
+        system_access: bool,
+    ) -> Result<(Option<Project>, Vec<Target<'_>>, Vec<usize>), EsException> {
+        let project = match &self.indices {
+            Some(_) => {
+                let mut project = Project::from_node(self)?;
+                project.system_access = system_access;
+                Some(project)
+            }
+            None => None,
+        };
+        let mut targets: Vec<Target> = Vec::new();
+        let mut by_name: HashMap<&str, usize> = HashMap::new();
+        let mut of_context = Vec::with_capacity(run.contexts.len());
+        for (_, ctx) in &run.contexts {
+            let t = match by_name.entry(ctx.index.as_str()) {
+                Entry::Occupied(e) => *e.get(),
+                Entry::Vacant(v) => {
+                    let source = self.resolve(&ctx.index).ok_or_else(|| EsException::index_not_found(&ctx.index))?;
+                    targets.push(Target { name: ctx.index.clone(), source, filtering: None, routing: None });
+                    *v.insert(targets.len() - 1)
+                }
+            };
+            of_context.push(t);
+        }
+        Ok((project, targets, of_context))
+    }
+
     fn run_search(
         &self,
         req: &RestRequest,
@@ -1452,7 +1602,7 @@ impl Node {
         let unsupported = params.check_supported(if is_search { "_search" } else { "_count" }).err();
         // the opening search's request, which each round runs again
         let mut stored_params = matches!(phase, ScrollPhase::Open(_)).then(|| params.clone());
-        let (mut request, stored_errors) = ShardRequest::of(&params, is_search, is_scroll);
+        let (mut request, stored_errors) = ShardRequest::of(&params, index.as_deref(), is_search, is_scroll);
         let SearchParams {
             track_total_hits_up_to,
             total_hits_as_int,
@@ -1496,10 +1646,20 @@ impl Node {
         if let Some(e) = unsupported {
             return Err(e);
         }
+        // TransportSearchAction: a search over a point in time reads the
+        // shards of its id, each through the context it names
+        let mut pit_run = match request.pit {
+            true => Some(self.take_pit_contexts(crate::pit::body_pit(&request.body).expect("validated"))?),
+            false => None,
+        };
         // a round reads the indices and shards of its contexts
-        let (project, targets, round_targets) = match &phase {
-            ScrollPhase::Round(round) => {
+        let (project, targets, round_targets) = match (&phase, &pit_run) {
+            (ScrollPhase::Round(round), _) => {
                 let (project, targets, of_context) = self.scroll_targets(round, req.origin.is_some())?;
+                (project, targets, Some(of_context))
+            }
+            (_, Some(run)) => {
+                let (project, targets, of_context) = self.pit_targets(run, req.origin.is_some())?;
                 (project, targets, Some(of_context))
             }
             _ => {
@@ -1542,6 +1702,13 @@ impl Node {
             (ScrollPhase::Round(round), Some(of_context)) => {
                 shards.extend(round.contexts.iter().zip(of_context).map(|((_, ctx), &t)| (ctx.shard, t)));
                 slots.extend(round.contexts.iter().map(|(_, ctx)| ctx.slot));
+            }
+            (_, Some(of_context)) => {
+                // a point in time: its contexts, in ShardId order (each
+                // shard's slot is its context's place)
+                let run = pit_run.as_ref().expect("a point in time");
+                shards.extend(run.contexts.iter().zip(of_context).map(|((_, ctx), &t)| (ctx.shard, t)));
+                slots.extend(0..shards.len());
             }
             _ => {
                 for (t, target) in targets.iter().enumerate() {
@@ -1664,6 +1831,12 @@ impl Node {
             ScrollPhase::Round(round) => {
                 for (_, ctx) in round.contexts.iter_mut() {
                     readers.push(ctx.reader.take().expect("a scroll context holds its reader"));
+                }
+            }
+            _ if pit_run.is_some() => {
+                let run = pit_run.as_mut().expect("a point in time");
+                for &slot in &slots {
+                    readers.push(run.contexts[slot].1.reader.take().expect("a point in time context holds its reader"));
                 }
             }
             _ => {
@@ -2087,7 +2260,16 @@ impl Node {
         // the scroll's contexts keep the readers and the last emitted docs
         let take_reader = |r: &mut ShardResult| std::mem::replace(&mut r.reader, IndexReader { leaves: Vec::new(), keep_alive: None });
         let scroll_json = match &mut phase {
-            ScrollPhase::None => String::new(),
+            // SearchResponse: the point in time's id follows the scroll id
+            ScrollPhase::None => match pit_run.as_mut() {
+                Some(run) => {
+                    for (s, r) in results.iter_mut().enumerate() {
+                        run.contexts[slots[s]].1.reader = Some(take_reader(r));
+                    }
+                    format!(r#""pit_id":"{}","#, run.spec.encoded())
+                }
+                None => String::new(),
+            },
             ScrollPhase::Open(keep_alive) => {
                 let search = Arc::new(ScrollSearch {
                     params: stored_params.take().expect("the opening request"),
@@ -3015,6 +3197,7 @@ fn parse_request(
     let mut suggest = None;
     let mut slice = None;
     let mut has_aggs = false;
+    let mut pit_given = false;
     if !body.is_empty() {
         let root = body_node(body).map_err(dsl_exception)?;
         let JVal::Obj(fields) = &root.val else {
@@ -3082,6 +3265,12 @@ fn parse_request(
                 "highlight" => highlight = Some(crate::highlight::parse(node)?),
                 "suggest" => suggest = Some(crate::suggest::parse(node)?),
                 "slice" => slice = Some(crate::slice::parse(node)?),
+                // PointInTimeBuilder.fromXContent (its id is read when the
+                // search resolves its shards)
+                "pit" => {
+                    crate::pit::parse_pit(node)?;
+                    pit_given = true;
+                }
                 "size" | "from" => {
                     // XContentParser.intValue of a value token (any other
                     // token is a key the builder does not know for it)
@@ -3156,6 +3345,16 @@ fn parse_request(
         track_scores = t;
     }
     sort_given |= url.sort.is_some();
+    // SearchRequest.rewrite: a sorted search over a point in time breaks
+    // ties on _shard_doc (unmapped_type long), unless its last sort is that
+    // field already or its search_after values leave the tiebreaker out
+    if pit_given
+        && !sort_specs.is_empty()
+        && search_after.as_ref().is_none_or(|a| a.len() == sort_specs.len() + 1)
+        && !matches!(sort_specs.last(), Some(SortSpec::Field(f)) if f.field == sort::SHARD_DOC)
+    {
+        sort_specs.push(SortSpec::Field(sort::FieldSort::pit_tiebreaker()));
+    }
     if let Some(t) = url.terminate_after {
         limits.terminate_after = t;
     }
@@ -3408,11 +3607,11 @@ fn knn_search_type() -> EsException {
 /// request fails; SearchRequest.validate's errors are returned, to be
 /// gathered over the items. A failure only a mapping raises is a shard's,
 /// left to the item's run.
-pub(crate) fn rest_checks(params: &SearchParams) -> Result<Vec<String>, EsException> {
+pub(crate) fn rest_checks(params: &SearchParams, index: Option<&str>) -> Result<Vec<String>, EsException> {
     if params.search_type_param && body_has_knn(&params.body) {
         return Err(knn_search_type());
     }
-    let (request, stored_errors) = ShardRequest::of(params, true, false);
+    let (request, stored_errors) = ShardRequest::of(params, index, true, params.scroll.is_some());
     let no_mapping = Kinds::new();
     let types = dsl::FieldTypes::Mapping(&no_mapping);
     if let Err(e) = request.parse(&types) {
@@ -3421,6 +3620,32 @@ pub(crate) fn rest_checks(params: &SearchParams) -> Result<Vec<String>, EsExcept
         }
     }
     Ok(request.validation_errors(&types, &stored_errors))
+}
+
+/// The body has a `pit` object (SearchSourceBuilder.pointInTimeBuilder).
+fn body_names_pit(body: &[u8]) -> bool {
+    if body.is_empty() {
+        return false;
+    }
+    match es_data::json::parse(body) {
+        Ok(root) => match &root.val {
+            JVal::Obj(fields) => fields.iter().any(|(k, n)| k == "pit" && matches!(n.val, JVal::Obj(_))),
+            _ => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// RestActions.parseTopLevelQuery of an open point in time's index
+/// filter: the query parses as a search body's would.
+pub(crate) fn rest_parse_query(query: &Value) -> Result<(), EsException> {
+    let body = serde_json::to_vec(&serde_json::json!({ "query": query })).expect("json");
+    let params = SearchParams { body, ..SearchParams::default() };
+    let (request, _) = ShardRequest::of(&params, None, true, false);
+    match request.parse(&dsl::FieldTypes::Mapping(&Kinds::new())) {
+        Err(e) if e.error_type != "query_shard_exception" => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// The body read as JSON the way ES reads it (comments allowed; syntax
@@ -3472,6 +3697,8 @@ mod tests {
             scroll: false,
             track_total_hits_up_to: None,
             request_cache: None,
+            pit: false,
+            pit_errors: Vec::new(),
         };
         let can_rewrite = |req: ShardRequest| {
             let body = req.body_json();

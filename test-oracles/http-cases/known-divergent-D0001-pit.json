@@ -1,0 +1,136 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-pitk1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pitk2",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pitk1",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pitk2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pitk1/_doc/1?refresh=true",
+  "body": {
+   "n": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pitk1/_doc/2?refresh=true",
+  "body": {
+   "n": 2
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pitk1/_doc/3?refresh=true",
+  "body": {
+   "n": 3
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pitk1/_doc/4?refresh=true",
+  "body": {
+   "n": 4
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-pitk2/_doc/1?refresh=true",
+  "body": {
+   "n": 1
+  },
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/zz-pitk1/_settings/index.search.idle.after?include_defaults=true"
+ },
+ {
+  "method": "POST",
+  "path": "/zz-pitk*/_pit?keep_alive=5m",
+  "save_pit_id": "k1",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-pitk1/_pit?keep_alive=5m",
+  "save_pit_id": "k2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pitk2",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_search",
+  "body": {
+   "pit": {
+    "id": "${k1}"
+   },
+   "size": 0
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/_pit",
+  "body": {
+   "id": "${k2}"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_search",
+  "body": {
+   "pit": {
+    "id": "${k2}"
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "DELETE",
+  "path": "/_pit",
+  "body": {
+   "id": "${k1}"
+  },
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-pitk1",
+  "compare": false
+ }
+]

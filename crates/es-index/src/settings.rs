@@ -963,6 +963,31 @@ pub fn query_string_lenient(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get(INDEX_QUERY_STRING_LENIENT).and_then(|v| parse_bool_setting(&v).ok()).unwrap_or(false)
 }
 
+/// IndexSettings.INDEX_SEARCH_IDLE_AFTER (Dynamic, IndexScope): a time
+/// of at least 0ms, 30s by default; how long a shard goes without
+/// searches before it is search idle (its scheduled refreshes skipped
+/// until the next search).
+pub const INDEX_SEARCH_IDLE_AFTER: &str = "index.search.idle.after";
+
+/// Setting.timeSetting's parser for index.search.idle.after: the value in
+/// milliseconds, at least 0.
+pub fn parse_search_idle_after(text: &str) -> Result<TimeMillis, EsException> {
+    let millis = parse_time_value(text, INDEX_SEARCH_IDLE_AFTER)?;
+    if millis < 0 {
+        return Err(EsException::illegal_argument(format!(
+            // the minimum, TimeValue.timeValueMinutes(0), prints as 0m
+            "failed to parse value [{text}] for setting [{INDEX_SEARCH_IDLE_AFTER}], must be >= [0m]"
+        )));
+    }
+    Ok(millis)
+}
+
+/// Setting.get of index.search.idle.after (validated when it was set).
+pub fn search_idle_after(get: &dyn Fn(&str) -> Option<String>) -> std::time::Duration {
+    let millis = get(INDEX_SEARCH_IDLE_AFTER).and_then(|v| parse_search_idle_after(&v).ok()).unwrap_or(30_000);
+    std::time::Duration::from_millis(millis as u64)
+}
+
 /// IndexSettings.WEIGHT_MATCHES_MODE_ENABLED_SETTING (Dynamic,
 /// IndexScope): boolean, true by default; whether the unified highlighter
 /// highlights with the query's matches (weight matches mode).
@@ -1074,7 +1099,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 62] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 63] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1137,6 +1162,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 62] = [
     INDEX_STORE_STATS_REFRESH_INTERVAL,
     INDEX_QUERY_STRING_LENIENT,
     INDEX_HIGHLIGHT_WEIGHT_MATCHES,
+    INDEX_SEARCH_IDLE_AFTER,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -1364,6 +1390,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_STORE_STATS_REFRESH_INTERVAL
             || key == INDEX_QUERY_STRING_LENIENT
             || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
+            || key == INDEX_SEARCH_IDLE_AFTER
             || key.starts_with(INDEX_ANALYSIS_PREFIX);
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
@@ -1563,6 +1590,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     parse_bool_setting(&text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
+                INDEX_SEARCH_IDLE_AFTER => {
+                    let text = raw.as_text().expect("not null");
+                    parse_search_idle_after(&text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
                 k if METADATA_SETTINGS.contains(&k) => {
                     let text = raw.as_text().expect("not null");
                     parse_metadata_setting(k, &text)?;
@@ -1703,6 +1735,17 @@ pub fn parse_active_shard_count(s: &str) -> Result<i32, EsException> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn search_idle_after_is_a_time_of_at_least_zero() {
+        assert_eq!(parse_search_idle_after("24h"), Ok(86_400_000));
+        assert_eq!(parse_search_idle_after("0ms"), Ok(0));
+        let e = parse_search_idle_after("-1").unwrap_err();
+        assert_eq!(e.reason, "failed to parse value [-1] for setting [index.search.idle.after], must be >= [0m]");
+        let get = |k: &str| (k == INDEX_SEARCH_IDLE_AFTER).then(|| "2s".to_string());
+        assert_eq!(search_idle_after(&get), std::time::Duration::from_secs(2));
+        assert_eq!(search_idle_after(&|_| None), std::time::Duration::from_secs(30));
+    }
 
     #[test]
     fn auto_expand_replicas_parse_as_elasticsearch_does() {

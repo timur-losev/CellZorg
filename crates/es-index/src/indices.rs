@@ -514,6 +514,12 @@ impl IndexService {
             .map_err(|e| e.reason)?;
         let store_sizes =
             (0..metadata.number_of_shards()).map(|_| crate::shard_stats::StoreSizeCache::new(store_interval)).collect();
+        let idle_after = crate::settings::search_idle_after(&|k| metadata.setting(k).map(str::to_string));
+        for cell in &shards {
+            if let Some(shard) = cell.shard.lock().unwrap().as_mut() {
+                shard.set_search_idle_after(idle_after);
+            }
+        }
         Ok(IndexService {
             name: metadata.name.clone(),
             uuid: metadata.uuid().to_string(),
@@ -795,6 +801,12 @@ impl IndexService {
         // TimestampBounds.updateEndTime: documents take the new bounds;
         // the total fields settings' update consumers
         let get = |k: &str| metadata.setting(k).map(str::to_string);
+        let idle_after = crate::settings::search_idle_after(&get);
+        for id in 0..self.number_of_shards() {
+            if let Ok(mut shard) = self.shard(id) {
+                shard.set_search_idle_after(idle_after);
+            }
+        }
         let bounds = time_series_settings(&metadata.name, &get, meta_routing_paths(&metadata)).map_err(|e| e.reason)?;
         let limits = crate::settings::field_limits(&get).map_err(|e| e.reason)?;
         let current = self.mapping();

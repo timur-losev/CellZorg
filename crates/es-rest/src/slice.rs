@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
 //   server/src/main/java/org/elasticsearch/search/slice/: SliceBuilder, SliceQuery, TermsSliceQuery,
-//   DocValuesSliceQuery;
+//   DocValuesSliceQuery, DocIdSliceQuery;
 //   server/.../search/SearchService.java (parseSource: the slice's shard optimization by index version);
 //   server/.../search/DefaultSearchContext.java (preProcess: index.max_slices_per_scroll; buildFilteredQuery)
 // Origin license: AGPL-3.0-only (elected from triple license)
@@ -134,11 +134,8 @@ impl SliceSpec {
     /// index's field types: what the slice hashes.
     pub(crate) fn hashing(&self, types: &FieldTypes, is_scroll: bool) -> Result<Hashing, EsException> {
         match self.field.as_deref() {
-            None if !is_scroll => {
-                // DocIdSliceQuery: a point in time search, which is never
-                // served here ([slice] needs a scroll or a point in time)
-                Err(EsException::not_supported("slicing a point in time search is not supported yet"))
-            }
+            // DocIdSliceQuery: a point in time search
+            None if !is_scroll => Ok(Hashing::DocId),
             None | Some("_id") => Ok(Hashing::IdTerms),
             Some(field) => {
                 if !types.is_metadata(field) && !types.is_field_mapped(field) {
@@ -198,6 +195,9 @@ impl SliceSpec {
 pub(crate) enum Hashing {
     IdTerms,
     DocValues(String),
+    /// DocIdSliceQuery: a contiguous range of the reader's doc ids (a
+    /// point in time search without a field)
+    DocId,
 }
 
 /// IndexNumericFieldData: the field types whose search field data reads
@@ -239,6 +239,15 @@ impl ReaderRewrite for SliceQuery {
     /// is only ever a filter).
     fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
         let mut by_segment: BTreeMap<String, Vec<(i32, f32)>> = BTreeMap::new();
+        // DocIdSliceQuery.createWeight: the slice's share of the reader's
+        // maxDoc, the first `remainder` slices one larger
+        let max_doc: i32 = reader.leaves.iter().map(|l| l.seg.max_doc).sum();
+        let (remainder, quotient) = (max_doc % self.max, max_doc / self.max);
+        let (slice_start, slice_size) = if self.id < remainder {
+            ((quotient + 1) * self.id, quotient + 1)
+        } else {
+            (remainder * (quotient + 1) + (self.id - remainder) * quotient, quotient)
+        };
         for leaf in reader.leaves.iter_mut() {
             let mut docs: Vec<i32> = Vec::new();
             match &self.hashing {
@@ -263,6 +272,12 @@ impl ReaderRewrite for SliceQuery {
                 }
                 // DocValuesSliceQuery: a document with values when one of
                 // them mixes into the slice, one without as the value 0
+                Hashing::DocId => {
+                    let (leaf_start, leaf_end) = (leaf.doc_base, leaf.doc_base + leaf.seg.max_doc);
+                    let start = leaf_start.max(slice_start) - leaf.doc_base;
+                    let end = leaf_end.min(slice_start + slice_size) - leaf.doc_base;
+                    docs.extend(start..end.max(start));
+                }
                 Hashing::DocValues(field) => {
                     let values = leaf.seg.numeric_dv_by_doc(field)?;
                     for doc in 0..leaf.seg.max_doc {
