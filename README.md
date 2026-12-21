@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-21, at commit 7eda7a7 (YAML run 107), with context mappings of completion fields (category and geo contexts, in documents and in suggestions).*
-
-*Since then: `typed_keys` and the term suggester.*
+*Last updated 2026-12-21, at commit af1258f (YAML run 108), with `typed_keys` and the term suggester.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,686 of 2,595 (65.0%)**, run on fc58f14 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,687 of 2,595 (65.0%)**, run on 7826873 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 199,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -125,6 +123,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-21 | multi-search | 1674 (64.5%) |
 | 2026-12-21 | point in time | 1680 (64.7%) |
 | 2026-12-21 | completion context mappings | 1686 (65.0%) |
+| 2026-12-21 | typed_keys and the term suggester | 1687 (65.0%) |
 
 ## Milestones
 
