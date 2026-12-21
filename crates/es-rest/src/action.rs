@@ -64,6 +64,8 @@ pub struct Node {
     pub settings: NodeSettings,
     /// this node as the cluster sees it (DiscoveryNode)
     pub local: crate::local_node::LocalNode,
+    /// what the node's searches used (UsageService's SearchUsageHolder)
+    pub search_usage: crate::search_usage::SearchUsageHolder,
 }
 
 /// The node settings this node reads (`-E` on the command line).
@@ -206,7 +208,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, local })
+        Ok(Node { indices: Some(indices), statics, settings, local, search_usage: Default::default() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
@@ -271,7 +273,7 @@ const SERVED_APIS: &[&str] = &[
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
-    "nodes.info", "nodes.stats", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
+    "nodes.info", "nodes.stats", "cluster.stats", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
     "field_caps", "cluster.get_settings", "cluster.put_settings", "synonyms.put_synonym", "synonyms.get_synonym",
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
     "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
@@ -551,6 +553,14 @@ impl Node {
             }
             ("DELETE", ["_internal", "desired_nodes"]) if route.api == "_internal.delete_desired_nodes" => {
                 ("_internal.delete_desired_nodes", Box::new(|r| crate::desired_nodes::delete_desired_nodes(self, r)))
+            }
+            // RestClusterStatsAction
+            ("GET", ["_cluster", "stats"]) if route.api == "cluster.stats" => {
+                ("cluster.stats", Box::new(|r| crate::cluster_stats::cluster_stats(self, r)))
+            }
+            ("GET", ["_cluster", "stats", "nodes", node_id]) if route.api == "cluster.stats" => {
+                bind(r, &[("nodeId", node_id)]);
+                ("cluster.stats", Box::new(|r| crate::cluster_stats::cluster_stats(self, r)))
             }
             // RestNodesStatsAction
             ("GET", ["_nodes", "stats"]) if route.api == "nodes.stats" => {

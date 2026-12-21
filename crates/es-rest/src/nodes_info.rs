@@ -302,6 +302,12 @@ fn java_arch() -> String {
     }
 }
 
+/// The OS name, pretty name and architecture the node reports.
+pub(crate) fn os_names() -> (String, String, String) {
+    let os = os_info();
+    (os.name, os.pretty_name, os.arch)
+}
+
 #[cfg(windows)]
 fn os_info() -> OsNames {
     // RtlGetVersion: the true version (GetVersionEx lies to unmanifested

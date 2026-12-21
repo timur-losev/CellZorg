@@ -97,6 +97,7 @@ use crate::source_filter::{detected_as_json, not_x_content, undetected_source, F
 use crate::synthetic_vectors::{Loaded, VectorSource};
 use crate::update::{from_node, JMap, Value as JavaValue};
 use crate::sort::{self, AfterValue, ShardSort, SortSpec, SortValue, SortedHit};
+use crate::search_usage::SearchUsage;
 use crate::search_params::{
     read_count_params, read_search_params, SearchParams, DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
     TRACK_TOTAL_HITS_DISABLED,
@@ -696,7 +697,21 @@ impl ShardRequest {
             terminate_after: self.url_terminate_after,
             min_score: self.url_min_score,
         };
-        parse_request(self.q.clone(), size, from, url, &self.body, types, self.body_keys(), self.is_search)
+        parse_request(self.q.clone(), size, from, url, &self.body, types, self.body_keys(), self.is_search, None)
+    }
+
+    /// The parse RestSearchAction runs (SearchSourceBuilder.parseXContent
+    /// with the node's SearchUsageHolder): what the body used goes to
+    /// `usage`.
+    fn parse_tracking_usage(&self, types: &dsl::FieldTypes, usage: &mut SearchUsage) -> Result<Parsed, EsException> {
+        let (size, from) = if self.is_search { (self.size, self.from) } else { (None, None) };
+        let url = UrlParams {
+            sort: self.url_sort.as_deref(),
+            track_scores: self.url_track_scores,
+            terminate_after: self.url_terminate_after,
+            min_score: self.url_min_score,
+        };
+        parse_request(self.q.clone(), size, from, url, &self.body, types, self.body_keys(), self.is_search, Some(usage))
     }
 
     /// SearchRequest.validate, which runs before any shard: a retriever
@@ -961,10 +976,20 @@ impl Node {
         // any index is resolved: the failures that need no mapping come
         // first (a query_shard_exception is a shard's, raised later)
         let no_mapping = Kinds::new();
-        if let Err(e) = request.parse(&dsl::FieldTypes::Mapping(&no_mapping)) {
+        let mut usage = SearchUsage::default();
+        let rest_parse = request.parse_tracking_usage(&dsl::FieldTypes::Mapping(&no_mapping), &mut usage);
+        if let Err(e) = rest_parse {
             if e.error_type != "query_shard_exception" {
                 return Err(e);
             }
+        }
+        // SearchSourceBuilder.parseXContent hands the usage to the holder
+        // once the body has parsed (a failure only a mapping raises comes
+        // later, on the shards; the usage collected before it counts); the
+        // node's own searches (an origin) do not come through the REST
+        // layer
+        if is_search && !request.body.is_empty() && req.origin.is_none() {
+            self.search_usage.update_usage(&usage);
         }
         if is_search {
             if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&no_mapping), &stored_errors) {
@@ -1901,6 +1926,7 @@ fn parse_request(
     types: &dsl::FieldTypes,
     allowed_body: &[&str],
     search_source: bool,
+    mut usage: Option<&mut SearchUsage>,
 ) -> Result<Parsed, EsException> {
     let mut sort_specs: Vec<SortSpec> = Vec::new();
     let mut track_scores = false;
@@ -1942,7 +1968,13 @@ fn parse_request(
                         _ => e,
                     })?)
                 }
-                "query" => main = Some(main_query(node, types)?),
+                "query" => {
+                    let (parsed, names) = dsl::collecting_query_usage(|| main_query(node, types));
+                    main = Some(parsed?);
+                    if let Some(u) = usage.as_deref_mut() {
+                        names.iter().for_each(|n| u.track_query_usage(n));
+                    }
+                }
                 "retriever" => {
                     // a query inside it fails here as the body's query does
                     // (one that needs a mapping fails on the shards)
@@ -1950,7 +1982,19 @@ fn parse_request(
                         Err(e) if e.error_type != "query_shard_exception" => Err(e),
                         _ => Ok(()),
                     };
-                    crate::retriever::parse(node, Some(&check))?;
+                    let (parsed, names) =
+                        dsl::collecting_query_usage(|| crate::retriever::parse(node, Some(&check)).map(|_| ()));
+                    parsed?;
+                    if let Some(u) = usage.as_deref_mut() {
+                        names.iter().for_each(|n| u.track_query_usage(n));
+                        // RetrieverParserContext.trackRetrieverUsage, once
+                        // the retriever parsed
+                        if let JVal::Obj(f) = &node.val {
+                            if let Some((name, _)) = f.first() {
+                                u.track_retriever_usage(name);
+                            }
+                        }
+                    }
                     retriever = true;
                 }
                 "terminate_after" => {
@@ -2008,6 +2052,11 @@ fn parse_request(
                 }
                 _ => {}
             }
+            if search_source {
+                if let Some(u) = usage.as_deref_mut() {
+                    track_section_usage(k, node, u);
+                }
+            }
         }
     }
     let knn = crate::knn::build_section(knn_section, body_size.unwrap_or(-1))?;
@@ -2053,7 +2102,11 @@ fn parse_request(
 /// else the query DSL with the knn queries nested in it.
 fn main_query(node: &JNode, types: &dsl::FieldTypes) -> Result<MainQuery, EsException> {
     Ok(match knn_query(node) {
-        Some(inner) => MainQuery::Knn(crate::knn::parse_query(inner)?),
+        Some(inner) => {
+            let knn = crate::knn::parse_query(inner)?;
+            dsl::track_query_usage("knn");
+            MainQuery::Knn(knn)
+        }
         None => {
             let value = crate::admin::to_value(node);
             let parsed = dsl::parse_search_query(&value, types).map_err(dsl_exception)?;
@@ -2064,6 +2117,70 @@ fn main_query(node: &JNode, types: &dsl::FieldTypes) -> Result<MainQuery, EsExce
             MainQuery::Dsl(parsed.query, nested, parsed.named)
         }
     })
+}
+
+/// The sections SearchSourceBuilder.parseXContent counts for a body key
+/// it parsed, under its conditions (a sort given as an array counts no
+/// section; the aggregations count under `aggs`).
+fn track_section_usage(key: &str, node: &JNode, usage: &mut SearchUsage) {
+    let non_empty = |n: &JNode| matches!(&n.val, JVal::Arr(items) if !items.is_empty());
+    match (key, &node.val) {
+        ("terminate_after" | "min_score", _) => usage.track_section_usage(key),
+        // FetchSourceContext: not fetched, or includes or excludes given
+        ("_source", JVal::Bool(fetch)) => {
+            if !fetch {
+                usage.track_section_usage(key)
+            }
+        }
+        ("_source", JVal::Str(_)) => usage.track_section_usage(key),
+        ("_source", JVal::Arr(_)) => {
+            if non_empty(node) {
+                usage.track_section_usage(key)
+            }
+        }
+        ("_source", JVal::Obj(fields)) => {
+            let given = fields.iter().any(|(k, v)| {
+                matches!(k.as_str(), "includes" | "include" | "excludes" | "exclude")
+                    && (matches!(v.val, JVal::Str(_)) || non_empty(v))
+            });
+            if given {
+                usage.track_section_usage(key)
+            }
+        }
+        // StoredFieldsContext: _none_, or field names
+        ("stored_fields", JVal::Str(_)) => usage.track_section_usage(key),
+        ("stored_fields" | "docvalue_fields" | "fields" | "stats", JVal::Arr(_)) => {
+            if non_empty(node) {
+                usage.track_section_usage(key)
+            }
+        }
+        // sort(String): the score or a field; an object holds one sort
+        // builder per key
+        ("sort", JVal::Str(s)) => usage.track_section_usage_with(key, sort_builder_name(s)),
+        ("sort", JVal::Obj(fields)) => {
+            for (name, _) in fields {
+                usage.track_section_usage_with(key, sort_builder_name(name));
+            }
+        }
+        ("query" | "retriever" | "search_after" | "knn", _) => usage.track_section_usage(key),
+        ("aggs" | "aggregations", JVal::Obj(fields)) => {
+            if !fields.is_empty() {
+                usage.track_section_usage("aggs")
+            }
+        }
+        _ => {}
+    }
+}
+
+/// SortBuilder.name() of the builder SortBuilder.fromXContent makes for a
+/// sort key.
+fn sort_builder_name(key: &str) -> &'static str {
+    match key {
+        "_score" => "_score",
+        "_geo_distance" | "_geoDistance" => "_geo_distance",
+        "_script" => "_script",
+        _ => "field_sort",
+    }
 }
 
 /// XContentParser.floatValue on a body value (SearchSourceBuilder's

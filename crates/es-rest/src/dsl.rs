@@ -1208,6 +1208,33 @@ pub fn parse_search_query(v: &Value, types: &FieldTypes) -> Result<SearchQuery, 
     Ok(SearchQuery { query, knn_count: cx.knn.expect("counting"), named: cx.named.expect("collecting") })
 }
 
+thread_local! {
+    /// The names of the queries parsed while a search body's usage is
+    /// collected, in the order their parses ended (parseTopLevelQuery's
+    /// parser hands each to SearchUsage.trackQueryUsage); None: not
+    /// collecting.
+    static QUERY_USAGE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f`, collecting the names of the queries it parses (as
+/// parseTopLevelQuery's queryNameConsumer receives them).
+pub(crate) fn collecting_query_usage<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let outer = QUERY_USAGE.with(|u| u.replace(Some(Vec::new())));
+    let out = f();
+    let names = QUERY_USAGE.with(|u| u.replace(outer)).unwrap_or_default();
+    (out, names)
+}
+
+/// SearchUsage.trackQueryUsage for a query parsed outside the translator
+/// (a knn query as the whole query), when collecting.
+pub(crate) fn track_query_usage(name: &str) {
+    QUERY_USAGE.with(|u| {
+        if let Some(names) = u.borrow_mut().as_mut() {
+            names.push(name.to_string());
+        }
+    });
+}
+
 fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
     parse_inner(v, cx, |name, body, cx| parse_named(name, body, types, cx))
 }
@@ -1258,6 +1285,11 @@ pub(crate) fn parse_inner<T>(
             ));
         }
     }
+    QUERY_USAGE.with(|u| {
+        if let Some(names) = u.borrow_mut().as_mut() {
+            names.push(name.clone());
+        }
+    });
     if obj.len() > 1 {
         return Err(err("parsing_exception", format!("[{name}] malformed query, expected [END_OBJECT] but found [FIELD_NAME]")));
     }

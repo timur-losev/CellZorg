@@ -561,7 +561,8 @@ fn add_long(current: i64, other: i64) -> i64 {
 
 /// FsInfo.toXContent: the total over the distinct mounts, then each path
 /// (no io_stats: DIVERGENCES D-0034).
-fn render_fs(b: &mut XContentBuilder, fs: &FsStats) {
+/// FsInfo.getTotal
+fn fs_total(fs: &FsStats) -> FsDataPath {
     let mut total = FsDataPath { path: String::new(), mount: None, fs_type: None, total: -1, free: -1, available: -1 };
     let mut seen_devices: Vec<&str> = Vec::new();
     for p in &fs.paths {
@@ -576,6 +577,22 @@ fn render_fs(b: &mut XContentBuilder, fs: &FsStats) {
         total.free = add_long(total.free, p.free);
         total.available = add_long(total.available, p.available);
     }
+    total
+}
+
+/// ClusterStatsNodes: the total of the node's data paths (FsInfo.Path
+/// add of each answering node's total; nothing answering, none).
+pub(crate) fn render_cluster_fs_total(b: &mut XContentBuilder, data_path: Option<&Path>, answers: bool) {
+    let total = if answers {
+        fs_total(&fs_stats(data_path))
+    } else {
+        FsDataPath { path: String::new(), mount: None, fs_type: None, total: -1, free: -1, available: -1 }
+    };
+    render_fs_path(b, &total, false);
+}
+
+fn render_fs(b: &mut XContentBuilder, fs: &FsStats) {
+    let total = fs_total(fs);
     b.start_object(Some("fs"));
     b.field_i64("timestamp", fs.timestamp);
     b.field_name("total");

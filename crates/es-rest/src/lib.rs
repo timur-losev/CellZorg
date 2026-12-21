@@ -85,6 +85,8 @@ pub mod script;
 pub mod router;
 pub mod search;
 pub mod search_params;
+pub mod search_usage;
+pub mod cluster_stats;
 pub mod settings_xcontent;
 pub mod simulate_templates;
 pub mod sort;

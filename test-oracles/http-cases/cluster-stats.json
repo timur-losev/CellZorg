@@ -1,0 +1,662 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/.synonyms-2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs3",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats/nodes/zz-nobody",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs1",
+  "body": {
+   "settings": {
+    "number_of_shards": 2,
+    "number_of_replicas": 0,
+    "analysis": {
+     "tokenizer": {
+      "my_tok": {
+       "type": "whitespace",
+       "max_token_length": 50
+      }
+     },
+     "filter": {
+      "my_syn": {
+       "type": "synonym",
+       "synonyms": [
+        "x, y"
+       ]
+      },
+      "g1": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "p, q"
+       ]
+      },
+      "g2": {
+       "type": "synonym_graph",
+       "synonyms": [
+        "r, s"
+       ]
+      },
+      "lowercase": {
+       "type": "stop"
+      }
+     },
+     "analyzer": {
+      "my_an": {
+       "tokenizer": "my_tok",
+       "filter": [
+        "lowercase",
+        "my_syn",
+        "asciifolding"
+       ]
+      },
+      "graph_an": {
+       "tokenizer": "standard",
+       "filter": "g1,g2"
+      },
+      "std": {
+       "type": "standard"
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "analyzer": "my_an",
+      "search_analyzer": "whitespace",
+      "search_quote_analyzer": "my_an",
+      "fields": {
+       "raw": {
+        "type": "keyword"
+       },
+       "s": {
+        "type": "text",
+        "analyzer": "simple"
+       }
+      }
+     },
+     "k": {
+      "type": "keyword"
+     },
+     "n": {
+      "type": "long"
+     },
+     "o": {
+      "properties": {
+       "a": {
+        "type": "integer"
+       },
+       "b": {
+        "properties": {
+         "c": {
+          "type": "date"
+         }
+        }
+       }
+      }
+     },
+     "v1": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "cosine"
+     },
+     "v2": {
+      "type": "dense_vector",
+      "dims": 5,
+      "index": false
+     },
+     "v3": {
+      "type": "dense_vector",
+      "dims": 4,
+      "element_type": "byte",
+      "index_options": {
+       "type": "flat"
+      },
+      "similarity": "l2_norm"
+     },
+     "v4": {
+      "type": "dense_vector",
+      "dims": 8,
+      "index_options": {
+       "type": "hnsw"
+      },
+      "similarity": "dot_product"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+     "analyzer": {
+      "standard": {
+       "type": "whitespace"
+      },
+      "a2": {
+       "type": "custom",
+       "tokenizer": "keyword",
+       "filter": [
+        "g"
+       ]
+      }
+     },
+     "filter": {
+      "g": {
+       "type": "synonym_graph",
+       "synonyms_set": "zz-none"
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "t": {
+      "type": "text",
+      "analyzer": "standard"
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs2",
+  "body": {
+   "settings": {
+    "number_of_shards": 1,
+    "number_of_replicas": 0,
+    "analysis": {
+     "analyzer": {
+      "standard": {
+       "type": "whitespace"
+      }
+     }
+    }
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "t": {
+      "type": "text",
+      "analyzer": "standard"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-cs3",
+  "body": {
+   "settings": {
+    "number_of_shards": 3,
+    "number_of_replicas": 0
+   },
+   "mappings": {
+    "properties": {
+     "k": {
+      "type": "keyword"
+     },
+     "v1": {
+      "type": "dense_vector",
+      "dims": 3,
+      "similarity": "cosine"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-cs1/_doc?refresh=true",
+  "body": {
+   "t": "hello",
+   "k": "a",
+   "v1": [
+    1,
+    2,
+    3
+   ],
+   "v2": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "v3": [
+    1,
+    2,
+    3,
+    4
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-cs1/_doc?refresh=true",
+  "body": {
+   "t": "world",
+   "k": "b",
+   "v1": [
+    3,
+    2,
+    1
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-cs2/_doc?refresh=true",
+  "body": {
+   "k": "a"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-cs3/_doc?refresh=true",
+  "body": {
+   "k": "a",
+   "v1": [
+    1,
+    1,
+    1
+   ]
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-cs3/_doc?refresh=true",
+  "body": {
+   "k": "b"
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/zz-cs1,zz-cs2,zz-cs3/_refresh",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats?include_remotes=true",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats?include_remotes",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats/nodes/_all",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats/nodes/_local",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats/nodes/master:true",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats/nodes/zz-nobody",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats?timeout=30s",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats?timeout=nope",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats?include_remotes=nope",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats?zz_unknown=1",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats/nodes/_all/extra",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cluster/stats"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/stats?human",
+  "mask": [
+   "\"cluster_uuid\":\"[^\"]*\"",
+   "\"timestamp\":\\d+",
+   "\"cluster_name\":\"(yaml|spike)\"",
+   "\"(size_in_bytes|total_size_in_bytes|total_data_set_size_in_bytes|total_primary_bytes|total_deduplicated_mapping_size_in_bytes)\":\\d+",
+   "\"(size|total_size|total_data_set_size|total_primary_size|total_deduplicated_mapping_size)\":\"[^\"]*\"",
+   "\"segments\":\\{.*?\"file_sizes\":\\{[^{}]*\\}\\}",
+   "\"search\":\\{\"total\":.*?\\}(?=,\"dense_vector\")",
+   "\"os\":\\{.*?\\}(?=,\"process\")",
+   "\"process\":\\{.*?\\}(?=,\"jvm\")",
+   "\"jvm\":\\{.*?\"threads\":\\d+\\}",
+   "\"fs\":\\{[^{}]*\\}",
+   "\"plugins\":\\[.*?\\](?=,\"network_types\")",
+   "\"network_types\":\\{.*?\\}(?=,\"discovery_types\")",
+   "\"discovery_types\":\\{[^{}]*\\}",
+   "\"packaging_types\":\\[[^\\]]*\\]",
+   "\"ingest\":\\{.*?\\}(?=,\"indexing_pressure\")"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs1",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs2",
+  "compare": false
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-cs3",
+  "compare": false
+ }
+]
