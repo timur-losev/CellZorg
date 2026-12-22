@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit 921e124 (YAML run 149), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields, the `columnar_stored` source mode, match_only_text doc values and flattened fields in the columnar, logsdb and time_series index modes, geo_point fields and nested objects under synthetic source, sparse_vector fields, `indices_boost`, the `diversify` retriever, `function_score` queries, exact knn searches on scalar-quantized vector fields, Painless score scripts in `script_score` queries and `function_score` functions, the script rescorer, the field API in score scripts, and script fields.*
-
-*Since then: Painless constant folding and the compiler's control-flow checks; runtime fields in mappings (defined, validated, stored, merged and listed by field capabilities, not evaluated yet).*
+*Last updated 2026-12-22, at commit f7924b0 (YAML run 150), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields, the `columnar_stored` source mode, match_only_text doc values and flattened fields in the columnar, logsdb and time_series index modes, geo_point fields and nested objects under synthetic source, sparse_vector fields, `indices_boost`, the `diversify` retriever, `function_score` queries, exact knn searches on scalar-quantized vector fields, Painless score scripts in `script_score` queries and `function_score` functions, the script rescorer, the field API in score scripts, script fields, Painless constant folding and the compiler's control-flow checks, and runtime fields in mappings (defined, validated, stored, merged and listed by field capabilities, not evaluated yet).*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **2,124 of 2,595 (81.8%)**, run on 7de0106 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **2,138 of 2,595 (82.4%)**, run on e32a39c against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 9 crates, about 245,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -167,6 +165,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | function_score queries | 2065 (79.6%) |
 | 2026-12-22 | Painless score scripts | 2119 (81.7%) |
 | 2026-12-22 | The script rescorer, script fields | 2124 (81.8%) |
+| 2026-12-22 | Runtime fields in mappings | 2138 (82.4%) |
 
 ## Milestones
 
