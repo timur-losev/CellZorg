@@ -23,6 +23,8 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 *Last updated 2026-12-22, at commit eab6515 (YAML run 147), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields, the `columnar_stored` source mode, match_only_text doc values and flattened fields in the columnar, logsdb and time_series index modes, geo_point fields and nested objects under synthetic source, sparse_vector fields, `indices_boost`, the `diversify` retriever and `function_score` queries.*
 
+*Since then: exact knn searches (the fallback of filtered and nested searches) on scalar-quantized vector fields.*
+
 | Measure | Value |
 |---|---|
 | Elasticsearch YAML REST tests passed | **2,065 of 2,595 (79.6%)**, run on 927b287 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
