@@ -302,6 +302,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | explanations of function_score, span, intervals and combined_fields queries (00b2181) | 2204 (84.9%): no regressions, no new passes (the corpus does not explain these queries) |
 | 2026-12-22 | `bbq_hnsw` and `bbq_flat` dense_vector fields (8cb913f) | 2238 (86.2%): no regressions, 34 new passes (search.vectors 41_knn_search_bbq_hnsw 9, 41_knn_search_bbq_hnsw_bfloat16 8, 42_knn_search_bbq_flat 7, 42_knn_search_bbq_flat_bfloat16 6, 270_dense_vector_query_bbq_hnsw 3; 131_knn_query_nested_inner_hits_score on a quantized field, the native euclidean correction fused) |
 | 2026-12-22 | dense_vector dims from the first document, float arrays mapped dynamically as dense_vector (d6be9cc) | 2251 (86.7%): no regressions, 13 new passes (search.vectors 60_dense_vector_dynamic_mapping 9, 40_knn_search and 40_knn_search_bfloat16 `Dimensions are dynamically set`, 171_knn_index_base64_encoded_vectors base64 dimensions, 260_knn_lookup_query_builder field that is not a vector) |
+| 2026-12-22 | ingest pipeline put, get and delete (c75b7a2) | 2241 (86.4%): 20 regressions, 10 new passes (ingest/10_basic 5, ingest/20_tracking 5). The regressions (snapshot.create, clone, delete, get, get_repository, restore and status, tsdb/30_snapshot) are snapshots refusing the cluster state's new `ingest` custom, which a deleted pipeline leaves behind as an empty list; fixed in the next code commit |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
