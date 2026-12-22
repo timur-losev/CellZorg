@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit f6049bc (YAML run 133), with the columnar and logsdb_columnar index modes' settings and mappings.*
-
-*Since then: the ColumNAR string-column reader; documents in the columnar and logsdb_columnar index modes.*
+*Last updated 2026-12-22, at commit 9622984 (YAML run 134), with documents in the columnar and logsdb_columnar index modes.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,865 of 2,595 (71.9%)**, run on 4c3ae57 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,901 of 2,595 (73.3%)**, run on ca945db against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 229,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -151,6 +149,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | pass-through aliases | 1849 (71.3%) |
 | 2026-12-22 | HNSW graphs | 1849 (71.3%) |
 | 2026-12-22 | columnar index modes' settings and mappings | 1865 (71.9%) |
+| 2026-12-22 | documents in the columnar index modes | 1901 (73.3%) |
 
 ## Milestones
 
