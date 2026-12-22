@@ -295,6 +295,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | rollover over aliases (f6982be) | 2152 (82.9%): no regressions, 14 new passes (indices.rollover: the conditions, dry runs, typeless mappings and the unknown target); the max_size condition still lacks its deprecation warning (D-0006) and data streams do not roll over yet |
 | 2026-12-22 | index shrink, split and clone (d9f5c10) | 2163 (83.4%): no regressions, 11 new passes (indices.clone 3, indices.split 8: split via API and from 1 to N, illegal targets, source mappings, routing_partition_size 1, routing required, nested); shrink waits on the allocation filters, partitioned sources and `_routing` doc values are refused |
 | 2026-12-22 | index allocation filters and merge scheduler settings (5a4889e) | 2172 (83.7%): no regressions, 9 new passes (indices.shrink 3, tsdb/80_index_resize 3, copy settings on split and clone 2, indices.put_settings inverted merge scheduler settings 1) |
+| 2026-12-22 | partitioned routing and `_routing` doc values (9b23fce) | 2183 (84.1%): no regressions, 11 new passes (indices.split 7: routing_partition_size more than 1 and nested, partitioned `_routing` doc values, routing required with doc values; get/41_routing_doc_values 2; simulate templates with a routing partition size 2) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
