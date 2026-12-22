@@ -27,6 +27,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesParams.java
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/DenseVectorFieldMapper.java
 //     (getParameters order, serializer checks: mapping/dense_vector.rs)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (getParameters order: store
+//     against its default, meta, index_options)
 //
 // The mapping source Elasticsearch keeps in IndexMetadata (compressed) and
 // returns from the mapping APIs: `{"_doc": {...}}` with every object's
@@ -498,6 +500,16 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             dv.write_params(f.index, &mut put);
             meta(e, &mut put);
         }
+        // SparseVectorFieldMapper.Builder: store (when other than its
+        // default, index.mapping.exclude_source_vectors), meta,
+        // index_options
+        LeafKind::SparseVector(sv) => {
+            if f.store != m.param_defaults.exclude_source_vectors {
+                put("store", f.store.into());
+            }
+            meta(e, &mut put);
+            sv.write_params(&mut put);
+        }
         LeafKind::Completion(c) => {
             c.write_params(&mut put);
             meta(e, &mut put);
@@ -730,7 +742,7 @@ mod tests {
             }
         });
         let mut m = Mapping::parse(&v).unwrap();
-        m.param_defaults = ParamDefaults { ignore_malformed: true, coerce: false, ignore_above: 8191 };
+        m.param_defaults = ParamDefaults { ignore_malformed: true, coerce: false, ignore_above: 8191, exclude_source_vectors: true };
         m.apply_index_defaults();
         let malformed = |name: &str| match m.lookup(name).unwrap().kind {
             LeafKind::Date { ignore_malformed, .. }

@@ -21,6 +21,7 @@
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java (setParentField)
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java (getAsList)
 //   server/src/main/java/org/elasticsearch/search/MultiValueMode.java, search/sort/SortOrder.java
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (fielddataBuilder: the refusal)
 //
 // The index.sort.* settings and the Lucene index sort they build from an
 // index's mapping. The per-field failures of fields this node does not map
@@ -462,6 +463,13 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
                     "Field [{field}] of type [dense_vector] doesn't support sort"
                 )))
             }
+            // SparseVectorFieldType.fielddataBuilder (a field without doc
+            // values fails above first)
+            LeafKind::SparseVector(_) => {
+                return Err(EsException::illegal_argument(
+                    "[sparse_vector] fields do not support sorting, scripting or aggregating".to_string(),
+                ))
+            }
             LeafKind::Binary => {
                 return Err(EsException::not_supported(format!(
                     "an index sort on the binary field [{field}] is not supported yet"
@@ -499,7 +507,7 @@ fn metadata_field_failure(field: &str) -> EsException {
 /// The dense_vector fields a sorted index cannot write here (a sorted
 /// flush of vectors is not ported).
 pub fn validate_sorted_vectors(mapping: &Mapping) -> Result<(), EsException> {
-    match mapping.synthetic_vector_field_list().first() {
+    match mapping.vector_fields(false).first() {
         Some(f) => Err(EsException::not_supported(format!(
             "the dense_vector field [{f}] in an index with an index sort is not supported yet"
         ))),

@@ -24,6 +24,7 @@
 //   index/mapper/ProvidedIdFieldMapper.java (ColumnarIdFieldType, WrappingIdFieldData)
 //   index/mapper/flattened/FlattenedFieldMapper.java (RootFlattenedFieldType and KeyedFlattenedFieldType
 //     fielddataBuilder: the field data a flattened root or key sorts on)
+//   index/mapper/vectors/SparseVectorFieldMapper.java (fielddataBuilder: the refusal)
 //
 // Sorted search. Each shard turns the request's sort into one comparator
 // per sort entry (SortBuilder.buildSort), collects its matching docs in
@@ -799,6 +800,8 @@ enum Kind {
     DenseVector,
     /// CompletionFieldType: MappedFieldType's fielddataBuilder
     Completion,
+    /// SparseVectorFieldType.fielddataBuilder refuses
+    SparseVector,
     SeqNo,
     Index,
     /// TimeSeriesIdFieldType (sorted doc values)
@@ -826,6 +829,7 @@ impl Kind {
             LeafKind::MatchOnlyText => Kind::MatchOnlyText,
             LeafKind::GeoPoint { .. } => Kind::GeoPoint,
             LeafKind::DenseVector(_) => Kind::DenseVector,
+            LeafKind::SparseVector(_) => Kind::SparseVector,
             LeafKind::Completion(_) => Kind::Completion,
             // RootFlattenedFieldType.fielddataBuilder with root doc values:
             // SortedSetOrdinalsIndexFieldData, as a keyword's
@@ -884,6 +888,7 @@ fn anonymous(ty: &str) -> Result<Resolved, EsException> {
         "match_only_text" => (Kind::MatchOnlyText, false),
         "geo_point" => (Kind::GeoPoint, true),
         "dense_vector" => (Kind::DenseVector, false),
+        "sparse_vector" => (Kind::SparseVector, false),
         "object" | "nested" | "passthrough" => {
             return Err(EsException::illegal_argument(format!("Mapper for type [{ty}] must be a leaf field")))
         }
@@ -1043,6 +1048,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         Kind::Completion => {
             return Err(EsException::illegal_argument(format!("Fielddata is not supported on field [{name}] of type [completion]")))
         }
+        Kind::SparseVector => {
+            return Err(EsException::illegal_argument("[sparse_vector] fields do not support sorting, scripting or aggregating"))
+        }
         Kind::DenseVector | Kind::Index | Kind::SeqNo => {}
         _ if !resolved.doc_values => return Err(no_doc_values()),
         _ => {}
@@ -1079,7 +1087,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
         }
         Kind::Text { fielddata: false } if !resolved.doc_values => unreachable!("refused above"),
-        Kind::MatchOnlyText | Kind::Completion => unreachable!("refused above"),
+        Kind::MatchOnlyText | Kind::Completion | Kind::SparseVector => unreachable!("refused above"),
         Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash | Kind::Id | Kind::Text { .. } => {
             let missing = match &f.missing {
                 Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),

@@ -21,6 +21,7 @@
 //   common/xcontent/support/XContentMapValues.java (extractValue, extractRawValues)
 //   common/document/DocumentField.java, search/SearchHit.java (fields, ignored_field_values)
 //   common/time/{DateFormatters,EpochTime}.java (the printers of the named formats served)
+//   index/mapper/vectors/SparseVectorFieldMapper.java (valueFetcher: SourceValueFetcher.identity)
 //
 // The `fields` option of a search: each requested name or pattern resolves
 // against the index's mapping to fields, each read through its type's
@@ -581,7 +582,8 @@ fn value_fetcher(
             no_format(false)?;
             source(None, SourceParse::ToString)
         }
-        LeafKind::Binary => {
+        // SparseVectorFieldType.valueFetcher: SourceValueFetcher.identity
+        LeafKind::Binary | LeafKind::SparseVector(_) => {
             no_format(false)?;
             source(None, SourceParse::Identity)
         }

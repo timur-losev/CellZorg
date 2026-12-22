@@ -30,6 +30,8 @@
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (resolveFieldContext,
 //     toPipelineDataType, toMetricRole, useBloomFilter: the codec asks the current mapping)
 //   server/src/main/java/org/elasticsearch/index/IndexWarmer.java (warm, FieldDataWarmer.warmReader)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (syntheticVectorsLoader: a
+//     stored field's features, from the term vectors or the translog's document)
 //
 // One shard's write path over Lucene's IndexWriter (core-codec-lucene
 // index_writer.rs) with the soft-deletes field `__soft_deletes`. A new id is
@@ -81,7 +83,7 @@ use std::time::Instant;
 use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::index_writer::{self, DocAddress, IndexWriter, MergeRemap, SegmentCodec, View, WriterConfig};
 use core_codec_lucene::merge::{MergedSegment, NotSupported};
-use core_codec_lucene::indexing_chain::{DocField, DocValue, InvertedSegment};
+use core_codec_lucene::indexing_chain::{DocField, DocValue, InvertValue, InvertedSegment};
 use core_codec_lucene::java_hash::hash_map_order;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle, SegmentRef};
 use core_codec_lucene::segment_writer::{long_to_sortable_bytes, StoredW};
@@ -1952,10 +1954,10 @@ impl Engine {
         // the mapping only grows, so it names every vector field the
         // segment can hold
         for name in self.mapping.synthetic_vector_field_list() {
-            let Some(LeafKind::DenseVector(dv)) = self.mapping.lookup(&name).map(|f| &f.kind) else {
+            let Some(kind) = self.mapping.lookup(&name).map(|f| f.kind.clone()) else {
                 continue;
             };
-            match es_data::vector_value::vectors_by_doc(&handle, &name, dv) {
+            match es_data::vector_value::field_vectors_by_doc(&mut handle, &name, &kind) {
                 Ok(Some(by_doc)) => docs.vectors.push((name, Ok(by_doc))),
                 Ok(None) => {}
                 // a format this node cannot read yet fails only the reads
@@ -2188,6 +2190,27 @@ impl Engine {
         let block: Vec<&[DocField]> =
             parsed.nested.iter().map(Vec::as_slice).chain(std::iter::once(parsed.fields.as_slice())).collect();
         let value_in = |doc: &[DocField], name: &str| -> Option<Vec<u8>> {
+            if let Some(LeafKind::SparseVector(_)) = self.mapping.lookup(name).map(|m| &m.kind) {
+                // the features as the term vectors give them: in term order
+                let mut terms: Vec<(Vec<u8>, u32)> = doc
+                    .iter()
+                    .filter(|f| f.name == name)
+                    .filter_map(|f| match &f.invert {
+                        Some((_, _, InvertValue::Feature { term, freq })) => Some((term.clone(), *freq)),
+                        _ => None,
+                    })
+                    .collect();
+                // a document holds a value when _field_names names the field
+                let named = doc.iter().any(|f| {
+                    f.name == "_field_names"
+                        && matches!(&f.invert, Some((_, _, InvertValue::Term(t))) if t == name.as_bytes())
+                });
+                if terms.is_empty() && !named {
+                    return None;
+                }
+                terms.sort();
+                return Some(es_data::vector_value::sparse_vector_json(&terms).into_bytes());
+            }
             let f = doc.iter().find(|f| f.name == name)?;
             if let Some(knn) = &f.vector {
                 let Some(LeafKind::DenseVector(dv)) = self.mapping.lookup(name).map(|m| &m.kind) else {
@@ -2218,7 +2241,7 @@ impl Engine {
                     return None;
                 }
                 doc.iter().find(|f| f.name == es_data::document::NESTED_PATH).and_then(|f| match &f.invert {
-                    Some((_, _, core_codec_lucene::indexing_chain::InvertValue::Term(t))) => Some(String::from_utf8_lossy(t).into_owned()),
+                    Some((_, _, InvertValue::Term(t))) => Some(String::from_utf8_lossy(t).into_owned()),
                     _ => None,
                 })
             })

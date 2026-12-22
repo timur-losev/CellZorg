@@ -47,6 +47,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/{TimeSeriesIdFieldMapper,
 //     TimeSeriesRoutingHashFieldMapper,BinaryFieldMapper,AbstractGeometryFieldMapper,
 //     vectors/DenseVectorFieldMapper}.java (termQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (SparseVectorFieldType
+//     termQuery), server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (termsQuery,
+//     defaultTermsQuery)
 //   server/src/main/java/org/elasticsearch/search/SearchModule.java,
 //   modules/{parent-join,percolator,mapper-extras,bitmap}: the registered
 //     query names
@@ -287,7 +290,7 @@ impl MappedField {
 const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
-    "double_range", "date_range", "ip_range", "match_only_text",
+    "double_range", "date_range", "ip_range", "match_only_text", "sparse_vector",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -699,8 +702,8 @@ pub fn kinds_from_mapping_with(mapping: &Value, analysis: &IndexAnalyzers) -> Fi
 fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
     let flag = |k: &str, default: bool| def.get(k).and_then(Value::as_bool).unwrap_or(default);
     // a completion field has neither doc values nor (in its
-    // TextSearchInfo) norms
-    if ty == "completion" {
+    // TextSearchInfo) norms, nor has a sparse_vector one (SIMPLE_MATCH_ONLY)
+    if ty == "completion" || ty == "sparse_vector" {
         return ExistsVia::FieldNames;
     }
     let doc_values = flag("doc_values", !matches!(ty, "text" | "binary" | "match_only_text"));
@@ -1680,6 +1683,14 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 {
                     return Err(err("query_shard_exception", format!("failed to create query: [{field}] is not searchable")))
                 }
+                // SparseVectorFieldType: MappedFieldType.termsQuery over its
+                // termQuery (FeatureField.newLinearQuery of each feature)
+                FieldKind::Unsupported if types.mapped(field).is_some_and(|m| m.type_name == "sparse_vector") => {
+                    default_terms_query(arr, |v| {
+                        core_codec_lucene::feature_field::new_linear_query(field, value_to_string(v)?.as_bytes(), 1.0)
+                            .map_err(|m| to_query_failure(err("illegal_argument_exception", m)))
+                    })?
+                }
                 k => return Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
             };
             named(cx, "terms", name, Query::boosted(q, boost))
@@ -2500,6 +2511,10 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
                 "illegal_argument_exception",
                 format!("Field [{field}] of type [dense_vector] doesn't support term queries"),
             ))),
+            // SparseVectorFieldType.termQuery: FeatureField.newLinearQuery
+            // of the feature with the weight 1
+            Some("sparse_vector") => core_codec_lucene::feature_field::new_linear_query(field, value_to_string(value)?.as_bytes(), 1.0)
+                .map_err(|m| to_query_failure(err("illegal_argument_exception", m))),
             _ => Err(unsupported(format!("term query on field [{field}] of this type is not supported yet"))),
         },
     }
@@ -2789,10 +2804,13 @@ pub(crate) fn text_range_query(
 }
 
 /// MappedFieldType.rangeQuery's default, an IllegalArgumentException, for
-/// the served field types that keep it (binary, geo_point and
-/// dense_vector fields).
+/// the served field types that keep it (binary, geo_point, dense_vector
+/// and sparse_vector fields).
 fn no_range_queries(field: &str, types: &FieldTypes) -> Option<DslError> {
-    let ty = types.mapped(field).map(|m| m.type_name).filter(|t| matches!(*t, "binary" | "geo_point" | "dense_vector"))?;
+    let ty = types
+        .mapped(field)
+        .map(|m| m.type_name)
+        .filter(|t| matches!(*t, "binary" | "geo_point" | "dense_vector" | "sparse_vector"))?;
     Some(err("illegal_argument_exception", format!("Field [{field}] of type [{ty}] does not support range queries")))
 }
 

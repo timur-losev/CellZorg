@@ -94,6 +94,8 @@
 //     DOC_VALUES_IGNORED_SOURCE.writeIgnoredFields), MultiValuedBinaryDocValuesField.java (addIgnoredSourceValues),
 //     SourceFieldMapper.java (postParse, encodeColumnarSource, isRedundantInColumnarStoredSource),
 //     ColumnarSourceWriter.java (write)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (parse: FeatureField per
+//     feature, the duplicate keeping its largest weight, _field_names)
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
 // order, which fixes the field numbers of a new segment:
@@ -2369,7 +2371,10 @@ fn parse_flat(ctx: &mut Ctx, obj: &ObjectMapping, name: &str, node: &Node, dynam
 /// FieldMapper.supportsParsingObject: the field types that take an object
 /// as a value.
 fn parses_object(f: &FieldMapping) -> bool {
-    matches!(f.kind, LeafKind::GeoPoint { .. } | LeafKind::Flattened(_) | LeafKind::Range { .. } | LeafKind::Completion(_))
+    matches!(
+        f.kind,
+        LeafKind::GeoPoint { .. } | LeafKind::Flattened(_) | LeafKind::Range { .. } | LeafKind::Completion(_) | LeafKind::SparseVector(_)
+    )
 }
 
 /// ObjectMapper.hasMappedFieldsWithPrefix: a field of the object is named
@@ -3573,6 +3578,91 @@ fn precaptures(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> bool {
     keep == SourceKeepMode::Arrays && (array || ctx.array_scope) && !parses_leaf_arrays(f)
 }
 
+/// SparseVectorFieldMapper.parse: an object of features, each a
+/// FeatureField of the field (a term vector when the field is stored)
+/// whose term frequency keeps the weight; a feature given again keeps the
+/// larger weight (the document's FeatureField by key); a null weight is
+/// skipped. The field's name goes to _field_names, even for an empty
+/// object. An array of objects reaches it one object at a time.
+fn parse_sparse_vector(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), (DocError, String)> {
+    let name = f.full_path.as_str();
+    let JVal::Obj(entries) = &node.val else {
+        return Err((
+            DocError::iae(format!(
+                "[sparse_vector] fields must be json objects, expected a START_OBJECT but got: {}",
+                node.val.token_name()
+            )),
+            node.location(),
+        ));
+    };
+    for (feature, value) in entries {
+        let at = |e: DocError| (e, value.location());
+        let weight = match &value.val {
+            JVal::Null => continue,
+            JVal::Num { raw, .. } => java_parse_float(raw).map_err(at)?,
+            JVal::Str(text) => java_parse_float(text).map_err(at)?,
+            _ => {
+                return Err(at(DocError::iae(format!(
+                    "[sparse_vector] fields take hashes that map a feature to a strictly positive float, but got unexpected token {}",
+                    value.val.token_name()
+                ))))
+            }
+        };
+        let existing = ctx.fields.iter_mut().position(|d| {
+            d.name == name && matches!(&d.invert, Some((_, _, InvertValue::Feature { term, .. })) if term == feature.as_bytes())
+        });
+        match existing {
+            None => {
+                let freq = feature_freq(name, feature, weight).map_err(at)?;
+                let mut field = DocField::new(name);
+                field.invert = Some((IndexOptions::DocsAndFreqs, true, InvertValue::Feature { term: feature.as_bytes().to_vec(), freq }));
+                if f.store {
+                    field.term_vectors = TermVectorOptions { store: true, ..TermVectorOptions::default() };
+                }
+                ctx.fields.push(field);
+            }
+            Some(i) => {
+                let Some((_, _, InvertValue::Feature { freq, .. })) = &mut ctx.fields[i].invert else { unreachable!() };
+                if decode_feature_value(*freq) < weight {
+                    *freq = feature_freq(name, feature, weight).map_err(at)?;
+                }
+            }
+        }
+    }
+    // SPARSE_VECTOR_IN_FIELD_NAMES_INDEX_VERSION
+    ctx.add_to_field_names(name);
+    Ok(())
+}
+
+/// FeatureField.setFeatureValue's checks, then tokenStream's term
+/// frequency: the float's bits shifted right by 15.
+fn feature_freq(field: &str, feature: &str, value: f32) -> Result<u32, DocError> {
+    if !value.is_finite() {
+        return Err(DocError::iae(format!(
+            "featureValue must be finite, got: {} for feature {feature} on field {field}",
+            crate::java_fmt::java_float(value)
+        )));
+    }
+    if value < f32::MIN_POSITIVE {
+        return Err(DocError::iae(format!(
+            "featureValue must be a positive normal float, got: {} for feature {feature} on field {field} which is less than the minimum positive normal float: {}",
+            crate::java_fmt::java_float(value),
+            crate::java_fmt::java_float(f32::MIN_POSITIVE)
+        )));
+    }
+    Ok(value.to_bits() >> 15)
+}
+
+/// FeatureField.decodeFeatureValue: the term frequency back to the weight
+/// (the low 15 bits of the float are lost).
+pub fn decode_feature_value(freq: u32) -> f32 {
+    // MAX_FREQ: Float.MAX_VALUE's encoding
+    if freq > f32::MAX.to_bits() >> 15 {
+        return f32::MAX;
+    }
+    f32::from_bits(freq << 15)
+}
+
 /// FieldMapper.parsesArrayValue of a leaf mapper
 fn parses_leaf_arrays(f: &FieldMapping) -> bool {
     matches!(f.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) | LeafKind::Completion(_))
@@ -3751,6 +3841,11 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
     let result = match &f.kind {
         // a parse of its own: unwrapped failures
         LeafKind::Completion(c) => return parse_completion(ctx, f, c, node),
+        // SparseVectorFieldMapper.parse: its failures reach DocumentParser
+        // unwrapped, at the token they stood on
+        LeafKind::SparseVector(_) => {
+            return parse_sparse_vector(ctx, f, node).map_err(|(cause, at)| failed_to_parse(&at, cause))
+        }
         LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, at)| {
             match at {
                 Some(n) => node = n,
@@ -4820,6 +4915,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
     match &f.kind {
         LeafKind::Flattened(fl) => parse_flattened(ctx, f, fl, node).map_err(|(cause, _)| cause)?,
         LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, _)| cause)?,
+        LeafKind::SparseVector(_) => unreachable!("sparse_vector values are parsed by parse_sparse_vector"),
         LeafKind::Keyword { ignore_above, null_value, norms, index_options, normalizer, .. } => {
             let value = match &node.val {
                 JVal::Null => null_value.clone(),
@@ -6672,5 +6768,57 @@ mod tests {
     fn java_number_preview() {
         assert_eq!(java_number_string("2e3", false), "2000.0");
         assert_eq!(java_number_string("-007", true), "-7");
+    }
+
+    #[test]
+    fn sparse_vector_features() {
+        let m = Mapping::parse(&serde_json::json!({"properties": {
+            "a": {"type": "sparse_vector"}, "b": {"type": "sparse_vector", "store": false}
+        }}))
+        .unwrap();
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let parse = |doc: &str| parse_document(&m, "1", doc.as_bytes(), &seq);
+        let features = |doc: &str, field: &str| -> Vec<(String, f32, bool)> {
+            parse(doc)
+                .unwrap()
+                .fields
+                .iter()
+                .filter(|f| f.name == field)
+                .filter_map(|f| match &f.invert {
+                    Some((IndexOptions::DocsAndFreqs, true, InvertValue::Feature { term, freq })) => Some((
+                        String::from_utf8(term.clone()).unwrap(),
+                        decode_feature_value(*freq),
+                        f.term_vectors.store,
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        // a repeated feature keeps its largest weight; null weights are
+        // skipped; a stored field keeps term vectors
+        assert_eq!(
+            features(r#"{"a": [{"x": 1, "y": null}, {"x": 3, "z": "0.5"}], "b": {"x": 2}}"#, "a"),
+            vec![("x".to_string(), 3.0, true), ("z".to_string(), 0.5, true)]
+        );
+        assert_eq!(features(r#"{"b": {"x": 2}}"#, "b"), vec![("x".to_string(), 2.0, false)]);
+        // the field is named in _field_names, an empty object too
+        let parsed = parse(r#"{"a": {}}"#).unwrap();
+        assert!(parsed.fields.iter().any(|f| f.name == "_field_names"
+            && matches!(&f.invert, Some((_, _, InvertValue::Term(t))) if t == b"a")));
+        // failures reach DocumentParser unwrapped, at the token they stood on
+        let reason = |doc: &str| parse(doc).unwrap_err().reason;
+        assert_eq!(
+            reason(r#"{"a": 5}"#),
+            "[1:7] failed to parse: [sparse_vector] fields must be json objects, expected a START_OBJECT but got: VALUE_NUMBER"
+        );
+        assert_eq!(reason(r#"{"a": {"x": "abc"}}"#), "[1:13] failed to parse: For input string: \"abc\"");
+        assert_eq!(
+            reason(r#"{"a": {"x": [1]}}"#),
+            "[1:13] failed to parse: [sparse_vector] fields take hashes that map a feature to a strictly positive float, but got unexpected token START_ARRAY"
+        );
+        assert_eq!(
+            reason(r#"{"a": {"x": 0}}"#),
+            "[1:13] failed to parse: featureValue must be a positive normal float, got: 0.0 for feature x on field a which is less than the minimum positive normal float: 1.1754944E-38"
+        );
     }
 }

@@ -45,6 +45,7 @@
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (DYNAMIC_STRINGS_AUTO_TEXT,
 //     DYNAMIC_STRINGS_AUTO_KEYWORD_SUBFIELD)
 //   server/src/main/java/org/elasticsearch/index/codec/CodecService.java (the codec names)
+//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS_SETTING)
 //
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
@@ -1068,6 +1069,12 @@ pub const INDEX_MAPPING_IGNORE_ABOVE: &str = "index.mapping.ignore_above";
 /// The settings mapping parameters take their defaults from; neither
 /// dynamic nor final.
 pub const MAPPING_PARAM_SETTINGS: [&str; 3] = [INDEX_MAPPING_IGNORE_MALFORMED, INDEX_MAPPING_COERCE, INDEX_MAPPING_IGNORE_ABOVE];
+/// IndexSettings.INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS_SETTING
+/// (Property.IndexScope, Property.Final): a boolean, by default whether the
+/// index was created on or after EXCLUDE_SOURCE_VECTORS_DEFAULT.
+pub const INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS: &str = "index.mapping.exclude_source_vectors";
+/// IndexVersions.EXCLUDE_SOURCE_VECTORS_DEFAULT
+const EXCLUDE_SOURCE_VECTORS_DEFAULT: i32 = 9_035_0_00;
 
 /// IndexVersions.ENABLE_IGNORE_MALFORMED_LOGSDB
 const ENABLE_IGNORE_MALFORMED_LOGSDB: i32 = 8_514_000;
@@ -1104,7 +1111,11 @@ pub fn param_defaults(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::m
         None if logsdb_like && created >= ENABLE_IGNORE_ABOVE_LOGSDB => IGNORE_ABOVE_DEFAULT_FOR_LOGSDB,
         None => i32::MAX,
     };
-    Ok(es_data::mapping::ParamDefaults { ignore_malformed, coerce, ignore_above })
+    let exclude_source_vectors = match get(INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS) {
+        Some(text) => parse_bool_setting(&text)?,
+        None => created >= EXCLUDE_SOURCE_VECTORS_DEFAULT,
+    };
+    Ok(es_data::mapping::ParamDefaults { ignore_malformed, coerce, ignore_above, exclude_source_vectors })
 }
 
 /// IndexSettings.LOGSDB_ROUTE_ON_SORT_FIELDS (Property.IndexScope,
@@ -1276,7 +1287,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 67] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 68] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1330,6 +1341,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 67] = [
     MAPPING_PARAM_SETTINGS[0],
     MAPPING_PARAM_SETTINGS[1],
     MAPPING_PARAM_SETTINGS[2],
+    INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS,
     INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS,
     crate::translog_settings::TRANSLOG_SETTINGS[0],
     crate::translog_settings::TRANSLOG_SETTINGS[1],
@@ -1577,6 +1589,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || COLUMNAR_MAPPING_SETTINGS.contains(&key.as_str())
             || MAPPING_LIMIT_SETTINGS.contains(&key.as_str())
             || MAPPING_PARAM_SETTINGS.contains(&key.as_str())
+            || key == INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS
             || METADATA_SETTINGS.contains(&key.as_str())
             || is_translog_setting(key)
             || key == INDEX_STORE_STATS_REFRESH_INTERVAL
@@ -1787,6 +1800,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 k if MAPPING_PARAM_SETTINGS.contains(&k) => {
                     let text = raw.as_text().expect("not null");
                     parse_mapping_param(k, &text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS => {
+                    let text = raw.as_text().expect("not null");
+                    parse_bool_setting(&text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if is_translog_setting(k) => {

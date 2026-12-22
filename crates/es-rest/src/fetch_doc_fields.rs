@@ -311,7 +311,9 @@ impl DocFieldsPlan {
                     continue;
                 }
                 for (name, fm) in matching_field_names(mapping, pattern) {
-                    let Some(fm) = fm.filter(|f| f.store) else { continue };
+                    // a stored sparse_vector keeps term vectors, no stored
+                    // field (FeatureField is never stored)
+                    let Some(fm) = fm.filter(|f| f.store && !matches!(f.kind, LeafKind::SparseVector(_))) else { continue };
                     plan.stored.push((name, fm.full_path.clone(), display(fm)?));
                 }
             }
@@ -445,6 +447,10 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         LeafKind::Boolean { .. } => Display::Boolean,
         LeafKind::Ip { .. } => Display::Ip,
         LeafKind::Binary => Display::Binary,
+        // FeatureField is never stored: no stored value reaches here
+        LeafKind::SparseVector(_) => {
+            return Err(EsException::internal(format!("the sparse_vector field [{}] stores no values", fm.full_path)))
+        }
         LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) | LeafKind::Completion(_) => {
             return Err(EsException::not_supported(format!(
                 "the stored values of the [{}] field [{}] are not supported yet",
@@ -532,6 +538,10 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     };
     if matches!(fm.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_)) {
         return Err(unsupported());
+    }
+    // SparseVectorFieldType.fielddataBuilder
+    if matches!(fm.kind, LeafKind::SparseVector(_)) {
+        return Err(EsException::illegal_argument("[sparse_vector] fields do not support sorting, scripting or aggregating"));
     }
     // docValueFormat runs first: it checks the format
     let date_printer = match (&fm.kind, format) {

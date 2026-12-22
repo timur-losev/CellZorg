@@ -303,12 +303,34 @@ fn commit_stats(c: &CommitSegments) -> CommitStats {
 /// segment holds for the mapping's dense_vector fields. The off-heap
 /// sizes per field and file kind are not computed (DIVERGENCES D-0040).
 fn dense_vector_stats(engine: &Engine) -> Result<DenseVectorStats, EsException> {
-    let fields = engine.mapping().synthetic_vector_field_list();
+    let fields = engine.mapping().vector_fields(false);
     if fields.is_empty() {
         return Ok(DenseVectorStats::default());
     }
     let reader = engine.open_reader(Scope::Internal).map_err(|e| EsException::internal(e.to_string()))?;
     Ok(DenseVectorStats { value_count: dense_vector_value_count(&reader, &fields), off_heap_stats: None, calibration_stats: None })
+}
+
+/// Engine.sparseVectorStats over the internal reader: per segment and
+/// sparse_vector field, the documents holding a feature
+/// (Terms.getDocCount); a segment that cannot be read counts nothing, as
+/// Elasticsearch's IOException is only logged.
+fn sparse_vector_stats(engine: &Engine) -> Result<SparseVectorStats, EsException> {
+    let mut fields = engine.mapping().vector_fields(true);
+    if fields.is_empty() {
+        return Ok(SparseVectorStats::default());
+    }
+    fields.sort();
+    let mut reader = engine.open_reader(Scope::Internal).map_err(|e| EsException::internal(e.to_string()))?;
+    let mut value_count = 0i64;
+    for leaf in &mut reader.leaves {
+        for field in &fields {
+            if let Ok(Some(data)) = leaf.seg.field_data(field) {
+                value_count += data.doc_count as i64;
+            }
+        }
+    }
+    Ok(SparseVectorStats { value_count })
 }
 
 /// Engine.getDenseVectorValueCount summed over the leaves (a segment the
@@ -586,8 +608,7 @@ pub fn shard_level_stats(
             Flag::Bulk => stats.bulk = Some(bulk_stats(m)),
             Flag::Shards => stats.shards = Some(ShardCountStats { total_count: 1 }),
             Flag::DenseVector => stats.dense_vector_stats = Some(dense_vector_stats(engine)?),
-            // sparse_vector fields are not mapped here
-            Flag::SparseVector => stats.sparse_vector_stats = Some(SparseVectorStats::default()),
+            Flag::SparseVector => stats.sparse_vector_stats = Some(sparse_vector_stats(engine)?),
             Flag::Mappings => {}
         }
     }

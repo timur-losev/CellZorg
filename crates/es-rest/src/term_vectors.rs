@@ -1064,7 +1064,9 @@ fn generate_from_doc(mapping: &Mapping, r: &TvRequest, doc: &str) -> Result<BTre
                 .iter()
                 .filter(|f| f.name == field.name)
                 .filter_map(|f| match &f.invert {
-                    Some((_, _, InvertValue::Term(bytes))) => Some(String::from_utf8_lossy(bytes).into_owned()),
+                    Some((_, _, InvertValue::Term(bytes) | InvertValue::Feature { term: bytes, .. })) => {
+                        Some(String::from_utf8_lossy(bytes).into_owned())
+                    }
                     Some((_, _, InvertValue::Tokens { .. })) => f.text.clone(),
                     // a field that fails the document: not indexed
                     Some((_, _, InvertValue::Failing(_))) | None => None,

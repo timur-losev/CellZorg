@@ -25,6 +25,9 @@
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/BFloat16.java
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/BFloat16Support.java
 //   libs/simdvec/native/src/vec/c/amd64/vec_f32_1.cpp (vec_dotf32)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (SparseVectorSyntheticFieldLoader:
+//     the term vectors, the _field_names exists query, copyAsMap)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (vectorEmbeddingFields)
 //
 // The value of an unindexed dense_vector field (index: false) in a
 // document: a JSON array of numbers or an encoded string (base64, or hex
@@ -66,7 +69,7 @@ use crate::java_codec::{base64_decode, is_hex_digit, latin1, parse_hex};
 use crate::java_fmt::java_float;
 use crate::json::{JVal, Node};
 use crate::mapping::dense_vector::{DenseVector, ElementType, VectorSimilarity};
-use crate::mapping::Mapping;
+use crate::mapping::{LeafKind, Mapping};
 
 /// DenseVectorFieldMapper.COSINE_MAGNITUDE_FIELD_SUFFIX
 pub const COSINE_MAGNITUDE_FIELD_SUFFIX: &str = "._magnitude";
@@ -729,6 +732,79 @@ pub fn vectors_by_doc(seg: &SegmentHandle, name: &str, dv: &DenseVector) -> Resu
         }
     }
     Ok(Some(by_doc))
+}
+
+/// The values of a vector field by document as its synthetic vectors
+/// loader reads them: a dense_vector's bytes (vectors_by_doc), a
+/// sparse_vector's JSON object (sparse_vectors_by_doc).
+pub fn field_vectors_by_doc(
+    seg: &mut SegmentHandle,
+    name: &str,
+    kind: &LeafKind,
+) -> Result<Option<Vec<Option<Vec<u8>>>>, VectorsError> {
+    match kind {
+        LeafKind::DenseVector(dv) => vectors_by_doc(seg, name, dv),
+        LeafKind::SparseVector(_) => sparse_vectors_by_doc(seg, name),
+        _ => Ok(None),
+    }
+}
+
+/// SparseVectorFieldMapper.SparseVectorSyntheticFieldLoader over one
+/// segment: a document holds a value when _field_names names the field (an
+/// empty object too), and the value is its term vector's features, in
+/// term order, each with its weight decoded from the term frequency,
+/// written as the JSON object copyAsMap gives; None when no document holds
+/// one.
+pub fn sparse_vectors_by_doc(seg: &mut SegmentHandle, name: &str) -> Result<Option<Vec<Option<Vec<u8>>>>, VectorsError> {
+    let read = |e: BoxErr| VectorsError::Read(e.to_string());
+    let state = match seg.field_data("_field_names").map_err(read)? {
+        Some(data) => data.terms.get(name.as_bytes()).cloned(),
+        None => None,
+    };
+    let Some(state) = state else {
+        return Ok(None);
+    };
+    let docs = seg.postings("_field_names", &state).map_err(read)?;
+    let number = seg.field(name).filter(|f| f.store_term_vector).map(|f| f.number);
+    let tv = match number {
+        Some(_) => seg.term_vectors_view().map_err(read)?,
+        None => None,
+    };
+    let mut by_doc: Vec<Option<Vec<u8>>> = vec![None; seg.max_doc.max(0) as usize];
+    for (doc, _) in docs {
+        let terms = tv
+            .as_ref()
+            .and_then(|tv| tv.docs.get(doc as usize))
+            .and_then(|fields| fields.iter().find(|f| Some(f.number) == number))
+            .map(|f| f.terms.iter().map(|t| (t.term.clone(), t.freq)).collect::<Vec<_>>())
+            .unwrap_or_default();
+        by_doc[doc as usize] = Some(sparse_vector_json(&terms).into_bytes());
+    }
+    Ok(Some(by_doc))
+}
+
+/// A sparse vector's features (term bytes and term frequency, in term
+/// order) as the JSON object copyAsMap gives: each weight
+/// XFeatureField.decodeFeatureValue, written as a float.
+pub fn sparse_vector_json(terms: &[(Vec<u8>, u32)]) -> String {
+    let parts: Vec<String> = terms
+        .iter()
+        .map(|(term, freq)| {
+            let weight = crate::document::decode_feature_value(*freq);
+            format!("{}:{}", crate::json::string(&String::from_utf8_lossy(term)), java_float(weight))
+        })
+        .collect();
+    format!("{{{}}}", parts.join(","))
+}
+
+/// A vector as field_vectors_by_doc gives it, written as JSON: a dense
+/// vector's array (doc_value_json), a sparse vector's object as it is.
+pub fn vector_json(kind: &LeafKind, bytes: &[u8]) -> Option<String> {
+    match kind {
+        LeafKind::DenseVector(dv) => doc_value_json(dv, bytes),
+        LeafKind::SparseVector(_) => String::from_utf8(bytes.to_vec()).ok(),
+        _ => None,
+    }
 }
 
 /// A vector of a document, as the synthetic vectors loader puts it back:

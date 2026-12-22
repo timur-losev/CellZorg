@@ -45,6 +45,8 @@
 //   search/fetch/subphase/FetchVersionPhase.java, search/fetch/subphase/SeqNoPrimaryTermPhase.java,
 //     search/SearchHit.java (toInnerXContent), rest/action/search/RestSearchAction.java
 //     (serializationParams): the version and seq_no_primary_term options
+//   index/mapper/vectors/SparseVectorFieldMapper.java (syntheticVectorsLoader: the term vectors
+//     a stored field is read back from)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -3011,6 +3013,19 @@ fn load_leaf(
         }
         _ => None,
     };
+    let mut vectors = Vec::new();
+    if !matches!(source_phase, SourcePhase::Skip) || fields.is_some() {
+        for (name, kind) in loader.patch_fields() {
+            match es_data::vector_value::field_vectors_by_doc(&mut reader.leaves[leaf_idx].seg, name, kind) {
+                Ok(Some(by_doc)) => vectors.push((name.to_string(), Ok(by_doc))),
+                Ok(None) => {}
+                Err(es_data::vector_value::VectorsError::NotSupported(reason)) => {
+                    return Err(EsException::not_supported(reason))
+                }
+                Err(e) => return Err(internal(e)),
+            }
+        }
+    }
     let leaf = &reader.leaves[leaf_idx];
     let docs = leaf.seg.stored_documents().map_err(internal)?;
     let ignored = leaf.seg.ordinal_dv_by_doc("_ignored").map_err(internal)?;
@@ -3033,19 +3048,6 @@ fn load_leaf(
         ]),
         _ => None,
     };
-    let mut vectors = Vec::new();
-    if !matches!(source_phase, SourcePhase::Skip) || fields.is_some() {
-        for (name, dv) in loader.patch_fields() {
-            match es_data::vector_value::vectors_by_doc(&leaf.seg, name, dv) {
-                Ok(Some(by_doc)) => vectors.push((name.to_string(), Ok(by_doc))),
-                Ok(None) => {}
-                Err(es_data::vector_value::VectorsError::NotSupported(reason)) => {
-                    return Err(EsException::not_supported(reason))
-                }
-                Err(e) => return Err(internal(e)),
-            }
-        }
-    }
     let synthetic_ids = match plan.synthetic_id {
         true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
         false => es_index::engine::columnar_ids(&leaf.seg).map_err(internal)?,

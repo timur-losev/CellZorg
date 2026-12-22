@@ -18,6 +18,7 @@ pub mod compound;
 pub mod doc_values;
 pub mod dv_updates;
 pub mod dv_writer;
+pub mod feature_field;
 pub mod field_infos;
 pub mod field_numbers;
 pub mod for_util;

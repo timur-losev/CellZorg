@@ -59,6 +59,9 @@
 //     maxKeyedValueLength), Mapper.java (IgnoreAbove.limit), index/IndexSettings.java (maxValueLength)
 //   (FieldMapper.java also: Parameter.indexParam, useTimeSeriesDocValuesSkippers; the number, date and
 //     geo_point mappers' index defaults and indexType(): the index-mode dependent parts)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (Builder: the store default,
+//     isExcludeSourceVectorsFinal; PARSER notInMultiFields)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (vectorEmbeddingFields)
 //
 // Failures surface in Elasticsearch's order: parameters in the order the
 // (HashMap-ordered) mapping holds them, each failing as it is parsed, then
@@ -93,6 +96,7 @@ use crate::java_time::Locale;
 pub mod completion;
 pub mod dense_vector;
 pub mod dynamic_template;
+pub mod sparse_vector;
 
 pub const MAX_TERM_LENGTH: usize = 32766;
 /// TextFieldMapper.Defaults.POSITION_INCREMENT_GAP
@@ -240,6 +244,9 @@ pub enum LeafKind {
     /// LatLonPoint: a 2-dimension point and a SORTED_NUMERIC doc value
     GeoPoint { ignore_malformed: bool, ignore_z_value: bool },
     DenseVector(Box<dense_vector::DenseVector>),
+    /// SparseVectorFieldMapper: each feature a FeatureField (its weight in
+    /// the term frequency), with a term vector when stored
+    SparseVector(Box<sparse_vector::SparseVector>),
     /// CompletionFieldMapper: each input analyzed into one concatenated
     /// term whose payload holds the input and its weight
     Completion(Box<completion::Completion>),
@@ -349,6 +356,7 @@ impl LeafKind {
             LeafKind::GeoPoint { .. } => "geo_point",
             LeafKind::Range { ty, .. } => ty.name(),
             LeafKind::DenseVector(_) => "dense_vector",
+            LeafKind::SparseVector(_) => "sparse_vector",
             LeafKind::Completion(_) => "completion",
             LeafKind::Flattened(_) => "flattened",
         }
@@ -981,11 +989,14 @@ pub struct ParamDefaults {
     /// index.mapping.ignore_above: keyword fields (Integer.MAX_VALUE: no
     /// value is ignored)
     pub ignore_above: i32,
+    /// index.mapping.exclude_source_vectors: vector fields' values are
+    /// left out of a stored source, and a sparse_vector's `store` default
+    pub exclude_source_vectors: bool,
 }
 
 impl Default for ParamDefaults {
     fn default() -> Self {
-        ParamDefaults { ignore_malformed: false, coerce: true, ignore_above: i32::MAX }
+        ParamDefaults { ignore_malformed: false, coerce: true, ignore_above: i32::MAX, exclude_source_vectors: true }
     }
 }
 
@@ -1853,6 +1864,13 @@ impl Mapping {
                         fl.ignore_above = Some(d.ignore_above as usize);
                     }
                 }
+                // SparseVectorFieldMapper.Builder: store's default is
+                // index.mapping.exclude_source_vectors
+                LeafKind::SparseVector(sv) => {
+                    if sv.store_given.is_none() {
+                        f.store = d.exclude_source_vectors;
+                    }
+                }
                 _ => {}
             }
             let norms_given = f.echo.norms_given;
@@ -2611,23 +2629,78 @@ impl Mapping {
         out
     }
 
+    /// MappingLookup.vectorEmbeddingFields: the dense_vector and
+    /// sparse_vector fields (isVectorEmbedding), walked depth first in name
+    /// order.
+    pub fn vector_embedding_fields(&self) -> Vec<String> {
+        fn walk(o: &ObjectMapping, out: &mut Vec<String>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Leaf(f) if matches!(f.kind, LeafKind::DenseVector(_) | LeafKind::SparseVector(_)) => {
+                        out.push(f.full_path.clone())
+                    }
+                    Mapper::Leaf(_) => {}
+                    Mapper::Object(child) => walk(child, out),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
+    }
+
+    /// The full paths of the mapping's dense_vector (`sparse` false) or
+    /// sparse_vector fields, walked depth first in name order
+    /// (MappingLookup.fieldMappers filtered by mapper class).
+    pub fn vector_fields(&self, sparse: bool) -> Vec<String> {
+        fn walk(o: &ObjectMapping, sparse: bool, out: &mut Vec<String>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Leaf(f) => {
+                        let hit = match &f.kind {
+                            LeafKind::DenseVector(_) => !sparse,
+                            LeafKind::SparseVector(_) => sparse,
+                            _ => false,
+                        };
+                        if hit {
+                            out.push(f.full_path.clone());
+                        }
+                    }
+                    Mapper::Object(child) => walk(child, sparse, out),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, sparse, &mut out);
+        out
+    }
+
     /// MappingLookup.syntheticVectorFields in its iteration order: the
     /// mapping's fields walked depth first, each object's fields in name
     /// order here (Elasticsearch walks an object's fields in the order of
     /// an immutable map, which changes from one JVM to the next; DIVERGENCES
     /// D-0022).
     pub fn synthetic_vector_field_list(&self) -> Vec<String> {
-        fn collect(o: &ObjectMapping, out: &mut Vec<String>) {
+        fn collect(o: &ObjectMapping, source_stored: bool, out: &mut Vec<String>) {
             for m in o.properties.values() {
                 match m {
                     Mapper::Leaf(f) if matches!(f.kind, LeafKind::DenseVector(_)) => out.push(f.full_path.clone()),
+                    // SparseVectorFieldMapper: a stored field's values are
+                    // left out of a stored (or columnar_stored) source
+                    // (isExcludeSourceVectorsFinal)
+                    Mapper::Leaf(f) if matches!(f.kind, LeafKind::SparseVector(_)) && f.store && source_stored => {
+                        out.push(f.full_path.clone())
+                    }
                     Mapper::Leaf(_) => {}
-                    Mapper::Object(child) => collect(child, out),
+                    Mapper::Object(child) => collect(child, source_stored, out),
                 }
             }
         }
         let mut out = Vec::new();
-        collect(&self.root, &mut out);
+        // index.mapping.exclude_source_vectors false keeps them all
+        if self.param_defaults.exclude_source_vectors {
+            collect(&self.root, self.source.mode != SourceMode::Synthetic, &mut out);
+        }
         out
     }
 
@@ -3250,7 +3323,7 @@ const COLUMNAR_LEAF_TYPES: &[&str] =
 /// columns (payloads, failure columns) are not written here yet.
 fn columnar_type_gate(full: &str, ty: &str, pending: &mut Pending) {
     if let Some(c) = pending.columnar {
-        if !COLUMNAR_LEAF_TYPES.contains(&ty) && (SUPPORTED_LEAF_TYPES.contains(&ty) || ty == "dense_vector" || ty == "completion") {
+        if !COLUMNAR_LEAF_TYPES.contains(&ty) && (SUPPORTED_LEAF_TYPES.contains(&ty) || matches!(ty, "dense_vector" | "sparse_vector" | "completion")) {
             pending.unsupported(format!("field type [{ty}] on field [{full}] in a [{}] index is not supported yet", c.mode_name));
         }
     }
@@ -3291,6 +3364,9 @@ fn parse_mapper(
     }
     if ty == "completion" {
         return completion::parse(full, name, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
+    }
+    if ty == "sparse_vector" {
+        return sparse_vector::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
     }
     if SUPPORTED_LEAF_TYPES.contains(&ty) {
         return parse_leaf(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
@@ -4422,6 +4498,9 @@ fn parse_multi_fields(
         }
         if ty == "dense_vector" {
             return Err(dense_vector::not_in_multi_fields(sub));
+        }
+        if ty == "sparse_vector" {
+            return Err(sparse_vector::not_in_multi_fields(sub));
         }
         let sub_full = format!("{full}.{sub}");
         if let Some(c) = pending.columnar.filter(|_| ty != "keyword") {

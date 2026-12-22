@@ -360,7 +360,7 @@ impl IndexOptions {
 
 /// A float field as XContentBuilder writes it (Float.toString). The f64 of
 /// those digits renders them alike in the range the options take.
-fn float_value(f: f32) -> Value {
+pub(super) fn float_value(f: f32) -> Value {
     let digits: f64 = java_float(f).parse().expect("Float.toString of a finite float is a number");
     serde_json::Number::from_f64(digits).map_or(Value::Null, Value::Number)
 }

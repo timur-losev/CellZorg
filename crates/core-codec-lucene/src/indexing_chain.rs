@@ -6,6 +6,8 @@
 //   lucene/core/src/java/org/apache/lucene/index/IndexingChain.java
 //   lucene/core/src/java/org/apache/lucene/index/FieldInvertState.java
 //   lucene/core/src/java/org/apache/lucene/index/FreqProxTermsWriterPerField.java
+//   lucene/core/src/java/org/apache/lucene/document/FeatureField.java (FeatureTokenStream: one token
+//     with a custom TermFrequencyAttribute), TermVectorsConsumerPerField.java (newTerm, addTerm)
 //   lucene/core/src/java/org/apache/lucene/index/SortedNumericDocValuesWriter.java
 //   lucene/core/src/java/org/apache/lucene/index/SortedSetDocValuesWriter.java
 //   lucene/core/src/java/org/apache/lucene/index/BinaryDocValuesWriter.java
@@ -145,6 +147,10 @@ pub enum InvertValue {
     /// as ContextSuggestField.wrapTokenStream's checks): the failure fails
     /// the document.
     Failing(String),
+    /// One token with its own TermFrequencyAttribute (FeatureField's
+    /// FeatureTokenStream): the term's frequency in the document is the
+    /// sum of the frequencies its tokens carry.
+    Feature { term: Vec<u8>, freq: u32 },
 }
 
 #[derive(Clone, Debug)]
@@ -409,6 +415,9 @@ struct DocFieldState {
     /// whose occurrences carried one (a positional field)
     payloads: HashMap<Vec<u8>, Vec<Vec<u8>>>,
     saw_payloads: bool,
+    /// term -> the sum of the custom frequencies of its tokens
+    /// (TermFrequencyAttribute), for terms indexed with one
+    custom_freqs: HashMap<Vec<u8>, i64>,
     dv_numbers: Vec<i64>,
     dv_terms: Vec<Vec<u8>>,
     dv_binary: Option<Vec<u8>>,
@@ -981,9 +990,10 @@ impl IndexingChain {
                     if !payloads.is_empty() {
                         payloads.resize(positions.len(), Vec::new());
                     }
+                    let freq = st.custom_freqs.get(&term).map_or(positions.len() as i32, |&f| f as i32);
                     fd.postings.entry(term.clone()).or_default().push(Posting {
                         doc: doc_id,
-                        freq: positions.len() as i32,
+                        freq,
                         positions: if with_pos { positions.clone() } else { Vec::new() },
                         offsets,
                         norm: posting_norm,
@@ -1098,7 +1108,10 @@ fn document_term_vectors(
                 } else {
                     Vec::new()
                 };
-                TvTerm { term: term.clone(), freq: positions.len() as u32, occurrences }
+                // TermVectorsConsumerPerField.newTerm / addTerm: the
+                // tokens' frequencies
+                let freq = st.custom_freqs.get(term).map_or(positions.len() as u32, |&f| f as u32);
+                TvTerm { term: term.clone(), freq, occurrences }
             };
             TvField {
                 number: fields[fi].number,
@@ -1126,6 +1139,25 @@ fn invert(field: &str, opts: IndexOptions, value: &InvertValue, st: &mut DocFiel
     };
     match value {
         InvertValue::Failing(e) => return Err(e.clone()),
+        InvertValue::Feature { term, freq } => {
+            // IndexingChain.invertTokenStream: a custom frequency needs
+            // frequencies and no positions
+            if *freq != 1 && opts == IndexOptions::Docs {
+                return Err(format!("field \"{field}\": must index term freq while using custom TermFrequencyAttribute"));
+            }
+            if *freq != 1 && opts >= IndexOptions::DocsAndFreqsAndPositions {
+                return Err(format!("field \"{field}\": cannot index positions while using custom TermFrequencyAttribute"));
+            }
+            if term.len() > MAX_TERM_LENGTH {
+                return Err(immense_term(field, term, true));
+            }
+            st.invert.position += 1;
+            st.invert.last_position = st.invert.position;
+            st.invert.length += *freq as i64;
+            let pos = st.invert.position;
+            add_term(st, term, pos);
+            *st.custom_freqs.entry(term.clone()).or_insert(0) += *freq as i64;
+        }
         InvertValue::Term(term) => {
             if opts >= IndexOptions::DocsAndFreqsAndPositions {
                 return Err(format!(

@@ -39,9 +39,8 @@
 // readers; the document's vector doc values come with the get result.
 
 use es_data::json::parse;
-use es_data::mapping::dense_vector::DenseVector;
 use es_data::mapping::{LeafKind, Mapping};
-use es_data::vector_value::{doc_value_json, VectorValue};
+use es_data::vector_value::{vector_json, VectorValue};
 
 /// A document's vectors, by field and nested object (GetResult.vectors):
 /// the bytes, or why the segment's vectors of that field cannot be read
@@ -87,7 +86,7 @@ impl Loaded {
 pub(crate) struct VectorSource {
     /// the vector fields put back, in the mapping's order, with their
     /// mappings and the nested objects above them (syntheticVectorsLoader)
-    patch: Vec<(String, DenseVector, Vec<String>)>,
+    patch: Vec<(String, LeafKind, Vec<String>)>,
     /// SourceLoader.Stored: the byte filter the stored source goes through
     /// when nothing is put back
     stored: Option<SourceFilter>,
@@ -112,14 +111,17 @@ impl VectorSource {
         fetch: Option<&FetchSourceContext>,
         fields_patterns: Option<&[String]>,
     ) -> (VectorSource, Vec<String>) {
-        let fields = mapping.synthetic_vector_field_list();
+        // maybeExcludeVectorFields: the vector embedding fields are left
+        // out; those the index left out of the stored source are put back
+        let fields = mapping.vector_embedding_fields();
+        let synthetic = mapping.synthetic_vector_field_list();
         let mut late: Vec<String> = Vec::new();
         if fields.is_empty() {
             return (VectorSource::none(), late);
         }
         // shouldExcludeVectorsFromSource: the request's choice, else the
-        // index setting (true)
-        let exclude = fetch.and_then(|f| f.exclude_vectors).unwrap_or(true);
+        // index setting
+        let exclude = fetch.and_then(|f| f.exclude_vectors).unwrap_or(mapping.param_defaults.exclude_source_vectors);
         let filter = if exclude {
             // the vector fields the request's filter explicitly includes and
             // does not drop are kept, and so are those the fields option
@@ -139,31 +141,37 @@ impl VectorSource {
                     excludes.push(f.clone());
                 }
             }
-            (!excludes.is_empty()).then(|| SourceFilter::new(&[], &excludes))
+            (!excludes.is_empty()).then_some(excludes)
         } else {
             None
         };
-        let patch: Vec<(String, DenseVector, Vec<String>)> = fields
-            .into_iter()
-            .filter(|f| !filter.as_ref().is_some_and(|sf| sf.is_path_filtered(f, false)))
+        let patch: Vec<(String, LeafKind, Vec<String>)> = synthetic
+            .iter()
+            .filter(|f| !filter.as_ref().is_some_and(|ex| ex.contains(f)))
+            .cloned()
             .filter_map(|f| match mapping.lookup(&f).map(|m| &m.kind) {
-                Some(LeafKind::DenseVector(dv)) => {
+                Some(kind @ (LeafKind::DenseVector(_) | LeafKind::SparseVector(_))) => {
                     let chain = es_data::vector_value::nested_chain(mapping, &f);
-                    Some((f, (**dv).clone(), chain))
+                    Some((f, kind.clone(), chain))
                 }
                 _ => None,
             })
             .collect();
-        // with fields to put back, the filter (vector excludes only) is
-        // dropped (removeExcludedSyntheticVectorFields): the stored source
-        // as it is
-        let stored = if patch.is_empty() { filter } else { None };
+        // with fields to put back, the filter (vector excludes only) loses
+        // theirs, which the stored source does not hold
+        // (removeExcludedSyntheticVectorFields)
+        let excludes = match filter {
+            Some(ex) if !patch.is_empty() => ex.into_iter().filter(|f| !synthetic.contains(f)).collect(),
+            Some(ex) => ex,
+            None => Vec::new(),
+        };
+        let stored = (!excludes.is_empty()).then(|| SourceFilter::new(&[], &excludes));
         (VectorSource { patch, stored }, late)
     }
 
     /// The vector fields whose vectors the loader reads, with their mappers.
-    pub(crate) fn patch_fields(&self) -> impl Iterator<Item = (&str, &DenseVector)> {
-        self.patch.iter().map(|(path, dv, _)| (path.as_str(), dv))
+    pub(crate) fn patch_fields(&self) -> impl Iterator<Item = (&str, &LeafKind)> {
+        self.patch.iter().map(|(path, kind, _)| (path.as_str(), kind))
     }
 
     /// Whether a field the loader puts back sits inside a nested object.
@@ -185,18 +193,26 @@ impl VectorSource {
     /// vectors of its vector fields (a field whose vectors cannot be read
     /// yet fails the load when the loader puts it back).
     pub(crate) fn load(&self, stored: &[u8], vectors: &DocVectors) -> Result<Loaded, EsException> {
-        if let Some(filter) = &self.stored {
-            return Ok(Loaded::Bytes(filter.filter_bytes(stored)?));
-        }
+        let filtered;
+        let stored = match &self.stored {
+            Some(filter) => {
+                filtered = filter.filter_bytes(stored)?;
+                if self.patch.is_empty() {
+                    return Ok(Loaded::Bytes(filtered));
+                }
+                filtered.as_slice()
+            }
+            None => stored,
+        };
         // the fields in the mapping's order, a field's values in the order
         // of its nested objects: each map gets its vectors in field order
         let mut patches: Vec<(&VectorValue, String)> = Vec::new();
-        for (path, dv, _) in &self.patch {
+        for (path, kind, _) in &self.patch {
             for v in vectors.iter().filter(|v| v.field == *path) {
                 match &v.value {
                     Err(reason) => return Err(EsException::not_supported(reason.clone())),
                     Ok(bytes) => {
-                        if let Some(json) = doc_value_json(dv, bytes) {
+                        if let Some(json) = vector_json(kind, bytes) {
                             patches.push((v, json));
                         }
                     }

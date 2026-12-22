@@ -17,6 +17,7 @@
 // and server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java (ColumnarIdFieldType, WrappingIdFieldData)
 // and server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (fielddataBuilder of the
 //   root and key field types: BinaryKeyedFlattenedFieldData, RootFlattenedFromKeyedFieldData)
+// and server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (fielddataBuilder)
 //   aggregations/{InternalAggregation,InternalAggregations,AggregatorsReducer,
 //     TopBucketBuilder}.java
 //   aggregations/metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,
@@ -1087,6 +1088,17 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         });
     }
     if let Some(m) = types.mapped(&spec.field) {
+        // SparseVectorFieldType.fielddataBuilder, which ValuesSourceConfig
+        // asks for
+        if m.type_name == "sparse_vector" {
+            return Err(DslError {
+                kind: "illegal_argument_exception",
+                reason: "[sparse_vector] fields do not support sorting, scripting or aggregating".to_string(),
+                to_query_cause: None,
+                caused_by: Vec::new(),
+                exception: None,
+            });
+        }
         if !m.doc_values
             && matches!(
                 kind,

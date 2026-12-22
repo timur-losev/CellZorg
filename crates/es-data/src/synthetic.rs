@@ -39,6 +39,8 @@
 //     common/geo/GeoPoint.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (syntheticFieldLoader,
 //     NestedSyntheticFieldLoader, collectChildren)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (syntheticSourceSupport,
+//     SparseVectorSyntheticFieldLoader)
 //
 // Synthetic _source: an index with index.mapping.source.mode synthetic
 // stores no _source; reads rebuild it from each field's doc values or
@@ -96,6 +98,9 @@ pub struct DocView {
     pub numeric: HashMap<String, Vec<i64>>,
     pub sorted_set: HashMap<String, Vec<Vec<u8>>>,
     pub binary: HashMap<String, Vec<u8>>,
+    /// each stored sparse_vector's value as its term vectors give it, a
+    /// JSON object (an empty one when _field_names alone names the field)
+    pub sparse: HashMap<String, String>,
     /// the nested documents of the root's block in shard index order (each
     /// before its parent), with their nested paths; empty for a nested
     /// document itself
@@ -125,7 +130,17 @@ impl DocView {
     /// source index: doc values come back sorted, sorted sets unique).
     pub fn from_fields(fields: &[DocField]) -> DocView {
         let mut v = DocView::default();
+        let mut features: HashMap<String, Vec<(Vec<u8>, u32)>> = HashMap::new();
         for f in fields {
+            match &f.invert {
+                Some((_, _, core_codec_lucene::indexing_chain::InvertValue::Feature { term, freq })) => {
+                    features.entry(f.name.clone()).or_default().push((term.clone(), *freq));
+                }
+                Some((_, _, core_codec_lucene::indexing_chain::InvertValue::Term(t))) if f.name == "_field_names" => {
+                    features.entry(String::from_utf8_lossy(t).into_owned()).or_default();
+                }
+                _ => {}
+            }
             if let Some(s) = &f.stored {
                 let value = match s {
                     StoredW::Str(x) => StoredValue::Str(x.clone()),
@@ -152,6 +167,11 @@ impl DocView {
         for values in v.sorted_set.values_mut() {
             values.sort();
             values.dedup();
+        }
+        // the term vector's order: the features by term
+        for (name, mut terms) in features {
+            terms.sort();
+            v.sparse.insert(name, crate::vector_value::sparse_vector_json(&terms));
         }
         v
     }
@@ -520,6 +540,9 @@ fn stored_text(conv: StoredConv, v: &StoredValue) -> String {
 enum FieldLoader {
     Composite { leaf: String, full: String, layers: Vec<Layer> },
     CustomBinary { leaf: String, full: String },
+    /// SparseVectorSyntheticFieldLoader: a stored sparse_vector's features
+    /// from its term vectors, each weight decoded from its frequency
+    SparseVector { leaf: String, full: String },
     /// FlattenedDocValuesSyntheticFieldLoader over the field's keyed
     /// sorted-set doc values (`key\0value`), with the stored copies of
     /// the values ignore_above left out when it may leave any out, and
@@ -548,6 +571,7 @@ impl FieldLoader {
         match self {
             FieldLoader::Composite { full, .. }
             | FieldLoader::CustomBinary { full, .. }
+            | FieldLoader::SparseVector { full, .. }
             | FieldLoader::Flattened { full, .. }
             | FieldLoader::Range { full, .. } => full,
         }
@@ -559,6 +583,7 @@ impl FieldLoader {
         match &mut self {
             FieldLoader::Composite { leaf, .. }
             | FieldLoader::CustomBinary { leaf, .. }
+            | FieldLoader::SparseVector { leaf, .. }
             | FieldLoader::Flattened { leaf, .. }
             | FieldLoader::Range { leaf, .. } => *leaf = name.to_string(),
         }
@@ -570,6 +595,8 @@ impl FieldLoader {
     fn doc_values_fields(&self, out: &mut (Vec<String>, Vec<String>, Vec<String>)) {
         match self {
             FieldLoader::CustomBinary { full, .. } | FieldLoader::Range { full, .. } => out.2.push(full.clone()),
+            // read from the term vectors (sparse_fields)
+            FieldLoader::SparseVector { .. } => {}
             FieldLoader::Flattened { full, subs, layout, ignored, .. } => {
                 let keyed = format!("{full}{}", crate::document::FLATTENED_KEYED_SUFFIX);
                 match layout {
@@ -636,6 +663,10 @@ impl FieldLoader {
                 }
                 (leaf, values, count)
             }
+            FieldLoader::SparseVector { leaf, full } => match doc.sparse.get(full) {
+                Some(json) => (leaf, vec![json.clone()], 1),
+                None => return Ok(None),
+            },
             FieldLoader::CustomBinary { leaf, full } => {
                 let Some(raw) = doc.binary.get(full) else {
                     return Ok(None);
@@ -1315,6 +1346,10 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
             composite(layers)
         }
         LeafKind::DenseVector(_) => Err(format!("synthetic _source of [dense_vector] field [{full}] is not supported yet")),
+        // SparseVectorFieldMapper.syntheticSourceSupport: a stored field's
+        // term vectors, else the value kept as ignored source
+        LeafKind::SparseVector(_) if f.store => Ok(Support::Native(FieldLoader::SparseVector { leaf, full })),
+        LeafKind::SparseVector(_) => Ok(Support::Fallback),
         // MatchOnlyTextFieldMapper.syntheticFieldLoaderFromDocValues, as
         // text's; without doc values its fallback copies are not written
         // here yet
@@ -1686,6 +1721,25 @@ impl SyntheticSource {
         !self.stored_whole && walk(&self.root)
     }
 
+    /// The stored sparse_vector fields the loader reads from term vectors.
+    pub fn sparse_fields(&self) -> Vec<String> {
+        fn walk(o: &ObjectLoader, out: &mut Vec<String>) {
+            for c in &o.children {
+                match c {
+                    Child::Object(child) => walk(child, out),
+                    Child::Nested(n) => walk(&n.object, out),
+                    Child::Field(FieldLoader::SparseVector { full, .. }) => out.push(full.clone()),
+                    Child::Field(_) => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if !self.stored_whole {
+            walk(&self.root, &mut out);
+        }
+        out
+    }
+
     /// The doc values columns the loader reads (numeric, sorted-set and
     /// binary field names).
     pub fn doc_values_fields(&self) -> (Vec<String>, Vec<String>, Vec<String>) {
@@ -1716,6 +1770,8 @@ pub struct SegmentColumns {
     numeric: Vec<(String, Vec<Vec<i64>>)>,
     sorted_set: Vec<(String, Vec<Vec<u64>>, Vec<Vec<u8>>)>,
     binary: Vec<(String, Vec<Option<Vec<u8>>>)>,
+    /// stored sparse_vector values (JSON objects) from the term vectors
+    sparse: Vec<(String, Vec<Option<Vec<u8>>>)>,
     /// each document's nested path (NestedPathFieldMapper's term; None: a
     /// root), empty when the segment holds no nested documents
     paths: Vec<Option<String>>,
@@ -1751,6 +1807,13 @@ impl SegmentColumns {
         for name in binary {
             if let Some(col) = seg.binary_dv_by_doc(&name)? {
                 out.binary.push((name, col));
+            }
+        }
+        for name in loader.sparse_fields() {
+            match crate::vector_value::sparse_vectors_by_doc(seg, &name) {
+                Ok(Some(col)) => out.sparse.push((name, col)),
+                Ok(None) => {}
+                Err(e) => return Err(format!("term vectors of [{name}]: {e:?}").into()),
             }
         }
         Ok(out)
@@ -1816,6 +1879,11 @@ impl SegmentColumns {
         for (name, col) in &self.binary {
             if let Some(Some(b)) = col.get(doc) {
                 v.binary.insert(name.clone(), b.clone());
+            }
+        }
+        for (name, col) in &self.sparse {
+            if let Some(Some(b)) = col.get(doc) {
+                v.sparse.insert(name.clone(), String::from_utf8_lossy(b).into_owned());
             }
         }
         v
@@ -2246,6 +2314,24 @@ mod tests {
             ),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn stored_sparse_vectors_from_their_features() {
+        // SparseVectorSyntheticFieldLoader: the features in term order, each
+        // weight as its term frequency keeps it; an empty object when only
+        // _field_names names the field; a field that is not stored is kept
+        // as ignored source
+        let m = synthetic(serde_json::json!({"properties": {
+            "a": {"type": "sparse_vector"}, "b": {"type": "sparse_vector", "store": false}
+        }}));
+        assert_eq!(unsupported_reason(&m), None);
+        assert_eq!(
+            round_trip(&m, r#"{"a": [{"run": 2.4097164, "for": 1}, {"run": 3}], "b": {"y": 2}}"#),
+            r#"{"a":{"for":1.0,"run":3.0},"b":{"y":2}}"#
+        );
+        assert_eq!(round_trip(&m, r#"{"a": {"x": 2.4097164}}"#), r#"{"a":{"x":2.40625}}"#);
+        assert_eq!(round_trip(&m, r#"{"a": {}}"#), r#"{"a":{}}"#);
     }
 
     #[test]

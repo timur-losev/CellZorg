@@ -30,6 +30,8 @@
 //   (dense_vector's merge rules: mapping/dense_vector.rs)
 //   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (Builder.getParameters,
 //     mergeFromBuilder: the mapped sub-fields)
+//   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (Builder.getParameters: the
+//     updateable meta and index_options)
 //
 // A put-mapping update (MergeReason.MAPPING_UPDATE) merged into the current
 // mapping. Elasticsearch re-parses the stored mapping into builders and
@@ -289,6 +291,9 @@ fn params(f: &FieldMapping) -> Vec<Param> {
         ],
         // merged by dense_vector::merge
         LeafKind::DenseVector(_) => Vec::new(),
+        // SparseVectorFieldMapper.Builder: meta and index_options are
+        // updateable
+        LeafKind::SparseVector(_) => vec![store, Param::updateable("meta"), Param::updateable("index_options")],
         // CompletionFieldMapper.Builder: the search analyzer and the input
         // length are updateable
         LeafKind::Completion(c) => vec![
