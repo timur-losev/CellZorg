@@ -299,6 +299,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | the explain API and `explain` in search requests (70ea712) | 2190 (84.4%): no regressions, 7 new passes (explain/10_basic 2, explain/20_source_filtering, explain/30_query_string, range/30_explain on a range field, search/210_rescore_explain, search/620_rescore_script with explanation) |
 | 2026-12-22 | search profiling (00cfd3d) | 2203 (84.9%): no regressions, 13 new passes (search/370_profile 12: query, collector, rescore, fetch sub-phases and the DFS phase of knn searches; search.vectors/100_knn_nested_search inner_hits and profiling) |
 | 2026-12-22 | the `dfs_query_then_fetch` search type (667b6fe) | 2204 (84.9%): no regressions, 1 new pass (search/370_profile dfs profile for search with dfs_query_then_fetch) |
+| 2026-12-22 | explanations of function_score, span, intervals and combined_fields queries (00b2181) | 2204 (84.9%): no regressions, no new passes (the corpus does not explain these queries) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
