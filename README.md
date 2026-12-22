@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit 6f6eaf8 (YAML run 153), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields, the `columnar_stored` source mode, match_only_text doc values and flattened fields in the columnar, logsdb and time_series index modes, geo_point fields and nested objects under synthetic source, sparse_vector fields, `indices_boost`, the `diversify` retriever, `function_score` queries, exact knn searches on scalar-quantized vector fields, Painless score scripts in `script_score` queries and `function_score` functions, the script rescorer, the field API in score scripts, script fields, Painless constant folding and the compiler's control-flow checks, runtime fields in mappings (defined, validated, stored, merged and listed by field capabilities, not evaluated yet), rollover over aliases (its conditions, dry runs and the alias swap), index shrink, split and clone (the source shards' segments copied into the target's shards with Lucene's `addIndexes`, a split's documents deleted by their routing), index allocation filters (`index.routing.allocation.include`, `exclude` and `require`, matched against this node and reported by allocation explain) and the merge scheduler settings.*
-
-*Since then: partitioned routing (`index.routing_partition_size`) and `_routing` kept in doc values, with the split of such indices.*
+*Last updated 2026-12-22, at commit f866881 (YAML run 154), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields, the `columnar_stored` source mode, match_only_text doc values and flattened fields in the columnar, logsdb and time_series index modes, geo_point fields and nested objects under synthetic source, sparse_vector fields, `indices_boost`, the `diversify` retriever, `function_score` queries, exact knn searches on scalar-quantized vector fields, Painless score scripts in `script_score` queries and `function_score` functions, the script rescorer, the field API in score scripts, script fields, Painless constant folding and the compiler's control-flow checks, runtime fields in mappings (defined, validated, stored, merged and listed by field capabilities, not evaluated yet), rollover over aliases (its conditions, dry runs and the alias swap), index shrink, split and clone (the source shards' segments copied into the target's shards with Lucene's `addIndexes`, a split's documents deleted by their routing), index allocation filters (`index.routing.allocation.include`, `exclude` and `require`, matched against this node and reported by allocation explain), the merge scheduler settings, partitioned routing (`index.routing_partition_size`) and `_routing` kept in doc values, with the split of such indices.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **2,172 of 2,595 (83.7%)**, run on 5a4889e against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **2,183 of 2,595 (84.1%)**, run on 9b23fce against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 9 crates, about 248,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -171,6 +169,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | Rollover over aliases | 2152 (82.9%) |
 | 2026-12-22 | Index shrink, split and clone | 2163 (83.4%) |
 | 2026-12-22 | Index allocation filters, merge scheduler settings | 2172 (83.7%) |
+| 2026-12-22 | Partitioned routing, `_routing` doc values | 2183 (84.1%) |
 
 ## Milestones
 
