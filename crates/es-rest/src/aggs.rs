@@ -1036,13 +1036,6 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             exception: None,
         });
     }
-    // a ColumNAR keyword's BinaryIndexFieldData
-    if types.mapped(&spec.field).is_some_and(|m| m.binary_split.is_some()) {
-        return Err(unsupported(format!(
-            "aggregating on the keyword field [{}], whose values a strictly columnar index keeps in binary doc values, is not supported yet",
-            spec.field
-        )));
-    }
     // TextFieldType.fielddataBuilder: a text field's field data only with
     // fielddata=true
     let text_fielddata = types.mapped(&spec.field).and_then(|m| m.text_fielddata);
@@ -1351,8 +1344,9 @@ fn load_global_ordinals(
                 // PagedBytesIndexFieldData's global ordinals over the
                 // leaves' field data
                 Some(text) => cache.load_global(source, &field, |i| Ok(Some(text[i].terms.clone()))),
-                None => cache
-                    .load_global(source, &field, |i| Ok(reader.leaves[i].seg.ordinal_dv_by_doc(&field)?.map(|(_, terms)| terms))),
+                None => cache.load_global(source, &field, |i| {
+                    Ok(segment_ordinals(&reader.leaves[i].seg, &field, types)?.map(|(_, terms)| terms))
+                }),
             }
             .map_err(internal)?;
         }
@@ -1441,7 +1435,25 @@ fn ordinals_of(
                 crate::flattened_query::key_filtered_ordinals(ords, terms, k.key)
             }))
         }
-        None => leaf.seg.ordinal_dv_by_doc(field).map_err(internal),
+        None => segment_ordinals(&leaf.seg, field, types).map_err(internal),
+    }
+}
+
+/// A field's ordinal doc values in a segment: SORTED / SORTED_SET, or a
+/// ColumNAR keyword's binary doc values (BinaryIndexFieldData), each
+/// doc's distinct values as ordinals into its sorted values.
+#[allow(clippy::type_complexity)]
+fn segment_ordinals(
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    field: &str,
+    types: &FieldTypes,
+) -> Result<Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, core_codec_lucene::reader::BoxErr> {
+    match types.mapped(field).and_then(|m| m.binary_split) {
+        Some(split) => match seg.binary_dv_by_doc(field)? {
+            Some(blobs) => Ok(Some(crate::sort::binary_ordinals(&blobs, split).map_err(|e| format!("field [{field}]: {e}"))?)),
+            None => Ok(None),
+        },
+        None => seg.ordinal_dv_by_doc(field),
     }
 }
 

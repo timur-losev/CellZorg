@@ -167,6 +167,8 @@ fn parse_inner_hits(v: &JNode) -> Result<Vec<InnerHitOptions>, (EsException, (us
 pub(crate) enum CollapseType {
     Keyword,
     Numeric,
+    /// a ColumNAR keyword: its binary doc values read through the split
+    Columnar(core_codec_lucene::search::BinarySplit),
 }
 
 /// CollapseContext: the field as requested, the field it reads and how
@@ -204,10 +206,7 @@ pub(crate) fn build(spec: &CollapseSpec, mapping: Option<&Mapping>, index: &str)
     let ty = match &fm.kind {
         // a ColumNAR keyword's BinaryIndexFieldData
         LeafKind::Keyword { .. } if fm.columnar_string().is_some() => {
-            return Err(EsException::not_supported(format!(
-                "collapsing on the keyword field [{}], whose values a strictly columnar index keeps in binary doc values, is not supported yet",
-                fm.full_path
-            )))
+            CollapseType::Columnar(crate::dsl::columnar_split(fm.columnar_string().expect("a column")))
         }
         LeafKind::Keyword { .. } => CollapseType::Keyword,
         LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } => CollapseType::Numeric,
@@ -256,6 +255,9 @@ enum LeafGroups {
     Empty,
     Numeric(Vec<Vec<i64>>),
     Terms(Vec<Vec<u64>>, Vec<Vec<u8>>),
+    /// each doc's values as its blob reads (duplicates kept, nulls left
+    /// out)
+    Values(Vec<Vec<Vec<u8>>>),
 }
 
 /// GroupingDocValuesSelector over a shard: each segment's doc values,
@@ -283,6 +285,19 @@ impl<'p> GroupSelector<'p> {
                 CollapseType::Keyword => {
                     seg.ordinal_dv_by_doc(field).map_err(internal)?.map_or(LeafGroups::Empty, |(o, t)| LeafGroups::Terms(o, t))
                 }
+                CollapseType::Columnar(split) => match seg.binary_dv_by_doc(field).map_err(internal)? {
+                    None => LeafGroups::Empty,
+                    Some(blobs) => LeafGroups::Values(
+                        blobs
+                            .iter()
+                            .map(|blob| match blob {
+                                Some(b) => (split.0)(b).map(|v| v.into_iter().flatten().collect()),
+                                None => Ok(Vec::new()),
+                            })
+                            .collect::<Result<_, _>>()
+                            .map_err(EsException::internal)?,
+                    ),
+                },
             };
             self.leaves.insert(li, data);
         }
@@ -299,6 +314,11 @@ impl<'p> GroupSelector<'p> {
             LeafGroups::Terms(ords, terms) => match ords[local].as_slice() {
                 [] => GroupKey::Missing,
                 [o] => GroupKey::Bytes(terms[*o as usize].clone()),
+                _ => return Err(multi()),
+            },
+            LeafGroups::Values(values) => match values[local].as_slice() {
+                [] => GroupKey::Missing,
+                [v] => GroupKey::Bytes(v.clone()),
                 _ => return Err(multi()),
             },
         })

@@ -1096,7 +1096,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             let split = match resolved.kind {
                 // ColumnarIdFieldType: BinaryIndexFieldData, each value the
                 // decoded id (WrappingIdFieldData)
-                Kind::Id => Some(BinarySplit(|blob| Ok(vec![Some(es_codec::uid::decode_id(blob).into_bytes())]))),
+                Kind::Id => Some(crate::dsl::columnar_id_split()),
                 _ => mapping.lookup(&name).and_then(|fm| fm.columnar_string()).map(crate::dsl::columnar_split),
             };
             (
@@ -1362,7 +1362,7 @@ enum LeafData {
 /// A segment's binary doc values as the ordinals of its distinct values
 /// in byte order (BytesRefFieldComparatorSource compares the values: the
 /// lowest, or highest, of a document's), nulls left out.
-fn binary_ordinals(blobs: &[Option<Vec<u8>>], split: BinarySplit) -> Result<(Vec<Vec<u64>>, Vec<Vec<u8>>), String> {
+pub(crate) fn binary_ordinals(blobs: &[Option<Vec<u8>>], split: BinarySplit) -> Result<(Vec<Vec<u64>>, Vec<Vec<u8>>), String> {
     let mut per_doc = Vec::with_capacity(blobs.len());
     let mut all = std::collections::BTreeSet::new();
     for blob in blobs {
@@ -1904,6 +1904,19 @@ pub fn render(values: &[SortValue], formats: &ShardSort) -> Result<String, EsExc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_doc_values_read_as_ordinals() {
+        let payload = |slots: &[Option<&[u8]>]| Some(es_codec::columnar_string::encode_payload(slots));
+        let blobs = vec![payload(&[Some(b"z"), None, Some(b"a"), Some(b"z")]), None, payload(&[None]), payload(&[Some(b"m")])];
+        let (ords, terms) = binary_ordinals(&blobs, crate::dsl::columnar_split(false)).unwrap();
+        assert_eq!(terms, vec![b"a".to_vec(), b"m".to_vec(), b"z".to_vec()]);
+        assert_eq!(ords, vec![vec![0, 2], vec![], vec![], vec![1]]);
+        let ids = vec![Some(es_codec::uid::encode_id("7")), Some(es_codec::uid::encode_id("10"))];
+        let (ords, terms) = binary_ordinals(&ids, crate::dsl::columnar_id_split()).unwrap();
+        assert_eq!(terms, vec![b"10".to_vec(), b"7".to_vec()]);
+        assert_eq!(ords, vec![vec![1], vec![0]]);
+    }
 
     fn node(json: &str) -> JNode {
         es_data::json::parse(json.as_bytes()).unwrap()

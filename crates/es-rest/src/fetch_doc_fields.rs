@@ -222,6 +222,10 @@ enum DocValue {
     /// value, each Range.toDocValueMap (a date_range's bounds printed by
     /// DocValueFormat.DateTime in milliseconds at UTC)
     Range { field: String, ty: es_data::range::RangeType, printer: Option<DateFormatter> },
+    /// BinaryIndexFieldData of a ColumNAR keyword or the columnar _id: the
+    /// document's values as its blob reads (a payload's in slot order,
+    /// duplicates kept, nulls left out)
+    Columnar { field: String, split: core_codec_lucene::search::BinarySplit },
 }
 
 /// One leaf's doc values of a field, by document.
@@ -348,7 +352,7 @@ impl DocFieldsPlan {
                     DocValue::Long(field) | DocValue::Floating(field, _) | DocValue::Boolean(field) | DocValue::Date { field, .. } => {
                         LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
                     }
-                    DocValue::Binary(field) | DocValue::Range { field, .. } => {
+                    DocValue::Binary(field) | DocValue::Range { field, .. } | DocValue::Columnar { field, .. } => {
                         LeafColumn::Binary(seg.binary_dv_by_doc(field).map_err(internal)?)
                     }
                     DocValue::Index(_) => LeafColumn::Constant,
@@ -494,10 +498,10 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         return match name {
             // TsidExtractingIdFieldMapper's field type
             "_id" if mapping.time_series.is_some() => Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in [time_series] indices")),
-            // ColumnarIdFieldType's BinaryIndexFieldData
-            "_id" if mapping.columnar_id() => Err(EsException::not_supported(
-                "[docvalue_fields] of the [_id] field of an index that keeps it in doc values are not supported yet",
-            )),
+            // ColumnarIdFieldType's BinaryIndexFieldData (its format:
+            // MappedFieldType.docValueFormat's)
+            "_id" if mapping.columnar_id() && format.is_some() => Err(no_custom_format("_id")),
+            "_id" if mapping.columnar_id() => Ok(DocValue::Columnar { field: "_id".into(), split: crate::dsl::columnar_id_split() }),
             "_id" => Err(EsException::illegal_argument(
                 "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
             )),
@@ -519,8 +523,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     let unsupported = || {
         EsException::not_supported(format!("the doc values of the [{ty}] field [{name}] in [docvalue_fields] are not supported yet"))
     };
-    // a ColumNAR keyword's BinaryIndexFieldData
-    if matches!(fm.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_)) || fm.columnar_string().is_some() {
+    if matches!(fm.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_)) {
         return Err(unsupported());
     }
     // docValueFormat runs first: it checks the format
@@ -576,6 +579,10 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     }
     let field = fm.full_path.clone();
     Ok(match &fm.kind {
+        // a ColumNAR keyword's BinaryIndexFieldData
+        LeafKind::Keyword { .. } if fm.columnar_string().is_some() => {
+            DocValue::Columnar { field, split: crate::dsl::columnar_split(fm.columnar_string().expect("a column")) }
+        }
         LeafKind::Keyword { .. } => DocValue::Terms { field, ip: false },
         LeafKind::Ip { .. } => DocValue::Terms { field, ip: true },
         LeafKind::Number { .. } => DocValue::Long(field),
@@ -676,6 +683,15 @@ impl DocValue {
                     _ => Vec::new(),
                 }
             }
+            (DocValue::Columnar { split, .. }, LeafColumn::Binary(Some(values))) => match &values[doc] {
+                Some(blob) => (split.0)(blob)
+                    .map_err(|e| EsException::internal(e))?
+                    .into_iter()
+                    .flatten()
+                    .map(|v| Fetched::Str(String::from_utf8_lossy(&v).into_owned()))
+                    .collect(),
+                None => Vec::new(),
+            },
             (DocValue::Range { ty, printer, .. }, LeafColumn::Binary(Some(values))) => match &values[doc] {
                 Some(bytes) => {
                     use crate::update::{JMap, Value};

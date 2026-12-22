@@ -732,6 +732,12 @@ pub(crate) fn columnar_split(single_valued: bool) -> BinarySplit {
     }
 }
 
+/// How a columnar _id's blob reads as its value: the decoded id
+/// (ProvidedIdFieldMapper's WrappingIdFieldData).
+pub(crate) fn columnar_id_split() -> BinarySplit {
+    BinarySplit(|blob| Ok(vec![Some(es_codec::uid::decode_id(blob).into_bytes())]))
+}
+
 /// The query kind of a mapped field. A keyword, numeric, date or boolean
 /// field without terms or points (`index: false`) is queried through its
 /// doc values (multi_term::field_lookup); a text field that indexes no
