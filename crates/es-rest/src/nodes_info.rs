@@ -23,10 +23,11 @@
 // - plugins and modules: none (the features of Elasticsearch's modules this
 //   node serves are built in); ingest: no processors;
 // - aggregations: the aggregations it serves and their value types.
-// There is no jvm, thread_pool or transport section and no
-// total_indexing_buffer: the node has no JVM, no named thread pools, no
-// transport layer and no indexing buffer controller yet (DIVERGENCES
-// D-0034).
+// - thread_pool: the pools as Elasticsearch sizes them for the node's
+//   processors (crate::thread_pool; DIVERGENCES D-0069).
+// There is no jvm or transport section and no total_indexing_buffer: the
+// node has no JVM, no transport layer and no indexing buffer controller yet
+// (DIVERGENCES D-0034).
 
 use es_index::errors::EsException;
 
@@ -251,6 +252,27 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
             time_field("refresh_interval_in_millis", "refresh_interval", REFRESH_INTERVAL_MS, human),
             std::process::id()
         ));
+    }
+    if wants("thread_pool") {
+        // ThreadPoolInfo: each pool, in the executors' order
+        let mut members = Vec::new();
+        for p in node.thread_pools.infos() {
+            let mut m = vec![format!(r#""type":{}"#, string(p.kind.name()))];
+            match p.kind {
+                crate::thread_pool::PoolType::Scaling => {
+                    m.push(format!(r#""core":{}"#, p.min));
+                    m.push(format!(r#""max":{}"#, p.max));
+                }
+                crate::thread_pool::PoolType::Fixed => m.push(format!(r#""size":{}"#, p.max)),
+            }
+            if let Some(k) = p.keep_alive {
+                // TimeValue.toString
+                m.push(format!(r#""keep_alive":{}"#, string(&es_index::settings::human_readable_time(k, 1_000_000))));
+            }
+            m.push(format!(r#""queue_size":{}"#, p.queue_size.unwrap_or(-1)));
+            members.push(format!("{}:{{{}}}", string(p.name), m.join(",")));
+        }
+        f.push(format!(r#""thread_pool":{{{}}}"#, members.join(",")));
     }
     if wants("http") {
         let mut members = vec![

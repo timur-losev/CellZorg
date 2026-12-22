@@ -74,10 +74,17 @@ pub struct Node {
     pub request_cache: Arc<es_index::request_cache::IndicesRequestCache>,
     /// the node's task manager
     pub tasks: Arc<crate::tasks::TaskManager>,
+    /// the work done under each thread pool's name
+    pub thread_pools: Arc<crate::thread_pool::ThreadPools>,
 }
 
 /// The node's request cache: 1% of the heap a node of this machine would
 /// get (DIVERGENCES D-0066).
+/// The node's thread pools, sized for its allocated processors
+pub fn node_thread_pools() -> Arc<crate::thread_pool::ThreadPools> {
+    Arc::new(crate::thread_pool::ThreadPools::new(crate::thread_pool::allocated_processors()))
+}
+
 pub fn node_request_cache() -> Arc<es_index::request_cache::IndicesRequestCache> {
     let heap = es_index::request_cache::default_heap(crate::os_probe::os_stats().mem_total);
     Arc::new(es_index::request_cache::IndicesRequestCache::new(heap))
@@ -243,7 +250,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache() })
+        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), thread_pools: node_thread_pools(), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
@@ -316,7 +323,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices", "indices.clear_cache", "cat.fielddata",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
-    "cat.recovery", "cat.nodes", "tasks.list", "tasks.get", "tasks.cancel", "cat.tasks", "indices.reload_search_analyzers", "msearch",
+    "cat.recovery", "cat.nodes", "tasks.list", "tasks.get", "tasks.cancel", "cat.tasks", "cat.thread_pool", "indices.reload_search_analyzers", "msearch",
     "open_point_in_time", "close_point_in_time", "cluster.allocation_explain", "health_report",
     "snapshot.create_repository", "snapshot.get_repository", "snapshot.delete_repository",
     "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete", "snapshot.get", "snapshot.create",
@@ -1013,6 +1020,13 @@ impl Node {
                 ("tasks.get", Box::new(|r| crate::tasks_api::get_task(self, r)))
             }
             ("GET", ["_cat", "tasks"]) => ("cat.tasks", Box::new(|r| crate::tasks_api::cat_tasks(self, r))),
+            ("GET", ["_cat", "thread_pool"]) => {
+                ("cat.thread_pool", Box::new(|r| crate::cat_thread_pool::cat_thread_pool(self, r)))
+            }
+            ("GET", ["_cat", "thread_pool", patterns]) => {
+                bind(r, &[("thread_pool_patterns", patterns)]);
+                ("cat.thread_pool", Box::new(|r| crate::cat_thread_pool::cat_thread_pool(self, r)))
+            }
             ("GET", ["_cat", "nodes"]) => ("cat.nodes", Box::new(|r| crate::cat_nodes::cat_nodes(self, r))),
             ("GET", ["_cat", "master"]) => ("cat.master", Box::new(|r| crate::cat_cluster::master(self, r))),
             ("GET", ["_cat", "allocation"]) => {
@@ -1116,6 +1130,8 @@ impl Node {
             None => None,
         };
         let _current = crate::tasks::enter(registered.as_ref().map(|g| g.task.clone()));
+        // the work is counted under the pool Elasticsearch runs it on
+        let _work = crate::thread_pool::rest_pool(api).and_then(|pool| self.thread_pools.run_on(pool));
         handler(r)
     }
 }

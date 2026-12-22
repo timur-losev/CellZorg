@@ -53,7 +53,7 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "nodes.info" => Some(("cluster:monitor/nodes/info", false)),
         "cat.fielddata" | "nodes.stats" => Some(("cluster:monitor/nodes/stats", true)),
         "cluster.get_settings" => Some(("cluster:monitor/settings", true)),
-        "cat.allocation" | "cat.component_templates" | "cat.master" | "cat.nodeattrs" | "cat.nodes" | "cat.plugins" | "cat.segments" | "cat.shards" | "cluster.state" => Some(("cluster:monitor/state", true)),
+        "cat.allocation" | "cat.component_templates" | "cat.master" | "cat.nodeattrs" | "cat.nodes" | "cat.plugins" | "cat.segments" | "cat.shards" | "cat.thread_pool" | "cluster.state" => Some(("cluster:monitor/state", true)),
         "cluster.stats" => Some(("cluster:monitor/stats", true)),
         "cat.pending_tasks" | "cluster.pending_tasks" => Some(("cluster:monitor/task", false)),
         "tasks.get" => Some(("cluster:monitor/task/get", false)),

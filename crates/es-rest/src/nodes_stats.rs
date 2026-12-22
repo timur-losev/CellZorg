@@ -22,9 +22,10 @@
 //
 // GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: the statistics
 // of this node. The sections it reports: indices (at the node, indices or
-// shards level), os, process, fs, repositories (none can be registered)
-// and allocations. The other metrics are accepted and their sections left
-// out: the node has no JVM, no named thread pools, no transport layer, no
+// shards level), os, process, thread_pool (the work done under each pool's
+// name, DIVERGENCES D-0069), fs, repositories (none can be registered) and
+// allocations. The other metrics are accepted and their sections left
+// out: the node has no JVM, no transport layer, no
 // circuit breakers, no scripting, no ingest pipelines, no adaptive replica
 // selection and no indexing pressure accounting, and keeps no HTTP
 // connection or cluster coordination statistics (DIVERGENCES D-0034).
@@ -291,6 +292,7 @@ struct NodeStatsData {
     allocations: Option<AllocationFigures>,
     /// the registered repositories' names
     repositories: Option<Vec<String>>,
+    thread_pool: Option<Vec<crate::thread_pool::PoolStats>>,
 }
 
 /// NodeService.stats with the request's flags, then the master's
@@ -308,7 +310,8 @@ fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
     } else {
         None
     };
-    Ok(NodeStatsData { timestamp, indices, os, process, fs, allocations, repositories })
+    let thread_pool = r.metrics.contains("thread_pool").then(|| node.thread_pools.stats());
+    Ok(NodeStatsData { timestamp, indices, os, process, fs, allocations, repositories, thread_pool })
 }
 
 /// GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]
@@ -367,6 +370,9 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
     }
     if let Some(process) = &data.process {
         render_process(b, process);
+    }
+    if let Some(pools) = &data.thread_pool {
+        render_thread_pool(b, pools);
     }
     if let Some(fs) = &data.fs {
         render_fs(b, fs, &node.settings.disk_watermarks);
@@ -490,6 +496,28 @@ fn render_os(b: &mut XContentBuilder, os: &OsStats) {
 }
 
 /// ProcessStats.toXContent
+/// ThreadPoolStats: each pool, by name; a figure of -1 is left out
+fn render_thread_pool(b: &mut XContentBuilder, pools: &[crate::thread_pool::PoolStats]) {
+    b.start_object(Some("thread_pool"));
+    for s in pools {
+        b.start_object(Some(s.name));
+        for (name, v) in [
+            ("threads", s.threads),
+            ("queue", s.queue),
+            ("active", s.active),
+            ("rejected", s.rejected),
+            ("largest", s.largest),
+            ("completed", s.completed),
+        ] {
+            if v != -1 {
+                b.field_i64(name, v);
+            }
+        }
+        b.end_object();
+    }
+    b.end_object();
+}
+
 fn render_process(b: &mut XContentBuilder, p: &ProcessStats) {
     b.start_object(Some("process"));
     b.field_i64("timestamp", p.timestamp);
