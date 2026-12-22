@@ -46,6 +46,7 @@
 //   server/src/main/java/org/elasticsearch/index/similarity/SimilarityService.java (built-in similarities)
 //   server/src/main/java/org/elasticsearch/common/Numbers.java (exact int conversions)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (syntheticVectorFields)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingBuilder.java (isSourceSynthetic under columnar_stored)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (TypeParser, Builder.build)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedLookup.java (getNestedParent)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesParams.java (dimensionParam,
@@ -728,13 +729,16 @@ pub struct DynamicUpdate {
     pub mappers: Vec<(String, Mapper)>,
 }
 
-/// SourceFieldMapper.Mode (COLUMNAR_STORED, which no index mode served
-/// here supports, is left out).
+/// SourceFieldMapper.Mode
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceMode {
     Disabled,
     Stored,
     Synthetic,
+    /// the strictly columnar modes' alternative: the synthetic source
+    /// rebuilt from a document's own fields when it is indexed, and kept
+    /// whole as its single _ignored_source entry
+    ColumnarStored,
 }
 
 impl SourceMode {
@@ -744,7 +748,16 @@ impl SourceMode {
             SourceMode::Disabled => "DISABLED",
             SourceMode::Stored => "STORED",
             SourceMode::Synthetic => "SYNTHETIC",
+            SourceMode::ColumnarStored => "COLUMNAR_STORED",
         }
+    }
+
+    /// isSourceSynthetic() || isSourceColumnarStored(): the source is
+    /// rebuilt from the fields (MappingBuilder hands the mappers' builders
+    /// a synthetic source context for both), so the fields keep what that
+    /// takes (offsets, fallback copies, failure columns).
+    pub fn rebuilt(self) -> bool {
+        matches!(self, SourceMode::Synthetic | SourceMode::ColumnarStored)
     }
 }
 

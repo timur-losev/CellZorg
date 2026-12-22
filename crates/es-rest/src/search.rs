@@ -457,9 +457,11 @@ impl Target<'_> {
             Some(f) if !f.is_empty() => Some(FieldFetcher::create(&mapping, &self.name, f)?),
             _ => None,
         };
-        let synthetic = match mapping.source.mode {
-            es_data::mapping::SourceMode::Synthetic => Some(SyntheticSource::new(&mapping).map_err(EsException::not_supported)?),
-            _ => None,
+        // a COLUMNAR_STORED source is read by the synthetic loader too
+        // (MappingLookup.newSourceLoader)
+        let synthetic = match mapping.source.mode.rebuilt() {
+            true => Some(SyntheticSource::new(&mapping).map_err(EsException::not_supported)?),
+            false => None,
         };
         let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default())?;
         let synthetic_id = mapping.time_series.as_ref().is_some_and(|t| t.synthetic_id);

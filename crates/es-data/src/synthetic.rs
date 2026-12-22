@@ -26,6 +26,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/ColumnarPayloadBinaryDocValuesSyntheticFieldLoaderLayer.java
 //   server/src/main/java/org/elasticsearch/index/mapper/ArrayOrderBinaryDocValuesSyntheticFieldLoaderLayer.java
 //   server/src/main/java/org/elasticsearch/index/mapper/MultiValuedBinaryDocValuesField.java (ArrayOrderInlineNull.encode)
+//   server/src/main/java/org/elasticsearch/index/mapper/IgnoredSourceFieldMapper.java (ignoredSourceFormat,
+//     DOC_VALUES_IGNORED_SOURCE.loadIgnoredFields)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (newSourceLoader under columnar_stored)
 //
 // Synthetic _source: an index with index.mapping.source.mode synthetic
 // stores no _source; reads rebuild it from each field's doc values or
@@ -867,6 +870,19 @@ impl ObjectLoader {
 #[derive(Debug, Clone)]
 pub struct SyntheticSource {
     root: ObjectLoader,
+    /// where the _ignored_source entries are kept
+    format: ignored_source::Format,
+    /// COLUMNAR_STORED (syntheticFieldLoader with columnarStored): the
+    /// source is the root's one _ignored_source entry, written whole
+    stored_whole: bool,
+}
+
+/// IgnoredSourceFieldMapper.ignoredSourceFormat of an index served under
+/// synthetic source: this node rebuilds the source of indices of its own
+/// version only.
+pub fn ignored_source_format(mapping: &Mapping) -> ignored_source::Format {
+    let version = es_codec::index_metadata::INDEX_VERSION_CURRENT as u32;
+    ignored_source::Format::of_index(version, mapping.mode.ts_doc_values_format)
 }
 
 /// What a mapping's synthetic source support is for one field
@@ -1199,13 +1215,13 @@ pub fn offsets_field(mapping: &Mapping, f: &FieldMapping) -> Option<String> {
             && f.binary_ip().is_none()
             && f.columnar_doc_values().multi_value
             && f.doc_values
-            && mapping.source.mode == SourceMode::Synthetic
+            && mapping.source.mode.rebuilt()
             && f.copy_to.is_empty())
         .then(|| field_array::offsets_field_name(&f.full_path));
     }
     (records
         && f.source_keep.unwrap_or(mapping.source.keep) == SourceKeepMode::Arrays
-        && mapping.source.mode == SourceMode::Synthetic
+        && mapping.source.mode.rebuilt()
         && f.doc_values
         && !f.store
         && mapping.nested_parent(&f.full_path).is_none()
@@ -1295,7 +1311,7 @@ pub fn unsupported_reason(mapping: &Mapping) -> Option<String> {
         }
         None
     }
-    if mapping.source.mode != SourceMode::Synthetic {
+    if !mapping.source.mode.rebuilt() {
         return None;
     }
     walk(&mapping.root)
@@ -1305,23 +1321,59 @@ impl SyntheticSource {
     /// The loader of a synthetic source mapping (unsupported_reason says
     /// why one cannot be built).
     pub fn new(mapping: &Mapping) -> Result<SyntheticSource, String> {
+        let mut loader = SyntheticSource::rebuilding(mapping)?;
+        loader.stored_whole = mapping.source.mode == SourceMode::ColumnarStored;
+        Ok(loader)
+    }
+
+    /// The loader that rebuilds the source from the fields, whatever the
+    /// source mode: a COLUMNAR_STORED index's writer of the whole source
+    /// (ColumnarSourceWriter, with mapping.syntheticFieldLoader).
+    pub fn rebuilding(mapping: &Mapping) -> Result<SyntheticSource, String> {
         if let Some(reason) = unsupported_reason(mapping) {
             return Err(reason);
         }
-        Ok(SyntheticSource { root: object_loader(mapping, &mapping.root, true)? })
+        Ok(SyntheticSource {
+            root: object_loader(mapping, &mapping.root, true)?,
+            format: ignored_source_format(mapping),
+            stored_whole: false,
+        })
     }
 
     /// SyntheticLeaf.write: the document's source as JSON.
     pub fn synthesize(&self, doc: &DocView) -> Result<Vec<u8>, SynthError> {
         // IgnoredSourceFormat.loadIgnoredFields: by parent object
         let mut ignored: HashMap<String, Vec<NameValue>> = HashMap::new();
-        for value in doc.stored_values(ignored_source::NAME) {
-            let StoredValue::Binary(bytes) = value else {
-                return Err(SynthError::Corrupt("an _ignored_source value that is not binary".into()));
-            };
-            for nv in ignored_source::Format::CoalescedSingle.read(bytes).map_err(SynthError::Corrupt)? {
+        let mut add = |bytes: &[u8]| -> Result<(), SynthError> {
+            for nv in self.format.read(bytes).map_err(SynthError::Corrupt)? {
                 ignored.entry(nv.parent_field_name()).or_default().push(nv);
             }
+            Ok(())
+        };
+        if self.format == ignored_source::Format::DocValues {
+            if let Some(raw) = doc.binary.get(ignored_source::NAME) {
+                let counts = format!("{}{COUNT_SUFFIX}", ignored_source::NAME);
+                let count = doc.numeric.get(&counts).and_then(|c| c.first().copied()).unwrap_or(1);
+                for value in separate_count_values(raw, count)? {
+                    add(value)?;
+                }
+            }
+        } else {
+            for value in doc.stored_values(ignored_source::NAME) {
+                let StoredValue::Binary(bytes) = value else {
+                    return Err(SynthError::Corrupt("an _ignored_source value that is not binary".into()));
+                };
+                add(bytes)?;
+            }
+        }
+        if self.stored_whole {
+            // the root object's loader writes its one entry as it is
+            // (decodeAndWriteXContent)
+            let mut out = String::new();
+            if let Some(whole) = ignored.get("_doc").and_then(|entries| entries.first()) {
+                xcontent_data::decode_and_write(&mut out, &whole.value)?;
+            }
+            return Ok(if out.is_empty() { b"{}".to_vec() } else { out.into_bytes() });
         }
         Ok(match self.root.render(doc, &mut ignored)? {
             Some(text) => text.into_bytes(),
@@ -1341,7 +1393,13 @@ impl SyntheticSource {
             }
         }
         let mut out = (Vec::new(), Vec::new(), Vec::new());
-        walk(&self.root, &mut out);
+        if !self.stored_whole {
+            walk(&self.root, &mut out);
+        }
+        if self.format == ignored_source::Format::DocValues {
+            out.0.push(format!("{}{COUNT_SUFFIX}", ignored_source::NAME));
+            out.2.push(ignored_source::NAME.to_string());
+        }
         out
     }
 }

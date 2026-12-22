@@ -1420,36 +1420,34 @@ fn parse_enum<T: Copy>(text: &str, class: &str, values: &[(&str, T)]) -> Result<
 }
 
 /// IndexSettings.INDEX_MAPPER_SOURCE_MODE_SETTING read and validated for
-/// an index of the standard, lookup or time_series mode (named
-/// `index_mode`), whose supportedSourceModes leave COLUMNAR_STORED out.
+/// an index of mode `index_mode`: the strictly columnar modes take
+/// SYNTHETIC and COLUMNAR_STORED, the others every mode but
+/// COLUMNAR_STORED (IndexMode.supportedSourceModes).
 fn parse_source_mode(text: &str, index_mode: IndexMode) -> Result<SourceMode, EsException> {
-    // None: COLUMNAR_STORED
     let mode = parse_enum(
         text,
         "org.elasticsearch.index.mapper.SourceFieldMapper.Mode",
         &[
-            ("DISABLED", Some(SourceMode::Disabled)),
-            ("STORED", Some(SourceMode::Stored)),
-            ("SYNTHETIC", Some(SourceMode::Synthetic)),
-            ("COLUMNAR_STORED", None),
+            ("DISABLED", SourceMode::Disabled),
+            ("STORED", SourceMode::Stored),
+            ("SYNTHETIC", SourceMode::Synthetic),
+            ("COLUMNAR_STORED", SourceMode::ColumnarStored),
         ],
     )?;
-    // the validator: IndexMode.supportedSourceModes
-    let given = mode.map_or("COLUMNAR_STORED", SourceMode::name);
     let strict = index_mode.is_strict_columnar();
-    let supported = if strict { mode.is_none() || mode == Some(SourceMode::Synthetic) } else { mode.is_some() };
+    let supported = match strict {
+        true => matches!(mode, SourceMode::Synthetic | SourceMode::ColumnarStored),
+        false => mode != SourceMode::ColumnarStored,
+    };
     if !supported {
         let values = if strict { "[SYNTHETIC, COLUMNAR_STORED]" } else { "[DISABLED, STORED, SYNTHETIC]" };
         return Err(EsException::illegal_argument(format!(
-            "unsupported source mode [{given}] for index mode [{}]; supported values: {values}",
+            "unsupported source mode [{}] for index mode [{}]; supported values: {values}",
+            mode.name(),
             index_mode.name()
         )));
     }
-    // SourceFieldMapper.Mode.COLUMNAR_STORED (the source rebuilt from the
-    // columns and kept whole in _ignored_source) is not written here yet
-    mode.ok_or_else(|| {
-        EsException::not_supported(format!("index setting [{INDEX_MAPPING_SOURCE_MODE}] set to [columnar_stored] is not supported yet"))
-    })
+    Ok(mode)
 }
 
 /// Mapper.SYNTHETIC_SOURCE_KEEP_INDEX_SETTING read and validated.
@@ -1497,7 +1495,8 @@ pub fn source_config(get: &dyn Fn(&str) -> Option<String>) -> Result<SourceConfi
     let keep = get(INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP).map(|t| parse_source_keep(&t)).transpose()?.unwrap_or(default_keep);
     let synthetic_recovery = match get(INDEX_RECOVERY_USE_SYNTHETIC_SOURCE) {
         Some(t) => parse_bool_setting(&t)?,
-        None => mode == SourceMode::Synthetic,
+        // RECOVERY_USE_SYNTHETIC_SOURCE_SETTING's default
+        None => mode.rebuilt(),
     };
     Ok(SourceConfig { mode, keep, synthetic_recovery })
 }

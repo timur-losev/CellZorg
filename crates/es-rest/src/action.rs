@@ -41,8 +41,8 @@ pub struct IndexEntry {
     /// the mapping has dense_vector fields, whose values the stored source
     /// leaves out
     pub dense_vectors: bool,
-    /// its source is synthetic (index.mapping.source.mode): no _source is
-    /// stored
+    /// its source is synthetic or columnar_stored
+    /// (index.mapping.source.mode): no _source is stored as sent
     pub synthetic_source: bool,
     pub number_of_shards: u32,
     pub replicas: u32,
@@ -317,7 +317,8 @@ impl Node {
                     dirs: (0..f.number_of_shards).map(|i| f.path.join(i.to_string()).join("index")).collect(),
                     kinds: Some(kinds),
                     dense_vectors: f.mapping.as_ref().is_some_and(dsl::mapping_has_dense_vector),
-                    synthetic_source: setting("index.mapping.source.mode").is_some_and(|m| m.eq_ignore_ascii_case("synthetic")),
+                    synthetic_source: setting("index.mapping.source.mode")
+                        .is_some_and(|m| m.eq_ignore_ascii_case("synthetic") || m.eq_ignore_ascii_case("columnar_stored")),
                     number_of_shards: f.number_of_shards,
                     replicas: setting("index.number_of_replicas").and_then(|s| s.parse().ok()).unwrap_or(1),
                     hidden: setting("index.hidden").as_deref() == Some("true"),

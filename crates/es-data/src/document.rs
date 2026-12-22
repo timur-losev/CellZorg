@@ -85,6 +85,10 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (diskFormat, the columnar arms of parseCreateField)
 //   server/src/main/java/org/elasticsearch/index/mapper/MultiValuedBinaryDocValuesField.java (ArrayOrderInlineNull.recordValue,
 //     recordNull, recordSingleValue)
+//   _ignored_source in doc values and the columnar_stored source: IgnoredSourceFieldMapper.java (ignoredSourceFormat,
+//     DOC_VALUES_IGNORED_SOURCE.writeIgnoredFields), MultiValuedBinaryDocValuesField.java (addIgnoredSourceValues),
+//     SourceFieldMapper.java (postParse, encodeColumnarSource, isRedundantInColumnarStoredSource),
+//     ColumnarSourceWriter.java (write)
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
 // order, which fixes the field numbers of a new segment:
@@ -1066,7 +1070,7 @@ pub fn parse_request_document(
         dynamic,
         binary_dv: Vec::new(),
         vectors: HashSet::new(),
-        synthetic: mapping.source.mode == SourceMode::Synthetic,
+        synthetic: mapping.source.mode.rebuilt(),
         keep_default: mapping.source.keep,
         recorded: false,
         array_parent: false,
@@ -1159,20 +1163,21 @@ pub fn parse_request_document(
         term.invert = Some((IndexOptions::Docs, true, InvertValue::Term(name.into_bytes())));
         ctx.fields.push(term);
     }
-    // IgnoredSourceFieldMapper.postParse (COALESCED_SINGLE_IGNORED_SOURCE)
+    // IgnoredSourceFieldMapper.postParse
     if ctx.synthetic && !ctx.ignored_source.is_empty() {
-        let values = ignored_source::Format::CoalescedSingle.write(&ctx.ignored_source).map_err(DocError::iae)?;
-        for value in values {
-            let mut stored = DocField::new(ignored_source::NAME);
-            stored.stored = Some(StoredW::Bin(value));
-            ctx.fields.push(stored);
-        }
+        let entries = std::mem::take(&mut ctx.ignored_source);
+        add_ignored_source_fields(&mut ctx.fields, ctx.mapping, &entries)?;
     }
     let dv_only = ctx.mapping.seq_no_doc_values_only;
     ctx.fields.push(seq_no_field(seq.seq_no, dv_only));
     let mut primary_term = DocField::new("_primary_term");
     primary_term.doc_value = Some(DocValue::Numeric(seq.primary_term));
     ctx.fields.push(primary_term);
+    // SourceFieldMapper.postParse; a document that updates the mapping is
+    // parsed again once the update is applied, and only then indexed
+    if ctx.mapping.source.mode == SourceMode::ColumnarStored && ctx.dynamic.created.is_empty() {
+        columnar_stored_post_parse(&mut ctx.fields, ctx.mapping)?;
+    }
     // SeqNoFieldMapper.postParse, then (a time_series index) the
     // _ts_routing_hash and _tsid mappers', then VersionFieldMapper's: every
     // nested document shares the root's _seq_no and _version fields
@@ -1564,6 +1569,69 @@ fn encode_separate_count(mut values: Vec<Vec<u8>>, sort: bool) -> Vec<u8> {
         out.extend_from_slice(v);
     }
     out
+}
+
+/// IgnoredSourceFormat.writeIgnoredFields for the root document: stored
+/// values, or (DOC_VALUES_IGNORED_SOURCE, through
+/// MultiValuedBinaryDocValuesField.addIgnoredSourceValues) one SeparateCount
+/// binary doc value of the entries in the order they were added
+/// (ValueOrdering.UNSORTED) and its count (NumericDocValuesField.indexedField).
+fn add_ignored_source_fields(fields: &mut Vec<DocField>, mapping: &Mapping, entries: &[NameValue]) -> Result<(), DocError> {
+    let format = crate::synthetic::ignored_source_format(mapping);
+    let values = format.write(entries).map_err(DocError::iae)?;
+    if format == ignored_source::Format::DocValues {
+        let count = values.len() as i64;
+        let mut binary = DocField::new(ignored_source::NAME);
+        binary.doc_value = Some(DocValue::Binary(encode_separate_count(values, false)));
+        fields.push(binary);
+        let mut counts = DocField::new(format!("{}{}", ignored_source::NAME, crate::synthetic::COUNT_SUFFIX));
+        counts.doc_value = Some(DocValue::Numeric(count));
+        counts.dv_skip_index = true;
+        fields.push(counts);
+        return Ok(());
+    }
+    for value in values {
+        let mut stored = DocField::new(ignored_source::NAME);
+        stored.stored = Some(StoredW::Bin(value));
+        fields.push(stored);
+    }
+    Ok(())
+}
+
+/// SourceFieldMapper.postParse of a COLUMNAR_STORED source: the document's
+/// source rebuilt from its own fields by the synthetic loader
+/// (ColumnarSourceWriter.write; the mapping's source filter is empty, as
+/// includes, excludes and synthetic vector fields are refused here), kept
+/// in the XContentDataHelper encoding of a JSON builder as the one
+/// _ignored_source entry `_source` of the root; the per-field fallback
+/// copies the whole source subsumes are dropped first.
+fn columnar_stored_post_parse(fields: &mut Vec<DocField>, mapping: &Mapping) -> Result<(), DocError> {
+    let loader = crate::synthetic::SyntheticSource::rebuilding(mapping)
+        .map_err(|reason| DocError::new("feature_not_supported", reason))?;
+    let view = crate::synthetic::DocView::from_fields(fields);
+    let source = loader.synthesize(&view).map_err(|e| {
+        let reason = match e {
+            crate::synthetic::SynthError::Unsupported(r) | crate::synthetic::SynthError::Corrupt(r) => r,
+        };
+        DocError::new("illegal_state_exception", format!("failed to rebuild the columnar_stored _source: {reason}"))
+    })?;
+    let source = String::from_utf8(source).map_err(|e| DocError::new("illegal_state_exception", e.to_string()))?;
+    fields.retain(|f| !redundant_in_columnar_stored_source(&f.name));
+    let whole = NameValue { name: "_source".into(), parent_offset: 0, value: xcontent_data::encode_json(&source) };
+    add_ignored_source_fields(fields, mapping, &[whole])
+}
+
+/// SourceFieldMapper.isRedundantInColumnarStoredSource: the fields kept
+/// only for rebuilding the source field by field (_ignored_source entries,
+/// ignore_malformed values, the text and keyword fallback copies, the
+/// failure columns, each with its count).
+fn redundant_in_columnar_stored_source(name: &str) -> bool {
+    use crate::synthetic::{COUNT_SUFFIX, FALLBACK_SUFFIX, IGNORE_MALFORMED_SUFFIX, ON_FAILURE_SUFFIX};
+    let base = name.strip_suffix(COUNT_SUFFIX).unwrap_or(name);
+    if base == ignored_source::NAME {
+        return true;
+    }
+    [IGNORE_MALFORMED_SUFFIX, FALLBACK_SUFFIX, ON_FAILURE_SUFFIX].iter().any(|suffix| base.ends_with(suffix))
 }
 
 /// One instance of a nested object, parsed by `parse` into a Lucene
@@ -5346,6 +5414,70 @@ mod tests {
         // a malformed value goes there too, not to ._ignore_malformed
         assert!(matches!(dv("n._on_failure"), Some(DocValue::Binary(b)) if b == enc(r#""x""#)));
         assert!(dv("n._ignore_malformed").is_none());
+    }
+
+    #[test]
+    fn ignored_source_doc_values() {
+        let v = json!({"properties": {"k": {"type": "keyword"}, "off": {"type": "object", "enabled": false}}});
+        let mut m = Mapping::parse_in(&v, &crate::analysis::IndexAnalyzers::none(), None).unwrap();
+        m.source = crate::mapping::SourceConfig {
+            mode: crate::mapping::SourceMode::Synthetic,
+            keep: crate::mapping::SourceKeepMode::None,
+            synthetic_recovery: true,
+        };
+        m.mode.ts_doc_values_format = true;
+        m.apply_index_defaults();
+        let parsed = parse_document(&m, "1", br#"{"off": {"b": [2, 1]}, "k": "v"}"#, &SEQ).unwrap();
+        // the time-series doc values format keeps the entries in binary doc
+        // values, each in the singular encoding, nothing stored
+        assert!(parsed.fields.iter().all(|f| f.name != "_ignored_source" || f.stored.is_none()));
+        let dv = |name: &str| parsed.fields.iter().find(|f| f.name == name).and_then(|f| f.doc_value.clone());
+        let Some(DocValue::Binary(raw)) = dv("_ignored_source") else { panic!("no _ignored_source doc value") };
+        let entry = ignored_source::decode_singular(&raw).unwrap();
+        assert_eq!((entry.name.as_str(), entry.parent_offset), ("off", 0));
+        assert!(matches!(dv("_ignored_source.counts"), Some(DocValue::Numeric(1))));
+        let loader = crate::synthetic::SyntheticSource::new(&m).unwrap();
+        let (numeric, _, binary) = loader.doc_values_fields();
+        assert!(numeric.contains(&"_ignored_source.counts".to_string()) && binary.contains(&"_ignored_source".to_string()));
+        let source = loader.synthesize(&crate::synthetic::DocView::from_fields(&parsed.fields)).unwrap();
+        assert_eq!(String::from_utf8(source).unwrap(), r#"{"k":"v","off":{"b":[2,1]}}"#);
+    }
+
+    #[test]
+    fn columnar_stored_source() {
+        let mut m = columnar_mapping(json!({"properties": {
+            "kw": {"type": "keyword", "multi_value": false, "on_failure": "ignore"},
+            "n": {"type": "long", "ignore_malformed": true},
+        }}));
+        m.mode.ts_doc_values_format = true;
+        let doc = br#"{"n": [1, "x"], "kw": ["c", "a"]}"#;
+        let rebuilt = parse_document(&m, "1", doc, &SEQ).unwrap();
+        let expected = crate::synthetic::SyntheticSource::new(&m)
+            .unwrap()
+            .synthesize(&crate::synthetic::DocView::from_fields(&rebuilt.fields))
+            .unwrap();
+        m.source.mode = crate::mapping::SourceMode::ColumnarStored;
+        let parsed = parse_document(&m, "1", doc, &SEQ).unwrap();
+        // the failure columns the whole source subsumes are gone
+        assert!(parsed.fields.iter().all(|f| !f.name.contains("._on_failure")));
+        assert!(parsed.fields.iter().any(|f| f.name == "kw"));
+        // the one entry: `_source` of the root, the JSON builder's bytes
+        let dv = |name: &str| parsed.fields.iter().find(|f| f.name == name).and_then(|f| f.doc_value.clone());
+        let Some(DocValue::Binary(raw)) = dv("_ignored_source") else { panic!("no _ignored_source doc value") };
+        let entry = ignored_source::decode_singular(&raw).unwrap();
+        assert_eq!((entry.name.as_str(), entry.parent_offset), ("_source", 0));
+        assert_eq!(entry.value, xcontent_data::encode_json(std::str::from_utf8(&expected).unwrap()));
+        assert!(matches!(dv("_ignored_source.counts"), Some(DocValue::Numeric(1))));
+        // read back whole, from those two columns only
+        let loader = crate::synthetic::SyntheticSource::new(&m).unwrap();
+        assert_eq!(
+            loader.doc_values_fields(),
+            (vec!["_ignored_source.counts".to_string()], Vec::new(), vec!["_ignored_source".to_string()])
+        );
+        let source = loader.synthesize(&crate::synthetic::DocView::from_fields(&parsed.fields)).unwrap();
+        assert_eq!(source, expected);
+        let text = String::from_utf8(source).unwrap();
+        assert!(text.contains(r#""x""#) && text.contains(r#""a""#), "{text}");
     }
 
     #[test]

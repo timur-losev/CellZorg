@@ -91,7 +91,7 @@ use es_data::document::{
     delete_tombstone_in, es_norm, noop_tombstone, parse_request_document, parse_routed_document, DocError, RequestTemplates,
     SeqNos,
 };
-use es_data::mapping::{DynamicUpdate, LeafKind, Mapping, SourceMode};
+use es_data::mapping::{DynamicUpdate, LeafKind, Mapping};
 use es_data::synthetic::{DocView, SegmentColumns, SynthError, SyntheticSource};
 use es_data::vector_value::{NestedDocs, VectorValue, VectorsError};
 
@@ -1605,7 +1605,7 @@ impl Engine {
             return;
         }
         let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges)
-            .with_synthetic_recovery_source(self.mapping.source.mode == SourceMode::Synthetic && self.mapping.source.synthetic_recovery);
+            .with_synthetic_recovery_source(self.mapping.source.mode.rebuilt() && self.mapping.source.synthetic_recovery);
         let mapping = self.mapping.clone();
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
         let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.safe_commit_local_checkpoint);
@@ -1801,7 +1801,7 @@ impl Engine {
             }));
         }
         let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges)
-            .with_synthetic_recovery_source(self.mapping.source.mode == SourceMode::Synthetic && self.mapping.source.synthetic_recovery);
+            .with_synthetic_recovery_source(self.mapping.source.mode.rebuilt() && self.mapping.source.synthetic_recovery);
         let mapping = self.mapping.clone();
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
         // asked only when a segment's deletes call for the retention query
@@ -2060,7 +2060,7 @@ impl Engine {
     /// The loader of the mapping's synthetic source (none when the index
     /// stores its source).
     fn synthetic_source(&self) -> Result<Option<SyntheticSource>, EngineError> {
-        if self.mapping.source.mode != SourceMode::Synthetic {
+        if !self.mapping.source.mode.rebuilt() {
             return Ok(None);
         }
         SyntheticSource::new(&self.mapping).map(Some).map_err(EngineError::NotSupported)
@@ -2607,7 +2607,7 @@ mod tests {
 
     #[test]
     fn synthetic_source_is_rebuilt_and_merges_prune_its_recovery_size() {
-        use es_data::mapping::{SourceConfig, SourceKeepMode};
+        use es_data::mapping::{SourceConfig, SourceKeepMode, SourceMode};
         let shard = temp_shard("synth");
         let mut m = Mapping::parse(&serde_json::json!({"properties": {"t": {"type": "keyword"}, "n": {"type": "long"}}})).unwrap();
         m.source = SourceConfig { mode: SourceMode::Synthetic, keep: SourceKeepMode::None, synthetic_recovery: true };

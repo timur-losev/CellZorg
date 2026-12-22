@@ -5,22 +5,25 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
-// The `_ignored_source` stored field: under synthetic _source, the values
+// The `_ignored_source` field: under synthetic _source, the values
 // the document parser keeps verbatim because the field's doc values cannot
 // give them back (a field without doc values, an object with
 // `enabled: false`, values kept by `synthetic_source_keep`, ...). Each
 // entry is the field's full path, the offset in that path where its parent
 // object's path ends, and the value in xcontent_data's encoding.
 //
-// Two stored layouts exist; the index version picks one:
+// Three layouts exist; the index version and doc values format pick one:
 // * LEGACY_SINGLE (indices before 9_039_0_00): one stored value per entry,
 //   [int LE: name length + 65536 * parent offset][name UTF-8][value].
 // * COALESCED_SINGLE: one stored value per field path and document,
 //   [vInt count][string name][(vInt parent offset, bytesRef value)*], the
 //   name in StreamOutput.writeString's layout (a vInt of UTF-16 units,
 //   then each unit in one to three bytes).
-// (DOC_VALUES_IGNORED_SOURCE, binary doc values, applies only with the
-// time-series doc values format, which no index mode served here uses.)
+// * DOC_VALUES_IGNORED_SOURCE (indices from 9_107_0_00 with the time-series
+//   doc values format): each entry in LEGACY_SINGLE's layout, the entries
+//   of a document in one SeparateCount binary doc value in the order they
+//   were added, their number in the numeric doc values of
+//   `_ignored_source.counts`.
 //
 // Lengths and offsets count UTF-16 units, as Java's String does.
 
@@ -75,21 +78,30 @@ fn utf16_slice(s: &str, from: usize, to: usize) -> String {
     String::from_utf16_lossy(&units[from.min(units.len())..to.min(units.len())])
 }
 
-/// The stored layout of the index's `_ignored_source` entries.
+/// The layout of the index's `_ignored_source` entries
+/// (IgnoredSourceFieldMapper.IgnoredSourceFormat).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     LegacySingle,
     CoalescedSingle,
+    /// DOC_VALUES_IGNORED_SOURCE
+    DocValues,
 }
 
 /// IndexVersions.IGNORED_SOURCE_COALESCED_ENTRIES
 pub const IGNORED_SOURCE_COALESCED_ENTRIES: u32 = 9_039_0_00;
 
+/// IndexVersions.IGNORED_SOURCE_AS_DOC_VALUES_NO_FF
+pub const IGNORED_SOURCE_AS_DOC_VALUES_NO_FF: u32 = 9_107_0_00;
+
 impl Format {
-    /// ignoredSourceFormat for an index without the time-series doc values
-    /// format.
-    pub fn for_version(index_version_created: u32) -> Format {
-        if index_version_created >= IGNORED_SOURCE_COALESCED_ENTRIES {
+    /// ignoredSourceFormat: binary doc values in an index of a recent
+    /// version with the time-series doc values format (without it the
+    /// values would be stored uncompressed), else a stored field.
+    pub fn of_index(index_version_created: u32, time_series_doc_values_format: bool) -> Format {
+        if index_version_created >= IGNORED_SOURCE_AS_DOC_VALUES_NO_FF && time_series_doc_values_format {
+            Format::DocValues
+        } else if index_version_created >= IGNORED_SOURCE_COALESCED_ENTRIES {
             Format::CoalescedSingle
         } else {
             Format::LegacySingle
@@ -97,12 +109,12 @@ impl Format {
     }
 
     /// writeIgnoredFields for one document: the stored values to add, in
-    /// order. The coalesced layout groups the entries by name in the order
-    /// of the HashMap ES groups them with (entries of one name keep their
-    /// order).
+    /// order, or (DocValues) the values of the binary doc value. The
+    /// coalesced layout groups the entries by name in the order of the
+    /// HashMap ES groups them with (entries of one name keep their order).
     pub fn write(self, values: &[NameValue]) -> Result<Vec<Vec<u8>>, String> {
         match self {
-            Format::LegacySingle => values.iter().map(encode_singular).collect(),
+            Format::LegacySingle | Format::DocValues => values.iter().map(encode_singular).collect(),
             Format::CoalescedSingle => {
                 let mut names: Vec<&str> = Vec::new();
                 for v in values {
@@ -121,10 +133,11 @@ impl Format {
         }
     }
 
-    /// loadIgnoredFields' decoding of one stored value.
+    /// loadIgnoredFields' decoding of one stored value (or one value of
+    /// the binary doc value).
     pub fn read(self, stored: &[u8]) -> Result<Vec<NameValue>, String> {
         match self {
-            Format::LegacySingle => decode_singular(stored).map(|v| vec![v]),
+            Format::LegacySingle | Format::DocValues => decode_singular(stored).map(|v| vec![v]),
             Format::CoalescedSingle => decode_coalesced(stored),
         }
     }

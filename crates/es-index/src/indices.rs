@@ -86,7 +86,7 @@ use es_codec::index_metadata::{
     INDEX_VERSION_CURRENT, NODE_STATE_PREFIX, NODE_VERSION_CURRENT, TRANSPORT_VERSION,
 };
 use es_codec::state_format;
-use es_data::mapping::{DynamicUpdate, Mapping, MappingError, SourceMode, TimeSeriesSettings};
+use es_data::mapping::{DynamicUpdate, Mapping, MappingError, TimeSeriesSettings};
 use es_data::mapping_merge::MergeError;
 use es_data::mapping_source::mapping_source_bytes;
 use serde_json::Value;
@@ -1378,7 +1378,7 @@ pub(crate) fn servable_metadata(meta: &IndexMetadata) -> Result<Mapping, String>
     if let Some(reason) = crate::settings::unsupported_source_config(&mapping.source) {
         return Err(reason);
     }
-    if mapping.source.mode == SourceMode::Synthetic {
+    if mapping.source.mode.rebuilt() {
         // synthetic source reads the _ignored_source layout and fallback
         // copies of the version this node writes
         if meta.setting("index.version.created") != Some(INDEX_VERSION_CURRENT.to_string().as_str()) {
