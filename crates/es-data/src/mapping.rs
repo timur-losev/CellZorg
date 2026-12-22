@@ -6,6 +6,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (Subobjects.from, Builder.buildMappers, flattenBuildersIfNeeded,
 //     asFlattenedFieldBuilders, ensureBuilderFlattenable, the nested-prefix check)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (TypeParser, Builder.build, checkForDuplicatePriorities)
+//   server/src/main/java/org/elasticsearch/index/mapper/PrefixProperties.java, RootObjectMapper.java (prefix_properties: processField,
+//     parsePrefixDynamic/Passthrough/Enabled, resolveDynamic, canRetainUnmappedFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughFieldSource.java, MappingLookup.java, FieldTypeLookup.java (the pass-through aliases)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (addDynamicMapper below subobjects false)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
@@ -786,9 +788,67 @@ impl Default for SourceConfig {
     }
 }
 
+/// PrefixProperties: the settings of an object a strictly columnar index
+/// flattens away (its fields keep their dotted names in the root), kept
+/// in the root's `prefix_properties` under the object's full path. Each
+/// facet is None when the object does not declare it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrefixProperties {
+    pub dynamic: Option<Dynamic>,
+    /// a pass-through object's priority
+    pub passthrough: Option<i32>,
+    /// Some(false): a disabled object, whose fields are all dropped
+    pub enabled: Option<bool>,
+}
+
+impl PrefixProperties {
+    /// PrefixProperties.merge: each facet `incoming` gives wins.
+    pub fn merge(&mut self, incoming: &PrefixProperties) {
+        if incoming.dynamic.is_some() {
+            self.dynamic = incoming.dynamic;
+        }
+        if incoming.passthrough.is_some() {
+            self.passthrough = incoming.passthrough;
+        }
+        if incoming.enabled.is_some() {
+            self.enabled = incoming.enabled;
+        }
+    }
+}
+
+/// IndexSettings.getDynamicStringsAutoText and
+/// getDynamicStringsAutoKeywordSubfield: what a string value no template
+/// maps becomes (text, with a `keyword` multi-field, by default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DynamicStrings {
+    /// a text field, else a keyword one
+    pub auto_text: bool,
+    /// the text field's keyword multi-field
+    pub auto_keyword_subfield: bool,
+}
+
+impl Default for DynamicStrings {
+    fn default() -> Self {
+        DynamicStrings { auto_text: true, auto_keyword_subfield: true }
+    }
+}
+
+/// The root's prefix_properties, keyed by full path (a TreeMap).
+pub type PrefixMap = BTreeMap<String, PrefixProperties>;
+
+/// Merges `incoming` into the entry of `path` (Map.merge with
+/// PrefixProperties::merge).
+pub(crate) fn merge_prefix(map: &mut PrefixMap, path: &str, incoming: PrefixProperties) {
+    map.entry(path.to_string()).or_default().merge(&incoming);
+}
+
 #[derive(Clone, Debug)]
 pub struct Mapping {
     pub root: ObjectMapping,
+    /// RootObjectMapper's prefixProperties: the per-prefix settings of the
+    /// objects a strictly columnar index flattened, and those given under
+    /// `prefix_properties`
+    pub prefix_properties: PrefixMap,
     /// the index's source settings (not parsed from the mapping)
     pub source: SourceConfig,
     /// IndexSettings.useDocValuesSkipper (index.mapping.use_doc_values_skipper,
@@ -813,6 +873,8 @@ pub struct Mapping {
     pub time_series: Option<TimeSeriesSettings>,
     /// the index's total fields limit settings (not parsed from the mapping)
     pub field_limits: FieldLimits,
+    /// the index's dynamic_strings settings (not parsed from the mapping)
+    pub dynamic_strings: DynamicStrings,
     /// the index settings that give parameters their defaults (not parsed
     /// from the mapping; Mapping::apply_index_defaults)
     pub param_defaults: ParamDefaults,
@@ -1319,6 +1381,47 @@ fn columnar_dynamic(d: Dynamic, pending: &Pending) -> Result<Dynamic, MappingErr
         return Err(mpe("dynamic [runtime] is not supported in strict columnar mode"));
     }
     Ok(d)
+}
+
+/// RootObjectMapper.parsePrefixDynamic: a string, true, false or strict
+/// in any case; runtime and flattened are refused.
+fn parse_prefix_dynamic(prefix: &str, v: &Value) -> Result<Dynamic, MappingError> {
+    let Some(s) = v.as_str() else {
+        return Err(mpe(format!("[prefix_properties.{prefix}.dynamic] must be a string value")));
+    };
+    match s.to_ascii_uppercase().as_str() {
+        "RUNTIME" => Err(mpe(format!("[prefix_properties.{prefix}.dynamic] does not support [runtime]"))),
+        "FLATTENED" => Err(mpe(format!("[prefix_properties.{prefix}.dynamic] does not support [flattened]"))),
+        "TRUE" => Ok(Dynamic::True),
+        "FALSE" => Ok(Dynamic::False),
+        "STRICT" => Ok(Dynamic::Strict),
+        _ => Err(mpe(format!("unknown value [{s}] for [prefix_properties.{prefix}.dynamic]"))),
+    }
+}
+
+/// RootObjectMapper.parsePrefixPassthrough: a number (Number.intValue) or
+/// a string Integer.parseInt takes.
+fn parse_prefix_passthrough(prefix: &str, v: &Value) -> Result<i32, MappingError> {
+    let fail = || mpe(format!("[prefix_properties.{prefix}.passthrough] must be an integer value"));
+    match v {
+        Value::Number(n) => match (n.as_i64(), n.as_f64()) {
+            (Some(i), _) => Ok(i as i32),
+            // Double.intValue: a saturating cast, NaN to 0
+            (None, Some(d)) => Ok(d as i32),
+            _ => Err(fail()),
+        },
+        Value::String(s) => java_parse_int(s).ok_or_else(fail),
+        other => java_parse_int(&other.to_string()).ok_or_else(fail),
+    }
+}
+
+/// Integer.parseInt: an optional sign and decimal digits within an int.
+fn java_parse_int(s: &str) -> Option<i32> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i32>().ok()
 }
 
 /// parseObjectOrDocumentTypeProperties' store_array_source and
@@ -1934,9 +2037,9 @@ impl Mapping {
                 // MappingLookup of the built mapping
                 if m.root.subobjects_disabled() {
                     let dynamic = m.root.dynamic.unwrap_or(Dynamic::True);
-                    flatten_children(&mut m.root, dynamic)?;
+                    flatten_children(&mut m.root, dynamic, &mut m.prefix_properties)?;
                 }
-                flatten_subobjects(&mut m.root, Dynamic::True)?;
+                flatten_subobjects(&mut m.root, Dynamic::True, &mut m.prefix_properties)?;
                 m.check_passthrough_priorities().map_err(|e| MappingError::built("mapper_exception", e))?;
                 Ok(m)
             }
@@ -1956,6 +2059,7 @@ impl Mapping {
         root.columnar = columnar.is_some();
         let mut m = Mapping {
             root: root.clone(),
+            prefix_properties: PrefixMap::new(),
             source: SourceConfig::default(),
             doc_values_skipper: false,
             seq_no_doc_values_only: false,
@@ -1966,6 +2070,7 @@ impl Mapping {
             metadata: MetadataMappers::default(),
             time_series: None,
             field_limits: FieldLimits::default(),
+            dynamic_strings: DynamicStrings::default(),
             param_defaults: ParamDefaults::default(),
             mode: ModeDefaults::default(),
             declared_fields: declared_fields(obj.get("properties")),
@@ -2034,10 +2139,31 @@ impl Mapping {
                     _ => return Err(failed("parse_exception", "runtime must be a map type")),
                 },
                 "prefix_properties" => {
-                    if !val.is_object() {
+                    let Some(prefixes) = val.as_object() else {
                         return Err(mpe("[prefix_properties] must be an object"));
+                    };
+                    for (prefix, node) in prefixes {
+                        let Some(facets) = node.as_object() else {
+                            return Err(mpe(format!("[prefix_properties.{prefix}] must be an object")));
+                        };
+                        let present = |name: &str| facets.get(name).filter(|v| !v.is_null());
+                        let mut pp = PrefixProperties::default();
+                        if let Some(v) = present("dynamic") {
+                            pp.dynamic = Some(parse_prefix_dynamic(prefix, v)?);
+                        }
+                        if let Some(v) = present("passthrough") {
+                            pp.passthrough = Some(parse_prefix_passthrough(prefix, v)?);
+                            // a columnar pass-through object is refused too
+                            pending.unsupported(format!(
+                                "[prefix_properties.{prefix}.passthrough] (a pass-through prefix) is not supported yet"
+                            ));
+                        }
+                        if let Some(v) = present("enabled") {
+                            pp.enabled = Some(node_bool(v, &format!("prefix_properties.{prefix}.enabled"))?);
+                        }
+                        // builder.prefixProperties.put
+                        m.prefix_properties.insert(prefix.clone(), pp);
                     }
-                    pending.unsupported(root_unsupported(k));
                 }
                 "date_formats" | "dynamic_date_formats" => pending.unsupported(root_unsupported(k)),
                 _ => remaining.push((k, val)),
@@ -2123,7 +2249,8 @@ impl Mapping {
 
     /// RootObjectMapper.canRetainUnmappedFields: a document may keep a field
     /// no mapper holds, because the root or an object below it is disabled
-    /// or has dynamic false or runtime (runtime fields are not supported).
+    /// or has dynamic false or runtime (runtime fields are not supported),
+    /// or a prefix of a strictly columnar index is (prefix_properties).
     pub fn can_retain_unmapped_fields(&self) -> bool {
         fn retains(o: &ObjectMapping) -> bool {
             !o.enabled
@@ -2131,6 +2258,35 @@ impl Mapping {
                 || o.properties.values().any(|m| matches!(m, Mapper::Object(child) if retains(child)))
         }
         retains(&self.root)
+            || self
+                .prefix_properties
+                .values()
+                .any(|p| p.enabled == Some(false) || matches!(p.dynamic, Some(Dynamic::False | Dynamic::Runtime)))
+    }
+
+    /// RootObjectMapper.resolveDynamic as DocumentParserContext.resolveDynamic
+    /// calls it: in a strictly columnar index, the dynamic of the closest
+    /// prefix of `full_path` (itself or a dotted ancestor) that declares
+    /// one, false below a disabled prefix; else `fallback`.
+    pub fn resolve_dynamic(&self, full_path: &str, fallback: Dynamic) -> Dynamic {
+        if !self.root.columnar || self.prefix_properties.is_empty() {
+            return fallback;
+        }
+        // headMap(fullPath, true).descendingMap(): the longest match first
+        for (prefix, pp) in self.prefix_properties.range::<str, _>((std::ops::Bound::Unbounded, std::ops::Bound::Included(full_path))).rev() {
+            if pp.dynamic.is_none() && pp.enabled != Some(false) {
+                continue;
+            }
+            let matches = full_path == prefix
+                || full_path.strip_prefix(prefix.as_str()).is_some_and(|rest| rest.starts_with('.'));
+            if matches {
+                if pp.enabled == Some(false) {
+                    return Dynamic::False;
+                }
+                return pp.dynamic.expect("checked above");
+            }
+        }
+        fallback
     }
 
     /// Mapping.getRoot().getTotalFieldsCount(): every object and field
@@ -2772,12 +2928,14 @@ fn dynamic_constant(d: Dynamic) -> &'static str {
 /// This is the build (MapperService.buildMapping), whose failures are
 /// wrapped in "Failed to parse mapping: ..."; the objects a merge flattens
 /// first (flatten_children: the root's children when an index is created,
-/// an object on both sides of an update) fail unwrapped.
-pub(crate) fn flatten_subobjects(o: &mut ObjectMapping, inherited: Dynamic) -> Result<(), MappingError> {
+/// an object on both sides of an update) fail unwrapped. `prefixes`: the
+/// root's prefix_properties, which take the settings of the objects a
+/// strictly columnar index flattens.
+pub(crate) fn flatten_subobjects(o: &mut ObjectMapping, inherited: Dynamic, prefixes: &mut PrefixMap) -> Result<(), MappingError> {
     // the context its children build in (createChildContext)
     let dynamic = o.dynamic.unwrap_or(inherited);
     if o.subobjects_disabled() {
-        flatten_children(o, dynamic).map_err(|e| match e.cause_type {
+        flatten_children(o, dynamic, prefixes).map_err(|e| match e.cause_type {
             "" => failed(e.error_type, e.reason),
             _ => e,
         })?;
@@ -2785,7 +2943,7 @@ pub(crate) fn flatten_subobjects(o: &mut ObjectMapping, inherited: Dynamic) -> R
     }
     for m in o.properties.values_mut() {
         if let Mapper::Object(c) = m {
-            flatten_subobjects(c, dynamic)?;
+            flatten_subobjects(c, dynamic, prefixes)?;
         }
     }
     Ok(())
@@ -2794,13 +2952,13 @@ pub(crate) fn flatten_subobjects(o: &mut ObjectMapping, inherited: Dynamic) -> R
 /// flattenBuildersIfNeeded on one object's children (the object's own
 /// subobjects aside: a merge flattens an update's children when the merged
 /// object has subobjects false). `dynamic`: the context they build in.
-pub(crate) fn flatten_children(o: &mut ObjectMapping, dynamic: Dynamic) -> Result<(), MappingError> {
+pub(crate) fn flatten_children(o: &mut ObjectMapping, dynamic: Dynamic, prefixes: &mut PrefixMap) -> Result<(), MappingError> {
     let mut children: Vec<(String, Mapper)> = std::mem::take(&mut o.properties).into_iter().collect();
     children.sort_by_key(|(_, m)| mapper_seq(m));
     let parent = o.full_path.clone();
     for (key, m) in children {
         match m {
-            Mapper::Object(c) if !c.is_nested() => flatten_object_into(&parent, c, dynamic, &mut o.properties)?,
+            Mapper::Object(c) if !c.is_nested() => flatten_object_into(&parent, c, dynamic, &mut o.properties, prefixes)?,
             m => {
                 o.properties.insert(key, m);
             }
@@ -2818,20 +2976,32 @@ fn mapper_seq(m: &Mapper) -> u32 {
 
 /// ObjectMapper.Builder.asFlattenedFieldBuilders: `c`'s fields (and
 /// nested objects) under `parent`, keyed by their path below it; a field
-/// met twice keeps the last (HashMap.put).
+/// met twice keeps the last (HashMap.put). In a strictly columnar index
+/// the object's own dynamic and its being disabled go to `prefixes` under
+/// its full path, and a disabled object's fields are dropped.
 fn flatten_object_into(
     parent: &str,
     c: ObjectMapping,
     dynamic: Dynamic,
     out: &mut BTreeMap<String, Mapper>,
+    prefixes: &mut PrefixMap,
 ) -> Result<(), MappingError> {
     ensure_flattenable(&c, dynamic)?;
+    if c.columnar {
+        if c.dynamic.is_some() {
+            merge_prefix(prefixes, &c.full_path, PrefixProperties { dynamic: c.dynamic, ..Default::default() });
+        }
+        if !c.enabled {
+            merge_prefix(prefixes, &c.full_path, PrefixProperties { enabled: Some(false), ..Default::default() });
+            return Ok(());
+        }
+    }
     let mut children: Vec<Mapper> = c.properties.into_values().collect();
     children.sort_by_key(mapper_seq);
     let key = |full: &str| full.strip_prefix(parent).and_then(|k| k.strip_prefix('.')).unwrap_or(full).to_string();
     for m in children {
         match m {
-            Mapper::Object(child) if !child.is_nested() => flatten_object_into(parent, child, dynamic, out)?,
+            Mapper::Object(child) if !child.is_nested() => flatten_object_into(parent, child, dynamic, out, prefixes)?,
             Mapper::Object(child) => {
                 out.insert(key(&child.full_path), Mapper::Object(child));
             }
@@ -2845,14 +3015,6 @@ fn flatten_object_into(
 
 /// ObjectMapper.Builder.ensureBuilderFlattenable
 fn ensure_flattenable(c: &ObjectMapping, dynamic: Dynamic) -> Result<(), MappingError> {
-    // a strictly columnar index keeps such an object's dynamic and enabled
-    // in the root's prefix_properties instead
-    if c.columnar && (c.dynamic.is_some_and(|d| d != dynamic) || !c.enabled) {
-        return Err(MappingError::not_supported(format!(
-            "object [{}] with its own [dynamic] or [enabled] in a strictly columnar index (prefix_properties) is not supported yet",
-            c.full_path
-        )));
-    }
     let fail = |reason: String| {
         let full = &c.full_path;
         Err(MappingError::built(
@@ -2862,7 +3024,9 @@ fn ensure_flattenable(c: &ObjectMapping, dynamic: Dynamic) -> Result<(), Mapping
             ),
         ))
     };
-    if let Some(d) = c.dynamic.filter(|d| *d != dynamic) {
+    // a strictly columnar index keeps the object's dynamic and enabled in
+    // the root's prefix_properties instead
+    if let Some(d) = c.dynamic.filter(|d| *d != dynamic && !c.columnar) {
         return fail(format!(
             "the value of [dynamic] ({}) is not compatible with the value from its parent context ({})",
             dynamic_constant(d),
@@ -2872,7 +3036,7 @@ fn ensure_flattenable(c: &ObjectMapping, dynamic: Dynamic) -> Result<(), Mapping
     if let Some(keep) = c.source_keep {
         return fail(format!("the value of [synthetic_source_keep] is [ {} ]", keep.as_str()));
     }
-    if !c.enabled {
+    if !c.enabled && !c.columnar {
         return fail(format!("the value of [enabled] is [false]; no fields with the prefix [{}] are allowed", c.full_path));
     }
     if c.subobjects == Some(true) {
@@ -4843,11 +5007,43 @@ mod tests {
             json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "keyword"}}}}}),
             json!({"properties": {"n": {"type": "nested"}}}),
             json!({"properties": {"k": {"type": "keyword", "doc_values": {"multi_value": false}}}}),
-            json!({"properties": {"o": {"dynamic": false, "properties": {"k": {"type": "keyword"}}}}}),
-            json!({"properties": {"o": {"enabled": false}}}),
+            json!({"prefix_properties": {"o": {"passthrough": 1}}}),
         ] {
             assert_eq!(fails(v).error_type, "feature_not_supported");
         }
+        // a flattened object's own dynamic and enabled go to the root's
+        // prefix_properties, a disabled object's fields are dropped
+        let m = columnar(json!({"dynamic": "true", "prefix_properties": {"x": {"dynamic": "STRICT"}}, "properties": {
+            "o": {"dynamic": false, "properties": {"k": {"type": "keyword"}, "s": {"dynamic": "strict", "properties": {"c": {"type": "keyword"}}}}},
+            "d": {"enabled": false, "properties": {"k": {"type": "keyword"}}}
+        }}))
+        .unwrap();
+        assert_eq!(
+            src(&m),
+            r#"{"_doc":{"dynamic":"true","prefix_properties":{"d":{"enabled":false},"o":{"dynamic":"false"},"o.s":{"dynamic":"strict"},"x":{"dynamic":"strict"}},"properties":{"o.k":{"type":"keyword"},"o.s.c":{"type":"keyword"}}}}"#
+        );
+        assert!(m.lookup("d.k").is_none());
+        assert!(m.can_retain_unmapped_fields());
+        for (path, d) in [
+            ("o.z", Dynamic::False),
+            ("o.s.z", Dynamic::Strict),
+            ("o.sz", Dynamic::False),
+            ("d.k", Dynamic::False),
+            ("x", Dynamic::Strict),
+            ("xy", Dynamic::True),
+            ("z", Dynamic::True),
+        ] {
+            assert_eq!(m.resolve_dynamic(path, Dynamic::True), d, "{path}");
+        }
+        assert_eq!(
+            reason(json!({"prefix_properties": {"o": {"dynamic": "runtime"}}})),
+            "Failed to parse mapping: [prefix_properties.o.dynamic] does not support [runtime]"
+        );
+        assert_eq!(
+            reason(json!({"prefix_properties": {"o": {"dynamic": true}}})),
+            "Failed to parse mapping: [prefix_properties.o.dynamic] must be a string value"
+        );
+        assert_eq!(reason(json!({"prefix_properties": []})), "Failed to parse mapping: [prefix_properties] must be an object");
         // a text field keeps its values in a payload, its terms without
         // positions; outside the columnar modes doc values are asked for
         let m = columnar(json!({"properties": {"t": {"type": "text"}, "u": {"type": "text", "index_options": "positions"}}})).unwrap();

@@ -79,6 +79,25 @@ pub fn mapping_source(m: &Mapping) -> Value {
     if let Some(n) = m.numeric_detection {
         body.insert("numeric_detection".into(), n.into());
     }
+    // then (after the runtime fields, which are not supported) the
+    // prefix_properties in key order, each with the facets it declares
+    if !m.prefix_properties.is_empty() {
+        let mut prefixes = Map::new();
+        for (path, pp) in &m.prefix_properties {
+            let mut facets = Map::new();
+            if let Some(d) = pp.dynamic {
+                facets.insert("dynamic".into(), dynamic_name(d).into());
+            }
+            if let Some(p) = pp.passthrough {
+                facets.insert("passthrough".into(), p.into());
+            }
+            if let Some(e) = pp.enabled {
+                facets.insert("enabled".into(), e.into());
+            }
+            prefixes.insert(path.clone(), Value::Object(facets));
+        }
+        body.insert("prefix_properties".into(), Value::Object(prefixes));
+    }
     serialize_mappers(m, &m.root, &mut body);
     let mut root = Map::new();
     root.insert("_doc".into(), Value::Object(body));

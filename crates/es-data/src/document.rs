@@ -491,7 +491,7 @@ impl DynamicMappers {
 
 /// The Concrete strategy's definition of the mapper a value of a type gets
 /// without a template.
-fn default_definition(ty: XContentFieldType, date: Option<usize>) -> serde_json::Value {
+fn default_definition(ty: XContentFieldType, date: Option<usize>, strings: crate::mapping::DynamicStrings) -> serde_json::Value {
     use serde_json::json;
     match ty {
         XContentFieldType::Long => json!({"type": "long"}),
@@ -509,7 +509,10 @@ fn default_definition(ty: XContentFieldType, date: Option<usize>) -> serde_json:
                 "locale": ""
             }),
         },
-        // strings (objects and binary values never get leaf mappers)
+        // strings (objects and binary values never get leaf mappers), by
+        // the index's dynamic_strings settings
+        _ if !strings.auto_text => json!({"type": "keyword"}),
+        _ if !strings.auto_keyword_subfield => json!({"type": "text"}),
         _ => json!({"type": "text", "fields": {"keyword": {"type": "keyword", "ignore_above": 256}}}),
     }
 }
@@ -656,7 +659,7 @@ impl Ctx<'_> {
         if dynamic == Dynamic::Runtime {
             return Ok(None);
         }
-        let def = default_definition(ty, date);
+        let def = default_definition(ty, date, self.mapping.dynamic_strings);
         let mapper = crate::mapping::mapper_from_definition(full, &def, &self.mapping.analysis)
             .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
         Ok(Some(mapper))
@@ -2204,10 +2207,13 @@ fn parse_flat_object(
     dynamic: Dynamic,
 ) -> Result<(), DocError> {
     let location = node.location();
+    let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
+    // DocumentParserContext.resolveDynamic: a prefix of a strictly
+    // columnar index may set its own
+    let dynamic = ctx.mapping.resolve_dynamic(&full, dynamic);
     if dynamic == Dynamic::Strict {
         return parse_unmapped(ctx, obj, name, &[], node, dynamic, false);
     }
-    let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
     if dynamic != Dynamic::Runtime {
         match ctx.template_mapper(&full, name, XContentFieldType::Object, None, &location)? {
             Some(Mapper::Object(o)) if o.is_nested() => {
@@ -2244,6 +2250,11 @@ fn parse_unmapped(
 ) -> Result<(), DocError> {
     // the current token: a made-up object of a dotted key, or the value
     let location = if rest.is_empty() { node.location() } else { node.key_location() };
+    // DocumentParserContext.resolveDynamic
+    let dynamic = match obj.full_path.as_str() {
+        "" => ctx.mapping.resolve_dynamic(name, dynamic),
+        parent => ctx.mapping.resolve_dynamic(&format!("{parent}.{name}"), dynamic),
+    };
     match dynamic {
         Dynamic::Strict => {
             return Err(DocError::new(
@@ -5283,6 +5294,29 @@ mod tests {
         };
         m.apply_index_defaults();
         m
+    }
+
+    #[test]
+    fn columnar_prefix_dynamic() {
+        let m = columnar_mapping(json!({"dynamic": "false", "properties": {
+            "attrs": {"dynamic": "true", "properties": {"host": {"type": "keyword"}}},
+            "res": {"dynamic": "strict", "properties": {"svc": {"type": "keyword"}}},
+            "off": {"enabled": false, "properties": {"k": {"type": "keyword"}}},
+        }}));
+        // a dynamic true prefix maps its new fields under a dynamic false
+        // root, whose own new fields are dropped
+        let parsed = parse_document(&m, "1", br#"{"attrs": {"host": "h", "zone": "z"}, "other": 1}"#, &SEQ).unwrap();
+        let names: Vec<String> = parsed.dynamic_update.expect("a dynamic update").mappers.into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["attrs.zone"]);
+        // a strict prefix refuses its new fields, objects included
+        for doc in [&br#"{"res": {"svc": "s", "x": 1}}"#[..], br#"{"res": {"inner": {"x": 1}}}"#, br#"{"res.x": [1]}"#] {
+            let e = parse_document(&m, "2", doc, &SEQ).unwrap_err();
+            assert_eq!(e.error_type, "strict_dynamic_mapping_exception", "{}", e.reason);
+        }
+        // a disabled prefix drops every field below it, declared or not
+        let parsed = parse_document(&m, "3", br#"{"off": {"k": "v", "q": {"r": 1}}}"#, &SEQ).unwrap();
+        assert!(parsed.dynamic_update.is_none());
+        assert!(parsed.fields.iter().all(|f| !f.name.starts_with("off.")));
     }
 
     #[test]

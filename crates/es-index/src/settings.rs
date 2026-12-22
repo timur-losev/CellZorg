@@ -42,6 +42,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java
 //     (INDEX_MAPPING_TOTAL_FIELDS_LIMIT_SETTING, INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT_SETTING)
 //   server/src/main/java/org/elasticsearch/common/settings/Setting.java (parseLong)
+//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (DYNAMIC_STRINGS_AUTO_TEXT,
+//     DYNAMIC_STRINGS_AUTO_KEYWORD_SUBFIELD)
 //   server/src/main/java/org/elasticsearch/index/codec/CodecService.java (the codec names)
 //
 // Setting values the way Elasticsearch reads them: request settings are
@@ -977,8 +979,37 @@ pub const INDEX_MAPPING_TOTAL_FIELDS_LIMIT: &str = "index.mapping.total_fields.l
 /// (Property.Dynamic): a boolean whose default the index mode and version
 /// give.
 pub const INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT: &str = "index.mapping.total_fields.ignore_dynamic_beyond_limit";
-/// The total fields settings.
-pub const MAPPING_LIMIT_SETTINGS: [&str; 2] = [INDEX_MAPPING_TOTAL_FIELDS_LIMIT, INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT];
+/// The total fields settings and the dynamic_strings ones, all dynamic
+/// and read by the document parser.
+pub const MAPPING_LIMIT_SETTINGS: [&str; 4] = [
+    INDEX_MAPPING_TOTAL_FIELDS_LIMIT,
+    INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT,
+    INDEX_MAPPING_DYNAMIC_STRINGS_AUTO_TEXT,
+    INDEX_MAPPING_DYNAMIC_STRINGS_AUTO_KEYWORD_SUBFIELD,
+];
+
+/// IndexSettings.DYNAMIC_STRINGS_AUTO_TEXT (Property.Dynamic): a boolean,
+/// false by default in the columnar and logsdb_columnar modes; whether a
+/// dynamically mapped string becomes a text field rather than a keyword.
+pub const INDEX_MAPPING_DYNAMIC_STRINGS_AUTO_TEXT: &str = "index.mapping.dynamic_strings.auto_text";
+/// IndexSettings.DYNAMIC_STRINGS_AUTO_KEYWORD_SUBFIELD (Property.Dynamic):
+/// a boolean, false by default in the strictly columnar modes; whether
+/// such a text field gets the `keyword` multi-field.
+pub const INDEX_MAPPING_DYNAMIC_STRINGS_AUTO_KEYWORD_SUBFIELD: &str = "index.mapping.dynamic_strings.auto_keyword_subfield";
+
+/// The dynamic_strings settings, else their mode's defaults.
+pub fn dynamic_strings(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::mapping::DynamicStrings, EsException> {
+    let mode = settings_index_mode(get);
+    let auto_text = match get(INDEX_MAPPING_DYNAMIC_STRINGS_AUTO_TEXT) {
+        Some(text) => parse_bool_setting(&text)?,
+        None => !matches!(mode, IndexMode::Columnar | IndexMode::LogsdbColumnar),
+    };
+    let auto_keyword_subfield = match get(INDEX_MAPPING_DYNAMIC_STRINGS_AUTO_KEYWORD_SUBFIELD) {
+        Some(text) => parse_bool_setting(&text)?,
+        None => !mode.is_strict_columnar(),
+    };
+    Ok(es_data::mapping::DynamicStrings { auto_text, auto_keyword_subfield })
+}
 
 /// IndexVersions.LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT_BACKPORT
 const LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT_BACKPORT: i32 = 8_519_000;
@@ -1245,7 +1276,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 65] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 67] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1294,6 +1325,8 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 65] = [
     crate::time_series::SETTINGS[4],
     MAPPING_LIMIT_SETTINGS[0],
     MAPPING_LIMIT_SETTINGS[1],
+    MAPPING_LIMIT_SETTINGS[2],
+    MAPPING_LIMIT_SETTINGS[3],
     MAPPING_PARAM_SETTINGS[0],
     MAPPING_PARAM_SETTINGS[1],
     MAPPING_PARAM_SETTINGS[2],

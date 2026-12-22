@@ -513,6 +513,7 @@ fn merge_object(
     path: &str,
     inherited: Dynamic,
     budget: &mut Budget,
+    prefixes: &mut crate::mapping::PrefixMap,
 ) -> Result<(), MergeError> {
     // RootObjectMapper.Builder.merge in a strictly columnar index
     if path == "_doc" && existing.columnar && incoming.explicit_enabled && !incoming.enabled {
@@ -553,7 +554,7 @@ fn merge_object(
             existing.passthrough = Some(crate::mapping::PassThrough { priority: theirs.priority.max(-1), dimensions: theirs.dimensions });
             existing.subobjects = None;
             let dynamic = existing.dynamic.unwrap_or(inherited);
-            crate::mapping::flatten_children(existing, dynamic).map_err(MergeError::Parse)?;
+            crate::mapping::flatten_children(existing, dynamic, prefixes).map_err(MergeError::Parse)?;
         }
         (Some(mine), Some(theirs)) => {
             mine.priority = mine.priority.max(theirs.priority);
@@ -590,7 +591,7 @@ fn merge_object(
     let flattened;
     let incoming = if existing.subobjects_disabled() {
         let mut flat = incoming.clone();
-        crate::mapping::flatten_children(&mut flat, dynamic).map_err(MergeError::Parse)?;
+        crate::mapping::flatten_children(&mut flat, dynamic, prefixes).map_err(MergeError::Parse)?;
         flattened = flat;
         &flattened
     } else {
@@ -621,7 +622,7 @@ fn merge_object(
             (Some(Mapper::Leaf(mine)), Mapper::Leaf(theirs)) => *mine = merge_field(mine, theirs, budget)?,
             (Some(Mapper::Object(mine)), Mapper::Object(theirs)) => {
                 let child_path = theirs.full_path.clone();
-                merge_object(mine, theirs, &child_path, dynamic, budget)?
+                merge_object(mine, theirs, &child_path, dynamic, budget, prefixes)?
             }
             (Some(_), Mapper::Leaf(f)) => return Err(object_conflict(&f.full_path)),
             (Some(_), Mapper::Object(o)) => return Err(object_conflict(&o.full_path)),
@@ -667,7 +668,13 @@ impl Mapping {
         // MappingBuilder.mergeWith: the root object (its fullPath is the
         // type), then the root parameters given (RootObjectMapper), then
         // _meta, which an update replaces as a whole
-        merge_object(&mut merged.root, &incoming.root, "_doc", Dynamic::True, &mut budget)?;
+        // RootObjectMapper.Builder.merge: the update's prefix_properties
+        // join the mapping's, each facet it gives winning; the objects its
+        // merge flattens add theirs
+        for (path, pp) in &incoming.prefix_properties {
+            crate::mapping::merge_prefix(&mut merged.prefix_properties, path, *pp);
+        }
+        merge_object(&mut merged.root, &incoming.root, "_doc", Dynamic::True, &mut budget, &mut merged.prefix_properties)?;
         if incoming.numeric_detection.is_some() {
             merged.numeric_detection = incoming.numeric_detection;
         }
@@ -688,7 +695,7 @@ impl Mapping {
             merged.meta = incoming.meta.clone();
         }
         // the merged builders build (buildMappers), then MappingLookup
-        crate::mapping::flatten_subobjects(&mut merged.root, Dynamic::True).map_err(MergeError::Parse)?;
+        crate::mapping::flatten_subobjects(&mut merged.root, Dynamic::True, &mut merged.prefix_properties).map_err(MergeError::Parse)?;
         merged.build();
         merged.check_passthrough_priorities().map_err(MergeError::Mapper)?;
         Ok(merged)
@@ -705,14 +712,14 @@ impl Mapping {
         let mut built = incoming.clone();
         if built.root.subobjects_disabled() {
             let dynamic = built.root.dynamic.unwrap_or(Dynamic::True);
-            crate::mapping::flatten_children(&mut built.root, dynamic).map_err(MergeError::Parse)?;
+            crate::mapping::flatten_children(&mut built.root, dynamic, &mut built.prefix_properties).map_err(MergeError::Parse)?;
         }
         if built.root.properties.values().map(total_fields).sum::<usize>() as i64 > limit {
             return Err(MergeError::Parse(MappingError::parse_iae(format!(
                 "Failed to parse mapping: Limit of total fields [{limit}] has been exceeded"
             ))));
         }
-        crate::mapping::flatten_subobjects(&mut built.root, Dynamic::True).map_err(MergeError::Parse)?;
+        crate::mapping::flatten_subobjects(&mut built.root, Dynamic::True, &mut built.prefix_properties).map_err(MergeError::Parse)?;
         built.build();
         built.check_passthrough_priorities().map_err(MergeError::Mapper)?;
         Ok(built)

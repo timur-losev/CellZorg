@@ -815,11 +815,13 @@ impl IndexService {
         }
         let bounds = time_series_settings(&metadata.name, &get, meta_routing_paths(&metadata)).map_err(|e| e.reason)?;
         let limits = crate::settings::field_limits(&get).map_err(|e| e.reason)?;
+        let strings = crate::settings::dynamic_strings(&get).map_err(|e| e.reason)?;
         let current = self.mapping();
-        if current.time_series != bounds || current.field_limits != limits {
+        if current.time_series != bounds || current.field_limits != limits || current.dynamic_strings != strings {
             let mut mapping = (*current).clone();
             mapping.time_series = bounds;
             mapping.field_limits = limits;
+            mapping.dynamic_strings = strings;
             let mapping = Arc::new(mapping);
             self.mapping.write().unwrap().0 = mapping.clone();
             for id in 0..self.number_of_shards() {
@@ -1927,6 +1929,7 @@ impl IndicesService {
             )));
         }
         mapping.field_limits = crate::settings::field_limits(&given_setting)?;
+        mapping.dynamic_strings = crate::settings::dynamic_strings(&given_setting)?;
         mapping.param_defaults = crate::settings::param_defaults(&given_setting)?;
         mapping.mode = crate::settings::mode_defaults(&given_setting, &settings.index_sort)?;
         mapping.apply_index_defaults();
@@ -3138,6 +3141,8 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
     mapping.time_series = time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string), meta_routing_paths(meta))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.field_limits = crate::settings::field_limits(&|k| meta.setting(k).map(str::to_string))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    mapping.dynamic_strings = crate::settings::dynamic_strings(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.param_defaults = crate::settings::param_defaults(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
