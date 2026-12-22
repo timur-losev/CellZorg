@@ -3005,6 +3005,12 @@ fn load_leaf(
         Some(p) => p.load_columns(&mut reader.leaves[leaf_idx].seg, field_data)?,
         None => Vec::new(),
     };
+    let columns = match &plan.synthetic {
+        Some(synthetic) if plan.reads_source() => {
+            Some(SegmentColumns::load(synthetic, &mut reader.leaves[leaf_idx].seg).map_err(internal)?)
+        }
+        _ => None,
+    };
     let leaf = &reader.leaves[leaf_idx];
     let docs = leaf.seg.stored_documents().map_err(internal)?;
     let ignored = leaf.seg.ordinal_dv_by_doc("_ignored").map_err(internal)?;
@@ -3040,10 +3046,6 @@ fn load_leaf(
             }
         }
     }
-    let columns = match &plan.synthetic {
-        Some(synthetic) if plan.reads_source() => Some(SegmentColumns::load(synthetic, &leaf.seg).map_err(internal)?),
-        _ => None,
-    };
     let synthetic_ids = match plan.synthetic_id {
         true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
         false => es_index::engine::columnar_ids(&leaf.seg).map_err(internal)?,
@@ -3137,7 +3139,7 @@ fn fetch_hit(
         }
     }
     if let (Some(synthetic), Some(columns)) = (&plan.synthetic, &fetch.columns) {
-        let source = columns.source_of(synthetic, local, doc, seg_fields).map_err(synth_exception)?;
+        let source = columns.source_of(synthetic, local, &fetch.docs, seg_fields).map_err(synth_exception)?;
         loaded = source_phase.load(&source, loader, &vectors, reads_source)?;
     }
     let source = match &loaded {

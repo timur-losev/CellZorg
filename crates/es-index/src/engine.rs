@@ -1873,19 +1873,26 @@ impl Engine {
         // fields (SourceLoader.Synthetic)
         let synthetic = match self.synthetic_source()? {
             Some(loader) => {
-                let columns = SegmentColumns::load(&loader, &handle)
+                let columns = SegmentColumns::load(&loader, &mut handle)
                     .map_err(|e| format!("synthetic source doc values of segment [{}]: {e}", r.name))?;
                 Some((loader, columns))
             }
             None => None,
         };
+        // a root's source reads the nested documents of its block, which
+        // come before it (a nested document has no source of its own)
+        let mut sources: Vec<Option<Result<Vec<u8>, SynthError>>> = Vec::new();
+        if let Some((loader, columns)) = &synthetic {
+            sources = (0..stored.len())
+                .map(|doc| (!columns.is_nested(doc)).then(|| columns.source_of(loader, doc, &stored, &handle.fields)))
+                .collect();
+        }
         for (doc, fields) in stored.into_iter().enumerate() {
             let mut d = StoredDoc::default();
-            if let Some((loader, columns)) = &synthetic {
-                match columns.source_of(loader, doc, &fields, &handle.fields) {
-                    Ok(source) => d.source = source,
-                    Err(e) => d.source_error = Some(e),
-                }
+            match sources.get_mut(doc).and_then(Option::take) {
+                Some(Ok(source)) => d.source = source,
+                Some(Err(e)) => d.source_error = Some(e),
+                None => {}
             }
             for f in fields {
                 match f.value {
@@ -2078,7 +2085,7 @@ impl Engine {
         let seq = SeqNos { version: 1, seq_no: 0, primary_term: 0 };
         let parsed = parse_routed_document(&self.mapping, Some(id), routing, source, &seq)
             .map_err(|e| EngineError::Internal(format!("translog operation [{id}] does not parse again: {}", e.reason)))?;
-        loader.synthesize(&DocView::from_fields(&parsed.fields)).map_err(synth_error)
+        loader.synthesize(&DocView::from_block(&parsed.fields, &parsed.nested)).map_err(synth_error)
     }
 
     /// The stored fields (other than _id and _source, in the order the

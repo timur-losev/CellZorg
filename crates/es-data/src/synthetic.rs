@@ -35,6 +35,10 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (newSourceLoader under columnar_stored)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (syntheticFieldLoaderFromDocValues)
+//   server/src/main/java/org/elasticsearch/index/mapper/GeoPointFieldMapper.java (syntheticSourceSupport),
+//     common/geo/GeoPoint.java (toXContent)
+//   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (syntheticFieldLoader,
+//     NestedSyntheticFieldLoader, collectChildren)
 //
 // Synthetic _source: an index with index.mapping.source.mode synthetic
 // stores no _source; reads rebuild it from each field's doc values or
@@ -92,9 +96,30 @@ pub struct DocView {
     pub numeric: HashMap<String, Vec<i64>>,
     pub sorted_set: HashMap<String, Vec<Vec<u8>>>,
     pub binary: HashMap<String, Vec<u8>>,
+    /// the nested documents of the root's block in shard index order (each
+    /// before its parent), with their nested paths; empty for a nested
+    /// document itself
+    pub nested: Vec<(String, DocView)>,
 }
 
 impl DocView {
+    /// The view of a parsed root document and the nested documents of its
+    /// block (each holds its path as its NestedPathFieldMapper term).
+    pub fn from_block(root: &[DocField], nested: &[Vec<DocField>]) -> DocView {
+        let mut v = DocView::from_fields(root);
+        v.nested = nested
+            .iter()
+            .filter_map(|fields| {
+                let path = fields.iter().find(|f| f.name == crate::document::NESTED_PATH).and_then(|f| match &f.invert {
+                    Some((_, _, core_codec_lucene::indexing_chain::InvertValue::Term(t))) => Some(String::from_utf8_lossy(t).into_owned()),
+                    _ => None,
+                })?;
+                Some((path, DocView::from_fields(fields)))
+            })
+            .collect();
+        v
+    }
+
     /// The view of a parsed document (TranslogDirectoryReader indexes a
     /// translog operation in memory for the realtime get of a synthetic
     /// source index: doc values come back sorted, sorted sets unique).
@@ -163,6 +188,9 @@ enum NumConv {
     HalfFloat,
     Boolean,
     Date(&'static DateFormatter, crate::date::Resolution),
+    /// GeoPointFieldMapper's layer: the latitude in the high 32 bits, the
+    /// longitude in the low ones (GeoEncodingUtils), as GeoPoint.toXContent
+    GeoPoint,
 }
 
 /// How a sorted-set doc value prints.
@@ -427,6 +455,12 @@ fn num_text(conv: NumConv, v: i64) -> Result<String, SynthError> {
         NumConv::Float => float_text(sortable_int_to_float(v as i32)),
         NumConv::HalfFloat => float_text(core_codec_lucene::half_float::sortable_short_to_half_float(v as i16)),
         NumConv::Boolean => (v == 1).to_string(),
+        NumConv::GeoPoint => {
+            use core_codec_lucene::geo_encoding::{decode_latitude, decode_longitude};
+            let lat = decode_latitude(((v as u64) >> 32) as i32);
+            let lon = decode_longitude(v as i32);
+            format!("{{\"lat\":{},\"lon\":{}}}", double_text(lat), double_text(lon))
+        }
         // DateFieldType.format: Resolution.toInstant, then the formatter
         NumConv::Date(f, resolution) => {
             let (seconds, nanos) = resolution.to_instant(v).map_err(|_| {
@@ -924,6 +958,9 @@ struct ObjectLoader {
     full: String,
     leaf: String,
     is_root: bool,
+    /// a nested object's loader for one of its documents: written as
+    /// `{...}`, without its name
+    fragment: bool,
     enabled: bool,
     /// sorted by full path (String order)
     children: Vec<Child>,
@@ -933,6 +970,81 @@ struct ObjectLoader {
 enum Child {
     Object(ObjectLoader),
     Field(FieldLoader),
+    Nested(NestedLoader),
+}
+
+/// Where a document stands in its block: the block's nested documents
+/// (`at` the document's index among them, their count for the root) and
+/// the nested path of the document (None: the root).
+#[derive(Clone, Copy)]
+struct Block<'a> {
+    docs: &'a [(String, DocView)],
+    at: usize,
+    path: Option<&'a str>,
+    format: ignored_source::Format,
+}
+
+/// NestedObjectMapper.NestedSyntheticFieldLoader: each document of the
+/// nested path between the parent and the previous document of the
+/// parent's level (collectChildren), written with the nested object's own
+/// loader (SourceLoader.Synthetic over its fields, a fragment) from its
+/// own values and _ignored_source entries; one document as an object,
+/// several as an array, a document without values as `{}`.
+#[derive(Debug, Clone)]
+struct NestedLoader {
+    object: ObjectLoader,
+}
+
+impl NestedLoader {
+    fn render(&self, block: Block) -> Result<Option<String>, SynthError> {
+        let path = self.object.full.as_str();
+        let start = (0..block.at).rev().find(|&i| Some(block.docs[i].0.as_str()) == block.path).map_or(0, |i| i + 1);
+        let mut written = Vec::new();
+        for i in start..block.at {
+            let (doc_path, doc) = &block.docs[i];
+            if doc_path != path {
+                continue;
+            }
+            let mut ignored = load_ignored(block.format, doc)?;
+            let inner = Block { at: i, path: Some(path), ..block };
+            written.push(self.object.render(doc, &mut ignored, inner)?.unwrap_or_else(|| "{}".to_string()));
+        }
+        let key = json::string(&self.object.leaf);
+        Ok(match written.len() {
+            0 => None,
+            1 => Some(format!("{key}:{}", written[0])),
+            _ => Some(format!("{key}:[{}]", written.join(","))),
+        })
+    }
+}
+
+/// IgnoredSourceFormat.loadIgnoredFields: a document's entries by parent
+/// object.
+fn load_ignored(format: ignored_source::Format, doc: &DocView) -> Result<HashMap<String, Vec<NameValue>>, SynthError> {
+    let mut ignored: HashMap<String, Vec<NameValue>> = HashMap::new();
+    let mut add = |bytes: &[u8]| -> Result<(), SynthError> {
+        for nv in format.read(bytes).map_err(SynthError::Corrupt)? {
+            ignored.entry(nv.parent_field_name()).or_default().push(nv);
+        }
+        Ok(())
+    };
+    if format == ignored_source::Format::DocValues {
+        if let Some(raw) = doc.binary.get(ignored_source::NAME) {
+            let counts = format!("{}{COUNT_SUFFIX}", ignored_source::NAME);
+            let count = doc.numeric.get(&counts).and_then(|c| c.first().copied()).unwrap_or(1);
+            for value in separate_count_values(raw, count)? {
+                add(value)?;
+            }
+        }
+    } else {
+        for value in doc.stored_values(ignored_source::NAME) {
+            let StoredValue::Binary(bytes) = value else {
+                return Err(SynthError::Corrupt("an _ignored_source value that is not binary".into()));
+            };
+            add(bytes)?;
+        }
+    }
+    Ok(ignored)
 }
 
 impl Child {
@@ -940,13 +1052,15 @@ impl Child {
         match self {
             Child::Object(o) => &o.full,
             Child::Field(f) => f.full(),
+            Child::Nested(n) => &n.object.full,
         }
     }
 
-    fn render(&self, doc: &DocView, ignored: &mut HashMap<String, Vec<NameValue>>) -> Result<Option<String>, SynthError> {
+    fn render(&self, doc: &DocView, ignored: &mut HashMap<String, Vec<NameValue>>, block: Block) -> Result<Option<String>, SynthError> {
         match self {
-            Child::Object(o) => o.render(doc, ignored),
+            Child::Object(o) => o.render(doc, ignored, block),
             Child::Field(f) => f.render(doc),
+            Child::Nested(n) => n.render(block),
         }
     }
 }
@@ -960,7 +1074,7 @@ impl ObjectLoader {
     /// setIgnoredValues + prepare + write: the object written as
     /// `"leaf":{...}` (the root as `{...}`), None when nothing in it has a
     /// value.
-    fn render(&self, doc: &DocView, ignored: &mut HashMap<String, Vec<NameValue>>) -> Result<Option<String>, SynthError> {
+    fn render(&self, doc: &DocView, ignored: &mut HashMap<String, Vec<NameValue>>, block: Block) -> Result<Option<String>, SynthError> {
         let own = ignored.remove(&self.full).unwrap_or_default();
         // a disabled root's whole source is its single ignored value
         if self.is_root && !self.enabled {
@@ -975,7 +1089,7 @@ impl ObjectLoader {
         if own.is_empty() {
             // fields already in name order: no merge needed
             for child in &self.children {
-                if let Some(text) = child.render(doc, ignored)? {
+                if let Some(text) = child.render(doc, ignored, block)? {
                     written.push(text);
                 }
             }
@@ -1006,7 +1120,7 @@ impl ObjectLoader {
                     }
                     continue;
                 }
-                let text = child.render(doc, ignored)?;
+                let text = child.render(doc, ignored, block)?;
                 if text.is_some() {
                     writers.insert(key, Writer::Rendered(text));
                 }
@@ -1032,7 +1146,7 @@ impl ObjectLoader {
             return Ok(None);
         }
         let body = format!("{{{}}}", written.join(","));
-        Ok(Some(if self.is_root { body } else { format!("{}:{body}", json::string(&self.leaf)) }))
+        Ok(Some(if self.is_root || self.fragment { body } else { format!("{}:{body}", json::string(&self.leaf)) }))
     }
 
     /// The ignored values of this object and the objects below it, taken
@@ -1193,7 +1307,13 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
             }
         }
         LeafKind::GeoPoint { .. } if !f.doc_values => Ok(Support::Fallback),
-        LeafKind::GeoPoint { .. } => Err(format!("synthetic _source of [geo_point] field [{full}] with doc values is not supported yet")),
+        // GeoPointFieldMapper.syntheticSourceSupport: the doc values, then
+        // the malformed values
+        LeafKind::GeoPoint { ignore_malformed, .. } => {
+            let mut layers = vec![Layer::SortedNumeric { field: full.clone(), conv: NumConv::GeoPoint, offsets: None }];
+            layers.extend(malformed(*ignore_malformed));
+            composite(layers)
+        }
         LeafKind::DenseVector(_) => Err(format!("synthetic _source of [dense_vector] field [{full}] is not supported yet")),
         // MatchOnlyTextFieldMapper.syntheticFieldLoaderFromDocValues, as
         // text's; without doc values its fallback copies are not written
@@ -1442,6 +1562,15 @@ fn object_loader(mapping: &Mapping, o: &ObjectMapping, is_root: bool) -> Result<
     let mut children = Vec::new();
     for (name, m) in &o.properties {
         match m {
+            // NestedObjectMapper.syntheticFieldLoader: a nested object kept
+            // whole (synthetic_source_keep all, its own) has no loader
+            Mapper::Object(child) if child.is_nested() => {
+                if child.source_keep != Some(SourceKeepMode::All) {
+                    let mut object = object_loader(mapping, child, false)?;
+                    object.fragment = true;
+                    children.push(Child::Nested(NestedLoader { object }));
+                }
+            }
             Mapper::Object(child) => children.push(Child::Object(object_loader(mapping, child, false)?)),
             // the leaf name is the key (dots and all below an object with
             // subobjects false)
@@ -1470,6 +1599,7 @@ fn object_loader(mapping: &Mapping, o: &ObjectMapping, is_root: bool) -> Result<
         full: if is_root { "_doc".into() } else { o.full_path.clone() },
         leaf: leaf_name(&o.full_path).to_string(),
         is_root,
+        fragment: false,
         enabled: o.enabled,
         children,
     })
@@ -1479,11 +1609,6 @@ fn object_loader(mapping: &Mapping, o: &ObjectMapping, is_root: bool) -> Result<
 /// feature_not_supported reason).
 pub fn unsupported_reason(mapping: &Mapping) -> Option<String> {
     fn walk(o: &ObjectMapping) -> Option<String> {
-        // the nested documents' values are read by a loader of their own
-        // (SourceLoader.SyntheticFieldLoader of NestedObjectMapper)
-        if o.is_nested() {
-            return Some(format!("synthetic _source with the nested object [{}] is not supported yet", o.full_path));
-        }
         for m in o.properties.values() {
             match m {
                 Mapper::Object(child) => {
@@ -1531,30 +1656,7 @@ impl SyntheticSource {
 
     /// SyntheticLeaf.write: the document's source as JSON.
     pub fn synthesize(&self, doc: &DocView) -> Result<Vec<u8>, SynthError> {
-        // IgnoredSourceFormat.loadIgnoredFields: by parent object
-        let mut ignored: HashMap<String, Vec<NameValue>> = HashMap::new();
-        let mut add = |bytes: &[u8]| -> Result<(), SynthError> {
-            for nv in self.format.read(bytes).map_err(SynthError::Corrupt)? {
-                ignored.entry(nv.parent_field_name()).or_default().push(nv);
-            }
-            Ok(())
-        };
-        if self.format == ignored_source::Format::DocValues {
-            if let Some(raw) = doc.binary.get(ignored_source::NAME) {
-                let counts = format!("{}{COUNT_SUFFIX}", ignored_source::NAME);
-                let count = doc.numeric.get(&counts).and_then(|c| c.first().copied()).unwrap_or(1);
-                for value in separate_count_values(raw, count)? {
-                    add(value)?;
-                }
-            }
-        } else {
-            for value in doc.stored_values(ignored_source::NAME) {
-                let StoredValue::Binary(bytes) = value else {
-                    return Err(SynthError::Corrupt("an _ignored_source value that is not binary".into()));
-                };
-                add(bytes)?;
-            }
-        }
+        let ignored = load_ignored(self.format, doc)?;
         if self.stored_whole {
             // the root object's loader writes its one entry as it is
             // (decodeAndWriteXContent)
@@ -1564,10 +1666,24 @@ impl SyntheticSource {
             }
             return Ok(if out.is_empty() { b"{}".to_vec() } else { out.into_bytes() });
         }
-        Ok(match self.root.render(doc, &mut ignored)? {
+        let mut ignored = ignored;
+        let block = Block { docs: &doc.nested, at: doc.nested.len(), path: None, format: self.format };
+        Ok(match self.root.render(doc, &mut ignored, block)? {
             Some(text) => text.into_bytes(),
             None => b"{}".to_vec(),
         })
+    }
+
+    /// Whether the mapping has nested objects the loader reads.
+    pub fn has_nested(&self) -> bool {
+        fn walk(o: &ObjectLoader) -> bool {
+            o.children.iter().any(|c| match c {
+                Child::Nested(_) => true,
+                Child::Object(o) => walk(o),
+                Child::Field(_) => false,
+            })
+        }
+        !self.stored_whole && walk(&self.root)
     }
 
     /// The doc values columns the loader reads (numeric, sorted-set and
@@ -1577,6 +1693,7 @@ impl SyntheticSource {
             for c in &o.children {
                 match c {
                     Child::Object(child) => walk(child, out),
+                    Child::Nested(n) => walk(&n.object, out),
                     Child::Field(f) => f.doc_values_fields(out),
                 }
             }
@@ -1599,14 +1716,28 @@ pub struct SegmentColumns {
     numeric: Vec<(String, Vec<Vec<i64>>)>,
     sorted_set: Vec<(String, Vec<Vec<u64>>, Vec<Vec<u8>>)>,
     binary: Vec<(String, Vec<Option<Vec<u8>>>)>,
+    /// each document's nested path (NestedPathFieldMapper's term; None: a
+    /// root), empty when the segment holds no nested documents
+    paths: Vec<Option<String>>,
 }
 
 type BoxErr = Box<dyn std::error::Error + Send + Sync>;
 
 impl SegmentColumns {
-    pub fn load(loader: &SyntheticSource, seg: &core_codec_lucene::reader::SegmentHandle) -> Result<SegmentColumns, BoxErr> {
+    pub fn load(loader: &SyntheticSource, seg: &mut core_codec_lucene::reader::SegmentHandle) -> Result<SegmentColumns, BoxErr> {
         let (numeric, sorted_set, binary) = loader.doc_values_fields();
         let mut out = SegmentColumns::default();
+        if loader.has_nested() {
+            if let Some(postings) = seg.all_postings(crate::document::NESTED_PATH)? {
+                out.paths = vec![None; seg.max_doc as usize];
+                for (term, docs) in postings {
+                    let path = String::from_utf8_lossy(&term).into_owned();
+                    for (d, ..) in docs {
+                        out.paths[d as usize] = Some(path.clone());
+                    }
+                }
+            }
+        }
         for name in numeric {
             if let Some(col) = seg.numeric_dv_by_doc(&name)? {
                 out.numeric.push((name, col));
@@ -1625,23 +1756,46 @@ impl SegmentColumns {
         Ok(out)
     }
 
-    /// The synthetic source of document `doc` from its stored fields as the
-    /// segment holds them (`fields`: the segment's field infos).
+    /// Whether document `doc` is a nested document (it has no source of
+    /// its own).
+    pub fn is_nested(&self, doc: usize) -> bool {
+        self.paths.get(doc).is_some_and(Option::is_some)
+    }
+
+    /// The synthetic source of root document `doc` from the stored fields
+    /// of the segment's documents (`fields`: the segment's field infos);
+    /// its block's nested documents are the ones since the previous root.
     pub fn source_of(
         &self,
         loader: &SyntheticSource,
         doc: usize,
-        stored: &[core_codec_lucene::stored_fields::StoredField],
+        stored: &[Vec<core_codec_lucene::stored_fields::StoredField>],
         fields: &[core_codec_lucene::field_infos::FieldInfo],
     ) -> Result<Vec<u8>, SynthError> {
-        let stored = stored
-            .iter()
-            .filter_map(|sf| {
-                let name = &fields.iter().find(|f| f.number == sf.field_number)?.name;
-                Some((name.clone(), sf.value.clone()))
-            })
-            .collect();
-        loader.synthesize(&self.view(doc, stored))
+        let named = |d: usize| -> Vec<(String, StoredValue)> {
+            stored
+                .get(d)
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|sf| {
+                            let name = &fields.iter().find(|f| f.number == sf.field_number)?.name;
+                            Some((name.clone(), sf.value.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut view = self.view(doc, named(doc));
+        if !self.paths.is_empty() {
+            let start = (0..doc).rev().find(|&d| self.paths[d].is_none()).map_or(0, |d| d + 1);
+            for d in start..doc {
+                if let Some(path) = &self.paths[d] {
+                    view.nested.push((path.clone(), self.view(d, named(d))));
+                }
+            }
+        }
+        loader.synthesize(&view)
     }
 
     /// The view of document `doc` with its stored fields.
@@ -1700,7 +1854,7 @@ mod tests {
         let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
         let parsed = parse_document(m, "1", doc.as_bytes(), &seq).unwrap();
         let loader = SyntheticSource::new(m).unwrap();
-        String::from_utf8(loader.synthesize(&DocView::from_fields(&parsed.fields)).unwrap()).unwrap()
+        String::from_utf8(loader.synthesize(&DocView::from_block(&parsed.fields, &parsed.nested)).unwrap()).unwrap()
     }
 
     #[test]
@@ -2095,11 +2249,42 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_mappings_say_why() {
+    fn nested_objects_from_their_documents() {
+        let m = synthetic(serde_json::json!({"properties": {
+            "n": {"type": "nested", "properties": {
+                "k": {"type": "keyword", "ignore_above": 3},
+                "v": {"type": "long"},
+                "inner": {"type": "nested", "properties": {"x": {"type": "long"}}}
+            }},
+            "all": {"type": "nested", "synthetic_source_keep": "all", "properties": {"y": {"type": "long"}}},
+            "z": {"type": "long"}
+        }}));
+        assert_eq!(unsupported_reason(&m), None);
+        // each document of the path in order, its values sorted as doc
+        // values hold them, a value over ignore_above from its own document's
+        // _ignored_source, an empty object as {}
+        assert_eq!(
+            round_trip(
+                &m,
+                r#"{"z": 1, "n": [{"v": [3, 1], "k": ["abcd", "a"], "inner": [{"x": 2}, {"x": 1}]}, {}, {"inner": {"x": 5}}],
+                    "all": [{"y": 2}, {"y": 1}]}"#
+            ),
+            r#"{"all":[{"y":2},{"y":1}],"n":[{"inner":[{"x":2},{"x":1}],"k":["a","abcd"],"v":[1,3]},{},{"inner":{"x":5}}],"z":1}"#
+        );
+        // one document is an object
+        assert_eq!(round_trip(&m, r#"{"n": {"v": 7}}"#), r#"{"n":{"v":7}}"#);
+    }
+
+    #[test]
+    fn geo_points_from_doc_values() {
+        // GeoPoint.toXContent of the quantized points, in doc values order
+        // (the coordinates the reference's docvalue_fields print)
         let m = synthetic(serde_json::json!({"properties": {"p": {"type": "geo_point"}}}));
-        assert!(unsupported_reason(&m).unwrap().contains("[geo_point]"));
-        let m = synthetic(serde_json::json!({"properties": {"p": {"type": "nested"}}}));
-        assert!(unsupported_reason(&m).unwrap().contains("nested"));
+        assert_eq!(unsupported_reason(&m), None);
+        assert_eq!(
+            round_trip(&m, r#"{"p": [{"lat": 41.12, "lon": -71.34}, "POINT (-71.34 41.12)", [1.5, -2.5]]}"#),
+            r#"{"p":[{"lat":-2.5000000186264515,"lon":1.4999999944120646},{"lat":41.1199999647215,"lon":-71.34000004269183},{"lat":41.1199999647215,"lon":-71.34000004269183}]}"#
+        );
     }
 
     fn keep_arrays(mapping: serde_json::Value) -> Mapping {

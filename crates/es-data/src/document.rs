@@ -258,6 +258,11 @@ struct DocFrame {
     fields: Vec<DocField>,
     binary_dv: Vec<BinaryDv>,
     vectors: HashSet<String>,
+    // FieldArrayContext.offsetsPerDoc and NameValue.doc: the offsets and
+    // ignored values of each document go to that document
+    offsets: Vec<OffsetsEntry>,
+    flattened_offsets: Vec<(String, std::collections::BTreeMap<String, Offsets>)>,
+    ignored_source: Vec<NameValue>,
 }
 
 /// A binary doc values field gathering the values of a document: the
@@ -1234,7 +1239,7 @@ pub fn parse_request_document(
     // SourceFieldMapper.postParse; a document that updates the mapping is
     // parsed again once the update is applied, and only then indexed
     if ctx.mapping.source.mode == SourceMode::ColumnarStored && ctx.dynamic.created.is_empty() {
-        columnar_stored_post_parse(&mut ctx.fields, ctx.mapping)?;
+        columnar_stored_post_parse(&mut ctx.fields, &ctx.nested_docs, ctx.mapping)?;
     }
     // SeqNoFieldMapper.postParse, then (a time_series index) the
     // _ts_routing_hash and _tsid mappers', then VersionFieldMapper's: every
@@ -1688,10 +1693,12 @@ fn add_ignored_source_fields(fields: &mut Vec<DocField>, mapping: &Mapping, entr
 /// in the XContentDataHelper encoding of a JSON builder as the one
 /// _ignored_source entry `_source` of the root; the per-field fallback
 /// copies the whole source subsumes are dropped first.
-fn columnar_stored_post_parse(fields: &mut Vec<DocField>, mapping: &Mapping) -> Result<(), DocError> {
+fn columnar_stored_post_parse(fields: &mut Vec<DocField>, nested: &[Vec<DocField>], mapping: &Mapping) -> Result<(), DocError> {
     let loader = crate::synthetic::SyntheticSource::rebuilding(mapping)
         .map_err(|reason| DocError::new("feature_not_supported", reason))?;
-    let view = crate::synthetic::DocView::from_fields(fields);
+    // the nested documents of the block: their descendants by path
+    // (ColumnarSourceWriter's document tree)
+    let view = crate::synthetic::DocView::from_block(fields, nested);
     let source = loader.synthesize(&view).map_err(|e| {
         let reason = match e {
             crate::synthetic::SynthError::Unsupported(r) | crate::synthetic::SynthError::Corrupt(r) => r,
@@ -1761,18 +1768,36 @@ fn in_nested_doc(
         fields: std::mem::replace(&mut ctx.fields, first),
         binary_dv: std::mem::take(&mut ctx.binary_dv),
         vectors: std::mem::take(&mut ctx.vectors),
+        offsets: std::mem::take(&mut ctx.offsets),
+        flattened_offsets: std::mem::take(&mut ctx.flattened_offsets),
+        ignored_source: std::mem::take(&mut ctx.ignored_source),
     };
     ctx.parents.push(parent);
     ctx.doc_paths.push(nested.full_path.clone());
     // createNestedContext: Scope.NESTED
     let scope = std::mem::replace(&mut ctx.array_scope, false);
-    let result = parse(ctx);
+    let mut result = parse(ctx);
     ctx.array_scope = scope;
+    if result.is_ok() {
+        // DocumentParserContext.processArrayOffsets and
+        // IgnoredSourceFieldMapper.postParse, for this document's share
+        // (they run once the root is parsed; nothing is added to a closed
+        // nested document)
+        process_flattened_offsets(ctx);
+        result = process_array_offsets(ctx).map_err(|e| failed_to_parse(location, e));
+        if result.is_ok() && ctx.synthetic && !ctx.ignored_source.is_empty() {
+            let entries = std::mem::take(&mut ctx.ignored_source);
+            result = add_ignored_source_fields(&mut ctx.fields, ctx.mapping, &entries);
+        }
+    }
     ctx.doc_paths.pop();
     let parent = ctx.parents.pop().expect("the parent document");
     let mut doc = std::mem::replace(&mut ctx.fields, parent.fields);
     let binary_dv = std::mem::replace(&mut ctx.binary_dv, parent.binary_dv);
     ctx.vectors = parent.vectors;
+    ctx.offsets = parent.offsets;
+    ctx.flattened_offsets = parent.flattened_offsets;
+    ctx.ignored_source = parent.ignored_source;
     result?;
     // the nested document's TypedContextFields read it (copies included
     // in a parent keep what they read here)
@@ -3486,6 +3511,9 @@ fn swap_doc(ctx: &mut Ctx, level: usize) {
     std::mem::swap(&mut ctx.fields, &mut frame.fields);
     std::mem::swap(&mut ctx.binary_dv, &mut frame.binary_dv);
     std::mem::swap(&mut ctx.vectors, &mut frame.vectors);
+    std::mem::swap(&mut ctx.offsets, &mut frame.offsets);
+    std::mem::swap(&mut ctx.flattened_offsets, &mut frame.flattened_offsets);
+    std::mem::swap(&mut ctx.ignored_source, &mut frame.ignored_source);
 }
 
 /// DocumentParserContext.createCopyToContext, then innerParseObject.
