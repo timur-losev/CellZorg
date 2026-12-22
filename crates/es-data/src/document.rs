@@ -155,7 +155,7 @@ use crate::mapping::dense_vector::{DenseVector, ElementType, IndexType};
 use crate::mapping::dynamic_template::{self, DynamicTemplate, XContentFieldType};
 use crate::mapping::{
     Dynamic, DynamicUpdate, FieldMapping, FloatType, IndexOptionsParam, LeafKind, Mapper, Mapping, NumberType,
-    ObjectMapping, SourceKeepMode, SourceMode, MAX_TERM_LENGTH, NESTED_OBJECTS_LIMIT,
+    ObjectMapping, SourceKeepMode, SourceMode, MAX_TERM_LENGTH,
 };
 use crate::{vector_value, xcontent_data};
 
@@ -383,6 +383,9 @@ struct Ctx<'a> {
     nested_docs: Vec<Vec<DocField>>,
     /// InternalDocumentParserContext.numNestedDocs
     nested_count: u64,
+    /// ObjectArrayElementCounter: the objects met in the document's
+    /// arrays so far
+    array_objects: u64,
     /// the context-enabled completion fields whose documents are not
     /// complete yet
     pending_contexts: Vec<PendingContexts>,
@@ -1150,6 +1153,7 @@ pub fn parse_request_document(
         parents: Vec::new(),
         nested_docs: Vec::new(),
         nested_count: 0,
+        array_objects: 0,
         pending_contexts: Vec::new(),
         pending_seq: 0,
         doc_paths: Vec::new(),
@@ -1787,11 +1791,12 @@ fn in_nested_doc(
         return parse(ctx);
     }
     ctx.nested_count += 1;
-    if ctx.nested_count > NESTED_OBJECTS_LIMIT {
+    let limit = ctx.mapping.field_limits.nested_objects;
+    if ctx.nested_count > limit {
         return Err(DocError::parsing(
             location,
             format!(
-                "The number of nested documents has exceeded the allowed limit of [{NESTED_OBJECTS_LIMIT}]. This limit can be set by changing the [index.mapping.nested_objects.limit] index level setting."
+                "The number of nested documents has exceeded the allowed limit of [{limit}]. This limit can be set by changing the [index.mapping.nested_objects.limit] index level setting."
             ),
         ));
     }
@@ -2361,7 +2366,10 @@ fn parse_object_contents(
             if ctx.can_add_ignored() && !child.is_nested() {
                 ctx.array_scope = true;
             }
-            let result = items.iter().try_for_each(|item| parse_object_value(ctx, child, item, dynamic, true));
+            let result = items.iter().try_for_each(|item| {
+                count_array_object(ctx, item)?;
+                parse_object_value(ctx, child, item, dynamic, true)
+            });
             ctx.array_scope = scope;
             ctx.array_parent = parent;
             result
@@ -2399,7 +2407,10 @@ fn parse_flat(ctx: &mut Ctx, obj: &ObjectMapping, name: &str, node: &Node, dynam
         (None, JVal::Obj(entries)) if has_mapped_prefix(obj, name) => flatten_entries(ctx, obj, name, entries, dynamic),
         (None, JVal::Arr(items)) if has_mapped_prefix(obj, name) => {
             let parent = std::mem::replace(&mut ctx.array_parent, true);
-            let result = items.iter().try_for_each(|item| parse_flat(ctx, obj, name, item, dynamic));
+            let result = items.iter().try_for_each(|item| {
+                count_array_object(ctx, item)?;
+                parse_flat(ctx, obj, name, item, dynamic)
+            });
             ctx.array_parent = parent;
             result
         }
@@ -2573,6 +2584,7 @@ fn parse_unmapped(
                 if !matches!(item.val, JVal::Null | JVal::Arr(_) | JVal::Obj(_)) {
                     values += 1;
                 }
+                count_array_object(ctx, item)?;
                 parse_unmapped(ctx, obj, name, rest, item, dynamic, true)?;
             }
             ctx.array_parent = parent;
@@ -2685,6 +2697,27 @@ fn dynamic_object(
 /// value (geo points as [lon, lat], vectors).
 fn parses_array_value(m: &Mapper) -> bool {
     matches!(m, Mapper::Leaf(FieldMapping { kind: LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) | LeafKind::Completion(_), .. }))
+}
+
+/// DocumentParserContext.incrementAndCheckObjectArrayElementLimit for an
+/// element of an array parsed element by element (parseArray): an object
+/// counts towards index.mapping.array_objects.limit, all of the
+/// document's arrays together.
+fn count_array_object(ctx: &mut Ctx, item: &Node) -> Result<(), DocError> {
+    if !matches!(item.val, JVal::Obj(_)) {
+        return Ok(());
+    }
+    ctx.array_objects += 1;
+    let limit = ctx.mapping.field_limits.array_objects;
+    if ctx.array_objects > limit {
+        return Err(DocError::parsing(
+            &item.location(),
+            format!(
+                "The total number of objects across all arrays in the document has exceeded the allowed limit of [{limit}]. This limit can be set by changing the [index.mapping.array_objects.limit] index level setting."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// SourceFieldMapper.preParse's reduced recovery source: the
@@ -3769,7 +3802,10 @@ fn parse_leaf_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(),
         // parseArray: the array is its elements' immediate parent; each
         // element is parsed as a value of its own (parseArrayElements)
         let parent = std::mem::replace(&mut ctx.array_parent, true);
-        let result = items.iter().try_for_each(|item| parse_leaf(ctx, f, item, item));
+        let result = items.iter().try_for_each(|item| {
+            count_array_object(ctx, item)?;
+            parse_leaf(ctx, f, item, item)
+        });
         // an empty array is recorded as one (maybeRecordEmptyArray)
         if result.is_ok() && items.is_empty() && ctx.can_add_ignored() {
             if let Some(name) = crate::synthetic::offsets_field(ctx.mapping, f) {
@@ -6195,7 +6231,7 @@ mod tests {
     fn nested_documents_have_a_limit() {
         let m = mapping(json!({"properties": {"n": {"type": "nested"}}}));
         let mut src = String::from(r#"{"n": ["#);
-        for i in 0..=NESTED_OBJECTS_LIMIT {
+        for i in 0..=crate::mapping::NESTED_OBJECTS_LIMIT {
             if i > 0 {
                 src.push(',');
             }
@@ -6206,8 +6242,27 @@ mod tests {
         assert_eq!(e.error_type, "document_parsing_exception");
         assert_eq!(
             e.reason,
-            format!("[1:{}] The number of nested documents has exceeded the allowed limit of [10000]. This limit can be set by changing the [index.mapping.nested_objects.limit] index level setting.", 8 + 3 * NESTED_OBJECTS_LIMIT)
+            format!("[1:{}] The number of nested documents has exceeded the allowed limit of [10000]. This limit can be set by changing the [index.mapping.nested_objects.limit] index level setting.", 8 + 3 * crate::mapping::NESTED_OBJECTS_LIMIT)
         );
+    }
+
+    #[test]
+    fn array_objects_count_across_the_documents_arrays() {
+        let mut m = mapping(json!({"properties": {"o": {"properties": {"k": {"type": "keyword"}}}, "n": {"type": "nested"}}}));
+        m.field_limits.array_objects = 3;
+        // mapped, nested and unmapped arrays and arrays in arrays all count
+        assert!(parse_document(&m, "1", br#"{"o": [{"k": "a"}], "n": [{}], "u": [[{}]]}"#, &SEQ).is_ok());
+        let e = parse_document(&m, "1", br#"{"o": [{"k": "a"}, {"k": "b"}], "u": [{"x": 1}, {}]}"#, &SEQ).unwrap_err();
+        assert_eq!(e.error_type, "document_parsing_exception");
+        assert_eq!(
+            e.reason,
+            "[1:49] The total number of objects across all arrays in the document has exceeded the allowed limit of [3]. This limit can be set by changing the [index.mapping.array_objects.limit] index level setting."
+        );
+        // an object outside an array does not count
+        assert!(parse_document(&m, "1", br#"{"o": {"k": "a"}, "n": {}, "u": {"v": {}}}"#, &SEQ).is_ok());
+        m.field_limits.nested_objects = 1;
+        let e = parse_document(&m, "1", br#"{"n": [{}, {}]}"#, &SEQ).unwrap_err();
+        assert!(e.reason.contains("allowed limit of [1]"), "{}", e.reason);
     }
 
     #[test]

@@ -1930,7 +1930,7 @@ mod tests {
         // index.mapping.total_fields.limit 1, ignore_dynamic_beyond_limit:
         // the new fields are left out of the mapping and named in _ignored
         let mut m = synthetic(serde_json::json!({"properties": {"name": {"type": "keyword"}}}));
-        m.field_limits = crate::mapping::FieldLimits { total: 1, ignore_dynamic_beyond_limit: true };
+        m.field_limits = crate::mapping::FieldLimits { total: 1, ignore_dynamic_beyond_limit: true, ..Default::default() };
         let doc = r#"{"name": "aaaa", "some_string": "AaAa", "some_int": 1000, "a.very.deeply.nested.field": "AAAA",
             "object_array": [{"int_value": 10}, {"int_value": 20}], "value_array": [100, 200, 300], "o": {"p": true}}"#;
         let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };

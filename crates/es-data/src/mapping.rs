@@ -685,6 +685,8 @@ pub const NESTED_FIELDS_LIMIT: u32 = 100;
 pub const NESTED_PARENTS_LIMIT: usize = 50;
 /// MapperService.INDEX_MAPPING_NESTED_DOCS_LIMIT_SETTING default
 pub const NESTED_OBJECTS_LIMIT: u64 = 10_000;
+/// MapperService.INDEX_MAPPING_ARRAY_OBJECTS_LIMIT_SETTING default
+pub const ARRAY_OBJECTS_LIMIT: u64 = 50_000;
 
 impl ObjectMapping {
     /// The object and field mappers below this object, multi-fields
@@ -1013,6 +1015,12 @@ pub struct FieldLimits {
     /// _ignored_source, its name in _ignored) instead of failing the
     /// document
     pub ignore_dynamic_beyond_limit: bool,
+    /// index.mapping.nested_objects.limit: the nested documents one
+    /// document may hold
+    pub nested_objects: u64,
+    /// index.mapping.array_objects.limit: the objects one document's
+    /// arrays may hold, all arrays together
+    pub array_objects: u64,
 }
 
 /// The index settings the mappers' builders take parameter defaults from
@@ -1154,7 +1162,12 @@ impl ColumnarDocValues {
 
 impl Default for FieldLimits {
     fn default() -> FieldLimits {
-        FieldLimits { total: DEFAULT_TOTAL_FIELDS_LIMIT, ignore_dynamic_beyond_limit: false }
+        FieldLimits {
+            total: DEFAULT_TOTAL_FIELDS_LIMIT,
+            ignore_dynamic_beyond_limit: false,
+            nested_objects: NESTED_OBJECTS_LIMIT,
+            array_objects: ARRAY_OBJECTS_LIMIT,
+        }
     }
 }
 
