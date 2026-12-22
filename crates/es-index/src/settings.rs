@@ -1301,7 +1301,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 71] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 73] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1373,6 +1373,8 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 71] = [
     INDEX_HIGHLIGHT_WEIGHT_MATCHES,
     INDEX_REQUESTS_CACHE_ENABLE,
     INDEX_SEARCH_IDLE_AFTER,
+    crate::ingest::DEFAULT_PIPELINE_SETTING,
+    crate::ingest::FINAL_PIPELINE_SETTING,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -1616,6 +1618,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
             || key == INDEX_REQUESTS_CACHE_ENABLE
             || key == INDEX_SEARCH_IDLE_AFTER
+            || key == crate::ingest::DEFAULT_PIPELINE_SETTING
+            || key == crate::ingest::FINAL_PIPELINE_SETTING
             || key.starts_with(INDEX_ANALYSIS_PREFIX)
             || crate::allocation_filters::is_filter_setting(key);
         match key.as_str() {
@@ -1850,6 +1854,12 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_SEARCH_IDLE_AFTER => {
                     let text = raw.as_text().expect("not null");
                     parse_search_idle_after(&text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                // IndexSettings.DEFAULT_PIPELINE, FINAL_PIPELINE:
+                // Setting.simpleString, any text
+                crate::ingest::DEFAULT_PIPELINE_SETTING | crate::ingest::FINAL_PIPELINE_SETTING => {
+                    let text = raw.as_text().expect("not null");
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if METADATA_SETTINGS.contains(&k) => {

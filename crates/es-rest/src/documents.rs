@@ -179,6 +179,9 @@ pub struct WriteItem {
     /// an update item (a bulk `update` action): the request its body line
     /// parsed to
     pub(crate) update: Option<Box<UpdateRequest>>,
+    /// IndexRequest.executedPipelines: the pipelines that ran on the
+    /// document, noted when list_executed_pipelines asks for them
+    pub(crate) executed_pipelines: Vec<String>,
 }
 
 impl WriteItem {
@@ -201,6 +204,7 @@ impl WriteItem {
             source: Vec::new(),
             index_missing: false,
             update: None,
+            executed_pipelines: Vec::new(),
         }
     }
 
@@ -307,6 +311,9 @@ pub struct ItemOutcome {
     forced_refresh: bool,
     /// an update item's get result (UpdateResponse.getGetResult)
     get: Option<String>,
+    /// IndexResponse.executedPipelines (IndexRequest.getExecutedPipelines:
+    /// none unless list_executed_pipelines asked for them)
+    executed_pipelines: Option<Vec<String>>,
 }
 
 impl ItemOutcome {
@@ -321,7 +328,11 @@ impl ItemOutcome {
             if self.forced_refresh { r#""forced_refresh":true,"# } else { "" },
             r.seq_no,
             r.primary_term
-        )
+        ) + &self
+            .executed_pipelines
+            .as_ref()
+            .map(|p| format!(r#","executed_pipelines":[{}]"#, p.iter().map(|x| string(x)).collect::<Vec<_>>().join(",")))
+            .unwrap_or_default()
     }
 
     /// BulkItemResponse.toXContent
@@ -474,12 +485,8 @@ fn unsupported_reason(item: &WriteItem) -> Option<&'static str> {
     }
     if item.delete {
         None
-    } else if item.pipeline.as_deref().is_some_and(|p| p != "_none") {
-        Some("ingest pipelines are not supported yet")
     } else if item.require_data_stream {
         Some("[require_data_stream] is not supported yet")
-    } else if item.list_executed_pipelines {
-        Some("[list_executed_pipelines] is not supported yet")
     } else {
         None
     }
@@ -516,7 +523,7 @@ pub(crate) fn is_date_math(index: &str) -> bool {
 /// result holds the failed creations; each fails all items of its index.
 /// Items this node refuses anyway trigger no creation (an ingest pipeline,
 /// for one, may send its document elsewhere first).
-fn auto_create_missing(node: &Node, items: &[WriteItem]) -> Vec<(String, EsException)> {
+fn auto_create_missing(node: &Node, items: &[WriteItem], ingest_failed: &[bool]) -> Vec<(String, EsException)> {
     let Some(indices) = node.indices.as_ref() else {
         return Vec::new();
     };
@@ -533,7 +540,7 @@ fn auto_create_missing(node: &Node, items: &[WriteItem]) -> Vec<(String, EsExcep
     // (index, requireDataStream)
     let mut to_create: Vec<(String, bool)> = Vec::new();
     let mut require_alias: Vec<String> = Vec::new();
-    for item in items {
+    for (item, _) in items.iter().zip(ingest_failed).filter(|(_, failed)| !**failed) {
         // deletes never create their index (external versioning would)
         if item.delete || is_date_math(&item.index) || exists(&item.index) {
             continue;
@@ -636,8 +643,25 @@ pub fn execute_writes(
     wait: &ActiveShardWait,
     charge: crate::write_pressure::CoordinatingCharge,
 ) -> Result<Vec<ItemOutcome>, EsException> {
+    execute_writes_with_ingest(node, items, refresh, wait, charge).map(|(outcomes, _)| outcomes)
+}
+
+/// execute_writes, with how long the ingest phase took (None: no item had
+/// an ingest pipeline): the items' pipelines run first
+/// (TransportAbstractBulkAction.applyPipelines), and an item they fail
+/// takes no further part.
+pub fn execute_writes_with_ingest(
+    node: &Node,
+    mut items: Vec<WriteItem>,
+    refresh: RefreshPolicy,
+    wait: &ActiveShardWait,
+    charge: crate::write_pressure::CoordinatingCharge,
+) -> Result<(Vec<ItemOutcome>, Option<u128>), EsException> {
     let _coordinating = crate::write_pressure::mark_coordinating(node, &items, charge)?;
-    let creation_failures = auto_create_missing(node, &items);
+    let ingest = crate::ingest::run_pipelines(node, &mut items)?;
+    let mut ingest_failures = ingest.failures;
+    let ingest_failed: Vec<bool> = ingest_failures.iter().map(Option::is_some).collect();
+    let creation_failures = auto_create_missing(node, &items, &ingest_failed);
     // the cluster state the items resolve against, once created indices
     // are in it (read when an item needs aliases or data streams)
     let mut project: Option<Option<Project>> = None;
@@ -646,7 +670,7 @@ pub fn execute_writes(
     // shard requests: (service, shard id, [(item position, item, generated
     // timestamp, the index as requested)])
     let mut groups: Vec<(Arc<IndexService>, u32, Vec<(usize, WriteItem, i64, String)>)> = Vec::new();
-    for mut item in items {
+    for (i, mut item) in items.into_iter().enumerate() {
         // IndexRequest, DeleteRequest and UpdateRequest.routing: an empty
         // routing is none
         item.routing = item.routing.filter(|r| !r.is_empty());
@@ -659,7 +683,13 @@ pub fn execute_writes(
             result: Err(e),
             forced_refresh: false,
             get: None,
+            executed_pipelines: None,
         };
+        // BulkRequestModifier.markItemAsFailed: failed in the ingest phase
+        if let Some(e) = ingest_failures[i].take() {
+            outcomes.push(Some(fail(&item, e)));
+            continue;
+        }
         let read_only = |name: &str| {
             EsException::not_supported(format!("writing to index [{name}], which this node serves read-only, is not supported yet"))
         };
@@ -722,9 +752,8 @@ pub fn execute_writes(
             continue;
         }
         // BulkOperation routing: IndexRequest.preRoutingProcess ->
-        // IndexRouting.preProcess (an ingest pipeline, refused below, runs
-        // before it and may set the id)
-        if !item.delete && item.id.as_deref() == Some("") && item.pipeline.as_deref().is_none_or(|p| p == "_none") {
+        // IndexRouting.preProcess (after the ingest phase)
+        if !item.delete && item.id.as_deref() == Some("") {
             outcomes.push(Some(fail(&item, EsException::illegal_argument("if _id is specified it must not be empty"))));
             continue;
         }
@@ -797,6 +826,7 @@ pub fn execute_writes(
                             result: Err(e),
                             forced_refresh: false,
                             get: None,
+                            executed_pipelines: None,
                         });
                         continue;
                     }
@@ -870,6 +900,7 @@ pub fn execute_writes(
                     result: Err(e.clone()),
                     forced_refresh: false,
                     get: None,
+                    executed_pipelines: None,
                 });
             }
             continue;
@@ -956,6 +987,8 @@ pub fn execute_writes(
                 (_, Ok((w, get))) => (Ok((w, total)), get),
                 (_, Err(e)) => (Err(e), None),
             };
+            let executed_pipelines =
+                (item.list_executed_pipelines && item.update.is_none() && !item.delete).then(|| item.executed_pipelines.clone());
             outcomes[pos] = Some(ItemOutcome {
                 op: item.op_name(),
                 index: item.index,
@@ -964,10 +997,11 @@ pub fn execute_writes(
                 result,
                 forced_refresh: forced,
                 get,
+                executed_pipelines,
             });
         }
     }
-    Ok(outcomes.into_iter().map(|o| o.expect("every item answered")).collect())
+    Ok((outcomes.into_iter().map(|o| o.expect("every item answered")).collect(), ingest.took_millis))
 }
 
 /// The engine operation of an index, create or delete item.
@@ -1862,12 +1896,15 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     }
     let wait = ActiveShardWait { count: wait_for, timeout_ms, timeout };
     // RestBulkAction streams its body: IncrementalBulkService charges the items
-    let outcomes = execute_writes(node, parsed, refresh, &wait, crate::write_pressure::CoordinatingCharge::Streamed)?;
+    let (outcomes, ingest_took) =
+        execute_writes_with_ingest(node, parsed, refresh, &wait, crate::write_pressure::CoordinatingCharge::Streamed)?;
     let errors = outcomes.iter().any(|o| o.result.is_err());
     let items: Vec<String> = outcomes.iter().map(ItemOutcome::bulk_item).collect();
+    // BulkResponse.toXContent: ingest_took when the ingest phase ran
+    let ingest_took = ingest_took.map(|t| format!(r#""ingest_took":{t},"#)).unwrap_or_default();
     Ok(Response::json(
         200,
-        format!(r#"{{"errors":{errors},"took":{},"items":[{}]}}"#, started.elapsed().as_millis(), items.join(",")),
+        format!(r#"{{"errors":{errors},"took":{},{ingest_took}"items":[{}]}}"#, started.elapsed().as_millis(), items.join(",")),
     ))
 }
 

@@ -106,6 +106,8 @@ fn kind(key: &str) -> Option<Kind> {
         crate::settings::INDEX_REQUESTS_CACHE_ENABLE => Some(Kind::Dynamic),
         // IndexSettings.INDEX_SEARCH_IDLE_AFTER: Dynamic
         crate::settings::INDEX_SEARCH_IDLE_AFTER => Some(Kind::Dynamic),
+        // IndexSettings.DEFAULT_PIPELINE, FINAL_PIPELINE: Dynamic
+        crate::ingest::DEFAULT_PIPELINE_SETTING | crate::ingest::FINAL_PIPELINE_SETTING => Some(Kind::Dynamic),
         k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => Some(Kind::Static),
         // IndexScopedSettings: Setting.groupSetting("index.analysis.",
         // Property.IndexScope)
@@ -178,6 +180,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         crate::settings::INDEX_HIGHLIGHT_WEIGHT_MATCHES => parse_bool_setting(&text).map(|_| ()),
         crate::settings::INDEX_REQUESTS_CACHE_ENABLE => parse_bool_setting(&text).map(|_| ()),
         crate::settings::INDEX_SEARCH_IDLE_AFTER => crate::settings::parse_search_idle_after(&text).map(|_| ()),
+        crate::ingest::DEFAULT_PIPELINE_SETTING | crate::ingest::FINAL_PIPELINE_SETTING => Ok(()),
         k if BLOCK_SETTINGS.contains(&k) => parse_bool_setting(&text).map(|_| ()),
         k if crate::settings::METADATA_SETTINGS.contains(&k) => crate::settings::parse_metadata_setting(k, &text),
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS => crate::settings::parse_auto_expand_replicas(&text).map(|_| ()),
@@ -431,6 +434,8 @@ impl IndicesService {
                             || k == crate::settings::INDEX_HIGHLIGHT_WEIGHT_MATCHES
                             || k == crate::settings::INDEX_REQUESTS_CACHE_ENABLE
                             || k == crate::settings::INDEX_SEARCH_IDLE_AFTER
+                            || k == crate::ingest::DEFAULT_PIPELINE_SETTING
+                            || k == crate::ingest::FINAL_PIPELINE_SETTING
                             || crate::settings::is_search_limit(k)
                             || crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k.as_str())
                             || crate::translog_settings::TRANSLOG_SETTINGS.contains(&k.as_str())

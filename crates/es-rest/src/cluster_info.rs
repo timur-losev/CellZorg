@@ -40,19 +40,44 @@ pub fn render_script(b: &mut XContentBuilder) {
     b.end_object();
 }
 
-/// IngestStats.toXContentChunked of this node: no ingest pipeline runs
-/// here, so the totals are zero and there are no pipelines.
-pub fn render_ingest(b: &mut XContentBuilder) {
+/// IngestStats.toXContentChunked of this node: the total metric, then
+/// each stored pipeline's (sorted by ingest time, count and bytes
+/// produced, a stable sort over id order: the IngestService's map is an
+/// HPPC one whose order is not modelled, DIVERGENCES D-0078). No pipeline
+/// holds a processor here.
+pub fn render_ingest(b: &mut XContentBuilder, pipelines: &[String]) {
+    let (total, metrics) = crate::ingest::ingest_metrics(pipelines);
+    let stat = |b: &mut XContentBuilder, m: &crate::ingest::IngestMetric| {
+        b.field_i64("count", m.count);
+        b.human_readable_time_millis("time_in_millis", "time", m.time_millis());
+        b.field_i64("current", m.current);
+        b.field_i64("failed", m.failed);
+    };
     b.start_object(Some("ingest"));
     b.start_object(Some("total"));
-    b.field_i64("count", 0);
-    b.human_readable_time_millis("time_in_millis", "time", 0);
-    b.field_i64("current", 0);
-    b.field_i64("failed", 0);
+    stat(b, &total);
     b.end_object();
     b.start_object(Some("pipelines"));
+    let mut order: Vec<usize> = (0..pipelines.len()).collect();
+    order.sort_by_key(|&i| (metrics[i].time_millis(), metrics[i].count, metrics[i].bytes_produced));
+    for i in order {
+        let m = &metrics[i];
+        b.start_object(Some(&pipelines[i]));
+        stat(b, m);
+        b.human_readable_bytes("ingested_as_first_pipeline_in_bytes", "ingested_as_first_pipeline", m.bytes_ingested);
+        b.human_readable_bytes("produced_as_first_pipeline_in_bytes", "produced_as_first_pipeline", m.bytes_produced);
+        b.start_array("processors");
+        b.end_array();
+        b.end_object();
+    }
     b.end_object();
     b.end_object();
+}
+
+/// The ids of the pipelines the node holds.
+pub fn pipeline_ids(node: &Node) -> Vec<String> {
+    let stored = node.indices_service().ok().and_then(|s| s.ingest_pipelines()).unwrap_or_default();
+    stored.into_iter().map(|p| p.id).collect()
 }
 
 /// prepareRequest: the targets, in the order their HashSet iterates.
@@ -94,7 +119,7 @@ pub fn cluster_info(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         match target {
             // HttpStats.merge over one node
             "http" => crate::http_stats::tracker().to_xcontent(&mut b),
-            "ingest" => render_ingest(&mut b),
+            "ingest" => render_ingest(&mut b, &pipeline_ids(node)),
             // ThreadPoolStats.merge sorts the pools by name, as the node's
             // statistics already are
             "thread_pool" => crate::nodes_stats::render_thread_pool(&mut b, &node.thread_pools.stats()),
@@ -114,13 +139,18 @@ mod tests {
         let mut b = XContentBuilder::new(true);
         b.start_object(None);
         render_script(&mut b);
-        render_ingest(&mut b);
+        render_ingest(&mut b, &[]);
+        render_ingest(&mut b, &["p".to_string()]);
         b.end_object();
         assert_eq!(
             b.as_str(),
             concat!(
                 r#"{"script":{"compilations":0,"cache_evictions":0,"compilation_limit_triggered":0,"contexts":[]},"#,
-                r#""ingest":{"total":{"count":0,"time":"0s","time_in_millis":0,"current":0,"failed":0},"pipelines":{}}}"#
+                r#""ingest":{"total":{"count":0,"time":"0s","time_in_millis":0,"current":0,"failed":0},"pipelines":{}},"#,
+                r#""ingest":{"total":{"count":0,"time":"0s","time_in_millis":0,"current":0,"failed":0},"pipelines":{"p":{"count":0,"#,
+                r#""time":"0s","time_in_millis":0,"current":0,"failed":0,"ingested_as_first_pipeline":"0b","#,
+                r#""ingested_as_first_pipeline_in_bytes":0,"produced_as_first_pipeline":"0b","#,
+                r#""produced_as_first_pipeline_in_bytes":0,"processors":[]}}}}"#
             )
         );
     }

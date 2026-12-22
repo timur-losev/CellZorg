@@ -8,7 +8,9 @@
 //     serializedSizeInBytes, writeTo)
 //   ingest/IngestService.java (PIPELINE_TASK_EXECUTOR,
 //     DeletePipelineClusterStateUpdateTask, validateNotInUse, innerGetPipelines,
-//     validatePipelineLimits, isNoOpPipelineUpdate, PutPipelineClusterStateUpdateTask)
+//     validatePipelineLimits, isNoOpPipelineUpdate, PutPipelineClusterStateUpdateTask,
+//     NOOP_PIPELINE_NAME, Pipelines, resolvePipelinesFromMetadata,
+//     resolvePipelinesFromIndexTemplates)
 //   ingest/IngestSettings.java (MAX_PIPELINES, MAX_PIPELINE_SIZE, MAX_TOTAL_METADATA_SIZE)
 //   ingest/Pipeline.java (CREATED_DATE_MILLIS, MODIFIED_DATE_MILLIS)
 //   index/IndexSettings.java (DEFAULT_PIPELINE, FINAL_PIPELINE)
@@ -53,6 +55,31 @@ pub const MODIFIED_DATE_MILLIS: &str = "modified_date_millis";
 /// IndexSettings.DEFAULT_PIPELINE, IndexSettings.FINAL_PIPELINE
 pub const DEFAULT_PIPELINE_SETTING: &str = "index.default_pipeline";
 pub const FINAL_PIPELINE_SETTING: &str = "index.final_pipeline";
+/// IngestService.NOOP_PIPELINE_NAME: the default of both settings
+pub const NOOP_PIPELINE_NAME: &str = "_none";
+
+/// IngestService.Pipelines: the default and final pipelines of a target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pipelines {
+    pub default_pipeline: String,
+    pub final_pipeline: String,
+}
+
+impl Pipelines {
+    /// Pipelines.NO_PIPELINES_DEFINED
+    pub fn none() -> Pipelines {
+        Pipelines { default_pipeline: NOOP_PIPELINE_NAME.to_string(), final_pipeline: NOOP_PIPELINE_NAME.to_string() }
+    }
+
+    /// IndexSettings.DEFAULT_PIPELINE.get and FINAL_PIPELINE.get over
+    /// settings read with `get` (an unset or null setting is "_none").
+    pub fn from_settings(get: impl Fn(&str) -> Option<String>) -> Pipelines {
+        Pipelines {
+            default_pipeline: get(DEFAULT_PIPELINE_SETTING).unwrap_or_else(|| NOOP_PIPELINE_NAME.to_string()),
+            final_pipeline: get(FINAL_PIPELINE_SETTING).unwrap_or_else(|| NOOP_PIPELINE_NAME.to_string()),
+        }
+    }
+}
 
 /// PipelineConfiguration: an id and its config (an ordered map).
 #[derive(Debug, Clone, PartialEq)]
@@ -318,23 +345,15 @@ impl GatewayState {
     /// The default project's IngestMetadata (None: the custom is absent),
     /// its pipelines in id order.
     pub(crate) fn ingest_pipelines(&self) -> Option<Vec<PipelineConfiguration>> {
-        let custom = self.project()?.get(INGEST_CUSTOM)?;
-        let mut out = Vec::new();
-        if let Some(SmileValue::Array(items)) = custom.get("pipeline") {
-            for item in items {
-                // PipelineConfiguration.PARSER: lenient, id and config
-                let Some(id) = item.get("id").and_then(SmileValue::as_str) else {
-                    continue;
-                };
-                let config = match item.get("config").map(SmileValue::to_json) {
-                    Some(Value::Object(m)) => m,
-                    _ => Map::new(),
-                };
-                out.push(PipelineConfiguration { id: id.to_string(), config });
-            }
+        Some(pipelines_of(self.project()?.get(INGEST_CUSTOM)?))
+    }
+
+    /// ProjectMetadata.Builder.removeCustom(IngestMetadata.TYPE)
+    pub(crate) fn remove_ingest_custom(&mut self) -> Result<(), EsException> {
+        if let SmileValue::Object(fields) = self.project_mut().map_err(|e| EsException::internal(e.to_string()))? {
+            fields.retain(|(k, _)| k != INGEST_CUSTOM);
         }
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        Some(out)
+        Ok(())
     }
 
     /// ProjectMetadata.Builder.putCustom(IngestMetadata.TYPE, ...)
@@ -350,6 +369,27 @@ impl GatewayState {
         let custom = SmileValue::Object(vec![("pipeline".to_string(), SmileValue::Array(items))]);
         self.set_project_custom(INGEST_CUSTOM, custom).map_err(|e| EsException::internal(e.to_string()))
     }
+}
+
+/// IngestMetadata.fromXContent over the custom's body
+/// (`{"pipeline": [{"id", "config"}]}`): its pipelines, in id order.
+pub(crate) fn pipelines_of(custom: &SmileValue) -> Vec<PipelineConfiguration> {
+    let mut out = Vec::new();
+    if let Some(SmileValue::Array(items)) = custom.get("pipeline") {
+        for item in items {
+            // PipelineConfiguration.PARSER: lenient, id and config
+            let Some(id) = item.get("id").and_then(SmileValue::as_str) else {
+                continue;
+            };
+            let config = match item.get("config").map(SmileValue::to_json) {
+                Some(Value::Object(m)) => m,
+                _ => Map::new(),
+            };
+            out.push(PipelineConfiguration { id: id.to_string(), config });
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
 }
 
 /// IngestService.validateNotInUse over (index name, its default and
@@ -385,7 +425,54 @@ fn validate_not_in_use(pipeline: &str, indices: &[(String, Option<String>, Optio
     Err(EsException::illegal_argument(reason))
 }
 
+/// A template setting's text: None when unset or null.
+fn template_setting(settings: &crate::templates::TemplateSettings, key: &str) -> Option<String> {
+    match settings.get(key)? {
+        Some(es_codec::index_metadata::SettingValue::Str(s)) => Some(s.clone()),
+        Some(es_codec::index_metadata::SettingValue::List(l)) => Some(format!("[{}]", l.join(", "))),
+        None => None,
+    }
+}
+
 impl IndicesService {
+    /// IngestService.resolvePipelinesFromIndexTemplates for a target that
+    /// does not exist: the settings a matching composable template
+    /// resolves to, else for each of the default and final pipelines the
+    /// first legacy template (highest order first) that sets it.
+    pub fn template_pipelines(&self, index: &str) -> Result<Pipelines, EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        match crate::index_templates::creation_templates(&gateway, index)? {
+            crate::index_templates::CreationTemplates::Composable { template, templates, .. } => {
+                let settings = crate::index_templates::resolve_settings(&template, &templates)?;
+                Ok(Pipelines::from_settings(|k| template_setting(&settings, k)))
+            }
+            crate::index_templates::CreationTemplates::Legacy(list) => {
+                // Setting.exists: the key is present, even with a null
+                // value (which reads as the default)
+                let mut default_pipeline: Option<String> = None;
+                let mut final_pipeline: Option<String> = None;
+                for (_, t) in &list {
+                    if default_pipeline.is_none() && t.settings.contains_key(DEFAULT_PIPELINE_SETTING) {
+                        default_pipeline =
+                            Some(template_setting(&t.settings, DEFAULT_PIPELINE_SETTING).unwrap_or_else(|| NOOP_PIPELINE_NAME.to_string()));
+                    }
+                    if final_pipeline.is_none() && t.settings.contains_key(FINAL_PIPELINE_SETTING) {
+                        final_pipeline =
+                            Some(template_setting(&t.settings, FINAL_PIPELINE_SETTING).unwrap_or_else(|| NOOP_PIPELINE_NAME.to_string()));
+                    }
+                    if default_pipeline.is_some() && final_pipeline.is_some() {
+                        break;
+                    }
+                }
+                Ok(Pipelines {
+                    default_pipeline: default_pipeline.unwrap_or_else(|| NOOP_PIPELINE_NAME.to_string()),
+                    final_pipeline: final_pipeline.unwrap_or_else(|| NOOP_PIPELINE_NAME.to_string()),
+                })
+            }
+            crate::index_templates::CreationTemplates::None => Ok(Pipelines::none()),
+        }
+    }
+
     /// The default project's pipelines in id order (None: no
     /// IngestMetadata).
     pub fn ingest_pipelines(&self) -> Option<Vec<PipelineConfiguration>> {

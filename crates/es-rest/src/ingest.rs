@@ -16,15 +16,29 @@
 //     readProcessorConfigs, readProcessor, extractConditional, normalizeScript,
 //     newConfigurationException, addMetadataToException)
 //   common/xcontent/XContentHelper.java (convertToMap)
+//   ingest/IngestService.java (resolvePipelinesAndUpdateIndexRequest,
+//     setPipelineOnRequest, executeBulkRequest, executePipelines,
+//     updateIndexRequestSource, stats)
+//   ingest/IngestDocument.java (executePipeline)
+//   ingest/IngestPipelineMetric.java, IngestMetric.java
+//   action/index/IndexRequest.java (ramBytesUsed, addPipeline,
+//     getExecutedPipelines)
+//   action/bulk/TransportAbstractBulkAction.java (applyPipelines,
+//     processBulkIndexIngestRequest)
+//   action/bulk/BulkRequestModifier.java (markItemAsFailed)
 // and libs/x-content/src/main/java/org/elasticsearch/xcontent/XContentBuilder.java
-// (timestampFieldsFromUnixEpochMillis).
+// (timestampFieldsFromUnixEpochMillis), lucene/core RamUsageEstimator.java
+// (sizeOf(String), via Elasticsearch's IndexRequest.ramBytesUsed).
 //
 // The ingest pipeline APIs: put, get and delete. A pipeline is validated as
 // Pipeline.create builds it, against the processors this node has: none
 // (its nodes info lists no ingest processor). A processor of a type an
 // Elasticsearch node provides is refused as not supported yet; any other
 // type fails as Elasticsearch fails an unknown one. So a pipeline holds no
-// processor here, and the pipelines stored are empty ones.
+// processor here, and the pipelines stored are empty ones. At index time
+// the pipelines of each index request are resolved and run: an empty
+// pipeline leaves the document as it is, but its source is re-written from
+// the map it was read into, as Elasticsearch writes it.
 
 use serde_json::{Map, Value};
 
@@ -35,6 +49,7 @@ use es_index::ingest::{self, java_class, PipelineConfiguration, PipelineLimits, 
 
 use crate::action::Node;
 use crate::admin::to_value;
+use crate::documents::WriteItem;
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
 use crate::rest::{java_parse_long, RestRequest};
@@ -199,6 +214,274 @@ fn acknowledged() -> Response {
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or_default()
+}
+
+// ------------------------------------------------------------ execution
+
+/// The node's ingest statistics (IngestService's total metric and each
+/// pipeline's IngestMetric and byte stats): nanoseconds of ingest time
+/// are reported as milliseconds.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct IngestMetric {
+    pub count: i64,
+    pub time_nanos: u128,
+    pub current: i64,
+    pub failed: i64,
+    pub bytes_ingested: i64,
+    pub bytes_produced: i64,
+}
+
+impl IngestMetric {
+    pub fn time_millis(&self) -> i64 {
+        (self.time_nanos / 1_000_000) as i64
+    }
+}
+
+#[derive(Default)]
+struct IngestStats {
+    total: IngestMetric,
+    pipelines: std::collections::HashMap<String, IngestMetric>,
+}
+
+fn stats() -> &'static std::sync::Mutex<IngestStats> {
+    static STATS: std::sync::OnceLock<std::sync::Mutex<IngestStats>> = std::sync::OnceLock::new();
+    STATS.get_or_init(Default::default)
+}
+
+/// The total metric and those of the given pipelines (zero for one that
+/// has not run).
+pub fn ingest_metrics(ids: &[String]) -> (IngestMetric, Vec<IngestMetric>) {
+    let s = stats().lock().unwrap();
+    (s.total, ids.iter().map(|id| s.pipelines.get(id).copied().unwrap_or_default()).collect())
+}
+
+/// IndexRequest.ramBytesUsed: the request's shallow size, the id's
+/// (RamUsageEstimator.sizeOf(String): the String instance and a char
+/// array of its length, aligned to 8 bytes) and the source's length. The
+/// shallow sizes are those of a 64-bit JVM with compressed oops, the
+/// layout Elasticsearch runs with below 32gb of heap.
+fn ram_bytes_used(item: &WriteItem) -> i64 {
+    // RamUsageEstimator.shallowSizeOfInstance(IndexRequest.class): the
+    // JVM's layout of the class, read off a 9.6.0 node's statistics
+    // (207 bytes for the id "7" and the 7-byte source {"x":1})
+    const INDEX_REQUEST_SHALLOW_SIZE: i64 = 152;
+    // STRING_SIZE + NUM_BYTES_ARRAY_HEADER
+    const STRING_AND_ARRAY_HEADER: i64 = 24 + 16;
+    let id = match &item.id {
+        None => 0,
+        Some(id) => (STRING_AND_ARRAY_HEADER + 2 * id.encode_utf16().count() as i64 + 7) / 8 * 8,
+    };
+    INDEX_REQUEST_SHALLOW_SIZE + id + item.source.len() as i64
+}
+
+/// The ingest phase of a bulk request: per item its failure, if any, and
+/// how long the phase took (None: no item had a pipeline).
+pub(crate) struct IngestPhase {
+    pub failures: Vec<Option<EsException>>,
+    pub took_millis: Option<u128>,
+}
+
+/// IngestService.resolvePipelines for a write target: the index's
+/// settings (an alias or a data stream through its write index), else
+/// the templates a new index would take.
+fn target_pipelines(node: &Node, index: &str, create: bool) -> Result<ingest::Pipelines, EsException> {
+    use crate::action::Resolved;
+    if crate::documents::is_date_math(index) {
+        // refused once the item reaches its index
+        return Ok(ingest::Pipelines::none());
+    }
+    let of = |svc: &es_index::indices::IndexService| ingest::Pipelines::from_settings(|k| svc.setting_text(k));
+    match node.resolve(index) {
+        Some(Resolved::Managed(svc)) => return Ok(of(&svc)),
+        // refused once the item reaches its index
+        Some(Resolved::Static(_)) => return Ok(ingest::Pipelines::none()),
+        None => {}
+    }
+    if let Ok(project) = crate::resolver::Project::from_node(node) {
+        if project.has_abstraction(index) {
+            return Ok(match crate::resolver::resolve_write_index(&project, index, create) {
+                Ok(write_index) => match node.resolve(&write_index) {
+                    Some(Resolved::Managed(svc)) => of(&svc),
+                    _ => ingest::Pipelines::none(),
+                },
+                // the item fails with this once it reaches its index
+                Err(_) => ingest::Pipelines::none(),
+            });
+        }
+    }
+    node.indices_service()?.template_pipelines(index)
+}
+
+/// TransportAbstractBulkAction.applyPipelines and
+/// IngestService.executeBulkRequest for the index requests of a bulk
+/// request: each request's pipeline (its own, else its index's default
+/// pipeline) and its index's final pipeline run in turn. A pipeline holds
+/// no processor here, so running one changes nothing but the source,
+/// which is read as a map (IndexRequest.sourceAsMap: HashMaps) and written
+/// back from it. A missing pipeline, or a source that does not parse,
+/// fails its item.
+pub(crate) fn run_pipelines(node: &Node, items: &mut [WriteItem]) -> Result<IngestPhase, EsException> {
+    let mut failures: Vec<Option<EsException>> = vec![None; items.len()];
+    // resolvedPipelineCache: per target
+    let mut cache: Vec<((String, bool), ingest::Pipelines)> = Vec::new();
+    let mut plans: Vec<Option<(String, String)>> = vec![None; items.len()];
+    let mut any = false;
+    for (i, item) in items.iter().enumerate() {
+        if item.delete {
+            continue;
+        }
+        let key = (item.index.clone(), item.create);
+        let resolved = match cache.iter().find(|(k, _)| *k == key) {
+            Some((_, p)) => p.clone(),
+            None => {
+                let p = target_pipelines(node, &item.index, item.create)?;
+                cache.push((key, p.clone()));
+                p
+            }
+        };
+        // setPipelineOnRequest: the request's own pipeline first
+        let default_pipeline = item.pipeline.clone().unwrap_or(resolved.default_pipeline);
+        let final_pipeline = resolved.final_pipeline;
+        if default_pipeline == ingest::NOOP_PIPELINE_NAME && final_pipeline == ingest::NOOP_PIPELINE_NAME {
+            continue;
+        }
+        if item.update.is_some() {
+            // only an upsert (or doc_as_upsert) document has pipelines
+            if item.update.as_ref().is_some_and(|u| u.has_upsert()) {
+                failures[i] = Some(EsException::not_supported("ingest pipelines on the upsert document of an update are not supported yet"));
+            }
+            continue;
+        }
+        any = true;
+        plans[i] = Some((default_pipeline, final_pipeline));
+    }
+    if !any {
+        return Ok(IngestPhase { failures, took_millis: None });
+    }
+    let started = std::time::Instant::now();
+    let stored = node.indices_service()?.ingest_pipelines().unwrap_or_default();
+    let find = |id: &str| stored.iter().any(|p| p.id == id);
+    let has_processors = |id: &str| {
+        stored.iter().find(|p| p.id == id).is_some_and(|p| match p.config.get("processors") {
+            Some(Value::Array(a)) => !a.is_empty(),
+            _ => false,
+        })
+    };
+    for (i, item) in items.iter_mut().enumerate() {
+        let Some((default_pipeline, final_pipeline)) = plans[i].take() else {
+            continue;
+        };
+        let doc_started = std::time::Instant::now();
+        let ids: Vec<String> =
+            [default_pipeline, final_pipeline].into_iter().filter(|p| p != ingest::NOOP_PIPELINE_NAME).collect();
+        // PipelineIterator.peekFirst: the first pipeline, when it exists
+        let first = ids.first().filter(|id| find(id)).cloned();
+        {
+            let mut s = stats().lock().unwrap();
+            s.total.current += 1;
+            if let Some(first) = &first {
+                s.pipelines.entry(first.clone()).or_default().bytes_ingested += ram_bytes_used(item);
+            }
+        }
+        let result = (|| -> Result<Vec<u8>, EsException> {
+            // newIngestDocument: IndexRequest.sourceAsMap (the parser's
+            // own failure)
+            let root = es_data::json::parse(&item.source).map_err(crate::admin::body_parse_error)?;
+            for id in &ids {
+                if !find(id) {
+                    return Err(EsException::illegal_argument(format!("pipeline with id [{id}] does not exist")));
+                }
+                // IndexRequest.addPipeline, then IngestDocument
+                // .executePipeline, which skips a pipeline without
+                // processors (its own metrics untouched). A stored pipeline
+                // can hold processors only through a snapshot restore.
+                if item.list_executed_pipelines {
+                    item.executed_pipelines.push(id.clone());
+                }
+                if has_processors(id) {
+                    return Err(EsException::not_supported(format!(
+                        "running the processors of ingest pipeline [{id}] is not supported yet"
+                    )));
+                }
+            }
+            // updateIndexRequestSource: the map written back
+            let mut out = String::new();
+            write_as_map(&root, &mut out)?;
+            Ok(out.into_bytes())
+        })();
+        let elapsed = doc_started.elapsed().as_nanos();
+        let mut s = stats().lock().unwrap();
+        s.total.current -= 1;
+        s.total.count += 1;
+        s.total.time_nanos += elapsed;
+        match result {
+            Ok(source) => {
+                item.source = source;
+                if let Some(first) = &first {
+                    s.pipelines.entry(first.clone()).or_default().bytes_produced += ram_bytes_used(item);
+                }
+            }
+            Err(e) => {
+                s.total.failed += 1;
+                failures[i] = Some(e);
+            }
+        }
+    }
+    Ok(IngestPhase { failures, took_millis: Some(started.elapsed().as_millis()) })
+}
+
+/// XContentBuilder.map over the map XContentParser.map() read: every
+/// object a HashMap (its keys in that map's iteration order), numbers as
+/// Integer, Long, BigInteger or Double, written back as JSON.
+fn write_as_map(n: &JNode, out: &mut String) -> Result<(), EsException> {
+    match &n.val {
+        JVal::Obj(fields) => {
+            let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+            out.push('{');
+            for (j, i) in hash_map_order(&keys).into_iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                out.push_str(&crate::json::string(&fields[i].0));
+                out.push(':');
+                write_as_map(&fields[i].1, out)?;
+            }
+            out.push('}');
+        }
+        JVal::Arr(items) => {
+            out.push('[');
+            for (j, item) in items.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                write_as_map(item, out)?;
+            }
+            out.push(']');
+        }
+        JVal::Str(s) => out.push_str(&crate::json::string(s)),
+        JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        JVal::Null => out.push_str("null"),
+        JVal::Num { raw, is_int: true } => {
+            // Integer, Long or BigInteger: its toString
+            let digits = raw.strip_prefix('-').unwrap_or(raw);
+            if digits.bytes().all(|b| b == b'0') {
+                out.push('0');
+            } else {
+                out.push_str(raw);
+            }
+        }
+        JVal::Num { raw, is_int: false } => {
+            // a Double, written by Jackson's writeNumber(double): the
+            // non-finite values as quoted names
+            let d: f64 = raw.parse().map_err(|_| EsException::internal(format!("unreadable number [{raw}]")))?;
+            if d.is_infinite() {
+                out.push_str(if d > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" });
+            } else {
+                out.push_str(&es_data::java_fmt::java_double(d));
+            }
+        }
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------ validation

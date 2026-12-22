@@ -13,6 +13,7 @@
 //     RepositoriesMetadata.java, DesiredNodesMetadata.java (context())
 //   snapshots/SnapshotsService.java (metadataForSnapshot)
 //   snapshots/SnapshotsServiceUtils.java (projectForSnapshot)
+//   ingest/IngestMetadata.java (context, toXContentChunked)
 //
 // The global metadata a snapshot stores (meta-<snapshot uuid>.dat): the
 // cluster's metadata in the SNAPSHOT context, rendered without the binary
@@ -37,6 +38,9 @@ const PROJECT_CUSTOMS_NOT_SNAPSHOTTED: [&str; 2] = ["index-graveyard", "reposito
 /// Project customs in Metadata.ALL_CONTEXTS whose rendering does not
 /// depend on the binary flag beyond templates and filters.
 const TEMPLATE_CUSTOMS: [&str; 2] = ["component_template", "index_template"];
+/// Project customs in Metadata.ALL_CONTEXTS rendered the same in every
+/// context: IngestMetadata.
+const VERBATIM_CUSTOMS: [&str; 1] = [crate::ingest::INGEST_CUSTOM];
 /// DataStreamMetadata.TYPE
 pub const DATA_STREAM_CUSTOM: &str = "data_stream";
 /// Cluster customs in Metadata.API_AND_GATEWAY.
@@ -124,6 +128,7 @@ fn project_fields(project: &[(String, SmileValue)]) -> Result<Vec<(String, Smile
             "templates" => {}
             name if PROJECT_CUSTOMS_NOT_SNAPSHOTTED.contains(&name) => {}
             name if TEMPLATE_CUSTOMS.contains(&name) => out.push((k.clone(), unbinary(v, false)?)),
+            name if VERBATIM_CUSTOMS.contains(&name) => out.push((k.clone(), v.clone())),
             DATA_STREAM_CUSTOM => {
                 out.push((k.clone(), empty_data_streams()));
                 data_streams_written = true;
@@ -248,7 +253,7 @@ mod tests {
             serde_json::to_string(&v).unwrap(),
             r#"{"meta-data":{"version":7,"cluster_uuid":"c","cluster_uuid_committed":true,"cluster_coordination":{"term":1},"templates":{},"component_template":{"component_template":{"t":{"template":{"mappings":{"properties":{"f":{"type":"long"}}}}}}},"data_stream":{"data_stream":{},"data_stream_aliases":{}},"reserved_state":{}}}"#
         );
-        let unknown = vec![("ingest".to_string(), SmileValue::Object(Vec::new()))];
+        let unknown = vec![("persistent_tasks".to_string(), SmileValue::Object(Vec::new()))];
         assert!(snapshot_global_metadata(Some(&global), &unknown, true).is_err());
     }
 }
