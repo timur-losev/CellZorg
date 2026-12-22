@@ -19,7 +19,8 @@
 //   index/mapper/MappedFieldType.java (unsupportedEmbeddings)
 //   search/DefaultSearchContext.java (buildFilteredQuery, preProcess: the result window,
 //     the index boost)
-//   index/query/SearchExecutionContext.java (toQuery: the query built before it is filtered)
+//   index/query/SearchExecutionContext.java (toQuery: the query built before it is filtered;
+//     nowInMillis and isCacheable)
 //   rest/action/search/RestExplainAction.java, action/explain/{ExplainRequest,
 //     TransportExplainAction,ExplainResponse}.java (the explain API)
 //   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
@@ -38,7 +39,7 @@
 //     read per token, throwUnknownKey; IndexBoost)
 //   search/SearchService.java (parseSource: sort, track_scores, search_after; sort.rs)
 //   action/search/SearchRequest.java (validate: search_after with from, a point in time;
-//     rewrite: the point in time's _shard_doc tiebreaker)
+//     rewrite: the point in time's _shard_doc tiebreaker; getOrCreateAbsoluteStartMillis)
 //   action/search/TransportOpenPointInTimeAction.java (the open phase: can_match, then a
 //     reader context per shard)
 //   search/SearchService.java (executeQueryPhase: a single shard fetches with its query;

@@ -4,7 +4,8 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (pass-through aliases resolved to their source field)
-//   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java (defaultFields)
+//   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java (defaultFields,
+//     nowInMillis)
 //   server/src/main/java/org/elasticsearch/index/query/{BoolQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
 //   RangeQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
