@@ -5,7 +5,8 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   rest/action/search/{RestSearchAction,RestCountAction}.java
 //   action/search/TransportSearchAction.java (executeSearch, buildIndexAliasFilter,
-//     shouldPreFilterSearchShards, buildPerIndexOriginalIndices: READ blocks)
+//     shouldPreFilterSearchShards, buildPerIndexOriginalIndices: READ blocks,
+//     resolveIndexBoosts)
 //   action/ResolvedIndices.java (the HashMap<Index> of concrete local indices)
 //   action/search/AbstractSearchAsyncAction.java (shard order, empty response, shard failures)
 //   action/search/SearchShardIterator.java, index/shard/ShardId.java (compareTo)
@@ -15,7 +16,8 @@
 //     TopDocsStats.getTotalHits, reducedQueryPhase, newSearchPhaseResults)
 //   action/search/{QueryPhaseResultConsumer,CountOnlyQueryPhaseResultConsumer}.java
 //   search/SearchService.java (canRewriteToMatchNone)
-//   search/DefaultSearchContext.java (buildFilteredQuery, preProcess: the result window)
+//   search/DefaultSearchContext.java (buildFilteredQuery, preProcess: the result window,
+//     the index boost)
 //   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
 //   index/mapper/IgnoredFieldMapper.java (_ignored read from doc values)
 //   search/fetch/subphase/FetchSourcePhase.java (getProcessor, hitExecute)
@@ -25,7 +27,7 @@
 //   action/search/DfsQueryPhase.java (mergeKnnResults)
 //   action/search/SearchDfsQueryThenFetchAsyncAction.java (rewriteShardSearchRequest)
 //   search/builder/SearchSourceBuilder.java (query(): the sub-searches; parseXContent: the keys
-//     read per token, throwUnknownKey)
+//     read per token, throwUnknownKey; IndexBoost)
 //   search/SearchService.java (parseSource: sort, track_scores, search_after; sort.rs)
 //   action/search/SearchRequest.java (validate: search_after with from, a point in time;
 //     rewrite: the point in time's _shard_doc tiebreaker)
@@ -157,6 +159,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "version",
     "seq_no_primary_term",
     "rescore",
+    "indices_boost",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -704,6 +707,8 @@ struct Translated {
     collapse: Option<crate::collapse::CollapsePlan>,
     /// the rescorers (RescoreContext), in the request's order
     rescore: Vec<crate::rescore::QueryRescorer>,
+    /// ShardSearchRequest.indexBoost (1: none)
+    index_boost: f32,
 }
 
 /// One inner hits definition as an index runs it
@@ -844,6 +849,9 @@ impl Translated {
             1 => clauses.pop().expect("one"),
             _ => Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 },
         };
+        // DefaultSearchContext.preProcess: the index's boost (BoostQuery,
+        // inside the alias and slice filters)
+        let combined = Query::boosted(combined, self.index_boost);
         let types = dsl::FieldTypes::Mapping(&self.kinds);
         let named = self
             .named
@@ -1040,6 +1048,9 @@ struct ShardRequest {
     /// errors of a search over one
     pit: bool,
     pit_errors: Vec<String>,
+    /// TransportSearchAction.resolveIndexBoosts: each concrete index's
+    /// boost (the first indices_boost entry that resolves to it)
+    index_boosts: HashMap<String, f32>,
 }
 
 impl ShardRequest {
@@ -1070,6 +1081,7 @@ impl ShardRequest {
             request_cache: params.request_cache,
             pit: false,
             pit_errors: Vec::new(),
+            index_boosts: HashMap::new(),
         };
         let mut request = request;
         if is_search && body_names_pit(&params.body) {
@@ -1391,7 +1403,16 @@ impl ShardRequest {
         for r in &rescore {
             named.extend(r.named.iter().map(|(n, q)| (n.clone(), Named::Query(q.clone()))));
         }
+        // DefaultSearchContext.preProcess wraps the query in a BoostQuery
+        let index_boost = self.index_boosts.get(&target.name).copied().unwrap_or(1.0);
+        if !index_boost.is_finite() || index_boost < 0.0 {
+            return Err(EsException::illegal_argument(format!(
+                "boost must be a positive float, got {}",
+                es_data::java_fmt::java_float(index_boost)
+            )));
+        }
         Ok(Translated {
+            index_boost,
             rescore,
             slice,
             main,
@@ -1897,6 +1918,12 @@ impl Node {
             ScrollPhase::Round(round) => round.search.num_shards,
             _ => shards.len(),
         };
+        // TransportSearchAction.resolveIndexBoosts, once the shards are
+        // known
+        if is_search {
+            let options = indices_options.unwrap_or(IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED);
+            request.index_boosts = self.resolve_index_boosts(&request.body, project.as_ref(), options)?;
+        }
 
         // shouldPreFilterSearchShards (a knn section makes the search
         // DFS_QUERY_THEN_FETCH, which never pre-filters), then the
@@ -2741,6 +2768,37 @@ impl Node {
     /// expressions (search's default indices options; none = all), with
     /// the aliases whose filters apply (buildIndexAliasFilter) and the
     /// routing values of each (resolveSearchRouting).
+    /// TransportSearchAction.resolveIndexBoosts: each indices_boost entry's
+    /// expression resolved to concrete indices with the request's indices
+    /// options; an index keeps the boost of the first entry reaching it.
+    fn resolve_index_boosts(
+        &self,
+        body: &[u8],
+        project: Option<&Project>,
+        options: IndicesOptions,
+    ) -> Result<HashMap<String, f32>, EsException> {
+        let mut boosts = HashMap::new();
+        if body.is_empty() {
+            return Ok(boosts);
+        }
+        let root = body_node(body).map_err(dsl_exception)?;
+        let JVal::Obj(fields) = &root.val else { return Ok(boosts) };
+        let Some((_, node)) = fields.iter().find(|(k, _)| k == "indices_boost") else { return Ok(boosts) };
+        for (expression, boost) in parse_index_boosts(node)? {
+            let concrete = match project {
+                Some(project) => concrete_index_names(project, options, true, std::slice::from_ref(&expression))?,
+                // indices given as name=dir: exact names
+                None if self.statics.contains_key(&expression) => vec![expression],
+                None if options.ignore_unavailable => Vec::new(),
+                None => return Err(EsException::index_not_found(&expression)),
+            };
+            for name in concrete {
+                boosts.entry(name).or_insert(boost);
+            }
+        }
+        Ok(boosts)
+    }
+
     fn search_targets(
         &self,
         index: Option<&str>,
@@ -3768,6 +3826,11 @@ fn parse_request(
                     }
                 }
                 "search_after" => search_after = Some(sort::parse_search_after(node)?),
+                // resolved against the indices once they are known
+                // (resolve_index_boosts)
+                "indices_boost" => {
+                    parse_index_boosts(node)?;
+                }
                 // AggregatorFactories.parseAggregators, in the body's order
                 // (body_aggs keeps the result); _source, fields and
                 // track_total_hits are parsed by search_params
@@ -3841,6 +3904,36 @@ fn parse_request(
         collapse,
         rescore,
     })
+}
+
+/// SearchSourceBuilder.IndexBoost(XContentParser), for each element of
+/// the indices_boost array: an object of one index expression and its
+/// boost (XContentParser.floatValue of a number).
+fn parse_index_boosts(node: &JNode) -> Result<Vec<(String, f32)>, EsException> {
+    let JVal::Arr(items) = &node.val else { return Ok(Vec::new()) };
+    let expected = |at: (usize, usize), want: &str, found: &str, within: &str| {
+        EsException::parsing(at.0, at.1, format!("Expected [{want}] in [{within}] but found [{found}]"))
+    };
+    let mut boosts = Vec::with_capacity(items.len());
+    for item in items {
+        let JVal::Obj(fields) = &item.val else {
+            // parser.currentName() of an array element: Jackson names none
+            return Err(expected((item.line, item.column), "START_OBJECT", item.val.token_name(), "null"));
+        };
+        let Some((index, value)) = fields.first() else {
+            return Err(expected(item.end, "FIELD_NAME", "END_OBJECT", "indices_boost"));
+        };
+        let JVal::Num { raw, .. } = &value.val else {
+            return Err(expected((value.line, value.column), "VALUE_NUMBER", value.val.token_name(), "indices_boost"));
+        };
+        if let Some((_, second)) = fields.get(1) {
+            let at = second.key.unwrap_or((second.line, second.column));
+            return Err(expected(at, "END_OBJECT", "FIELD_NAME", "indices_boost"));
+        }
+        let boost = raw.parse::<f32>().map_err(internal)?;
+        boosts.push((index.clone(), boost));
+    }
+    Ok(boosts)
 }
 
 /// SearchSourceBuilder.query() as the request gives it: the URL's `q`
@@ -3951,7 +4044,7 @@ fn track_section_usage(key: &str, node: &JNode, usage: &mut SearchUsage) {
         }
         // StoredFieldsContext: _none_, or field names
         ("stored_fields", JVal::Str(_)) => usage.track_section_usage(key),
-        ("stored_fields" | "docvalue_fields" | "fields" | "stats", JVal::Arr(_)) => {
+        ("stored_fields" | "docvalue_fields" | "fields" | "stats" | "indices_boost", JVal::Arr(_)) => {
             if non_empty(node) {
                 usage.track_section_usage(key)
             }
@@ -4185,6 +4278,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn index_boosts_parse_as_index_boost_does() {
+        let boosts = |body: &str| {
+            let root = body_node(body.as_bytes()).expect("json");
+            let JVal::Obj(fields) = &root.val else { panic!("object") };
+            parse_index_boosts(&fields[0].1).map_err(|e| e.reason)
+        };
+        assert_eq!(
+            boosts(r#"{"indices_boost":[{"a":2.0},{"b*":1}]}"#),
+            Ok(vec![("a".to_string(), 2.0), ("b*".to_string(), 1.0)])
+        );
+        assert_eq!(boosts(r#"{"indices_boost":[3]}"#), Err("Expected [START_OBJECT] in [null] but found [VALUE_NUMBER]".into()));
+        assert_eq!(boosts(r#"{"indices_boost":[{}]}"#), Err("Expected [FIELD_NAME] in [indices_boost] but found [END_OBJECT]".into()));
+        assert_eq!(
+            boosts(r#"{"indices_boost":[{"a":"2"}]}"#),
+            Err("Expected [VALUE_NUMBER] in [indices_boost] but found [VALUE_STRING]".into())
+        );
+        assert_eq!(
+            boosts(r#"{"indices_boost":[{"a":2,"b":1}]}"#),
+            Err("Expected [END_OBJECT] in [indices_boost] but found [FIELD_NAME]".into())
+        );
+    }
+
+    #[test]
     fn total_hits_render_like_search_hits() {
         let t = |up_to, as_int| TotalHitsOptions { up_to, as_int };
         assert_eq!(t(DEFAULT_TRACK_TOTAL_HITS_UP_TO, false).render(5), r#""total":{"value":5,"relation":"eq"},"#);
@@ -4216,6 +4332,7 @@ mod tests {
             request_cache: None,
             pit: false,
             pit_errors: Vec::new(),
+            index_boosts: HashMap::new(),
         };
         let can_rewrite = |req: ShardRequest| {
             let body = req.body_json();
