@@ -263,6 +263,7 @@ fn read_latest_commit(index_dir: &Path) -> Result<CommitSegments, BoxErr> {
         generation_files.extend(s.field_infos_files.iter().cloned());
         segments.push(SegmentFigures {
             name: s.name.clone(),
+            id: s.id,
             max_doc: info.max_doc,
             deleted: s.del_count + s.soft_del_count,
             info_files: info.files.clone(),

@@ -15,6 +15,7 @@
 
 use std::path::Path;
 
+use core_codec_lucene::index_sort::SortField;
 use core_codec_lucene::index_writer::SegmentFigures;
 use core_codec_lucene::LuceneVersion;
 
@@ -36,6 +37,10 @@ pub struct Segment {
     pub size_in_bytes: i64,
     pub version: LuceneVersion,
     pub compound: bool,
+    /// SegmentInfo.getAttributes, in the order the segment's map iterates
+    pub attributes: Vec<(String, String)>,
+    /// SegmentInfo.getIndexSort (empty: none)
+    pub sort: Vec<SortField>,
 }
 
 /// SegmentCommitInfo.sizeInBytes: the lengths of its files (a file gone
@@ -44,8 +49,44 @@ fn size_in_bytes(dir: &Path, s: &SegmentFigures) -> i64 {
     s.files_in_iteration_order().iter().filter_map(|f| std::fs::metadata(dir.join(f)).ok()).map(|m| m.len() as i64).sum()
 }
 
+/// The capacity of the table `new HashMap<>()` takes when putAll gives
+/// it `size` entries (HashMap.putMapEntries, tableSizeFor).
+fn put_all_capacity(size: usize) -> usize {
+    let t = (size as f32 / 0.75 + 1.0) as usize;
+    t.max(1).next_power_of_two()
+}
+
+/// The order a segment's attributes iterate in. Their source is
+/// SegmentInfo's Map.copyOf, whose order is salted per JVM run: here it is
+/// name order (DIVERGENCES D-0040). A segment only the commit lists keeps
+/// that map; fillSegmentInfo copies the others into a new HashMap
+/// (putAll), whose buckets keep the source's order.
+fn attribute_order(attributes: &std::collections::BTreeMap<String, String>, copied: bool) -> Vec<(String, String)> {
+    let capacity = put_all_capacity(attributes.len());
+    let bucket = |k: &str| {
+        let h = core_codec_lucene::java_hash::string_hash_code(k) as u32;
+        (h ^ (h >> 16)) as usize & (capacity - 1)
+    };
+    let mut ordered: Vec<(String, String)> = attributes.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    if !copied {
+        return ordered;
+    }
+    ordered.sort_by_key(|(k, _)| bucket(k));
+    ordered
+}
+
 fn segment(dir: &Path, s: &SegmentFigures, search: bool, committed: bool) -> Segment {
+    // the segment's SegmentInfo (a .si that cannot be read leaves no
+    // attributes and no sort)
+    let info = std::fs::read(dir.join(format!("{}.si", s.name)))
+        .ok()
+        .and_then(|si| core_codec_lucene::segment_info::read(&si, &s.id, &s.name).ok());
+    // fillSegmentInfo copies the attributes of the segments the readers
+    // hold
+    let copied = search || !committed;
     Segment {
+        attributes: info.as_ref().map(|i| attribute_order(&i.attributes, copied)).unwrap_or_default(),
+        sort: info.map(|i| i.index_sort).unwrap_or_default(),
         name: s.name.clone(),
         generation: i64::from_str_radix(&s.name[1..], 36).unwrap_or(-1),
         committed,
@@ -105,6 +146,7 @@ mod tests {
     fn fig(name: &str, max_doc: i32, deleted: i32) -> SegmentFigures {
         SegmentFigures {
             name: name.into(),
+            id: [0; 16],
             max_doc,
             deleted,
             info_files: Vec::new(),
@@ -112,6 +154,21 @@ mod tests {
             version: LuceneVersion { major: 10, minor: 5, bugfix: 2 },
             compound: true,
         }
+    }
+
+    #[test]
+    fn attributes_iterate_as_a_hash_map_copy_or_by_name() {
+        let attributes: std::collections::BTreeMap<String, String> = [("a", "1"), ("b", "2"), ("q", "3")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        // putAll of 3 entries: a table of 8 (3 / 0.75 + 1, rounded up to
+        // a power of two); "a" (97) and "q" (113) share bucket 1, "b" (98)
+        // is in bucket 2
+        assert_eq!(put_all_capacity(3), 8);
+        let keys = |copied| attribute_order(&attributes, copied).into_iter().map(|(k, _)| k).collect::<Vec<_>>();
+        assert_eq!(keys(true), ["a", "q", "b"]);
+        assert_eq!(keys(false), ["a", "b", "q"]);
     }
 
     #[test]

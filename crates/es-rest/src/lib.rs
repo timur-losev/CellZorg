@@ -77,6 +77,7 @@ pub mod ip_query;
 pub mod index_block;
 pub mod index_versions;
 pub mod indices_options;
+pub mod indices_segments;
 pub mod indices_stats;
 pub mod json;
 pub mod knn;

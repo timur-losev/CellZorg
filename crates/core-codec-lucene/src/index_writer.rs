@@ -315,6 +315,7 @@ impl WriterSegment {
     fn figures(&self) -> SegmentFigures {
         SegmentFigures {
             name: self.name.clone(),
+            id: self.id,
             max_doc: self.max_doc,
             deleted: self.del_count + self.soft_del_count,
             info_files: self.base_files.clone(),
@@ -397,6 +398,8 @@ pub struct View {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SegmentFigures {
     pub name: String,
+    /// SegmentInfo.getId: the id its .si file is checked against
+    pub id: [u8; ID_LENGTH],
     pub max_doc: i32,
     pub deleted: i32,
     pub info_files: Vec<String>,

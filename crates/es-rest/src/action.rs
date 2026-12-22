@@ -1231,6 +1231,11 @@ impl Node {
                 bind(r, &[("name", name)]);
                 ("cat.component_templates", Box::new(|r| crate::cat_actions::component_templates(self, r)))
             }
+            ("GET", ["_segments"]) => ("indices.segments", Box::new(|r| crate::indices_segments::indices_segments(self, r))),
+            ("GET", [index, "_segments"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.segments", Box::new(|r| crate::indices_segments::indices_segments(self, r)))
+            }
             ("GET", ["_recovery"]) => ("indices.recovery", Box::new(|r| crate::recovery::recovery(self, r))),
             ("GET", [index, "_recovery"]) => {
                 bind(r, &[("index", index)]);
