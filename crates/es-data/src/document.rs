@@ -255,13 +255,23 @@ struct DocFrame {
 /// MultiValuedBinaryDocValuesField.SeparateCount (values sorted,
 /// duplicates kept) whose count is the numeric doc value of the field at
 /// `count_slot`.
+/// MultiValuedBinaryDocValuesField.ValueOrdering.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueOrdering {
+    /// a TreeSet: sorted, each value once
+    SortedUnique,
+    /// duplicates kept, sorted when encoded
+    Sorted,
+    /// duplicates kept, in arrival order
+    Unsorted,
+}
+
 struct BinaryDv {
     slot: usize,
     count_slot: Option<usize>,
     values: Vec<Vec<u8>>,
-    /// ValueOrdering.SORTED_UNIQUE (a SeparateCount field's values kept
-    /// once each, counted so) rather than SORTED
-    unique: bool,
+    /// how a SeparateCount field orders its values
+    ordering: ValueOrdering,
     /// RangeFieldMapper.BinaryRangesDocValuesField: the ranges of a range
     /// field (`values` unused)
     ranges: Option<(crate::range::RangeType, Vec<crate::range::Range>)>,
@@ -737,21 +747,31 @@ impl Ctx<'_> {
     /// _ignored_source fallback of oversized offsets.
     fn add_malformed(&mut self, f: &FieldMapping, node: &Node) {
         let name = f.full_path.as_str();
-        // a strictly columnar index keeps such values in the field's
-        // failure column, which this node does not write yet
-        if let (Some(c), None) = (self.mapping.mode.columnar, &self.unsupported) {
-            self.unsupported = Some(format!(
-                "ignoring a malformed value of field [{name}] in the [{}] index mode is not supported yet",
-                c.mode_name
-            ));
-        }
         self.add_ignored(name);
+        // a strictly columnar index (which keeps no _ignored_source, so no
+        // offsets record) routes them to the field's failure column
+        // (FallbackPostMapper.route: MALFORMED to ON_FAILURE)
+        if self.mapping.mode.columnar.is_some() {
+            self.add_on_failure(name, node);
+            return;
+        }
         if self.synthetic {
             let encoded = xcontent_data::encode_token(node);
             if let Some(offsets) = self.offsets_target(f) {
                 self.offsets_of(offsets, &f.kind).record_ignored(encoded.clone());
             }
             self.add_separate_count_value(&format!("{name}{}", crate::synthetic::IGNORE_MALFORMED_SUFFIX), encoded);
+        }
+    }
+
+    /// OnFailureStoredValues.storeEncoded under synthetic source: the value
+    /// (`node`, as the parser stands on it) appended, in encounter order,
+    /// to the UNSORTED SeparateCount binary doc values of
+    /// `<field>._on_failure`.
+    fn add_on_failure(&mut self, name: &str, node: &Node) {
+        if self.synthetic {
+            let encoded = xcontent_data::encode_token(node);
+            self.add_separate_count_value_ordered(&format!("{name}{}", crate::synthetic::ON_FAILURE_SUFFIX), encoded, ValueOrdering::Unsorted);
         }
     }
 
@@ -770,11 +790,11 @@ impl Ctx<'_> {
     /// its count field (NumericDocValuesField.indexedField, a skip-indexed
     /// numeric doc value) where the document stands; later values join.
     fn add_separate_count_value(&mut self, name: &str, value: Vec<u8>) {
-        self.add_separate_count_value_ordered(name, value, false);
+        self.add_separate_count_value_ordered(name, value, ValueOrdering::Sorted);
     }
 
-    /// The same with ValueOrdering.SORTED_UNIQUE when `unique`.
-    fn add_separate_count_value_ordered(&mut self, name: &str, value: Vec<u8>, unique: bool) {
+    /// The same with the given ordering.
+    fn add_separate_count_value_ordered(&mut self, name: &str, value: Vec<u8>, ordering: ValueOrdering) {
         if let Some(dv) = self.binary_dv.iter_mut().find(|dv| dv.count_slot.is_some() && self.fields[dv.slot].name == name) {
             dv.values.push(value);
             return;
@@ -784,7 +804,7 @@ impl Ctx<'_> {
         let mut count = DocField::new(format!("{name}{}", crate::synthetic::COUNT_SUFFIX));
         count.dv_skip_index = true;
         self.fields.push(count);
-        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value], unique, ranges: None, payload: None });
+        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value], ordering, ranges: None, payload: None });
     }
 
     fn add_ignored(&mut self, name: &str) {
@@ -871,7 +891,7 @@ impl Ctx<'_> {
             dv.values.push(value);
             return;
         }
-        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value], unique: false, ranges: None, payload: None });
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value], ordering: ValueOrdering::Sorted, ranges: None, payload: None });
         self.fields.push(DocField::new(name));
     }
 
@@ -907,7 +927,7 @@ impl Ctx<'_> {
                     slot: self.fields.len(),
                     count_slot: None,
                     values: Vec::new(),
-                    unique: false,
+                    ordering: ValueOrdering::Sorted,
                     ranges: None,
                     payload: Some(ColumnarPayload { slots: Vec::new(), valueless, counts_slot: None }),
                 });
@@ -943,7 +963,7 @@ impl Ctx<'_> {
                     slot,
                     count_slot: None,
                     values: Vec::new(),
-                    unique: false,
+                    ordering: ValueOrdering::Sorted,
                     ranges: None,
                     payload: Some(ColumnarPayload { slots: Vec::new(), valueless: None, counts_slot: Some(counts_slot) }),
                 });
@@ -964,7 +984,7 @@ impl Ctx<'_> {
             ranges.push(range);
             return;
         }
-        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: Vec::new(), unique: false, ranges: Some((ty, vec![range])), payload: None });
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: Vec::new(), ordering: ValueOrdering::Sorted, ranges: Some((ty, vec![range])), payload: None });
         self.fields.push(DocField::new(name));
     }
 
@@ -1505,12 +1525,13 @@ fn finish_binary_doc_values(fields: &mut Vec<DocField>, binary_dv: Vec<BinaryDv>
             None => fields[dv.slot].doc_value = Some(DocValue::Binary(encode_binary_doc_value(dv.values))),
             Some(count_slot) => {
                 // SORTED_UNIQUE: a TreeSet of the values
-                if dv.unique {
+                if dv.ordering == ValueOrdering::SortedUnique {
                     dv.values.sort();
                     dv.values.dedup();
                 }
                 fields[count_slot].doc_value = Some(DocValue::Numeric(dv.values.len() as i64));
-                fields[dv.slot].doc_value = Some(DocValue::Binary(encode_separate_count(dv.values)));
+                let sort = dv.ordering != ValueOrdering::Unsorted;
+                fields[dv.slot].doc_value = Some(DocValue::Binary(encode_separate_count(dv.values, sort)));
             }
         }
     }
@@ -1523,11 +1544,13 @@ fn finish_binary_doc_values(fields: &mut Vec<DocField>, binary_dv: Vec<BinaryDv>
 /// SeparateCount.binaryValue with ValueOrdering.SORTED: a single value as
 /// it is, else the values sorted (duplicates kept), each after its vInt
 /// length.
-fn encode_separate_count(mut values: Vec<Vec<u8>>) -> Vec<u8> {
+fn encode_separate_count(mut values: Vec<Vec<u8>>, sort: bool) -> Vec<u8> {
     if values.len() == 1 {
         return values.pop().expect("one value");
     }
-    values.sort();
+    if sort {
+        values.sort();
+    }
     let mut out = Vec::new();
     for v in &values {
         let mut len = v.len() as u32;
@@ -3600,7 +3623,7 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
 /// takes one value a document (a null counts when null_value stands in for
 /// it), and a non-null value satisfies nullability=false. Ok(true): the
 /// value goes to the failure column instead of the field (on_failure:
-/// ignore, which this node does not write yet).
+/// ignore; the field is named in _ignored).
 fn enforce_doc_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<bool, DocError> {
     let Some(dv) = f.echo.dv_attrs.effective else { return Ok(false) };
     if !matches!(
@@ -3625,13 +3648,16 @@ fn enforce_doc_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<bo
                 )))
             }
             crate::mapping::OnFailure::Ignore => {
-                if ctx.unsupported.is_none() {
+                // a binary field's synthetic source does not read the
+                // column back yet
+                if matches!(f.kind, LeafKind::Binary) && ctx.unsupported.is_none() {
                     ctx.unsupported = Some(format!(
-                        "[on_failure] [ignore] keeping the extra values of field [{}] is not supported yet",
+                        "[on_failure] [ignore] keeping the extra values of binary field [{}] is not supported yet",
                         f.full_path
                     ));
                 }
                 ctx.add_ignored(&f.full_path);
+                ctx.add_on_failure(&f.full_path, node);
                 return Ok(true);
             }
         }
@@ -4709,7 +4735,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             if f.doc_values {
                 match f.columnar_text() {
                     true => ctx.payload_of(f).slots.push(Some(value.clone().into_bytes())),
-                    false => ctx.add_separate_count_value_ordered(name, value.clone().into_bytes(), true),
+                    false => ctx.add_separate_count_value_ordered(name, value.clone().into_bytes(), ValueOrdering::SortedUnique),
                 }
             }
             if f.index || f.store {
@@ -5294,6 +5320,30 @@ mod tests {
         };
         m.apply_index_defaults();
         m
+    }
+
+    #[test]
+    fn columnar_on_failure_column() {
+        let m = columnar_mapping(json!({"properties": {
+            "kw": {"type": "keyword", "multi_value": false, "on_failure": "ignore"},
+            "n": {"type": "long", "ignore_malformed": true},
+        }}));
+        let parsed = parse_document(&m, "1", br#"{"kw": ["c", "a", "c"], "n": [1, "x"]}"#, &SEQ).unwrap();
+        let dv = |name: &str| parsed.fields.iter().find(|f| f.name == name).and_then(|f| f.doc_value.clone());
+        // the first value is the field's, the others go to its failure
+        // column in arrival order, duplicates kept (UNSORTED)
+        assert!(matches!(dv("kw"), Some(DocValue::Binary(b)) if b == b"c"));
+        let enc = |v: &str| crate::xcontent_data::encode_token(&crate::json::parse(v.as_bytes()).unwrap());
+        let mut expected = Vec::new();
+        for v in [enc(r#""a""#), enc(r#""c""#)] {
+            expected.push(v.len() as u8);
+            expected.extend(v);
+        }
+        assert!(matches!(dv("kw._on_failure"), Some(DocValue::Binary(b)) if b == expected));
+        assert!(matches!(dv("kw._on_failure.counts"), Some(DocValue::Numeric(2))));
+        // a malformed value goes there too, not to ._ignore_malformed
+        assert!(matches!(dv("n._on_failure"), Some(DocValue::Binary(b)) if b == enc(r#""x""#)));
+        assert!(dv("n._ignore_malformed").is_none());
     }
 
     #[test]

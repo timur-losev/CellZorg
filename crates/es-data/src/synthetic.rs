@@ -6,7 +6,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (SyntheticSourceFieldLoader below subobjects false: dotted leaf names)
 //   server/src/main/java/org/elasticsearch/index/mapper/SourceLoader.java (Synthetic, SyntheticLeaf)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (SyntheticSourceFieldLoader)
-//   server/src/main/java/org/elasticsearch/index/mapper/CompositeSyntheticFieldLoader.java
+//   server/src/main/java/org/elasticsearch/index/mapper/CompositeSyntheticFieldLoader.java (addFallbackLayers, onFailureValuesLayer)
+//   server/src/main/java/org/elasticsearch/index/mapper/OnFailureStoredValues.java
 //   server/src/main/java/org/elasticsearch/index/mapper/SortedNumericDocValuesSyntheticFieldLoaderLayer.java
 //   server/src/main/java/org/elasticsearch/index/mapper/SortedSetDocValuesSyntheticFieldLoaderLayer.java
 //   server/src/main/java/org/elasticsearch/index/mapper/BinaryDocValuesSyntheticFieldLoaderLayer.java
@@ -64,6 +65,10 @@ pub const IGNORE_MALFORMED_SUFFIX: &str = "._ignore_malformed";
 /// TextFamilyFieldType.FALLBACK_FIELD_NAME_SUFFIX: the copy of a value
 /// synthetic source cannot rebuild otherwise
 pub const FALLBACK_SUFFIX: &str = "._original";
+/// OnFailureStoredValues.ON_FAILURE_FIELD_NAME_SUFFIX: the sidecar column
+/// a field keeps the values its doc values refused in (on_failure: ignore,
+/// and malformed values in a strictly columnar index)
+pub const ON_FAILURE_SUFFIX: &str = "._on_failure";
 /// MultiValuedBinaryDocValuesField.SeparateCount.COUNT_FIELD_SUFFIX
 pub const COUNT_SUFFIX: &str = ".counts";
 /// SourceFieldMapper.RECOVERY_SOURCE_SIZE_NAME
@@ -891,12 +896,23 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
     let full = f.full_path.clone();
     let leaf = leaf_name(&full).to_string();
     let composite = |layers: Vec<Layer>| Ok(Support::Native(FieldLoader::Composite { leaf: leaf.clone(), full: full.clone(), layers }));
-    let malformed = |on: bool| -> Vec<Layer> {
-        if on {
-            vec![Layer::Binary { field: format!("{full}{IGNORE_MALFORMED_SUFFIX}"), conv: BinConv::Decode }]
-        } else {
-            Vec::new()
+    // a field of a strictly columnar index (its doc values parameters
+    // resolved), whose malformed values go to the failure column
+    // (FallbackPostMapper.malformedUsesOnFailureColumn: every index
+    // version written here is past MALFORMED_VALUES_IN_ON_FAILURE_COLUMN)
+    let columnar = f.echo.dv_attrs.effective.is_some();
+    let on_failure_layer = || Layer::Binary { field: format!("{full}{ON_FAILURE_SUFFIX}"), conv: BinConv::Decode };
+    // CompositeSyntheticFieldLoader.addFallbackLayers: the malformed values,
+    // then the failure column, last so values keep their order
+    let malformed = |ignore_malformed: bool| -> Vec<Layer> {
+        let mut layers = Vec::new();
+        if ignore_malformed && !columnar {
+            layers.push(Layer::Binary { field: format!("{full}{IGNORE_MALFORMED_SUFFIX}"), conv: BinConv::Decode });
         }
+        if on_failure_ignore(f) || (ignore_malformed && columnar) {
+            layers.push(on_failure_layer());
+        }
+        layers
     };
     let numeric = |conv: NumConv, ignore_malformed: bool| -> Result<Support, String> {
         if !f.doc_values {
@@ -911,7 +927,14 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         // ignored source
         LeafKind::Completion(_) => Ok(Support::Fallback),
         LeafKind::Keyword { .. } => match keyword_layers(f, offsets) {
-            Some(layers) => composite(layers),
+            // KeywordFieldMapper.syntheticFieldLoader: the failure column
+            // last
+            Some(mut layers) => {
+                if on_failure_ignore(f) {
+                    layers.push(on_failure_layer());
+                }
+                composite(layers)
+            }
             None => Ok(Support::Fallback),
         },
         LeafKind::Text { .. } => {
@@ -1037,6 +1060,12 @@ fn keyword_layers(f: &FieldMapping, offsets: OffsetsOf) -> Option<Vec<Layer>> {
         layers.push(Layer::Stored { field: format!("{full}{FALLBACK_SUFFIX}"), conv: StoredConv::Utf8Bytes });
     }
     Some(layers)
+}
+
+/// FieldMapper.onFailureBehavior() == IGNORE: the field keeps the values
+/// its doc values refuse in its failure column.
+pub fn on_failure_ignore(f: &FieldMapping) -> bool {
+    f.echo.dv_attrs.effective.is_some_and(|dv| dv.on_failure == crate::mapping::OnFailure::Ignore)
 }
 
 /// TextFieldMapper.SyntheticSourceHelper.getKeywordFieldMapperForSyntheticSource:

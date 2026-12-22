@@ -2443,6 +2443,11 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             crate::range_query::term_query(field, rt, indexed, formatter, value)
         }
         FieldKind::Unmapped => Ok(Query::MatchNone),
+        // IgnoredFieldType (a StringFieldType indexed with terms):
+        // TermBasedFieldType.termQuery
+        FieldKind::Unsupported if field == "_ignored" => {
+            Ok(Query::Term { field: field.into(), term: value_to_string(value)?.into_bytes() })
+        }
         // TimeSeriesIdFieldType and TimeSeriesRoutingHashFieldType.termQuery
         // (an IllegalArgumentException SearchExecutionContext.toQuery wraps)
         FieldKind::Unsupported if field == es_data::document::TSID_FIELD || field == es_data::document::TS_ROUTING_HASH_FIELD => {

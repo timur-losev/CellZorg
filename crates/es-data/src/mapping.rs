@@ -3672,20 +3672,15 @@ fn parse_leaf(
                             "parameters [multi_value], [nullability] and [on_failure] cannot be set both at top level and inside [doc_values]",
                         ));
                     }
-                    let mut any = false;
                     for attr in ["multi_value", "nullability", "on_failure"] {
                         if let Some(x) = sub.get(attr) {
                             dv_attr(attr, x, &mut f.echo.dv_attrs, pending)?;
-                            any = true;
                         }
                     }
+                    // a sub-parameter given here logs a deprecation warning
+                    // (no response header: DIVERGENCES D-0006); they are
+                    // serialized at the top level
                     f.echo.dv_attrs.nested_form = true;
-                    if any {
-                        // the nested form logs a deprecation warning, not sent here
-                        pending.unsupported(format!(
-                            "[multi_value], [nullability] or [on_failure] inside [doc_values] on field [{full}] is not supported yet"
-                        ));
-                    }
                     f.doc_values = true;
                     continue;
                 }
@@ -4331,9 +4326,9 @@ fn parse_multi_fields(
             return Err(dense_vector::not_in_multi_fields(sub));
         }
         let sub_full = format!("{full}.{sub}");
-        if let Some(c) = pending.columnar {
-            // a multi-field's own columns and failure handling are not written here yet
-            pending.unsupported(format!("multi-field [{sub_full}] in a [{}] index is not supported yet", c.mode_name));
+        if let Some(c) = pending.columnar.filter(|_| ty != "keyword") {
+            // the columns of other multi-field types are not written here yet
+            pending.unsupported(format!("multi-field [{sub_full}] of type [{ty}] in a [{}] index is not supported yet", c.mode_name));
         }
         if ty == "completion" {
             out.push(completion::parse(&sub_full, sub, def, true, pending)?);
@@ -5004,9 +4999,8 @@ mod tests {
         // the field types and features not written here yet
         for v in [
             json!({"properties": {"t": {"type": "match_only_text"}}}),
-            json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "keyword"}}}}}),
+            json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "long"}}}}}),
             json!({"properties": {"n": {"type": "nested"}}}),
-            json!({"properties": {"k": {"type": "keyword", "doc_values": {"multi_value": false}}}}),
             json!({"prefix_properties": {"o": {"passthrough": 1}}}),
         ] {
             assert_eq!(fails(v).error_type, "feature_not_supported");
