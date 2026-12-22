@@ -6,13 +6,14 @@
 //   index/query/functionscore/FunctionScoreQueryBuilder.java (fromXContent,
 //     parseFiltersAndFunctions, doToQuery, FilterFunctionBuilder)
 //   index/query/functionscore/{ScoreFunctionBuilder,WeightBuilder,
-//     RandomScoreFunctionBuilder,FieldValueFactorFunctionBuilder}.java
+//     RandomScoreFunctionBuilder,FieldValueFactorFunctionBuilder,
+//     ScriptScoreFunctionBuilder}.java
 //   index/query/functionscore/{DecayFunctionBuilder,DecayFunctionParser,
 //     GaussDecayFunctionBuilder,LinearDecayFunctionBuilder,
 //     ExponentialDecayFunctionBuilder}.java
 //   common/lucene/search/function/{FunctionScoreQuery,CombineFunction,
 //     ScoreFunction,WeightFactorFunction,FieldValueFactorFunction,
-//     RandomScoreFunction,MinScoreScorer}.java
+//     RandomScoreFunction,ScriptScoreFunction,MinScoreScorer}.java
 //   search/MultiValueMode.java (fromString, pick of sorted doubles)
 //   index/fielddata/FieldData.java (toString: a numeric field's values as
 //     sorted strings)
@@ -26,8 +27,9 @@
 // - each function scores a document its filter matches (all of them
 //   without a filter): a weight alone, a random number from a hash of a
 //   field's first value (or of the document), a field's first value
-//   through a modifier, or a decay of the distance between the field's
-//   values and an origin; a weight multiplies the function's score;
+//   through a modifier, a decay of the distance between the field's
+//   values and an origin, or a score script's result (script_score.rs),
+//   given the query's score; a weight multiplies the function's score;
 // - the score mode combines the scores of the functions that matched
 //   (first, multiply, sum, avg by the weights, min, max; 1 when none
 //   matched), the boost mode combines that with the query's score, the
@@ -39,8 +41,8 @@
 // apply). A filter or function named with `_name` is also a named query
 // scoring the function's score.
 //
-// Not served (refused, not ignored): script_score functions (scripts),
-// decay functions on geo_point and date_nanos fields or without a date
+// Not served (refused, not ignored): what script_score.rs refuses of a
+// script, decay functions on geo_point and date_nanos fields or without a date
 // origin (now), functions reading fields of types other than the numeric,
 // date, boolean and (for random_score) keyword ones, a random_score field
 // that is not mapped in an index with mappings.
@@ -316,6 +318,8 @@ enum FunctionSpec {
     Random { seed: Option<i32>, field: Option<String> },
     FieldValueFactor { field: String, factor: f32, modifier: Modifier, missing: Option<f64> },
     Decay { curve: Curve, field: String, params: serde_json::Map<String, Value>, mode: MultiValueMode },
+    /// ScriptScoreFunctionBuilder
+    Script(crate::script::Script),
 }
 
 impl FunctionSpec {
@@ -326,6 +330,7 @@ impl FunctionSpec {
             FunctionSpec::Random { .. } => "random_score",
             FunctionSpec::FieldValueFactor { .. } => "field_value_factor",
             FunctionSpec::Decay { curve, .. } => curve.name(),
+            FunctionSpec::Script(_) => "script_score",
         }
     }
 }
@@ -439,6 +444,8 @@ enum Function {
     Random { seed: i32, salt: i32, source: RandomSource },
     FieldValueFactor { field: String, factor: f32, modifier: Modifier, missing: Option<f64>, data: Option<NumericData> },
     Decay { curve: Curve, field: String, origin: f64, scale: f64, offset: f64, mode: MultiValueMode, data: NumericData },
+    /// ScriptScoreFunction
+    Script(crate::script_score::ScoreScript),
 }
 
 /// One function of the query: what it scores, its weight
@@ -471,16 +478,18 @@ pub(crate) struct FunctionScore {
 }
 
 /// A leaf's view of one function's field data.
-enum LeafValues {
+enum LeafValues<'a> {
     None,
     Doubles(Vec<Vec<f64>>),
     Strings(Vec<Option<Vec<u8>>>),
+    /// a script function's instance for the leaf
+    Script(crate::script_score::LeafScript<'a>),
 }
 
 impl FunctionScore {
     /// One function's score of a document (LeafScoreFunction.score), its
     /// weight multiplied in.
-    fn score(&self, f: &Scored, values: &LeafValues, doc: i32) -> Result<f64, BoxErr> {
+    fn score(&self, f: &Scored, values: &LeafValues, doc: i32, sub_score: f32) -> Result<f64, BoxErr> {
         let raw = match &f.function {
             Function::One => 1.0,
             Function::Random { salt, source, seed } => {
@@ -540,6 +549,17 @@ impl FunctionScore {
                 };
                 curve.evaluate(distance, *scale)
             }
+            Function::Script(_) => {
+                let LeafValues::Script(script) = values else { unreachable!("a script function's leaf") };
+                let result = script.execute(doc, sub_score)?;
+                if result < 0.0 {
+                    return Err(Box::new(EsException::illegal_argument(format!(
+                        "script score function must not produce negative scores, but got: [{}]",
+                        es_data::java_fmt::java_double(result)
+                    ))));
+                }
+                result
+            }
         };
         Ok(match f.weight {
             Some(w) => raw * w as f64,
@@ -548,7 +568,7 @@ impl FunctionScore {
     }
 
     /// FunctionFactorScorer.computeScore
-    fn factor(&self, values: &[LeafValues], in_filter: &dyn Fn(usize, i32) -> bool, doc: i32) -> Result<f64, BoxErr> {
+    fn factor(&self, values: &[LeafValues], in_filter: &dyn Fn(usize, i32) -> bool, doc: i32, sub_score: f32) -> Result<f64, BoxErr> {
         let matching = |i: usize| match self.functions[i].filter {
             Some(f) => in_filter(f, doc),
             None => true,
@@ -559,7 +579,7 @@ impl FunctionScore {
             ScoreMode::First => {
                 for i in 0..n {
                     if matching(i) {
-                        factor = self.score(&self.functions[i], &values[i], doc)?;
+                        factor = self.score(&self.functions[i], &values[i], doc, sub_score)?;
                         break;
                     }
                 }
@@ -568,7 +588,7 @@ impl FunctionScore {
                 let mut max = f64::NEG_INFINITY;
                 for i in 0..n {
                     if matching(i) {
-                        max = java_max(self.score(&self.functions[i], &values[i], doc)?, max);
+                        max = java_max(self.score(&self.functions[i], &values[i], doc, sub_score)?, max);
                     }
                 }
                 if max != f64::NEG_INFINITY {
@@ -579,7 +599,7 @@ impl FunctionScore {
                 let mut min = f64::INFINITY;
                 for i in 0..n {
                     if matching(i) {
-                        min = java_min(self.score(&self.functions[i], &values[i], doc)?, min);
+                        min = java_min(self.score(&self.functions[i], &values[i], doc, sub_score)?, min);
                     }
                 }
                 if min != f64::INFINITY {
@@ -589,7 +609,7 @@ impl FunctionScore {
             ScoreMode::Multiply => {
                 for i in 0..n {
                     if matching(i) {
-                        factor *= self.score(&self.functions[i], &values[i], doc)?;
+                        factor *= self.score(&self.functions[i], &values[i], doc, sub_score)?;
                     }
                 }
             }
@@ -598,7 +618,7 @@ impl FunctionScore {
                 let mut weight_sum = 0.0f64;
                 for i in 0..n {
                     if matching(i) {
-                        total += self.score(&self.functions[i], &values[i], doc)?;
+                        total += self.score(&self.functions[i], &values[i], doc, sub_score)?;
                         weight_sum += self.functions[i].weight() as f64;
                     }
                 }
@@ -613,7 +633,7 @@ impl FunctionScore {
         Ok(factor)
     }
 
-    fn leaf_values(&self, seg: &SegmentHandle) -> Result<Vec<LeafValues>, BoxErr> {
+    fn leaf_values<'a>(&'a self, seg: &'a SegmentHandle) -> Result<Vec<LeafValues<'a>>, BoxErr> {
         self.functions
             .iter()
             .map(|f| {
@@ -636,6 +656,7 @@ impl FunctionScore {
                         None => LeafValues::None,
                     },
                     Function::Decay { field, data, .. } => LeafValues::Doubles(data.doubles(seg, field)?),
+                    Function::Script(script) => LeafValues::Script(script.leaf(seg)),
                 })
             })
             .collect()
@@ -664,7 +685,14 @@ impl EngineFunction for FunctionScore {
         ScoreFunctionRef(Arc::new(FunctionScore { filters: queries, ..self.clone() }))
     }
 
-    fn score_leaf(&self, seg: &mut SegmentHandle, matches: BTreeMap<i32, f32>, query_docs: Vec<Vec<i32>>) -> Result<BTreeMap<i32, f32>, BoxErr> {
+    fn score_leaf(
+        &self,
+        seg: &mut SegmentHandle,
+        matches: BTreeMap<i32, f32>,
+        query_docs: Vec<Vec<i32>>,
+        _boost: f32,
+    ) -> Result<BTreeMap<i32, f32>, BoxErr> {
+        let seg: &SegmentHandle = seg;
         let values = self.leaf_values(seg)?;
         let in_filter = |f: usize, doc: i32| query_docs[f].binary_search(&doc).is_ok();
         let mut out = BTreeMap::new();
@@ -672,7 +700,7 @@ impl EngineFunction for FunctionScore {
             let score = if self.functions.is_empty() {
                 sub_score
             } else {
-                let factor = self.factor(&values, &in_filter, doc)?;
+                let factor = self.factor(&values, &in_filter, doc, sub_score)?;
                 let score = self.combine.combine(sub_score as f64, factor, self.max_boost as f64);
                 if score < 0.0 || score.is_nan() {
                     return Err(Box::new(EsException::illegal_argument(format!(
@@ -841,7 +869,17 @@ fn parse_filter(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<(Query, Op
 fn parse_function(name: &str, v: &Value) -> Result<FunctionSpec, DslError> {
     let Value::Object(o) = v else { unreachable!("an object") };
     match name {
-        "script_score" => Err(unsupported("[function_score] the [script_score] function is not supported yet")),
+        // ScriptScoreFunctionBuilder.fromXContent
+        "script_score" => {
+            let mut script = None;
+            for (k, v) in o {
+                if k != "script" {
+                    return Err(parsing(format!("script_score query does not support [{k}]")));
+                }
+                script = Some(crate::script::parse_script_json(v).map_err(|e| err(crate::script_score::leak_kind(&e.error_type), e.reason))?);
+            }
+            script.map(FunctionSpec::Script).ok_or_else(|| parsing("script_score requires 'script' field"))
+        }
         "random_score" => {
             let mut seed = None;
             let mut field = None;
@@ -1219,6 +1257,15 @@ fn to_function(spec: &FunctionSpec, types: &FieldTypes) -> Result<Function, DslE
             Function::FieldValueFactor { field: field.clone(), factor: *factor, modifier: *modifier, missing: *missing, data }
         }
         FunctionSpec::Decay { curve, field, params, mode } => decay(*curve, field, params, *mode, types)?,
+        FunctionSpec::Script(script) => {
+            let FieldTypes::Mapping(map) = types;
+            let compiled = crate::script_score::compile(NAME, script, map, |cause| {
+                let mut out = EsException::new("query_shard_exception", "script_score: the script could not be loaded", 400);
+                out.caused_by = Some(Box::new(cause));
+                DslError { exception: Some(Box::new(out)), ..err("query_shard_exception", "script_score: the script could not be loaded") }
+            })?;
+            Function::Script(compiled)
+        }
     })
 }
 

@@ -343,15 +343,25 @@ pub trait ScoreFunction: std::fmt::Debug + Send + Sync {
     /// query holding others rewrites them too).
     fn with_queries(&self, queries: Vec<Query>) -> ScoreFunctionRef;
 
+    /// Whether the query keeps its boost: the wrapped query is weighted
+    /// with boost 1 and `score_leaf` is given the boost (a query class
+    /// that scales its own scores, as ScriptScoreQuery does); otherwise
+    /// the boost passes down to the wrapped query.
+    fn keeps_boost(&self) -> bool {
+        false
+    }
+
     /// One leaf's scores: the wrapped query's matches with their scores
     /// (deleted documents included) and the documents of each of
     /// `queries`, giving each match its score; a match left out does not
-    /// match (a minimum score). An error fails the search.
+    /// match (a minimum score). `boost`: the query's boost when it keeps
+    /// it, else 1. An error fails the search.
     fn score_leaf(
         &self,
         seg: &mut crate::reader::SegmentHandle,
         matches: BTreeMap<i32, f32>,
         query_docs: Vec<Vec<i32>>,
+        boost: f32,
     ) -> Result<BTreeMap<i32, f32>, BoxErr>;
 
     /// Query.equals: the same class (`as_any` downcasts the other) and
@@ -874,6 +884,7 @@ fn build_scorers(
         // the wrapped query's weight takes the boost; the function's
         // queries are weighted without scores
         Query::FunctionScore { query, function } => {
+            let boost = if function.0.keeps_boost() { 1.0 } else { boost };
             build_scorers(reader, query, sim, boost, out)?;
             for sub in function.0.queries() {
                 build_scorers(reader, &sub, sim, 1.0, out)?;
@@ -1018,7 +1029,10 @@ fn has_scorer(
         Query::Boost { query, boost: b } => has_scorer(seg, query, scorers, b * boost, None)?,
         Query::ConstantScore(inner) => has_scorer(seg, inner, scorers, 1.0, None)?,
         // a FilterScorer: the wrapped query's scorer
-        Query::FunctionScore { query, .. } => has_scorer(seg, query, scorers, boost, None)?,
+        Query::FunctionScore { query, function } => {
+            let boost = if function.0.keeps_boost() { 1.0 } else { boost };
+            has_scorer(seg, query, scorers, boost, None)?
+        }
         // DisjunctionMaxWeight: the disjuncts' scorers, none without one
         Query::DisMax { disjuncts, .. } => {
             let mut any = false;
@@ -1253,7 +1267,8 @@ fn eval_leaf(
             .unwrap_or_default()),
         Query::Boost { query, boost: b } => eval_leaf(seg, query, scorers, b * boost),
         Query::FunctionScore { query, function } => {
-            let matches = eval_leaf(seg, query, scorers, boost)?;
+            let (inner, own) = if function.0.keeps_boost() { (1.0, boost) } else { (boost, 1.0) };
+            let matches = eval_leaf(seg, query, scorers, inner)?;
             if matches.is_empty() {
                 return Ok(matches);
             }
@@ -1261,7 +1276,7 @@ fn eval_leaf(
             for sub in function.0.queries() {
                 query_docs.push(eval_leaf(seg, &sub, scorers, 1.0)?.into_keys().collect());
             }
-            function.0.score_leaf(seg, matches, query_docs)
+            function.0.score_leaf(seg, matches, query_docs, own)
         }
         Query::DisMax { disjuncts, tie_breaker } => {
             // DisjunctionMaxScorer.score: the disjuncts on the doc in turn;

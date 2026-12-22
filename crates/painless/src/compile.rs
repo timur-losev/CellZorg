@@ -1,0 +1,1029 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under modules/lang-painless/src/main/java/org/elasticsearch/painless/:
+//   phase/DefaultSemanticAnalysisPhase.java (the checks and types of each
+//     node: symbols, constants, operators, casts, calls, shortcuts,
+//     declarations, control flow and the last statement's implicit
+//     return)
+//   phase/DefaultUserTreeToIRTreePhase.java (the casts and dynamic nodes
+//     the IR gets)
+//   symbol/SemanticScope.java (variables and their scopes)
+//   node/{ENumeric,EDecimal}.java semantics (constants and their limits)
+//
+// The semantic analysis: the user tree checked and typed into the IR the
+// interpreter runs. Each node keeps the source offset Painless writes as
+// its debug line (DefaultIRTreeToASMBytesPhase.writeDebugInfo), which the
+// interpreter tracks to locate a runtime error. JVM artifact: bytecode
+// generation and invokedynamic call sites, replaced by the IR and the
+// interpreter's dynamic dispatch on def values. Lambdas, function
+// references, regexes, arrays, try/catch and throw are refused as not
+// supported yet.
+
+use std::sync::Arc;
+
+use crate::ast::{self, Expr, Op, Stmt, TypeName};
+use crate::error::CompileError;
+use crate::lookup::{self, Sig};
+use crate::types::{self, legal_cast, promote_add, promote_conditional, promote_equality, promote_numeric, promote_unary, promote_xor, Prim, Ty};
+use crate::value::Value;
+
+/// What a script context declares: its return type, the variables it
+/// provides, and the functions it imports (static_import bindings)
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    pub return_type: Option<Ty>,
+    pub globals: Vec<(String, Ty)>,
+    pub bindings: Vec<(String, Sig)>,
+}
+
+/// A constant of the IR
+#[derive(Clone, Debug, PartialEq)]
+pub enum Const {
+    Null,
+    Bool(bool),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    Char(u16),
+    Str(Arc<str>),
+}
+
+impl Const {
+    pub fn value(&self) -> Value {
+        match self {
+            Const::Null => Value::Null,
+            Const::Bool(b) => Value::Bool(*b),
+            Const::Int(v) => Value::Int(*v),
+            Const::Long(v) => Value::Long(*v),
+            Const::Float(v) => Value::Float(*v),
+            Const::Double(v) => Value::Double(*v),
+            Const::Char(v) => Value::Char(*v),
+            Const::Str(s) => Value::Str(s.clone()),
+        }
+    }
+}
+
+/// How a comparison compares
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CompKind {
+    /// numbers of the promoted primitive
+    Prim(Prim),
+    Bool,
+    /// Object.equals on references (== and !=), ordering on def
+    Object,
+    /// === and !==
+    Reference,
+    Def,
+}
+
+/// Where an assignment stores
+#[derive(Clone, Debug)]
+pub enum Target {
+    Local(usize),
+    /// a def receiver's field (setter, map put, list set)
+    DotDef(Box<E>, String),
+    /// a map or list receiver's brace store, or a def one's
+    Brace(Box<E>, Box<E>),
+}
+
+#[derive(Clone, Debug)]
+pub enum E {
+    Const(Const),
+    Local(usize),
+    Global(usize),
+    Cast { at: usize, expr: Box<E>, to: Ty, explicit: bool },
+    /// arithmetic/bitwise on a promoted primitive (None: def)
+    Binary { at: usize, op: Op, left: Box<E>, right: Box<E>, promoted: Option<Prim> },
+    Concat { at: usize, left: Box<E>, right: Box<E> },
+    Comp { at: usize, op: Op, left: Box<E>, right: Box<E>, kind: CompKind },
+    And { at: usize, left: Box<E>, right: Box<E> },
+    Or { at: usize, left: Box<E>, right: Box<E> },
+    Not { at: usize, expr: Box<E> },
+    Neg { at: usize, expr: Box<E>, promoted: Option<Prim> },
+    BwNot { at: usize, expr: Box<E>, promoted: Option<Prim> },
+    Plus { at: usize, expr: Box<E>, promoted: Option<Prim> },
+    Conditional { at: usize, cond: Box<E>, then: Box<E>, otherwise: Box<E> },
+    Elvis { at: usize, left: Box<E>, right: Box<E> },
+    ListInit { at: usize, values: Vec<E> },
+    MapInit { at: usize, keys: Vec<E>, values: Vec<E> },
+    NewObj { at: usize, class: String },
+    Static { at: usize, class: String, name: String, args: Vec<E> },
+    /// a method on a receiver (dispatched on the value's class)
+    Virtual { at: usize, recv: Box<E>, name: String, args: Vec<E>, null_safe: bool },
+    Binding { at: usize, index: usize, args: Vec<E> },
+    Function { at: usize, index: usize, args: Vec<E> },
+    /// a def receiver's field: getter, map get or list index
+    DotDef { at: usize, recv: Box<E>, name: String, null_safe: bool },
+    /// a map or list (or def) receiver's [index]
+    Brace { at: usize, recv: Box<E>, index: Box<E> },
+    Instanceof { at: usize, expr: Box<E>, class: Ty },
+    /// an assignment; `op` a compound operator (with its promotion and
+    /// whether it concatenates), `read` whether its value is used, `post`
+    /// whether that value is the one before (x++)
+    Assign { at: usize, target: Target, value: Box<E>, op: Option<(Op, Option<Prim>, bool)>, store: Ty, read: bool, post: bool },
+}
+
+#[derive(Clone, Debug)]
+pub enum S {
+    Expr { at: usize, expr: E },
+    Decl { at: usize, slot: usize, value: Option<E>, ty: Ty },
+    If { at: usize, cond: E, then: Vec<S>, otherwise: Option<Vec<S>> },
+    While { at: usize, cond: E, body: Vec<S> },
+    Do { at: usize, body: Vec<S>, cond: E },
+    For { at: usize, init: Option<Box<S>>, cond: Option<E>, after: Option<E>, body: Vec<S> },
+    /// for each over an Iterable (def: a list or a map's keys)
+    Each { at: usize, slot: usize, ty: Ty, iterable: E, body: Vec<S> },
+    Return { at: usize, value: Option<E> },
+    Break,
+    Continue,
+}
+
+pub struct FnIr {
+    pub name: String,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub locals: usize,
+    pub body: Vec<S>,
+}
+
+pub struct Program {
+    pub functions: Vec<FnIr>,
+    pub main: FnIr,
+    /// statement offsets (the runtime snippet's boundaries), ascending
+    pub statements: Vec<usize>,
+    /// the context globals the script reads
+    pub reads_global: Vec<bool>,
+}
+
+type R<T> = Result<T, CompileError>;
+
+struct Var {
+    name: String,
+    ty: Ty,
+    slot: usize,
+    read_only: bool,
+}
+
+struct Cx<'c> {
+    ctx: &'c Context,
+    functions: Vec<(String, Vec<Ty>, Ty)>,
+    vars: Vec<Var>,
+    marks: Vec<usize>,
+    next_slot: usize,
+    max_slot: usize,
+    ret: Ty,
+    statements: Vec<usize>,
+    reads_global: Vec<bool>,
+    loop_depth: usize,
+}
+
+fn no_host(_: &str) -> Vec<String> {
+    Vec::new()
+}
+
+fn cce(at: usize, message: String) -> CompileError {
+    CompileError::at(at, "class_cast_exception", message)
+}
+
+pub fn compile(source: &ast::Source, ctx: &Context) -> R<Program> {
+    let mut cx = Cx {
+        ctx,
+        functions: Vec::new(),
+        vars: Vec::new(),
+        marks: Vec::new(),
+        next_slot: 0,
+        max_slot: 0,
+        ret: Ty::Void,
+        statements: Vec::new(),
+        reads_global: vec![false; ctx.globals.len()],
+        loop_depth: 0,
+    };
+    // SClass: the function headers first, so calls may come before
+    for f in &source.functions {
+        let ret = cx.resolve_type(&f.ret)?;
+        let params = f.params.iter().map(|(t, _)| cx.resolve_type(t)).collect::<R<Vec<_>>>()?;
+        cx.functions.push((f.name.clone(), params, ret));
+    }
+    let mut functions = Vec::new();
+    for (i, f) in source.functions.iter().enumerate() {
+        let (_, params, ret) = cx.functions[i].clone();
+        cx.begin_function(ret.clone());
+        for ((_, name), ty) in f.params.iter().zip(params.iter()) {
+            cx.define(f.at, name, ty.clone(), false)?;
+        }
+        if f.body.statements.is_empty() {
+            return Err(CompileError::iae(
+                f.at,
+                format!("invalid function definition: found no statements for function [{}] with [{}] parameters", f.name, params.len()),
+            ));
+        }
+        let (body, escape) = cx.block(&f.body.statements, true)?;
+        if !escape && ret != Ty::Void {
+            return Err(CompileError::iae(
+                f.at,
+                format!(
+                    "invalid function definition: not all paths provide a return value for function [{}] with [{}] parameters",
+                    f.name,
+                    params.len()
+                ),
+            ));
+        }
+        functions.push(FnIr { name: f.name.clone(), params, ret, locals: cx.max_slot, body });
+    }
+    // execute: the loose statements, the context's return type
+    let ret = ctx.return_type.clone().unwrap_or(Ty::Def);
+    cx.begin_function(ret.clone());
+    if source.statements.is_empty() {
+        return Err(CompileError::iae(source.at, "invalid function definition: found no statements for function [execute] with [0] parameters"));
+    }
+    let (body, _) = cx.block(&source.statements, true)?;
+    let main = FnIr { name: "execute".into(), params: vec![], ret, locals: cx.max_slot, body };
+    let mut statements = cx.statements;
+    statements.sort_unstable();
+    statements.dedup();
+    Ok(Program { functions, main, statements, reads_global: cx.reads_global })
+}
+
+impl Cx<'_> {
+    fn begin_function(&mut self, ret: Ty) {
+        self.vars.clear();
+        self.marks.clear();
+        self.next_slot = 0;
+        self.max_slot = 0;
+        self.ret = ret;
+    }
+
+    fn push_scope(&mut self) {
+        self.marks.push(self.vars.len());
+    }
+
+    fn pop_scope(&mut self) {
+        let mark = self.marks.pop().unwrap_or(0);
+        self.vars.truncate(mark);
+        self.next_slot = self.vars.last().map_or(0, |v| v.slot + 1);
+    }
+
+    /// SemanticScope.defineVariable
+    fn define(&mut self, at: usize, name: &str, ty: Ty, read_only: bool) -> R<usize> {
+        if self.vars.iter().any(|v| v.name == name) || self.ctx.globals.iter().any(|(g, _)| g == name) {
+            return Err(CompileError::iae(at, format!("variable [{name}] is already defined")));
+        }
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        self.max_slot = self.max_slot.max(self.next_slot);
+        self.vars.push(Var { name: name.to_string(), ty, slot, read_only });
+        Ok(slot)
+    }
+
+    /// A declared type: def, a primitive, or a class this implementation
+    /// knows
+    fn resolve_type(&self, t: &TypeName) -> R<Ty> {
+        if t.dims > 0 {
+            return Err(CompileError::unsupported(t.at, "an array type"));
+        }
+        self.type_by_name(&t.name).ok_or_else(|| CompileError::iae(t.at, format!("cannot resolve type [{}]", t.canonical())))
+    }
+
+    fn type_by_name(&self, name: &str) -> Option<Ty> {
+        match name {
+            "def" => Some(Ty::Def),
+            "void" => Some(Ty::Void),
+            _ => Prim::from_name(name).map(Ty::Prim).or_else(|| lookup::resolve_class(name).map(Ty::class)),
+        }
+    }
+
+    /// decorateWithCast: the value cast to the target where it differs
+    fn cast(&self, at: usize, e: E, from: &Ty, to: &Ty, explicit: bool, internal: bool) -> R<E> {
+        if from == to || *to == Ty::Void {
+            return Ok(e);
+        }
+        if let E::Const(Const::Null) = e {
+            if let Ty::Prim(p) = to {
+                return Err(CompileError::iae(at, format!("Cannot cast null to a primitive type [{}].", p.name())));
+            }
+            return Ok(e);
+        }
+        legal_cast(from, to, explicit, internal, &no_host).map_err(|m| cce(at, m))?;
+        // a cast to def or to a supertype changes no value, but its node
+        // still writes its debug line (a later error's offset)
+        Ok(E::Cast { at, expr: Box::new(e), to: to.clone(), explicit })
+    }
+
+    /// A block of statements in its own scope; whether it always escapes
+    /// (returns) — the last statement of the script or a function
+    /// returns its value when it is an expression (LastSource)
+    fn block(&mut self, statements: &[Stmt], last_source: bool) -> R<(Vec<S>, bool)> {
+        self.push_scope();
+        let mut out = Vec::with_capacity(statements.len());
+        let mut escape = false;
+        for (i, s) in statements.iter().enumerate() {
+            if escape {
+                return Err(CompileError::iae(s.at(), "invalid block: unreachable statement"));
+            }
+            let last = last_source && i + 1 == statements.len();
+            let (ir, esc) = self.statement(s, last)?;
+            out.push(ir);
+            escape = esc;
+        }
+        self.pop_scope();
+        Ok((out, escape))
+    }
+
+    fn sub_block(&mut self, b: &ast::Block, last_source: bool) -> R<(Vec<S>, bool)> {
+        if b.statements.is_empty() {
+            return Err(CompileError::iae(b.at, "invalid block: found no statements"));
+        }
+        self.block(&b.statements, last_source)
+    }
+
+    fn condition(&mut self, e: &Expr) -> R<E> {
+        let (ir, ty) = self.expr(e, true)?;
+        self.cast(e.at(), ir, &ty, &Ty::Prim(Prim::Boolean), false, false)
+    }
+
+    fn loop_body(&mut self, b: Option<&ast::Block>) -> R<Vec<S>> {
+        self.loop_depth += 1;
+        let body = match b {
+            Some(b) => self.sub_block(b, false)?.0,
+            None => Vec::new(),
+        };
+        self.loop_depth -= 1;
+        Ok(body)
+    }
+
+    fn statement(&mut self, s: &Stmt, last: bool) -> R<(S, bool)> {
+        self.statements.push(s.at());
+        Ok(match s {
+            Stmt::Expr { at, expr } => {
+                let returns = last && self.ret != Ty::Void;
+                let (ir, ty) = self.expr(expr, returns)?;
+                if returns && ty != Ty::Void {
+                    let ret = self.ret.clone();
+                    let value = self.cast(expr.at(), ir, &ty, &ret, false, true)?;
+                    (S::Return { at: *at, value: Some(value) }, true)
+                } else {
+                    (S::Expr { at: *at, expr: ir }, false)
+                }
+            }
+            Stmt::Decl { ty, vars, .. } => {
+                let t = self.resolve_type(ty).map_err(|e| {
+                    CompileError::iae(e.offset, format!("invalid declaration: cannot resolve type [{}]", ty.canonical()))
+                })?;
+                if t == Ty::Void {
+                    return Err(CompileError::iae(ty.at, "invalid declaration: type [void] cannot be a variable"));
+                }
+                let mut decls = Vec::new();
+                for v in vars {
+                    self.statements.push(v.at);
+                    let value = match &v.value {
+                        Some(e) => {
+                            let (ir, vt) = self.expr(e, true)?;
+                            Some(self.cast(e.at(), ir, &vt, &t, false, false)?)
+                        }
+                        None => None,
+                    };
+                    let slot = self.define(v.at, &v.name, t.clone(), false)?;
+                    decls.push(S::Decl { at: v.at, slot, value, ty: t.clone() });
+                }
+                // SDeclBlock: one declaration per variable
+                if decls.len() == 1 {
+                    (decls.pop().expect("one"), false)
+                } else {
+                    let at = s.at();
+                    (S::If { at, cond: E::Const(Const::Bool(true)), then: decls, otherwise: None }, false)
+                }
+            }
+            Stmt::Return { at, value } => {
+                let value = match value {
+                    None => {
+                        if self.ret != Ty::Void {
+                            return Err(cce(*at, format!("cannot cast from [{}] to [void]", self.ret.canonical())));
+                        }
+                        None
+                    }
+                    Some(e) => {
+                        let (ir, ty) = self.expr(e, true)?;
+                        let ret = self.ret.clone();
+                        Some(self.cast(e.at(), ir, &ty, &ret, false, true)?)
+                    }
+                };
+                (S::Return { at: *at, value }, true)
+            }
+            Stmt::If { at, cond, then, otherwise } => {
+                let c = self.condition(cond)?;
+                let (t, te) = self.sub_block(then, last)?;
+                let (o, oe) = match otherwise {
+                    Some(b) => {
+                        let (o, oe) = self.sub_block(b, last)?;
+                        (Some(o), oe)
+                    }
+                    None => (None, false),
+                };
+                (S::If { at: *at, cond: c, then: t, otherwise: o }, te && oe)
+            }
+            Stmt::While { at, cond, body } => {
+                let c = self.condition(cond)?;
+                let body = self.loop_body(body.as_ref())?;
+                (S::While { at: *at, cond: c, body }, false)
+            }
+            Stmt::Do { at, body, cond } => {
+                let body = self.loop_body(Some(body))?;
+                let c = self.condition(cond)?;
+                (S::Do { at: *at, body, cond: c }, false)
+            }
+            Stmt::For { at, init, cond, after, body } => {
+                self.push_scope();
+                let init = match init {
+                    Some(i) => Some(Box::new(self.statement(i, false)?.0)),
+                    None => None,
+                };
+                let cond = cond.as_ref().map(|c| self.condition(c)).transpose()?;
+                let after = after.as_ref().map(|a| self.expr(a, false).map(|(e, _)| e)).transpose()?;
+                let body = self.loop_body(body.as_ref())?;
+                self.pop_scope();
+                (S::For { at: *at, init, cond, after, body }, false)
+            }
+            Stmt::Each { at, ty, name, iterable, body } => {
+                let t = self.resolve_type(ty)?;
+                self.each(*at, t, name, iterable, body)?
+            }
+            Stmt::InEach { at, name, iterable, body } => self.each(*at, Ty::Def, name, iterable, body)?,
+            Stmt::Break { at } | Stmt::Continue { at } => {
+                if self.loop_depth == 0 {
+                    let what = if matches!(s, Stmt::Break { .. }) { "break" } else { "continue" };
+                    return Err(CompileError::iae(*at, format!("invalid {what} statement: not inside a loop")));
+                }
+                (if matches!(s, Stmt::Break { .. }) { S::Break } else { S::Continue }, false)
+            }
+            Stmt::Try { at, .. } => return Err(CompileError::unsupported(*at, "a try statement")),
+            Stmt::Throw { at, .. } => return Err(CompileError::unsupported(*at, "a throw statement")),
+        })
+    }
+
+    fn each(&mut self, at: usize, t: Ty, name: &str, iterable: &Expr, body: &ast::Block) -> R<(S, bool)> {
+        let (it, it_ty) = self.expr(iterable, true)?;
+        match &it_ty {
+            Ty::Def => {}
+            Ty::Class(c) if types::assignable(types::ITERABLE, c, &no_host) => {}
+            other => {
+                return Err(CompileError::iae(iterable.at(), format!("cannot iterate over type [{}]", other.canonical())));
+            }
+        }
+        self.push_scope();
+        let slot = self.define(at, name, t.clone(), true)?;
+        let body = self.loop_body(Some(body))?;
+        self.pop_scope();
+        Ok((S::Each { at, slot, ty: t, iterable: it, body }, false))
+    }
+
+    /// "not a statement" when an expression's value is unused
+    fn not_a_statement(at: usize, what: String) -> CompileError {
+        CompileError::iae(at, format!("not a statement: {what}"))
+    }
+
+    /// The expression's IR and its type; `read`: whether its value is used
+    fn expr(&mut self, e: &Expr, read: bool) -> R<(E, Ty)> {
+        let at = e.at();
+        match e {
+            Expr::Numeric { text, radix, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("numeric constant [{text}] not used")));
+                }
+                Ok(numeric(at, text, *radix)?)
+            }
+            Expr::Decimal { text, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("decimal constant [{text}] not used")));
+                }
+                Ok(decimal(at, text)?)
+            }
+            Expr::Str { value, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("string constant [{value}] not used")));
+                }
+                Ok((E::Const(Const::Str(Arc::from(value.as_str()))), Ty::class(types::STRING)))
+            }
+            Expr::Bool { value, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("boolean constant [{value}] not used")));
+                }
+                Ok((E::Const(Const::Bool(*value)), Ty::Prim(Prim::Boolean)))
+            }
+            Expr::Null { .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, "null constant [null] not used".into()));
+                }
+                Ok((E::Const(Const::Null), Ty::class(types::OBJECT)))
+            }
+            Expr::Symbol { name, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("symbol [{name}] not used")));
+                }
+                self.symbol(at, name)
+            }
+            Expr::Unary { op, expr, .. } => self.unary(at, *op, expr, read),
+            Expr::Binary { op, left, right, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("result not used from {} operation [{}]", op.name(), op.symbol())));
+                }
+                self.binary(at, *op, left, right)
+            }
+            Expr::Comp { op, left, right, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("result not used from {} operation [{}]", op.name(), op.symbol())));
+                }
+                self.comp(at, *op, left, right)
+            }
+            Expr::BoolComp { op, left, right, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("result not used from {} operation [{}]", op.name(), op.symbol())));
+                }
+                let l = self.condition(left)?;
+                let r = self.condition(right)?;
+                let (l, r) = (Box::new(l), Box::new(r));
+                Ok((if *op == Op::And { E::And { at, left: l, right: r } } else { E::Or { at, left: l, right: r } }, Ty::Prim(Prim::Boolean)))
+            }
+            Expr::Conditional { cond, then, otherwise, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, "result not used from conditional operation [?:]".into()));
+                }
+                let c = self.condition(cond)?;
+                let (t, tt) = self.expr(then, true)?;
+                let (o, ot) = self.expr(otherwise, true)?;
+                let Some(ty) = promote_conditional(&tt, &ot) else {
+                    return Err(cce(
+                        at,
+                        format!("cannot apply the conditional operator [?:] to the types [{}] and [{}]", tt.canonical(), ot.canonical()),
+                    ));
+                };
+                let t = self.cast(then.at(), t, &tt, &ty, false, false)?;
+                let o = self.cast(otherwise.at(), o, &ot, &ty, false, false)?;
+                Ok((E::Conditional { at, cond: Box::new(c), then: Box::new(t), otherwise: Box::new(o) }, ty))
+            }
+            Expr::Elvis { left, right, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, "result not used from elvis operation [?:]".into()));
+                }
+                let (l, lt) = self.expr(left, true)?;
+                if lt.is_prim() {
+                    return Err(CompileError::iae(at, "Elvis operator cannot be used on primitives"));
+                }
+                let (r, rt) = self.expr(right, true)?;
+                let ty = promote_conditional(&lt, &rt).unwrap_or(Ty::class(types::OBJECT));
+                let l = self.cast(left.at(), l, &lt, &ty, false, false)?;
+                let r = self.cast(right.at(), r, &rt, &ty, false, false)?;
+                Ok((E::Elvis { at, left: Box::new(l), right: Box::new(r) }, ty))
+            }
+            Expr::Cast { ty, expr, .. } => {
+                let t = self.resolve_type(ty)?;
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("result not used from explicit cast with target type [{}]", t.canonical())));
+                }
+                let (ir, from) = self.expr(expr, true)?;
+                let ir = self.cast(at, ir, &from, &t, true, false)?;
+                Ok((ir, t))
+            }
+            Expr::Instanceof { expr, ty, .. } => {
+                let t = self.resolve_type(ty)?;
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("result not used from instanceof with target type [{}]", t.canonical())));
+                }
+                let (ir, _) = self.expr(expr, true)?;
+                Ok((E::Instanceof { at, expr: Box::new(ir), class: t }, Ty::Prim(Prim::Boolean)))
+            }
+            Expr::ListInit { values, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, "result not used from list initializer".into()));
+                }
+                let values = values.iter().map(|v| self.expr(v, true).map(|(e, _)| e)).collect::<R<Vec<_>>>()?;
+                Ok((E::ListInit { at, values }, Ty::class(types::ARRAY_LIST)))
+            }
+            Expr::MapInit { keys, values, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, "result not used from map initializer".into()));
+                }
+                let keys = keys.iter().map(|v| self.expr(v, true).map(|(e, _)| e)).collect::<R<Vec<_>>>()?;
+                let values = values.iter().map(|v| self.expr(v, true).map(|(e, _)| e)).collect::<R<Vec<_>>>()?;
+                Ok((E::MapInit { at, keys, values }, Ty::class(types::HASH_MAP)))
+            }
+            Expr::NewObj { ty, args, .. } => {
+                let Some(class) = lookup::resolve_class(ty) else {
+                    return Err(CompileError::iae(at, format!("cannot resolve type [{ty}]")));
+                };
+                if lookup::constructor(class, args.len()).is_none() {
+                    return Err(CompileError::unsupported(at, &format!("constructor [{}, <init>/{}]", class, args.len())));
+                }
+                Ok((E::NewObj { at, class: class.to_string() }, Ty::class(class)))
+            }
+            Expr::CallLocal { name, args, .. } => self.call_local(at, name, args),
+            Expr::Call { prefix, name, args, null_safe, .. } => self.call(at, prefix, name, args, *null_safe),
+            Expr::Dot { prefix, name, null_safe, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("result not used from field access [{name}]")));
+                }
+                self.dot(at, prefix, name, *null_safe)
+            }
+            Expr::Brace { prefix, index, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, "result not used from brace access".into()));
+                }
+                self.brace(at, prefix, index)
+            }
+            Expr::Assign { lhs, rhs, post, op, .. } => self.assign(at, lhs, rhs, *post, *op, read),
+            Expr::Regex { .. } => Err(CompileError::unsupported(at, "a regex")),
+            Expr::NewArray { .. } => Err(CompileError::unsupported(at, "an array")),
+            Expr::Lambda { .. } => Err(CompileError::unsupported(at, "a lambda")),
+            Expr::FunctionRef { .. } => Err(CompileError::unsupported(at, "a function reference")),
+        }
+    }
+
+    fn symbol(&mut self, at: usize, name: &str) -> R<(E, Ty)> {
+        if let Some(v) = self.vars.iter().rev().find(|v| v.name == name) {
+            return Ok((E::Local(v.slot), v.ty.clone()));
+        }
+        if let Some(i) = self.ctx.globals.iter().position(|(g, _)| g == name) {
+            self.reads_global[i] = true;
+            return Ok((E::Global(i), self.ctx.globals[i].1.clone()));
+        }
+        if self.type_by_name(name).is_some() {
+            return Err(CompileError::iae(at, format!("value required: instead found unexpected type [{}]", self.type_by_name(name).map(|t| t.canonical()).unwrap_or_default())));
+        }
+        Err(CompileError::iae(at, format!("cannot resolve symbol [{name}]")))
+    }
+
+    fn unary(&mut self, at: usize, op: Op, expr: &Expr, read: bool) -> R<(E, Ty)> {
+        // a negated constant is a constant (EUnary on ENumeric / EDecimal)
+        if op == Op::Sub {
+            match expr {
+                Expr::Numeric { text, radix, .. } => return numeric(at, &format!("-{text}"), *radix),
+                Expr::Decimal { text, .. } => return decimal(at, &format!("-{text}")),
+                _ => {}
+            }
+        }
+        if !read {
+            return Err(Self::not_a_statement(at, format!("result not used from {} operation [{}]", op.name(), op.symbol())));
+        }
+        if op == Op::Not {
+            let c = self.condition(expr)?;
+            return Ok((E::Not { at, expr: Box::new(c) }, Ty::Prim(Prim::Boolean)));
+        }
+        let (ir, ty) = self.expr(expr, true)?;
+        let promoted = promote_unary(&ty, op != Op::BwNot).ok_or_else(|| {
+            cce(at, format!("cannot apply the {} operator [{}] to the type [{}]", op.name(), op.symbol(), ty.canonical()))
+        })?;
+        let ir = self.cast(expr.at(), ir, &ty, &promoted, false, false)?;
+        let p = promoted.prim();
+        let b = Box::new(ir);
+        Ok((
+            match op {
+                Op::Sub => E::Neg { at, expr: b, promoted: p },
+                Op::BwNot => E::BwNot { at, expr: b, promoted: p },
+                _ => E::Plus { at, expr: b, promoted: p },
+            },
+            promoted,
+        ))
+    }
+
+    /// the promoted type of a binary operator, else its error
+    fn binary_type(at: usize, op: Op, lt: &Ty, rt: &Ty) -> R<(Ty, Option<Ty>)> {
+        let mut shift = None;
+        let ty = match op {
+            Op::Mul | Op::Div | Op::Rem | Op::Sub => promote_numeric(lt, rt, true),
+            Op::Add => promote_add(lt, rt),
+            Op::Lsh | Op::Rsh | Op::Ush => {
+                let t = promote_unary(lt, false);
+                shift = promote_unary(rt, false);
+                if shift.is_none() {
+                    None
+                } else {
+                    t
+                }
+            }
+            Op::BwOr | Op::BwAnd => promote_numeric(lt, rt, false),
+            Op::Xor => promote_xor(lt, rt),
+            _ => None,
+        };
+        let ty = ty.ok_or_else(|| {
+            cce(at, format!("cannot apply the {} operator [{}] to the types [{}] and [{}]", op.name(), op.symbol(), lt.canonical(), rt.canonical()))
+        })?;
+        Ok((ty, shift))
+    }
+
+    fn binary(&mut self, at: usize, op: Op, left: &Expr, right: &Expr) -> R<(E, Ty)> {
+        if matches!(op, Op::Find | Op::Match) {
+            return Err(CompileError::unsupported(at, "a regex"));
+        }
+        let (l, lt) = self.expr(left, true)?;
+        let (r, rt) = self.expr(right, true)?;
+        let (ty, shift) = Self::binary_type(at, op, &lt, &rt)?;
+        if op == Op::Add && ty.is_string() {
+            return Ok((E::Concat { at, left: Box::new(l), right: Box::new(r) }, ty));
+        }
+        if ty == Ty::Def || shift == Some(Ty::Def) {
+            return Ok((E::Binary { at, op, left: Box::new(l), right: Box::new(r), promoted: None }, Ty::Def));
+        }
+        let l = self.cast(left.at(), l, &lt, &ty, false, false)?;
+        let r = match shift {
+            Some(Ty::Prim(Prim::Long)) => self.cast(right.at(), r, &rt, &Ty::Prim(Prim::Int), true, false)?,
+            Some(s) => self.cast(right.at(), r, &rt, &s, false, false)?,
+            None => self.cast(right.at(), r, &rt, &ty, false, false)?,
+        };
+        Ok((E::Binary { at, op, left: Box::new(l), right: Box::new(r), promoted: ty.prim() }, ty))
+    }
+
+    fn comp(&mut self, at: usize, op: Op, left: &Expr, right: &Expr) -> R<(E, Ty)> {
+        let (l, lt) = self.expr(left, true)?;
+        let (r, rt) = self.expr(right, true)?;
+        if matches!((&l, &r), (E::Const(Const::Null), E::Const(Const::Null))) {
+            return Err(CompileError::iae(at, "extraneous comparison of [null] constants"));
+        }
+        let equality = matches!(op, Op::Eq | Op::Ne | Op::Eqr | Op::Ner);
+        let ty = if equality {
+            if matches!(op, Op::Eqr | Op::Ner) {
+                // promoteReference
+                if lt.is_prim() && rt.is_prim() { promote_equality(&lt, &rt) } else { Some(Ty::class(types::OBJECT)) }
+            } else {
+                promote_equality(&lt, &rt)
+            }
+        } else {
+            promote_numeric(&lt, &rt, true)
+        };
+        let ty = ty.ok_or_else(|| {
+            cce(at, format!("cannot apply the {} operator [{}] to the types [{}] and [{}]", op.name(), op.symbol(), lt.canonical(), rt.canonical()))
+        })?;
+        let kind = match &ty {
+            Ty::Def => CompKind::Def,
+            Ty::Prim(Prim::Boolean) => CompKind::Bool,
+            Ty::Prim(p) => CompKind::Prim(*p),
+            _ if matches!(op, Op::Eqr | Op::Ner) => CompKind::Reference,
+            _ => CompKind::Object,
+        };
+        let (l, r) = if matches!(kind, CompKind::Def) {
+            (l, r)
+        } else {
+            (self.cast(left.at(), l, &lt, &ty, false, false)?, self.cast(right.at(), r, &rt, &ty, false, false)?)
+        };
+        Ok((E::Comp { at, op, left: Box::new(l), right: Box::new(r), kind }, Ty::Prim(Prim::Boolean)))
+    }
+
+    /// arguments cast to the parameter types (internal casts)
+    fn args(&mut self, args: &[Expr], params: &[Ty]) -> R<Vec<E>> {
+        args.iter()
+            .zip(params.iter())
+            .map(|(a, p)| {
+                let (ir, ty) = self.expr(a, true)?;
+                if ty == Ty::Void {
+                    return Err(CompileError::iae(a.at(), "Argument(s) cannot be of [void] type when calling method"));
+                }
+                self.cast(a.at(), ir, &ty, p, false, true)
+            })
+            .collect()
+    }
+
+    fn def_args(&mut self, args: &[Expr]) -> R<Vec<E>> {
+        args.iter().map(|a| self.expr(a, true).map(|(e, _)| e)).collect()
+    }
+
+    fn call_local(&mut self, at: usize, name: &str, args: &[Expr]) -> R<(E, Ty)> {
+        if let Some(index) = self.functions.iter().position(|(n, p, _)| n == name && p.len() == args.len()) {
+            let (_, params, ret) = self.functions[index].clone();
+            let args = self.args(args, &params)?;
+            return Ok((E::Function { at, index, args }, ret));
+        }
+        if let Some(index) = self.ctx.bindings.iter().position(|(n, s)| n == name && s.params.len() == args.len()) {
+            let sig = self.ctx.bindings[index].1.clone();
+            let args = self.args(args, &sig.params)?;
+            return Ok((E::Binding { at, index, args }, sig.ret));
+        }
+        Err(CompileError::iae(at, format!("Unknown call [{name}] with [{}] arguments.", args.len())))
+    }
+
+    /// A prefix naming a static type (a class symbol that is no variable)
+    fn static_prefix(&self, prefix: &Expr) -> Option<String> {
+        match prefix {
+            Expr::Symbol { name, .. } if !self.vars.iter().any(|v| &v.name == name) && !self.ctx.globals.iter().any(|(g, _)| g == name) => {
+                lookup::resolve_class(name).map(str::to_string)
+            }
+            _ => None,
+        }
+    }
+
+    fn call(&mut self, at: usize, prefix: &Expr, name: &str, args: &[Expr], null_safe: bool) -> R<(E, Ty)> {
+        if let Some(class) = self.static_prefix(prefix) {
+            let Some(sig) = lookup::static_method(&class, name, args.len()) else {
+                return Err(CompileError::unsupported(at, &format!("static method [{class}, {name}/{}]", args.len())));
+            };
+            let args = self.args(args, &sig.params)?;
+            return Ok((E::Static { at, class, name: name.to_string(), args }, sig.ret));
+        }
+        let (recv, rt) = self.expr(prefix, true)?;
+        match &rt {
+            Ty::Def => {
+                let args = self.def_args(args)?;
+                Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe }, Ty::Def))
+            }
+            Ty::Prim(p) => Err(CompileError::iae(at, format!("cannot call a method on a primitive type [{}]", p.name()))),
+            Ty::Void => Err(CompileError::iae(at, "cannot call a method on [void]")),
+            Ty::Class(c) => {
+                let Some(sig) = lookup::instance_method(c, name, args.len()) else {
+                    return Err(CompileError::unsupported(at, &format!("method [{c}, {name}/{}]", args.len())));
+                };
+                let args = self.args(args, &sig.params)?;
+                let ret = if null_safe && sig.ret.is_prim() { Ty::class(sig.ret.prim().expect("prim").boxed()) } else { sig.ret };
+                Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe }, ret))
+            }
+        }
+    }
+
+    fn dot(&mut self, at: usize, prefix: &Expr, name: &str, null_safe: bool) -> R<(E, Ty)> {
+        if let Some(class) = self.static_prefix(prefix) {
+            let Some((ty, value)) = lookup::static_field(&class, name) else {
+                return Err(CompileError::unsupported(at, &format!("static field [{class}, {name}]")));
+            };
+            return Ok((E::Const(const_of(&value)), ty));
+        }
+        let (recv, rt) = self.expr(prefix, true)?;
+        match &rt {
+            Ty::Def => Ok((E::DotDef { at, recv: Box::new(recv), name: name.to_string(), null_safe }, Ty::Def)),
+            Ty::Class(c) => {
+                // a getter (getX / isX), else the map or list shortcut
+                let cap = capitalize(name);
+                for getter in [format!("get{cap}"), format!("is{cap}")] {
+                    if let Some(sig) = lookup::instance_method(c, &getter, 0) {
+                        return Ok((E::Virtual { at, recv: Box::new(recv), name: getter, args: vec![], null_safe }, sig.ret));
+                    }
+                }
+                if types::assignable(types::MAP, c, &no_host) || types::assignable(types::LIST, c, &no_host) {
+                    if types::assignable(types::LIST, c, &no_host) && name.parse::<i32>().is_err() {
+                        return Err(CompileError::iae(at, format!("Illegal list shortcut value [{name}].")));
+                    }
+                    return Ok((E::DotDef { at, recv: Box::new(recv), name: name.to_string(), null_safe }, Ty::Def));
+                }
+                Err(CompileError::iae(at, format!("field [{}, {name}] not found", rt.canonical())))
+            }
+            _ => Err(CompileError::iae(at, format!("field [{}, {name}] not found", rt.canonical()))),
+        }
+    }
+
+    fn brace(&mut self, at: usize, prefix: &Expr, index: &Expr) -> R<(E, Ty)> {
+        let (recv, rt) = self.expr(prefix, true)?;
+        let (idx, it) = self.expr(index, true)?;
+        match &rt {
+            Ty::Def => Ok((E::Brace { at, recv: Box::new(recv), index: Box::new(idx) }, Ty::Def)),
+            Ty::Class(c) if types::assignable(types::MAP, c, &no_host) => {
+                // the map shortcut's key: Map.get's def parameter
+                let idx = self.cast(index.at(), idx, &it, &Ty::Def, false, false)?;
+                Ok((E::Brace { at, recv: Box::new(recv), index: Box::new(idx) }, Ty::Def))
+            }
+            Ty::Class(c) if types::assignable(types::LIST, c, &no_host) => {
+                let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
+                Ok((E::Brace { at, recv: Box::new(recv), index: Box::new(idx) }, Ty::Def))
+            }
+            other => Err(CompileError::iae(at, format!("Illegal array access on type [{}].", other.canonical()))),
+        }
+    }
+
+    fn assign(&mut self, at: usize, lhs: &Expr, rhs: &Expr, post: bool, op: Option<Op>, read: bool) -> R<(E, Ty)> {
+        // the target and its type
+        let (target, store) = match lhs {
+            Expr::Symbol { name, at: sat } => {
+                if let Some(v) = self.vars.iter().rev().find(|v| &v.name == name) {
+                    if v.read_only {
+                        return Err(CompileError::iae(*sat, format!("Variable [{name}] is read-only.")));
+                    }
+                    (Target::Local(v.slot), v.ty.clone())
+                } else if self.ctx.globals.iter().any(|(g, _)| g == name) {
+                    return Err(CompileError::iae(*sat, format!("Variable [{name}] is read-only.")));
+                } else {
+                    return Err(CompileError::iae(*sat, format!("cannot resolve symbol [{name}]")));
+                }
+            }
+            Expr::Dot { prefix, name, null_safe, at: dat } => {
+                if *null_safe {
+                    return Err(CompileError::iae(*dat, "invalid assignment: cannot assign a value to a null safe operation [?.]"));
+                }
+                let (recv, rt) = self.expr(prefix, true)?;
+                match &rt {
+                    Ty::Def => (Target::DotDef(Box::new(recv), name.clone()), Ty::Def),
+                    Ty::Class(c) if types::assignable(types::MAP, c, &no_host) || types::assignable(types::LIST, c, &no_host) => {
+                        (Target::DotDef(Box::new(recv), name.clone()), Ty::Def)
+                    }
+                    _ => return Err(CompileError::unsupported(*dat, &format!("a field store on [{}]", rt.canonical()))),
+                }
+            }
+            Expr::Brace { prefix, index, at: bat } => {
+                let (recv, rt) = self.expr(prefix, true)?;
+                let (idx, it) = self.expr(index, true)?;
+                match &rt {
+                    Ty::Def => (Target::Brace(Box::new(recv), Box::new(idx)), Ty::Def),
+                    Ty::Class(c) if types::assignable(types::MAP, c, &no_host) => {
+                        let idx = self.cast(index.at(), idx, &it, &Ty::Def, false, false)?;
+                        (Target::Brace(Box::new(recv), Box::new(idx)), Ty::Def)
+                    }
+                    Ty::Class(c) if types::assignable(types::LIST, c, &no_host) => {
+                        let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
+                        (Target::Brace(Box::new(recv), Box::new(idx)), Ty::Def)
+                    }
+                    other => return Err(CompileError::iae(*bat, format!("Illegal array access on type [{}].", other.canonical()))),
+                }
+            }
+            other => return Err(CompileError::iae(other.at(), "invalid assignment: cannot assign a value to this expression")),
+        };
+        let (value, vt) = self.expr(rhs, true)?;
+        let (value, op) = match op {
+            None => (self.cast(rhs.at(), value, &vt, &store, false, false)?, None),
+            Some(op) => {
+                let (ty, shift) = Self::binary_type(at, op, &store, &vt).map_err(|_| {
+                    cce(at, format!("invalid compound assignment: cannot apply [{}=] to types [{}] and [{}]", op.symbol(), store.canonical(), vt.canonical()))
+                })?;
+                let concat = op == Op::Add && ty.is_string();
+                let value = match (&shift, concat) {
+                    (_, true) => value,
+                    (Some(Ty::Prim(Prim::Long)), _) => self.cast(rhs.at(), value, &vt, &Ty::Prim(Prim::Int), true, false)?,
+                    (Some(s), _) if *s != Ty::Def => self.cast(rhs.at(), value, &vt, s, false, false)?,
+                    _ if ty == Ty::Def => value,
+                    _ => self.cast(rhs.at(), value, &vt, &ty, false, false)?,
+                };
+                (value, Some((op, ty.prim(), concat)))
+            }
+        };
+        Ok((E::Assign { at, target, value: Box::new(value), op, store: store.clone(), read, post }, if read { store } else { Ty::Void }))
+    }
+}
+
+fn capitalize(name: &str) -> String {
+    let mut c = name.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+fn const_of(v: &Value) -> Const {
+    match v {
+        Value::Bool(b) => Const::Bool(*b),
+        Value::Int(i) => Const::Int(*i),
+        Value::Long(i) => Const::Long(*i),
+        Value::Float(f) => Const::Float(*f),
+        Value::Double(f) => Const::Double(*f),
+        Value::Char(c) => Const::Char(*c),
+        Value::Str(s) => Const::Str(s.clone()),
+        _ => Const::Null,
+    }
+}
+
+/// ENumeric: an integer literal of the radix, its type from its suffix
+fn numeric(at: usize, text: &str, radix: u32) -> R<(E, Ty)> {
+    let last = text.chars().last().unwrap_or('0');
+    let body = &text[..text.len() - if last.is_ascii_alphabetic() && radix != 16 || (radix == 16 && matches!(last, 'l' | 'L')) { 1 } else { 0 }];
+    match last {
+        'd' | 'D' if radix == 10 => {
+            let v = es_data::java_fmt::java_parse_double(body).map_err(|_| CompileError::iae(at, format!("Invalid double constant [{text}].")))?;
+            Ok((E::Const(Const::Double(v)), Ty::Prim(Prim::Double)))
+        }
+        'f' | 'F' if radix == 10 => {
+            let v = es_data::java_fmt::java_parse_float(body).map_err(|_| CompileError::iae(at, format!("Invalid float constant [{text}].")))?;
+            Ok((E::Const(Const::Float(v)), Ty::Prim(Prim::Float)))
+        }
+        'l' | 'L' => {
+            let v = parse_radix(body, radix).filter(|v| i64::try_from(*v).is_ok()).ok_or_else(|| CompileError::iae(at, format!("Invalid long constant [{text}].")))?;
+            Ok((E::Const(Const::Long(v as i64)), Ty::Prim(Prim::Long)))
+        }
+        _ => {
+            let v = parse_radix(text, radix).filter(|v| i32::try_from(*v).is_ok()).ok_or_else(|| {
+                CompileError::iae(at, format!("Invalid int constant [{text}]. If you want a long constant then change it to [{text}L]."))
+            })?;
+            Ok((E::Const(Const::Int(v as i32)), Ty::Prim(Prim::Int)))
+        }
+    }
+}
+
+/// Integer.parseInt / Long.parseLong of a radix (a leading minus allowed)
+fn parse_radix(text: &str, radix: u32) -> Option<i128> {
+    let (neg, digits) = match text.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, text),
+    };
+    let v = i128::from_str_radix(digits, radix).ok()?;
+    Some(if neg { -v } else { v })
+}
+
+/// EDecimal: a double, or a float with an f suffix
+fn decimal(at: usize, text: &str) -> R<(E, Ty)> {
+    if let Some(body) = text.strip_suffix(['f', 'F']) {
+        let v = es_data::java_fmt::java_parse_float(body).map_err(|_| CompileError::iae(at, format!("Invalid float constant [{text}].")))?;
+        if v.is_infinite() {
+            return Err(CompileError::iae(at, format!("Invalid float constant [{text}].")));
+        }
+        return Ok((E::Const(Const::Float(v)), Ty::Prim(Prim::Float)));
+    }
+    let body = text.strip_suffix(['d', 'D']).unwrap_or(text);
+    let v = es_data::java_fmt::java_parse_double(body).map_err(|_| CompileError::iae(at, format!("Invalid double constant [{text}].")))?;
+    if v.is_infinite() {
+        return Err(CompileError::iae(at, format!("Invalid double constant [{text}].")));
+    }
+    Ok((E::Const(Const::Double(v)), Ty::Prim(Prim::Double)))
+}

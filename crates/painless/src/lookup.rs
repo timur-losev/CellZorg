@@ -1,0 +1,610 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under modules/lang-painless/src/main/:
+//   resources/org/elasticsearch/painless/java.lang.txt (Object, Number,
+//     String, CharSequence, Math, Integer, Long, Double, Float, Boolean)
+//   resources/org/elasticsearch/painless/java.util.txt (Collection, List,
+//     ArrayList, Map, HashMap)
+//   java/org/elasticsearch/painless/api/Augmentation.java (String
+//     contains, indexOf, replace; List getLength)
+//   java/org/elasticsearch/painless/lookup/PainlessLookupBuilder.java (the
+//     getters a class gets from its get/is methods)
+//
+// The part of the core whitelist this interpreter runs: each method's
+// signature (the types the compiler checks arguments and results with)
+// and its implementation. A whitelisted method not listed here fails to
+// compile (or, called on a def value, to run) as not supported yet; it is
+// never reported as missing.
+
+use crate::error::Cause;
+use crate::types::{self, Prim, Ty};
+use crate::value::{npe, Value};
+
+/// A method's signature: parameter types and return type
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sig {
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+}
+
+fn ty(name: &str) -> Ty {
+    match name {
+        "void" => Ty::Void,
+        "def" => Ty::Def,
+        "String" => Ty::class(types::STRING),
+        "Object" => Ty::class(types::OBJECT),
+        "CharSequence" => Ty::class("java.lang.CharSequence"),
+        "Integer" => Ty::class(types::INTEGER),
+        "Long" => Ty::class(types::LONG),
+        "Double" => Ty::class(types::DOUBLE),
+        "Float" => Ty::class(types::FLOAT),
+        "Boolean" => Ty::class(types::BOOLEAN),
+        "Map" => Ty::class(types::MAP),
+        "List" => Ty::class(types::LIST),
+        "Collection" => Ty::class(types::COLLECTION),
+        p => Ty::Prim(Prim::from_name(p).expect("a known type name")),
+    }
+}
+
+fn sig(params: &[&str], ret: &str) -> Sig {
+    Sig { params: params.iter().map(|p| ty(p)).collect(), ret: ty(ret) }
+}
+
+/// Imported (simple) names of the classes listed here
+pub fn resolve_class(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "Object" | "java.lang.Object" => types::OBJECT,
+        "String" | "java.lang.String" => types::STRING,
+        "CharSequence" | "java.lang.CharSequence" => "java.lang.CharSequence",
+        "Comparable" | "java.lang.Comparable" => "java.lang.Comparable",
+        "Number" | "java.lang.Number" => types::NUMBER,
+        "Boolean" | "java.lang.Boolean" => types::BOOLEAN,
+        "Byte" | "java.lang.Byte" => types::BYTE,
+        "Short" | "java.lang.Short" => types::SHORT,
+        "Character" | "java.lang.Character" => types::CHARACTER,
+        "Integer" | "java.lang.Integer" => types::INTEGER,
+        "Long" | "java.lang.Long" => types::LONG,
+        "Float" | "java.lang.Float" => types::FLOAT,
+        "Double" | "java.lang.Double" => types::DOUBLE,
+        "Math" | "java.lang.Math" => "java.lang.Math",
+        "Iterable" | "java.lang.Iterable" => types::ITERABLE,
+        "Collection" | "java.util.Collection" => types::COLLECTION,
+        "List" | "java.util.List" => types::LIST,
+        "ArrayList" | "java.util.ArrayList" => types::ARRAY_LIST,
+        "Map" | "java.util.Map" => types::MAP,
+        "HashMap" | "java.util.HashMap" => types::HASH_MAP,
+        _ => return None,
+    })
+}
+
+/// A static method of a class
+pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
+    let d = "double";
+    Some(match (class, name, arity) {
+        ("java.lang.Math", "abs" | "acos" | "asin" | "atan" | "cbrt" | "ceil" | "cos" | "cosh" | "exp" | "expm1" | "floor" | "log" | "log10" | "log1p" | "nextDown" | "nextUp" | "rint" | "signum" | "sin" | "sinh" | "sqrt" | "tan" | "tanh" | "toDegrees" | "toRadians" | "ulp", 1) => sig(&[d], d),
+        ("java.lang.Math", "atan2" | "copySign" | "hypot" | "IEEEremainder" | "max" | "min" | "nextAfter" | "pow", 2) => sig(&[d, d], d),
+        ("java.lang.Math", "round", 1) => sig(&[d], "long"),
+        ("java.lang.Integer", "parseInt", 1) => sig(&["String"], "int"),
+        ("java.lang.Integer", "valueOf", 1) => sig(&["int"], "Integer"),
+        ("java.lang.Integer", "toString", 1) => sig(&["int"], "String"),
+        ("java.lang.Integer", "max" | "min" | "compare", 2) => sig(&["int", "int"], "int"),
+        ("java.lang.Integer", "signum", 1) => sig(&["int"], "int"),
+        ("java.lang.Long", "parseLong", 1) => sig(&["String"], "long"),
+        ("java.lang.Long", "valueOf", 1) => sig(&["long"], "Long"),
+        ("java.lang.Long", "toString", 1) => sig(&["long"], "String"),
+        ("java.lang.Long", "max" | "min", 2) => sig(&["long", "long"], "long"),
+        ("java.lang.Long", "compare", 2) => sig(&["long", "long"], "int"),
+        ("java.lang.Double", "parseDouble", 1) => sig(&["String"], d),
+        ("java.lang.Double", "valueOf", 1) => sig(&[d], "Double"),
+        ("java.lang.Double", "toString", 1) => sig(&[d], "String"),
+        ("java.lang.Double", "isNaN" | "isInfinite" | "isFinite", 1) => sig(&[d], "boolean"),
+        ("java.lang.Double", "max" | "min" | "sum", 2) => sig(&[d, d], d),
+        ("java.lang.Double", "compare", 2) => sig(&[d, d], "int"),
+        ("java.lang.Float", "parseFloat", 1) => sig(&["String"], "float"),
+        ("java.lang.Boolean", "parseBoolean", 1) => sig(&["String"], "boolean"),
+        ("java.lang.Boolean", "valueOf", 1) => sig(&["boolean"], "Boolean"),
+        ("java.lang.String", "valueOf", 1) => sig(&["def"], "String"),
+        _ => return None,
+    })
+}
+
+/// A static field (a constant) of a class
+pub fn static_field(class: &str, name: &str) -> Option<(Ty, Value)> {
+    Some(match (class, name) {
+        ("java.lang.Math", "PI") => (ty("double"), Value::Double(std::f64::consts::PI)),
+        ("java.lang.Math", "E") => (ty("double"), Value::Double(std::f64::consts::E)),
+        ("java.lang.Integer", "MAX_VALUE") => (ty("int"), Value::Int(i32::MAX)),
+        ("java.lang.Integer", "MIN_VALUE") => (ty("int"), Value::Int(i32::MIN)),
+        ("java.lang.Long", "MAX_VALUE") => (ty("long"), Value::Long(i64::MAX)),
+        ("java.lang.Long", "MIN_VALUE") => (ty("long"), Value::Long(i64::MIN)),
+        ("java.lang.Double", "MAX_VALUE") => (ty("double"), Value::Double(f64::MAX)),
+        ("java.lang.Double", "MIN_VALUE") => (ty("double"), Value::Double(f64::from_bits(1))),
+        ("java.lang.Double", "NaN") => (ty("double"), Value::Double(f64::NAN)),
+        ("java.lang.Double", "POSITIVE_INFINITY") => (ty("double"), Value::Double(f64::INFINITY)),
+        ("java.lang.Double", "NEGATIVE_INFINITY") => (ty("double"), Value::Double(f64::NEG_INFINITY)),
+        ("java.lang.Float", "MAX_VALUE") => (ty("float"), Value::Float(f32::MAX)),
+        _ => return None,
+    })
+}
+
+/// An instance method of a class or one of its supertypes
+pub fn instance_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
+    for c in types::supertypes(class).iter().copied().chain(class_extras(class)) {
+        if let Some(s) = declared(c, name, arity) {
+            return Some(s);
+        }
+    }
+    None
+}
+
+/// The supertypes a value's class reaches that supertypes() leaves out
+fn class_extras(class: &str) -> impl Iterator<Item = &'static str> {
+    let extras: &'static [&'static str] = if class == "java.lang.CharSequence" { &["java.lang.CharSequence"] } else { &[] };
+    extras.iter().copied()
+}
+
+fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
+    Some(match (class, name, arity) {
+        (types::OBJECT, "equals", 1) => sig(&["Object"], "boolean"),
+        (types::OBJECT, "toString", 0) => sig(&[], "String"),
+        (types::NUMBER, "intValue", 0) => sig(&[], "int"),
+        (types::NUMBER, "longValue", 0) => sig(&[], "long"),
+        (types::NUMBER, "floatValue", 0) => sig(&[], "float"),
+        (types::NUMBER, "doubleValue", 0) => sig(&[], "double"),
+        (types::NUMBER, "shortValue", 0) => sig(&[], "short"),
+        (types::NUMBER, "byteValue", 0) => sig(&[], "byte"),
+        (types::DOUBLE, "isNaN" | "isInfinite", 0) => sig(&[], "boolean"),
+        (types::INTEGER | types::LONG | types::DOUBLE | types::FLOAT | types::STRING, "compareTo", 1) => {
+            Sig { params: vec![Ty::class(class)], ret: ty("int") }
+        }
+        ("java.lang.CharSequence", "length", 0) => sig(&[], "int"),
+        ("java.lang.CharSequence", "charAt", 1) => sig(&["int"], "char"),
+        (types::STRING, "isEmpty", 0) => sig(&[], "boolean"),
+        (types::STRING, "contains", 1) => sig(&["CharSequence"], "boolean"),
+        (types::STRING, "startsWith" | "endsWith" | "equalsIgnoreCase", 1) => sig(&["String"], "boolean"),
+        (types::STRING, "indexOf" | "lastIndexOf", 1) => sig(&["String"], "int"),
+        (types::STRING, "substring", 1) => sig(&["int"], "String"),
+        (types::STRING, "substring", 2) => sig(&["int", "int"], "String"),
+        (types::STRING, "toUpperCase" | "toLowerCase" | "trim", 0) => sig(&[], "String"),
+        (types::STRING, "concat", 1) => sig(&["String"], "String"),
+        (types::STRING, "replace", 2) => sig(&["CharSequence", "CharSequence"], "String"),
+        (types::COLLECTION, "add", 1) => sig(&["def"], "boolean"),
+        (types::COLLECTION, "contains", 1) => sig(&["def"], "boolean"),
+        (types::COLLECTION, "isEmpty", 0) => sig(&[], "boolean"),
+        (types::COLLECTION, "size", 0) => sig(&[], "int"),
+        (types::COLLECTION, "clear", 0) => sig(&[], "void"),
+        (types::LIST, "get", 1) => sig(&["int"], "def"),
+        (types::LIST, "set", 2) => sig(&["int", "def"], "def"),
+        (types::LIST, "add", 2) => sig(&["int", "def"], "void"),
+        (types::LIST, "remove", 1) => sig(&["int"], "def"),
+        (types::LIST, "indexOf" | "lastIndexOf", 1) => sig(&["def"], "int"),
+        (types::LIST, "getLength", 0) => sig(&[], "int"),
+        (types::MAP, "get" | "remove", 1) => sig(&["def"], "def"),
+        (types::MAP, "put" | "getOrDefault" | "putIfAbsent", 2) => sig(&["def", "def"], "def"),
+        (types::MAP, "containsKey" | "containsValue", 1) => sig(&["def"], "boolean"),
+        (types::MAP, "isEmpty", 0) => sig(&[], "boolean"),
+        (types::MAP, "size", 0) => sig(&[], "int"),
+        (types::MAP, "clear", 0) => sig(&[], "void"),
+        _ => return None,
+    })
+}
+
+/// A constructor of a class
+pub fn constructor(class: &str, arity: usize) -> Option<Sig> {
+    match (class, arity) {
+        (types::ARRAY_LIST | types::HASH_MAP, 0) => Some(sig(&[], "void")),
+        _ => None,
+    }
+}
+
+/// The value a constructor builds
+pub fn construct(class: &str) -> Value {
+    if class == types::HASH_MAP {
+        Value::map(Vec::new())
+    } else {
+        Value::list(Vec::new())
+    }
+}
+
+fn java_number_format(s: &str) -> Cause {
+    Cause::new("number_format_exception", format!("For input string: \"{s}\""))
+}
+
+fn string_arg(v: &Value) -> Result<String, Cause> {
+    match v {
+        Value::Null => Err(npe("String.length()", "s")),
+        v => Ok(v.to_java_string()),
+    }
+}
+
+/// Runs a static method (arguments already cast to its parameters)
+pub fn call_static(class: &str, name: &str, args: &[Value]) -> Result<Value, Cause> {
+    let d = |i: usize| args[i].as_f64().unwrap_or(0.0);
+    Ok(match (class, name, args.len()) {
+        ("java.lang.Math", "abs", 1) => Value::Double(d(0).abs()),
+        ("java.lang.Math", "acos", 1) => Value::Double(d(0).acos()),
+        ("java.lang.Math", "asin", 1) => Value::Double(d(0).asin()),
+        ("java.lang.Math", "atan", 1) => Value::Double(d(0).atan()),
+        ("java.lang.Math", "cbrt", 1) => Value::Double(d(0).cbrt()),
+        ("java.lang.Math", "ceil", 1) => Value::Double(d(0).ceil()),
+        ("java.lang.Math", "cos", 1) => Value::Double(d(0).cos()),
+        ("java.lang.Math", "cosh", 1) => Value::Double(d(0).cosh()),
+        ("java.lang.Math", "exp", 1) => Value::Double(d(0).exp()),
+        ("java.lang.Math", "expm1", 1) => Value::Double(d(0).exp_m1()),
+        ("java.lang.Math", "floor", 1) => Value::Double(d(0).floor()),
+        ("java.lang.Math", "log", 1) => Value::Double(d(0).ln()),
+        ("java.lang.Math", "log10", 1) => Value::Double(d(0).log10()),
+        ("java.lang.Math", "log1p", 1) => Value::Double(d(0).ln_1p()),
+        ("java.lang.Math", "nextDown", 1) => Value::Double(next_after(d(0), f64::NEG_INFINITY)),
+        ("java.lang.Math", "nextUp", 1) => Value::Double(next_after(d(0), f64::INFINITY)),
+        ("java.lang.Math", "rint", 1) => Value::Double(rint(d(0))),
+        ("java.lang.Math", "signum", 1) => Value::Double(if d(0) == 0.0 || d(0).is_nan() { d(0) } else { d(0).signum() }),
+        ("java.lang.Math", "sin", 1) => Value::Double(d(0).sin()),
+        ("java.lang.Math", "sinh", 1) => Value::Double(d(0).sinh()),
+        ("java.lang.Math", "sqrt", 1) => Value::Double(d(0).sqrt()),
+        ("java.lang.Math", "tan", 1) => Value::Double(d(0).tan()),
+        ("java.lang.Math", "tanh", 1) => Value::Double(d(0).tanh()),
+        ("java.lang.Math", "toDegrees", 1) => Value::Double(d(0).to_degrees()),
+        ("java.lang.Math", "toRadians", 1) => Value::Double(d(0).to_radians()),
+        ("java.lang.Math", "ulp", 1) => Value::Double((next_after(d(0).abs(), f64::INFINITY) - d(0).abs()).abs()),
+        ("java.lang.Math", "atan2", 2) => Value::Double(d(0).atan2(d(1))),
+        ("java.lang.Math", "copySign", 2) => Value::Double(d(0).copysign(d(1))),
+        ("java.lang.Math", "hypot", 2) => Value::Double(d(0).hypot(d(1))),
+        ("java.lang.Math", "IEEEremainder", 2) => Value::Double(ieee_remainder(d(0), d(1))),
+        ("java.lang.Math", "max", 2) => Value::Double(java_max(d(0), d(1))),
+        ("java.lang.Math", "min", 2) => Value::Double(java_min(d(0), d(1))),
+        ("java.lang.Math", "nextAfter", 2) => Value::Double(next_after(d(0), d(1))),
+        ("java.lang.Math", "pow", 2) => Value::Double(java_pow(d(0), d(1))),
+        ("java.lang.Math", "round", 1) => Value::Long(java_round(d(0))),
+        ("java.lang.Integer", "parseInt", 1) => {
+            let s = string_arg(&args[0])?;
+            Value::Int(s.parse::<i32>().ok().filter(|_| !s.starts_with('+') || s.len() > 1).ok_or_else(|| java_number_format(&s))?)
+        }
+        ("java.lang.Integer", "valueOf" | "signum", 1) if name == "valueOf" => args[0].clone(),
+        ("java.lang.Integer", "signum", 1) => Value::Int(args[0].as_i32().unwrap_or(0).signum()),
+        ("java.lang.Integer", "toString", 1) | ("java.lang.Long", "toString", 1) | ("java.lang.Double", "toString", 1) => {
+            Value::str(&args[0].to_java_string())
+        }
+        ("java.lang.Integer", "max", 2) => Value::Int(args[0].as_i32().unwrap_or(0).max(args[1].as_i32().unwrap_or(0))),
+        ("java.lang.Integer", "min", 2) => Value::Int(args[0].as_i32().unwrap_or(0).min(args[1].as_i32().unwrap_or(0))),
+        ("java.lang.Integer", "compare", 2) => Value::Int(args[0].as_i32().cmp(&args[1].as_i32()) as i32),
+        ("java.lang.Long", "parseLong", 1) => {
+            let s = string_arg(&args[0])?;
+            Value::Long(s.parse::<i64>().map_err(|_| java_number_format(&s))?)
+        }
+        ("java.lang.Long", "valueOf", 1) | ("java.lang.Double", "valueOf", 1) | ("java.lang.Boolean", "valueOf", 1) => args[0].clone(),
+        ("java.lang.Long", "max", 2) => Value::Long(args[0].as_i64().unwrap_or(0).max(args[1].as_i64().unwrap_or(0))),
+        ("java.lang.Long", "min", 2) => Value::Long(args[0].as_i64().unwrap_or(0).min(args[1].as_i64().unwrap_or(0))),
+        ("java.lang.Long", "compare", 2) => Value::Int(args[0].as_i64().cmp(&args[1].as_i64()) as i32),
+        ("java.lang.Double", "parseDouble", 1) => {
+            let s = string_arg(&args[0])?;
+            Value::Double(es_data::java_fmt::java_parse_double(&s).map_err(|_| java_number_format(&s))?)
+        }
+        ("java.lang.Float", "parseFloat", 1) => {
+            let s = string_arg(&args[0])?;
+            Value::Float(es_data::java_fmt::java_parse_float(&s).map_err(|_| java_number_format(&s))?)
+        }
+        ("java.lang.Double", "isNaN", 1) => Value::Bool(d(0).is_nan()),
+        ("java.lang.Double", "isInfinite", 1) => Value::Bool(d(0).is_infinite()),
+        ("java.lang.Double", "isFinite", 1) => Value::Bool(d(0).is_finite()),
+        ("java.lang.Double", "max", 2) => Value::Double(java_max(d(0), d(1))),
+        ("java.lang.Double", "min", 2) => Value::Double(java_min(d(0), d(1))),
+        ("java.lang.Double", "sum", 2) => Value::Double(d(0) + d(1)),
+        ("java.lang.Double", "compare", 2) => Value::Int(double_compare(d(0), d(1))),
+        ("java.lang.Boolean", "parseBoolean", 1) => Value::Bool(matches!(&args[0], Value::Str(s) if s.eq_ignore_ascii_case("true"))),
+        ("java.lang.String", "valueOf", 1) => Value::str(&args[0].to_java_string()),
+        _ => return Err(Cause::new("unsupported_operation_exception", format!("static method [{class}, {name}/{}] is not supported yet", args.len()))),
+    })
+}
+
+/// Runs an instance method of a core value; None when the value's class
+/// has no such method here (a host object's run through its bindings)
+pub fn call_instance(recv: &Value, name: &str, args: &[Value]) -> Option<Result<Value, Cause>> {
+    if let Value::Host(_) = recv {
+        return None;
+    }
+    let class = recv.class_name();
+    if instance_method(&class, name, args.len()).is_none() && !(name == "length" || name == "charAt") {
+        return None;
+    }
+    Some(run_instance(recv, name, args))
+}
+
+fn index_out_of_bounds(index: i64, len: usize) -> Cause {
+    Cause::new("index_out_of_bounds_exception", format!("Index {index} out of bounds for length {len}"))
+}
+
+fn run_instance(recv: &Value, name: &str, args: &[Value]) -> Result<Value, Cause> {
+    let int = |i: usize| args[i].as_i32().unwrap_or(0);
+    Ok(match (recv, name, args.len()) {
+        (_, "equals", 1) => Value::Bool(recv.java_equals(&args[0])),
+        (_, "toString", 0) => Value::str(&recv.to_java_string()),
+        (v, "intValue", 0) => Value::Int(v.as_i32().unwrap_or(0)),
+        (v, "longValue", 0) => Value::Long(v.as_i64().unwrap_or(0)),
+        (v, "floatValue", 0) => Value::Float(v.as_f32().unwrap_or(0.0)),
+        (v, "doubleValue", 0) => Value::Double(v.as_f64().unwrap_or(0.0)),
+        (v, "shortValue", 0) => Value::Short(v.as_i32().unwrap_or(0) as i16),
+        (v, "byteValue", 0) => Value::Byte(v.as_i32().unwrap_or(0) as i8),
+        (Value::Double(v), "isNaN", 0) => Value::Bool(v.is_nan()),
+        (Value::Double(v), "isInfinite", 0) => Value::Bool(v.is_infinite()),
+        (v, "compareTo", 1) if v.prim().is_some() => {
+            if args[0].is_null() {
+                return Err(npe("compareTo", "anotherValue"));
+            }
+            Value::Int(match (v, &args[0]) {
+                (Value::Double(_) | Value::Float(_), _) => double_compare(v.as_f64().unwrap_or(0.0), args[0].as_f64().unwrap_or(0.0)),
+                _ => v.as_i64().cmp(&args[0].as_i64()) as i32,
+            })
+        }
+        (Value::Str(s), _, _) => return string_method(s, name, args),
+        (Value::List(l), _, _) => {
+            let len = l.borrow().len();
+            match (name, args.len()) {
+                ("size" | "getLength", 0) => Value::Int(len as i32),
+                ("isEmpty", 0) => Value::Bool(len == 0),
+                ("clear", 0) => {
+                    l.borrow_mut().clear();
+                    Value::Null
+                }
+                ("add", 1) => {
+                    l.borrow_mut().push(args[0].clone());
+                    Value::Bool(true)
+                }
+                ("add", 2) => {
+                    let i = int(0);
+                    if i < 0 || i as usize > len {
+                        return Err(index_out_of_bounds(i as i64, len));
+                    }
+                    l.borrow_mut().insert(i as usize, args[1].clone());
+                    Value::Null
+                }
+                ("contains", 1) => Value::Bool(l.borrow().iter().any(|v| v.java_equals(&args[0]))),
+                ("indexOf", 1) => Value::Int(l.borrow().iter().position(|v| v.java_equals(&args[0])).map_or(-1, |p| p as i32)),
+                ("lastIndexOf", 1) => Value::Int(l.borrow().iter().rposition(|v| v.java_equals(&args[0])).map_or(-1, |p| p as i32)),
+                ("get" | "remove" | "set", _) => {
+                    let i = int(0);
+                    if i < 0 || i as usize >= len {
+                        return Err(index_out_of_bounds(i as i64, len));
+                    }
+                    let i = i as usize;
+                    match name {
+                        "get" => l.borrow()[i].clone(),
+                        "remove" => l.borrow_mut().remove(i),
+                        _ => std::mem::replace(&mut l.borrow_mut()[i], args[1].clone()),
+                    }
+                }
+                _ => return Err(unsupported(recv, name, args.len())),
+            }
+        }
+        (Value::Map(m), _, _) => {
+            let find = |k: &Value| m.borrow().iter().position(|(key, _)| key.java_equals(k));
+            match (name, args.len()) {
+                ("size", 0) => Value::Int(m.borrow().len() as i32),
+                ("isEmpty", 0) => Value::Bool(m.borrow().is_empty()),
+                ("clear", 0) => {
+                    m.borrow_mut().clear();
+                    Value::Null
+                }
+                ("get", 1) => find(&args[0]).map_or(Value::Null, |i| m.borrow()[i].1.clone()),
+                ("getOrDefault", 2) => find(&args[0]).map_or_else(|| args[1].clone(), |i| m.borrow()[i].1.clone()),
+                ("containsKey", 1) => Value::Bool(find(&args[0]).is_some()),
+                ("containsValue", 1) => Value::Bool(m.borrow().iter().any(|(_, v)| v.java_equals(&args[0]))),
+                ("put", 2) => match find(&args[0]) {
+                    Some(i) => std::mem::replace(&mut m.borrow_mut()[i].1, args[1].clone()),
+                    None => {
+                        m.borrow_mut().push((args[0].clone(), args[1].clone()));
+                        Value::Null
+                    }
+                },
+                ("putIfAbsent", 2) => match find(&args[0]) {
+                    Some(i) if !m.borrow()[i].1.is_null() => m.borrow()[i].1.clone(),
+                    Some(i) => {
+                        m.borrow_mut()[i].1 = args[1].clone();
+                        Value::Null
+                    }
+                    None => {
+                        m.borrow_mut().push((args[0].clone(), args[1].clone()));
+                        Value::Null
+                    }
+                },
+                ("remove", 1) => match find(&args[0]) {
+                    Some(i) => m.borrow_mut().remove(i).1,
+                    None => Value::Null,
+                },
+                _ => return Err(unsupported(recv, name, args.len())),
+            }
+        }
+        _ => return Err(unsupported(recv, name, args.len())),
+    })
+}
+
+fn unsupported(recv: &Value, name: &str, arity: usize) -> Cause {
+    Cause::new("unsupported_operation_exception", format!("method [{}, {name}/{arity}] is not supported yet", recv.class_name()))
+}
+
+/// String.indexOf etc. index arithmetic is in UTF-16 units
+fn string_method(s: &str, name: &str, args: &[Value]) -> Result<Value, Cause> {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let arg_str = |i: usize| -> Result<String, Cause> {
+        match &args[i] {
+            Value::Null => Err(npe("String.length()", "str")),
+            v => Ok(v.to_java_string()),
+        }
+    };
+    let from_units = |u: &[u16]| Value::str(&String::from_utf16_lossy(u));
+    Ok(match (name, args.len()) {
+        ("length", 0) => Value::Int(units.len() as i32),
+        ("isEmpty", 0) => Value::Bool(units.is_empty()),
+        ("charAt", 1) => {
+            let i = args[0].as_i32().unwrap_or(0);
+            if i < 0 || i as usize >= units.len() {
+                return Err(Cause::new(
+                    "string_index_out_of_bounds_exception",
+                    format!("Index {i} out of bounds for length {}", units.len()),
+                ));
+            }
+            Value::Char(units[i as usize])
+        }
+        ("contains", 1) => Value::Bool(s.contains(arg_str(0)?.as_str())),
+        ("startsWith", 1) => Value::Bool(s.starts_with(arg_str(0)?.as_str())),
+        ("endsWith", 1) => Value::Bool(s.ends_with(arg_str(0)?.as_str())),
+        ("equalsIgnoreCase", 1) => Value::Bool(match &args[0] {
+            Value::Str(o) => s.to_lowercase() == o.to_lowercase(),
+            _ => false,
+        }),
+        ("indexOf", 1) | ("lastIndexOf", 1) => {
+            let needle: Vec<u16> = arg_str(0)?.encode_utf16().collect();
+            let positions = (0..=units.len().saturating_sub(needle.len())).filter(|&i| units.len() >= needle.len() && units[i..i + needle.len()] == needle[..]);
+            let found = if name == "indexOf" { positions.min() } else { positions.max() };
+            Value::Int(found.map_or(-1, |p| p as i32))
+        }
+        ("substring", 1 | 2) => {
+            let begin = args[0].as_i32().unwrap_or(0);
+            let end = if args.len() == 2 { args[1].as_i32().unwrap_or(0) } else { units.len() as i32 };
+            if begin < 0 || end > units.len() as i32 || begin > end {
+                return Err(Cause::new(
+                    "string_index_out_of_bounds_exception",
+                    format!("begin {begin}, end {end}, length {}", units.len()),
+                ));
+            }
+            from_units(&units[begin as usize..end as usize])
+        }
+        ("toUpperCase", 0) => Value::str(&s.to_uppercase()),
+        ("toLowerCase", 0) => Value::str(&s.to_lowercase()),
+        ("trim", 0) => Value::str(s.trim_matches(|c: char| c <= ' ')),
+        ("concat", 1) => Value::str(&(s.to_string() + &arg_str(0)?)),
+        ("replace", 2) => Value::str(&s.replace(arg_str(0)?.as_str(), &arg_str(1)?)),
+        ("compareTo", 1) => {
+            let o: Vec<u16> = arg_str(0)?.encode_utf16().collect();
+            let common = units.iter().zip(o.iter()).find(|(a, b)| a != b);
+            Value::Int(match common {
+                Some((a, b)) => *a as i32 - *b as i32,
+                None => units.len() as i32 - o.len() as i32,
+            })
+        }
+        _ => return Err(Cause::new("unsupported_operation_exception", format!("method [java.lang.String, {name}/{}] is not supported yet", args.len()))),
+    })
+}
+
+/// Math.max: NaN when either is, 0.0 above -0.0
+pub fn java_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == 0.0 && b == 0.0 {
+        if a.is_sign_negative() {
+            b
+        } else {
+            a
+        }
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// Math.min: NaN when either is, -0.0 below 0.0
+pub fn java_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == 0.0 && b == 0.0 {
+        if a.is_sign_negative() {
+            a
+        } else {
+            b
+        }
+    } else if a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// Math.pow: Java's special cases where they differ from powf (a NaN
+/// exponent or a base of ±1 with an infinite exponent give NaN)
+fn java_pow(a: f64, b: f64) -> f64 {
+    if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) {
+        return f64::NAN;
+    }
+    a.powf(b)
+}
+
+/// Math.round: the closest long, ties toward positive infinity, NaN to 0,
+/// saturating
+fn java_round(x: f64) -> i64 {
+    if x.is_nan() {
+        return 0;
+    }
+    let r = x.round();
+    let r = if x - x.trunc() == -0.5 { r + 1.0 } else { r };
+    r as i64
+}
+
+/// Math.rint: round half to even
+fn rint(x: f64) -> f64 {
+    let r = x.round();
+    if (x - x.trunc()).abs() == 0.5 {
+        2.0 * (x / 2.0).round()
+    } else {
+        r
+    }
+}
+
+fn ieee_remainder(a: f64, b: f64) -> f64 {
+    let n = rint(a / b);
+    a - n * b
+}
+
+fn next_after(start: f64, direction: f64) -> f64 {
+    if start.is_nan() || direction.is_nan() {
+        return f64::NAN;
+    }
+    if start == direction {
+        return direction;
+    }
+    if start == 0.0 {
+        let tiny = f64::from_bits(1);
+        return if direction > 0.0 { tiny } else { -tiny };
+    }
+    let bits = start.to_bits();
+    let up = (direction > start) == (start > 0.0);
+    f64::from_bits(if up { bits + 1 } else { bits - 1 })
+}
+
+/// Double.compare
+fn double_compare(a: f64, b: f64) -> i32 {
+    if a < b {
+        -1
+    } else if a > b {
+        1
+    } else {
+        let (x, y) = (if a.is_nan() { f64::NAN.to_bits() as i64 } else { a.to_bits() as i64 }, if b.is_nan() { f64::NAN.to_bits() as i64 } else { b.to_bits() as i64 });
+        x.cmp(&y) as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn math_follows_java() {
+        assert!(matches!(call_static("java.lang.Math", "pow", &[Value::Double(2.0), Value::Double(3.0)]), Ok(Value::Double(v)) if v == 8.0));
+        assert!(matches!(call_static("java.lang.Math", "round", &[Value::Double(-2.5)]), Ok(Value::Long(-2))));
+        assert!(matches!(call_static("java.lang.Math", "round", &[Value::Double(2.5)]), Ok(Value::Long(3))));
+        assert!(matches!(call_static("java.lang.Math", "max", &[Value::Double(f64::NAN), Value::Double(1.0)]), Ok(Value::Double(v)) if v.is_nan()));
+    }
+
+    #[test]
+    fn collections() {
+        let l = Value::list(vec![Value::Int(1), Value::Int(2)]);
+        assert!(matches!(call_instance(&l, "size", &[]), Some(Ok(Value::Int(2)))));
+        assert!(matches!(call_instance(&l, "get", &[Value::Int(1)]), Some(Ok(Value::Int(2)))));
+        assert_eq!(call_instance(&l, "get", &[Value::Int(5)]).unwrap().unwrap_err().reason.as_deref(), Some("Index 5 out of bounds for length 2"));
+        let s = Value::str("hello");
+        assert!(matches!(call_instance(&s, "length", &[]), Some(Ok(Value::Int(5)))));
+        assert!(call_instance(&s, "nope", &[]).is_none());
+    }
+}

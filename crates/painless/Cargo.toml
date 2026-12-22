@@ -1,0 +1,10 @@
+[package]
+name = "painless"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The Painless scripting language: lexer, parser, semantic analysis and interpreter"
+
+[dependencies]
+es-data = { path = "../es-data" }

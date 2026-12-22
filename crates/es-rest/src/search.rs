@@ -578,6 +578,7 @@ impl Target<'_> {
                 let mut kinds: Kinds =
                     svc.mapping_source().as_ref().map(|m| dsl::kinds_from_mapping_with(m, &analysis)).unwrap_or_default();
                 dsl::index_flags_from(&mut kinds, &svc.mapping());
+                kinds.index_name = self.name.clone();
                 let get = |k: &str| svc.setting_text(k);
                 kinds.limits = dsl::QueryLimits {
                     max_result_window: search_limit(&get, INDEX_MAX_RESULT_WINDOW) as usize,
@@ -4224,8 +4225,8 @@ fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<(&'a str, &'a JNode)>) {
                 queries(last(key).expect("a member"), out);
             }
         }
-        "nested" | "constant_score" => {
-            let key = if name == "nested" { "query" } else { "filter" };
+        "nested" | "constant_score" | "script_score" => {
+            let key = if name == "constant_score" { "filter" } else { "query" };
             if let Some(v) = last(key).filter(|v| matches!(v.val, JVal::Obj(_))) {
                 nested_knn_bodies(v, out);
             }

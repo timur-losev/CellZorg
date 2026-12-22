@@ -257,6 +257,18 @@ pub struct MappedField {
     pub positions_from_values: bool,
     /// a match_only_text field (MatchOnlyTextFieldType)
     pub match_only_text: bool,
+    /// a dense_vector field: its element type, dimensions and similarity
+    /// (scripts read its vectors)
+    pub dense_vector: Option<DenseVectorInfo>,
+}
+
+/// The parameters of a dense_vector field a script reads its vectors by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DenseVectorInfo {
+    pub element: es_data::mapping::dense_vector::ElementType,
+    pub dims: Option<i32>,
+    pub similarity: Option<es_data::mapping::dense_vector::VectorSimilarity>,
+    pub indexed: bool,
 }
 
 impl MappedField {
@@ -282,6 +294,7 @@ impl MappedField {
             values: None,
             positions_from_values: false,
             match_only_text: false,
+            dense_vector: None,
         }
     }
 }
@@ -335,6 +348,9 @@ pub struct FieldMap {
     /// FieldTypeLookup's pass-through aliases: a name reaching a passed
     /// through field (the alias, its full path)
     pub aliases: std::collections::BTreeMap<String, String>,
+    /// the index's name (SearchExecutionContext.index), empty when not
+    /// known
+    pub index_name: String,
 }
 
 /// The search limits of an index (index.max_result_window,
@@ -763,6 +779,12 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
     fields.columnar_default_fields = mapping.mode.columnar.map(|_| indexed);
     fields.aliases = mapping.passthrough_aliases().into_iter().map(|(alias, f)| (alias, f.full_path.clone())).collect();
     for (path, f) in fields.iter_mut() {
+        if let Some(m) = mapping.lookup(path).filter(|m| m.full_path == *path) {
+            if let es_data::mapping::LeafKind::DenseVector(dv) = &m.kind {
+                f.dense_vector =
+                    Some(DenseVectorInfo { element: dv.element_type, dims: dv.dims, similarity: dv.similarity, indexed: m.index });
+            }
+        }
         // a text field, indexed or not (an unindexed one is Unsupported
         // until its doc values make it queryable)
         let text = mapping.lookup(path).filter(|m| f.type_name == "text" && matches!(m.kind, es_data::mapping::LeafKind::Text { .. }));
@@ -1371,7 +1393,7 @@ pub(crate) fn is_parse_failure(e: &DslError) -> bool {
 
 /// The value types an ObjectParser field takes (ObjectParser.ValueType).
 #[derive(Clone, Copy)]
-enum ValueType {
+pub(crate) enum ValueType {
     /// declareObjectArrayOrNull
     ObjectArrayOrNull,
     /// declareFloat
@@ -1392,7 +1414,7 @@ enum ValueType {
 
 /// ObjectParser.parseSub: a value of a type the field does not take fails
 /// before it is parsed (not wrapped).
-fn check_value_type(parser: &str, field: &str, ty: ValueType, v: &Value) -> Result<(), DslError> {
+pub(crate) fn check_value_type(parser: &str, field: &str, ty: ValueType, v: &Value) -> Result<(), DslError> {
     let takes = match ty {
         ValueType::ObjectArrayOrNull => matches!(v, Value::Object(_) | Value::Array(_) | Value::Null),
         ValueType::Float => matches!(v, Value::Number(_) | Value::String(_)),
@@ -1640,6 +1662,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         }
         "constant_score" => parse_constant_score(body, types, cx),
         "function_score" => crate::function_score::parse(body, types, cx),
+        "script_score" => crate::script_score::parse(body, types, cx),
         "dis_max" => parse_dis_max(body, types, cx),
         "terms" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[terms] query malformed"))?;

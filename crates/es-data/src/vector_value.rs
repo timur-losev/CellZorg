@@ -332,7 +332,7 @@ fn parse_byte_array(f: &Field, element: ElementType, items: &[Node], end: &str) 
 
 /// Element.checkVectorBounds: the first NaN or infinite element, with the
 /// vector's preview.
-fn check_vector_bounds(element: ElementType, vector: &[f32]) -> Result<(), String> {
+pub fn check_vector_bounds(element: ElementType, vector: &[f32]) -> Result<(), String> {
     for (index, &value) in vector.iter().enumerate() {
         let kind = if value.is_nan() {
             "NaN"
@@ -448,7 +448,7 @@ pub(crate) fn knn_vector(path: &str, dv: &DenseVector, dims: i32, doc: &str, nod
 
 /// FloatElement.appendErrorElements: the first five elements, and ", ..."
 /// from five elements on.
-fn append_error_elements(msg: &mut String, vector: &[f32]) {
+pub fn append_error_elements(msg: &mut String, vector: &[f32]) {
     msg.push_str(" Preview of invalid vector: [");
     let shown: Vec<String> = vector.iter().take(5).map(|&v| java_float(v)).collect();
     msg.push_str(&shown.join(", "));

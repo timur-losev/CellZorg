@@ -9,6 +9,7 @@
 // default language) or as an object (inline `source`, or the `id` of a
 // stored script, with `lang`, `options` and `params`), checked as
 // Script.Builder.build checks it. Nothing here compiles or runs a script.
+// The params are kept as JSON (XContentParser.map).
 
 use core_codec_lucene::java_hash::hash_map_order;
 use es_index::errors::EsException;
@@ -34,6 +35,8 @@ pub(crate) struct Script {
     /// None for a stored script
     pub(crate) lang: Option<String>,
     pub(crate) id_or_code: String,
+    /// the `params` object, empty when not given
+    pub(crate) params: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Script {
@@ -54,7 +57,12 @@ const FIELDS: [&str; 7] = ["source", "inline", "id", "stored", "lang", "options"
 /// string or an object start); an object leaves the cursor on its end.
 pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
     if c.kind() == Some(Kind::String) {
-        return Ok(Script { script_type: ScriptType::Inline, lang: Some(DEFAULT_SCRIPT_LANG.to_string()), id_or_code: c.text()? });
+        return Ok(Script {
+            script_type: ScriptType::Inline,
+            lang: Some(DEFAULT_SCRIPT_LANG.to_string()),
+            id_or_code: c.text()?,
+            params: serde_json::Map::new(),
+        });
     }
     const P: &str = "script";
     expect_start_object(c, P)?;
@@ -63,6 +71,7 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
     let mut lang: Option<String> = None;
     // a HashMap: (key, value) in insertion order
     let mut options: Vec<(String, String)> = Vec::new();
+    let mut params = serde_json::Map::new();
     while let Some((name, name_loc)) = c.next_field_name() {
         let kind = c.next().map(|t| t.kind);
         let Some(field) = FIELDS.iter().copied().find(|f| *f == name) else {
@@ -114,7 +123,14 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
                         put(&mut options, &k, &v);
                     }
                 }
-                "params" => c.skip_children(),
+                "params" => {
+                    let mut json = String::new();
+                    write_node(c.current().expect("on the value").node, &mut json);
+                    c.skip_children();
+                    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&json) {
+                        params = map;
+                    }
+                }
                 _ => unreachable!("declared fields only"),
             }
             Ok(())
@@ -138,7 +154,7 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
                 options.retain(|(k, _)| k != CONTENT_TYPE_OPTION);
                 return Err(EsException::illegal_argument(format!("illegal compiler options [{}] specified", hash_map_string(&options))));
             }
-            Ok(Script { script_type, lang: Some(lang), id_or_code })
+            Ok(Script { script_type, lang: Some(lang), id_or_code, params })
         }
         ScriptType::Stored => {
             if lang.is_some() {
@@ -150,9 +166,19 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
             if !options.is_empty() {
                 return Err(EsException::illegal_argument("field [options] cannot be specified using a stored script"));
             }
-            Ok(Script { script_type, lang: None, id_or_code })
+            Ok(Script { script_type, lang: None, id_or_code, params })
         }
     }
+}
+
+/// Script.parse of a value of a query body (the DSL's JSON): its text
+/// parsed again (positions are the value's own, DIVERGENCES D-0001).
+pub(crate) fn parse_script_json(v: &serde_json::Value) -> Result<Script, EsException> {
+    let text = v.to_string();
+    let root = es_data::json::parse(text.as_bytes()).map_err(|e| EsException::java("x_content_parse_exception", e.message))?;
+    let mut c = Cursor::new(&root);
+    c.next();
+    parse_script(&mut c)
 }
 
 /// Builder.throwOnlyOneOfType

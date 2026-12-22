@@ -1,0 +1,1084 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   index/query/functionscore/ScriptScoreQueryBuilder.java (PARSER,
+//     doToQuery)
+//   common/lucene/search/function/ScriptScoreQuery.java (ScriptScorer: the
+//     score checked and boosted; MinScoreScorer)
+//   script/ScoreScript.java (params, _score, doc)
+//   script/ScoreScriptUtils.java (saturation, sigmoid, decayNumeric*)
+//   script/VectorScoreScriptUtils.java (l1norm, l2norm, cosineSimilarity,
+//     dotProduct, hamming over float and byte vectors)
+//   script/field/vectors/{DenseVector,KnnDenseVector,ByteKnnDenseVector}.java
+//   index/fielddata/ScriptDocValues.java (Longs, Doubles, Booleans,
+//     Strings, Dates)
+//   search/lookup/LeafDocLookup.java (doc[field])
+//   script/ScriptException.java (metadataToXContent)
+//   index/mapper/vectors/DenseVectorFieldMapper.java (Element
+//     checkValidVector, checkDimensions)
+// and modules/lang-painless/src/main/resources/org/elasticsearch/painless/
+//   org.elasticsearch.script.score.txt (the score context's imports)
+//
+// The script_score query: the wrapped query's matches scored by a
+// Painless score script, whose double result (as a float) must be a
+// non-negative number; the boost multiplies it and min_score drops the
+// documents below. The script reads `params`, `_score` (the wrapped
+// query's score, computed with boost 1) and `doc` (the document's doc
+// values by field), and calls the score context's functions.
+//
+// Served: inline Painless scripts; doc values of numeric, boolean and
+// keyword fields (and the size of a date field's); the vector functions
+// over float, bfloat16 and byte vectors; saturation, sigmoid and the
+// numeric decay functions. Refused (not ignored): stored scripts, other
+// languages, date values, bit vectors, randomScore, the geo and date
+// decay functions, params._source.
+//
+// JVM artifacts not carried over: a script instance per leaf over doc
+// values advanced document by document; here each leaf reads a field's
+// values once, as a column, the first time the script asks for it.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+
+use core_codec_lucene::reader::{BoxErr, SegmentHandle};
+use core_codec_lucene::search::{Query, ScoreFunction as EngineFunction, ScoreFunctionRef};
+use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
+use es_data::mapping::dense_vector::ElementType;
+use es_index::errors::EsException;
+use painless::{Cause, HostObject, Prim, Sig, Ty, Value as PValue};
+use serde_json::Value;
+
+use crate::dsl::{err, unsupported, Cx, DenseVectorInfo, DslError, FieldKind, FieldTypes};
+use crate::number_query::NumberType;
+
+const NAME: &str = "script_score";
+
+/// The score context (ScoreScript.CONTEXT with the score whitelist)
+fn score_context() -> &'static painless::Context {
+    static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| {
+        let map = Ty::class("java.util.Map");
+        let double = Ty::Prim(Prim::Double);
+        let string = Ty::class("java.lang.String");
+        let object = Ty::class("java.lang.Object");
+        let sig = |params: Vec<Ty>| Sig { params, ret: Ty::Prim(Prim::Double) };
+        let geo = Ty::class("org.elasticsearch.common.geo.GeoPoint");
+        let date = Ty::class("java.time.ZonedDateTime");
+        let decay_text = |last: Ty| sig(vec![string.clone(), string.clone(), string.clone(), double.clone(), last]);
+        let vector = || sig(vec![object.clone(), string.clone()]);
+        painless::Context {
+            return_type: Some(double.clone()),
+            globals: vec![("params".into(), map.clone()), ("_score".into(), double.clone()), ("doc".into(), map)],
+            bindings: vec![
+                ("saturation".into(), sig(vec![double.clone(), double.clone()])),
+                ("sigmoid".into(), sig(vec![double.clone(), double.clone(), double.clone()])),
+                ("randomScore".into(), sig(vec![Ty::Prim(Prim::Int), string.clone()])),
+                ("randomScore".into(), sig(vec![Ty::Prim(Prim::Int)])),
+                ("decayGeoLinear".into(), decay_text(geo.clone())),
+                ("decayGeoExp".into(), decay_text(geo.clone())),
+                ("decayGeoGauss".into(), decay_text(geo)),
+                ("decayNumericLinear".into(), sig(vec![double.clone(); 5])),
+                ("decayNumericExp".into(), sig(vec![double.clone(); 5])),
+                ("decayNumericGauss".into(), sig(vec![double.clone(); 5])),
+                ("decayDateLinear".into(), decay_text(date.clone())),
+                ("decayDateExp".into(), decay_text(date.clone())),
+                ("decayDateGauss".into(), decay_text(date)),
+                ("l1norm".into(), vector()),
+                ("l2norm".into(), vector()),
+                ("cosineSimilarity".into(), vector()),
+                ("dotProduct".into(), vector()),
+                ("hamming".into(), vector()),
+            ],
+        }
+    })
+}
+
+/// The binding names, by index in the score context
+fn binding_name(index: usize) -> &'static str {
+    [
+        "saturation",
+        "sigmoid",
+        "randomScore",
+        "randomScore",
+        "decayGeoLinear",
+        "decayGeoExp",
+        "decayGeoGauss",
+        "decayNumericLinear",
+        "decayNumericExp",
+        "decayNumericGauss",
+        "decayDateLinear",
+        "decayDateExp",
+        "decayDateGauss",
+        "l1norm",
+        "l2norm",
+        "cosineSimilarity",
+        "dotProduct",
+        "hamming",
+    ][index]
+}
+
+/// ScriptScoreQueryBuilder.fromXContent (a ConstructingObjectParser), then
+/// doToQuery against the shard's mapping.
+pub(crate) fn parse(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+    const FIELDS: [&str; 5] = ["query", "script", "min_score", "boost", "_name"];
+    let obj = body
+        .as_object()
+        .ok_or_else(|| err("parsing_exception", format!("[{NAME}] query malformed, no start_object after query name")))?;
+    let mut query = None;
+    let mut script = None;
+    let mut min_score = None;
+    let mut boost = 1.0f32;
+    let mut query_name = None;
+    for (k, v) in obj {
+        let ty = match k.as_str() {
+            "query" | "script" => crate::dsl::ValueType::Object,
+            "_name" => crate::dsl::ValueType::String,
+            "min_score" | "boost" => crate::dsl::ValueType::Float,
+            _ => return Err(err("x_content_parse_exception", crate::aliases::unknown_field(NAME, k, &FIELDS))),
+        };
+        crate::dsl::check_value_type(NAME, k, ty, v)?;
+        match k.as_str() {
+            "query" => query = Some(crate::dsl::parse_query_in(v, types, cx)?),
+            "script" => {
+                let parsed = crate::script::parse_script_json(v).map_err(|e| {
+                    let mut out = err("x_content_parse_exception", format!("[{NAME}] failed to parse field [script]"));
+                    out.caused_by.push((leak_kind(&e.error_type), e.reason));
+                    out
+                })?;
+                script = Some(parsed);
+            }
+            "min_score" => min_score = Some(crate::dsl::boost_value("min_score", v)?),
+            "boost" => boost = crate::dsl::boost_value("boost", v)?,
+            _ => query_name = Some(crate::dsl::name_text(NAME, v)?),
+        }
+    }
+    // ConstructingObjectParser: the missing constructor arguments
+    let missing: Vec<&str> = [("query", query.is_none()), ("script", script.is_none())]
+        .iter()
+        .filter(|(_, m)| *m)
+        .map(|(n, _)| *n)
+        .collect();
+    if !missing.is_empty() {
+        return Err(err("illegal_argument_exception", format!("Required [{}]", missing.join(", "))));
+    }
+    let (query, script) = (query.expect("checked"), script.expect("checked"));
+    crate::dsl::check_boost(NAME, body, boost)?;
+    let FieldTypes::Mapping(map) = types;
+    // the coordinator's mapping-free parse only checks the body
+    if map.parse_only || map.coordinator {
+        return crate::dsl::named(cx, NAME, query_name, Query::boosted(query, boost));
+    }
+    let built = build(query, &script, min_score, map)?;
+    crate::dsl::named(cx, NAME, query_name, Query::boosted(built, boost))
+}
+
+/// An exception type name as the DSL's static kinds hold it
+pub(crate) fn leak_kind(kind: &str) -> &'static str {
+    match kind {
+        "illegal_argument_exception" => "illegal_argument_exception",
+        "x_content_parse_exception" => "x_content_parse_exception",
+        "parsing_exception" => "parsing_exception",
+        _ => "exception",
+    }
+}
+
+/// doToQuery: the script compiled for the score context, the query
+/// wrapped in a ScriptScoreQuery.
+fn build(query: Query, script: &crate::script::Script, min_score: Option<f32>, map: &crate::dsl::FieldMap) -> Result<Query, DslError> {
+    // SearchExecutionContext.toQuery: "failed to create query: " over the
+    // script's exception
+    let script = compile(NAME, script, map, |cause| {
+        let mut out = EsException::new("query_shard_exception", format!("failed to create query: {}", cause.reason), 400);
+        out.caused_by = Some(Box::new(cause));
+        DslError { exception: Some(Box::new(out)), ..err("query_shard_exception", "compile error") }
+    })?;
+    let function = ScriptScore { script, min_score };
+    Ok(Query::FunctionScore { query: Box::new(query), function: ScoreFunctionRef(Arc::new(function)) })
+}
+
+/// context.compile(script, ScoreScript.CONTEXT) and newFactory: the
+/// script compiled for the score context against the shard's mapping.
+/// What is not served is refused as the `owner`'s; a compile error is
+/// the script_exception `failed` turns into the caller's error.
+pub(crate) fn compile(
+    owner: &str,
+    script: &crate::script::Script,
+    map: &crate::dsl::FieldMap,
+    failed: impl FnOnce(EsException) -> DslError,
+) -> Result<ScoreScript, DslError> {
+    use crate::script::ScriptType;
+    if script.script_type == ScriptType::Stored {
+        return Err(unsupported(format!("[{owner}] a stored script is not supported yet")));
+    }
+    let lang = script.lang.as_deref().unwrap_or(crate::script::DEFAULT_SCRIPT_LANG);
+    if lang != "painless" {
+        return Err(unsupported(format!("[{owner}] scripts in the [{lang}] language are not supported yet")));
+    }
+    let compiled = match painless::compile(&script.id_or_code, score_context()) {
+        Ok(c) => c,
+        Err(e) => return Err(failed(script_exception(e))),
+    };
+    let fields = map
+        .iter()
+        .map(|(path, f)| (path.clone(), FieldDoc { kind: f.kind.clone(), type_name: f.type_name, vector: f.dense_vector.clone(), text_fielddata: f.text_fielddata.is_some() }))
+        .collect();
+    Ok(ScoreScript { script: Arc::new(compiled), params: script.params.clone(), fields: Arc::new(fields), index: map.index_name.clone() })
+}
+
+/// A score script compiled for a shard (ScoreScript.LeafFactory): the
+/// script, its params, and what it may read of the mapping.
+#[derive(Clone)]
+pub(crate) struct ScoreScript {
+    script: Arc<painless::Script>,
+    params: serde_json::Map<String, Value>,
+    fields: Arc<BTreeMap<String, FieldDoc>>,
+    index: String,
+}
+
+impl std::fmt::Debug for ScoreScript {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "script({})", self.script.source())
+    }
+}
+
+impl PartialEq for ScoreScript {
+    fn eq(&self, o: &ScoreScript) -> bool {
+        o.script.source() == self.script.source() && o.params == self.params && o.index == self.index
+    }
+}
+
+impl ScoreScript {
+    /// newInstance for a leaf: its params (a copy the script may change,
+    /// with LeafSearchLookup's doc, _doc, _source and _fields) and the
+    /// doc lookup
+    pub(crate) fn leaf<'a>(&'a self, seg: &'a SegmentHandle) -> LeafScript<'a> {
+        let leaf = Leaf {
+            seg,
+            fields: &self.fields,
+            index: &self.index,
+            doc: std::cell::Cell::new(0),
+            columns: RefCell::new(Vec::new()),
+            vectors: RefCell::new(Vec::new()),
+        };
+        let doc = PValue::Host(Rc::new(Handle { handle: DOC_HANDLE, class: DOC_CLASS }));
+        let mut params: Vec<(PValue, PValue)> = self.params.iter().map(|(k, v)| (PValue::str(k), to_painless(v))).collect();
+        params.push((PValue::str("doc"), doc.clone()));
+        params.push((PValue::str("_doc"), doc.clone()));
+        params.push((PValue::str("_source"), PValue::Host(Rc::new(Handle { handle: SOURCE_HANDLE, class: SOURCE_CLASS }))));
+        params.push((PValue::str("_fields"), PValue::Host(Rc::new(Handle { handle: FIELDS_HANDLE, class: FIELDS_CLASS }))));
+        LeafScript { leaf, script: &self.script, params: PValue::map(params), doc }
+    }
+}
+
+/// A score script's instance for one leaf (ScoreScript).
+pub(crate) struct LeafScript<'a> {
+    leaf: Leaf<'a>,
+    script: &'a painless::Script,
+    params: PValue,
+    doc: PValue,
+}
+
+impl LeafScript<'_> {
+    /// setDocument, the scorer's score, then execute: the script's double
+    /// result; a runtime failure is its script_exception
+    pub(crate) fn execute(&self, doc: i32, score: f32) -> Result<f64, BoxErr> {
+        self.leaf.doc.set(doc);
+        let globals = [self.params.clone(), PValue::Double(score as f64), self.doc.clone()];
+        let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
+        Ok(result.as_f64().unwrap_or(0.0))
+    }
+}
+
+/// What a script reads of a mapped field.
+#[derive(Clone, Debug, PartialEq)]
+struct FieldDoc {
+    kind: FieldKind,
+    type_name: &'static str,
+    vector: Option<DenseVectorInfo>,
+    text_fielddata: bool,
+}
+
+/// ScriptScoreQuery's scoring of the wrapped query's matches.
+struct ScriptScore {
+    script: ScoreScript,
+    min_score: Option<f32>,
+}
+
+impl std::fmt::Debug for ScriptScore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "script_score({:?}, min_score: {:?})", self.script, self.min_score)
+    }
+}
+
+impl EngineFunction for ScriptScore {
+    fn queries(&self) -> Vec<Query> {
+        Vec::new()
+    }
+
+    fn with_queries(&self, _queries: Vec<Query>) -> ScoreFunctionRef {
+        ScoreFunctionRef(Arc::new(ScriptScore { script: self.script.clone(), min_score: self.min_score }))
+    }
+
+    fn keeps_boost(&self) -> bool {
+        true
+    }
+
+    fn score_leaf(
+        &self,
+        seg: &mut SegmentHandle,
+        matches: BTreeMap<i32, f32>,
+        _query_docs: Vec<Vec<i32>>,
+        boost: f32,
+    ) -> Result<BTreeMap<i32, f32>, BoxErr> {
+        let leaf = self.script.leaf(seg);
+        let mut out = BTreeMap::new();
+        for (d, sub_score) in matches {
+            let score = leaf.execute(d, sub_score)? as f32;
+            if score < 0.0 || score.is_nan() {
+                return Err(Box::new(EsException::illegal_argument(format!(
+                    "script_score script returned an invalid score [{}] for doc [{d}]. Must be a non-negative score!",
+                    es_data::java_fmt::java_float(score)
+                ))));
+            }
+            let score = score * boost;
+            // MinScoreScorer
+            if self.min_score.is_none_or(|m| score >= m) {
+                out.insert(d, score);
+            }
+        }
+        Ok(out)
+    }
+
+    fn equals(&self, other: &dyn EngineFunction) -> bool {
+        other.as_any().downcast_ref::<ScriptScore>().is_some_and(|o| o.script == self.script && o.min_score == self.min_score)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// A params value as XContentParser.map reads it: whole numbers as
+/// Integer when they fit, else Long; decimals as Double.
+fn to_painless(v: &Value) -> PValue {
+    match v {
+        Value::Null => PValue::Null,
+        Value::Bool(b) => PValue::Bool(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => match i32::try_from(i) {
+                Ok(i) => PValue::Int(i),
+                Err(_) => PValue::Long(i),
+            },
+            None => PValue::Double(n.as_f64().unwrap_or(0.0)),
+        },
+        Value::String(s) => PValue::str(s),
+        Value::Array(items) => PValue::list(items.iter().map(to_painless).collect()),
+        Value::Object(o) => PValue::map(o.iter().map(|(k, v)| (PValue::str(k), to_painless(v))).collect()),
+    }
+}
+
+/// A ScriptException as Elasticsearch renders it: the script stack,
+/// script, lang and position after the reason, then its cause.
+fn script_exception(e: painless::ScriptException) -> EsException {
+    let mut out = EsException::new("script_exception", e.reason, 400);
+    let json = |s: &str| Value::String(s.to_string()).to_string();
+    let stack: Vec<String> = e.script_stack.iter().map(|s| json(s)).collect();
+    let mut own = format!("\"script_stack\":[{}],\"script\":{},\"lang\":{}", stack.join(","), json(&e.script), json(e.lang));
+    if let Some(p) = e.position {
+        own.push_str(&format!(",\"position\":{{\"offset\":{},\"start\":{},\"end\":{}}}", p.offset, p.start, p.end));
+    }
+    out.own_xcontent = Some(own);
+    out.caused_by = Some(Box::new(cause_exception(&e.cause)));
+    out
+}
+
+fn cause_exception(c: &Cause) -> EsException {
+    let mut out = EsException::new(&c.kind, c.reason.clone().unwrap_or_default(), 400);
+    out.is_elasticsearch = !es_index::errors::is_java_exception(&c.kind);
+    out.null_reason = c.reason.is_none();
+    if let Some(inner) = &c.caused_by {
+        out.caused_by = Some(Box::new(cause_exception(inner)));
+    }
+    out
+}
+
+/// The handle of the doc lookup; a field's doc values are 1 + its column.
+const DOC_HANDLE: u64 = 0;
+const DOC_CLASS: &str = "org.elasticsearch.search.lookup.LeafDocLookup";
+/// params._source: the document's source as a map (LeafSearchLookup's
+/// Supplier<Source>, which ScoreScript's params resolve on read), and
+/// params._fields, the stored fields lookup: neither is served yet
+const SOURCE_HANDLE: u64 = u64::MAX;
+const SOURCE_CLASS: &str = "java.util.LinkedHashMap";
+const FIELDS_HANDLE: u64 = u64::MAX - 1;
+const FIELDS_CLASS: &str = "org.elasticsearch.search.lookup.LeafStoredFieldsLookup";
+
+fn is_map_handle(handle: u64) -> bool {
+    matches!(handle, DOC_HANDLE | SOURCE_HANDLE | FIELDS_HANDLE)
+}
+
+/// A host object of the score script: the doc lookup, or a field's doc
+/// values.
+struct Handle {
+    handle: u64,
+    class: &'static str,
+}
+
+impl HostObject for Handle {
+    fn class_name(&self) -> String {
+        self.class.to_string()
+    }
+
+    fn is_list(&self) -> bool {
+        !is_map_handle(self.handle)
+    }
+
+    fn is_map(&self) -> bool {
+        is_map_handle(self.handle)
+    }
+
+    fn supertypes(&self) -> Vec<String> {
+        let list = ["org.elasticsearch.index.fielddata.ScriptDocValues", "java.util.AbstractList", "java.util.List", "java.util.Collection", "java.lang.Iterable"];
+        let names: &[&str] = if is_map_handle(self.handle) { &["java.util.Map"] } else { &list };
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn handle(&self) -> u64 {
+        self.handle
+    }
+}
+
+/// A field's doc values in one leaf, by document.
+enum Values {
+    Longs(Vec<Vec<i64>>),
+    Doubles(Vec<Vec<f64>>),
+    Booleans(Vec<Vec<bool>>),
+    Strings(Vec<Vec<Arc<str>>>),
+    /// epoch milliseconds (ZonedDateTime values are not served)
+    Dates(Vec<Vec<i64>>),
+}
+
+impl Values {
+    fn class(&self) -> &'static str {
+        match self {
+            Values::Longs(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Longs",
+            Values::Doubles(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Doubles",
+            Values::Booleans(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Booleans",
+            Values::Strings(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Strings",
+            Values::Dates(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Dates",
+        }
+    }
+
+    fn size(&self, doc: usize) -> usize {
+        match self {
+            Values::Longs(v) | Values::Dates(v) => v.get(doc).map_or(0, Vec::len),
+            Values::Doubles(v) => v.get(doc).map_or(0, Vec::len),
+            Values::Booleans(v) => v.get(doc).map_or(0, Vec::len),
+            Values::Strings(v) => v.get(doc).map_or(0, Vec::len),
+        }
+    }
+
+    fn value(&self, doc: usize, i: usize) -> PValue {
+        match self {
+            Values::Longs(v) | Values::Dates(v) => PValue::Long(v[doc][i]),
+            Values::Doubles(v) => PValue::Double(v[doc][i]),
+            Values::Booleans(v) => PValue::Bool(v[doc][i]),
+            Values::Strings(v) => PValue::Str(v[doc][i].clone()),
+        }
+    }
+
+    /// The simple name in the frames of its ScriptDocValues class, and the
+    /// lines of its get (throwIfEmpty's call, throwIfBeyondLength's) and
+    /// getValue
+    fn frame_lines(&self) -> (&'static str, u32, u32, u32) {
+        match self {
+            Values::Longs(_) => ("Longs", 117, 118, 112),
+            Values::Doubles(_) => ("Doubles", 213, 214, 208),
+            Values::Booleans(_) => ("Booleans", 405, 406, 399),
+            Values::Strings(_) => ("Strings", 483, 484, 478),
+            Values::Dates(_) => ("Dates", 144, 145, 139),
+        }
+    }
+
+    /// The line of the class's declaration, where javac puts the erased
+    /// bridge method `Object get(int)` a List.get call goes through
+    fn bridge_line(&self) -> u32 {
+        match self {
+            Values::Longs(_) => 105,
+            Values::Doubles(_) => 201,
+            Values::Booleans(_) => 392,
+            Values::Strings(_) => 471,
+            Values::Dates(_) => 128,
+        }
+    }
+}
+
+const SERVER: &str = "org.elasticsearch.server@9.6.0/org.elasticsearch";
+
+/// One leaf's view for the script: the segment, the fields' columns read
+/// so far, the current document.
+struct Leaf<'a> {
+    seg: &'a SegmentHandle,
+    fields: &'a BTreeMap<String, FieldDoc>,
+    index: &'a str,
+    doc: std::cell::Cell<i32>,
+    /// (field, values) in the order the script first asked for them
+    columns: RefCell<Vec<(String, Rc<Values>)>>,
+    /// the dense_vector fields' vectors by document, read so far
+    vectors: RefCell<Vec<(String, Rc<Vec<Option<Vec<u8>>>>)>>,
+}
+
+fn illegal(message: impl Into<String>) -> Cause {
+    Cause::new("illegal_argument_exception", message)
+}
+
+fn not_supported(message: impl Into<String>) -> Cause {
+    Cause::new("unsupported_operation_exception", format!("{} is not supported yet", message.into()))
+}
+
+fn read_failure(e: impl std::fmt::Display) -> Cause {
+    Cause::new("exception", e.to_string())
+}
+
+impl Leaf<'_> {
+    /// LeafDocLookup.get: the field's doc values, read once per leaf
+    fn doc_values(&self, field: &str) -> Result<PValue, Cause> {
+        if let Some(i) = self.columns.borrow().iter().position(|(f, _)| f == field) {
+            let class = self.columns.borrow()[i].1.class();
+            return Ok(PValue::Host(Rc::new(Handle { handle: i as u64 + 1, class })));
+        }
+        let lookup_frames = [
+            &format!("{SERVER}.search.lookup.LeafDocLookup.getFactoryForDoc(LeafDocLookup.java:135)"),
+            &format!("{SERVER}.search.lookup.LeafDocLookup.get(LeafDocLookup.java:171)"),
+            &format!("{SERVER}.search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)"),
+        ]
+        .map(|s| s.to_string());
+        let Some(f) = self.fields.get(field) else {
+            let mut c = illegal(format!("No field found for [{field}] in mapping"));
+            c.frames = lookup_frames.to_vec();
+            return Err(c);
+        };
+        let values = self.read(field, f)?;
+        let class = values.class();
+        let mut columns = self.columns.borrow_mut();
+        columns.push((field.to_string(), Rc::new(values)));
+        Ok(PValue::Host(Rc::new(Handle { handle: columns.len() as u64, class })))
+    }
+
+    /// The field's values by document (its IndexFieldData's script values)
+    fn read(&self, field: &str, f: &FieldDoc) -> Result<Values, Cause> {
+        let numeric = |conv: fn(i64) -> f64| -> Result<Vec<Vec<f64>>, Cause> {
+            Ok(match self.seg.numeric_dv_by_doc(field).map_err(read_failure)? {
+                Some(per_doc) => per_doc.into_iter().map(|v| v.into_iter().map(conv).collect()).collect(),
+                None => vec![Vec::new(); self.seg.max_doc as usize],
+            })
+        };
+        let longs = || -> Result<Vec<Vec<i64>>, Cause> {
+            Ok(self.seg.numeric_dv_by_doc(field).map_err(read_failure)?.unwrap_or_else(|| vec![Vec::new(); self.seg.max_doc as usize]))
+        };
+        Ok(match (&f.kind, f.type_name) {
+            (FieldKind::Number(NumberType::Double), _) => Values::Doubles(numeric(sortable_long_to_double)?),
+            (FieldKind::Number(NumberType::Float), _) => Values::Doubles(numeric(|v| sortable_int_to_float(v as i32) as f64)?),
+            (FieldKind::Number(NumberType::HalfFloat), _) => Values::Doubles(numeric(|v| {
+                core_codec_lucene::half_float::sortable_short_to_half_float(v as i16) as f64
+            })?),
+            (FieldKind::Number(_), _) => Values::Longs(longs()?),
+            (FieldKind::Boolean, _) => Values::Booleans(longs()?.into_iter().map(|v| v.into_iter().map(|x| x != 0).collect()).collect()),
+            (FieldKind::Date(_, es_data::date::Resolution::Milliseconds), _) => Values::Dates(longs()?),
+            (FieldKind::Keyword, "keyword") => Values::Strings(match self.seg.ordinal_dv_by_doc(field).map_err(read_failure)? {
+                Some((ords, terms)) => {
+                    let terms: Vec<Arc<str>> = terms.iter().map(|t| Arc::from(String::from_utf8_lossy(t).as_ref())).collect();
+                    ords.into_iter().map(|o| o.into_iter().map(|ord| terms[ord as usize].clone()).collect()).collect()
+                }
+                None => vec![Vec::new(); self.seg.max_doc as usize],
+            }),
+            (_, "text") if !f.text_fielddata => {
+                let index = self.index;
+                let mut c = illegal(format!(
+                    "Fielddata is disabled on [{field}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{field}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
+                ));
+                c.frames = [
+                    "index.mapper.TextFieldMapper$TextFieldType.fielddataBuilder(TextFieldMapper.java:1739)",
+                    "index.fielddata.IndexFieldDataService.getForField(IndexFieldDataService.java:92)",
+                    "index.IndexService.loadFielddata(IndexService.java:1474)",
+                    "index.query.SearchExecutionContext.lambda$setLookupProviders$5(SearchExecutionContext.java:614)",
+                    "search.lookup.SearchLookup.getForField(SearchLookup.java:160)",
+                    "search.lookup.LeafDocLookup.getFactoryForDoc(LeafDocLookup.java:156)",
+                    "search.lookup.LeafDocLookup.get(LeafDocLookup.java:171)",
+                    "search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)",
+                ]
+                .iter()
+                .map(|f| format!("{SERVER}.{f}"))
+                .collect();
+                return Err(c);
+            }
+            (_, ty) => {
+                let ty = if ty.is_empty() { "this type" } else { ty };
+                return Err(not_supported(format!("the doc values of [{ty}] field [{field}] in scripts")));
+            }
+        })
+    }
+
+    /// A method of a field's ScriptDocValues
+    fn values_call(&self, column: usize, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        let values = self.columns.borrow().get(column).map(|(_, v)| v.clone())?;
+        let doc = self.doc.get() as usize;
+        let size = values.size(doc);
+        let (simple, get_line, beyond_line, value_line) = values.frame_lines();
+        let class = values.class();
+        let frame = |method: &str, line: u32| format!("{SERVER}.index.fielddata.ScriptDocValues${simple}.{method}(ScriptDocValues.java:{line})");
+        let empty = |frames: Vec<String>| {
+            let mut c = Cause::new(
+                "illegal_state_exception",
+                "A document doesn't have a value for a field! Use doc[<field>].size()==0 to check if a document is missing a field!",
+            );
+            c.frames = frames;
+            c
+        };
+        let throw_if_empty = format!("{SERVER}.index.fielddata.ScriptDocValues.throwIfEmpty(ScriptDocValues.java:93)");
+        let dates = matches!(*values, Values::Dates(_));
+        let dates_refused = || not_supported("the values of a date field in scripts (ZonedDateTime)");
+        if name == "[get]" {
+            // List.get: the same, below the bridge method's frame
+            let bridge = frame("get", values.bridge_line());
+            return Some(self.values_call(column, "get", args)?.map_err(|mut c| {
+                if !c.frames.is_empty() {
+                    c.frames.push(bridge);
+                }
+                c
+            }));
+        }
+        Some(Ok(match (name, args.len()) {
+            ("getValue", 0) => {
+                if size == 0 {
+                    // Booleans.getValue checks first; the others through get(0)
+                    let frames = match *values {
+                        Values::Booleans(_) => vec![throw_if_empty, frame("getValue", value_line)],
+                        _ => vec![throw_if_empty, frame("get", get_line), frame("getValue", value_line)],
+                    };
+                    return Some(Err(empty(frames)));
+                }
+                if dates {
+                    return Some(Err(dates_refused()));
+                }
+                values.value(doc, 0)
+            }
+            ("get", 1) => {
+                let i = args[0].as_i32().unwrap_or(0);
+                if size == 0 {
+                    return Some(Err(empty(vec![throw_if_empty, frame("get", get_line)])));
+                }
+                if i < 0 || i as usize >= size {
+                    if i >= 0 {
+                        let mut c = Cause::new(
+                            "index_out_of_bounds_exception",
+                            format!("A document doesn't have a value for a field at position [{i}]!"),
+                        );
+                        c.frames = vec![
+                            format!("{SERVER}.index.fielddata.ScriptDocValues.throwIfBeyondLength(ScriptDocValues.java:101)"),
+                            frame("get", beyond_line),
+                        ];
+                        return Some(Err(c));
+                    }
+                    return Some(Err(Cause::new(
+                        "array_index_out_of_bounds_exception",
+                        format!("Index {i} out of bounds for length {size}"),
+                    )));
+                }
+                if dates {
+                    return Some(Err(dates_refused()));
+                }
+                values.value(doc, i as usize)
+            }
+            ("size" | "getLength", 0) => PValue::Int(size as i32),
+            ("isEmpty", 0) => PValue::Bool(size == 0),
+            ("contains", 1) if !dates => PValue::Bool((0..size).any(|i| values.value(doc, i).java_equals(&args[0]))),
+            ("toString", 0) if !dates => {
+                let items: Vec<String> = (0..size).map(|i| values.value(doc, i).to_java_string()).collect();
+                PValue::str(&format!("[{}]", items.join(", ")))
+            }
+            // a getter Def.lookupGetter probes, which the class lacks
+            (n, 0) if (n.starts_with("get") || n.starts_with("is")) && !LIST_METHODS.contains(&n) => return None,
+            (n, _) if LIST_METHODS.contains(&n) => {
+                return Some(Err(not_supported(format!("the method [{class}, {n}/{}] in scripts", args.len()))));
+            }
+            _ => return None,
+        }))
+    }
+
+    /// The doc lookup's Map methods
+    fn doc_call(&self, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        Some(match (name, args.len()) {
+            ("get", 1) => match &args[0] {
+                PValue::Str(s) => self.doc_values(s),
+                PValue::Null => Err(illegal("No field found for [null] in mapping")),
+                other => Err(Cause::new(
+                    "class_cast_exception",
+                    format!("class {} cannot be cast to class java.lang.String", other.class_name()),
+                )),
+            },
+            ("containsKey", 1) => Ok(PValue::Bool(matches!(&args[0], PValue::Str(s) if self.fields.contains_key(s.as_ref())))),
+            (n, 0) if n.starts_with("get") || n.starts_with("is") => return None,
+            (n, arity) => Err(not_supported(format!("the method [{DOC_CLASS}, {n}/{arity}] in scripts"))),
+        })
+    }
+}
+
+/// The java.util.List methods (and Painless's augmentations of them) a
+/// ScriptDocValues answers to, beyond those served above.
+const LIST_METHODS: &[&str] = &[
+    "add", "addAll", "any", "asCollection", "asList", "clear", "collect", "containsAll", "each", "eachWithIndex", "equals", "every",
+    "find", "findAll", "findResult", "findResults", "forEach", "getClass", "groupBy", "hashCode", "indexOf", "iterator", "join",
+    "lastIndexOf", "listIterator", "remove", "removeAll", "removeIf", "replaceAll", "retainAll", "set", "sort", "split", "stream",
+    "subList", "sum", "toArray",
+];
+
+impl painless::Bindings for Leaf<'_> {
+    fn call(&self, index: usize, args: &[PValue]) -> Result<PValue, Cause> {
+        let d = |i: usize| args[i].as_f64().unwrap_or(0.0);
+        let name = binding_name(index);
+        match name {
+            // ScoreScriptUtils.saturation / sigmoid
+            "saturation" => Ok(PValue::Double(d(0) / (d(1) + d(0)))),
+            "sigmoid" => {
+                let (value, k, a) = (d(0), d(1), d(2));
+                Ok(PValue::Double(java_pow(value, a) / (java_pow(k, a) + java_pow(value, a))))
+            }
+            // DecayNumeric*: (origin, scale, offset, decay) then the value
+            "decayNumericLinear" | "decayNumericExp" | "decayNumericGauss" => {
+                let (origin, scale, offset, decay, value) = (d(0), d(1), d(2), d(3), d(4));
+                let distance = java_max(0.0, (value - origin).abs() - offset);
+                Ok(PValue::Double(match name {
+                    "decayNumericLinear" => {
+                        let scaling = scale / (1.0 - decay);
+                        java_max(0.0, (scaling - distance) / scaling)
+                    }
+                    "decayNumericExp" => ((decay.ln() / scale) * distance).exp(),
+                    _ => {
+                        let scaling = 0.5 * java_pow(scale, 2.0) / decay.ln();
+                        (0.5 * java_pow(distance, 2.0) / scaling).exp()
+                    }
+                }))
+            }
+            "l1norm" | "l2norm" | "cosineSimilarity" | "dotProduct" | "hamming" => self.vector_function(name, &args[0], &args[1]),
+            other => Err(not_supported(format!("the score script function [{other}]"))),
+        }
+    }
+
+    fn host_call(&self, handle: u64, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        if handle == DOC_HANDLE {
+            return self.doc_call(name, args);
+        }
+        if handle == SOURCE_HANDLE || handle == FIELDS_HANDLE {
+            let what = if handle == SOURCE_HANDLE { "params._source" } else { "params._fields" };
+            return Some(Err(not_supported(format!("{what} in score scripts"))));
+        }
+        self.values_call(handle as usize - 1, name, args)
+    }
+}
+
+/// Math.pow's special cases over powf
+fn java_pow(a: f64, b: f64) -> f64 {
+    if b.is_nan() || (a.abs() == 1.0 && b.is_infinite()) {
+        return f64::NAN;
+    }
+    a.powf(b)
+}
+
+/// Math.max: NaN when either is
+fn java_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// A query vector as the class bindings take it.
+enum QueryVector {
+    Floats(Vec<f32>),
+    Bytes(Vec<i8>),
+}
+
+impl Leaf<'_> {
+    /// VectorScoreScriptUtils' L1Norm, L2Norm, CosineSimilarity,
+    /// DotProduct and Hamming: the field's vector of the current document
+    /// against the query vector.
+    fn vector_function(&self, name: &str, query: &PValue, field: &PValue) -> Result<PValue, Cause> {
+        let field = match field {
+            PValue::Str(s) => s.to_string(),
+            PValue::Null => return Err(painless::value::npe("String.length()", "fieldName")),
+            other => other.to_java_string(),
+        };
+        let Some(f) = self.fields.get(&field) else {
+            return Err(illegal(format!("No field found for [{field}] in mapping")));
+        };
+        let Some(dv) = &f.vector else {
+            return Err(not_supported(format!("[{name}] over field [{field}] of type [{}]", f.type_name)));
+        };
+        let element = dv.element;
+        if element == ElementType::Bit {
+            return Err(not_supported(format!("[{name}] over bit vectors")));
+        }
+        let float_field = matches!(element, ElementType::Float | ElementType::Bfloat16);
+        if name == "hamming" && float_field {
+            return Err(illegal("hamming distance is only supported for byte or bit vectors"));
+        }
+        let dims = dv.dims.unwrap_or(0) as usize;
+        // the query vector: a List of numbers, or hex for byte vectors
+        let query = match query {
+            PValue::List(items) => {
+                let values: Vec<f32> = items.borrow().iter().map(|v| v.as_f32().unwrap_or(0.0)).collect();
+                if values.len() != dims {
+                    return Err(illegal(format!(
+                        "The query vector has a different number of dimensions [{}] than the document vectors [{dims}].",
+                        values.len()
+                    )));
+                }
+                if float_field {
+                    es_data::vector_value::check_vector_bounds(element, &values).map_err(illegal)?;
+                    QueryVector::Floats(values)
+                } else {
+                    // checkValidVector: byte, or float where the function allows it
+                    let float_allowed = matches!(name, "cosineSimilarity" | "dotProduct");
+                    match byte_errors(&values) {
+                        None => QueryVector::Bytes(values.iter().map(|&v| v as i8).collect()),
+                        Some(_) if float_allowed && float_errors(&values).is_none() => QueryVector::Floats(values),
+                        Some(byte_error) => {
+                            let mut message = format!("Vector is not a byte vector: {byte_error}");
+                            if float_allowed {
+                                message.push_str(&format!(" Vector is not a float vector: {}", float_errors(&values).unwrap_or_default()));
+                            }
+                            es_data::vector_value::append_error_elements(&mut message, &values);
+                            return Err(illegal(message));
+                        }
+                    }
+                }
+            }
+            PValue::Str(s) if !float_field => match parse_hex(s) {
+                Some(bytes) => QueryVector::Bytes(bytes),
+                None => return Err(illegal(format!("{s} is not a valid hexadecimal string"))),
+            },
+            other => {
+                let kind = if float_field { "float" } else { "byte" };
+                return Err(illegal(format!("Unsupported input object for {kind} vectors: {}", java_class_name(other))));
+            }
+        };
+        // setNextVector: the document's vector
+        let vector = self.doc_vector(&field, dv)?;
+        let Some(vector) = vector else {
+            return Err(illegal("A document doesn't have a value for a vector field!"));
+        };
+        Ok(PValue::Double(match (vector, query) {
+            (DocVector::Floats(v), QueryVector::Floats(q)) => float_function(name, &v, &q),
+            (DocVector::Bytes(v), QueryVector::Bytes(q)) => byte_function(name, &v, &q),
+            (DocVector::Bytes(v), QueryVector::Floats(q)) => byte_float_function(name, &v, &q),
+            (DocVector::Floats(_), QueryVector::Bytes(_)) => unreachable!("float fields take float queries"),
+        }))
+    }
+
+    /// The field's vector of the current document (its vector values, or
+    /// its binary doc values when not indexed), read per leaf.
+    fn doc_vector(&self, field: &str, dv: &DenseVectorInfo) -> Result<Option<DocVector>, Cause> {
+        let cached = self.vectors.borrow().iter().find(|(f, _)| f == field).map(|(_, v)| v.clone());
+        let column = match cached {
+            Some(c) => c,
+            None => {
+                let mapping = es_data::mapping::dense_vector::DenseVector {
+                    element_type: dv.element,
+                    dims: dv.dims,
+                    similarity: dv.similarity,
+                    index_options: None,
+                };
+                let read = es_data::vector_value::vectors_by_doc(self.seg, field, &mapping).map_err(|e| match e {
+                    es_data::vector_value::VectorsError::NotSupported(m) => not_supported(m),
+                    es_data::vector_value::VectorsError::Read(m) => read_failure(m),
+                })?;
+                let column = Rc::new(read.unwrap_or_default());
+                self.vectors.borrow_mut().push((field.to_string(), column.clone()));
+                column
+            }
+        };
+        let doc = self.doc.get() as usize;
+        let Some(Some(bytes)) = column.get(doc) else { return Ok(None) };
+        let dims = dv.dims.unwrap_or(0) as usize;
+        Ok(Some(match dv.element {
+            ElementType::Byte | ElementType::Bit => DocVector::Bytes(bytes[..dims.min(bytes.len())].iter().map(|&b| b as i8).collect()),
+            // an unindexed bfloat16 field keeps two bytes a value
+            ElementType::Bfloat16 if !dv.indexed => DocVector::Floats(
+                bytes[..(dims * 2).min(bytes.len())]
+                    .chunks_exact(2)
+                    .map(|c| f32::from_bits((u16::from_le_bytes([c[0], c[1]]) as u32) << 16))
+                    .collect(),
+            ),
+            _ => DocVector::Floats(bytes[..(dims * 4).min(bytes.len())].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()),
+        }))
+    }
+}
+
+enum DocVector {
+    Floats(Vec<f32>),
+    Bytes(Vec<i8>),
+}
+
+/// getClass().getName() of a script value
+fn java_class_name(v: &PValue) -> String {
+    match v {
+        PValue::Null => "null".into(),
+        other => other.class_name(),
+    }
+}
+
+/// HexFormat.parseHex
+fn parse_hex(s: &str) -> Option<Vec<i8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).map(|b| b as i8)).collect()
+}
+
+/// FloatElement.checkVectorErrors (NaN and infinite values)
+fn float_errors(v: &[f32]) -> Option<String> {
+    for (index, &value) in v.iter().enumerate() {
+        let kind = if value.is_nan() {
+            "NaN"
+        } else if value.is_infinite() {
+            "infinite"
+        } else {
+            continue;
+        };
+        return Some(format!(
+            "element_type [float] vectors do not support {kind} values but found [{}] at dim [{index}];",
+            es_data::java_fmt::java_float(value)
+        ));
+    }
+    None
+}
+
+/// ByteElement.checkVectorErrors: NaN and infinite values, decimals, the
+/// byte range
+fn byte_errors(v: &[f32]) -> Option<String> {
+    if let Some(e) = float_errors(v) {
+        return Some(e.replacen("[float]", "[byte]", 1));
+    }
+    for (index, &value) in v.iter().enumerate() {
+        let shown = es_data::java_fmt::java_float(value);
+        if value % 1.0 != 0.0 {
+            return Some(format!(
+                "element_type [byte] vectors only support non-decimal values but found decimal value [{shown}] at dim [{index}];"
+            ));
+        }
+        if !(-128.0..=127.0).contains(&value) {
+            return Some(format!(
+                "element_type [byte] vectors only support integers between [-128, 127] but found [{shown}] at dim [{index}];"
+            ));
+        }
+    }
+    None
+}
+
+/// DenseVector.getMagnitude(float[]): the square root of the float dot
+/// product
+fn float_magnitude(v: &[f32]) -> f32 {
+    use core_codec_lucene::vector_util::{dot_product_with, Reduction};
+    (dot_product_with(v, v, Reduction::Compiled) as f64).sqrt() as f32
+}
+
+/// KnnDenseVector against a float query (Float* functions): dot product
+/// and square distance by ESVectorUtil, L1 summed in doubles; the cosine
+/// of the normalized query over the vector's magnitude.
+fn float_function(name: &str, v: &[f32], q: &[f32]) -> f64 {
+    use core_codec_lucene::vector_util::{dot_product_with, square_distance_with, Reduction};
+    match name {
+        "dotProduct" => dot_product_with(v, q, Reduction::Compiled) as f64,
+        "l1norm" => v.iter().zip(q).map(|(a, b)| (a - b).abs() as f64).sum(),
+        "l2norm" => (square_distance_with(v, q, Reduction::Compiled) as f64).sqrt(),
+        _ => {
+            // FloatDenseVectorFunction normalizes the query (each value
+            // divided by the float magnitude, computed in doubles)
+            let magnitude = q.iter().map(|&x| x as f64 * x as f64).sum::<f64>().sqrt() as f32;
+            let normalized: Vec<f32> = q.iter().map(|&x| x / magnitude).collect();
+            dot_product_with(v, &normalized, Reduction::Compiled) as f64 / float_magnitude(v) as f64
+        }
+    }
+}
+
+/// ByteKnnDenseVector against a byte query: int sums; the cosine over
+/// both magnitudes.
+fn byte_function(name: &str, v: &[i8], q: &[i8]) -> f64 {
+    let dot: i32 = v.iter().zip(q).map(|(&a, &b)| a as i32 * b as i32).sum();
+    match name {
+        "dotProduct" => dot as f64,
+        "l1norm" => v.iter().zip(q).map(|(&a, &b)| (a as i32 - b as i32).abs()).sum::<i32>() as f64,
+        "l2norm" => (v.iter().zip(q).map(|(&a, &b)| (a as i32 - b as i32) * (a as i32 - b as i32)).sum::<i32>() as f64).sqrt(),
+        "hamming" => v.iter().zip(q).map(|(&a, &b)| (a ^ b).count_ones() as i32).sum::<i32>() as f64,
+        _ => {
+            let magnitude = |x: &[i8]| (x.iter().map(|&e| e as i32 * e as i32).sum::<i32>() as f64).sqrt() as f32;
+            dot as f64 / (magnitude(q) * magnitude(v)) as f64
+        }
+    }
+}
+
+/// ByteKnnDenseVector against a float query (a byte field's cosine and
+/// dot product of a query that is not a byte vector): ipFloatByte; the
+/// cosine of the normalized query over the vector's magnitude.
+fn byte_float_function(name: &str, v: &[i8], q: &[f32]) -> f64 {
+    let widened: Vec<f32> = v.iter().map(|&b| b as f32).collect();
+    let ip = |query: &[f32]| core_codec_lucene::vector_util::dot_product_with(query, &widened, core_codec_lucene::vector_util::Reduction::Compiled);
+    match name {
+        "dotProduct" => ip(q) as f64,
+        _ => {
+            let magnitude = q.iter().map(|&x| x as f64 * x as f64).sum::<f64>().sqrt() as f32;
+            let normalized: Vec<f32> = q.iter().map(|&x| x / magnitude).collect();
+            let v_magnitude = (v.iter().map(|&e| e as i32 * e as i32).sum::<i32>() as f64).sqrt() as f32;
+            ip(&normalized) as f64 / v_magnitude as f64
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn params_read_as_xcontent_maps_them() {
+        let v = serde_json::json!({"i": 3, "l": 5_000_000_000i64, "d": 1.5, "a": [1, "x"], "o": {"k": null}});
+        let PValue::Map(m) = to_painless(&v) else { panic!() };
+        let m = m.borrow();
+        assert!(matches!(m[0].1, PValue::Int(3)));
+        assert!(matches!(m[1].1, PValue::Long(5_000_000_000)));
+        assert!(matches!(m[2].1, PValue::Double(d) if d == 1.5));
+        assert!(m[3].1.is_list() && m[4].1.is_map());
+    }
+
+    #[test]
+    fn byte_query_checks_follow_check_valid_vector() {
+        assert_eq!(byte_errors(&[1.0, 2.0]), None);
+        assert_eq!(
+            byte_errors(&[1.5]).as_deref(),
+            Some("element_type [byte] vectors only support non-decimal values but found decimal value [1.5] at dim [0];")
+        );
+        assert_eq!(
+            byte_errors(&[200.0]).as_deref(),
+            Some("element_type [byte] vectors only support integers between [-128, 127] but found [200.0] at dim [0];")
+        );
+        assert_eq!(parse_hex("0aff"), Some(vec![10, -1]));
+        assert_eq!(parse_hex("0g"), None);
+    }
+
+    #[test]
+    fn vector_math_follows_the_dense_vector_classes() {
+        assert_eq!(float_function("dotProduct", &[1.0, 2.0], &[3.0, 4.0]), 11.0);
+        assert_eq!(float_function("l1norm", &[1.0, 2.0], &[3.0, 5.0]), 5.0);
+        assert_eq!(float_function("l2norm", &[0.0, 0.0], &[3.0, 4.0]), 5.0);
+        assert!((float_function("cosineSimilarity", &[1.0, 0.0], &[2.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert_eq!(byte_function("dotProduct", &[1, 2], &[3, 4]), 11.0);
+        assert_eq!(byte_function("hamming", &[1, 0], &[3, 0]), 1.0);
+    }
+}
