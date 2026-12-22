@@ -273,6 +273,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | the cluster info API and HTTP statistics (9131839) | 1847 (71.2%): no regressions, 7 new passes (cluster.info 6, nodes.stats http metric); cluster-info.json 24 of 24 |
 | 2026-12-22 | indexing pressure (027b60b) | 1849 (71.3%): no regressions, 2 new passes (nodes.stats/50_indexing_pressure); indexing_pressure_probe.py 27 of 27 writes charge the same |
 | 2026-12-22 | pass-through aliases (bb6597e) | 1849 (71.3%): no regressions, no new passes; passthrough-queries.json 70 of 70 |
+| 2026-12-22 | HNSW graphs (8d4bae4) | 1849 (71.3%): no regressions, no new passes; hnsw_graph_probe.py 10 of 10 cases, graph files equal and 96 of 96 searches |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
