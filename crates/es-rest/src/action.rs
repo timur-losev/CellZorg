@@ -305,6 +305,15 @@ impl Node {
             .given
             .insert("path.data".into(), es_codec::index_metadata::SettingValue::Str(data.display().to_string()));
         let local = crate::local_node::LocalNode::new(indices.node_id().to_string(), &settings);
+        // the allocation filters match the node as it publishes itself
+        indices.set_local_node(es_index::allocation_filters::NodeView {
+            id: local.id.clone(),
+            name: local.name.clone(),
+            host_name: local.host_name.clone(),
+            host_address: local.host_address.clone(),
+            publish_address: local.host_address.clone(),
+            attributes: local.attributes.clone(),
+        });
         // NodeJoinExecutor: the node joining the cluster it leads makes its
         // pending desired node, if any, actualized
         indices.actualize_desired_node(&local.external_id)?;

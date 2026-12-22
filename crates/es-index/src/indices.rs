@@ -44,7 +44,8 @@
 //     (aggregateIndexSettings: validateSoftDeleteSettings, validateTranslogRetentionSettings)
 //   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java (validateShardLimit for opening)
 //   server/src/main/java/org/elasticsearch/cluster/routing/allocation/AllocationService.java
-//     (adaptAutoExpandReplicas), cluster/metadata/AutoExpandReplicas.java (getAutoExpandReplicaChanges)
+//     (adaptAutoExpandReplicas), cluster/metadata/AutoExpandReplicas.java (getAutoExpandReplicaChanges,
+//     getDesiredNumberOfReplicas)
 //   server/src/main/java/org/elasticsearch/index/IndexService.java, index/engine/InternalEngine.java
 //     (the index sort and parent field a shard's writer gets)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
@@ -818,10 +819,12 @@ impl IndexService {
         let translog = crate::translog_settings::translog_settings(&|k| metadata.setting(k).map(str::to_string))
             .map_err(|e| e.reason)?;
         // IndexShard.onSettingsChanged: the engines read the translog
-        // settings anew
+        // and merge scheduler settings anew
+        let auto_throttle = crate::merge_scheduler::auto_throttle(&|k| metadata.setting(k).map(str::to_string));
         for id in 0..self.number_of_shards() {
             if let Ok(mut shard) = self.shard(id) {
                 shard.engine.set_translog_settings(&translog);
+                shard.engine.set_auto_throttle(auto_throttle);
             }
         }
         // TimestampBounds.updateEndTime: documents take the new bounds;
@@ -1349,6 +1352,8 @@ pub struct IndicesService {
     /// OldShardsStats index event listener)
     old_shards_stats: Mutex<OldShardsStats>,
     stopped: AtomicBool,
+    /// this node as the allocation filters see it (DiscoveryNode)
+    local_node: RwLock<crate::allocation_filters::NodeView>,
     /// what loads an index's search-time resources once its shards start
     shard_start_hook: RwLock<Option<ShardStartHook>>,
 }
@@ -1534,9 +1539,40 @@ impl IndicesService {
             old_shards_stats: Mutex::new(OldShardsStats::default()),
             stopped: AtomicBool::new(false),
             shard_start_hook: RwLock::new(None),
+            local_node: RwLock::new(crate::allocation_filters::NodeView::default()),
         };
+        svc.local_node.write().unwrap().id = svc.env.node_id.clone();
         svc.write_node_metadata(oldest)?;
         Ok(Arc::new(svc))
+    }
+
+    /// This node's name, addresses and attributes, as the transport layer
+    /// publishes them (the id is the node environment's).
+    /// FilterAllocationDecider.shouldIndexFilter for this node and an
+    /// index's settings: why the node is refused (None: it passes).
+    pub fn allocation_filter_refusal(&self, settings: &BTreeMap<String, SettingValue>) -> Option<String> {
+        crate::allocation_filters::index_filter_refusal(settings, &self.local_node.read().unwrap())
+    }
+
+    pub(crate) fn local_node(&self) -> crate::allocation_filters::NodeView {
+        self.local_node.read().unwrap().clone()
+    }
+
+    pub fn set_local_node(&self, mut node: crate::allocation_filters::NodeView) {
+        node.id = self.env.node_id.clone();
+        *self.local_node.write().unwrap() = node;
+    }
+
+    /// FilterAllocationDecider for the primaries of a new index: an index
+    /// whose filters keep its copies off this node would stay unassigned,
+    /// which this node does not model.
+    pub(crate) fn check_allocation_filters(&self, index: &str, settings: &BTreeMap<String, SettingValue>) -> Result<(), EsException> {
+        match crate::allocation_filters::index_filter_refusal(settings, &self.local_node.read().unwrap()) {
+            None => Ok(()),
+            Some(why) => Err(EsException::not_supported(format!(
+                "creating index [{index}] whose allocation filters keep its primaries off this node is not supported yet: {why}"
+            ))),
+        }
     }
 
     /// Install what an index's shards run before they recover, and run it
@@ -2009,6 +2045,7 @@ impl IndicesService {
         // the synthetic _id's bloom filter)
         engine_settings.codec = crate::settings::codec_options(&given_setting)?;
         engine_settings.apply_translog(&crate::translog_settings::translog_settings(&given_setting)?);
+        engine_settings.auto_throttle = crate::merge_scheduler::auto_throttle(&given_setting);
         let mapping = Arc::new(mapping);
 
         let uuid = random_base64_uuid();
@@ -2050,13 +2087,14 @@ impl IndicesService {
             index_settings.insert(k.clone(), value);
         }
         index_settings.extend(analysis_settings);
-        for (k, raw) in &settings.sort_settings {
+        for (k, raw) in settings.sort_settings.iter().chain(&settings.filter_settings) {
             let value = match raw {
                 SettingRaw::List(l) => SettingValue::List(l.clone()),
                 other => SettingValue::Str(other.as_text().expect("not null")),
             };
             index_settings.insert(k.clone(), value);
         }
+        self.check_allocation_filters(&req.name, &index_settings)?;
         // the version the data node first sees: created (1), put into the
         // project (2), primaries assigned with term 1 (3)
         let mut meta = IndexMetadata {
@@ -2082,7 +2120,7 @@ impl IndicesService {
         };
         // the creation's reroute adapts the replicas before it assigns
         // the primaries
-        adapt_auto_expand_replicas(&mut meta);
+        adapt_auto_expand_replicas(&mut meta, &self.local_node());
         // resolveAndValidateAliases: the request's aliases, then the
         // templates' (validated against the index with its mapping)
         for (alias, alias_meta) in &req.aliases {
@@ -3129,15 +3167,21 @@ fn check_synthetic_mapping(mapping: &Mapping) -> Result<(), EsException> {
 }
 
 /// The data nodes an index may auto-expand to (AutoExpandReplicas
-/// .getDesiredNumberOfReplicas): this node, which holds every role and
-/// which no allocation filter this node models excludes.
-const MATCHING_DATA_NODES: i32 = 1;
+/// .getDesiredNumberOfReplicas): this node, which holds every role,
+/// unless the index's allocation filters exclude it
+/// (FilterAllocationDecider.shouldAutoExpandToNode).
+fn matching_data_nodes(meta: &IndexMetadata, node: &crate::allocation_filters::NodeView) -> i32 {
+    match crate::allocation_filters::index_filter_refusal(&meta.settings, node) {
+        None => 1,
+        Some(_) => 0,
+    }
+}
 
 /// AllocationService.adaptAutoExpandReplicas for one open (or verified
 /// closed) index: replicas set to the desired number when they differ,
 /// through ProjectMetadata.Builder.updateNumberOfReplicas and a settings
 /// version bump (two metadata puts). Whether they changed.
-pub(crate) fn adapt_auto_expand_replicas(meta: &mut IndexMetadata) -> bool {
+pub(crate) fn adapt_auto_expand_replicas(meta: &mut IndexMetadata, node: &crate::allocation_filters::NodeView) -> bool {
     if meta.state != IndexState::Open && meta.setting(VERIFIED_BEFORE_CLOSE) != Some("true") {
         return false;
     }
@@ -3145,7 +3189,7 @@ pub(crate) fn adapt_auto_expand_replicas(meta: &mut IndexMetadata) -> bool {
     else {
         return false;
     };
-    let desired = ae.desired_replicas(MATCHING_DATA_NODES);
+    let desired = ae.desired_replicas(matching_data_nodes(meta, node));
     if desired == meta.number_of_replicas() as i32 {
         return false;
     }
@@ -3181,6 +3225,7 @@ fn index_engine_settings(meta: &IndexMetadata, mapping: &Mapping) -> Result<Engi
     let mut settings = sorted_engine_settings(crate::index_sort::build_index_sort(&specs, mapping, &meta.name)?);
     settings.codec = crate::settings::codec_options(&|k| meta.setting(k).map(str::to_string))?;
     settings.apply_translog(&crate::translog_settings::translog_settings(&|k| meta.setting(k).map(str::to_string))?);
+    settings.auto_throttle = crate::merge_scheduler::auto_throttle(&|k| meta.setting(k).map(str::to_string));
     Ok(settings)
 }
 

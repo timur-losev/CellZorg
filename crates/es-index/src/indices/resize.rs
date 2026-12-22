@@ -272,7 +272,8 @@ impl IndicesService {
             system: false,
             rollover_infos: BTreeMap::new(),
         };
-        adapt_auto_expand_replicas(&mut meta);
+        adapt_auto_expand_replicas(&mut meta, &self.local_node());
+        self.check_allocation_filters(&req.target, &meta.settings)?;
         let mapping = servable_metadata(&meta).map_err(|reason| {
             EsException::not_supported(format!("resizing index [{}] is not supported yet: {reason}", req.source))
         })?;

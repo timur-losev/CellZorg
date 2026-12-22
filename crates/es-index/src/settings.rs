@@ -361,6 +361,9 @@ pub struct CreateIndexSettings {
     pub codec_settings: Vec<(String, String)>,
     /// the index.analysis.* settings given, as given
     pub analysis_settings: Vec<(String, SettingRaw)>,
+    /// the index allocation filters given (index.routing.allocation.
+    /// require.*, include.*, exclude.*), as given
+    pub filter_settings: Vec<(String, SettingRaw)>,
 }
 
 pub const INDEX_NUMBER_OF_SHARDS: &str = "index.number_of_shards";
@@ -1287,7 +1290,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 68] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 71] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1351,6 +1354,9 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 68] = [
     crate::translog_settings::TRANSLOG_SETTINGS[5],
     crate::translog_settings::TRANSLOG_SETTINGS[6],
     crate::translog_settings::INDEX_SOFT_DELETES_ENABLED,
+    crate::merge_scheduler::MERGE_SCHEDULER_SETTINGS[0],
+    crate::merge_scheduler::MERGE_SCHEDULER_SETTINGS[1],
+    crate::merge_scheduler::MERGE_SCHEDULER_SETTINGS[2],
     INDEX_STORE_STATS_REFRESH_INTERVAL,
     INDEX_QUERY_STRING_LENIENT,
     INDEX_HIGHLIGHT_WEIGHT_MATCHES,
@@ -1573,6 +1579,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         limit_settings: Vec::new(),
         codec_settings: Vec::new(),
         analysis_settings: Vec::new(),
+        filter_settings: Vec::new(),
     };
     for (key, raw) in settings {
         let block = BLOCK_SETTINGS.contains(&key.as_str());
@@ -1592,12 +1599,14 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS
             || METADATA_SETTINGS.contains(&key.as_str())
             || is_translog_setting(key)
+            || crate::merge_scheduler::is_merge_scheduler_setting(key)
             || key == INDEX_STORE_STATS_REFRESH_INTERVAL
             || key == INDEX_QUERY_STRING_LENIENT
             || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
             || key == INDEX_REQUESTS_CACHE_ENABLE
             || key == INDEX_SEARCH_IDLE_AFTER
-            || key.starts_with(INDEX_ANALYSIS_PREFIX);
+            || key.starts_with(INDEX_ANALYSIS_PREFIX)
+            || crate::allocation_filters::is_filter_setting(key);
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {
@@ -1812,6 +1821,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     crate::translog_settings::validate_setting(k, &text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
+                k if crate::merge_scheduler::is_merge_scheduler_setting(k) => {
+                    let text = raw.as_text().expect("not null");
+                    crate::merge_scheduler::validate_setting(k, &text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
                 INDEX_STORE_STATS_REFRESH_INTERVAL => {
                     let text = raw.as_text().expect("not null");
                     parse_time_value(&text, INDEX_STORE_STATS_REFRESH_INTERVAL)?;
@@ -1849,6 +1863,14 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 // a group setting: its components validate as the index's
                 // analyzers are built
                 k if k.starts_with(INDEX_ANALYSIS_PREFIX) => out.analysis_settings.push((key.clone(), raw.clone())),
+                k if crate::allocation_filters::is_filter_setting(k) => {
+                    let values = match raw {
+                        SettingRaw::List(l) => l.clone(),
+                        other => crate::allocation_filters::list_value(&SettingValue::Str(other.as_text().unwrap_or_default())),
+                    };
+                    crate::allocation_filters::validate_ip_value(k, &values)?;
+                    out.filter_settings.push((key.clone(), raw.clone()));
+                }
                 _ => unreachable!("checked above"),
             }
             Ok(())

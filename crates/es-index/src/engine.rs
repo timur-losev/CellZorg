@@ -409,6 +409,8 @@ pub struct EngineSettings {
     /// the formats the index's settings choose in the codec (index.codec,
     /// index.use_time_series_doc_values_format)
     pub codec: es_codec::es_writer::CodecOptions,
+    /// index.merge.scheduler.auto_throttle (MergeSchedulerConfig)
+    pub auto_throttle: bool,
 }
 
 impl EngineSettings {
@@ -434,6 +436,7 @@ impl Default for EngineSettings {
             index_sort: Vec::new(),
             parent_field: None,
             codec: es_codec::es_writer::CodecOptions::default(),
+            auto_throttle: true,
         }
     }
 }
@@ -1592,6 +1595,17 @@ impl Engine {
     /// the next operation.
     pub fn set_translog_settings(&mut self, s: &crate::translog_settings::TranslogSettings) {
         self.settings.apply_translog(s);
+    }
+
+    /// IndexShard.onSettingsChanged for the merge scheduler:
+    /// MergeSchedulerConfig.setAutoThrottle.
+    pub fn set_auto_throttle(&mut self, auto_throttle: bool) {
+        self.settings.auto_throttle = auto_throttle;
+    }
+
+    /// MergeSchedulerConfig.isAutoThrottle
+    pub fn auto_throttle(&self) -> bool {
+        self.settings.auto_throttle
     }
 
     /// Whether the translog is synced on an interval rather than per

@@ -396,6 +396,19 @@ pub(crate) struct IndexRouting {
     pub(crate) unassigned: Vec<UnassignedReplica>,
     /// index.routing.rebalance.enable, if set
     rebalance_enable: Option<String>,
+    /// why the index's allocation filters refuse this node, if they do
+    pub(crate) filter_refusal: Option<String>,
+}
+
+impl IndexRouting {
+    /// FilterAllocationDecider.shouldFilter for this node (no cluster
+    /// filter can be set here)
+    pub(crate) fn filter_decision(&self) -> Option<Single> {
+        match &self.filter_refusal {
+            None => yes("filter", "node passes include/exclude/require filters"),
+            Some(why) => no("filter", why.clone()),
+        }
+    }
 }
 
 /// A ShardRouting of the routing table: a started primary or an
@@ -559,9 +572,8 @@ impl Routing<'_> {
         m.add(y, yes("write_load", "Decider is disabled"));
         // NodeReplacementAllocationDecider
         m.add(y, yes("node_replacement", "there are no ongoing node replacements"));
-        // FilterAllocationDecider: no filter can be set here (the tier
-        // preference is trimmed off)
-        m.add(y, yes("filter", "node passes include/exclude/require filters"));
+        // FilterAllocationDecider (the tier preference is trimmed off)
+        m.add(y, copy.index.filter_decision());
         // SameShardAllocationDecider: the primary is on this node
         m.add(
             y,
@@ -623,7 +635,7 @@ impl Routing<'_> {
         m.add(y, yes("node_shutdown", "no nodes are shutting down"));
         m.add(y, yes("write_load", "canRemain() is not enabled"));
         m.add(y, yes("node_replacement", "there are no ongoing node replacements"));
-        m.add(y, yes("filter", "node passes include/exclude/require filters"));
+        m.add(y, copy.index.filter_decision());
         m.add(y, self.disk_can_remain(copy));
         m.add(y, shards_limit());
         m.add(y, awareness());
@@ -889,6 +901,7 @@ pub(crate) fn routing_indices(svc: &IndicesService) -> Result<Vec<IndexRouting>,
             primaries,
             unassigned: index.unassigned_replicas(),
             rebalance_enable: index.setting_text(es_index::settings::INDEX_ROUTING_REBALANCE_ENABLE),
+            filter_refusal: svc.allocation_filter_refusal(&md.settings),
         });
     }
     let hashes: Vec<i32> =

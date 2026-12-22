@@ -630,7 +630,7 @@ impl Allocation<'_> {
         m.add(y, yes("node_shutdown", "no nodes are shutting down"));
         m.add(y, yes("write_load", "Decider is disabled"));
         m.add(y, yes("node_replacement", "there are no ongoing node replacements"));
-        m.add(y, yes("filter", "node passes include/exclude/require filters"));
+        m.add(y, copy.index.filter_decision());
         // SameShardAllocationDecider: the copy itself is on the node
         m.add(
             y,

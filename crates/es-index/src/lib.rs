@@ -9,6 +9,7 @@
 // scheduling), the node's index registry and the exceptions they raise.
 
 pub mod aliases;
+pub mod allocation_filters;
 pub mod blocks;
 pub mod breaker;
 pub mod indexing_pressure;
@@ -27,6 +28,7 @@ pub mod index_templates;
 pub mod indices;
 pub mod legacy_templates;
 pub mod merge_policy;
+pub mod merge_scheduler;
 pub mod node_stats;
 pub mod recovery_state;
 pub mod blob_store_format;

@@ -74,9 +74,11 @@ fn kind(key: &str) -> Option<Kind> {
         | crate::time_series::INDEX_MAPPING_SYNTHETIC_ID
         | crate::time_series::INDEX_ROUTING_PARTITION_SIZE => Some(Kind::Final),
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS | crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => Some(Kind::Dynamic),
+        k if crate::allocation_filters::is_filter_setting(k) => Some(Kind::Dynamic),
         k if crate::settings::is_search_limit(k) => Some(Kind::Dynamic),
         k if crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k) => Some(Kind::Dynamic),
         k if crate::translog_settings::TRANSLOG_SETTINGS.contains(&k) => Some(Kind::Dynamic),
+        k if crate::merge_scheduler::is_merge_scheduler_setting(k) => Some(Kind::Dynamic),
         // IndexSettings.INDEX_SOFT_DELETES_SETTING: Property.Final
         crate::translog_settings::INDEX_SOFT_DELETES_ENABLED => Some(Kind::Final),
         k if BLOCK_SETTINGS.contains(&k) => Some(Kind::Dynamic),
@@ -157,6 +159,14 @@ fn simple_match(pattern: &str, key: &str) -> bool {
 
 /// Setting.validateWithoutDependencies for a value this registry checks.
 fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
+    if crate::allocation_filters::is_filter_setting(key) {
+        let values = match raw {
+            SettingRaw::List(l) => l.clone(),
+            SettingRaw::Str(s) => crate::allocation_filters::list_value(&es_codec::index_metadata::SettingValue::Str(s.clone())),
+            SettingRaw::Null => return Ok(()),
+        };
+        return crate::allocation_filters::validate_ip_value(key, &values);
+    }
     let Some(text) = raw.as_text() else {
         return Ok(());
     };
@@ -176,6 +186,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         k if crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k) => crate::settings::parse_mapping_limit(k, &text),
         k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => crate::settings::parse_mapping_param(k, &text),
         k if crate::settings::is_translog_setting(k) => crate::translog_settings::validate_setting(k, &text),
+        k if crate::merge_scheduler::is_merge_scheduler_setting(k) => crate::merge_scheduler::validate_setting(k, &text),
         crate::time_series::INDEX_TIME_SERIES_END_TIME => crate::time_series::parse_date_setting(key, &text).map(|_| ()),
         _ => Ok(()),
     }
@@ -423,6 +434,8 @@ impl IndicesService {
                             || crate::settings::is_search_limit(k)
                             || crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k.as_str())
                             || crate::translog_settings::TRANSLOG_SETTINGS.contains(&k.as_str())
+                            || crate::merge_scheduler::is_merge_scheduler_setting(k)
+                            || crate::allocation_filters::is_filter_setting(k)
                             || k == crate::time_series::INDEX_TIME_SERIES_END_TIME
                             || BLOCK_SETTINGS.contains(&k.as_str())
                             || (k == INDEX_NUMBER_OF_REPLICAS && to_apply.contains_key(k));
@@ -487,9 +500,10 @@ impl IndicesService {
         // the batch's reroute (the state changed): adaptAutoExpandReplicas
         // over the open and verified-closed indices, of which only those
         // whose settings changed can differ from their desired replicas
+        let node = self.local_node();
         for (i, meta) in metas.iter_mut().enumerate() {
             if changed[i] {
-                super::adapt_auto_expand_replicas(meta);
+                super::adapt_auto_expand_replicas(meta, &node);
             }
         }
         let changed_metas: Vec<IndexMetadata> =

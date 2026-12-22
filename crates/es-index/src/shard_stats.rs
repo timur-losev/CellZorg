@@ -453,7 +453,7 @@ fn get_stats(m: &ShardMetrics) -> GetStats {
     }
 }
 
-fn merge_stats(m: &ShardMetrics) -> MergeStats {
+fn merge_stats(m: &ShardMetrics, auto_throttle: bool) -> MergeStats {
     let g = &m.merges;
     let mut stats = MergeStats::default();
     stats.add_merges(
@@ -466,7 +466,9 @@ fn merge_stats(m: &ShardMetrics) -> MergeStats {
         g.current_merges_size_in_bytes.count(),
         g.total_merge_stopped_time.count(),
         g.total_merge_throttled_time.count(),
-        MERGE_IO_RATE_MB_PER_SEC,
+        // ThreadPoolMergeScheduler's MergeTracking: unlimited without auto
+        // throttle
+        if auto_throttle { MERGE_IO_RATE_MB_PER_SEC } else { f64::INFINITY },
     );
     stats
 }
@@ -582,7 +584,7 @@ pub fn shard_level_stats(
             Flag::Indexing => stats.indexing = Some(indexing_stats(m)),
             Flag::Get => stats.get = Some(get_stats(m)),
             Flag::Search => stats.search = Some(search_stats(m, &flags.groups)),
-            Flag::Merge => stats.merge = Some(merge_stats(m)),
+            Flag::Merge => stats.merge = Some(merge_stats(m, engine.auto_throttle())),
             Flag::Refresh => stats.refresh = Some(refresh_stats(m, refresh_listeners)),
             Flag::Flush => stats.flush = Some(flush_stats(m)),
             Flag::Warmer => stats.warmer = Some(warmer_stats(m)),
