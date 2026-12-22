@@ -8,7 +8,9 @@
 //   rescore/{RescorerBuilder (parseFromXContent, window_size),
 //     QueryRescorerBuilder (its ObjectParser), QueryRescoreMode,
 //     QueryRescorer (rescore, combine), Rescorer (topN,
-//     SCORE_DOC_COMPARATOR), RescorePhase (validateSort)}.java,
+//     SCORE_DOC_COMPARATOR), RescorePhase (validateSort),
+//     ScriptRescorerBuilder (its ObjectParser, the script_score query
+//     over match_all), ScriptRescorer (rescore, combine)}.java,
 //   DefaultSearchContext.java (preProcess: the sort and the window),
 //   query/QueryPhaseCollectorManager.java (numDocs over the windows)
 //   builder/SearchSourceBuilder.java (parseXContent: the rescore key)
@@ -19,9 +21,15 @@
 // the query weight, and the whole list is sorted again. The shard
 // collects at least each window's number of hits for it.
 //
-// The query rescorer is served. The script rescorer (`script`) answers an
-// explicit error (scripts are not run here); x-pack's rescorers are not
-// registered.
+// The query rescorer and the script rescorer are served: the script
+// rescorer's score script (script_score.rs) replaces the score of each hit
+// of the window, given the first score as `_score`; the hits past the
+// window keep theirs. x-pack's rescorers are not registered.
+//
+// JVM artifacts not carried over: ScriptRescorer runs a script_score query
+// over a KnnScoreDocQuery of the window (the hits with their first scores)
+// through Lucene's QueryRescorer; here the script runs on each hit of the
+// window, leaf by leaf, with its first score.
 
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{scores_by_leaf, Hit, Query, Similarity};
@@ -81,6 +89,17 @@ pub(crate) struct QueryRescorer {
     pub(crate) query_weight: f32,
     pub(crate) rescore_query_weight: f32,
     pub(crate) score_mode: ScoreMode,
+    pub(crate) kind: Kind,
+}
+
+/// What scores a rescorer's window.
+#[derive(Clone, Debug)]
+pub(crate) enum Kind {
+    /// the rescore query (QueryRescorer)
+    Query,
+    /// a score script (ScriptRescorer); None where the request is only
+    /// parsed (the coordinator), the script compiled on the shards
+    Script(Option<crate::script_score::ScoreScript>),
 }
 
 impl QueryRescorer {
@@ -270,7 +289,7 @@ impl<'a, 'b> Stream<'a, 'b> {
 fn named_rescorer(name: &str, v: &JNode, types: &dsl::FieldTypes) -> Result<QueryRescorer, EsException> {
     match name {
         "query" => query_rescorer(v, types),
-        "script" => Err(EsException::not_supported("the [script] rescorer is not supported yet")),
+        "script" => script_rescorer(v, types),
         _ => {
             // NamedObjectNotFoundException where the parser stands: the
             // object's start
@@ -330,7 +349,80 @@ fn query_rescorer(node: &JNode, types: &dsl::FieldTypes) -> Result<QueryRescorer
     let Some((query, named)) = query else {
         return Err(EsException::illegal_argument("rescore_query cannot be null"));
     };
-    Ok(QueryRescorer { window_size: None, query, named, query_weight, rescore_query_weight, score_mode })
+    Ok(QueryRescorer { window_size: None, query, named, query_weight, rescore_query_weight, score_mode, kind: Kind::Query })
+}
+
+/// ScriptRescorerBuilder.fromXContent: its ObjectParser ("script", an
+/// object), then the builder's script_score query over match_all, built
+/// against the shard (innerBuildContext: SearchExecutionContext.toQuery).
+fn script_rescorer(node: &JNode, types: &dsl::FieldTypes) -> Result<QueryRescorer, EsException> {
+    const NAME: &str = "script";
+    let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
+    let mut script = None;
+    for (name, v) in fields {
+        if name != "script" {
+            return Err(xcp(v.key.unwrap_or(loc(v)), unknown_field(NAME, name, &["script"])));
+        }
+        if !matches!(v.val, JVal::Obj(_)) {
+            return Err(xcp(loc(v), format!("[{NAME}] script doesn't support values of type: {}", token(v))));
+        }
+        let parsed = crate::script::parse_script_json(&crate::admin::to_value(v))
+            .map_err(|e| xcp(loc(v), format!("[{NAME}] failed to parse field [script]")).with_cause(e))?;
+        script = Some(parsed);
+    }
+    // the ScriptScoreQueryBuilder constructor
+    let Some(script) = script else {
+        return Err(EsException::illegal_argument("script_score: script must not be null"));
+    };
+    let dsl::FieldTypes::Mapping(map) = types;
+    let compiled = if map.parse_only || map.coordinator {
+        None
+    } else {
+        let built = crate::script_score::compile("script_score", &script, map, |cause| {
+            let mut out = EsException::new("query_shard_exception", format!("failed to create query: {}", cause.reason), 400);
+            out.caused_by = Some(Box::new(cause));
+            DslError { exception: Some(Box::new(out)), ..dsl::err("query_shard_exception", "compile error") }
+        });
+        Some(built.map_err(crate::action::dsl_exception)?)
+    };
+    Ok(QueryRescorer {
+        window_size: None,
+        query: Query::MatchAll,
+        named: Vec::new(),
+        query_weight: 1.0,
+        rescore_query_weight: 1.0,
+        score_mode: ScoreMode::Total,
+        kind: Kind::Script(compiled),
+    })
+}
+
+/// A failure of the rescore's scoring as Elasticsearch reports it
+fn scoring_failure(e: core_codec_lucene::reader::BoxErr, query: &Query) -> EsException {
+    crate::search::runtime_failure(&*e, query).unwrap_or_else(|| EsException::internal(e.to_string()))
+}
+
+/// ScriptRescorer.rescore over the window's hits: the script's score of
+/// each (the script_score query's checked float), the first score its
+/// `_score`; Lucene's QueryRescorer then orders the window by score.
+fn script_scores(reader: &IndexReader, top: &mut [Hit], script: &crate::script_score::ScoreScript) -> Result<(), EsException> {
+    let bases: Vec<i32> = reader.leaves.iter().map(|l| l.doc_base).collect();
+    for (leaf, l) in reader.leaves.iter().enumerate() {
+        let end = bases.get(leaf + 1).copied().unwrap_or(i32::MAX);
+        let mut runner = None;
+        for h in top.iter_mut().filter(|h| h.doc >= l.doc_base && h.doc < end) {
+            let runner = runner.get_or_insert_with(|| script.leaf(&l.seg));
+            let doc = h.doc - l.doc_base;
+            let score = runner.execute(doc, h.score).map_err(|e| scoring_failure(e, &Query::MatchAll))? as f32;
+            if score < 0.0 || score.is_nan() {
+                return Err(EsException::illegal_argument(format!(
+                    "script_score script returned an invalid score [{}] for doc [{doc}]. Must be a non-negative score!",
+                    es_data::java_fmt::java_float(score)
+                )));
+            }
+            h.score = score;
+        }
+    }
+    Ok(())
 }
 
 /// The rescore query's failure: a parse failure is wrapped by the
@@ -421,9 +513,24 @@ pub(crate) fn rescore(
         }
         let window = r.window() as usize;
         let n = window.min(hits.len());
+        if let Kind::Script(script) = &r.kind {
+            let script = script.as_ref().ok_or_else(|| EsException::internal("a script rescorer that was not built"))?;
+            let mut rest = hits.split_off(n);
+            let mut top = hits;
+            script_scores(reader, &mut top, script)?;
+            top.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal).then(a.doc.cmp(&b.doc)));
+            // ScriptRescorer.combine: the window's hits in place of the
+            // first ones; the rest keep their scores, all sorted again
+            hits = top;
+            if !rest.is_empty() {
+                hits.append(&mut rest);
+                hits.sort_by(score_doc_order);
+            }
+            continue;
+        }
         // Lucene's QueryRescorer over the window's hits: the rescore query's
         // score of each one it matches
-        let scores = scores_by_leaf(reader, &r.query, sim).map_err(|e| EsException::internal(e.to_string()))?;
+        let scores = scores_by_leaf(reader, &r.query, sim).map_err(|e| scoring_failure(e, &r.query))?;
         let bases: Vec<i32> = reader.leaves.iter().map(|l| l.doc_base).collect();
         let mut rest = hits.split_off(n);
         let mut top = hits;
@@ -473,6 +580,7 @@ mod tests {
             query_weight: 1.0,
             rescore_query_weight: 1.0,
             score_mode: ScoreMode::Total,
+            kind: Kind::Query,
         };
         assert_eq!(num_docs(3, &[r(None)]), 10);
         assert_eq!(num_docs(30, &[r(Some(5)), r(Some(20))]), 30);

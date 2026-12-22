@@ -149,6 +149,19 @@ mod tests {
         assert_eq!(compile_error("x + 1").2, "cannot resolve symbol [x]");
         assert_eq!(compile_error("int x = 1; int x = 2; x").2, "variable [x] is already defined");
         assert_eq!(compile_error("1 + 2; 3").2, "not a statement: result not used from addition operation [+]");
+        // the `$` shortcut needs a field method in the context
+        assert_eq!(
+            compile_error(" $('count', -1)"),
+            (1, "illegal_argument_exception".into(), "invalid shortcut [$] for [field]; ensure [field] exists in this context".into())
+        );
+        let mut ctx = score_ctx();
+        ctx.bindings.push(("field".into(), Sig { params: vec![Ty::class(types::STRING)], ret: Ty::Def }));
+        let e = compile("$('count')", &ctx).err().expect("an arity error");
+        assert_eq!(
+            e.cause.reason.as_deref(),
+            Some("invalid number of arguments for [$] shortcut for [field]; expected <field name> and <default value>")
+        );
+        assert!(compile("$('count', -1)", &ctx).is_ok());
     }
 
     #[test]

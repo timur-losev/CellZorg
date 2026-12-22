@@ -14,26 +14,36 @@
 //   script/field/vectors/{DenseVector,KnnDenseVector,ByteKnnDenseVector}.java
 //   index/fielddata/ScriptDocValues.java (Longs, Doubles, Booleans,
 //     Strings, Dates)
-//   search/lookup/LeafDocLookup.java (doc[field])
+//   search/lookup/LeafDocLookup.java (doc[field], getScriptField)
+//   script/DocValuesDocReader.java (field: EmptyField for a field not
+//     mapped)
+//   script/field/{EmptyField,AbstractLongDocValuesField}.java (get with a
+//     default)
+//   index/mapper/{NumberFieldMapper,BooleanFieldMapper,
+//     KeywordFieldMapper}.java (the field classes of the field API)
 //   script/ScriptException.java (metadataToXContent)
 //   index/mapper/vectors/DenseVectorFieldMapper.java (Element
 //     checkValidVector, checkDimensions)
 // and modules/lang-painless/src/main/resources/org/elasticsearch/painless/
 //   org.elasticsearch.script.score.txt (the score context's imports)
+//   org.elasticsearch.script.fields.txt (DocBasedScript.field and the
+//     field classes' get)
 //
 // The script_score query: the wrapped query's matches scored by a
 // Painless score script, whose double result (as a float) must be a
 // non-negative number; the boost multiplies it and min_score drops the
 // documents below. The script reads `params`, `_score` (the wrapped
-// query's score, computed with boost 1) and `doc` (the document's doc
-// values by field), and calls the score context's functions.
+// query's score, computed with boost 1), `doc` (the document's doc
+// values by field) and `field(name)` (the field API, also as the `$`
+// shortcut), and calls the score context's functions.
 //
 // Served: inline Painless scripts; doc values of numeric, boolean and
-// keyword fields (and the size of a date field's); the vector functions
-// over float, bfloat16 and byte vectors; saturation, sigmoid and the
-// numeric decay functions. Refused (not ignored): stored scripts, other
-// languages, date values, bit vectors, randomScore, the geo and date
-// decay functions, params._source.
+// keyword fields (and the size of a date field's), through doc and the
+// field API; the vector functions over float, bfloat16 and byte vectors;
+// saturation, sigmoid and the numeric decay functions. Refused (not
+// ignored): stored scripts, other languages, date values, bit vectors,
+// randomScore, the geo and date decay functions, params._source and
+// params._fields.
 //
 // JVM artifacts not carried over: a script instance per leaf over doc
 // values advanced document by document; here each leaf reads a field's
@@ -92,6 +102,9 @@ fn score_context() -> &'static painless::Context {
                 ("cosineSimilarity".into(), vector()),
                 ("dotProduct".into(), vector()),
                 ("hamming".into(), vector()),
+                // DocBasedScript.field, a method of the script class; its
+                // Field is @dynamic_type, so calls on it dispatch as def
+                ("field".into(), Sig { params: vec![string.clone()], ret: Ty::class("org.elasticsearch.script.field.Field") }),
             ],
         }
     })
@@ -118,6 +131,7 @@ fn binding_name(index: usize) -> &'static str {
         "cosineSimilarity",
         "dotProduct",
         "hamming",
+        "field",
     ][index]
 }
 
@@ -263,6 +277,7 @@ impl ScoreScript {
             doc: std::cell::Cell::new(0),
             columns: RefCell::new(Vec::new()),
             vectors: RefCell::new(Vec::new()),
+            empties: RefCell::new(Vec::new()),
         };
         let doc = PValue::Host(Rc::new(Handle { handle: DOC_HANDLE, class: DOC_CLASS }));
         let mut params: Vec<(PValue, PValue)> = self.params.iter().map(|(k, v)| (PValue::str(k), to_painless(v))).collect();
@@ -362,6 +377,38 @@ impl EngineFunction for ScriptScore {
     }
 }
 
+/// A def call's argument as the method's parameter (DefBootstrap's
+/// MethodHandle.asType, the JDK's ValueConversions): a numeric primitive
+/// takes any Number (narrowed as Number.intValue and the like) or a
+/// Character, refuses a Boolean (Class.cast to the wrapper) and casts
+/// anything else to Number; a boolean takes a Boolean; a String takes a
+/// String or null (Class.cast).
+fn def_argument(v: &PValue, param: &Ty) -> Result<PValue, Cause> {
+    let class_cast = |to: &str| {
+        let mut c = painless::value::class_cast(format!("Cannot cast {} to {to}", v.class_name()));
+        c.frames = vec!["java.base/java.lang.Class.cast(Class.java:3495)".to_string()];
+        c
+    };
+    let boxed = v.as_f64().is_some() || matches!(v, PValue::Bool(_));
+    match (param, v) {
+        (Ty::Prim(Prim::Boolean), PValue::Bool(_)) => Ok(v.clone()),
+        (Ty::Prim(Prim::Boolean), _) if boxed => Err(class_cast("java.lang.Boolean")),
+        (Ty::Prim(p), PValue::Bool(_)) => Err(class_cast(p.boxed())),
+        (Ty::Prim(p), _) if v.as_f64().is_some() => Ok(painless::value::convert_prim(v, *p)),
+        (Ty::Prim(_), PValue::Str(_) | PValue::List(_) | PValue::Map(_)) => {
+            let c = v.class_name();
+            Err(painless::value::class_cast(format!(
+                "class {c} cannot be cast to class java.lang.Number ({c} and java.lang.Number are in module java.base of loader 'bootstrap')"
+            )))
+        }
+        (Ty::Class(t), PValue::Str(_) | PValue::Null) if t == "java.lang.String" => Ok(v.clone()),
+        (Ty::Class(t), _) if t == "java.lang.String" && (boxed || matches!(v, PValue::List(_) | PValue::Map(_))) => {
+            Err(class_cast("java.lang.String"))
+        }
+        _ => Err(not_supported(format!("a default of class [{}] for the field API's get", v.class_name()))),
+    }
+}
+
 /// A params value as XContentParser.map reads it: whole numbers as
 /// Integer when they fit, else Long; decimals as Double.
 fn to_painless(v: &Value) -> PValue {
@@ -421,6 +468,35 @@ fn is_map_handle(handle: u64) -> bool {
     matches!(handle, DOC_HANDLE | SOURCE_HANDLE | FIELDS_HANDLE)
 }
 
+/// A field of the field API over a column (`field(name)`): the flag over
+/// the column's index
+const FIELD_FLAG: u64 = 1 << 40;
+/// field(name) of a field the mapping lacks: the flag over the index of
+/// its name
+const EMPTY_FLAG: u64 = 1 << 41;
+const EMPTY_CLASS: &str = "org.elasticsearch.script.field.EmptyField";
+
+fn is_field_handle(handle: u64) -> bool {
+    !is_map_handle(handle) && handle & (FIELD_FLAG | EMPTY_FLAG) != 0
+}
+
+/// The field API's class of a field type, and the primitives its get
+/// takes a default as and returns (None: a keyword's String)
+fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> {
+    Some(match type_name {
+        "long" => ("org.elasticsearch.script.field.LongDocValuesField", Some((Prim::Long, Prim::Long))),
+        "integer" => ("org.elasticsearch.script.field.IntegerDocValuesField", Some((Prim::Int, Prim::Int))),
+        "short" => ("org.elasticsearch.script.field.ShortDocValuesField", Some((Prim::Int, Prim::Short))),
+        "byte" => ("org.elasticsearch.script.field.ByteDocValuesField", Some((Prim::Int, Prim::Byte))),
+        "double" => ("org.elasticsearch.script.field.DoubleDocValuesField", Some((Prim::Double, Prim::Double))),
+        "float" => ("org.elasticsearch.script.field.FloatDocValuesField", Some((Prim::Float, Prim::Float))),
+        "half_float" => ("org.elasticsearch.script.field.HalfFloatDocValuesField", Some((Prim::Double, Prim::Float))),
+        "boolean" => ("org.elasticsearch.script.field.BooleanDocValuesField", Some((Prim::Boolean, Prim::Boolean))),
+        "keyword" => ("org.elasticsearch.script.field.KeywordDocValuesField", None),
+        _ => return None,
+    })
+}
+
 /// A host object of the score script: the doc lookup, or a field's doc
 /// values.
 struct Handle {
@@ -434,7 +510,7 @@ impl HostObject for Handle {
     }
 
     fn is_list(&self) -> bool {
-        !is_map_handle(self.handle)
+        !is_map_handle(self.handle) && !is_field_handle(self.handle)
     }
 
     fn is_map(&self) -> bool {
@@ -443,7 +519,14 @@ impl HostObject for Handle {
 
     fn supertypes(&self) -> Vec<String> {
         let list = ["org.elasticsearch.index.fielddata.ScriptDocValues", "java.util.AbstractList", "java.util.List", "java.util.Collection", "java.lang.Iterable"];
-        let names: &[&str] = if is_map_handle(self.handle) { &["java.util.Map"] } else { &list };
+        let field = ["org.elasticsearch.script.field.Field", "java.lang.Iterable"];
+        let names: &[&str] = if is_map_handle(self.handle) {
+            &["java.util.Map"]
+        } else if is_field_handle(self.handle) {
+            &field
+        } else {
+            &list
+        };
         names.iter().map(|s| s.to_string()).collect()
     }
 
@@ -530,6 +613,8 @@ struct Leaf<'a> {
     columns: RefCell<Vec<(String, Rc<Values>)>>,
     /// the dense_vector fields' vectors by document, read so far
     vectors: RefCell<Vec<(String, Rc<Vec<Option<Vec<u8>>>>)>>,
+    /// the names field(name) asked for that the mapping lacks
+    empties: RefCell<Vec<String>>,
 }
 
 fn illegal(message: impl Into<String>) -> Cause {
@@ -567,6 +652,66 @@ impl Leaf<'_> {
         let mut columns = self.columns.borrow_mut();
         columns.push((field.to_string(), Rc::new(values)));
         Ok(PValue::Host(Rc::new(Handle { handle: columns.len() as u64, class })))
+    }
+
+    /// DocValuesDocReader.field: the field API's view of a field, over the
+    /// same column as doc[field]; an EmptyField for a field not mapped
+    fn script_field(&self, field: &str) -> Result<PValue, Cause> {
+        let Some(f) = self.fields.get(field) else {
+            let mut empties = self.empties.borrow_mut();
+            empties.push(field.to_string());
+            return Ok(PValue::Host(Rc::new(Handle { handle: EMPTY_FLAG | (empties.len() as u64 - 1), class: EMPTY_CLASS })));
+        };
+        let Some((class, _)) = field_class(f.type_name) else {
+            return Err(not_supported(format!("the field API (field) on a field of type [{}]", f.type_name)));
+        };
+        let PValue::Host(h) = self.doc_values(field)? else { unreachable!("a column") };
+        Ok(PValue::Host(Rc::new(Handle { handle: FIELD_FLAG | (h.handle() - 1), class })))
+    }
+
+    /// A method of a field API field: getName, isEmpty, size, and get
+    /// with a default (the value at the position, else the default)
+    fn field_call(&self, handle: u64, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        if handle & EMPTY_FLAG != 0 {
+            let field = self.empties.borrow()[(handle & !EMPTY_FLAG) as usize].clone();
+            return Some(Ok(match (name, args.len()) {
+                ("getName", 0) => PValue::str(&field),
+                ("isEmpty", 0) => PValue::Bool(true),
+                ("size", 0) => PValue::Int(0),
+                ("get", 1) => args[0].clone(),
+                ("get", 2) => args[1].clone(),
+                _ => return None,
+            }));
+        }
+        let column = (handle & !FIELD_FLAG) as usize;
+        let (field, values) = self.columns.borrow()[column].clone();
+        let f = &self.fields[&field];
+        let (_, prims) = field_class(f.type_name).expect("a field API class");
+        let doc = self.doc.get() as usize;
+        let size = values.size(doc);
+        let (index, default) = match (name, args.len()) {
+            ("getName", 0) => return Some(Ok(PValue::str(&field))),
+            ("isEmpty", 0) => return Some(Ok(PValue::Bool(size == 0))),
+            ("size", 0) => return Some(Ok(PValue::Int(size as i32))),
+            ("get", 1) => (Ok(PValue::Int(0)), &args[0]),
+            ("get", 2) => (painless::value::cast(args[0].clone(), &Ty::Prim(Prim::Int), false), &args[1]),
+            _ => return None,
+        };
+        // the def call's arguments as the method's parameter types
+        let result = index.and_then(|index| {
+            let index = index.as_i32().unwrap_or(0);
+            let (param, ret) = match prims {
+                Some((param, ret)) => (Ty::Prim(param), Some(ret)),
+                None => (Ty::class("java.lang.String"), None),
+            };
+            let default = def_argument(default, &param)?;
+            let value = if index < 0 || index as usize >= size { default } else { values.value(doc, index as usize) };
+            Ok(match ret {
+                Some(ret) => painless::value::convert_prim(&value, ret),
+                None => value,
+            })
+        });
+        Some(result)
     }
 
     /// The field's values by document (its IndexFieldData's script values)
@@ -765,6 +910,11 @@ impl painless::Bindings for Leaf<'_> {
                 }))
             }
             "l1norm" | "l2norm" | "cosineSimilarity" | "dotProduct" | "hamming" => self.vector_function(name, &args[0], &args[1]),
+            "field" => match &args[0] {
+                PValue::Str(s) => self.script_field(s),
+                // LeafDocLookup.containsKey(null)
+                _ => Err(Cause::new("null_pointer_exception", "Cannot invoke \"Object.toString()\" because \"key\" is null")),
+            },
             other => Err(not_supported(format!("the score script function [{other}]"))),
         }
     }
@@ -772,6 +922,9 @@ impl painless::Bindings for Leaf<'_> {
     fn host_call(&self, handle: u64, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
         if handle == DOC_HANDLE {
             return self.doc_call(name, args);
+        }
+        if is_field_handle(handle) {
+            return self.field_call(handle, name, args);
         }
         if handle == SOURCE_HANDLE || handle == FIELDS_HANDLE {
             let what = if handle == SOURCE_HANDLE { "params._source" } else { "params._fields" };

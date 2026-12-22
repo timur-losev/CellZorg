@@ -139,9 +139,32 @@ pub fn instance_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
     None
 }
 
+/// The field API's Field (org.elasticsearch.script.fields.txt)
+pub const FIELD: &str = "org.elasticsearch.script.field.Field";
+
+/// A method of a @dynamic_type class's subclasses, called through the
+/// class: dispatched as a def call (the field API's get and as* methods)
+pub fn dynamic_method(class: &str, name: &str, arity: usize) -> bool {
+    class == FIELD
+        && matches!(
+            (name, arity),
+            ("get", 1 | 2) | ("asDouble" | "asString", 1 | 2) | ("asDoubles" | "asStrings", 0)
+        )
+}
+
+/// A class this whitelist holds whole: a method it lacks is not found
+/// (the others are partial, their missing methods not supported yet)
+pub fn complete_class(class: &str) -> bool {
+    class == FIELD
+}
+
 /// The supertypes a value's class reaches that supertypes() leaves out
 fn class_extras(class: &str) -> impl Iterator<Item = &'static str> {
-    let extras: &'static [&'static str] = if class == "java.lang.CharSequence" { &["java.lang.CharSequence"] } else { &[] };
+    let extras: &'static [&'static str] = match class {
+        "java.lang.CharSequence" => &["java.lang.CharSequence"],
+        FIELD => &[FIELD],
+        _ => &[],
+    };
     extras.iter().copied()
 }
 
@@ -159,6 +182,9 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::INTEGER | types::LONG | types::DOUBLE | types::FLOAT | types::STRING, "compareTo", 1) => {
             Sig { params: vec![Ty::class(class)], ret: ty("int") }
         }
+        (FIELD, "getName", 0) => sig(&[], "String"),
+        (FIELD, "isEmpty", 0) => sig(&[], "boolean"),
+        (FIELD, "size", 0) => sig(&[], "int"),
         ("java.lang.CharSequence", "length", 0) => sig(&[], "int"),
         ("java.lang.CharSequence", "charAt", 1) => sig(&["int"], "char"),
         (types::STRING, "isEmpty", 0) => sig(&[], "boolean"),

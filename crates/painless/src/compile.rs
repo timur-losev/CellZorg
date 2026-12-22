@@ -788,6 +788,23 @@ impl Cx<'_> {
     }
 
     fn call_local(&mut self, at: usize, name: &str, args: &[Expr]) -> R<(E, Ty)> {
+        // PainlessSemanticAnalysisPhase.visitCallLocal: the `$` shortcut,
+        // this.field(name) then a def call of get(default)
+        if name == "$" {
+            let Some(index) = self.ctx.bindings.iter().position(|(n, s)| n == "field" && s.params.len() == 1) else {
+                return Err(CompileError::iae(at, "invalid shortcut [$] for [field]; ensure [field] exists in this context"));
+            };
+            if args.len() != 2 {
+                return Err(CompileError::iae(
+                    at,
+                    "invalid number of arguments for [$] shortcut for [field]; expected <field name> and <default value>",
+                ));
+            }
+            let field = self.args(&args[..1], &[Ty::class(crate::types::STRING)])?;
+            let default = self.args(&args[1..], &[Ty::Def])?;
+            let recv = E::Binding { at, index, args: field };
+            return Ok((E::Virtual { at, recv: Box::new(recv), name: "get".to_string(), args: default, null_safe: false }, Ty::Def));
+        }
         if let Some(index) = self.functions.iter().position(|(n, p, _)| n == name && p.len() == args.len()) {
             let (_, params, ret) = self.functions[index].clone();
             let args = self.args(args, &params)?;
@@ -829,6 +846,13 @@ impl Cx<'_> {
             Ty::Void => Err(CompileError::iae(at, "cannot call a method on [void]")),
             Ty::Class(c) => {
                 let Some(sig) = lookup::instance_method(c, name, args.len()) else {
+                    if lookup::dynamic_method(c, name, args.len()) {
+                        let args = self.def_args(args)?;
+                        return Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe }, Ty::Def));
+                    }
+                    if lookup::complete_class(c) {
+                        return Err(CompileError::iae(at, format!("member method [{c}, {name}/{}] not found", args.len())));
+                    }
                     return Err(CompileError::unsupported(at, &format!("method [{c}, {name}/{}]", args.len())));
                 };
                 let args = self.args(args, &sig.params)?;
