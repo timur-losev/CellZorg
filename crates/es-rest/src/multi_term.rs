@@ -12,6 +12,8 @@
 //     MappedFieldType,IdFieldMapper}.java (the query factories of the field types)
 //   search/runtime/{StringScriptFieldTermQuery,StringScriptFieldPrefixQuery,
 //     StringScriptFieldWildcardQuery}.java (case-insensitive queries over doc values)
+//   lucene/queries/BinaryDocValuesQueries.java (forFormat)
+//   lucene/queries/ColumnarBinaryDocValuesQueries.java (the documents each query matches)
 // and libs/core/src/main/java/org/elasticsearch/core/Booleans.java (parseBoolean),
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/support/AbstractXContentParser.java
 //   (booleanValue)
@@ -36,8 +38,6 @@
 // determinization work limit applies, no memory estimate trips; and
 // search.allow_expensive_queries (cluster settings are not served: it is
 // always true here).
-//   server/src/main/java/org/elasticsearch/lucene/queries/BinaryDocValuesQueries.java (forFormat)
-//   server/src/main/java/org/elasticsearch/lucene/queries/ColumnarBinaryDocValuesQueries.java (the documents each query matches)
 
 use std::sync::Arc;
 

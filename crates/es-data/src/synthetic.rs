@@ -22,6 +22,9 @@
 //     (SyntheticFieldLoader)
 //   server/src/main/java/org/elasticsearch/index/mapper/flattened/{FlattenedDocValuesSyntheticFieldLoader,
 //     FlattenedFieldSyntheticWriterHelper}.java (sorted-set doc values and the ignore_above copies)
+//   server/src/main/java/org/elasticsearch/index/mapper/ColumnarPayloadBinaryDocValuesSyntheticFieldLoaderLayer.java
+//   server/src/main/java/org/elasticsearch/index/mapper/ArrayOrderBinaryDocValuesSyntheticFieldLoaderLayer.java
+//   server/src/main/java/org/elasticsearch/index/mapper/MultiValuedBinaryDocValuesField.java (ArrayOrderInlineNull.encode)
 //
 // Synthetic _source: an index with index.mapping.source.mode synthetic
 // stores no _source; reads rebuild it from each field's doc values or
@@ -42,7 +45,6 @@
 // This port reads indices of the current index version only (coalesced
 // _ignored_source entries, separate-count binary doc values, fallback
 // copies in stored fields), the only ones this node writes.
-//   server/src/main/java/org/elasticsearch/index/mapper/ColumnarPayloadBinaryDocValuesSyntheticFieldLoaderLayer.java
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -173,6 +175,8 @@ enum BinConv {
     Decode,
     /// a keyword's UTF-8 bytes (BINARY_COLUMNAR_SINGLE_VALUE)
     Utf8,
+    /// an ip's 16 bytes (IpFieldMapper.convert)
+    Ip,
 }
 
 /// CompositeSyntheticFieldLoader.Layer. A doc values layer with an
@@ -187,6 +191,11 @@ enum Layer {
     /// ColumnarPayloadBinaryDocValuesSyntheticFieldLoaderLayer: a keyword
     /// payload's slots in order, a null slot as null
     Payload { field: String },
+    /// ArrayOrderBinaryDocValuesSyntheticFieldLoaderLayer: the slots of an
+    /// ArrayOrderInlineNull field in document order, a null slot as null;
+    /// its `.counts` says the document has the field (an all-null array
+    /// writes no blob)
+    InOrder { field: String, conv: SetConv },
 }
 
 /// The values a layer writes for a document and its valueCount, which
@@ -297,6 +306,29 @@ impl Layer {
                 }
                 None => LayerValues::plain(Vec::new()),
             },
+            Layer::InOrder { field, conv } => {
+                let Some(count) = doc.numeric.get(&format!("{field}{COUNT_SUFFIX}")).and_then(|c| c.first().copied()) else {
+                    return Ok(LayerValues::plain(Vec::new()));
+                };
+                match doc.binary.get(field) {
+                    // a single slot collapses to a scalar, more read as an
+                    // array
+                    Some(raw) => {
+                        let slots = decode_in_order(raw, count as usize)
+                            .map_err(|e| SynthError::Corrupt(format!("the binary doc values of [{field}]: {e}")))?;
+                        let values = slots
+                            .iter()
+                            .map(|s| match s {
+                                Some(v) => set_text(*conv, v),
+                                None => Ok("null".to_string()),
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        LayerValues { values, count: count as usize }
+                    }
+                    // an all-null or empty array: always an array
+                    None => LayerValues { values: (0..count).map(|_| "null".to_string()).collect(), count: 2 },
+                }
+            }
             Layer::Binary { field, conv } => match doc.binary.get(field) {
                 Some(raw) => {
                     let count = doc.numeric.get(&format!("{field}{COUNT_SUFFIX}")).and_then(|c| c.first().copied()).unwrap_or(1);
@@ -309,6 +341,7 @@ impl Layer {
                                 Ok(out)
                             }
                             BinConv::Utf8 => set_text(SetConv::Utf8, v),
+                            BinConv::Ip => set_text(SetConv::Ip, v),
                         })
                         .collect::<Result<_, SynthError>>()
                         .map(LayerValues::plain)?
@@ -480,6 +513,10 @@ impl FieldLoader {
                             out.0.push(format!("{field}{COUNT_SUFFIX}"));
                         }
                         Layer::Payload { field } => out.2.push(field.clone()),
+                        Layer::InOrder { field, .. } => {
+                            out.2.push(field.clone());
+                            out.0.push(format!("{field}{COUNT_SUFFIX}"));
+                        }
                         Layer::Stored { .. } => {}
                     }
                 }
@@ -897,7 +934,11 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
             if !f.doc_values {
                 return Ok(Support::Fallback);
             }
-            let mut layers = vec![Layer::SortedSet { field: full.clone(), conv: SetConv::Ip, offsets: offsets(f) }];
+            let mut layers = match f.binary_ip() {
+                Some(true) => vec![Layer::Binary { field: full.clone(), conv: BinConv::Ip }],
+                Some(false) => vec![Layer::InOrder { field: full.clone(), conv: SetConv::Ip }],
+                None => vec![Layer::SortedSet { field: full.clone(), conv: SetConv::Ip, offsets: offsets(f) }],
+            };
             layers.extend(malformed(*ignore_malformed));
             composite(layers)
         }
@@ -1014,6 +1055,84 @@ pub fn is_fallback(f: &FieldMapping) -> bool {
 /// multi-fields or copy_to. The index
 /// versions before the one that brought each mapper's offsets are not
 /// written here.
+/// ArrayOrderInlineNull.encode: two or more slots in document order, each
+/// its length plus one as a vInt then its bytes, a null slot a 0 (a single
+/// slot is written as its bytes, not through here).
+pub fn encode_in_order(slots: &[Option<&[u8]>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let vint = |out: &mut Vec<u8>, mut v: u32| {
+        while v & !0x7f != 0 {
+            out.push((v & 0x7f) as u8 | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    };
+    for slot in slots {
+        match slot {
+            None => vint(&mut out, 0),
+            Some(v) => {
+                vint(&mut out, v.len() as u32 + 1);
+                out.extend_from_slice(v);
+            }
+        }
+    }
+    out
+}
+
+/// One slot of an ArrayOrderInlineNull blob at `at`: its value (None
+/// for a null slot) and where the next slot starts.
+fn read_in_order_slot(blob: &[u8], mut at: usize) -> Result<(Option<Vec<u8>>, usize), String> {
+    let mut v = 0u32;
+    let mut shift = 0;
+    loop {
+        let b = *blob.get(at).ok_or("an in-order blob ends inside a slot length")?;
+        at += 1;
+        v |= ((b & 0x7f) as u32) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    if v == 0 {
+        return Ok((None, at));
+    }
+    let end = at + v as usize - 1;
+    Ok((Some(blob.get(at..end).ok_or("an in-order blob ends inside a slot")?.to_vec()), end))
+}
+
+/// An ArrayOrderInlineNull blob of `count` slots (its `.counts` value) as
+/// those slots: one slot is the blob itself.
+pub fn decode_in_order(blob: &[u8], count: usize) -> Result<Vec<Option<Vec<u8>>>, String> {
+    if count == 1 {
+        return Ok(vec![Some(blob.to_vec())]);
+    }
+    let mut out = Vec::with_capacity(count);
+    let mut at = 0usize;
+    for _ in 0..count {
+        let (slot, next) = read_in_order_slot(blob, at)?;
+        out.push(slot);
+        at = next;
+    }
+    Ok(out)
+}
+
+/// The values of an ip field's binary doc values without its `.counts`: a
+/// single slot is the 16 address bytes, any other blob (two or more slots,
+/// one of them a value of 17 bytes) its slots up to the blob's end.
+pub fn ip_binary_values(blob: &[u8]) -> Result<Vec<Option<Vec<u8>>>, String> {
+    if blob.len() == 16 {
+        return Ok(vec![Some(blob.to_vec())]);
+    }
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at < blob.len() {
+        let (slot, next) = read_in_order_slot(blob, at)?;
+        out.push(slot);
+        at = next;
+    }
+    Ok(out)
+}
+
 pub fn offsets_field(mapping: &Mapping, f: &FieldMapping) -> Option<String> {
     let records = matches!(
         f.kind,
@@ -1032,6 +1151,7 @@ pub fn offsets_field(mapping: &Mapping, f: &FieldMapping) -> Option<String> {
         // order inline instead (arrayOrderBinaryDocValues)
         return (records
             && f.columnar_string().is_none()
+            && f.binary_ip().is_none()
             && f.columnar_doc_values().multi_value
             && f.doc_values
             && mapping.source.mode == SourceMode::Synthetic
@@ -1261,6 +1381,22 @@ mod tests {
     use super::*;
     use crate::document::{parse_document, SeqNos};
     use crate::mapping::SourceConfig;
+
+    #[test]
+    fn in_order_blobs() {
+        let a = [10u8; 16];
+        let b = [20u8; 16];
+        let blob = encode_in_order(&[Some(&a), None, Some(&b)]);
+        assert_eq!(blob.len(), 17 + 1 + 17);
+        assert_eq!((blob[0], blob[17], blob[18]), (17, 0, 17));
+        let slots = vec![Some(a.to_vec()), None, Some(b.to_vec())];
+        assert_eq!(decode_in_order(&blob, 3).unwrap(), slots);
+        assert_eq!(ip_binary_values(&blob).unwrap(), slots);
+        // one slot is the address itself
+        assert_eq!(decode_in_order(&a, 1).unwrap(), vec![Some(a.to_vec())]);
+        assert_eq!(ip_binary_values(&a).unwrap(), vec![Some(a.to_vec())]);
+        assert!(decode_in_order(&blob[..20], 3).is_err());
+    }
 
     fn synthetic(mapping: serde_json::Value) -> Mapping {
         let mut m = Mapping::parse(&mapping).unwrap();

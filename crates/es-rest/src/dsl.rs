@@ -717,7 +717,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
         }
         if let Some(m) = mapping.lookup(path) {
             f.indexed = mapping.indexes_terms_or_points(m);
-            f.binary_split = m.columnar_string().map(columnar_split);
+            f.binary_split = m.columnar_string().map(columnar_split).or_else(|| m.binary_ip().map(|_| ip_split()));
         }
     }
 }
@@ -730,6 +730,12 @@ pub(crate) fn columnar_split(single_valued: bool) -> BinarySplit {
         true => BinarySplit(|blob| Ok(vec![Some(blob.to_vec())])),
         false => BinarySplit(es_codec::columnar_string::decode_payload),
     }
+}
+
+/// How an ip field's binary doc values read as its addresses (the
+/// address bytes, or an ArrayOrderInlineNull blob's slots).
+pub(crate) fn ip_split() -> BinarySplit {
+    BinarySplit(es_data::synthetic::ip_binary_values)
 }
 
 /// How a columnar _id's blob reads as its value: the decoded id
@@ -1548,8 +1554,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     })?,
                 },
                 FieldKind::Ip => {
-                    let points = field_lookup(field, types)? == Lookup::Terms;
-                    crate::ip_query::terms_query(field, arr, points).map_err(to_query_failure)?
+                    crate::ip_query::terms_query(field, arr, field_lookup(field, types)?).map_err(to_query_failure)?
                 }
                 // MappedFieldType.termsQuery: the termQuery of each value
                 FieldKind::Range(rt, formatter) => {
@@ -1643,9 +1648,8 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     crate::number_query::range_query(t, field, bounds.from, bounds.to, points).map_err(to_query_failure)?
                 }
                 FieldKind::Ip => {
-                    let points = field_lookup(field, types)? == Lookup::Terms;
                     let bounds = range_bounds(o);
-                    crate::ip_query::range_query(field, bounds.from, bounds.to, points).map_err(to_query_failure)?
+                    crate::ip_query::range_query(field, bounds.from, bounds.to, field_lookup(field, types)?).map_err(to_query_failure)?
                 }
                 // RangeFieldType.rangeQuery: an end's inclusion is kept
                 // whether or not it has a value; the query's format, else
@@ -2356,8 +2360,7 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             })
         }
         FieldKind::Ip => {
-            let points = field_lookup(field, types)? == Lookup::Terms;
-            crate::ip_query::term_query(field, value, points).map_err(to_query_failure)
+            crate::ip_query::term_query(field, value, field_lookup(field, types)?).map_err(to_query_failure)
         }
         FieldKind::Range(rt, formatter) => {
             let indexed = types.mapped(field).is_some_and(|m| m.indexed);
@@ -2634,8 +2637,7 @@ pub(crate) fn text_range_query(
             crate::number_query::range_query(t, field, bounds.from, bounds.to, points)
         }
         FieldKind::Ip => {
-            let points = field_lookup(field, types)? == Lookup::Terms;
-            crate::ip_query::range_query(field, bounds.from, bounds.to, points)
+            crate::ip_query::range_query(field, bounds.from, bounds.to, field_lookup(field, types)?)
         }
         FieldKind::FlattenedKeyed => {
             let keyed = types.flattened_key(field).expect("a key");

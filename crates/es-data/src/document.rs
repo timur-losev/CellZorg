@@ -77,6 +77,12 @@
 //   malformed values under synthetic source: FallbackPostMapper.java (captureMalformed),
 //     IgnoreMalformedStoredValues.java (storeMalformedValueForSyntheticSource, saveToBinaryDocValues),
 //     MultiValuedBinaryDocValuesField.java (SeparateCount.addToDoc and binaryValue, ValueOrdering.SORTED)
+//   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java (Mode.COLUMNAR: columnarIdField)
+//   server/src/main/java/org/elasticsearch/index/mapper/ColumnarBinaryDocValuesField.java (payload slots, typeWhenValueless)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse: enforceSingleValue, markRequiredSatisfied)
+//   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (diskFormat, the columnar arms of parseCreateField)
+//   server/src/main/java/org/elasticsearch/index/mapper/MultiValuedBinaryDocValuesField.java (ArrayOrderInlineNull.recordValue,
+//     recordNull, recordSingleValue)
 //
 // Turns one JSON document into the Lucene fields ES indexes for it, in ES's
 // order, which fixes the field numbers of a new segment:
@@ -117,10 +123,6 @@
 // JVM artifact not carried over: the streaming XContentParser cursor and the
 // per-document context objects; the document is walked as a tree that keeps
 // each token's location for error messages.
-//   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java (Mode.COLUMNAR: columnarIdField)
-//   server/src/main/java/org/elasticsearch/index/mapper/ColumnarBinaryDocValuesField.java (payload slots, typeWhenValueless)
-//   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse: enforceSingleValue, markRequiredSatisfied)
-//   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (diskFormat, the columnar arms of parseCreateField)
 
 use core_codec_lucene::indexing_chain::{
     compute_norm, DocField, DocValue, IndexOptions, InvertState, InvertToken, InvertValue, KnnVector, TermVectorOptions,
@@ -271,6 +273,11 @@ struct BinaryDv {
 struct ColumnarPayload {
     slots: Vec<Option<Vec<u8>>>,
     valueless: Option<(IndexOptions, bool)>,
+    /// MultiValuedBinaryDocValuesField.ArrayOrderInlineNull instead: the
+    /// slot of its `.counts` NumericDocValuesField (with a skip index),
+    /// always added; the blob's field stays empty, and is dropped, when
+    /// every slot is null
+    counts_slot: Option<usize>,
 }
 
 struct Ctx<'a> {
@@ -881,9 +888,43 @@ impl Ctx<'_> {
                     count_slot: None,
                     values: Vec::new(),
                     ranges: None,
-                    payload: Some(ColumnarPayload { slots: Vec::new(), valueless }),
+                    payload: Some(ColumnarPayload { slots: Vec::new(), valueless, counts_slot: None }),
                 });
                 self.fields.push(DocField::new(name));
+                self.binary_dv.len() - 1
+            }
+        };
+        self.binary_dv[i].payload.as_mut().expect("a payload")
+    }
+
+    /// MultiValuedBinaryDocValuesField.ArrayOrderInlineNull's slots of
+    /// field `f` in this document: recordSingleValue (a value outside an
+    /// array) adds the blob, then its `.counts`; getOrCreate (an array
+    /// element or a null) adds the `.counts` first, the blob following
+    /// with the first value (no other field comes between).
+    fn in_order_of(&mut self, f: &FieldMapping) -> &mut ColumnarPayload {
+        let name = f.full_path.as_str();
+        let fields = &self.fields;
+        let i = match self.binary_dv.iter().position(|dv| dv.payload.is_some() && fields[dv.slot].name == name) {
+            Some(i) => i,
+            None => {
+                let counts = DocField::new(&format!("{name}{}", crate::synthetic::COUNT_SUFFIX));
+                let (slot, counts_slot) = if self.array_parent {
+                    self.fields.push(counts);
+                    self.fields.push(DocField::new(name));
+                    (self.fields.len() - 1, self.fields.len() - 2)
+                } else {
+                    self.fields.push(DocField::new(name));
+                    self.fields.push(counts);
+                    (self.fields.len() - 2, self.fields.len() - 1)
+                };
+                self.binary_dv.push(BinaryDv {
+                    slot,
+                    count_slot: None,
+                    values: Vec::new(),
+                    ranges: None,
+                    payload: Some(ColumnarPayload { slots: Vec::new(), valueless: None, counts_slot: Some(counts_slot) }),
+                });
                 self.binary_dv.len() - 1
             }
         };
@@ -1392,8 +1433,29 @@ fn time_series_post_parse(
 
 /// CustomBinaryDocValuesField.binaryValue for the binary doc values one
 /// Lucene document gathered.
-fn finish_binary_doc_values(fields: &mut [DocField], binary_dv: Vec<BinaryDv>) {
+fn finish_binary_doc_values(fields: &mut Vec<DocField>, binary_dv: Vec<BinaryDv>) {
+    // the blobs of in-order fields whose every slot is null
+    let mut dropped = Vec::new();
     for dv in binary_dv {
+        if let Some(ColumnarPayload { slots, counts_slot: Some(counts_slot), .. }) = &dv.payload {
+            // ArrayOrderInlineNull: the slot count, and the blob when a
+            // slot holds a value (a single slot as its bytes)
+            fields[*counts_slot].doc_value = Some(DocValue::Numeric(slots.len() as i64));
+            fields[*counts_slot].dv_skip_index = true;
+            if !slots.iter().any(Option::is_some) {
+                dropped.push(dv.slot);
+                continue;
+            }
+            let blob = match slots.as_slice() {
+                [Some(only)] => only.clone(),
+                _ => {
+                    let slots: Vec<Option<&[u8]>> = slots.iter().map(|s| s.as_deref()).collect();
+                    crate::synthetic::encode_in_order(&slots)
+                }
+            };
+            fields[dv.slot].doc_value = Some(DocValue::Binary(blob));
+            continue;
+        }
         if let Some(payload) = &dv.payload {
             let slots: Vec<Option<&[u8]>> = payload.slots.iter().map(|s| s.as_deref()).collect();
             let field = &mut fields[dv.slot];
@@ -1424,6 +1486,10 @@ fn finish_binary_doc_values(fields: &mut [DocField], binary_dv: Vec<BinaryDv>) {
                 fields[dv.slot].doc_value = Some(DocValue::Binary(encode_separate_count(dv.values)));
             }
         }
+    }
+    dropped.sort_unstable();
+    for slot in dropped.into_iter().rev() {
+        fields.remove(slot);
     }
 }
 
@@ -4935,8 +5001,20 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                     }
                 }
             };
+            // IpFieldMapper.usesBinaryDocValues (a strictly columnar index)
+            let binary = f.binary_ip();
             let Some(b) = address else {
-                ctx.record_offset(f, None);
+                match binary {
+                    // usesArrayOrderBinaryDocValues: a null keeps its slot
+                    // where the immediate parent is an array (keepsNullSlot)
+                    Some(false) => {
+                        if ctx.array_parent {
+                            ctx.in_order_of(f).slots.push(None);
+                        }
+                    }
+                    Some(true) => {}
+                    None => ctx.record_offset(f, None),
+                }
                 return Ok(());
             };
             if let Some(dims) = ctx.dimension_values(f) {
@@ -4949,12 +5027,24 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             if f.index {
                 field.point = Some(b.to_vec());
             }
-            if f.doc_values {
+            if f.doc_values && binary.is_none() {
                 field.doc_value = Some(DocValue::SortedSet(b.to_vec()));
                 field.dv_skip_index = ctx.skip_index(f);
             }
             if field.point.is_some() || field.doc_value.is_some() {
                 ctx.fields.push(field);
+            }
+            match binary {
+                // DocValuesFieldFactory.addBinaryField, single-valued: a
+                // BinaryDocValuesField of the address bytes
+                Some(true) => {
+                    let mut dv = DocField::new(name);
+                    dv.doc_value = Some(DocValue::Binary(b.to_vec()));
+                    ctx.fields.push(dv);
+                }
+                // ArrayOrderInlineNull: the value in document order
+                Some(false) => ctx.in_order_of(f).slots.push(Some(b.to_vec())),
+                None => {}
             }
             if !f.doc_values && (f.store || f.index) {
                 ctx.add_to_field_names(name);
@@ -4964,8 +5054,11 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 stored.stored = Some(StoredW::Bin(b.to_vec()));
                 ctx.fields.push(stored);
             }
-            // the address's 16 bytes (ESInetAddressPoint.binaryValue)
-            ctx.record_offset(f, Some(OffsetKey::Bytes(b.to_vec())));
+            // the address's 16 bytes (ESInetAddressPoint.binaryValue);
+            // binary doc values keep the order themselves
+            if binary.is_none() {
+                ctx.record_offset(f, Some(OffsetKey::Bytes(b.to_vec())));
+            }
         }
         // parsed by parse_geo_point, never through parseCreateField
         LeafKind::GeoPoint { .. } => unreachable!("geo_point values go through parse_geo_point"),
@@ -5200,6 +5293,27 @@ mod tests {
         // nullability=false wants a non-null value
         let e = parse_document(&m, "3", br#"{"req": null}"#, &SEQ).unwrap_err();
         assert!(e.reason.ends_with("failed to parse: Field(s) [req] are configured with [nullability=false] but no value was provided"), "{}", e.reason);
+        // ip fields: the address bytes alone (multi_value false), else
+        // the slots in document order with their .counts
+        let m2 = columnar_mapping(json!({"properties": {
+            "ip": {"type": "ip"},
+            "one": {"type": "ip", "multi_value": false},
+        }}));
+        let parsed = parse_document(&m2, "5", br#"{"ip": ["10.0.0.2", null], "one": "10.0.0.1"}"#, &SEQ).unwrap();
+        let addr = |s: &str| crate::inet::encode_as_ipv6(s).unwrap().to_vec();
+        let of = |name: &str| parsed.fields.iter().filter(|f| f.name == name).collect::<Vec<_>>();
+        assert_eq!(binary(of("one")[0]), Some(addr("10.0.0.1")));
+        let (a, ip, counts) = (addr("10.0.0.2"), of("ip"), of("ip.counts"));
+        assert_eq!(binary(ip[0]), Some(crate::synthetic::encode_in_order(&[Some(&a), None])));
+        assert!(matches!(counts[0].doc_value, Some(DocValue::Numeric(2))) && counts[0].dv_skip_index);
+        // the .counts come first for an array, the blob first for a value
+        let order: Vec<&str> = parsed.fields.iter().map(|f| f.name.as_str()).filter(|n| n.starts_with("ip") || *n == "one").collect();
+        assert_eq!(order, ["ip.counts", "ip", "one"]);
+        // every slot null: the .counts alone
+        let parsed = parse_document(&m2, "6", br#"{"ip": [null, null]}"#, &SEQ).unwrap();
+        assert!(parsed.fields.iter().all(|f| f.name != "ip"));
+        assert!(parsed.fields.iter().any(|f| f.name == "ip.counts" && matches!(f.doc_value, Some(DocValue::Numeric(2)))));
+
         // a value longer than the non-indexed limit
         let e = parse_document(&m, "4", br#"{"kw": "123456789", "req": 1}"#, &SEQ).unwrap_err();
         assert!(e.caused_by.unwrap().reason.contains("longer than the max length 8"));

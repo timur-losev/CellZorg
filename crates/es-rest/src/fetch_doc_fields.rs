@@ -20,6 +20,7 @@
 //   index/mapper/{TimeSeriesIdFieldMapper,TimeSeriesRoutingHashFieldMapper}.java (docValueFormat,
 //     fielddataBuilder), search/DocValueFormat.java (TimeSeriesIdDocValueFormat)
 //     (readMapValues), common/util/Maps.java (newMapWithExpectedSize), index/mapper/FieldTypeLookup.java
+//   index/fielddata/SortingArrayOrderBinaryDocValues.java
 //
 // The `stored_fields` and `docvalue_fields` options of a search: stored
 // fields are read from the hit's stored document and shown through their
@@ -225,7 +226,7 @@ enum DocValue {
     /// BinaryIndexFieldData of a ColumNAR keyword or the columnar _id: the
     /// document's values as its blob reads (a payload's in slot order,
     /// duplicates kept, nulls left out)
-    Columnar { field: String, split: core_codec_lucene::search::BinarySplit },
+    Columnar { field: String, split: core_codec_lucene::search::BinarySplit, ip: bool },
 }
 
 /// One leaf's doc values of a field, by document.
@@ -501,7 +502,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
             // ColumnarIdFieldType's BinaryIndexFieldData (its format:
             // MappedFieldType.docValueFormat's)
             "_id" if mapping.columnar_id() && format.is_some() => Err(no_custom_format("_id")),
-            "_id" if mapping.columnar_id() => Ok(DocValue::Columnar { field: "_id".into(), split: crate::dsl::columnar_id_split() }),
+            "_id" if mapping.columnar_id() => Ok(DocValue::Columnar { field: "_id".into(), split: crate::dsl::columnar_id_split(), ip: false }),
             "_id" => Err(EsException::illegal_argument(
                 "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
             )),
@@ -581,8 +582,10 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     Ok(match &fm.kind {
         // a ColumNAR keyword's BinaryIndexFieldData
         LeafKind::Keyword { .. } if fm.columnar_string().is_some() => {
-            DocValue::Columnar { field, split: crate::dsl::columnar_split(fm.columnar_string().expect("a column")) }
+            DocValue::Columnar { field, split: crate::dsl::columnar_split(fm.columnar_string().expect("a column")), ip: false }
         }
+        // IpFieldType.fielddataBuilder with binary doc values
+        LeafKind::Ip { .. } if fm.binary_ip().is_some() => DocValue::Columnar { field, split: crate::dsl::ip_split(), ip: true },
         LeafKind::Keyword { .. } => DocValue::Terms { field, ip: false },
         LeafKind::Ip { .. } => DocValue::Terms { field, ip: true },
         LeafKind::Number { .. } => DocValue::Long(field),
@@ -683,13 +686,23 @@ impl DocValue {
                     _ => Vec::new(),
                 }
             }
-            (DocValue::Columnar { split, .. }, LeafColumn::Binary(Some(values))) => match &values[doc] {
-                Some(blob) => (split.0)(blob)
-                    .map_err(|e| EsException::internal(e))?
-                    .into_iter()
-                    .flatten()
-                    .map(|v| Fetched::Str(String::from_utf8_lossy(&v).into_owned()))
-                    .collect(),
+            (DocValue::Columnar { split, ip, .. }, LeafColumn::Binary(Some(values))) => match &values[doc] {
+                Some(blob) => {
+                    let mut values: Vec<Vec<u8>> =
+                        (split.0)(blob).map_err(|e| EsException::internal(e))?.into_iter().flatten().collect();
+                    // SortingArrayOrderBinaryDocValues: an ip's values in
+                    // byte order, duplicates kept
+                    if *ip {
+                        values.sort();
+                    }
+                    values
+                        .into_iter()
+                        .map(|v| match <&[u8; 16]>::try_from(v.as_slice()) {
+                            Ok(bytes) if *ip => Fetched::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes))),
+                            _ => Fetched::Str(String::from_utf8_lossy(&v).into_owned()),
+                        })
+                        .collect()
+                }
                 None => Vec::new(),
             },
             (DocValue::Range { ty, printer, .. }, LeafColumn::Binary(Some(values))) => match &values[doc] {

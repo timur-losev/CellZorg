@@ -21,6 +21,7 @@
 //   action/search/SearchPhaseController.java (mergeTopDocs, getHits)
 //   rest/action/search/RestSearchAction.java (the `sort` URL parameter)
 //   search/builder/SearchSourceBuilder.java (the sort, track_scores and search_after keys)
+//   index/mapper/ProvidedIdFieldMapper.java (ColumnarIdFieldType, WrappingIdFieldData)
 //
 // Sorted search. Each shard turns the request's sort into one comparator
 // per sort entry (SortBuilder.buildSort), collects its matching docs in
@@ -45,7 +46,6 @@
 // Each hit's sort values are computed once and hits are compared by value;
 // terms compare as bytes, the order their ordinals follow, so every
 // comparison and every rendered value is the same.
-//   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java (ColumnarIdFieldType, WrappingIdFieldData)
 
 use std::cmp::Ordering;
 
@@ -1097,7 +1097,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 // ColumnarIdFieldType: BinaryIndexFieldData, each value the
                 // decoded id (WrappingIdFieldData)
                 Kind::Id => Some(crate::dsl::columnar_id_split()),
-                _ => mapping.lookup(&name).and_then(|fm| fm.columnar_string()).map(crate::dsl::columnar_split),
+                _ => mapping.lookup(&name).and_then(|fm| {
+                    fm.columnar_string().map(crate::dsl::columnar_split).or_else(|| fm.binary_ip().map(|_| crate::dsl::ip_split()))
+                }),
             };
             (
                 SortType::String,

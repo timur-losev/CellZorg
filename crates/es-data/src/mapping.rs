@@ -377,6 +377,18 @@ impl FieldMapping {
         }
     }
 
+    /// IpFieldMapper.usesBinaryDocValues: an ip field with doc values in a
+    /// strictly columnar index (high cardinality there) keeps them in
+    /// binary doc values, the address bytes alone when single-valued
+    /// (Some(true): a BinaryDocValuesField), else the slots in document
+    /// order (Some(false): ArrayOrderInlineNull with its `.counts`).
+    pub fn binary_ip(&self) -> Option<bool> {
+        match (&self.kind, self.echo.dv_attrs.effective) {
+            (LeafKind::Ip { .. }, Some(dv)) if self.doc_values => Some(!dv.multi_value),
+            _ => None,
+        }
+    }
+
     /// The doc_values sub-parameters in force (DocValuesParameter.Values;
     /// the defaults outside the strictly columnar modes).
     pub fn columnar_doc_values(&self) -> ColumnarDocValues {
@@ -2878,7 +2890,7 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
 /// The field types a strictly columnar index maps here: those whose
 /// columns are written as Elasticsearch writes them.
 const COLUMNAR_LEAF_TYPES: &[&str] =
-    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean"];
+    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip"];
 
 /// A field of type `ty` in a strictly columnar index: the other types'
 /// columns (payloads, failure columns) are not written here yet.
