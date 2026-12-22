@@ -83,6 +83,7 @@ mod histogram;
 mod include_exclude;
 mod missing;
 
+#[derive(Clone)]
 pub enum AggKind {
     Terms { size: usize, order: TermsOrder, opts: TermsOpts },
     Histogram(Box<histogram::HistogramSpec>),
@@ -445,6 +446,7 @@ impl AggKind {
     }
 }
 
+#[derive(Clone)]
 pub struct AggSpec {
     pub name: String,
     pub field: String,
@@ -1219,6 +1221,15 @@ pub fn collect(
     field_data: Option<&FieldDataCache>,
     index: &str,
 ) -> Result<Vec<ShardAgg>, DslError> {
+    // ValuesSourceConfig.resolve looks the field up by its name: a
+    // pass-through alias reaches its source field, whose values it reads
+    let through_aliases;
+    let specs = if specs_name_an_alias(specs, types) {
+        through_aliases = with_aliases_resolved(specs, types);
+        &through_aliases[..]
+    } else {
+        specs
+    };
     let mut resolved = resolve_all(specs, types, index)?;
     histogram::creation_checks(specs)?;
     load_text_field_data(reader, specs, &mut resolved, types, field_data)?;
@@ -1226,6 +1237,24 @@ pub fn collect(
         load_global_ordinals(reader, specs, &resolved, types, cache, match_none)?;
     }
     collect_level(reader, matching, specs, &resolved, types, Some(match_all))
+}
+
+/// Whether an aggregation of the tree names a pass-through alias.
+fn specs_name_an_alias(specs: &[AggSpec], types: &FieldTypes) -> bool {
+    specs.iter().any(|s| types.resolve(&s.field) != s.field || specs_name_an_alias(&s.subs, types))
+}
+
+/// The aggregation tree with each pass-through alias replaced by the
+/// field it reaches.
+fn with_aliases_resolved(specs: &[AggSpec], types: &FieldTypes) -> Vec<AggSpec> {
+    specs
+        .iter()
+        .map(|s| AggSpec {
+            field: types.resolve(&s.field).to_string(),
+            subs: with_aliases_resolved(&s.subs, types),
+            ..s.clone()
+        })
+        .collect()
 }
 
 /// The field data of the text fields the aggregations read, per leaf:

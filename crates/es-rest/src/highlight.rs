@@ -554,6 +554,11 @@ impl OffsetSource {
 /// A field to highlight on an index: its name, the highlighter's
 /// options, and what its field type tells the highlighter.
 struct FieldPlan {
+    /// the name the pattern matched (contextBuilders' key), which names
+    /// the highlight: a field, or a pass-through alias of one
+    key: String,
+    /// the field highlighted (FieldHighlightContext.fieldName:
+    /// MappedFieldType.name())
     name: String,
     highlighter: HighlighterKind,
     /// term vectors with offsets (FastVectorHighlighter.canHighlight)
@@ -655,15 +660,24 @@ pub(crate) struct HighlightPlan {
 /// highlighter (an unknown one fails, the others are not served yet).
 pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Result<HighlightPlan, EsException> {
     let mapped = crate::fetch_fields::mapped_fields(mapping);
+    let aliases = mapping.passthrough_aliases();
     let mut fields: Vec<FieldPlan> = Vec::new();
     for (pattern, options) in &ctx.fields {
         let wildcard = pattern.contains('*');
-        let matching: Vec<(&FieldMapping, &str)> = if es_index::glob::is_simple_match_pattern(pattern) {
-            mapped.iter().filter(|(f, _)| es_index::glob::glob_match(pattern, &f.full_path)).copied().collect()
+        // getMatchingFieldNames: the fields, and the pass-through aliases,
+        // whose field type is their source field's
+        let names = mapped
+            .iter()
+            .map(|&(f, source_path)| (f.full_path.as_str(), f, source_path))
+            .chain(aliases.iter().filter_map(|(alias, target)| {
+                mapped.iter().find(|(f, _)| f.full_path == target.full_path).map(|&(f, source_path)| (alias.as_str(), f, source_path))
+            }));
+        let matching: Vec<(&str, &FieldMapping, &str)> = if es_index::glob::is_simple_match_pattern(pattern) {
+            names.filter(|(name, _, _)| es_index::glob::glob_match(pattern, name)).collect()
         } else {
-            mapped.iter().filter(|(f, _)| f.full_path == *pattern).copied().collect()
+            names.filter(|(name, _, _)| name == pattern).collect()
         };
-        for (fm, source_path) in matching {
+        for (key, fm, source_path) in matching {
             let highlighter = options.highlighter_type.as_deref().unwrap_or("unified");
             let kind = match highlighter {
                 "unified" => HighlighterKind::Unified,
@@ -717,6 +731,7 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
             // HighlightUtils.loadFieldValues: the field type's value fetcher
             let fetcher = FieldFetcher::single(mapping, fm, source_path)?;
             let plan = FieldPlan {
+                key: key.to_string(),
                 name: fm.full_path.clone(),
                 highlighter: kind,
                 term_vector_offsets,
@@ -730,9 +745,9 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 broken_analysis: index_analyzer().components.as_ref().is_some_and(|c| c.breaks_fvh),
                 masked,
             };
-            // a LinkedHashMap by field name: a later pattern's options
-            // replace an earlier one's for the same field
-            match fields.iter_mut().find(|f| f.name == plan.name) {
+            // a LinkedHashMap by the matched name: a later pattern's
+            // options replace an earlier one's for the same name
+            match fields.iter_mut().find(|f| f.key == plan.key) {
                 Some(slot) => *slot = plan,
                 None => fields.push(plan),
             }
@@ -779,13 +794,14 @@ impl HighlightPlan {
                 (None, q) => q.clone(),
             };
             if let Some(fragments) = self.highlight(field, input, &q, cache)? {
-                highlighted.push((&field.name, fragments));
+                highlighted.push((&field.key, fragments));
             }
         }
         if highlighted.is_empty() {
             return Ok(());
         }
-        // SearchHit's highlightFields: a HashMap
+        // SearchHit's highlightFields: a HashMap by the matched name (an
+        // alias and its field met by one pattern are both there)
         let keys: Vec<&str> = highlighted.iter().map(|(k, _)| *k).collect();
         let parts: Vec<String> = hash_map_order(&keys)
             .into_iter()

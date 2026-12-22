@@ -1,0 +1,288 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/zz-ptq",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/zz-ptq",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   },
+   "mappings": {
+    "properties": {
+     "status": {
+      "type": "keyword"
+     },
+     "attributes": {
+      "type": "passthrough",
+      "priority": 10,
+      "properties": {
+       "name": {
+        "type": "keyword"
+       },
+       "msg": {
+        "type": "text"
+       },
+       "nopos": {
+        "type": "text",
+        "index_options": "freqs"
+       },
+       "n": {
+        "type": "long"
+       },
+       "d": {
+        "type": "date"
+       },
+       "ip": {
+        "type": "ip"
+       },
+       "status": {
+        "type": "keyword"
+       },
+       "host.name": {
+        "type": "keyword"
+       }
+      }
+     },
+     "labels": {
+      "type": "flattened",
+      "passthrough": {
+       "priority": 5
+      },
+      "properties": {
+       "env": {
+        "type": "keyword"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"zz-ptq\", \"_id\": \"1\"}}\n{\"status\": \"root\", \"attributes\": {\"name\": \"foo bar\", \"msg\": \"hello world\", \"nopos\": \"hello there\", \"n\": 5, \"d\": \"2024-01-01\", \"ip\": \"10.0.0.1\", \"status\": \"pt\", \"host\": {\"name\": \"h1\"}}, \"labels\": {\"env\": \"prod\"}}\n{\"index\": {\"_index\": \"zz-ptq\", \"_id\": \"2\"}}\n{\"attributes\": {\"name\": \"foo baz\", \"msg\": \"hello there world\", \"nopos\": \"world\", \"n\": 7, \"d\": \"2024-03-02\", \"ip\": \"10.0.0.9\", \"host.name\": \"h2\"}, \"labels\": {\"env\": \"dev\"}}\n{\"index\": {\"_index\": \"zz-ptq\", \"_id\": \"3\"}}\n{\"attributes\": {\"name\": \"other\", \"msg\": \"goodbye\", \"n\": 12, \"d\": \"2025-01-01\"}}\n",
+  "mask": [
+   "\"took\":\\d+",
+   "\"_seq_no\":\\d+",
+   "\"_primary_term\":\\d+"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "match": {
+     "n": "x"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "match_phrase": {
+     "nopos": "hello there"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "prefix": {
+     "n": "5"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "fuzzy": {
+     "n": 5
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "intervals": {
+     "name": {
+      "match": {
+       "query": "foo"
+      }
+     }
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "intervals": {
+     "nopos": {
+      "match": {
+       "query": "hello"
+      }
+     }
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "span_term": {
+     "name": "foo bar"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "span_term": {
+     "nopos": "hello"
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "span_multi": {
+     "match": {
+      "prefix": {
+       "name": "foo"
+      }
+     }
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "query": {
+    "span_near": {
+     "clauses": [
+      {
+       "span_term": {
+        "attributes.msg": "hello"
+       }
+      },
+      {
+       "field_masking_span": {
+        "query": {
+         "span_term": {
+          "attributes.nopos": "world"
+         }
+        },
+        "field": "msg"
+       }
+      }
+     ],
+     "slop": 5,
+     "in_order": false
+    }
+   },
+   "sort": [
+    "_doc"
+   ],
+   "_source": false
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "msg"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/zz-ptq/_search",
+  "body": {
+   "size": 0,
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "attributes.msg"
+     }
+    }
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/zz-ptq",
+  "compare": false
+ }
+]

@@ -453,9 +453,11 @@ impl FieldTypes<'_> {
         m.get(field)
     }
 
-    /// SearchExecutionContext.isFieldMapped
+    /// SearchExecutionContext.isFieldMapped (a pass-through alias is one
+    /// of FieldTypeLookup's names)
     pub fn is_field_mapped(&self, field: &str) -> bool {
-        self.mapped(field).is_some() || self.flattened_key(field).is_some()
+        let FieldTypes::Mapping(m) = self;
+        self.mapped(field).is_some() || self.flattened_key(field).is_some() || (!m.parse_only && m.aliases.contains_key(field))
     }
 
     /// NestedLookup != NestedLookup.EMPTY

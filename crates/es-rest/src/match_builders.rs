@@ -559,6 +559,8 @@ pub(crate) fn parse_field(
     value: &Value,
     types: &FieldTypes,
 ) -> Result<Option<Query>, DslError> {
+    // getFieldType: a pass-through alias reaches its source field
+    let field = types.resolve(field);
     if types.kind(field) == FieldKind::Unmapped {
         return Ok(Some(Query::MatchNone));
     }
@@ -695,7 +697,9 @@ fn parse_fuzzy(body: &Value) -> Result<FuzzyQueryOptions<'_>, DslError> {
 /// doToQuery): the query (boosted) and its name.
 pub(crate) fn fuzzy_query(body: &Value, types: &FieldTypes) -> Result<(Query, Option<String>), DslError> {
     let o = parse_fuzzy(body)?;
-    if types.kind(o.field) == FieldKind::Unmapped {
+    // getFieldType: a pass-through alias reaches its source field
+    let field = types.resolve(o.field);
+    if types.kind(field) == FieldKind::Unmapped {
         return Ok((Query::MatchNone, o.name));
     }
     let rewrite = fuzzy_rewrite_method(&o.rewrite).map_err(to_query_failure)?;
@@ -707,7 +711,7 @@ pub(crate) fn fuzzy_query(body: &Value, types: &FieldTypes) -> Result<(Query, Op
         transpositions: o.transpositions,
         rewrite,
     };
-    let q = fuzzy_field_query(o.field, &value, &options, types).map_err(to_query_failure)?;
+    let q = fuzzy_field_query(field, &value, &options, types).map_err(to_query_failure)?;
     Ok((Query::boosted(q, o.boost), o.name))
 }
 

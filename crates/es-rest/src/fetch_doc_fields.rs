@@ -235,7 +235,10 @@ pub(crate) enum LeafColumn {
 /// The stored and doc-value fields of one index's hits.
 #[derive(Debug)]
 pub(crate) struct DocFieldsPlan {
-    stored: Vec<(String, Display)>,
+    /// the name a stored field is shown under, the field whose stored
+    /// values it shows (MappedFieldType.name(): a pass-through alias's
+    /// source field) and how
+    stored: Vec<(String, String, Display)>,
     doc_values: Vec<(String, DocValue)>,
 }
 
@@ -248,6 +251,11 @@ fn matching_field_names<'m>(mapping: &'m Mapping, pattern: &str) -> Vec<(String,
     let mut all: Vec<(String, Option<&FieldMapping>)> = Vec::new();
     for (fm, _) in mapped_fields(mapping) {
         all.push((fm.full_path.clone(), Some(fm)));
+    }
+    // the pass-through aliases are names of FieldTypeLookup too, whose
+    // field type is their source field's
+    for (alias, fm) in mapping.passthrough_aliases() {
+        all.push((alias, Some(fm)));
     }
     for m in crate::get_field_mapping::METADATA_FIELDS {
         all.push((m.to_string(), None));
@@ -294,15 +302,19 @@ impl DocFieldsPlan {
                 }
                 for (name, fm) in matching_field_names(mapping, pattern) {
                     let Some(fm) = fm.filter(|f| f.store) else { continue };
-                    plan.stored.push((name, display(fm)?));
+                    plan.stored.push((name, fm.full_path.clone(), display(fm)?));
                 }
             }
         }
+        let aliases = mapping.passthrough_aliases();
         for f in resolve_doc_values(mapping, doc_values) {
-            let fetcher = match mapping.flattened_child(&f.field) {
-            Some((root, key)) => keyed_doc_values(root, key, f.format.as_deref())?,
-            None => doc_value_fetcher(mapping, index, &f.field, f.format.as_deref())?,
-        };
+            // getFieldType: a pass-through alias reads its source field,
+            // shown under the alias
+            let read = aliases.get(&f.field).map_or(f.field.as_str(), |fm| fm.full_path.as_str());
+            let fetcher = match mapping.flattened_child(read) {
+                Some((root, key)) => keyed_doc_values(root, key, f.format.as_deref())?,
+                None => doc_value_fetcher(mapping, index, read, f.format.as_deref())?,
+            };
             plan.doc_values.push((f.field.clone(), fetcher));
         }
         Ok((!plan.stored.is_empty() || !plan.doc_values.is_empty()).then_some(plan))
@@ -356,9 +368,9 @@ impl DocFieldsPlan {
         doc: usize,
     ) -> Result<Vec<DocumentField>, EsException> {
         let mut out: Vec<DocumentField> = Vec::new();
-        for (name, display) in &self.stored {
+        for (name, read, display) in &self.stored {
             let values: Vec<Fetched> =
-                stored.iter().filter(|(n, _)| n == name).map(|(_, v)| display.show(v)).collect::<Result<_, _>>()?;
+                stored.iter().filter(|(n, _)| n == read).map(|(_, v)| display.show(v)).collect::<Result<_, _>>()?;
             if !values.is_empty() {
                 // setDocumentField replaces a field given twice
                 match out.iter_mut().find(|f| f.name == *name) {

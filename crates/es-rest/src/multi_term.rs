@@ -497,7 +497,8 @@ fn check_length(kind: MultiTerm, value: &str, types: &FieldTypes) -> Result<(), 
 
 /// doIndexMetadataRewrite, then doToQuery and the field type's factory.
 pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError> {
-    let field = p.field.as_str();
+    // getFieldType: a pass-through alias reaches its source field
+    let field = types.resolve(p.field.as_str());
     if let Some(keyed) = types.flattened_key(field) {
         return keyed_query(p, keyed, types);
     }

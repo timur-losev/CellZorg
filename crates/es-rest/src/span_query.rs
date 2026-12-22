@@ -701,9 +701,9 @@ fn clause(node: &Node, types: &FieldTypes, cx: &mut Cx) -> Result<SpanQuery, Dsl
 }
 
 /// The field name a query names, as the mapping resolves it
-/// (MappedFieldType.name(): the same name here, aliases not being served).
-fn query_field_name(field: &str) -> String {
-    field.to_string()
+/// (MappedFieldType.name(): a pass-through alias's source field).
+fn query_field_name(field: &str, types: &FieldTypes) -> String {
+    types.resolve(field).to_string()
 }
 
 fn to_span(node: &Node, types: &FieldTypes, cx: &mut Cx) -> Result<Option<SpanQuery>, DslError> {
@@ -735,7 +735,7 @@ fn to_span(node: &Node, types: &FieldTypes, cx: &mut Cx) -> Result<Option<SpanQu
         }
         Kind::Multi(m) => span_multi(m, types)?,
         Kind::Masking { inner, field } => {
-            SpanQuery::FieldMasking { inner: Box::new(clause(inner, types, cx)?), field: query_field_name(field) }
+            SpanQuery::FieldMasking { inner: Box::new(clause(inner, types, cx)?), field: query_field_name(field, types) }
         }
     }))
 }
@@ -747,15 +747,19 @@ fn is_mapped(field: &str, types: &FieldTypes) -> bool {
 
 /// SpanTermQueryBuilder.doToQuery: an unmapped field matches nothing; a
 /// field without positions fails; a text field's term is the value as it
-/// is (TextFieldType.termQuery, indexedValueForSearch).
+/// is (TextFieldType.termQuery, indexedValueForSearch). A pass-through
+/// alias reads its source field's type and terms; the failures name the
+/// field as the query gives it.
 fn span_term(field: &str, value: &str, types: &FieldTypes) -> Result<SpanQuery, DslError> {
+    let given = field;
+    let field = types.resolve(given);
     if !is_mapped(field, types) {
-        return Ok(crate::span_rewrite::span_match_no_docs(field, &format!("unmapped field: {field}")));
+        return Ok(crate::span_rewrite::span_match_no_docs(given, &format!("unmapped field: {given}")));
     }
     let mapped = crate::match_builders::MappedType::new(field, types);
     if !crate::match_query::MatchField::has_positions(&mapped) {
         return Err(build_failure(format!(
-            "Span term query requires position data, but field {field} was indexed without position data"
+            "Span term query requires position data, but field {given} was indexed without position data"
         )));
     }
     Ok(SpanQuery::Term { field: field.to_string(), term: value.as_bytes().to_vec() })
@@ -773,7 +777,7 @@ fn span_near(
     cx: &mut Cx,
 ) -> Result<Option<SpanQuery>, DslError> {
     let gap_of = |n: &Node| match &n.kind {
-        Kind::Gap { field, width } => Some((query_field_name(field), *width)),
+        Kind::Gap { field, width } => Some((query_field_name(field, types), *width)),
         _ => None,
     };
     let first = match gap_of(&clauses[0]) {
@@ -828,10 +832,13 @@ fn span_near(
 /// rewrites to match_none; a field without positions fails; a prefix
 /// query is the field type's spanPrefixQuery, another the wrapper of its
 /// MultiTermQuery (a top-terms rewrite kept, else
-/// SpanBooleanQueryRewriteWithMaxClause with the hard clause limit).
+/// SpanBooleanQueryRewriteWithMaxClause with the hard clause limit). A
+/// pass-through alias reads its source field (the wrapped query's field);
+/// the failures name the field as the query gives it.
 fn span_multi(m: &Multi, types: &FieldTypes) -> Result<SpanQuery, DslError> {
-    let field = m.field.as_str();
-    let no_match = |reason: &str| crate::span_rewrite::span_match_no_docs(field, reason);
+    let given = m.field.as_str();
+    let field = types.resolve(given);
+    let no_match = |reason: &str| crate::span_rewrite::span_match_no_docs(given, reason);
     // Rewriteable.rewrite: prefix, wildcard and fuzzy queries (and a range
     // whose field is unmapped: its relation is disjoint) on an unmapped
     // field are match_none; a regexp query's AutomatonQuery on it finds no
@@ -842,7 +849,7 @@ fn span_multi(m: &Multi, types: &FieldTypes) -> Result<SpanQuery, DslError> {
     let mapped = crate::match_builders::MappedType::new(field, types);
     if !crate::match_query::MatchField::has_positions(&mapped) {
         return Err(build_failure(format!(
-            "Span multi term query requires position data, but field {field} was indexed without position data"
+            "Span multi term query requires position data, but field {given} was indexed without position data"
         )));
     }
     let max_clause = |terms: TermSelector| {

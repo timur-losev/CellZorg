@@ -396,12 +396,14 @@ struct TextType {
 fn to_query(field: &str, rule: &Rule, types: &FieldTypes) -> Result<Query, DslError> {
     // lenient with unmapped fields, the use_field ones of the rules too
     // (not of their filters: extractFields does not visit them)
-    if types.kind(field) == FieldKind::Unmapped {
+    // (getFieldType: a pass-through alias reaches its source field's type,
+    // but the IntervalQuery keeps the name the query gives)
+    if types.kind(types.resolve(field)) == FieldKind::Unmapped {
         return Ok(Query::MatchNone);
     }
     let mut masked = Vec::new();
     rule.extract_fields(&mut masked);
-    if masked.iter().any(|f| types.kind(f) == FieldKind::Unmapped) {
+    if masked.iter().any(|f| types.kind(types.resolve(f)) == FieldKind::Unmapped) {
         return Ok(Query::MatchNone);
     }
     let ft = text_type(field, types)?;
@@ -459,23 +461,29 @@ fn interval_queries<'q>(q: &'q Query, out: &mut Vec<(&'q String, &'q IntervalsSo
 
 /// The field a rule names as a TextFamilyFieldType, or the failure of the
 /// other field types' interval methods (TextFamilyFieldType, useField).
-fn text_type(name: &str, types: &FieldTypes) -> Result<TextType, DslError> {
+/// A pass-through alias reads its source field's type, named so
+/// (MappedFieldType.name()), as the type failure names it; the unserved
+/// cases name the field as it is given.
+fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
+    let name = given;
     let not_text = |type_name: &str| {
         illegal(format!(
-            "Can only use interval queries on text fields - not on [{name}] which is of type [{type_name}]"
+            "Can only use interval queries on text fields - not on [{}] which is of type [{type_name}]",
+            types.resolve(given)
         ))
     };
-    match types.kind(name) {
+    let resolved = types.resolve(given);
+    match types.kind(resolved) {
         FieldKind::Unmapped => Err(unsupported(format!(
             "[intervals] a filter rule whose [use_field] [{name}] is unmapped is not supported yet"
         ))),
         FieldKind::FlattenedKeyed => Err(not_text("flattened")),
         FieldKind::Id => Err(not_text("_id")),
-        _ => match types.mapped(name) {
+        _ => match types.mapped(resolved) {
             Some(m) if m.type_name == "text" => match &m.search_named {
                 // a text field indexing no terms has no positions either
                 Some(a) => Ok(TextType {
-                    name: name.to_string(),
+                    name: types.resolve(given).to_string(),
                     has_positions: m.indexed && m.has_positions,
                     search_analyzer: a.clone(),
                 }),

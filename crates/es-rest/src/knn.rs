@@ -804,7 +804,9 @@ pub(crate) fn translate(
     let Some(mapping) = mapping else {
         return Err(EsException::not_supported(format!("a knn search of read-only index [{index}] is not supported yet")));
     };
-    let field = request.field.clone().expect("checked by the parser");
+    // getFieldType: a pass-through alias reaches its source field, whose
+    // vectors the query reads (DenseVectorFieldType.name())
+    let field = types.resolve(request.field.as_deref().expect("checked by the parser")).to_string();
     let Some(mapped) = mapping.lookup(&field) else {
         return Ok(KnnPlan::NoDocs);
     };
