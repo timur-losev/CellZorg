@@ -23,6 +23,7 @@
 //     indexOfKeptCommits, updateRetentionPolicy, hasUnreferencedCommits), InternalEngine.java
 //     (syncTranslog, revisitIndexDeletionPolicyOnTranslogSynced): the safe commit
 //   server/src/main/java/org/elasticsearch/index/store/Store.java (createEmpty, associateIndexWithNewTranslog)
+//   server/src/main/java/org/elasticsearch/index/shard/StoreRecovery.java (addIndices)
 //   server/src/main/java/org/elasticsearch/index/VersionType.java, VersionConflictEngineException.java (messages)
 //   server/src/main/java/org/elasticsearch/common/lucene/uid/VersionsAndSeqNoResolver.java (loadDocIdAndVersion)
 //   server/src/main/java/org/elasticsearch/index/engine/TranslogDirectoryReader.java (stored fields read directly;
@@ -828,6 +829,76 @@ impl Engine {
             index_writer::write_commit_point(&index_dir, 2, 5, 0, &[], hash_map_ordered(data))?;
         }
         Self::open(shard_path, primary_term, mapping, settings)
+    }
+
+    /// StoreRecovery.addIndices: a writer on the empty `index_dir`
+    /// (OpenMode.CREATE, no merges, soft deletes, the index's sort) adds
+    /// the source shards' last commits (IndexWriter.addIndexes: their
+    /// segments hard-linked or copied, under new names), a split deletes
+    /// the documents `split_deletes` names in each added segment
+    /// (ShardSplittingQuery, hard deletes), and the commit records the
+    /// largest of the sources' maximum sequence numbers as both maximum
+    /// and local checkpoint, so history after it can advance. Returns the
+    /// files addIndexes copied (name, length).
+    pub fn add_indices(
+        index_dir: &Path,
+        sources: &[&Path],
+        max_seq_no: i64,
+        max_unsafe_auto_id_timestamp: i64,
+        mapping: Arc<Mapping>,
+        settings: &EngineSettings,
+        split_deletes: Option<&dyn Fn(&mut SegmentHandle) -> Result<Vec<i32>, BoxErr>>,
+    ) -> Result<Vec<(String, i64)>, BoxErr> {
+        es_codec::register_formats();
+        std::fs::create_dir_all(index_dir)?;
+        let lock = lock_index_dir(index_dir)?;
+        let config = WriterConfig {
+            soft_deletes_field: Some(SOFT_DELETES_FIELD.to_string()),
+            retention_field: Some("_seq_no".to_string()),
+            index_sort: settings.index_sort.clone(),
+            parent_field: settings.parent_field.clone(),
+            keep_commits: false,
+        };
+        let codec = Box::new(Es96Codec {
+            compound: settings.compound,
+            options: settings.codec,
+            mapping: Arc::new(RwLock::new(mapping)),
+        });
+        let mut writer = IndexWriter::create(index_dir, codec, config)?;
+        writer.add_indexes(sources)?;
+        // StatsDirectoryWrapper: the files addIndexes copied, reported as
+        // reused (setFileDetailsComplete)
+        let mut copied = Vec::new();
+        for e in std::fs::read_dir(index_dir)? {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name != WRITE_LOCK && !name.starts_with("segments") && !name.starts_with("pending_segments") {
+                copied.push((name, e.metadata()?.len() as i64));
+            }
+        }
+        if let Some(deletes) = split_deletes {
+            let added: Vec<SegmentRef> = writer.segments().iter().map(|s| s.segment_ref()).collect();
+            for r in added {
+                let mut handle = SegmentHandle::open(index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)?;
+                let docs = deletes(&mut handle)?;
+                if !docs.is_empty() {
+                    writer.delete_documents_hard(&r.name, &docs)?;
+                }
+            }
+        }
+        let data = vec![
+            (MAX_SEQ_NO, max_seq_no.to_string()),
+            (LOCAL_CHECKPOINT_KEY, max_seq_no.to_string()),
+            (MAX_UNSAFE_AUTO_ID_TIMESTAMP_COMMIT_ID, max_unsafe_auto_id_timestamp.to_string()),
+            (ES_VERSION_KEY, ES_VERSION.to_string()),
+        ];
+        // NoMergePolicy keeps no fully deleted segment: a split drops the
+        // segments none of whose documents route to its shard
+        let mut keep_none = || i64::MAX;
+        writer.commit(hash_map_ordered(data), &mut keep_none)?;
+        drop(writer);
+        drop(lock);
+        Ok(copied)
     }
 
     /// StoreRecovery.bootstrap for a copy restored from a snapshot:

@@ -112,9 +112,11 @@ use crate::settings::{
 };
 
 mod index_blocks;
+mod resize;
 mod rollover;
 mod update_settings;
 pub use index_blocks::{AddBlockResult, VERIFIED_READ_ONLY};
+pub use resize::ResizeRequest;
 pub use rollover::{RolloverOutcome, RolloverRequest};
 pub use update_settings::SettingsUpdate;
 use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};

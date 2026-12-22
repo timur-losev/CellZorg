@@ -159,8 +159,21 @@ pub fn write_norms_field(
     values: &[i64],
     max_doc: i32,
 ) {
-    assert!(!values.is_empty(), "empty norms field");
     meta.write_le_i32(field_number);
+    // a field none of whose documents has a norm (a merge whose source
+    // documents with values were all deleted): docsWithFieldOffset -2, no
+    // values, and min stays Long.MAX_VALUE, which numBytesPerValue reads
+    // as constant
+    if values.is_empty() {
+        meta.write_le_i64(-2);
+        meta.write_le_i64(0);
+        meta.write_le_i16(-1);
+        meta.write_u8(0xFF);
+        meta.write_le_i32(0);
+        meta.write_u8(0);
+        meta.write_le_i64(i64::MAX);
+        return;
+    }
     match docs {
         None => {
             assert_eq!(values.len() as i32, max_doc);
@@ -226,4 +239,21 @@ pub fn build_norms_files(
     nvm.write_footer();
     nvd.write_footer();
     (nvm.buf, nvd.buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_without_norms_reads_back_empty() {
+        let id = [7u8; ID_LENGTH];
+        let (nvm, nvd) = build_norms_files(&id, &[(0, Some(Vec::new()), Vec::new()), (1, None, vec![3, 3])], 2);
+        let entries = read_meta(&nvm, &id).unwrap();
+        let empty = &entries[&0];
+        assert_eq!((empty.docs_with_field_offset, empty.num_docs_with_field, empty.bytes_per_norm), (-2, 0, 0));
+        assert_eq!(empty.norms_offset_or_const, i64::MAX);
+        assert!(read_norms(&nvd, empty, 2).unwrap().is_empty());
+        assert_eq!(read_norms(&nvd, &entries[&1], 2).unwrap(), vec![(0, 3), (1, 3)]);
+    }
 }

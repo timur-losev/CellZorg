@@ -22,6 +22,7 @@ use std::sync::Arc;
 use es_index::blocks::ClusterBlock;
 use es_index::errors::EsException;
 use es_index::indices::{IndexService, IndicesService};
+use es_index::resize::ResizeType;
 use es_index::routing::IndexRouting;
 use serde_json::Value;
 
@@ -388,7 +389,7 @@ fn content_type_not_supported(r: &RestRequest) -> Response {
 
 /// APIs cz serves at one route at least
 const SERVED_APIS: &[&str] = &[
-    "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.forcemerge", "indices.create", "indices.rollover",
+    "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.forcemerge", "indices.create", "indices.rollover", "indices.shrink", "indices.split", "indices.clone",
     "indices.delete",
     "index", "create", "get", "exists", "delete", "search", "count", "indices.get_mapping", "indices.get_settings",
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
@@ -879,6 +880,19 @@ impl Node {
             ("POST", [index, "_rollover", new_index]) => {
                 bind(r, &[("index", index), ("new_index", new_index)]);
                 ("indices.rollover", Box::new(|r| crate::rollover::rollover(self, r)))
+            }
+            // RestResizeHandler: RestShrinkIndexAction, RestSplitIndexAction, RestCloneIndexAction
+            ("POST" | "PUT", [index, "_shrink", target]) => {
+                bind(r, &[("index", index), ("target", target)]);
+                ("indices.shrink", Box::new(|r| crate::resize::resize(self, r, ResizeType::Shrink)))
+            }
+            ("POST" | "PUT", [index, "_split", target]) => {
+                bind(r, &[("index", index), ("target", target)]);
+                ("indices.split", Box::new(|r| crate::resize::resize(self, r, ResizeType::Split)))
+            }
+            ("POST" | "PUT", [index, "_clone", target]) => {
+                bind(r, &[("index", index), ("target", target)]);
+                ("indices.clone", Box::new(|r| crate::resize::resize(self, r, ResizeType::Clone)))
             }
             ("POST", [index, "_close"]) => {
                 bind(r, &[("index", index)]);

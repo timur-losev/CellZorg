@@ -13,7 +13,8 @@
 //     (addPeerRecoveryRetentionLeaseForSolePrimary, renewPeerRecoveryRetentionLeases,
 //      renewRetentionLease, getRetentionLeases(expire), persistRetentionLeases)
 //   server/src/main/java/org/elasticsearch/index/seqno/RetentionLeases.java (EMPTY, supersedes)
-//   server/src/main/java/org/elasticsearch/index/shard/StoreRecovery.java (empty store: persist leases)
+//   server/src/main/java/org/elasticsearch/index/shard/StoreRecovery.java (empty store: persist leases;
+//     recoverFromLocalShards)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (search idle, lease period defaults)
 //   server/src/main/java/org/elasticsearch/index/engine/NoOpEngine.java (trimUnreferencedTranslogFiles),
 //   server/src/main/java/org/elasticsearch/index/engine/ReadOnlyEngine.java (translogStats): closed shards
@@ -174,6 +175,71 @@ impl IndexShard {
         // its unassigned info is a restore's, not a new index's
         let mut recovery = RecoveryState::start(RecoverySourceType::Snapshot, "UNASSIGNED_EXPECTED");
         recovery.snapshot = Some(source);
+        Self::recover_filled(
+            shard_path,
+            index_uuid,
+            node_id,
+            allocation_id,
+            primary_term,
+            mapping,
+            settings,
+            merge_after_recovery,
+            recovery,
+            restore_files,
+        )
+    }
+
+    /// StoreRecovery.recoverFromLocalShards for the primary of a shrunk,
+    /// split or cloned index under `primary_term`: `add_indices` fills the
+    /// copy's (empty) index directory from the source shards (addIndices:
+    /// their segments, the split's deletes, a commit with the sources'
+    /// maximum sequence number) and returns the files it wrote; then the
+    /// store gets a new history and an empty translog (bootstrap), empty
+    /// retention leases are persisted, the engine opens, and a merge does
+    /// the housekeeping on the copied segments (forceMerge(false, -1):
+    /// IndexWriter.maybeMerge).
+    #[allow(clippy::too_many_arguments)]
+    pub fn recover_from_local_shards(
+        shard_path: &Path,
+        index_uuid: &str,
+        node_id: &str,
+        allocation_id: &str,
+        primary_term: i64,
+        mapping: Arc<Mapping>,
+        settings: EngineSettings,
+        add_indices: &mut dyn FnMut(&Path) -> Result<Vec<(String, i64)>, BoxErr>,
+    ) -> Result<IndexShard, BoxErr> {
+        // IndexRoutingTable.initializeAsNew of an index recovering from
+        // another (LocalShardsRecoverySource)
+        let mut recovery = RecoveryState::start(RecoverySourceType::LocalShards, "UNASSIGNED_NEW_PRIMARY");
+        let index_dir = shard_path.join(INDEX_DIR);
+        if shard_path.exists() {
+            std::fs::remove_dir_all(shard_path)?;
+        }
+        std::fs::create_dir_all(&index_dir)?;
+        persist_shard_state(shard_path, index_uuid, allocation_id)?;
+        recovery.set_stage(Stage::Index);
+        let copied = add_indices(&index_dir)?;
+        recovery.add_reused_files(&copied);
+        Self::bootstrapped(shard_path, node_id, allocation_id, primary_term, mapping, settings, true, recovery)
+    }
+
+    /// A primary whose empty store `fill` fills: the files it does not
+    /// list go, the store is bootstrapped (new history, empty translog),
+    /// empty retention leases are persisted and the engine opens.
+    #[allow(clippy::too_many_arguments)]
+    fn recover_filled(
+        shard_path: &Path,
+        index_uuid: &str,
+        node_id: &str,
+        allocation_id: &str,
+        primary_term: i64,
+        mapping: Arc<Mapping>,
+        settings: EngineSettings,
+        merge_after_recovery: bool,
+        mut recovery: RecoveryState,
+        restore_files: &mut dyn FnMut(&Path) -> Result<Vec<(String, i64)>, BoxErr>,
+    ) -> Result<IndexShard, BoxErr> {
         let index_dir = shard_path.join(INDEX_DIR);
         if shard_path.exists() {
             std::fs::remove_dir_all(shard_path)?;
@@ -191,6 +257,22 @@ impl IndexShard {
                 std::fs::remove_file(index_dir.join(&name))?;
             }
         }
+        Self::bootstrapped(shard_path, node_id, allocation_id, primary_term, mapping, settings, merge_after_recovery, recovery)
+    }
+
+    /// StoreRecovery.bootstrap of a filled store (a new history, an empty
+    /// translog), empty retention leases, then the engine opens.
+    #[allow(clippy::too_many_arguments)]
+    fn bootstrapped(
+        shard_path: &Path,
+        node_id: &str,
+        allocation_id: &str,
+        primary_term: i64,
+        mapping: Arc<Mapping>,
+        settings: EngineSettings,
+        merge_after_recovery: bool,
+        mut recovery: RecoveryState,
+    ) -> Result<IndexShard, BoxErr> {
         Engine::bootstrap_restored(shard_path, primary_term, mapping.clone(), &settings)?;
         // writeEmptyRetentionLeasesFile
         let empty = RetentionLeases { primary_term, version: 0, leases: Vec::new() };

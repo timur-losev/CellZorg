@@ -106,6 +106,7 @@ pub mod query_builder_json;
 pub mod query_phase;
 pub(crate) mod queries;
 pub mod rescore;
+pub mod resize;
 pub mod rollover;
 pub mod runtime_scripts;
 pub mod resolver;

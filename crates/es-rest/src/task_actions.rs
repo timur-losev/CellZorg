@@ -77,6 +77,7 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "indices.simulate_index_template" => Some(("indices:admin/index_template/simulate_index", true)),
         "indices.put_mapping" => Some(("indices:admin/mapping/put", false)),
         "indices.rollover" => Some(("indices:admin/rollover", true)),
+        "indices.shrink" | "indices.split" | "indices.clone" => Some(("indices:admin/resize", false)),
         "indices.get_field_mapping" => Some(("indices:admin/mappings/fields/get", false)),
         "indices.get_mapping" => Some(("indices:admin/mappings/get", true)),
         "indices.open" => Some(("indices:admin/open", false)),

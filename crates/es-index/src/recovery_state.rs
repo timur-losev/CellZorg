@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
 //   server/src/main/java/org/elasticsearch/indices/recovery/RecoveryState.java
-//   server/src/main/java/org/elasticsearch/index/shard/StoreRecovery.java (internalRecoverFromStore, addRecoveredFileDetails)
+//   server/src/main/java/org/elasticsearch/index/shard/StoreRecovery.java (internalRecoverFromStore, addRecoveredFileDetails,
+//     StatsDirectoryWrapper)
 //   server/src/main/java/org/elasticsearch/common/lucene/Lucene.java (files)
-//   server/src/main/java/org/elasticsearch/cluster/routing/RecoverySource.java (SnapshotRecoverySource)
+//   server/src/main/java/org/elasticsearch/cluster/routing/RecoverySource.java (Snapshot, LocalShards)
 //   server/src/main/java/org/elasticsearch/repositories/blobstore/FileRestoreContext.java (restore)
 // and apache/lucene 10.5.2
 //   lucene/core/src/java/org/apache/lucene/index/SegmentCommitInfo.java (files)
@@ -35,6 +36,7 @@ pub enum RecoverySourceType {
     EmptyStore,
     ExistingStore,
     Snapshot,
+    LocalShards,
 }
 
 impl RecoverySourceType {
@@ -43,6 +45,7 @@ impl RecoverySourceType {
             RecoverySourceType::EmptyStore => "EMPTY_STORE",
             RecoverySourceType::ExistingStore => "EXISTING_STORE",
             RecoverySourceType::Snapshot => "SNAPSHOT",
+            RecoverySourceType::LocalShards => "LOCAL_SHARDS",
         }
     }
 }
@@ -366,6 +369,26 @@ impl RecoveryState {
             });
         }
         Ok(())
+    }
+
+    /// StoreRecovery.addIndices: the files the source shards' segments
+    /// were copied or linked into, reused, in the order
+    /// RecoveryFilesDetails' HashMap iterates them.
+    pub fn add_reused_files(&mut self, files: &[(String, i64)]) {
+        let mut map = JavaHashSet::new();
+        for (name, _) in files {
+            map.insert(name);
+        }
+        for name in map.iter() {
+            let length = files.iter().find(|(n, _)| n.as_str() == name).map_or(0, |(_, l)| *l);
+            self.index.files.push(FileDetail {
+                name: name.to_string(),
+                length,
+                reused: true,
+                recovered: 0,
+                recovered_from_snapshot: 0,
+            });
+        }
     }
 
     /// FileRestoreContext.restore into an empty store: every file of the
