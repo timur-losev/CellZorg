@@ -415,6 +415,9 @@ struct Context<'p> {
     include_data_streams: bool,
     /// wildcards keep the aliases they match (resolveExpressions)
     preserve_aliases: bool,
+    /// wildcards keep the data streams they match (resolveExpressions'
+    /// preserveDataStreams)
+    preserve_data_streams: bool,
 }
 
 impl Context<'_> {
@@ -490,7 +493,7 @@ pub fn concrete_index_names(
     include_data_streams: bool,
     expressions: &[String],
 ) -> Result<Vec<String>, EsException> {
-    let ctx = Context { project, options, include_data_streams, preserve_aliases: false };
+    let ctx = Context { project, options, include_data_streams, preserve_aliases: false, preserve_data_streams: false };
     let resources = resolve_expressions_to_resources(&ctx, expressions)?;
     let mut result: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -677,7 +680,7 @@ fn validate_resource_expression(is_exclusion: bool, current: &str, expressions: 
 }
 
 /// RemoteClusterAware.isRemoteIndexName
-fn is_remote_index_name(expression: &str) -> bool {
+pub(crate) fn is_remote_index_name(expression: &str) -> bool {
     if expression.is_empty() || expression.starts_with('<') || expression.starts_with("-<") {
         return false;
     }
@@ -834,6 +837,7 @@ fn expand_to_open_closed(ctx: &Context, a: Abstraction, selector: Option<Selecto
     };
     match a {
         Abstraction::Alias(alias) if ctx.preserve_aliases => out.push((alias.name.clone(), selector)),
+        Abstraction::DataStream(ds) if ctx.preserve_data_streams => out.push((ds.name.clone(), selector)),
         Abstraction::Alias(alias) if alias.data_stream => return Err(data_stream_alias_not_supported(&alias.name)),
         // an index alias has no failure indices
         Abstraction::Alias(alias) => {
@@ -916,8 +920,22 @@ pub(crate) fn resolve_date_math(expression: &str) -> Result<String, EsException>
 /// aliases that wildcards match kept as aliases (what filteringAliases
 /// looks at).
 pub fn resolve_expressions(project: &Project, expressions: &[String]) -> Result<BTreeSet<String>, EsException> {
-    let ctx = Context { project, options: IndicesOptions::LENIENT_EXPAND_OPEN, include_data_streams: true, preserve_aliases: true };
+    let ctx = Context { project, options: IndicesOptions::LENIENT_EXPAND_OPEN, include_data_streams: true, preserve_aliases: true, preserve_data_streams: false };
     Ok(resolve_expressions_to_resources(&ctx, expressions)?.into_iter().map(|(name, _)| name).collect())
+}
+
+/// IndexNameExpressionResolver.resolveExpressions(project, options,
+/// preserveDataStreams = true, allowRemoteIndices = false, expressions),
+/// as the resolve index API calls it: the names and selectors the
+/// expressions resolve to, aliases and data streams that wildcards match
+/// kept as they are.
+pub fn resolve_abstractions(
+    project: &Project,
+    options: IndicesOptions,
+    expressions: &[String],
+) -> Result<Vec<(String, Option<Selector>)>, EsException> {
+    let ctx = Context { project, options, include_data_streams: true, preserve_aliases: true, preserve_data_streams: true };
+    resolve_expressions_to_resources(&ctx, expressions)
 }
 
 /// IndexNameExpressionResolver.filteringAliases: the aliases whose filters
@@ -973,7 +991,7 @@ pub fn resolve_search_routing(
     routing: Option<&str>,
     expressions: &[String],
 ) -> Result<Option<BTreeMap<String, BTreeSet<String>>>, EsException> {
-    let ctx = Context { project, options: IndicesOptions::LENIENT_EXPAND_OPEN, include_data_streams: true, preserve_aliases: false };
+    let ctx = Context { project, options: IndicesOptions::LENIENT_EXPAND_OPEN, include_data_streams: true, preserve_aliases: false, preserve_data_streams: false };
     let resolved = resolve_expressions_to_resources(&ctx, expressions)?;
     let param: Option<BTreeSet<String>> = routing.map(|r| split_string_by_comma(r).into_iter().collect());
     let mut routings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -1053,6 +1071,7 @@ pub fn resolve_write_index(project: &Project, name: &str, include_data_streams: 
         options: IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED,
         include_data_streams,
         preserve_aliases: false,
+        preserve_data_streams: false,
     };
     let resources = resolve_expressions_to_resources(&ctx, &[name.to_string()])?;
     let [(resource, _)] = resources.as_slice() else {
@@ -1085,7 +1104,7 @@ pub fn concrete_write_index(
     expression: &str,
     include_data_streams: bool,
 ) -> Result<Option<String>, EsException> {
-    let ctx = Context { project, options, include_data_streams, preserve_aliases: false };
+    let ctx = Context { project, options, include_data_streams, preserve_aliases: false, preserve_data_streams: false };
     let resources = resolve_expressions_to_resources(&ctx, &[expression.to_string()])?;
     let mut result: Vec<String> = Vec::new();
     for (resource, _) in &resources {

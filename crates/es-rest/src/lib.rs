@@ -112,6 +112,7 @@ pub mod rescore;
 pub mod resize;
 pub mod rollover;
 pub mod runtime_scripts;
+pub mod resolve_index;
 pub mod resolver;
 pub mod rest;
 mod rest_api_routes;

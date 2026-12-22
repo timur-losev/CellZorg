@@ -46,8 +46,9 @@
 // The repositories a cluster state lists are instantiated per request from
 // their metadata (Elasticsearch keeps live instances per cluster state).
 // A snapshot runs within its request, so no repository is in use between
-// requests, the throttling stats stay zero, and the cluster setting repositories.default_repository
-// (not supported by this node) is always empty.
+// requests and the throttling stats stay zero. The default repository
+// (the cluster setting repositories.default_repository) cannot be created
+// or marked read-only.
 //
 // JVM artifact: the SubscribableListener chains and the SNAPSHOT thread pool
 // sequence blocking file operations; here they run in order on the
@@ -62,7 +63,9 @@ use es_codec::index_metadata::SettingValue;
 use es_codec::settings_tree::flatten;
 use es_index::byte_size::{parse_bytes_size_value, ByteSizeValue, Unit};
 use es_index::errors::{repository, repository_missing, repository_verification, EsException};
-use es_index::repositories_metadata::{RepositoryMetadata, RepositorySettings, EMPTY_REPO_GEN, UNKNOWN_REPO_GEN};
+use es_index::repositories_metadata::{
+    repository_conflict, validate_repository_name, RepositoryMetadata, RepositorySettings, EMPTY_REPO_GEN, UNKNOWN_REPO_GEN,
+};
 use es_index::repository_data::{RepositoryData, SnapshotId};
 use es_index::snapshot_info::SnapshotInfo;
 use es_index::settings::{parse_bool_setting, parse_int_setting};
@@ -84,8 +87,6 @@ use crate::settings_xcontent::to_xcontent_nullable;
 /// repository-gcs).
 const UNSUPPORTED_TYPES: [&str; 4] = ["url", "s3", "azure", "gcs"];
 
-/// Strings.INVALID_FILENAME_CHARS as their toString prints them
-const INVALID_FILENAME_CHARS: &str = r#"[' ','"','*',',','/','<','>','?','\','|']"#;
 
 /// ResolvedRepositories.ALL_PATTERN
 pub(crate) const ALL_PATTERN: &str = "_all";
@@ -496,20 +497,6 @@ fn verify_repository(node: &Node, repo: &FsRepository) -> Result<(), EsException
 // ------------------------------------------------------------ the registry
 
 /// RepositoriesService.validateRepositoryName
-fn validate_repository_name(name: &str) -> Result<(), EsException> {
-    if name.is_empty() {
-        return Err(repository(Some(name), "cannot be empty", None));
-    }
-    if name.contains('#') {
-        return Err(repository(Some(name), "must not contain '#'", None));
-    }
-    // Strings.validFileName
-    if name.chars().any(|c| matches!(c, '\\' | '/' | '*' | '?' | '"' | '<' | '>' | '|' | ' ' | ',')) {
-        return Err(repository(Some(name), &format!("must not contain the following characters {INVALID_FILENAME_CHARS}"), None));
-    }
-    Ok(())
-}
-
 /// The registered repository of that name (RepositoriesService.repository).
 pub(crate) fn registered(node: &Node, name: &str) -> Result<RepositoryMetadata, EsException> {
     node.indices_service()?.repositories()?.into_iter().find(|r| r.name == name).ok_or_else(|| repository_missing(name))
@@ -570,6 +557,8 @@ pub fn put_repository(node: &Node, req: &RestRequest) -> Result<Response, EsExce
     }
     let started = Instant::now();
     let new_read_only = is_read_only(&settings)?;
+    // RepositoriesService.getDefaultRepository
+    let default_repository = indices.cluster_settings().default_repository();
     let result = indices.register_repository(
         &name,
         &repo_type,
@@ -583,26 +572,39 @@ pub fn put_repository(node: &Node, req: &RestRequest) -> Result<Response, EsExce
                     .all(|k| k == "max_snapshot_bytes_per_sec" || k == "max_restore_bytes_per_sec")
             }
         },
-        // rejectInvalidReadonlyFlagChange (the default repository is never
-        // set here)
+        // rejectInvalidReadonlyFlagChange
         &|existing| {
-            if new_read_only
-                && !is_read_only(&existing.settings)?
-                && existing.generation >= EMPTY_REPO_GEN
-                && existing.generation != existing.pending_generation
-            {
-                return Err(EsException::new(
-                    "repository_conflict_exception",
-                    format!(
-                        "[{}] trying to modify or unregister repository that is currently used (currently updating root blob generation from [{}] to [{}], cannot update readonly flag)",
-                        existing.name, existing.generation, existing.pending_generation
+            if !new_read_only || is_read_only(&existing.settings)? {
+                return Ok(());
+            }
+            if existing.name == default_repository {
+                return Err(EsException::illegal_argument(format!(
+                    "Repository [{}] is the default repository. Cannot mark the default repository as read-only. \
+                     Please change the default repository setting before marking this repository as read-only.",
+                    existing.name
+                )));
+            }
+            if existing.generation >= EMPTY_REPO_GEN && existing.generation != existing.pending_generation {
+                return Err(repository_conflict(
+                    &existing.name,
+                    &format!(
+                        "currently updating root blob generation from [{}] to [{}], cannot update readonly flag",
+                        existing.generation, existing.pending_generation
                     ),
-                    409,
                 ));
             }
             Ok(())
         },
-        &|| Ok(()),
+        // a new repository: the default one may not be created read-only
+        &|| {
+            if new_read_only && name == default_repository {
+                return Err(EsException::illegal_argument(format!(
+                    "Repository [{name}] is the default repository. Cannot create the default repository as read-only. \
+                     Please change the default repository setting before creating this repository as read-only."
+                )));
+            }
+            Ok(())
+        },
     )?;
     let acknowledged = crate::ack::acknowledged(ack_timeout, result.changed, started.elapsed());
     if verify {
@@ -879,7 +881,7 @@ mod tests {
     fn names_are_validated() {
         assert_eq!(validate_repository_name("").unwrap_err().reason, "[] cannot be empty");
         assert_eq!(validate_repository_name("a#b").unwrap_err().reason, "[a#b] must not contain '#'");
-        assert!(validate_repository_name("a?b").unwrap_err().reason.ends_with(INVALID_FILENAME_CHARS));
+        assert!(validate_repository_name("a?b").unwrap_err().reason.ends_with(es_index::repositories_metadata::INVALID_FILENAME_CHARS));
         assert!(validate_repository_name("ZZ-r_1.x").is_ok());
     }
 }

@@ -22,6 +22,10 @@
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java (validateUpdate)
 //   server/src/main/java/org/elasticsearch/ingest/IngestSettings.java (MAX_PIPELINES,
 //     MAX_PIPELINE_SIZE, MAX_TOTAL_METADATA_SIZE)
+//   server/src/main/java/org/elasticsearch/repositories/RepositoriesService.java
+//     (DEFAULT_REPOSITORY_SETTING)
+//   server/src/main/java/org/elasticsearch/common/settings/Setting.java
+//     (Updater.getValue: a consumer's validator failure wrapped)
 //   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
 //     env/Environment.java (the static node settings named here)
 //
@@ -81,8 +85,15 @@ pub const DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS: &str = "search.default_allow_par
 /// that checks it, which this node does not do yet, so it is refused.
 pub const ALLOW_EXPENSIVE_QUERIES: &str = "search.allow_expensive_queries";
 
+/// RepositoriesService.DEFAULT_REPOSITORY_SETTING (simpleString, Dynamic,
+/// NodeScope): the repository snapshot operations default to; empty for
+/// none. It is validated as a repository name, and against the registered
+/// repositories when it changes; a default repository cannot be deleted
+/// or made read-only.
+pub const DEFAULT_REPOSITORY: &str = "repositories.default_repository";
+
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 12] = [
+const MODELLED: [&str; 13] = [
     MAX_SYNONYM_RULES,
     DESTRUCTIVE_REQUIRES_NAME,
     ALLOCATION_ENABLE,
@@ -95,6 +106,7 @@ const MODELLED: [&str; 12] = [
     crate::ingest::MAX_PIPELINES,
     crate::ingest::MAX_PIPELINE_SIZE,
     crate::ingest::MAX_TOTAL_METADATA_SIZE,
+    DEFAULT_REPOSITORY,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -160,6 +172,9 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         crate::ingest::MAX_PIPELINE_SIZE | crate::ingest::MAX_TOTAL_METADATA_SIZE => {
             crate::translog_settings::bytes_setting(text, key).map(|_| ())
         }
+        // the validator's RepositoryException as it is (a 9.6.0 node answers
+        // it unwrapped, with its 500)
+        DEFAULT_REPOSITORY => crate::repositories_metadata::validate_default_repository_name(text),
         k if crate::breaker::DYNAMIC_SETTINGS.contains(&k) => crate::breaker::validate_value(key, text),
         _ => unreachable!("not a modelled cluster setting: {key}"),
     }
@@ -241,6 +256,11 @@ impl ClusterSettings {
     /// search.max_keep_alive in milliseconds
     pub fn max_keep_alive_ms(&self) -> i64 {
         parse_positive_time(&self.keep_alive_text(MAX_KEEPALIVE), MAX_KEEPALIVE).unwrap_or(24 * 3_600_000)
+    }
+
+    /// repositories.default_repository (empty when unset)
+    pub fn default_repository(&self) -> String {
+        self.get(DEFAULT_REPOSITORY).unwrap_or_default()
     }
 
     /// ingest.pipeline.max_pipelines
@@ -419,6 +439,17 @@ mod tests {
         let ok = update(&ClusterSettings::default(), &none, &raw(&[("archived.foo", None)])).unwrap();
         assert!(!ok.changed);
         assert_eq!(parse_allocation("New_Primaries").unwrap(), Allocation::NewPrimaries);
+    }
+
+    #[test]
+    fn the_default_repository_is_a_repository_name() {
+        let none = BTreeMap::new();
+        let u = update(&ClusterSettings::default(), &none, &raw(&[(DEFAULT_REPOSITORY, Some("repo"))])).unwrap();
+        assert_eq!(u.settings.default_repository(), "repo");
+        let cleared = update(&u.settings, &none, &raw(&[(DEFAULT_REPOSITORY, None)])).unwrap();
+        assert_eq!(cleared.settings.default_repository(), "");
+        let e = update(&ClusterSettings::default(), &none, &raw(&[(DEFAULT_REPOSITORY, Some("a#b"))])).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.reason.as_str()), ("repository_exception", "[a#b] must not contain '#'"));
     }
 
     #[test]

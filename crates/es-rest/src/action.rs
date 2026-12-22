@@ -424,6 +424,7 @@ const SERVED_APIS: &[&str] = &[
     "snapshot.status",
     "snapshot.clone",
     "cluster.reroute",
+    "indices.resolve_index",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -557,6 +558,11 @@ impl Node {
         type H<'n> = Box<dyn FnOnce(&RestRequest) -> Result<Response, EsException> + 'n>;
         let (api, handler): (&str, H) = match (method.as_str(), s.as_slice()) {
             ("GET" | "HEAD", []) => (if head { "ping" } else { "info" }, Box::new(|r| crate::root::main_action(self, r))),
+            // RestResolveIndexAction
+            ("GET", ["_resolve", "index", name]) if route.api == "indices.resolve_index" => {
+                bind(r, &[("name", name)]);
+                ("indices.resolve_index", Box::new(|r| crate::resolve_index::resolve_index(self, r)))
+            }
             // RestPutPipelineAction, RestGetPipelineAction, RestDeletePipelineAction
             ("PUT", ["_ingest", "pipeline", id]) if route.api == "ingest.put_pipeline" => {
                 bind(r, &[("id", id)]);

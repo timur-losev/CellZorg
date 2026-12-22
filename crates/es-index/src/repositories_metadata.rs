@@ -10,7 +10,12 @@
 //   repositories/RepositoryData.java (MISSING_UUID, EMPTY_REPO_GEN,
 //     UNKNOWN_REPO_GEN, CORRUPTED_REPO_GEN)
 //   repositories/RepositoriesService.java (RegisterRepositoryTask.execute,
-//     UnregisterRepositoryTask.execute, updateRepositoryUuidInMetadata)
+//     UnregisterRepositoryTask.execute, updateRepositoryUuidInMetadata,
+//     validateRepositoryName, validateDefaultRepositoryName,
+//     validateDefaultRepository, ensureRepositoryNotDefault,
+//     newRepositoryConflictException, isReadOnly)
+//   repositories/RepositoryConflictException.java
+//   common/Strings.java (validFileName, INVALID_FILENAME_CHARS)
 //   repositories/blobstore/BlobStoreRepository.java
 //     (getClusterStateWithUpdatedRepositoryGeneration, writeIndexGen's
 //     "set pending repository generation" and "set safe repository
@@ -31,6 +36,51 @@ use es_codec::smile::SmileValue;
 use crate::errors::EsException;
 use crate::gateway::GatewayState;
 use crate::indices::IndicesService;
+
+/// Strings.INVALID_FILENAME_CHARS as their toString prints them
+pub const INVALID_FILENAME_CHARS: &str = r#"[' ','"','*',',','/','<','>','?','\','|']"#;
+
+/// RepositoriesService.validateRepositoryName
+pub fn validate_repository_name(name: &str) -> Result<(), EsException> {
+    if name.is_empty() {
+        return Err(crate::errors::repository(Some(name), "cannot be empty", None));
+    }
+    if name.contains('#') {
+        return Err(crate::errors::repository(Some(name), "must not contain '#'", None));
+    }
+    // Strings.validFileName
+    if name.chars().any(|c| matches!(c, '\\' | '/' | '*' | '?' | '"' | '<' | '>' | '|' | ' ' | ',')) {
+        return Err(crate::errors::repository(
+            Some(name),
+            &format!("must not contain the following characters {INVALID_FILENAME_CHARS}"),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+/// RepositoriesService.validateDefaultRepositoryName: empty clears it.
+pub fn validate_default_repository_name(name: &str) -> Result<(), EsException> {
+    if name.is_empty() {
+        return Ok(());
+    }
+    validate_repository_name(name)
+}
+
+/// RepositoriesService.isReadOnly: Settings.getAsBoolean("readonly", null)
+/// is true (a registered repository's flag parsed when it was created).
+pub fn is_read_only(settings: &RepositorySettings) -> bool {
+    matches!(settings.get("readonly"), Some(Some(SettingValue::Str(v))) if crate::settings::parse_bool_setting(v).unwrap_or(false))
+}
+
+/// RepositoryConflictException through newRepositoryConflictException
+pub fn repository_conflict(name: &str, reason: &str) -> EsException {
+    EsException::new(
+        "repository_conflict_exception",
+        format!("[{name}] trying to modify or unregister repository that is currently used ({reason})"),
+        409,
+    )
+}
 
 /// RepositoriesMetadata.TYPE
 pub const TYPE: &str = "repositories";
@@ -269,6 +319,16 @@ impl IndicesService {
         let mut gateway = self.gateway.lock().unwrap();
         let repos = current(&gateway)?;
         let (deleted, kept): (Vec<_>, Vec<_>) = repos.into_iter().partition(|r| matches(&r.name));
+        // ensureRepositoryNotDefault, over Metadata.settings() (no
+        // repository is ever in use between requests here)
+        let default_repository = self.cluster_settings().default_repository();
+        if let Some(r) = deleted.iter().find(|r| !default_repository.is_empty() && r.name == default_repository) {
+            return Err(repository_conflict(
+                &r.name,
+                "cannot delete the default repository. Please change the default repository cluster setting \
+                 repositories.default_repository before deleting this repository.",
+            ));
+        }
         if !deleted.is_empty() {
             store_and_publish(self, &mut gateway, &kept)?;
             return Ok(deleted.into_iter().map(|r| r.name).collect());
@@ -277,6 +337,24 @@ impl IndicesService {
             return Ok(Vec::new());
         }
         Err(crate::errors::repository_missing(pattern))
+    }
+
+    /// RepositoriesService.validateDefaultRepository, the update consumer's
+    /// validator: a new non-empty default must name a registered
+    /// repository that is not read-only.
+    pub(crate) fn validate_default_repository(gateway: &GatewayState, name: &str) -> Result<(), EsException> {
+        let Some(repository) = current(gateway)?.into_iter().find(|r| r.name == name) else {
+            return Err(EsException::illegal_argument(format!(
+                "Repository [{name}] is not registered. Cannot set as default repository. Please register the repository \
+                 prior to setting as default using PUT /_snapshot/{name}"
+            )));
+        };
+        if is_read_only(&repository.settings) {
+            return Err(EsException::illegal_argument(format!(
+                "Repository [{name}] is marked as read-only. Cannot set a read-only repository as the default repository."
+            )));
+        }
+        Ok(())
     }
 
     /// BlobStoreRepository.getClusterStateWithUpdatedRepositoryGeneration:
@@ -306,7 +384,7 @@ impl IndicesService {
         let Some(meta) = repos.iter_mut().find(|r| r.name == name) else {
             return Err(crate::errors::repository_missing(name));
         };
-        if matches!(meta.settings.get("readonly"), Some(Some(SettingValue::Str(v))) if crate::settings::parse_bool_setting(v).unwrap_or(false)) {
+        if is_read_only(&meta.settings) {
             return Err(EsException::illegal_argument(format!("[{name}] repository is readonly, cannot update root blob")));
         }
         let gen_in_state = meta.generation;

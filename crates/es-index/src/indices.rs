@@ -1627,7 +1627,20 @@ impl IndicesService {
         persistent: &BTreeMap<String, crate::settings::SettingRaw>,
     ) -> Result<ClusterSettingsUpdate, EsException> {
         let mut gateway = self.gateway.lock().unwrap();
-        let update = crate::cluster_settings::update(&self.cluster_settings(), transient, persistent)?;
+        let current = self.cluster_settings();
+        let update = crate::cluster_settings::update(&current, transient, persistent)?;
+        // the update consumers' validators that read the cluster state
+        // (Setting.Updater.getValue wraps their failures)
+        let (previous, default_repository) = (current.default_repository(), update.settings.default_repository());
+        if default_repository != previous && !default_repository.is_empty() {
+            IndicesService::validate_default_repository(&gateway, &default_repository).map_err(|e| {
+                EsException::illegal_argument(format!(
+                    "illegal value can't update [{}] from [{previous}] to [{default_repository}]",
+                    crate::cluster_settings::DEFAULT_REPOSITORY
+                ))
+                .with_cause(e)
+            })?;
+        }
         if update.changed {
             let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
             gateway.set_persistent_settings(&update.settings.persistent).map_err(publish_failed)?;
