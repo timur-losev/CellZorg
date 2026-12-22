@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit df6c2e7 (YAML run 141), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields and the `columnar_stored` source mode.*
-
-*Since then: match_only_text doc values, and text's doc-values sub-parameters dropped as Elasticsearch drops them.*
+*Last updated 2026-12-22, at commit a48c931 (YAML run 142), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields, the `columnar_stored` source mode and match_only_text doc values.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,994 of 2,595 (76.8%)**, run on 9c8e0d8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **2,006 of 2,595 (77.3%)**, run on 4085866 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 231,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -159,6 +157,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | columnar prefix_properties and dynamic strings | 1971 (76.0%) |
 | 2026-12-22 | the columnar failure column and keyword multi-fields | 1983 (76.4%) |
 | 2026-12-22 | the `columnar_stored` source mode | 1994 (76.8%) |
+| 2026-12-22 | match_only_text doc values | 2006 (77.3%) |
 
 ## Milestones
 
