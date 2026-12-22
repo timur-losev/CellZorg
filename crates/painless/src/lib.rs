@@ -169,6 +169,13 @@ mod tests {
         assert_eq!(runtime_error("params.m / 0", vec![("m", Value::Int(1))]), (6, "arithmetic_exception".into(), "/ by zero".into()));
         let (offset, kind, reason) = runtime_error("params.v.valu", vec![("v", Value::list(vec![]))]);
         assert_eq!((offset, kind.as_str(), reason.as_str()), (8, "illegal_argument_exception", "Illegal list shortcut value [valu]."));
+        let (offset, kind, reason) = runtime_error("def x = null; x.length()", vec![]);
+        assert_eq!(
+            (offset, kind.as_str(), reason.as_str()),
+            (15, "null_pointer_exception", "cannot access method/field [length] from a null def reference")
+        );
+        let (_, _, reason) = runtime_error("def x = null; x.foo = 1", vec![]);
+        assert_eq!(reason, "cannot access method/field [foo] from a null def reference");
         let e = run("int i = 0; while (true) { i++ }", vec![]).unwrap_err();
         assert_eq!(e.cause.reason.as_deref(), Some("The maximum number of statements that can be executed in a loop has been reached."));
     }

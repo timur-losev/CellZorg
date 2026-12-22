@@ -112,7 +112,9 @@ pub enum E {
     NewObj { at: usize, class: String },
     Static { at: usize, class: String, name: String, args: Vec<E> },
     /// a method on a receiver (dispatched on the value's class)
-    Virtual { at: usize, recv: Box<E>, name: String, args: Vec<E>, null_safe: bool },
+    /// a method call; `on_def`: the receiver's static type is def (a
+    /// null receiver fails DefBootstrap's null guard)
+    Virtual { at: usize, recv: Box<E>, name: String, args: Vec<E>, null_safe: bool, on_def: bool },
     Binding { at: usize, index: usize, args: Vec<E> },
     Function { at: usize, index: usize, args: Vec<E> },
     /// a def receiver's field: getter, map get or list index
@@ -803,7 +805,7 @@ impl Cx<'_> {
             let field = self.args(&args[..1], &[Ty::class(crate::types::STRING)])?;
             let default = self.args(&args[1..], &[Ty::Def])?;
             let recv = E::Binding { at, index, args: field };
-            return Ok((E::Virtual { at, recv: Box::new(recv), name: "get".to_string(), args: default, null_safe: false }, Ty::Def));
+            return Ok((E::Virtual { at, recv: Box::new(recv), name: "get".to_string(), args: default, null_safe: false, on_def: false }, Ty::Def));
         }
         if let Some(index) = self.functions.iter().position(|(n, p, _)| n == name && p.len() == args.len()) {
             let (_, params, ret) = self.functions[index].clone();
@@ -840,7 +842,7 @@ impl Cx<'_> {
         match &rt {
             Ty::Def => {
                 let args = self.def_args(args)?;
-                Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe }, Ty::Def))
+                Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe, on_def: true }, Ty::Def))
             }
             Ty::Prim(p) => Err(CompileError::iae(at, format!("cannot call a method on a primitive type [{}]", p.name()))),
             Ty::Void => Err(CompileError::iae(at, "cannot call a method on [void]")),
@@ -848,7 +850,7 @@ impl Cx<'_> {
                 let Some(sig) = lookup::instance_method(c, name, args.len()) else {
                     if lookup::dynamic_method(c, name, args.len()) {
                         let args = self.def_args(args)?;
-                        return Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe }, Ty::Def));
+                        return Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe, on_def: false }, Ty::Def));
                     }
                     if lookup::complete_class(c) {
                         return Err(CompileError::iae(at, format!("member method [{c}, {name}/{}] not found", args.len())));
@@ -857,7 +859,7 @@ impl Cx<'_> {
                 };
                 let args = self.args(args, &sig.params)?;
                 let ret = if null_safe && sig.ret.is_prim() { Ty::class(sig.ret.prim().expect("prim").boxed()) } else { sig.ret };
-                Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe }, ret))
+                Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe, on_def: false }, ret))
             }
         }
     }
@@ -877,7 +879,7 @@ impl Cx<'_> {
                 let cap = capitalize(name);
                 for getter in [format!("get{cap}"), format!("is{cap}")] {
                     if let Some(sig) = lookup::instance_method(c, &getter, 0) {
-                        return Ok((E::Virtual { at, recv: Box::new(recv), name: getter, args: vec![], null_safe }, sig.ret));
+                        return Ok((E::Virtual { at, recv: Box::new(recv), name: getter, args: vec![], null_safe, on_def: false }, sig.ret));
                     }
                 }
                 if types::assignable(types::MAP, c, &no_host) || types::assignable(types::LIST, c, &no_host) {

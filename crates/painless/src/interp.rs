@@ -8,6 +8,7 @@
 //   Def.java (dynamic getters, setters, brace loads and stores, method
 //     dispatch and iteration of def receivers; their errors)
 //   DefMath.java (the operators on def operands; through value.rs)
+//   DefBootstrap.java (the null guard of a def call site: checkNull)
 //   CompilerSettings.java (the loop counter limit, 1,000,000)
 //   PainlessScript.java (the offset a runtime error is reported at)
 //
@@ -328,12 +329,15 @@ impl<'p> Interp<'p> {
                 let args = self.eval_all(args, locals)?;
                 lookup::call_static(class, name, &args)
             }
-            E::Virtual { at, recv, name, args, null_safe } => {
+            E::Virtual { at, recv, name, args, null_safe, on_def } => {
                 let r = self.eval(recv, locals)?;
                 self.at = Some(*at);
                 if r.is_null() {
                     if *null_safe {
                         return Ok(Value::Null);
+                    }
+                    if *on_def {
+                        return Err(null_def(name));
                     }
                     return Err(npe(&format!("Object.{name}()"), "value"));
                 }
@@ -454,9 +458,10 @@ impl Interp<'_> {
     }
 
     /// Def.lookupGetter: getX / isX, then a Map's get, then a List's index
+    /// (a null receiver fails DefBootstrap's null guard)
     fn getter(&self, r: &Value, name: &str) -> R<Value> {
         if r.is_null() {
-            return Err(npe(&format!("Object.get{}()", capitalize(name)), "value"));
+            return Err(null_def(name));
         }
         let cap = capitalize(name);
         for g in [format!("get{cap}"), format!("is{cap}")] {
@@ -479,7 +484,7 @@ impl Interp<'_> {
     /// Def.lookupSetter: setX, then a Map's put, then a List's index
     fn setter(&self, r: &Value, name: &str, v: Value) -> R<()> {
         if r.is_null() {
-            return Err(npe(&format!("Object.set{}()", capitalize(name)), "value"));
+            return Err(null_def(name));
         }
         if let Some(result) = self.method(r, &format!("set{}", capitalize(name)), std::slice::from_ref(&v)) {
             return result.map(|_| ());
@@ -603,4 +608,9 @@ fn comparison(op: Op, l: &Value, r: &Value, kind: CompKind) -> R<bool> {
         (_, CompKind::Reference) => l.same(r),
     };
     Ok(eq != negate)
+}
+
+/// DefBootstrap.PIC.checkNull: a def call, load or store on a null receiver
+fn null_def(name: &str) -> Cause {
+    Cause::new("null_pointer_exception", format!("cannot access method/field [{name}] from a null def reference"))
 }

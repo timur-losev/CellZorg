@@ -8,6 +8,7 @@
 //   common/lucene/search/function/ScriptScoreQuery.java (ScriptScorer: the
 //     score checked and boosted; MinScoreScorer)
 //   script/ScoreScript.java (params, _score, doc)
+//   script/FieldScript.java (the field context: params and doc)
 //   script/ScoreScriptUtils.java (saturation, sigmoid, decayNumeric*)
 //   script/VectorScoreScriptUtils.java (l1norm, l2norm, cosineSimilarity,
 //     dotProduct, hamming over float and byte vectors)
@@ -110,8 +111,34 @@ fn score_context() -> &'static painless::Context {
     })
 }
 
-/// The binding names, by index in the score context
-fn binding_name(index: usize) -> &'static str {
+/// The field context (FieldScript.CONTEXT, the base whitelist alone):
+/// params and doc, the field API, any value returned
+fn field_context() -> &'static painless::Context {
+    static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| painless::Context {
+        return_type: Some(Ty::Def),
+        globals: vec![("params".into(), Ty::class("java.util.Map")), ("doc".into(), Ty::class("java.util.Map"))],
+        bindings: vec![(
+            "field".into(),
+            Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class("org.elasticsearch.script.field.Field") },
+        )],
+    })
+}
+
+/// The script contexts served: what a script returns and reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScriptContext {
+    /// ScoreScript: a double, with _score and the score functions
+    Score,
+    /// FieldScript: any value (script fields)
+    Field,
+}
+
+/// The binding names of a context, by index
+fn binding_name(context: ScriptContext, index: usize) -> &'static str {
+    if context == ScriptContext::Field {
+        return ["field"][index];
+    }
     [
         "saturation",
         "sigmoid",
@@ -224,6 +251,17 @@ pub(crate) fn compile(
     map: &crate::dsl::FieldMap,
     failed: impl FnOnce(EsException) -> DslError,
 ) -> Result<ScoreScript, DslError> {
+    compile_for(ScriptContext::Score, owner, script, map, failed)
+}
+
+/// compile for a context
+pub(crate) fn compile_for(
+    context: ScriptContext,
+    owner: &str,
+    script: &crate::script::Script,
+    map: &crate::dsl::FieldMap,
+    failed: impl FnOnce(EsException) -> DslError,
+) -> Result<ScoreScript, DslError> {
     use crate::script::ScriptType;
     if script.script_type == ScriptType::Stored {
         return Err(unsupported(format!("[{owner}] a stored script is not supported yet")));
@@ -232,7 +270,11 @@ pub(crate) fn compile(
     if lang != "painless" {
         return Err(unsupported(format!("[{owner}] scripts in the [{lang}] language are not supported yet")));
     }
-    let compiled = match painless::compile(&script.id_or_code, score_context()) {
+    let painless_context = match context {
+        ScriptContext::Score => score_context(),
+        ScriptContext::Field => field_context(),
+    };
+    let compiled = match painless::compile(&script.id_or_code, painless_context) {
         Ok(c) => c,
         Err(e) => return Err(failed(script_exception(e))),
     };
@@ -240,13 +282,20 @@ pub(crate) fn compile(
         .iter()
         .map(|(path, f)| (path.clone(), FieldDoc { kind: f.kind.clone(), type_name: f.type_name, vector: f.dense_vector.clone(), text_fielddata: f.text_fielddata.is_some() }))
         .collect();
-    Ok(ScoreScript { script: Arc::new(compiled), params: script.params.clone(), fields: Arc::new(fields), index: map.index_name.clone() })
+    Ok(ScoreScript {
+        context,
+        script: Arc::new(compiled),
+        params: script.params.clone(),
+        fields: Arc::new(fields),
+        index: map.index_name.clone(),
+    })
 }
 
 /// A score script compiled for a shard (ScoreScript.LeafFactory): the
 /// script, its params, and what it may read of the mapping.
 #[derive(Clone)]
 pub(crate) struct ScoreScript {
+    context: ScriptContext,
     script: Arc<painless::Script>,
     params: serde_json::Map<String, Value>,
     fields: Arc<BTreeMap<String, FieldDoc>>,
@@ -261,7 +310,7 @@ impl std::fmt::Debug for ScoreScript {
 
 impl PartialEq for ScoreScript {
     fn eq(&self, o: &ScoreScript) -> bool {
-        o.script.source() == self.script.source() && o.params == self.params && o.index == self.index
+        o.context == self.context && o.script.source() == self.script.source() && o.params == self.params && o.index == self.index
     }
 }
 
@@ -271,6 +320,7 @@ impl ScoreScript {
     /// doc lookup
     pub(crate) fn leaf<'a>(&'a self, seg: &'a SegmentHandle) -> LeafScript<'a> {
         let leaf = Leaf {
+            context: self.context,
             seg,
             fields: &self.fields,
             index: &self.index,
@@ -306,6 +356,53 @@ impl LeafScript<'_> {
         let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
         Ok(result.as_f64().unwrap_or(0.0))
     }
+
+    /// A field script's execute on a document, as ScriptFieldsPhase keeps
+    /// it: a Collection's elements (a field's doc values included), else
+    /// the value alone. A runtime failure is the script's script_exception.
+    pub(crate) fn field_values(&self, doc: i32) -> Result<Vec<PValue>, EsException> {
+        self.leaf.doc.set(doc);
+        let globals = [self.params.clone(), self.doc.clone()];
+        let result = self.script.execute(&globals, &self.leaf).map_err(script_exception)?;
+        Ok(match &result {
+            PValue::List(items) => items.borrow().clone(),
+            PValue::Host(h) => {
+                // ScriptDocValues (a Collection) is flattened; a Field (an
+                // Iterable only) is one value, written as a list
+                let raw = h.handle();
+                let field = is_field_handle(raw);
+                if field && raw & EMPTY_FLAG != 0 {
+                    return Ok(vec![PValue::list(Vec::new())]);
+                }
+                let column = if field { (raw & !FIELD_FLAG) as usize } else { (raw as usize).wrapping_sub(1) };
+                let values = match self.leaf.columns.borrow().get(column) {
+                    Some((_, values)) if h.is_list() || field => values.clone(),
+                    _ => {
+                        return Err(script_failure(&format!(
+                            "a script field value of class [{}] is not supported yet",
+                            h.class_name()
+                        )))
+                    }
+                };
+                if matches!(*values, Values::Dates(_)) {
+                    return Err(script_failure("the values of a date field in scripts (ZonedDateTime) is not supported yet"));
+                }
+                let d = doc as usize;
+                let values = (0..values.size(d)).map(|i| values.value(d, i)).collect();
+                if field {
+                    vec![PValue::list(values)]
+                } else {
+                    values
+                }
+            }
+            _ => vec![result],
+        })
+    }
+}
+
+/// An explicit refusal of what a script field returns
+fn script_failure(reason: &str) -> EsException {
+    EsException::not_supported(reason)
 }
 
 /// What a script reads of a mapped field.
@@ -605,6 +702,7 @@ const SERVER: &str = "org.elasticsearch.server@9.6.0/org.elasticsearch";
 /// One leaf's view for the script: the segment, the fields' columns read
 /// so far, the current document.
 struct Leaf<'a> {
+    context: ScriptContext,
     seg: &'a SegmentHandle,
     fields: &'a BTreeMap<String, FieldDoc>,
     index: &'a str,
@@ -885,7 +983,7 @@ const LIST_METHODS: &[&str] = &[
 impl painless::Bindings for Leaf<'_> {
     fn call(&self, index: usize, args: &[PValue]) -> Result<PValue, Cause> {
         let d = |i: usize| args[i].as_f64().unwrap_or(0.0);
-        let name = binding_name(index);
+        let name = binding_name(self.context, index);
         match name {
             // ScoreScriptUtils.saturation / sigmoid
             "saturation" => Ok(PValue::Double(d(0) / (d(1) + d(0)))),

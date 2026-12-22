@@ -39,6 +39,9 @@
 //     (sendExecuteFetch: chunked fetch), TransportSearchAction.adjustSearchType (knn: DFS)
 //   search/fetch/subphase/{StoredFieldsPhase,FetchDocValuesPhase}.java, search/fetch/FetchContext.java
 //     (stored_fields and docvalue_fields: fetch_doc_fields.rs)
+//   search/fetch/subphase/ScriptFieldsPhase.java, search/builder/SearchSourceBuilder.java (ScriptField's
+//     parser), search/SearchService.java (parseSource: index.max_script_fields, the scripts compiled)
+//   common/document/DocumentField.java (getValidValuesWriter: <unserializable>)
 //   search/builder/SearchSourceBuilder.java, action/search/SearchRequest.java (validate in a
 //     scroll context), search/query/QueryPhaseCollectorManager.java (forScroll: the docs after
 //     the last emitted one), action/search/FetchSearchPhase.java (getLastEmittedDocPerShard),
@@ -164,6 +167,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "seq_no_primary_term",
     "rescore",
     "indices_boost",
+    "script_fields",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -395,12 +399,15 @@ impl Target<'_> {
         fields: Option<&[FieldAndFormat]>,
         stored_fields: Option<&StoredFieldsContext>,
         docvalue_fields: Option<&[FieldAndFormat]>,
+        script_fields: bool,
     ) -> Result<FetchPlan, EsException> {
-        // FetchContext.buildFetchSourceContext: stored fields asked for
-        // leave the source out unless `_source` is one of them
+        // FetchContext.buildFetchSourceContext: stored fields or script
+        // fields asked for leave the source out unless `_source` is given
+        // or is one of the stored fields
         let skip = FetchSourceContext::of(false, Vec::new(), Vec::new());
         let forced;
         let fetch = match crate::fetch_doc_fields::source_request(fetch, stored_fields) {
+            SourceRequest::AsGiven if script_fields && fetch.is_none() => Some(&skip),
             SourceRequest::AsGiven => fetch,
             SourceRequest::Skip => Some(&skip),
             SourceRequest::Forced(None) => None,
@@ -445,6 +452,7 @@ impl Target<'_> {
                     fields: None,
                     synthetic: None,
                     doc_fields: None,
+                    script_fields: Vec::new(),
                     no_metadata,
                     synthetic_id: false,
                     version: false,
@@ -480,6 +488,7 @@ impl Target<'_> {
             fields,
             synthetic,
             doc_fields,
+            script_fields: Vec::new(),
             no_metadata,
             synthetic_id,
             version: false,
@@ -548,7 +557,7 @@ impl Target<'_> {
             let count = crate::fetch_doc_fields::resolve_doc_values(&mapping, fields).len();
             crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
         }
-        let fetch = self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref())?;
+        let fetch = self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref(), false)?;
         // FetchVersionPhase on the nested docs (their own _version doc values)
         let fetch = FetchPlan { version: o.version, ..fetch };
         let id = *next_id;
@@ -690,6 +699,8 @@ struct Translated {
     limits: Limits,
     /// SearchHighlightContext (the highlight section built on the index)
     highlight: Option<crate::highlight::HighlightContext>,
+    /// ScriptFieldsContext: the script fields compiled for the index
+    script_fields: Vec<ScriptFieldPlan>,
     /// SuggestBuilder.build against the index's mapping
     suggest: Option<crate::suggest::ShardSuggest>,
     /// the request only suggests (SearchContext.hasOnlySuggest)
@@ -1335,6 +1346,31 @@ impl ShardRequest {
             Some(h) => Some(crate::highlight::build(h, &types, &kinds.limits).map_err(|e| shard_exception_of(e, target))?),
             None => None,
         };
+        // SearchService.parseSource: the script fields within
+        // index.max_script_fields (unless the size is 0), each compiled in
+        // the field context
+        let mut script_fields = Vec::new();
+        if !parsed.script_fields.is_empty() && parsed.request_size != Some(0) && self.is_search {
+            let max = target.setting_limit("index.max_script_fields");
+            if parsed.script_fields.len() as i64 > max {
+                return Err(EsException::illegal_argument(format!(
+                    "Trying to retrieve too many script_fields. Must be less than or equal to: [{max}] but was [{}]. This limit \
+                     can be set by changing the [index.max_script_fields] index level setting.",
+                    parsed.script_fields.len()
+                )));
+            }
+            for f in &parsed.script_fields {
+                let compiled = crate::script_score::compile_for(
+                    crate::script_score::ScriptContext::Field,
+                    "script_fields",
+                    &f.script,
+                    &kinds,
+                    |e| DslError { exception: Some(Box::new(e)), ..dsl::err("script_exception", "compile error") },
+                )
+                .map_err(dsl_exception)?;
+                script_fields.push(ScriptFieldPlan { name: f.name.clone(), script: compiled, ignore_failure: f.ignore_failure });
+            }
+        }
         // the slice, rebuilt with or without its shard optimization: an
         // index created before SHARD_OBLIVIOUS_SLICING, or a search other
         // than a scroll, may give whole shards to a slice
@@ -1468,6 +1504,7 @@ impl ShardRequest {
             named,
             limits: parsed.limits,
             highlight,
+            script_fields,
             suggest,
             inner_hits,
             nested_parents,
@@ -2635,8 +2672,17 @@ impl Node {
             let plan = match plans.entry(t) {
                 Entry::Occupied(e) => Ok(&*e.into_mut()),
                 Entry::Vacant(v) => targets[t]
-                    .fetch_plan(fetch_source.as_ref(), fetch_fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref())
-                    .map(|p| &*v.insert(FetchPlan { version: tr(t).version, seq_no: tr(t).seq_no, ..p })),
+                    .fetch_plan(
+                        fetch_source.as_ref(),
+                        fetch_fields.as_deref(),
+                        stored_fields.as_ref(),
+                        docvalue_fields.as_deref(),
+                        !tr(t).script_fields.is_empty(),
+                    )
+                    .map(|p| {
+                        let script_fields = tr(t).script_fields.clone();
+                        &*v.insert(FetchPlan { version: tr(t).version, seq_no: tr(t).seq_no, script_fields, ..p })
+                    }),
             };
             let matched = matched_queries(&results[i], doc, named_queries_score);
             let highlight = match (&tr(t).highlight, highlight_plans.entry(t)) {
@@ -2985,6 +3031,8 @@ struct FetchPlan {
     synthetic: Option<SyntheticSource>,
     /// the stored_fields and docvalue_fields options' fields
     doc_fields: Option<DocFieldsPlan>,
+    /// the script fields (ScriptFieldsPhase)
+    script_fields: Vec<ScriptFieldPlan>,
     /// stored_fields `_none_`: no _id and no metadata fields
     no_metadata: bool,
     /// a time_series index with synthetic ids (its _id is not stored)
@@ -3247,6 +3295,133 @@ fn version_and_seq_no(plan: &FetchPlan, fetch: &LeafFetch, local: usize, seq_no_
     out
 }
 
+/// A script field of the request (SearchSourceBuilder.ScriptField).
+struct ScriptFieldSpec {
+    name: String,
+    script: crate::script::Script,
+    ignore_failure: bool,
+}
+
+/// A script field compiled for an index (ScriptFieldsContext.ScriptField).
+#[derive(Clone)]
+struct ScriptFieldPlan {
+    name: String,
+    script: crate::script_score::ScoreScript,
+    ignore_failure: bool,
+}
+
+/// The script_fields section: an object of named script fields, each an
+/// object with `script` and `ignore_failure` (ScriptField's parser).
+fn parse_script_fields(node: &JNode) -> Result<Vec<ScriptFieldSpec>, EsException> {
+    let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
+    let mut out = Vec::with_capacity(fields.len());
+    for (name, v) in fields {
+        let at = (v.line, v.column);
+        let JVal::Obj(entries) = &v.val else {
+            return Err(EsException::parsing(
+                at.0,
+                at.1,
+                format!("Expected [START_OBJECT] in [{name}] but found [{}]", v.val.token_name()),
+            ));
+        };
+        let mut script = None;
+        let mut ignore_failure = false;
+        for (key, value) in entries {
+            let unknown = || {
+                EsException::parsing(value.line, value.column, format!("Unknown key for a {} in [{key}].", value.val.token_name()))
+            };
+            match (&value.val, key.as_str()) {
+                (JVal::Arr(_), _) => return Err(unknown()),
+                (JVal::Obj(_), "script") => script = Some(crate::script::parse_script_json(&crate::admin::to_value(value))?),
+                (JVal::Obj(_), _) => return Err(unknown()),
+                (_, "script") => script = Some(crate::script::parse_script_json(&crate::admin::to_value(value))?),
+                (_, "ignore_failure") => ignore_failure = crate::documents::bool_value(&value.val)?,
+                _ => return Err(unknown()),
+            }
+        }
+        let Some(script) = script else {
+            return Err(EsException::parsing(v.end.0, v.end.1, format!("Script field [{name}] requires a [script]")));
+        };
+        out.push(ScriptFieldSpec { name: name.clone(), script, ignore_failure });
+    }
+    Ok(out)
+}
+
+/// ScriptFieldsPhase on one hit: each script field's values (a
+/// Collection's elements, else the value), unless a field of its name is
+/// already the hit's; a failure is skipped with ignore_failure (a refusal
+/// of what is not served never is).
+fn script_fields(
+    plan: &FetchPlan,
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    doc: usize,
+    mut fields: Vec<crate::fetch_fields::DocumentField>,
+) -> Result<Vec<crate::fetch_fields::DocumentField>, EsException> {
+    for sf in &plan.script_fields {
+        // JVM artifact not carried over: a leaf script per segment kept
+        // across the hits; each hit reads with its own
+        let values = match sf.script.leaf(seg).field_values(doc as i32) {
+            Ok(v) => v,
+            Err(e) if sf.ignore_failure && !is_refusal(&e) => continue,
+            Err(e) => return Err(e),
+        };
+        if fields.iter().any(|f| f.name == sf.name) {
+            continue;
+        }
+        let values = values.iter().map(script_value).collect::<Result<Vec<_>, _>>()?;
+        fields.push(crate::fetch_fields::DocumentField { name: sf.name.clone(), values, ignored: Vec::new() });
+    }
+    Ok(fields)
+}
+
+/// An explicit refusal of what is not served (never an ignored failure)
+fn is_refusal(e: &EsException) -> bool {
+    let unserved = |x: &EsException| {
+        x.error_type == "feature_not_supported"
+            || (x.error_type == "unsupported_operation_exception" && x.reason.ends_with("is not supported yet"))
+    };
+    unserved(e) || e.caused_by.as_deref().is_some_and(unserved)
+}
+
+/// A script field's value as XContentBuilder writes it (DocumentField's
+/// writer puts `<unserializable>` in place of a value it cannot write: a
+/// char)
+fn script_value(v: &painless::Value) -> Result<crate::fetch_fields::Fetched, EsException> {
+    use crate::fetch_fields::Fetched;
+    use painless::Value as P;
+    Ok(match v {
+        P::Bool(b) => Fetched::Bool(*b),
+        P::Byte(_) | P::Short(_) | P::Int(_) | P::Long(_) => Fetched::Long(v.as_i64().unwrap_or(0)),
+        P::Float(f) => Fetched::Float(*f),
+        P::Double(d) => Fetched::Double(*d),
+        P::Char(_) => Fetched::Str("<unserializable>".into()),
+        P::Str(_) => Fetched::Str(v.to_java_string()),
+        _ => Fetched::Source(script_object(v)?),
+    })
+}
+
+/// A value inside a script field's value (null, a list); a char within a
+/// list fails XContentBuilder midway through the list, which is refused
+fn script_object(v: &painless::Value) -> Result<crate::update::Value, EsException> {
+    use crate::update::Value as U;
+    use painless::Value as P;
+    Ok(match v {
+        P::Null => U::Null,
+        P::Bool(b) => U::Bool(*b),
+        P::Byte(_) | P::Short(_) | P::Int(_) | P::Long(_) => U::Integer(v.as_i64().unwrap_or(0).to_string()),
+        P::Float(f) => U::Raw(java_float(*f)),
+        P::Double(d) => U::Double(*d),
+        P::Str(_) => U::Str(v.to_java_string()),
+        P::List(items) => U::List(items.borrow().iter().map(script_object).collect::<Result<_, _>>()?),
+        other => {
+            return Err(EsException::not_supported(format!(
+                "a script field value of class [{}] is not supported yet",
+                other.class_name()
+            )))
+        }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fetch_hit(
     reader: &mut IndexReader,
@@ -3302,10 +3477,11 @@ fn fetch_hit(
         None => Vec::new(),
     };
     let score = score.map(java_float).unwrap_or_else(|| "null".into());
-    // stored_fields `_none_`: the id loader reads no _id, and no phase
-    // fetches the metadata fields
+    // stored_fields `_none_`: the id loader reads no _id (unless script
+    // fields enforce the metadata: ScriptFieldsPhase's StoredFieldsSpec),
+    // and no phase fetches the metadata fields
     let (ignored, routing) = if plan.no_metadata { (Vec::new(), None) } else { (ignored, routing) };
-    let mut one = if plan.no_metadata {
+    let mut one = if plan.no_metadata && plan.script_fields.is_empty() {
         format!(r#"{{"_index":{}"#, string(index))
     } else {
         format!(r#"{{"_index":{},"_id":{}"#, string(index), string(&id))
@@ -3334,6 +3510,7 @@ fn fetch_hit(
         }
         None => Vec::new(),
     };
+    let early = script_fields(plan, &leaf.seg, local, early)?;
     let fetched = match fields {
         Some(fetcher) => {
             // the fields read the source as a map (an ordered parse)
@@ -3740,6 +3917,8 @@ struct Parsed {
     limits: Limits,
     /// the highlight section
     highlight: Option<crate::highlight::HighlightRequest>,
+    /// the script_fields section
+    script_fields: Vec<ScriptFieldSpec>,
     /// the suggest section
     suggest: Option<crate::suggest::SuggestSection>,
     /// the slice section (SliceBuilder)
@@ -3789,6 +3968,7 @@ fn parse_request(
     let mut sort_given = false;
     let mut limits = Limits::default();
     let mut highlight = None;
+    let mut script_fields = Vec::new();
     let mut suggest = None;
     let mut slice = None;
     let mut collapse = None;
@@ -3861,6 +4041,12 @@ fn parse_request(
                 }
                 "min_score" => limits.min_score = Some(float_value(node)?),
                 "highlight" => highlight = Some(crate::highlight::parse(node)?),
+                "script_fields" => {
+                    script_fields = parse_script_fields(node)?;
+                    if let Some(u) = usage.as_deref_mut() {
+                        u.track_section_usage("script_fields");
+                    }
+                }
                 "suggest" => suggest = Some(crate::suggest::parse(node)?),
                 "slice" => slice = Some(crate::slice::parse(node)?),
                 "collapse" => collapse = Some(crate::collapse::parse(node)?),
@@ -3990,6 +4176,7 @@ fn parse_request(
         sort_given,
         limits,
         highlight,
+        script_fields,
         suggest,
         slice,
         collapse,
@@ -4387,6 +4574,36 @@ fn body_aggs(body: &[u8]) -> Result<Option<Vec<AggSpec>>, DslError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_fields_parse_as_script_field_does() {
+        let fields = |body: &str| {
+            let root = body_node(body.as_bytes()).expect("json");
+            let JVal::Obj(fields) = &root.val else { panic!("object") };
+            parse_script_fields(&fields[0].1).map_err(|e| e.reason)
+        };
+        let ok = fields(r#"{"script_fields":{"a":{"script":"1","ignore_failure":"true"},"b":{"script":{"source":"2"}}}}"#)
+            .expect("script fields");
+        assert_eq!(ok.iter().map(|f| (f.name.as_str(), f.ignore_failure)).collect::<Vec<_>>(), vec![("a", true), ("b", false)]);
+        assert_eq!(fields(r#"{"script_fields":{"a":{}}}"#).err(), Some("Script field [a] requires a [script]".into()));
+        assert_eq!(fields(r#"{"script_fields":{"a":1}}"#).err(), Some("Expected [START_OBJECT] in [a] but found [VALUE_NUMBER]".into()));
+        assert_eq!(fields(r#"{"script_fields":{"a":{"foo":1}}}"#).err(), Some("Unknown key for a VALUE_NUMBER in [foo].".into()));
+        assert_eq!(fields(r#"{"script_fields":{"a":{"foo":{}}}}"#).err(), Some("Unknown key for a START_OBJECT in [foo].".into()));
+        assert_eq!(fields(r#"{"script_fields":{"a":{"script":[]}}}"#).err(), Some("Unknown key for a START_ARRAY in [script].".into()));
+    }
+
+    #[test]
+    fn script_field_values_write_as_xcontent_does() {
+        use crate::fetch_fields::Fetched;
+        use painless::Value as P;
+        assert!(matches!(script_value(&P::Int(3)), Ok(Fetched::Long(3))));
+        assert!(matches!(script_value(&P::Float(1.5)), Ok(Fetched::Float(f)) if f == 1.5));
+        assert!(matches!(script_value(&P::Char(99)), Ok(Fetched::Str(s)) if s == "<unserializable>"));
+        let nested = script_value(&P::list(vec![P::Long(1), P::Null, P::str("x")])).expect("a list");
+        assert!(matches!(nested, Fetched::Source(crate::update::Value::List(ref v)) if v.len() == 3));
+        assert!(script_value(&P::list(vec![P::Char(99)])).is_err());
+        assert!(script_value(&P::map(vec![(P::str("x"), P::Int(1))])).is_err());
+    }
 
     #[test]
     fn index_boosts_parse_as_index_boost_does() {
