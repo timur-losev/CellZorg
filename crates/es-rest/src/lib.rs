@@ -131,4 +131,5 @@ pub mod term_vectors;
 pub mod thread_pool;
 pub mod ts_routing;
 pub mod update;
+pub mod write_pressure;
 pub(crate) mod token_filter;

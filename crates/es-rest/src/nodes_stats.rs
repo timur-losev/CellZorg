@@ -18,7 +18,8 @@
 //   cluster/routing/allocation/DiskThresholdSettings.java (the watermark defaults, getFreeBytesThreshold*),
 //   common/unit/RelativeByteSizeValue.java (calculateValue)
 //   cluster/routing/allocation/NodeAllocationStats.java (toXContent)
-//   (the http, script and ingest sections: http_stats.rs, cluster_info.rs)
+//   (the http, script and ingest sections: http_stats.rs, cluster_info.rs; indexing_pressure:
+//   es_index::indexing_pressure)
 //   repositories/RepositoriesStats.java (toXContent)
 //
 // GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: the statistics
@@ -391,6 +392,9 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
     }
     if r.metrics.contains("ingest") {
         crate::cluster_info::render_ingest(b);
+    }
+    if r.metrics.contains("indexing_pressure") {
+        es_index::indexing_pressure::service().stats().to_xcontent(b);
     }
     if r.metrics.contains("repositories") {
         // RepositoriesStats: one entry per registered repository

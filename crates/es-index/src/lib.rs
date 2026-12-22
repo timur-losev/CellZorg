@@ -11,6 +11,7 @@
 pub mod aliases;
 pub mod blocks;
 pub mod breaker;
+pub mod indexing_pressure;
 pub mod byte_size;
 pub mod cluster_settings;
 pub mod desired_balance;

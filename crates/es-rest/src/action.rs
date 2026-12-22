@@ -188,6 +188,9 @@ pub struct NodeSettings {
     /// path.repo (Environment.repoDirs): the roots of shared file system
     /// repositories, absolute and normalized
     pub repo_dirs: Vec<std::path::PathBuf>,
+    /// the indexing_pressure.memory.* limits (IndexingPressure), against
+    /// the heap the breakers also share out
+    pub indexing_pressure: es_index::indexing_pressure::Limits,
 }
 
 impl NodeSettings {
@@ -203,6 +206,7 @@ impl NodeSettings {
         let mut given = crate::settings_xcontent::Settings::new();
         let mut disk_watermarks = crate::disk_watermarks::DiskWatermarks::default();
         let mut repo_dirs = Vec::new();
+        let mut indexing_pressure: Vec<(&str, &str)> = Vec::new();
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
             given.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string()));
@@ -230,10 +234,17 @@ impl NodeSettings {
                 crate::disk_watermarks::LOW_KEY | crate::disk_watermarks::HIGH_KEY | crate::disk_watermarks::FLOOD_STAGE_KEY => {
                     disk_watermarks.set(k, v)?
                 }
+                _ if es_index::indexing_pressure::SETTINGS.contains(&k) => indexing_pressure.push((k, v)),
                 _ => return Err(format!("setting [{k}] is not supported yet")),
             }
         }
         disk_watermarks.validate()?;
+        // Setting.get at IndexingPressure's construction: a value that does
+        // not parse fails the node's start
+        let get = |key: &str| indexing_pressure.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v.to_string());
+        let indexing_pressure =
+            es_index::indexing_pressure::Limits::parse(&get, es_index::request_cache::default_heap(crate::os_probe::os_stats().mem_total))
+                .map_err(|e| e.reason)?;
         let host = || std::env::var("HOSTNAME").or_else(|_| std::env::var("COMPUTERNAME")).unwrap_or_else(|_| "unknown".into());
         Ok(NodeSettings {
             node_name: node_name.unwrap_or_else(host),
@@ -246,6 +257,7 @@ impl NodeSettings {
             http_address: "127.0.0.1:9200".into(),
             disk_watermarks,
             repo_dirs,
+            indexing_pressure,
         })
     }
 }

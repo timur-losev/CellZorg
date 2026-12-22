@@ -601,6 +601,11 @@ impl IndexService {
         self.metadata.lock().unwrap().clone()
     }
 
+    /// IndexMetadata.isSystem
+    pub fn is_system(&self) -> bool {
+        self.metadata.lock().unwrap().system
+    }
+
     /// The index's cluster blocks (ClusterBlocks.Builder.addBlocks over its
     /// state and index.blocks.* settings).
     pub fn blocks(&self) -> Vec<&'static ClusterBlock> {

@@ -1065,7 +1065,8 @@ fn nodes_section(b: &mut XContentBuilder, node: &Node, answers: bool) {
     b.start_object(Some("processor_stats"));
     b.end_object();
     b.end_object();
-    // IndexingPressureStats of zeros
+    // IndexingPressureStats of zeros: TransportClusterStatsAction gathers
+    // the node statistics without indexing pressure, so every node adds none
     b.start_object(Some("indexing_pressure"));
     b.start_object(Some("memory"));
     let bytes = |b: &mut XContentBuilder| {

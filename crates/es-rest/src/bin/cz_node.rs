@@ -39,6 +39,7 @@ fn main() {
     });
     settings.http_address = args[0].clone();
     es_rest::action::install_breakers();
+    es_index::indexing_pressure::install(settings.indexing_pressure);
     eprintln!("  node.name [{}], cluster.name [{}]", settings.node_name, settings.cluster_name);
     let node = if args[1] == "--data" {
         let data = args.get(2).expect("--data <path.data>");

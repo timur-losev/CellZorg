@@ -258,6 +258,12 @@ impl Project {
         self.lookup(name).is_some()
     }
 
+    /// IndexAbstraction.isSystem of the index, data stream or alias of
+    /// that name (None: there is none)
+    pub fn abstraction_is_system(&self, name: &str) -> Option<bool> {
+        self.lookup(name).map(|a| a.is_system())
+    }
+
     fn lookup(&self, name: &str) -> Option<Abstraction<'_>> {
         if let Some(i) = self.indices.get(name) {
             return Some(Abstraction::Index(i));

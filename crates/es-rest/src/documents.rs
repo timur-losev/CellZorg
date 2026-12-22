@@ -626,12 +626,17 @@ fn missing_write_target(node: &Node, item: &WriteItem) -> EsException {
 /// (BulkOperation.groupRequestsByShards: IndexRouting over the id, or the
 /// routing), run each shard's items as one shard request, apply the
 /// refresh policy to the shards written. Items keep their order.
+///
+/// The request's coordinating stage is charged to the node's indexing
+/// pressure first (`charge`); a rejection fails the whole request.
 pub fn execute_writes(
     node: &Node,
     items: Vec<WriteItem>,
     refresh: RefreshPolicy,
     wait: &ActiveShardWait,
-) -> Vec<ItemOutcome> {
+    charge: crate::write_pressure::CoordinatingCharge,
+) -> Result<Vec<ItemOutcome>, EsException> {
+    let _coordinating = crate::write_pressure::mark_coordinating(node, &items, charge)?;
     let creation_failures = auto_create_missing(node, &items);
     // the cluster state the items resolve against, once created indices
     // are in it (read when an item needs aliases or data streams)
@@ -818,7 +823,37 @@ pub fn execute_writes(
     // Elasticsearch runs the shard requests concurrently; here they run
     // one after the other, in the order their first item came
     for ((svc, shard, list), (blocked, short)) in groups.into_iter().zip(checks) {
-        let failure = blocked.or_else(|| short.map(|reason| unavailable_shards(svc.name(), shard, &reason, wait, &list, refresh)));
+        // the shard request's primary stage on this node: its bytes once
+        // the reroute phase passed the blocks (TransportWriteAction.
+        // checkPrimaryLimits), then, with enough active copies, the memory
+        // its operations may expand to (TransportShardBulkAction); both
+        // held until it answers
+        let mut _primary = None;
+        let mut _expansion = None;
+        let failure = blocked.or_else(|| {
+            let items: Vec<&WriteItem> = list.iter().map(|(_, item, _, _)| item).collect();
+            match crate::write_pressure::mark_primary_local(&items) {
+                Err(e) => return Some(e),
+                Ok(guard) => _primary = Some(guard),
+            }
+            if let Some(reason) = short {
+                // the reroute phase retries a shard request short of active
+                // copies once more when its timeout ends (or at once,
+                // without one), and that attempt charges its primary stage
+                // again
+                if let Err(e) = crate::write_pressure::mark_primary_local(&items) {
+                    return Some(e);
+                }
+                return Some(unavailable_shards(svc.name(), shard, &reason, wait, &list, refresh));
+            }
+            match crate::write_pressure::track_primary_expansion(&items, svc.is_system()) {
+                Err(e) => Some(e),
+                Ok(guard) => {
+                    _expansion = Some(guard);
+                    None
+                }
+            }
+        });
         if let Some(e) = failure {
             for (pos, item, _, requested) in list {
                 outcomes[pos] = Some(ItemOutcome {
@@ -926,7 +961,7 @@ pub fn execute_writes(
             });
         }
     }
-    outcomes.into_iter().map(|o| o.expect("every item answered")).collect()
+    Ok(outcomes.into_iter().map(|o| o.expect("every item answered")).collect())
 }
 
 /// The engine operation of an index, create or delete item.
@@ -1062,7 +1097,7 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
         return Err(EsException::not_supported("[include_source_on_error=false] is not supported yet"));
     }
     let wait = ActiveShardWait { count: wait_for, timeout_ms, timeout };
-    let mut outcome = execute_writes(node, vec![item], refresh, &wait);
+    let mut outcome = execute_writes(node, vec![item], refresh, &wait, crate::write_pressure::CoordinatingCharge::Request)?;
     let outcome = outcome.pop().expect("one item");
     match &outcome.result {
         Err(e) => Err(e.clone()),
@@ -1114,7 +1149,7 @@ pub fn delete_document(node: &Node, req: &RestRequest) -> Result<Response, EsExc
         return Err(EsException::validation(&errors));
     }
     let wait = ActiveShardWait { count: wait_for, timeout_ms, timeout };
-    let mut outcome = execute_writes(node, vec![item], refresh, &wait);
+    let mut outcome = execute_writes(node, vec![item], refresh, &wait, crate::write_pressure::CoordinatingCharge::Request)?;
     let outcome = outcome.pop().expect("one item");
     match &outcome.result {
         Err(e) => Err(e.clone()),
@@ -1816,7 +1851,8 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
         return Err(EsException::not_supported("[include_source_on_error=false] is not supported yet"));
     }
     let wait = ActiveShardWait { count: wait_for, timeout_ms, timeout };
-    let outcomes = execute_writes(node, parsed, refresh, &wait);
+    // RestBulkAction streams its body: IncrementalBulkService charges the items
+    let outcomes = execute_writes(node, parsed, refresh, &wait, crate::write_pressure::CoordinatingCharge::Streamed)?;
     let errors = outcomes.iter().any(|o| o.result.is_err());
     let items: Vec<String> = outcomes.iter().map(ItemOutcome::bulk_item).collect();
     Ok(Response::json(

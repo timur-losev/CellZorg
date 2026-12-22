@@ -570,7 +570,7 @@ fn rule_item(set: &str, rule: &Rule) -> WriteItem {
 /// The outcomes of a bulk request, or "Error updating synonyms: " with
 /// BulkResponse.buildFailureMessage when an item failed.
 fn bulk(node: &Node, items: Vec<WriteItem>, refresh: RefreshPolicy) -> Result<Vec<ItemOutcome>, EsException> {
-    let outcomes = execute_writes(node, items, refresh, &wait());
+    let outcomes = execute_writes(node, items, refresh, &wait(), crate::write_pressure::CoordinatingCharge::Request)?;
     let mut message = String::from("failure in bulk execution:");
     let mut failed = false;
     for (i, o) in outcomes.iter().enumerate() {
@@ -626,7 +626,7 @@ fn delete_set_objects(node: &Node, set: &str) -> Result<u64, EsException> {
                 item
             })
             .collect::<Vec<_>>();
-        let outcomes = execute_writes(node, items, RefreshPolicy::None, &wait());
+        let outcomes = execute_writes(node, items, RefreshPolicy::None, &wait(), crate::write_pressure::CoordinatingCharge::Request)?;
         wrote = true;
         let mut failures = Vec::new();
         for o in &outcomes {
@@ -1105,7 +1105,7 @@ pub fn delete_synonym_rule(node: &Node, req: &RestRequest) -> Result<Response, E
     let mut item = WriteItem::new(INDEX.to_string());
     item.id = Some(rule_doc_id(&set, &rule_id));
     item.delete = true;
-    let outcomes = execute_writes(node, vec![item], RefreshPolicy::Immediate, &wait());
+    let outcomes = execute_writes(node, vec![item], RefreshPolicy::Immediate, &wait(), crate::write_pressure::CoordinatingCharge::Request)?;
     let result = outcomes.into_iter().next().map(|o| o.result).expect("one item");
     match result.map_err(index_not_found_as_set(&set))? {
         (r, _) if r.result == DocResult::NotFound => {

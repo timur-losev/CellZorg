@@ -553,6 +553,15 @@ pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared,
 impl UpdateRequest {
     /// The partial document's length (UpdateRequest.doc's source), which
     /// a shard bulk request's size counts.
+    /// UpdateRequest.ramBytesUsed: its shallow size, its id, and the index
+    /// requests of its partial document and upsert (neither has an id)
+    pub(crate) fn ram_bytes_used(&self) -> i64 {
+        use crate::write_pressure::{size_of_string, INDEX_REQUEST_SHALLOW_SIZE, UPDATE_REQUEST_SHALLOW_SIZE};
+        let doc = self.doc.as_ref().map_or(0, |(bytes, _)| INDEX_REQUEST_SHALLOW_SIZE + bytes.len() as i64);
+        let upsert = self.upsert.as_ref().map_or(0, |bytes| INDEX_REQUEST_SHALLOW_SIZE + bytes.len() as i64);
+        UPDATE_REQUEST_SHALLOW_SIZE + size_of_string(Some(&self.id)) + doc + upsert
+    }
+
     pub(crate) fn doc_size_in_bytes(&self) -> usize {
         self.doc.as_ref().map_or(0, |(bytes, _)| bytes.len())
     }
@@ -599,7 +608,7 @@ fn write(node: &Node, item: WriteItem, refresh: RefreshPolicy, wait: &ActiveShar
     if !errors.is_empty() {
         return Err(Failure::Write(EsException::validation(&errors)));
     }
-    let mut outcomes = execute_writes(node, vec![item], refresh, wait);
+    let mut outcomes = execute_writes(node, vec![item], refresh, wait, crate::write_pressure::CoordinatingCharge::Request).map_err(Failure::Write)?;
     let outcome = outcomes.pop().expect("one item");
     if let Err(e) = &outcome.result {
         return Err(Failure::Write(e.clone()));
