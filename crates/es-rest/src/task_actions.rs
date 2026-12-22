@@ -51,7 +51,7 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "health_report" => Some(("cluster:monitor/health_api", true)),
         "info" | "ping" => Some(("cluster:monitor/main", false)),
         "nodes.info" => Some(("cluster:monitor/nodes/info", false)),
-        "cat.circuit_breaker" | "cat.fielddata" | "nodes.stats" => Some(("cluster:monitor/nodes/stats", true)),
+        "cat.circuit_breaker" | "cat.fielddata" | "cluster.info" | "nodes.stats" => Some(("cluster:monitor/nodes/stats", true)),
         "cluster.get_settings" => Some(("cluster:monitor/settings", true)),
         "cat.allocation" | "cat.component_templates" | "cat.master" | "cat.nodeattrs" | "cat.nodes" | "cat.plugins" | "cat.segments" | "cat.shards" | "cat.thread_pool" | "cluster.state" => Some(("cluster:monitor/state", true)),
         "cluster.stats" => Some(("cluster:monitor/stats", true)),

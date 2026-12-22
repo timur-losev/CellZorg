@@ -18,6 +18,7 @@
 //   cluster/routing/allocation/DiskThresholdSettings.java (the watermark defaults, getFreeBytesThreshold*),
 //   common/unit/RelativeByteSizeValue.java (calculateValue)
 //   cluster/routing/allocation/NodeAllocationStats.java (toXContent)
+//   (the http, script and ingest sections: http_stats.rs, cluster_info.rs)
 //   repositories/RepositoriesStats.java (toXContent)
 //
 // GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: the statistics
@@ -379,8 +380,17 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
     if let Some(fs) = &data.fs {
         render_fs(b, fs, &node.settings.disk_watermarks);
     }
+    if r.metrics.contains("http") {
+        crate::http_stats::tracker().to_xcontent(b);
+    }
     if let Some(breakers) = &data.breakers {
         render_breakers(b, breakers);
+    }
+    if r.metrics.contains("script") {
+        crate::cluster_info::render_script(b);
+    }
+    if r.metrics.contains("ingest") {
+        crate::cluster_info::render_ingest(b);
     }
     if r.metrics.contains("repositories") {
         // RepositoriesStats: one entry per registered repository
@@ -526,7 +536,7 @@ fn render_breakers(b: &mut XContentBuilder, breakers: &[es_index::breaker::Break
     b.end_object();
 }
 
-fn render_thread_pool(b: &mut XContentBuilder, pools: &[crate::thread_pool::PoolStats]) {
+pub(crate) fn render_thread_pool(b: &mut XContentBuilder, pools: &[crate::thread_pool::PoolStats]) {
     b.start_object(Some("thread_pool"));
     for s in pools {
         b.start_object(Some(s.name));

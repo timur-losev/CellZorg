@@ -63,8 +63,11 @@ pub fn serve(addr: &str, handler: Handler) -> std::io::Result<()> {
             Err(_) => continue,
         };
         let h = handler.clone();
+        // the node's HTTP statistics count the channel from its acceptance
+        // to its close
+        let channel = Channel(crate::http_stats::tracker().opened(stream.peer_addr().ok().map(|a| a.to_string())));
         let spawned = std::thread::Builder::new().stack_size(CONNECTION_STACK_SIZE).spawn(move || {
-            let _ = handle_connection(stream, h);
+            let _ = handle_connection(stream, h, &channel);
         });
         // no thread for it: the connection is dropped, closing it
         drop(spawned);
@@ -87,7 +90,17 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-fn handle_connection(stream: TcpStream, handler: Handler) -> std::io::Result<()> {
+/// An accepted channel's handle in the HTTP statistics; dropping it (the
+/// connection's end, or no thread to serve it) records the close.
+struct Channel(u64);
+
+impl Drop for Channel {
+    fn drop(&mut self) {
+        crate::http_stats::tracker().closed(self.0);
+    }
+}
+
+fn handle_connection(stream: TcpStream, handler: Handler, channel: &Channel) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut request_line = String::new();
     reader.read_line(&mut request_line)?;
@@ -123,6 +136,11 @@ fn handle_connection(stream: TcpStream, handler: Handler) -> std::io::Result<()>
     let mut body = vec![0u8; content_length];
     reader.read_exact(&mut body)?;
 
+    crate::http_stats::tracker().request(
+        channel.0,
+        stream.local_addr().ok().map(|a| a.to_string()),
+        &crate::http_stats::RequestSeen { headers: &headers, uri: &raw_uri, body_len: body.len() as i64 },
+    );
     let head = method == "HEAD";
     let resp = handler(Request { method, raw_uri, headers, body });
     let mut stream = stream;

@@ -390,7 +390,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices", "indices.clear_cache", "cat.fielddata",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
-    "cat.recovery", "cat.nodes", "tasks.list", "tasks.get", "tasks.cancel", "cat.tasks", "cat.thread_pool", "cat.circuit_breaker", "indices.reload_search_analyzers", "msearch",
+    "cat.recovery", "cat.nodes", "tasks.list", "tasks.get", "tasks.cancel", "cat.tasks", "cat.thread_pool", "cat.circuit_breaker", "cluster.info", "indices.reload_search_analyzers", "msearch",
     "open_point_in_time", "close_point_in_time", "cluster.allocation_explain", "health_report",
     "snapshot.create_repository", "snapshot.get_repository", "snapshot.delete_repository",
     "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete", "snapshot.get", "snapshot.create",
@@ -461,10 +461,14 @@ impl Node {
         // ActionModule.copyRequestHeadersToThreadContext: a single-valued
         // header given twice with different values fails the request
         let bad_request = bad_request.or_else(|| crate::tasks::task_headers(&r.headers).err());
+        // the route's statistics, once its response channel exists
+        let mut route_start = None;
         let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match bad_request {
             Some(bad) => error_response(&bad),
             None => match crate::router::route(&method, raw_path) {
-                Routed::Api(route) => self.dispatch(&mut r, route).unwrap_or_else(|e| error_response(&e)),
+                Routed::Api(route) => {
+                    self.dispatch(&mut r, route, &mut route_start).unwrap_or_else(|e| error_response(&e))
+                }
                 Routed::NotAllowed(valid) => crate::router::method_not_allowed(&raw_uri, &method, &valid),
                 Routed::Options(valid) => crate::router::options(&valid),
                 Routed::NoHandler => no_handler(&raw_uri, &method),
@@ -490,6 +494,11 @@ impl Node {
         if r.pretty_requested() && !resp.close_without_reply && !resp.body.is_empty() && !text_body {
             resp.body = crate::json::pretty(&resp.body);
         }
+        // ResourceHandlingHttpChannel.sendResponse: the route's request, the
+        // response as sent and the time since the channel was made
+        if let Some(start) = route_start {
+            crate::http_stats::tracker().route_response(start, resp.body.len() as i64);
+        }
         if !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
             resp.headers.push(("content-type".to_string(), content_type));
         }
@@ -504,7 +513,12 @@ impl Node {
     /// RestController: the router names the route Elasticsearch runs; the
     /// handler cz has for it binds the path parameters and runs. A route
     /// cz has no handler for answers feature_not_supported naming its API.
-    fn dispatch(&self, r: &mut RestRequest, route: &'static SpecRoute) -> Result<Response, EsException> {
+    fn dispatch(
+        &self,
+        r: &mut RestRequest,
+        route: &'static SpecRoute,
+        route_start: &mut Option<crate::http_stats::RouteStart>,
+    ) -> Result<Response, EsException> {
         let segs = r.segments.clone();
         let s: Vec<&str> = segs.iter().map(String::as_str).collect();
         let method = r.method.clone();
@@ -1090,6 +1104,11 @@ impl Node {
                 ("tasks.get", Box::new(|r| crate::tasks_api::get_task(self, r)))
             }
             ("GET", ["_cat", "tasks"]) => ("cat.tasks", Box::new(|r| crate::tasks_api::cat_tasks(self, r))),
+            // RestClusterInfoAction
+            ("GET", ["_info", target]) if route.api == "cluster.info" => {
+                bind(r, &[("target", target)]);
+                ("cluster.info", Box::new(|r| crate::cluster_info::cluster_info(self, r)))
+            }
             ("GET", ["_cat", "circuit_breaker"]) => {
                 ("cat.circuit_breaker", Box::new(|r| crate::cat_circuit_breaker::cat_circuit_breaker(self, r)))
             }
@@ -1197,6 +1216,9 @@ impl Node {
         // (ResourceHandlingHttpChannel); a handler that cannot trip the
         // breaker counts it whatever the limit
         let _in_flight = InFlight::reserve(r.content_length(), can_trip_circuit_breaker(api))?;
+        // the response channel that keeps the route's statistics
+        // (ResourceHandlingHttpChannel) exists from here on
+        *route_start = Some(crate::http_stats::RouteStart::now(route.path, r.content_length()));
         r.read_channel_params()?;
         // TransportAction.execute: the action runs as a task of the node,
         // the current task of this thread while it runs

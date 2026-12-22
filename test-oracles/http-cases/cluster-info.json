@@ -1,0 +1,251 @@
+[
+ {
+  "method": "GET",
+  "path": "/_info/_all,ingest",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/ingest,invalid_target",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/foo,bar,http",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/htp",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/_all,_all,http",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/http,_all",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/%20_all%20,http",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/HTTP",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/nope",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/%20",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/,",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/_all",
+  "mask": [
+   "\"compilation_limit_triggered\":\\d+(,\"compilations_history\":\\{[^}]*\\})?(,\"cache_evictions_history\":\\{[^}]*\\})?",
+   "\"contexts\":\\[.*?\\]",
+   "\"pipelines\":\\{.*\\}(?=\\}\\}$)",
+   "\"thread_pool\":\\{.*?\\}\\}(?=,\")",
+   "\"clients\":\\[.*?\\],\"routes\":\\{.*\\}(?=\\},\"script\")",
+   "\"clients\":\\[.*\\],\"routes\":\\{.*\\}(?=\\}\\}$)",
+   "\"cluster_name\":\"[^\"]*\"",
+   "(?<=\":)\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/ingest,script,http,thread_pool",
+  "mask": [
+   "\"compilation_limit_triggered\":\\d+(,\"compilations_history\":\\{[^}]*\\})?(,\"cache_evictions_history\":\\{[^}]*\\})?",
+   "\"contexts\":\\[.*?\\]",
+   "\"pipelines\":\\{.*\\}(?=\\}\\}$)",
+   "\"thread_pool\":\\{.*?\\}\\}(?=,\")",
+   "\"clients\":\\[.*?\\],\"routes\":\\{.*\\}(?=\\},\"script\")",
+   "\"clients\":\\[.*\\],\"routes\":\\{.*\\}(?=\\}\\}$)",
+   "\"cluster_name\":\"[^\"]*\"",
+   "(?<=\":)\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/%20_all%20?human",
+  "mask": [
+   "\"compilation_limit_triggered\":\\d+(,\"compilations_history\":\\{[^}]*\\})?(,\"cache_evictions_history\":\\{[^}]*\\})?",
+   "\"contexts\":\\[.*?\\]",
+   "\"pipelines\":\\{.*\\}(?=\\}\\}$)",
+   "\"thread_pool\":\\{.*?\\}\\}(?=,\")",
+   "\"clients\":\\[.*?\\],\"routes\":\\{.*\\}(?=\\},\"script\")",
+   "\"clients\":\\[.*\\],\"routes\":\\{.*\\}(?=\\}\\}$)",
+   "\"cluster_name\":\"[^\"]*\"",
+   "(?<=\":)\\d+",
+   "\"time\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/script",
+  "mask": [
+   "\"compilation_limit_triggered\":\\d+(,\"compilations_history\":\\{[^}]*\\})?(,\"cache_evictions_history\":\\{[^}]*\\})?",
+   "\"contexts\":\\[.*?\\]",
+   "\"pipelines\":\\{.*\\}(?=\\}\\}$)",
+   "\"thread_pool\":\\{.*?\\}\\}(?=,\")",
+   "\"clients\":\\[.*?\\],\"routes\":\\{.*\\}(?=\\},\"script\")",
+   "\"clients\":\\[.*\\],\"routes\":\\{.*\\}(?=\\}\\}$)",
+   "\"cluster_name\":\"[^\"]*\"",
+   "(?<=\":)\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/ingest",
+  "mask": [
+   "\"compilation_limit_triggered\":\\d+(,\"compilations_history\":\\{[^}]*\\})?(,\"cache_evictions_history\":\\{[^}]*\\})?",
+   "\"contexts\":\\[.*?\\]",
+   "\"pipelines\":\\{.*\\}(?=\\}\\}$)",
+   "\"thread_pool\":\\{.*?\\}\\}(?=,\")",
+   "\"clients\":\\[.*?\\],\"routes\":\\{.*\\}(?=\\},\"script\")",
+   "\"clients\":\\[.*\\],\"routes\":\\{.*\\}(?=\\}\\}$)",
+   "\"cluster_name\":\"[^\"]*\"",
+   "(?<=\":)\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/ingest?human",
+  "mask": [
+   "\"compilation_limit_triggered\":\\d+(,\"compilations_history\":\\{[^}]*\\})?(,\"cache_evictions_history\":\\{[^}]*\\})?",
+   "\"contexts\":\\[.*?\\]",
+   "\"pipelines\":\\{.*\\}(?=\\}\\}$)",
+   "\"thread_pool\":\\{.*?\\}\\}(?=,\")",
+   "\"clients\":\\[.*?\\],\"routes\":\\{.*\\}(?=\\},\"script\")",
+   "\"clients\":\\[.*\\],\"routes\":\\{.*\\}(?=\\}\\}$)",
+   "\"cluster_name\":\"[^\"]*\"",
+   "(?<=\":)\\d+",
+   "\"time\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/http",
+  "mask": [
+   "\"compilation_limit_triggered\":\\d+(,\"compilations_history\":\\{[^}]*\\})?(,\"cache_evictions_history\":\\{[^}]*\\})?",
+   "\"contexts\":\\[.*?\\]",
+   "\"pipelines\":\\{.*\\}(?=\\}\\}$)",
+   "\"thread_pool\":\\{.*?\\}\\}(?=,\")",
+   "\"clients\":\\[.*?\\],\"routes\":\\{.*\\}(?=\\},\"script\")",
+   "\"clients\":\\[.*\\],\"routes\":\\{.*\\}(?=\\}\\}$)",
+   "\"cluster_name\":\"[^\"]*\"",
+   "(?<=\":)\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/http?human",
+  "mask": [
+   "\"compilation_limit_triggered\":\\d+(,\"compilations_history\":\\{[^}]*\\})?(,\"cache_evictions_history\":\\{[^}]*\\})?",
+   "\"contexts\":\\[.*?\\]",
+   "\"pipelines\":\\{.*\\}(?=\\}\\}$)",
+   "\"thread_pool\":\\{.*?\\}\\}(?=,\")",
+   "\"clients\":\\[.*?\\],\"routes\":\\{.*\\}(?=\\},\"script\")",
+   "\"clients\":\\[.*\\],\"routes\":\\{.*\\}(?=\\}\\}$)",
+   "\"cluster_name\":\"[^\"]*\"",
+   "(?<=\":)\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/http,http,script",
+  "mask": [
+   "\"compilation_limit_triggered\":\\d+(,\"compilations_history\":\\{[^}]*\\})?(,\"cache_evictions_history\":\\{[^}]*\\})?",
+   "\"contexts\":\\[.*?\\]",
+   "\"pipelines\":\\{.*\\}(?=\\}\\}$)",
+   "\"thread_pool\":\\{.*?\\}\\}(?=,\")",
+   "\"clients\":\\[.*?\\],\"routes\":\\{.*\\}(?=\\},\"script\")",
+   "\"clients\":\\[.*\\],\"routes\":\\{.*\\}(?=\\}\\}$)",
+   "\"cluster_name\":\"[^\"]*\"",
+   "(?<=\":)\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/script,ingest?pretty",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ],
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_info/script?bogus=1",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_info/script",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/_info/script",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_info/script?filter_path=script",
+  "mask": [
+   "\"cluster_name\":\"[^\"]*\""
+  ],
+  "compare": false
+ }
+]

@@ -246,7 +246,7 @@ pub fn rest_pool(api: &str) -> Option<&'static str> {
         "cat.allocation" | "cat.circuit_breaker" | "cat.component_templates" | "cat.fielddata" | "cat.health" |
         "cat.indices" | "cat.master" | "cat.nodeattrs" | "cat.nodes" | "cat.plugins" |
         "cat.recovery" | "cat.segments" | "cat.shards" | "cat.snapshots" | "cat.tasks" |
-        "cat.thread_pool" | "cluster.allocation_explain" | "cluster.health" | "cluster.state" |
+        "cat.thread_pool" | "cluster.allocation_explain" | "cluster.info" | "cluster.health" | "cluster.state" |
         "cluster.stats" | "indices.add_block" | "indices.clear_cache" | "indices.close" |
         "indices.exists" | "indices.exists_alias" | "indices.forcemerge" | "indices.get" |
         "indices.get_alias" | "indices.get_field_mapping" | "indices.get_mapping" |
