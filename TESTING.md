@@ -283,6 +283,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | columnar prefix_properties, the dynamic_strings settings (6a46ba7) | 1971 (76.0%): no regressions, 19 new passes (mapping/70_columnar_prefix_dynamic_properties 17, indices.create/40_dynamic_strings_auto_keyword 2); the prefix_properties probes answer as the reference does |
 | 2026-12-22 | the columnar `on_failure` failure column, keyword multi-fields in columnar modes, term on `_ignored` (60bd0c3) | 1983 (76.4%): no regressions, 12 new passes (mapping/42_doc_values_on_failure 7, mapping/40_doc_values_multi_value 3, mapping/41_doc_values_nullability 1, search/200_ignore_malformed 1); the on_failure probes answer as the reference does |
 | 2026-12-22 | the `columnar_stored` source mode, `_ignored_source` in binary doc values with the time-series doc values format (9c8e0d8) | 1994 (76.8%): no regressions, 11 new passes (get/130_columnar_source 9, mapping/42_doc_values_on_failure 2); the columnar_stored probes answer as the reference does (logsdb synthetic source has no reference: the reference's basic licence stores its source) |
+| 2026-12-22 | match_only_text doc values in every mode, text's doc-values sub-parameters dropped (4085866) | 2006 (77.3%): no regressions, 12 new passes (search/397_match_only_text_doc_values_multiterm_search 12); the match_only_text probes answer as the reference does, apart from the explicit errors the matrix lists |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
