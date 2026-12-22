@@ -22,6 +22,8 @@
 //   rest/action/search/RestSearchAction.java (the `sort` URL parameter)
 //   search/builder/SearchSourceBuilder.java (the sort, track_scores and search_after keys)
 //   index/mapper/ProvidedIdFieldMapper.java (ColumnarIdFieldType, WrappingIdFieldData)
+//   index/mapper/flattened/FlattenedFieldMapper.java (RootFlattenedFieldType and KeyedFlattenedFieldType
+//     fielddataBuilder: the field data a flattened root or key sorts on)
 //
 // Sorted search. Each shard turns the request's sort into one comparator
 // per sort entry (SortBuilder.buildSort), collects its matching docs in
@@ -720,6 +722,9 @@ enum Source {
         /// binary doc values (BinaryIndexFieldData) and how a document's
         /// blob reads as its values: a ColumNAR keyword, a columnar _id
         split: Option<BinarySplit>,
+        /// a flattened field (its root, or one of its keys): the root's
+        /// name and how the index keeps its doc values
+        flattened: Option<(String, es_data::mapping::FlattenedLayout)>,
     },
 }
 
@@ -986,13 +991,6 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 )));
             }
         }
-        if let Some(fm) = mapping.lookup(&f.field).filter(|fm| matches!(fm.kind, LeafKind::Flattened(_)) && !fm.index && fm.doc_values) {
-            // without root doc values: RootFlattenedFromKeyedFieldData
-            return Err(EsException::not_supported(format!(
-                "sorting on the flattened field [{}] without [index] is not supported yet",
-                fm.full_path
-            )));
-        }
         // a pass-through alias sorts on its field
         let aliases = mapping.passthrough_aliases();
         match mapping.lookup(&f.field).or_else(|| aliases.get(&f.field).copied()) {
@@ -1109,9 +1107,23 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                     fm.columnar_string().map(crate::dsl::columnar_split).or_else(|| fm.binary_ip().map(|_| crate::dsl::ip_split()))
                 }),
             };
+            let flattened = match mapping.flattened_child(&f.field) {
+                Some((root, _)) if flattened_key.is_some() => Some(root),
+                _ => mapping.lookup(&name).filter(|fm| matches!(fm.kind, LeafKind::Flattened(_))),
+            }
+            .and_then(|root| Some((root.full_path.clone(), mapping.flattened_layout(root)?)));
             (
                 SortType::String,
-                Source::Terms { field, max: mode == Mode::Max, missing, constant, key: flattened_key.clone(), uninvert, split },
+                Source::Terms {
+                    field,
+                    max: mode == Mode::Max,
+                    missing,
+                    constant,
+                    key: flattened_key.clone(),
+                    uninvert,
+                    split,
+                    flattened,
+                },
             )
         }
         Kind::Number(_) | Kind::Floating(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => {
@@ -1460,6 +1472,13 @@ impl SortField {
                 Some(v) => LeafData::Numeric(v),
                 None => LeafData::Empty,
             },
+            // a flattened root or key, whichever doc values hold it
+            Source::Terms { field: Some(_), constant: None, flattened: Some((root, layout)), key, .. } => {
+                match crate::flattened_query::ordinals(seg, root, *layout, key.as_deref()).map_err(internal)? {
+                    Some((ords, terms)) => LeafData::Terms(ords, terms),
+                    None => LeafData::Empty,
+                }
+            }
             Source::Terms { field: Some(f), constant: None, split: Some(split), .. } => match split.values_by_doc(seg, f).map_err(internal)? {
                 Some(values) => {
                     let (ords, terms) = binary_ordinals(values);

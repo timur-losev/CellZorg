@@ -243,6 +243,8 @@ pub struct MappedField {
     /// (KeywordFieldType.binaryQueries): how a document's blob reads as
     /// its values
     pub binary_split: Option<BinarySplit>,
+    /// a flattened field: how the index keeps its doc values
+    pub flattened: Option<es_data::mapping::FlattenedLayout>,
     /// TextFieldType.answersTextQueryFromValues: a text field indexing no
     /// terms in a strictly columnar index answers its text queries by
     /// analyzing the values its doc values keep
@@ -273,6 +275,7 @@ impl MappedField {
             similarity: false,
             text_fielddata: None,
             binary_split: None,
+            flattened: None,
             values: None,
             positions_from_values: false,
             match_only_text: false,
@@ -443,6 +446,7 @@ impl FieldTypes<'_> {
                 key: &field[i + 1..],
                 indexed: f.indexed,
                 doc_values: f.doc_values,
+                split: f.flattened.and_then(crate::flattened_query::keyed_split),
             })
         })
     }
@@ -809,6 +813,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
         if let Some(m) = mapping.lookup(path) {
             f.indexed = mapping.indexes_terms_or_points(m);
             f.binary_split = m.columnar_string().map(columnar_split).or_else(|| m.binary_ip().map(|_| ip_split()));
+            f.flattened = mapping.flattened_layout(m);
         }
     }
 }

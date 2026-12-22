@@ -45,6 +45,11 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java (parseCreateField, CustomBinaryDocValuesField)
 //   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldParser.java (parse, parseObject,
 //     parseFieldValue, addField, addNull: mapped sub-fields), FlattenedFieldMapper.java (parseCreateField)
+//   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldParser.java (addField and addNull:
+//     binary doc values, keyed slots, the offsets of preserve_leaf_arrays), FlattenedFieldArrayContext.java
+//     (addToLuceneDocument, encodeKeyedOffsetsArray)
+//   server/src/main/java/org/elasticsearch/index/mapper/MultiValuedBinaryDocValuesField.java
+//     (KeyedArrayOrderInlineNull.recordValue, recordNull, getOrCreate)
 //   server/src/main/java/org/elasticsearch/index/mapper/FallbackPostMapper.java (parseField)
 //   server/src/main/java/org/elasticsearch/index/mapper/RangeFieldMapper.java (parseCreateField, parseRange,
 //     BinaryRangesDocValuesField), RangeType.java (parseFrom, parseTo, createFields)
@@ -284,6 +289,10 @@ struct BinaryDv {
     /// ColumnarBinaryDocValuesField: the slots of a keyword field's
     /// payload (`values` unused)
     payload: Option<ColumnarPayload>,
+    /// MultiValuedBinaryDocValuesField.KeyedArrayOrderInlineNull: a
+    /// flattened field's keyed slots in document order (`key\0value`, or
+    /// `key\0` and true for a null), counted in `count_slot`
+    keyed: Option<Vec<(Vec<u8>, bool)>>,
 }
 
 /// ColumnarBinaryDocValuesField's slots in arrival order (a null None),
@@ -347,6 +356,9 @@ struct Ctx<'a> {
     /// FieldArrayContext: the array offsets each field recorded, in the
     /// order the fields first recorded
     offsets: Vec<OffsetsEntry>,
+    /// FlattenedFieldArrayContext: the offsets of each flattened field
+    /// (preserve_leaf_arrays exact, outside document order) per key
+    flattened_offsets: Vec<(String, std::collections::BTreeMap<String, Offsets>)>,
     /// a multi-field is being parsed (FieldType.isWithinMultiField)
     in_multi_field: bool,
     /// DocumentParserContext.ignoredFieldValues, in capture order
@@ -801,7 +813,9 @@ impl Ctx<'_> {
 
     /// The same with the given ordering.
     fn add_separate_count_value_ordered(&mut self, name: &str, value: Vec<u8>, ordering: ValueOrdering) {
-        if let Some(dv) = self.binary_dv.iter_mut().find(|dv| dv.count_slot.is_some() && self.fields[dv.slot].name == name) {
+        if let Some(dv) =
+            self.binary_dv.iter_mut().find(|dv| dv.count_slot.is_some() && dv.keyed.is_none() && self.fields[dv.slot].name == name)
+        {
             dv.values.push(value);
             return;
         }
@@ -810,7 +824,32 @@ impl Ctx<'_> {
         let mut count = DocField::new(format!("{name}{}", crate::synthetic::COUNT_SUFFIX));
         count.dv_skip_index = true;
         self.fields.push(count);
-        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value], ordering, ranges: None, payload: None });
+        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value], ordering, ranges: None, payload: None, keyed: None });
+    }
+
+    /// KeyedArrayOrderInlineNull.recordValue and recordNull: a slot of the
+    /// keyed field `name` in document order; getOrCreate adds the blob and
+    /// its `.counts` (NumericDocValuesField.indexedField) with the first.
+    fn record_keyed_slot(&mut self, name: &str, slot: Vec<u8>, null: bool) {
+        let fields = &self.fields;
+        if let Some(dv) = self.binary_dv.iter_mut().find(|dv| dv.keyed.is_some() && fields[dv.slot].name == name) {
+            dv.keyed.as_mut().expect("keyed slots").push((slot, null));
+            return;
+        }
+        let at = self.fields.len();
+        self.fields.push(DocField::new(name));
+        let mut count = DocField::new(format!("{name}{}", crate::synthetic::COUNT_SUFFIX));
+        count.dv_skip_index = true;
+        self.fields.push(count);
+        self.binary_dv.push(BinaryDv {
+            slot: at,
+            count_slot: Some(at + 1),
+            values: Vec::new(),
+            ordering: ValueOrdering::Unsorted,
+            ranges: None,
+            payload: None,
+            keyed: Some(vec![(slot, null)]),
+        });
     }
 
     fn add_ignored(&mut self, name: &str) {
@@ -843,6 +882,19 @@ impl Ctx<'_> {
             }
         };
         &mut self.offsets[i].offsets
+    }
+
+    /// FlattenedFieldArrayContext.recordOffset and recordNull: the offsets
+    /// of a key of the flattened field `root`.
+    fn flattened_offsets_of(&mut self, root: &str, key: &str) -> &mut Offsets {
+        let i = match self.flattened_offsets.iter().position(|(r, _)| r == root) {
+            Some(i) => i,
+            None => {
+                self.flattened_offsets.push((root.to_string(), Default::default()));
+                self.flattened_offsets.len() - 1
+            }
+        };
+        self.flattened_offsets[i].1.entry(key.to_string()).or_default()
     }
 
     /// recordOffset (a value, as the field's doc values sort it) or
@@ -897,7 +949,7 @@ impl Ctx<'_> {
             dv.values.push(value);
             return;
         }
-        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value], ordering: ValueOrdering::Sorted, ranges: None, payload: None });
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value], ordering: ValueOrdering::Sorted, ranges: None, payload: None, keyed: None });
         self.fields.push(DocField::new(name));
     }
 
@@ -938,6 +990,7 @@ impl Ctx<'_> {
                     ordering: ValueOrdering::Sorted,
                     ranges: None,
                     payload: Some(ColumnarPayload { slots: Vec::new(), valueless, counts_slot: None }),
+                    keyed: None,
                 });
                 self.fields.push(DocField::new(name));
                 self.binary_dv.len() - 1
@@ -974,6 +1027,7 @@ impl Ctx<'_> {
                     ordering: ValueOrdering::Sorted,
                     ranges: None,
                     payload: Some(ColumnarPayload { slots: Vec::new(), valueless: None, counts_slot: Some(counts_slot) }),
+                    keyed: None,
                 });
                 self.binary_dv.len() - 1
             }
@@ -992,7 +1046,7 @@ impl Ctx<'_> {
             ranges.push(range);
             return;
         }
-        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: Vec::new(), ordering: ValueOrdering::Sorted, ranges: Some((ty, vec![range])), payload: None });
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: Vec::new(), ordering: ValueOrdering::Sorted, ranges: Some((ty, vec![range])), payload: None, keyed: None });
         self.fields.push(DocField::new(name));
     }
 
@@ -1079,6 +1133,7 @@ pub fn parse_request_document(
         array_scope: false,
         no_dots: mapping.root.subobjects_disabled(),
         offsets: Vec::new(),
+        flattened_offsets: Vec::new(),
         in_multi_field: false,
         ignored_source: Vec::new(),
         unsupported: None,
@@ -1147,6 +1202,7 @@ pub fn parse_request_document(
     resolve_contexts(ctx.mapping, &ctx.dynamic, &mut ctx.fields, pending)?;
 
     enforce_required_fields(&mut ctx).map_err(|e| failed_to_parse(&root.end_location(), e))?;
+    process_flattened_offsets(&mut ctx);
     // CustomBinaryDocValuesField.binaryValue, when the document is indexed
     finish_binary_doc_values(&mut ctx.fields, std::mem::take(&mut ctx.binary_dv));
     process_array_offsets(&mut ctx).map_err(|e| failed_to_parse(&root.end_location(), e))?;
@@ -1237,6 +1293,25 @@ fn process_array_offsets(ctx: &mut Ctx) -> Result<(), DocError> {
         }
     }
     Ok(())
+}
+
+/// FlattenedFieldArrayContext.addToLuceneDocument: each key's offsets,
+/// `key\0` then FieldArrayContext.encodeOffsetArray, in the field's
+/// `<name>.offsets` SeparateCount binary doc values (SORTED_UNIQUE); a key
+/// with one value and no null records none (encodeKeyedOffsetsArray).
+fn process_flattened_offsets(ctx: &mut Ctx) {
+    for (root, keys) in std::mem::take(&mut ctx.flattened_offsets) {
+        let name = crate::field_array::offsets_field_name(&root);
+        for (key, mut offsets) in keys {
+            if offsets.current_offset() <= 1 && !offsets.has_nulls() {
+                continue;
+            }
+            let mut value = key.into_bytes();
+            value.push(0);
+            value.extend_from_slice(&offsets.encode());
+            ctx.add_separate_count_value_ordered(&name, value, ValueOrdering::SortedUnique);
+        }
+    }
 }
 
 /// DocumentParserContext.enforceRequiredFields for the root document: a
@@ -1528,6 +1603,12 @@ fn finish_binary_doc_values(fields: &mut Vec<DocField>, binary_dv: Vec<BinaryDv>
         }
         if let Some((ty, ranges)) = &dv.ranges {
             fields[dv.slot].doc_value = Some(DocValue::Binary(crate::range::encode_ranges(*ty, ranges)));
+            continue;
+        }
+        if let Some(slots) = &dv.keyed {
+            let count_slot = dv.count_slot.expect("a keyed field's count");
+            fields[count_slot].doc_value = Some(DocValue::Numeric(slots.len() as i64));
+            fields[dv.slot].doc_value = Some(DocValue::Binary(crate::synthetic::encode_keyed_in_order(slots)));
             continue;
         }
         match dv.count_slot {
@@ -4374,30 +4455,6 @@ fn parse_flattened<'n>(
     if !f.index && !f.doc_values {
         return Ok(());
     }
-    if ctx.mapping.mode.ts_doc_values_format {
-        return Err((
-            DocError::new(
-                "feature_not_supported",
-                format!(
-                    "field [{name}] of type [flattened] in an index that uses the time series doc values format (binary doc values) is not supported yet"
-                ),
-            ),
-            node,
-        ));
-    }
-    // preserve_leaf_arrays: exact (its default when the index keeps arrays
-    // in synthetic source) records each key's array offsets in a
-    // <name>.offsets binary doc value (FlattenedFieldArrayContext)
-    let exact = fl.preserve_leaf_arrays_exact.unwrap_or(ctx.mapping.source.keep != crate::mapping::SourceKeepMode::None);
-    if exact && f.doc_values {
-        return Err((
-            DocError::new(
-                "feature_not_supported",
-                format!("field [{name}] of type [flattened] with [preserve_leaf_arrays] [exact] is not supported yet"),
-            ),
-            node,
-        ));
-    }
     // FlattenedFieldParser.parse: ensureExpectedToken(START_OBJECT)
     let JVal::Obj(entries) = &node.val else {
         return Err((
@@ -4465,7 +4522,18 @@ fn flatten_value<'n>(
                 return parse_mapped_sub_field(ctx, sub, node).map_err(at);
             }
             match &fl.null_value {
-                Some(v) => add_flattened_value(ctx, f, fl, &key, v).map_err(at),
+                Some(v) => add_flattened_value(ctx, f, &key, v).map_err(at),
+                // a null slot with its key, in document order
+                None if ctx.mapping.flattened_layout(f).is_some_and(|l| l.array_order) => {
+                    let keyed_name = format!("{}{FLATTENED_KEYED_SUFFIX}", f.full_path);
+                    ctx.record_keyed_slot(&keyed_name, format!("{key}\0").into_bytes(), true);
+                    Ok(())
+                }
+                // preserve_leaf_arrays exact: a null slot of the key
+                None if ctx.mapping.flattened_layout(f).is_some_and(|l| l.exact) => {
+                    ctx.flattened_offsets_of(&f.full_path, &key).record_null();
+                    Ok(())
+                }
                 None => Ok(()),
             }
         }
@@ -4474,7 +4542,7 @@ fn flatten_value<'n>(
             if let Some(sub) = fl.mapped_sub_field(&f.full_path, &key) {
                 return parse_mapped_sub_field(ctx, sub, node).map_err(at);
             }
-            add_flattened_value(ctx, f, fl, &key, &text_of(node).map_err(at)?).map_err(at)
+            add_flattened_value(ctx, f, &key, &text_of(node).map_err(at)?).map_err(at)
         }
     }
 }
@@ -4504,56 +4572,93 @@ fn flattened_key(path: &[String], name: &str) -> Result<String, DocError> {
     Ok(key)
 }
 
-/// FlattenedFieldParser.addField, standard doc values: the value under the
-/// field's name and `key\0value` under `<name>._keyed`, both indexed as
-/// StringFields (docs, no norms) and kept in sorted-set doc values; a
-/// value longer than ignore_above is only kept (as its keyed form) for
-/// synthetic source.
+/// FlattenedFieldParser.addField: the value under the field's name and
+/// `key\0value` under `<name>._keyed`, both indexed as StringFields (docs,
+/// no norms) when the field indexes terms, and kept in doc values: sorted
+/// sets, or (usesBinaryDocValues) SeparateCount binary doc values of the
+/// sorted unique values, the keyed ones as KeyedArrayOrderInlineNull slots
+/// in a strictly columnar index; the root's only with its terms
+/// (hasRootDocValues). A value longer than ignore_above is only kept (as
+/// its keyed form) for synthetic source.
 fn add_flattened_value(
     ctx: &mut Ctx,
     f: &FieldMapping,
-    fl: &crate::mapping::Flattened,
     key: &str,
     value: &str,
 ) -> Result<(), DocError> {
+    let layout = ctx.mapping.flattened_layout(f).expect("a flattened field");
     let root = f.full_path.as_str();
     let keyed_name = format!("{root}{FLATTENED_KEYED_SUFFIX}");
     let mut keyed = Vec::with_capacity(key.len() + 1 + value.len());
     keyed.extend_from_slice(key.as_bytes());
     keyed.push(0);
     keyed.extend_from_slice(value.as_bytes());
-    if fl.ignore_above.is_some_and(|limit| value.encode_utf16().count() > limit) {
+    if layout.ignore_above.is_some_and(|limit| value.encode_utf16().count() > limit) {
         if ctx.synthetic {
-            let mut copy = DocField::new(format!("{root}{FLATTENED_KEYED_IGNORED_SUFFIX}"));
-            copy.stored = Some(StoredW::Bin(keyed));
-            ctx.fields.push(copy);
+            // (the slot it takes in the key's array, outside document order)
+            if layout.exact && !layout.array_order {
+                ctx.flattened_offsets_of(root, key).record_offset(OffsetKey::Bytes(value.as_bytes().to_vec()));
+            }
+            let name = format!("{root}{FLATTENED_KEYED_IGNORED_SUFFIX}");
+            if layout.ignored_binary {
+                // SORTED where the slots keep duplicates, else SORTED_UNIQUE
+                let ordering = if layout.array_order { ValueOrdering::Sorted } else { ValueOrdering::SortedUnique };
+                ctx.add_separate_count_value_ordered(&name, keyed, ordering);
+            } else {
+                let mut copy = DocField::new(name);
+                copy.stored = Some(StoredW::Bin(keyed));
+                ctx.fields.push(copy);
+            }
         }
         return Ok(());
     }
-    // the keyed term within IndexWriter.MAX_TERM_LENGTH
-    if keyed.len() > MAX_TERM_LENGTH {
+    // the keyed value within IndexWriter.MAX_TERM_LENGTH, or the
+    // non-indexed limit (IndexSettings.maxValueLength)
+    let limit = layout.max_keyed_value_length;
+    if keyed.len() > limit {
         let shown: String = key.chars().take(50).collect();
         return Err(DocError::iae(format!(
-            "Flattened field [{root}] contains a field whose keyed encoding is longer than the allowed max length of {MAX_TERM_LENGTH} bytes. Key length: {}, value length: {} for key starting with [{shown}]",
+            "Flattened field [{root}] contains a field whose keyed encoding is longer than the allowed max length of {limit} bytes. Key length: {}, value length: {} for key starting with [{shown}]",
             key.encode_utf16().count(),
             value.encode_utf16().count()
         )));
     }
-    // the root's doc values only with its terms (hasRootDocValues)
-    for (name, bytes, doc_values) in
-        [(root.to_string(), value.as_bytes().to_vec(), f.doc_values && f.index), (keyed_name, keyed, f.doc_values)]
-    {
-        if !f.index && !doc_values {
-            continue;
+    // preserve_leaf_arrays exact, outside document order: the value's
+    // slot in its key's array
+    if f.doc_values && layout.exact && !layout.array_order {
+        ctx.flattened_offsets_of(root, key).record_offset(OffsetKey::Bytes(value.as_bytes().to_vec()));
+    }
+    if !layout.binary || !f.doc_values {
+        for (name, bytes, doc_values) in
+            [(root.to_string(), value.as_bytes().to_vec(), f.doc_values && layout.root_doc_values), (keyed_name, keyed, f.doc_values)]
+        {
+            if !f.index && !doc_values {
+                continue;
+            }
+            let mut field = DocField::new(name);
+            if f.index {
+                field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(bytes.clone())));
+            }
+            if doc_values {
+                field.doc_value = Some(DocValue::SortedSet(bytes));
+            }
+            ctx.fields.push(field);
         }
-        let mut field = DocField::new(name);
-        if f.index {
-            field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(bytes.clone())));
+        return Ok(());
+    }
+    if f.index {
+        for (name, bytes) in [(root.to_string(), value.as_bytes().to_vec()), (keyed_name.clone(), keyed.clone())] {
+            let mut field = DocField::new(name);
+            field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(bytes)));
+            ctx.fields.push(field);
         }
-        if doc_values {
-            field.doc_value = Some(DocValue::SortedSet(bytes));
-        }
-        ctx.fields.push(field);
+    }
+    if layout.root_doc_values {
+        ctx.add_separate_count_value_ordered(root, value.as_bytes().to_vec(), ValueOrdering::SortedUnique);
+    }
+    match layout.array_order {
+        true => ctx.record_keyed_slot(&keyed_name, keyed, false),
+        false => ctx.add_separate_count_value_ordered(&keyed_name, keyed, ValueOrdering::SortedUnique),
     }
     Ok(())
 }
@@ -5940,6 +6045,68 @@ mod tests {
             })
             .collect();
         assert_eq!(field_names, vec![b"nd".to_vec()]);
+    }
+
+    #[test]
+    fn flattened_binary_doc_values() {
+        let bin = |p: &ParsedDocument, name: &str| {
+            p.fields.iter().find_map(|f| match &f.doc_value {
+                Some(DocValue::Binary(b)) if f.name == name => Some(b.clone()),
+                _ => None,
+            })
+        };
+        let num = |p: &ParsedDocument, name: &str| {
+            p.fields.iter().find_map(|f| match &f.doc_value {
+                Some(DocValue::Numeric(n)) if f.name == name => Some(*n),
+                _ => None,
+            })
+        };
+        let synthesize = |m: &Mapping, p: &ParsedDocument| {
+            let source = crate::synthetic::SyntheticSource::new(m)
+                .unwrap()
+                .synthesize(&crate::synthetic::DocView::from_fields(&p.fields))
+                .unwrap();
+            String::from_utf8(source).unwrap()
+        };
+        // the time series doc values format: SeparateCount values, sorted
+        // and unique, the root's with its terms
+        let mut m = mapping(json!({"properties": {"f": {"type": "flattened", "ignore_above": 4}}}));
+        m.mode.ts_doc_values_format = true;
+        m.source.mode = crate::mapping::SourceMode::Synthetic;
+        let layout = m.flattened_layout(m.lookup("f").unwrap()).unwrap();
+        assert!(layout.binary && !layout.array_order && layout.root_doc_values);
+        let parsed = parse_document(&m, "1", br#"{"f": {"b": ["y", "x", "y", "toolong"], "a": "z"}}"#, &SEQ).unwrap();
+        assert_eq!(bin(&parsed, "f._keyed").as_deref(), Some(&b"\x03a\0z\x03b\0x\x03b\0y"[..]));
+        assert_eq!(num(&parsed, "f._keyed.counts"), Some(3));
+        assert_eq!(bin(&parsed, "f").as_deref(), Some(&b"\x01x\x01y\x01z"[..]));
+        // ignore_above's copies in binary doc values too
+        assert_eq!(bin(&parsed, "f._keyed._ignored").as_deref(), Some(&b"b\0toolong"[..]));
+        assert_eq!(synthesize(&m, &parsed), r#"{"f":{"a":"z","b":["toolong","x","y"]}}"#);
+        // preserve_leaf_arrays exact (synthetic_source_keep arrays): each
+        // key's offsets put its sorted values back in document order
+        let mut m = mapping(json!({"properties": {"f": {"type": "flattened", "ignore_above": 4}}}));
+        m.mode.ts_doc_values_format = true;
+        m.source.mode = crate::mapping::SourceMode::Synthetic;
+        m.source.keep = crate::mapping::SourceKeepMode::Arrays;
+        let parsed = parse_document(&m, "1", br#"{"f": {"b": ["y", null, "toolong", "x", "y"], "a": "z", "n": [null]}}"#, &SEQ).unwrap();
+        assert_eq!(num(&parsed, "f.offsets.counts"), Some(2));
+        assert_eq!(synthesize(&m, &parsed), r#"{"f":{"a":"z","b":["y",null,"toolong","x","y"],"n":null}}"#);
+        // a strictly columnar index: no terms by default, the keyed values
+        // as slots in document order, nulls kept; ignore_above inert
+        let mut m = columnar_mapping(json!({"properties": {"f": {"type": "flattened", "ignore_above": 1}}}));
+        m.mode.ts_doc_values_format = true;
+        let f = m.lookup("f").unwrap();
+        assert!(!f.index);
+        let layout = m.flattened_layout(f).unwrap();
+        assert!(layout.array_order && !layout.root_doc_values && layout.ignore_above.is_none());
+        let parsed = parse_document(&m, "1", br#"{"f": {"b": ["y", null, "y"], "a": "zz"}}"#, &SEQ).unwrap();
+        assert_eq!(bin(&parsed, "f._keyed").as_deref(), Some(&b"\x02b\0y\x00b\0\x02b\0y\x03a\0zz"[..]));
+        assert_eq!(num(&parsed, "f._keyed.counts"), Some(4));
+        assert!(parsed.fields.iter().all(|f| f.name != "f" && (f.invert.is_none() || !f.name.starts_with("f."))));
+        assert_eq!(synthesize(&m, &parsed), r#"{"f":{"a":"zz","b":["y",null,"y"]}}"#);
+        // the non-indexed limit holds the keyed value
+        let e = parse_document(&m, "1", br#"{"f": {"key": "value"}}"#, &SEQ).unwrap_err();
+        assert!(format!("{e:?}").contains("allowed max length of 8 bytes"), "{e:?}");
     }
 
     #[test]

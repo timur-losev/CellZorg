@@ -14,6 +14,8 @@
 //   server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedOrdinalsIndexFieldData.java (sortField)
 //   server/src/main/java/org/elasticsearch/index/fielddata/plain/BytesBinaryIndexFieldData.java (indexSort)
 //   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java (IpFieldType.binaryFormat)
+//   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java
+//     (RootFlattenedFieldType.fielddataBuilder: BytesBinaryIndexFieldData)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (fielddataBuilder)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentMapper.java (validate: nested)
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java (setParentField)
@@ -385,6 +387,12 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
             LeafKind::Flattened(_) if !ft.index => {
                 return Err(EsException::not_supported(format!(
                     "sorting an index on field [{field}] of type [flattened] without [index] is not supported yet"
+                )))
+            }
+            // BytesBinaryIndexFieldData of the root's binary doc values
+            LeafKind::Flattened(_) if mapping.flattened_layout(ft).is_some_and(|l| l.binary) => {
+                return Err(EsException::not_supported(format!(
+                    "sorting an index on field [{field}] of type [flattened] with binary doc values is not supported yet"
                 )))
             }
             // BytesBinaryIndexFieldData.indexSort (sortFieldForFormat):

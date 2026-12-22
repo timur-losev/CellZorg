@@ -16,6 +16,8 @@
 //   index/mapper/{DocValueFetcher,FieldTypeLookup}.java, search/DocValueFormat.java
 //   search/SearchHit.java (setDocumentField, addDocumentFields), common/io/stream/StreamInput.java
 //   index/mapper/TsidExtractingIdFieldMapper.java (the _id field type's fielddataBuilder)
+//   index/mapper/flattened/FlattenedFieldMapper.java (RootFlattenedFieldType.fielddataBuilder:
+//     RootFlattenedFromKeyedFieldData)
 //   index/fielddata/plain/SortedNumericIndexFieldData.java (NanoSecondFieldData.getFormattedValues)
 //   index/mapper/{TimeSeriesIdFieldMapper,TimeSeriesRoutingHashFieldMapper}.java (docValueFormat,
 //     fielddataBuilder), search/DocValueFormat.java (TimeSeriesIdDocValueFormat)
@@ -216,9 +218,10 @@ enum DocValue {
     Tsid(String),
     /// the SORTED _ts_routing_hash (its Uid-decoded text)
     RoutingHash(String),
-    /// KeyedFlattenedFieldData: the SORTED_SET values of a flattened
-    /// field's keyed field under one key (`key\0`), the key stripped
-    Keyed { field: String, prefix: Vec<u8> },
+    /// a flattened field's values (flattened_query::ordinals): the
+    /// root's (`key` None), or its keyed values under one key, the key
+    /// stripped (KeyedFlattenedFieldData)
+    Flattened { root: String, layout: es_data::mapping::FlattenedLayout, key: Option<String> },
     /// RangeFormattedDocValues: the ranges of a range field's BINARY doc
     /// value, each Range.toDocValueMap (a date_range's bounds printed by
     /// DocValueFormat.DateTime in milliseconds at UTC)
@@ -319,7 +322,7 @@ impl DocFieldsPlan {
             // shown under the alias
             let read = aliases.get(&f.field).map_or(f.field.as_str(), |fm| fm.full_path.as_str());
             let fetcher = match mapping.flattened_child(read) {
-                Some((root, key)) => keyed_doc_values(root, key, f.format.as_deref())?,
+                Some((root, key)) => keyed_doc_values(mapping, root, key, f.format.as_deref())?,
                 None => doc_value_fetcher(mapping, index, read, f.format.as_deref())?,
             };
             plan.doc_values.push((f.field.clone(), fetcher));
@@ -346,12 +349,12 @@ impl DocFieldsPlan {
                         };
                         LeafColumn::Terms(Some((data.ords.clone(), data.terms.clone())))
                     }
-                    DocValue::Terms { field, .. }
-                    | DocValue::Tsid(field)
-                    | DocValue::RoutingHash(field)
-                    | DocValue::Keyed { field, .. } => {
+                    DocValue::Terms { field, .. } | DocValue::Tsid(field) | DocValue::RoutingHash(field) => {
                         LeafColumn::Terms(seg.ordinal_dv_by_doc(field).map_err(internal)?)
                     }
+                    DocValue::Flattened { root, layout, key } => LeafColumn::Terms(
+                        crate::flattened_query::ordinals(seg, root, *layout, key.as_deref()).map_err(internal)?,
+                    ),
                     DocValue::Long(field) | DocValue::Floating(field, _) | DocValue::Boolean(field) | DocValue::Date { field, .. } => {
                         LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
                     }
@@ -611,14 +614,16 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         LeafKind::Range { ty, .. } => DocValue::Range { field, ty: *ty, printer: date_printer },
         // the root's own doc values, written when it indexes terms
         // (hasRootDocValues); else RootFlattenedFromKeyedFieldData
-        LeafKind::Flattened(_) if fm.index => DocValue::Terms { field, ip: false },
+        LeafKind::Flattened(_) => {
+            DocValue::Flattened { root: field, layout: mapping.flattened_layout(fm).expect("a flattened field"), key: None }
+        }
         _ => return Err(unsupported()),
     })
 }
 
 /// KeyedFlattenedFieldType.docValueFormat and fielddataBuilder (the
 /// field type's name is the keyed field's).
-fn keyed_doc_values(root: &FieldMapping, key: &str, format: Option<&str>) -> Result<DocValue, EsException> {
+fn keyed_doc_values(mapping: &Mapping, root: &FieldMapping, key: &str, format: Option<&str>) -> Result<DocValue, EsException> {
     let field = format!("{}{}", root.full_path, crate::flattened_query::KEYED_FIELD_SUFFIX);
     if format.is_some() {
         return Err(EsException::illegal_argument(format!("Field [{field}] of type [flattened] does not support custom formats")));
@@ -628,7 +633,8 @@ fn keyed_doc_values(root: &FieldMapping, key: &str, format: Option<&str>) -> Res
             "Can't load fielddata on [{field}] because fielddata is unsupported on fields of type [flattened]. Use doc values instead."
         )));
     }
-    Ok(DocValue::Keyed { field, prefix: format!("{key}\0").into_bytes() })
+    let layout = mapping.flattened_layout(root).expect("a flattened field");
+    Ok(DocValue::Flattened { root: root.full_path.clone(), layout, key: Some(key.to_string()) })
 }
 
 impl DocValue {
@@ -649,10 +655,9 @@ impl DocValue {
                 .iter()
                 .map(|&o| Fetched::Str(es_codec::uid::decode_id(&terms[o as usize])))
                 .collect(),
-            (DocValue::Keyed { prefix, .. }, LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
+            (DocValue::Flattened { .. }, LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
                 .iter()
-                .filter_map(|&o| terms[o as usize].strip_prefix(prefix.as_slice()))
-                .map(|v| Fetched::Str(String::from_utf8_lossy(v).into_owned()))
+                .map(|&o| Fetched::Str(String::from_utf8_lossy(&terms[o as usize]).into_owned()))
                 .collect(),
             (DocValue::TextFieldData { .. }, LeafColumn::Terms(Some((ords, terms)))) => ords[doc]
                 .iter()

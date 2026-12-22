@@ -54,6 +54,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/ParseFieldLimits.java (nested fields limit)
 //   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (Builder parameters, build,
 //     parseProperties and ALLOWED_SUB_FIELD_TYPES, iterator, getTotalFieldsCount)
+//   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (usesBinaryDocValues,
+//     hasRootDocValues, usesArrayOrderBinaryDocValues, preserve_leaf_arrays' default, the indexed default,
+//     maxKeyedValueLength), Mapper.java (IgnoreAbove.limit), index/IndexSettings.java (maxValueLength)
 //   (FieldMapper.java also: Parameter.indexParam, useTimeSeriesDocValuesSkippers; the number, date and
 //     geo_point mappers' index defaults and indexType(): the index-mode dependent parts)
 //
@@ -277,6 +280,29 @@ pub struct Flattened {
     /// passthrough as given (an object with a priority), and that
     /// priority: a passthrough source when non-negative
     pub passthrough: Option<(serde_json::Map<String, Value>, i32)>,
+}
+
+/// How a flattened field keeps its doc values (Mapping.flattened_layout).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlattenedLayout {
+    /// usesBinaryDocValues: SeparateCount binary doc values (SORTED_UNIQUE)
+    /// rather than SORTED_SET ones
+    pub binary: bool,
+    /// usesArrayOrderBinaryDocValues: the keyed values are
+    /// KeyedArrayOrderInlineNull slots in document order, nulls included
+    pub array_order: bool,
+    /// hasRootDocValues: the root field keeps doc values of its own; else
+    /// its values are read from the keyed ones (RootFlattenedFromKeyedFieldData)
+    pub root_doc_values: bool,
+    /// preserve_leaf_arrays in force is exact
+    pub exact: bool,
+    /// storeIgnoredFieldsInBinaryDocValues: the keyed values ignore_above
+    /// drops are kept in binary doc values rather than stored fields
+    pub ignored_binary: bool,
+    /// IgnoreAbove.limit (None: no limit)
+    pub ignore_above: Option<usize>,
+    /// the longest keyed value (bytes) a document may hold
+    pub max_keyed_value_length: usize,
 }
 
 impl Flattened {
@@ -1674,8 +1700,49 @@ impl Mapping {
                 }
             }
             LeafKind::GeoPoint { .. } => !(time_series && f.time_series_metric == Some("position")),
+            // FlattenedFieldMapper.Builder: indexed unless the index
+            // disables it by default
+            LeafKind::Flattened(_) => !disabled,
             _ => true,
         }
+    }
+
+    /// FlattenedFieldMapper.Builder.build: how a flattened field keeps its
+    /// doc values in this index (None for another field).
+    pub fn flattened_layout(&self, f: &FieldMapping) -> Option<FlattenedLayout> {
+        let LeafKind::Flattened(fl) = &f.kind else {
+            return None;
+        };
+        let strict_columnar = self.mode.columnar.is_some();
+        // usesBinaryDocValues: the index created on or after
+        // FLATTENED_FIELD_TSDB_CODEC_USE_BINARY_DOC_VALUES (as every index
+        // here is) with the time series doc values format
+        let binary = self.mode.ts_doc_values_format;
+        // preserve_leaf_arrays: exact by default where the index keeps
+        // arrays in synthetic source, and in a strictly columnar index
+        let exact = fl.preserve_leaf_arrays_exact.unwrap_or(self.source.keep != SourceKeepMode::None || strict_columnar);
+        Some(FlattenedLayout {
+            binary,
+            array_order: binary && strict_columnar && exact,
+            // hasRootDocValues: the index predates
+            // FLATTENED_FIELD_NO_ROOT_DOC_VALUES (none here), or the field
+            // indexes terms
+            root_doc_values: f.index,
+            exact,
+            // usesBinaryDocValuesForIgnoredFields: on or after
+            // STORE_IGNORED_FLATTENED_FIELDS_IN_BINARY_DOC_VALUES with the
+            // time series doc values format
+            ignored_binary: binary,
+            // IgnoreAbove.isNoOp: a strictly columnar index drops no value
+            ignore_above: fl.ignore_above.filter(|_| !strict_columnar),
+            // IndexSettings.maxValueLength: a keyed value without terms in
+            // binary doc values of a strictly columnar index is held to
+            // the non-indexed limit, else to IndexWriter.MAX_TERM_LENGTH
+            max_keyed_value_length: match self.mode.columnar {
+                Some(c) if !f.index && binary => c.non_indexed_max_value_length as usize,
+                _ => MAX_TERM_LENGTH,
+            },
+        })
     }
 
     /// TextFieldMapper's `norms` default: off in the columnar index modes
@@ -3177,7 +3244,7 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
 /// The field types a strictly columnar index maps here: those whose
 /// columns are written as Elasticsearch writes them.
 const COLUMNAR_LEAF_TYPES: &[&str] =
-    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text"];
+    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened"];
 
 /// A field of type `ty` in a strictly columnar index: the other types'
 /// columns (payloads, failure columns) are not written here yet.

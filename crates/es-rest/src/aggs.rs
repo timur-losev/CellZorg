@@ -15,6 +15,8 @@
 //     aggregations/support/ValuesSource.java (WithOrdinals.globalMaxOrd)
 // and server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (TextFieldType.fielddataBuilder)
 // and server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java (ColumnarIdFieldType, WrappingIdFieldData)
+// and server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (fielddataBuilder of the
+//   root and key field types: BinaryKeyedFlattenedFieldData, RootFlattenedFromKeyedFieldData)
 //   aggregations/{InternalAggregation,InternalAggregations,AggregatorsReducer,
 //     TopBucketBuilder}.java
 //   aggregations/metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,
@@ -1069,14 +1071,6 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         }
         _ => None,
     };
-    // a flattened root without terms has no doc values of its own: its
-    // values are the keyed field's, keys stripped (RootFlattenedFromKeyedFieldData)
-    if types.mapped(&spec.field).is_some_and(|m| m.type_name == "flattened" && !m.indexed && m.doc_values) {
-        return Err(unsupported(format!(
-            "aggregations on the flattened field [{}] without [index] are not supported yet",
-            spec.field
-        )));
-    }
     // (MappedFieldType.failIfNoDocValues for keyword, ip, numeric and date
     // fields, and for a key of a flattened field: named <root>._keyed)
     if let Some(k) = types.flattened_key(&spec.field).filter(|k| !k.doc_values) {
@@ -1338,7 +1332,15 @@ fn load_global_ordinals(
             }
             _ => false,
         };
-        if global_ordinals {
+        // BinaryKeyedFlattenedFieldData, BytesBinaryIndexFieldData and
+        // RootFlattenedFromKeyedFieldData are no ordinals field data: a
+        // flattened field read from binary doc values, or a root without
+        // doc values of its own, builds no global ordinals
+        let root = types.flattened_key(&spec.field).map_or(spec.field.as_str(), |k| k.root);
+        let ordinal_less = types.mapped(root).and_then(|m| m.flattened).is_some_and(|l| {
+            l.binary || (!l.root_doc_values && types.flattened_key(&spec.field).is_none())
+        });
+        if global_ordinals && !ordinal_less {
             let field = match types.flattened_key(&spec.field) {
                 Some(k) => format!("{}{}", k.root, crate::flattened_query::KEYED_FIELD_SUFFIX),
                 None => spec.field.clone(),
@@ -1433,12 +1435,15 @@ fn ordinals_of(
     types: &FieldTypes,
 ) -> Result<Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, DslError> {
     match types.flattened_key(field) {
-        Some(k) => {
-            let keyed = format!("{}{}", k.root, crate::flattened_query::KEYED_FIELD_SUFFIX);
-            Ok(leaf.seg.ordinal_dv_by_doc(&keyed).map_err(internal)?.map(|(ords, terms)| {
-                crate::flattened_query::key_filtered_ordinals(ords, terms, k.key)
-            }))
-        }
+        Some(k) => match types.mapped(k.root).and_then(|m| m.flattened) {
+            Some(layout) => crate::flattened_query::ordinals(&leaf.seg, k.root, layout, Some(k.key)).map_err(internal),
+            None => {
+                let keyed = format!("{}{}", k.root, crate::flattened_query::KEYED_FIELD_SUFFIX);
+                Ok(leaf.seg.ordinal_dv_by_doc(&keyed).map_err(internal)?.map(|(ords, terms)| {
+                    crate::flattened_query::key_filtered_ordinals(ords, terms, k.key)
+                }))
+            }
+        },
         None => segment_ordinals(&leaf.seg, field, types).map_err(internal),
     }
 }
@@ -1452,6 +1457,10 @@ fn segment_ordinals(
     field: &str,
     types: &FieldTypes,
 ) -> Result<Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, core_codec_lucene::reader::BoxErr> {
+    // a flattened root (FlattenedFieldMapper.RootFlattenedFieldType.fielddataBuilder)
+    if let Some(layout) = types.mapped(field).and_then(|m| m.flattened) {
+        return crate::flattened_query::ordinals(seg, field, layout, None);
+    }
     let split = match field {
         "_id" if types.columnar_id() => Some(crate::dsl::columnar_id_split()),
         _ => types.mapped(field).and_then(|m| m.binary_split),

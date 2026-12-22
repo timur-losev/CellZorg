@@ -9,6 +9,12 @@
 //   index/mapper/flattened/FlattenedFieldParser.java (createKeyedValue)
 //   index/mapper/flattened/KeyedFlattenedLeafFieldData.java (getKeyFilteredSortedSetDocValues:
 //     a key's values for sorting and aggregations)
+//   index/mapper/flattened/BinaryKeyedFlattenedLeafFieldData.java, RootFlattenedFromKeyedFieldData.java
+//     (KeyStrippingDeduplicatingDocValues: the root's values read from the keyed ones)
+//   index/fielddata/KeyFilteredSortingArrayOrderBinaryDocValues.java (forKey and allKeys)
+//   lucene/queries/{KeyedArrayOrderInlineNullTermQuery,KeyedArrayOrderInlineNullPrefixQuery,
+//     KeyedArrayOrderInlineNullAutomatonQuery,ScanningBinaryDocValuesTermQuery,
+//     ScanningBinaryDocValuesPrefixQuery}.java (the keyed queries over binary doc values)
 //   index/mapper/{StringFieldType,TermBasedFieldType,MappedFieldType}.java (rangeQuery,
 //     prefixQuery, termQuery, termsQuery, failIfNotIndexed,
 //     failIfNotIndexedNorDocValuesFallback)
@@ -20,16 +26,19 @@
 // the keyed field, its bounds and patterns confined to that key's slice of
 // the terms. A field with doc values only (`index: false`) answers term,
 // exists, prefix and case-insensitive term queries from the keyed field's
-// SORTED_SET doc values.
+// doc values: SORTED_SET ones, or the binary doc values of an index using
+// the time series doc values format (SeparateCount values, or the
+// KeyedArrayOrderInlineNull slots of a strictly columnar index, a null
+// slot matching nothing).
 //
-// Not modeled: search.allow_expensive_queries (always true here); the
-// binary doc values of time_series and logsdb indices (refused when the
-// documents are indexed).
+// Not modeled: search.allow_expensive_queries (always true here).
 
 use std::sync::Arc;
 
 use core_codec_lucene::automaton::{self as ops, Automaton, DEFAULT_DETERMINIZE_WORK_LIMIT};
-use core_codec_lucene::search::{DvMatcher, Query};
+use core_codec_lucene::reader::{BoxErr, SegmentHandle};
+use core_codec_lucene::search::{BinarySplit, DvMatcher, Query};
+use es_data::mapping::FlattenedLayout;
 
 use crate::dsl::DslError;
 use crate::multi_term::failed;
@@ -65,6 +74,73 @@ pub(crate) struct KeyedField<'a> {
     /// the root indexes terms (`index`)
     pub indexed: bool,
     pub doc_values: bool,
+    /// how the keyed field's binary doc values read as its keyed values
+    /// (None: SORTED_SET doc values)
+    pub split: Option<BinarySplit>,
+}
+
+/// How a flattened field's keyed binary doc values read as its keyed
+/// values: SeparateCount values, or KeyedArrayOrderInlineNull slots in
+/// document order (a null slot None); None for SORTED_SET doc values.
+pub(crate) fn keyed_split(layout: FlattenedLayout) -> Option<BinarySplit> {
+    match (layout.binary, layout.array_order) {
+        (false, _) => None,
+        (true, false) => Some(crate::dsl::separate_count_split()),
+        (true, true) => Some(BinarySplit(|blob, _| es_data::synthetic::keyed_in_order_values(blob), false)),
+    }
+}
+
+/// The doc values of a flattened field in a segment, each document's
+/// distinct values as ordinals into the segment's sorted values: the
+/// root's (`key` None) or one key's (its keyed values under the key, the
+/// key stripped: KeyedFlattenedLeafFieldData,
+/// KeyFilteredSortingArrayOrderBinaryDocValues.forKey). The root reads its
+/// own doc values where it keeps them (hasRootDocValues: SORTED_SET, or
+/// SeparateCount values), else every keyed value with its key stripped
+/// (RootFlattenedFromKeyedFieldData). None when the segment has no such
+/// field.
+#[allow(clippy::type_complexity)]
+pub(crate) fn ordinals(
+    seg: &SegmentHandle,
+    root: &str,
+    layout: FlattenedLayout,
+    key: Option<&str>,
+) -> Result<Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, BoxErr> {
+    if key.is_none() && layout.root_doc_values {
+        return match layout.binary {
+            false => seg.ordinal_dv_by_doc(root),
+            true => Ok(crate::dsl::separate_count_split().values_by_doc(seg, root)?.map(crate::sort::binary_ordinals)),
+        };
+    }
+    let keyed = format!("{root}{KEYED_FIELD_SUFFIX}");
+    let docs: Vec<Vec<Option<Vec<u8>>>> = match keyed_split(layout) {
+        Some(split) => match split.values_by_doc(seg, &keyed)? {
+            Some(docs) => docs,
+            None => return Ok(None),
+        },
+        None => match seg.ordinal_dv_by_doc(&keyed)? {
+            Some((ords, terms)) => match key {
+                Some(key) => return Ok(Some(key_filtered_ordinals(ords, terms, key))),
+                None => ords.iter().map(|doc| doc.iter().map(|&o| Some(terms[o as usize].clone())).collect()).collect(),
+            },
+            None => return Ok(None),
+        },
+    };
+    let stripped = docs
+        .into_iter()
+        .map(|values| values.into_iter().map(|v| v.and_then(|kv| strip_key(&kv, key))).collect())
+        .collect();
+    Ok(Some(crate::sort::binary_ordinals(stripped)))
+}
+
+/// The value of a keyed value (`key\0value`) under `key` (any key when
+/// None).
+fn strip_key(kv: &[u8], key: Option<&str>) -> Option<Vec<u8>> {
+    let at = kv.iter().position(|&b| b == 0)?;
+    match key {
+        Some(k) if kv[..at] != *k.as_bytes() => None,
+        _ => Some(kv[at + 1..].to_vec()),
+    }
 }
 
 /// FlattenedFieldParser.createKeyedValue
@@ -98,6 +174,15 @@ impl KeyedField<'_> {
         !self.indexed && self.doc_values
     }
 
+    /// A query over the keyed field's doc values: SORTED_SET ones, or the
+    /// binary doc values each blob of which `split` reads
+    fn doc_values_query(&self, matcher: DvMatcher) -> Query {
+        match self.split {
+            Some(split) => Query::BinaryDocValues { field: self.name(), matcher, split },
+            None => Query::DocValues { field: self.name(), matcher },
+        }
+    }
+
     /// MappedFieldType.failIfNotIndexed
     fn fail_if_not_indexed(&self) -> Result<(), DslError> {
         if self.indexed {
@@ -115,7 +200,7 @@ impl KeyedField<'_> {
     pub fn term(&self, value: &str) -> Result<Query, DslError> {
         let term = self.indexed_value_for_search(value);
         if self.only_doc_values() {
-            return Ok(Query::DocValues { field: self.name(), matcher: DvMatcher::Terms(vec![term]) });
+            return Ok(self.doc_values_query(DvMatcher::Terms(vec![term])));
         }
         self.fail_if_not_indexed()?;
         Ok(Query::Term { field: self.name(), term })
@@ -126,7 +211,7 @@ impl KeyedField<'_> {
     pub fn terms(&self, values: &[String]) -> Result<Query, DslError> {
         let terms: Vec<Vec<u8>> = values.iter().map(|v| self.indexed_value_for_search(v)).collect();
         if self.only_doc_values() {
-            return Ok(Query::DocValues { field: self.name(), matcher: DvMatcher::Terms(terms) });
+            return Ok(self.doc_values_query(DvMatcher::Terms(terms)));
         }
         self.fail_if_not_indexed()?;
         Ok(Query::TermSet { field: self.name(), terms })
@@ -136,7 +221,10 @@ impl KeyedField<'_> {
     pub fn exists(&self) -> Query {
         let prefix = ops::prefix_automaton(keyed_value(self.key, "").as_bytes());
         // a doc values range over [key\0, key\1) holds the same values
-        automaton_query(self.name(), prefix, self.only_doc_values(), true)
+        if self.only_doc_values() {
+            return self.doc_values_query(DvMatcher::Automaton { automaton: Arc::new(prefix), binary: true });
+        }
+        automaton_query(self.name(), prefix, false, true)
     }
 
     /// rangeQuery: both bounds open is refused (RangeQueryBuilder makes an
@@ -204,7 +292,10 @@ impl KeyedField<'_> {
         let key: Vec<i32> = keyed_value(self.key, "").chars().map(|c| c as i32).collect();
         let keyed = ops::concatenate(&[&ops::make_string(&key), &value]).map_err(automaton_failure)?;
         let automaton = ops::determinize(keyed, DEFAULT_DETERMINIZE_WORK_LIMIT).map_err(automaton_failure)?;
-        Ok(automaton_query(self.name(), automaton, self.only_doc_values(), false))
+        if self.only_doc_values() {
+            return Ok(self.doc_values_query(DvMatcher::Automaton { automaton: Arc::new(automaton), binary: false }));
+        }
+        Ok(automaton_query(self.name(), automaton, false, false))
     }
 }
 
@@ -235,7 +326,7 @@ pub(crate) fn root_range(
 mod tests {
     use super::*;
 
-    const K: KeyedField = KeyedField { root: "f", key: "k", indexed: true, doc_values: true };
+    const K: KeyedField = KeyedField { root: "f", key: "k", indexed: true, doc_values: true, split: None };
 
     fn accepts(q: &Query, term: &str) -> bool {
         match q {
@@ -266,5 +357,27 @@ mod tests {
         let dv = KeyedField { indexed: false, ..K };
         assert!(matches!(dv.prefix("Fo", false).unwrap(), Query::DocValues { .. }));
         assert!(dv.range(Some("a"), None, true, true).is_err());
+        // binary doc values in document order: the slots' keyed values
+        let layout = FlattenedLayout {
+            binary: true,
+            array_order: true,
+            root_doc_values: false,
+            exact: true,
+            ignored_binary: true,
+            ignore_above: None,
+            max_keyed_value_length: 8,
+        };
+        let binary = KeyedField { indexed: false, split: keyed_split(layout), ..K };
+        let Query::BinaryDocValues { split, matcher, .. } = binary.term("v").unwrap() else { panic!("a binary doc values query") };
+        let blob = es_data::synthetic::encode_keyed_in_order(&[(b"k\0v".to_vec(), false), (b"k\0".to_vec(), true)]);
+        assert_eq!((split.0)(&blob, Some(2)).unwrap(), vec![Some(b"k\0v".to_vec()), None]);
+        assert!(matcher.accepts(b"k\0v") && !matcher.accepts(b"k\0"));
+    }
+
+    #[test]
+    fn keys_strip_to_their_values() {
+        assert_eq!(strip_key(b"a.b\0x", Some("a.b")), Some(b"x".to_vec()));
+        assert_eq!(strip_key(b"a.b\0x", Some("a")), None);
+        assert_eq!(strip_key(b"a.b\0x", None), Some(b"x".to_vec()));
     }
 }

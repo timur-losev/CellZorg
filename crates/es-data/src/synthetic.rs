@@ -22,7 +22,11 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (syntheticFieldLoader), DocCountFieldMapper.java
 //     (SyntheticFieldLoader)
 //   server/src/main/java/org/elasticsearch/index/mapper/flattened/{FlattenedDocValuesSyntheticFieldLoader,
-//     FlattenedFieldSyntheticWriterHelper}.java (sorted-set doc values and the ignore_above copies)
+//     FlattenedFieldSyntheticWriterHelper}.java (sorted-set doc values and the ignore_above copies; binary
+//     doc values, DocumentOrderKeyedFlattenedDocValues, ArrayOrderKeyedValueProducer, OffsetKeyedValueProducer,
+//     writeField)
+//   server/src/main/java/org/elasticsearch/index/mapper/MultiValuedBinaryDocValuesField.java
+//     (KeyedArrayOrderInlineNull.encode and SlotReader)
 //   server/src/main/java/org/elasticsearch/index/mapper/ColumnarPayloadBinaryDocValuesSyntheticFieldLoaderLayer.java
 //   server/src/main/java/org/elasticsearch/index/mapper/ArrayOrderBinaryDocValuesSyntheticFieldLoaderLayer.java
 //   server/src/main/java/org/elasticsearch/index/mapper/MultiValuedBinaryDocValuesField.java (ArrayOrderInlineNull.encode)
@@ -486,7 +490,15 @@ enum FieldLoader {
     /// sorted-set doc values (`key\0value`), with the stored copies of
     /// the values ignore_above left out when it may leave any out, and
     /// the loaders of its mapped sub-fields (each named by its key)
-    Flattened { leaf: String, full: String, ignored: Option<String>, subs: Vec<FieldLoader> },
+    Flattened {
+        leaf: String,
+        full: String,
+        ignored: Option<String>,
+        subs: Vec<FieldLoader>,
+        /// how the index keeps the field's doc values (the root loader
+        /// fills it in; None reads SORTED_SET ones)
+        layout: Option<crate::mapping::FlattenedLayout>,
+    },
     /// RangeFieldMapper's BinaryDocValuesSyntheticFieldLoader: the
     /// ranges of the field's one binary doc value, each Range.toXContent
     Range {
@@ -524,8 +536,27 @@ impl FieldLoader {
     fn doc_values_fields(&self, out: &mut (Vec<String>, Vec<String>, Vec<String>)) {
         match self {
             FieldLoader::CustomBinary { full, .. } | FieldLoader::Range { full, .. } => out.2.push(full.clone()),
-            FieldLoader::Flattened { full, subs, .. } => {
-                out.1.push(format!("{full}{}", crate::document::FLATTENED_KEYED_SUFFIX));
+            FieldLoader::Flattened { full, subs, layout, ignored, .. } => {
+                let keyed = format!("{full}{}", crate::document::FLATTENED_KEYED_SUFFIX);
+                match layout {
+                    Some(l) if l.binary => {
+                        out.0.push(format!("{keyed}{COUNT_SUFFIX}"));
+                        out.2.push(keyed);
+                    }
+                    _ => out.1.push(keyed),
+                }
+                // FlattenedFieldArrayContext's per-key offsets
+                if layout.is_some_and(|l| l.exact && !l.array_order) {
+                    let offsets = crate::field_array::offsets_field_name(full);
+                    out.0.push(format!("{offsets}{COUNT_SUFFIX}"));
+                    out.2.push(offsets);
+                }
+                if let (Some(l), Some(ignored)) = (layout, ignored) {
+                    if l.ignored_binary && l.ignore_above.is_some() {
+                        out.0.push(format!("{ignored}{COUNT_SUFFIX}"));
+                        out.2.push(ignored.clone());
+                    }
+                }
                 for sub in subs {
                     sub.doc_values_fields(out);
                 }
@@ -601,7 +632,7 @@ impl FieldLoader {
                 let count = values.len();
                 (leaf, values, count)
             }
-            FieldLoader::Flattened { leaf, full, ignored, subs } => {
+            FieldLoader::Flattened { leaf, full, ignored, subs, layout } => {
                 // FlattenedFieldSyntheticWriterHelper.writeNested: the
                 // keyed values' objects, then each mapped sub-field that
                 // has values, in key order
@@ -609,7 +640,7 @@ impl FieldLoader {
                 for sub in subs {
                     members.extend(sub.render(doc)?);
                 }
-                let keyed = flattened_object(doc, full, ignored.as_deref())?;
+                let keyed = flattened_object(doc, full, ignored.as_deref(), *layout)?;
                 if keyed.is_none() && members.is_empty() {
                     return Ok(None);
                 }
@@ -639,45 +670,176 @@ impl FieldLoader {
 }
 
 /// FlattenedDocValuesSyntheticFieldLoader.write: the object of a
-/// flattened field rebuilt from its keyed values in sorted order (the
-/// doc values merged with the stored copies ignore_above kept, each kind
-/// sorted), None without any.
-fn flattened_object(doc: &DocView, full: &str, ignored: Option<&str>) -> Result<Option<String>, SynthError> {
+/// flattened field rebuilt from its keyed values, None without any.
+/// SORTED_SET and SeparateCount doc values come in sorted order, merged
+/// with the copies ignore_above kept (each kind sorted, an ignored value
+/// first on a tie); KeyedArrayOrderInlineNull slots come per key in
+/// document order, nulls included, the key's ignored copies after them
+/// (ArrayOrderKeyedValueProducer).
+fn flattened_object(
+    doc: &DocView,
+    full: &str,
+    ignored: Option<&str>,
+    layout: Option<crate::mapping::FlattenedLayout>,
+) -> Result<Option<String>, SynthError> {
     let keyed_name = format!("{full}{}", crate::document::FLATTENED_KEYED_SUFFIX);
-    // DocValuesWithIgnoredSortedKeyedValues: an ignored value goes first
-    // on a tie
-    let mut keyed: Vec<&[u8]> = Vec::new();
+    // the copies ignore_above kept (none where it is a no-op)
+    let ignored = ignored.filter(|_| layout.is_none_or(|l| l.ignore_above.is_some()));
+    let mut copies: Vec<&[u8]> = Vec::new();
     if let Some(name) = ignored {
-        let mut copies: Vec<&[u8]> = Vec::new();
-        for v in doc.stored_values(name) {
-            match v {
-                StoredValue::Binary(b) => copies.push(b),
-                _ => return Err(SynthError::Corrupt(format!("a stored value of [{name}] that is not binary"))),
+        if layout.is_some_and(|l| l.ignored_binary) {
+            copies.extend(counted_binary_values(doc, name)?);
+        } else {
+            for v in doc.stored_values(name) {
+                match v {
+                    StoredValue::Binary(b) => copies.push(b),
+                    _ => return Err(SynthError::Corrupt(format!("a stored value of [{name}] that is not binary"))),
+                }
             }
         }
         copies.sort();
-        copies.dedup();
-        keyed.extend(copies);
-    }
-    if let Some(values) = doc.sorted_set.get(&keyed_name) {
-        keyed.extend(values.iter().map(Vec::as_slice));
-    }
-    if keyed.is_empty() {
-        return Ok(None);
-    }
-    keyed.sort();
-    // the fields: each path with its values (consecutive equal paths)
-    let mut fields: Vec<(String, Vec<String>)> = Vec::new();
-    for kv in keyed {
-        let split = kv.iter().position(|&b| b == 0).unwrap_or(kv.len());
-        let key = String::from_utf8_lossy(&kv[..split]).into_owned();
-        let value = String::from_utf8_lossy(kv.get(split + 1..).unwrap_or(&[])).into_owned();
-        match fields.last_mut() {
-            Some((k, values)) if *k == key => values.push(value),
-            _ => fields.push((key, vec![value])),
+        if !layout.is_some_and(|l| l.array_order) {
+            copies.dedup();
         }
     }
+    let split = |kv: &[u8]| -> (String, String) {
+        let at = kv.iter().position(|&b| b == 0).unwrap_or(kv.len());
+        (String::from_utf8_lossy(&kv[..at]).into_owned(), String::from_utf8_lossy(kv.get(at + 1..).unwrap_or(&[])).into_owned())
+    };
+    let mut fields: Vec<(String, Vec<Option<String>>)> = Vec::new();
+    if layout.is_some_and(|l| l.array_order) {
+        let mut by_key: std::collections::BTreeMap<String, Vec<Option<String>>> = std::collections::BTreeMap::new();
+        if let Some(blob) = doc.binary.get(&keyed_name) {
+            for (key, value) in keyed_in_order_slots(blob).map_err(SynthError::Corrupt)? {
+                by_key.entry(String::from_utf8_lossy(&key).into_owned()).or_default().push(
+                    value.map(|v| String::from_utf8_lossy(&v).into_owned()),
+                );
+            }
+        }
+        for kv in copies {
+            let (key, value) = split(kv);
+            by_key.entry(key).or_default().push(Some(value));
+        }
+        fields.extend(by_key);
+    } else {
+        // DocValuesWithIgnoredSortedKeyedValues: an ignored value goes
+        // first on a tie
+        let mut keyed: Vec<&[u8]> = copies;
+        match layout {
+            Some(l) if l.binary => keyed.extend(counted_binary_values(doc, &keyed_name)?),
+            _ => {
+                if let Some(values) = doc.sorted_set.get(&keyed_name) {
+                    keyed.extend(values.iter().map(Vec::as_slice));
+                }
+            }
+        }
+        keyed.sort();
+        // the fields: each path with its values (consecutive equal paths)
+        for kv in keyed {
+            let (key, value) = split(kv);
+            match fields.last_mut() {
+                Some((k, values)) if *k == key => values.push(Some(value)),
+                _ => fields.push((key, vec![Some(value)])),
+            }
+        }
+        // OffsetKeyedValueProducer: a key with offsets has its sorted
+        // values put back in document order (an ordinal per slot, -1 a
+        // null); offsets without values are an array of nulls
+        if layout.is_some_and(|l| l.exact) {
+            let mut by_key: std::collections::BTreeMap<String, Vec<Option<String>>> = fields.drain(..).collect();
+            for raw in counted_binary_values(doc, &crate::field_array::offsets_field_name(full))? {
+                let at = raw.iter().position(|&b| b == 0).ok_or_else(|| SynthError::Corrupt("keyed offsets without a key".into()))?;
+                let key = String::from_utf8_lossy(&raw[..at]).into_owned();
+                let ords = crate::field_array::parse_offset_array(&raw[at + 1..])
+                    .ok_or_else(|| SynthError::Corrupt(format!("malformed offsets of key [{key}]")))?;
+                let sorted = by_key.remove(&key).unwrap_or_default();
+                let mut ordered = Vec::with_capacity(ords.len());
+                for ord in ords {
+                    ordered.push(match ord {
+                        -1 => None,
+                        o => sorted.get(o as usize).cloned().flatten(),
+                    });
+                }
+                by_key.insert(key, ordered);
+            }
+            fields.extend(by_key);
+        }
+    }
+    if fields.is_empty() {
+        return Ok(None);
+    }
     Ok(Some(write_flattened_nested(&fields)))
+}
+
+/// The values of a SeparateCount binary doc value (its `.counts` saying
+/// how many), none without one.
+fn counted_binary_values<'d>(doc: &'d DocView, name: &str) -> Result<Vec<&'d [u8]>, SynthError> {
+    let Some(raw) = doc.binary.get(name) else {
+        return Ok(Vec::new());
+    };
+    let count = doc.numeric.get(&format!("{name}{COUNT_SUFFIX}")).and_then(|c| c.first().copied()).unwrap_or(1);
+    separate_count_values(raw, count)
+}
+
+/// MultiValuedBinaryDocValuesField.KeyedArrayOrderInlineNull.encode: each
+/// slot (`key\0value`, or `key\0` for a null slot) after a vInt that is
+/// the value's length plus one, 0 for a null.
+pub fn encode_keyed_in_order(slots: &[(Vec<u8>, bool)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (slot, null) in slots {
+        let mut v = match null {
+            true => 0u32,
+            false => {
+                let key_len = slot.iter().position(|&b| b == 0).expect("a keyed slot holds the separator");
+                (slot.len() - key_len - 1) as u32 + 1
+            }
+        };
+        while v & !0x7f != 0 {
+            out.push((v & 0x7f) as u8 | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+        out.extend_from_slice(slot);
+    }
+    out
+}
+
+/// A KeyedArrayOrderInlineNull blob's slots in document order: each key,
+/// and its value (None for a null slot) (KeyedArrayOrderInlineNull.SlotReader).
+pub fn keyed_in_order_slots(blob: &[u8]) -> Result<Vec<(Vec<u8>, Option<Vec<u8>>)>, String> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at < blob.len() {
+        let prefix = read_vint(blob, &mut at).ok_or("a truncated keyed slot")? as usize;
+        let key_len = blob[at..].iter().position(|&b| b == 0).ok_or("a keyed slot without its separator")?;
+        let key = blob[at..at + key_len].to_vec();
+        at += key_len + 1;
+        let value = match prefix {
+            0 => None,
+            n => {
+                let v = blob.get(at..at + n - 1).ok_or("a truncated keyed slot")?.to_vec();
+                at += n - 1;
+                Some(v)
+            }
+        };
+        out.push((key, value));
+    }
+    Ok(out)
+}
+
+/// The keyed values (`key\0value`) of a KeyedArrayOrderInlineNull blob,
+/// in document order, a null slot None (what its queries scan).
+pub fn keyed_in_order_values(blob: &[u8]) -> Result<Vec<Option<Vec<u8>>>, String> {
+    Ok(keyed_in_order_slots(blob)?
+        .into_iter()
+        .map(|(mut key, value)| {
+            value.map(|v| {
+                key.push(0);
+                key.extend_from_slice(&v);
+                key
+            })
+        })
+        .collect())
 }
 
 /// FlattenedFieldSyntheticWriterHelper.writeNested with its
@@ -685,7 +847,7 @@ fn flattened_object(doc: &DocView, full: &str, ignored: Option<&str>) -> Result<
 /// empty parts kept), objects opened along the path and closed as the
 /// next key's prefix leaves them; a key below a leaf that already holds a
 /// value in the open object is written whole from there as a dotted name.
-fn write_flattened_nested(fields: &[(String, Vec<String>)]) -> String {
+fn write_flattened_nested(fields: &[(String, Vec<Option<String>>)]) -> String {
     let split = |k: &str| -> Vec<String> { k.split('.').map(str::to_string).collect() };
     let mut out = String::from("{");
     // per open object (the field's own first): whether a member was written
@@ -701,14 +863,16 @@ fn write_flattened_nested(fields: &[(String, Vec<String>)]) -> String {
         out.push_str(&json::string(n));
         out.push(':');
     }
-    fn field(out: &mut String, written: &mut Vec<bool>, n: &str, values: &[String]) {
+    // writeField: a null value written as one
+    fn field(out: &mut String, written: &mut Vec<bool>, n: &str, values: &[Option<String>]) {
+        let text = |v: &Option<String>| v.as_deref().map_or_else(|| "null".to_string(), json::string);
         name(out, written, n);
         if values.len() > 1 {
             out.push('[');
-            out.push_str(&values.iter().map(|v| json::string(v)).collect::<Vec<_>>().join(","));
+            out.push_str(&values.iter().map(text).collect::<Vec<_>>().join(","));
             out.push(']');
         } else {
-            out.push_str(&json::string(&values[0]));
+            out.push_str(&text(&values[0]));
         }
     }
     for (i, (key, values)) in fields.iter().enumerate() {
@@ -1051,6 +1215,7 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
                 }
             }
             Ok(Support::Native(FieldLoader::Flattened {
+                layout: None,
                 leaf,
                 ignored: fl.ignore_above.is_some_and(|n| n != i32::MAX as usize)
                     .then(|| format!("{full}{}", crate::document::FLATTENED_KEYED_IGNORED_SUFFIX)),
@@ -1281,7 +1446,12 @@ fn object_loader(mapping: &Mapping, o: &ObjectMapping, is_root: bool) -> Result<
             // the leaf name is the key (dots and all below an object with
             // subobjects false)
             Mapper::Leaf(f) => match field_support(f, &offsets)? {
-                Support::Native(loader) => children.push(Child::Field(loader.with_leaf(name))),
+                Support::Native(mut loader) => {
+                    if let FieldLoader::Flattened { layout, .. } = &mut loader {
+                        *layout = mapping.flattened_layout(f);
+                    }
+                    children.push(Child::Field(loader.with_leaf(name)))
+                }
                 // FALLBACK fields have no loader (NOTHING)
                 Support::Fallback => {}
             },
