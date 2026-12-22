@@ -255,12 +255,14 @@ pub fn write_es96_merged_segment(
 /// would need an HNSW graph (no graph is built here), and scalar-quantized
 /// fields (their merge may carry the inputs' quantiles over instead of
 /// computing them anew; not ported yet).
-pub fn check_merged_segment(merged: &MergedSegment) -> Result<(), String> {
-    // a synthetic _id (the only _id with doc values): its bloom filters
-    // merge by folding (ES94BloomFilterDocValuesFormat.Writer.merge,
-    // mergeOptimized) when every input has one; otherwise the filter is
-    // rebuilt from the merged _id terms, which are not ported
-    if let Some(id) = merged.segment.fields.iter().find(|f| f.name == ID_FIELD && f.dv_kind == DocValuesKind::Binary) {
+pub fn check_merged_segment(merged: &MergedSegment, options: CodecOptions) -> Result<(), String> {
+    // a synthetic _id: its bloom filters merge by folding
+    // (ES94BloomFilterDocValuesFormat.Writer.merge, mergeOptimized) when
+    // every input has one; otherwise the filter is rebuilt from the merged
+    // _id terms, which are not ported (a columnar _id's binary doc values
+    // merge as any others)
+    let synthetic_id = options.synthetic_id.is_some();
+    if let Some(id) = merged.segment.fields.iter().find(|f| synthetic_id && f.name == ID_FIELD && f.dv_kind == DocValuesKind::Binary) {
         let every_input = id.dv_merge_states.as_ref().is_some_and(|s| s.iter().all(Option::is_some));
         if !every_input {
             return Err(
@@ -406,8 +408,14 @@ fn write_segment(
     // ---- doc values: PerFieldDocValuesFormat gives each format one consumer
     // (suffix 0 per format name), whose files are created when the flush, or
     // the merge in field-number order, first meets one of its fields
-    let tsdb_field = |f: &FieldData| !synthetic_id(f) && tsdb_doc_values.is_some() && uses_tsdb_doc_values(&f.name);
-    let lucene90_field = |f: &FieldData| !synthetic_id(f) && !tsdb_field(f);
+    // PerFieldFormatSupplier.getDocValuesFormatForField: a field with
+    // columnar string options to ColumNAR, before the TSDB formats
+    let columnar_field = |f: &FieldData| {
+        !synthetic_id(f) && f.dv_kind == DocValuesKind::Binary && field_context(&f.name).columnar_string.is_some()
+    };
+    let tsdb_field =
+        |f: &FieldData| !synthetic_id(f) && !columnar_field(f) && tsdb_doc_values.is_some() && uses_tsdb_doc_values(&f.name);
+    let lucene90_field = |f: &FieldData| !synthetic_id(f) && !columnar_field(f) && !tsdb_field(f);
     let dv_fields: Vec<&FieldData> =
         seg_data.flush_order.iter().map(|n| by_number[n]).filter(|f| f.dv_kind != DocValuesKind::None).collect();
     // the formats' file prefixes in the order the flush (or merge) first
@@ -416,6 +424,7 @@ fn write_segment(
     for f in &dv_fields {
         let prefix = match tsdb_doc_values {
             _ if synthetic_id(f) => format!("{}_0", crate::es94_bloom_dv::FORMAT_NAME),
+            _ if columnar_field(f) => format!("{}_0", crate::columnar_format::FORMAT_NAME),
             Some(t) if tsdb_field(f) => format!("{}_0", t.variant.format_name()),
             _ => DV_SUFFIX.to_string(),
         };
@@ -444,6 +453,42 @@ fn write_segment(
         files.push((format!("{seg}_{suffix}.dvm"), dvm));
         files.push((format!("{seg}_{suffix}.dvd"), dvd));
         files.push((format!("{seg}_{suffix}.dvs"), dvs));
+    }
+    let columnar_fields: Vec<&&FieldData> = dv_fields.iter().filter(|f| columnar_field(f)).collect();
+    if !columnar_fields.is_empty() {
+        let suffix = format!("{}_0", crate::columnar_format::FORMAT_NAME);
+        // ColumNARDocValuesConsumer.addBinaryField: a payload's slots, or
+        // the one raw value of a single-valued column
+        let docs: Vec<Vec<crate::columnar_string::StringDoc>> = columnar_fields
+            .iter()
+            .map(|f| {
+                let single_valued = field_context(&f.name).columnar_string == Some(true);
+                f.dv_binary
+                    .iter()
+                    .map(|(doc, value)| crate::columnar_string::StringDoc {
+                        doc: *doc,
+                        slots: if single_valued {
+                            vec![Some(value.clone())]
+                        } else {
+                            crate::columnar_string::decode_payload(value)
+                                .unwrap_or_else(|e| panic!("the payload of field {} in doc {doc}: {e}", f.name))
+                        },
+                    })
+                    .collect()
+            })
+            .collect();
+        let string_fields: Vec<crate::columnar_format::StringField> = columnar_fields
+            .iter()
+            .zip(&docs)
+            .map(|(f, docs)| {
+                let options = crate::columnar_string::StringColumnOptions::DEFAULT
+                    .with_single_valued(field_context(&f.name).columnar_string == Some(true));
+                crate::columnar_format::StringField { number: f.number, options, docs }
+            })
+            .collect();
+        for (ext, bytes) in crate::columnar_format::write_files(seg_id, &suffix, max_doc as u32, &string_fields) {
+            files.push((format!("{seg}_{suffix}.{ext}"), bytes));
+        }
     }
     if let (Some(params), Some(id)) = (options.synthetic_id, dv_fields.iter().find(|f| synthetic_id(f))) {
         let bits = match merge {
@@ -596,6 +641,7 @@ fn write_segment(
             if f.dv_kind != DocValuesKind::None {
                 let format = match tsdb_doc_values {
                     _ if synthetic_id(f) => crate::es94_bloom_dv::FORMAT_NAME,
+                    _ if columnar_field(f) => crate::columnar_format::FORMAT_NAME,
                     Some(t) if tsdb_field(f) => t.variant.format_name(),
                     _ => "Lucene90",
                 };
@@ -662,7 +708,8 @@ fn write_segment(
 /// place among `formats` (the formats' file prefixes in that order):
 /// `_DV<slot>.<n>`, n being the file's place in its consumer's creation
 /// order (data, meta, skipper for Lucene90 and the TSDB formats; meta,
-/// data for the bloom filter).
+/// data for the bloom filter; data, addressing, lengths, navigation, skip
+/// index, meta for ColumNAR).
 fn dv_creation_alias(file_suffix: &str, formats: &[String]) -> String {
     for (slot, format) in formats.iter().enumerate() {
         let Some(ext) = file_suffix.strip_prefix('_').and_then(|s| s.strip_prefix(format.as_str())) else {
@@ -672,6 +719,13 @@ fn dv_creation_alias(file_suffix: &str, formats: &[String]) -> String {
             ".dvd" | ".sfbfm" => 0,
             ".dvm" | ".sfbf" => 1,
             ".dvs" => 2,
+            // ColumNARDocValuesConsumer opens its six files in this order
+            ".cnd" => 0,
+            ".cna" => 1,
+            ".cnl" => 2,
+            ".cnn" => 3,
+            ".cns" => 4,
+            ".cnm" => 5,
             other => panic!("unexpected doc-values file {format}{other}"),
         };
         return format!("_DV{slot}.{n}");
@@ -684,7 +738,7 @@ fn dv_creation_alias(file_suffix: &str, formats: &[String]) -> String {
 /// points, the vector formats' files (`vector_files`, field number
 /// order), term vectors (.tvx when they finish), field infos.
 fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
-    const ORDER: [&str; 51] = [
+    const ORDER: [&str; 66] = [
         ".fdm",
         ".fdt",
         ".fdx",
@@ -723,12 +777,27 @@ fn merge_creation_rank(file_suffix: &str, vector_files: &[String]) -> usize {
         "_DV0.0",
         "_DV0.1",
         "_DV0.2",
+        "_DV0.3",
+        "_DV0.4",
+        "_DV0.5",
         "_DV1.0",
         "_DV1.1",
         "_DV1.2",
+        "_DV1.3",
+        "_DV1.4",
+        "_DV1.5",
         "_DV2.0",
         "_DV2.1",
         "_DV2.2",
+        "_DV2.3",
+        "_DV2.4",
+        "_DV2.5",
+        "_DV3.0",
+        "_DV3.1",
+        "_DV3.2",
+        "_DV3.3",
+        "_DV3.4",
+        "_DV3.5",
         ".kdd",
         ".kdm",
         ".kdi",
@@ -790,18 +859,33 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
         if let Some(i) = vector_files.iter().position(|v| v == file_suffix) {
             return i;
         }
-        const SORTED_ORDER: [&str; 51] = [
+        const SORTED_ORDER: [&str; 66] = [
             ".nvd",
             ".nvm",
             "_DV0.0",
             "_DV0.1",
             "_DV0.2",
+            "_DV0.3",
+            "_DV0.4",
+            "_DV0.5",
             "_DV1.0",
             "_DV1.1",
             "_DV1.2",
+            "_DV1.3",
+            "_DV1.4",
+            "_DV1.5",
             "_DV2.0",
             "_DV2.1",
             "_DV2.2",
+            "_DV2.3",
+            "_DV2.4",
+            "_DV2.5",
+            "_DV3.0",
+            "_DV3.1",
+            "_DV3.2",
+            "_DV3.3",
+            "_DV3.4",
+            "_DV3.5",
             ".kdd",
             ".kdm",
             ".kdi",
@@ -862,18 +946,33 @@ fn flush_creation_rank(file_suffix: &str, vector_files: &[String], tv_after: Opt
     }
     let skip = |rank: usize| rank + indexing.len();
     // then those the flush writes
-    const ORDER: [&str; 47] = [
+    const ORDER: [&str; 62] = [
         ".nvd",
         ".nvm",
         "_DV0.0",
         "_DV0.1",
         "_DV0.2",
+        "_DV0.3",
+        "_DV0.4",
+        "_DV0.5",
         "_DV1.0",
         "_DV1.1",
         "_DV1.2",
+        "_DV1.3",
+        "_DV1.4",
+        "_DV1.5",
         "_DV2.0",
         "_DV2.1",
         "_DV2.2",
+        "_DV2.3",
+        "_DV2.4",
+        "_DV2.5",
+        "_DV3.0",
+        "_DV3.1",
+        "_DV3.2",
+        "_DV3.3",
+        "_DV3.4",
+        "_DV3.5",
         ".kdd",
         ".kdm",
         ".kdi",

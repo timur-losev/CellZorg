@@ -36,12 +36,14 @@
 // determinization work limit applies, no memory estimate trips; and
 // search.allow_expensive_queries (cluster settings are not served: it is
 // always true here).
+//   server/src/main/java/org/elasticsearch/lucene/queries/BinaryDocValuesQueries.java (forFormat)
+//   server/src/main/java/org/elasticsearch/lucene/queries/ColumnarBinaryDocValuesQueries.java (the documents each query matches)
 
 use std::sync::Arc;
 
 use core_codec_lucene::automaton::{self as ops, Automaton, AutomatonError, DEFAULT_DETERMINIZE_WORK_LIMIT};
 use core_codec_lucene::regexp;
-use core_codec_lucene::search::{DvMatcher, Query, RewriteMethod, TermSelector};
+use core_codec_lucene::search::{BinarySplit, DvMatcher, Query, RewriteMethod, TermSelector};
 use serde_json::Value;
 
 use crate::dsl::{boost_value, check_boost, err, name_text, unsupported, value_to_string, DslError, FieldKind, FieldTypes};
@@ -284,8 +286,18 @@ fn is_constant_score(method: RewriteMethod) -> bool {
 pub(crate) enum Lookup {
     /// its terms
     Terms,
-    /// its doc values (a keyword field that indexes no terms)
-    DocValues,
+    /// its doc values (a keyword field that indexes no terms), binary
+    /// ones read through the split
+    DocValues(Option<BinarySplit>),
+}
+
+/// The doc values query of a field without terms: over its SORTED_SET
+/// values, or its binary doc values read through the split.
+pub(crate) fn doc_values_query(field: &str, matcher: DvMatcher, split: Option<BinarySplit>) -> Query {
+    match split {
+        None => Query::DocValues { field: field.into(), matcher },
+        Some(split) => Query::BinaryDocValues { field: field.into(), matcher, split },
+    }
 }
 
 /// MappedFieldType.failIfNotIndexedNorDocValuesFallback: where the queries
@@ -298,7 +310,7 @@ pub(crate) fn field_lookup(field: &str, types: &FieldTypes) -> Result<Lookup, Ds
         Some(m) if m.type_name == "flattened" && !m.indexed => {
             Err(failed(format!("Cannot search on field [{field}] since it is not indexed.")))
         }
-        Some(m) if !m.indexed && m.doc_values => Ok(Lookup::DocValues),
+        Some(m) if !m.indexed && m.doc_values => Ok(Lookup::DocValues(m.binary_split)),
         Some(m) if !m.indexed => {
             Err(failed(format!("Cannot search on field [{field}] since it is not indexed nor has doc values.")))
         }
@@ -312,7 +324,7 @@ pub(crate) fn string_terms_query(field: &str, mut terms: Vec<Vec<u8>>, single: b
     Ok(match field_lookup(field, types)? {
         Lookup::Terms if single => Query::Term { field: field.into(), term: terms.pop().expect("one term") },
         Lookup::Terms => Query::TermSet { field: field.into(), terms },
-        Lookup::DocValues => Query::DocValues { field: field.into(), matcher: DvMatcher::Terms(terms) },
+        Lookup::DocValues(split) => doc_values_query(field, DvMatcher::Terms(terms), split),
     })
 }
 
@@ -469,7 +481,7 @@ pub(crate) fn automaton_query(field: &str, lookup: Lookup, automaton: Automaton,
     match lookup {
         Lookup::Terms if is_constant_score(method) => Query::Automaton { field: field.into(), automaton, binary },
         Lookup::Terms => Query::MultiTerm { field: field.into(), terms: TermSelector::Automaton { automaton, binary }, method },
-        Lookup::DocValues => Query::DocValues { field: field.into(), matcher: DvMatcher::Automaton { automaton, binary } },
+        Lookup::DocValues(split) => doc_values_query(field, DvMatcher::Automaton { automaton, binary }, split),
     }
 }
 
@@ -520,10 +532,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
                     automaton_query(field, lookup, case_insensitive_prefix(&value).map_err(automaton_error)?, false, method)
                 }
                 // StringScriptFieldPrefixQuery over the doc values
-                (Lookup::DocValues, true) => Query::DocValues {
-                    field: field.into(),
-                    matcher: DvMatcher::StartsWithIgnoreCase(value),
-                },
+                (Lookup::DocValues(split), true) => doc_values_query(field, DvMatcher::StartsWithIgnoreCase(value), split),
             };
             Ok(q)
         }
@@ -704,7 +713,7 @@ pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &Fi
                 Lookup::Terms if text.is_empty() => Query::Term { field: field.into(), term: Vec::new() },
                 Lookup::Terms => case_insensitive_term(field, &text),
                 // StringScriptFieldTermQuery: String.equalsIgnoreCase
-                Lookup::DocValues => Query::DocValues { field: field.into(), matcher: DvMatcher::EqualsIgnoreCase(text) },
+                Lookup::DocValues(split) => doc_values_query(field, DvMatcher::EqualsIgnoreCase(text), split),
             })
         }
         // TermBasedFieldType over the indexed value, T or F

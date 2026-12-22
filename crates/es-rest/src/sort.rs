@@ -45,12 +45,13 @@
 // Each hit's sort values are computed once and hits are compared by value;
 // terms compare as bytes, the order their ordinals follow, so every
 // comparison and every rendered value is the same.
+//   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java (ColumnarIdFieldType, WrappingIdFieldData)
 
 use std::cmp::Ordering;
 
 use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle};
-use core_codec_lucene::search::Hit;
+use core_codec_lucene::search::{BinarySplit, Hit};
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
 use es_index::fielddata::{FieldDataCache, FrequencyFilter, LeafOrdinals};
 use es_data::date::{DateFormatter, Resolution};
@@ -716,6 +717,9 @@ enum Source {
         /// a text field's terms uninverted (PagedBytesIndexFieldData), with
         /// its frequency filter, instead of doc values
         uninvert: Option<FrequencyFilter>,
+        /// binary doc values (BinaryIndexFieldData) and how a document's
+        /// blob reads as its values: a ColumNAR keyword, a columnar _id
+        split: Option<BinarySplit>,
     },
 }
 
@@ -796,6 +800,8 @@ enum Kind {
     Tsid,
     /// TimeSeriesRoutingHashFieldType (sorted doc values)
     RoutingHash,
+    /// ColumnarIdFieldType (binary doc values of the encoded ids)
+    Id,
 }
 
 impl Kind {
@@ -948,6 +954,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             "_id" if mapping.time_series.is_some() => {
                 return Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in [time_series] indices"))
             }
+            "_id" if mapping.columnar_id() => {
+                Resolved { name: f.field.clone(), type_name: "_id".into(), kind: Kind::Id, doc_values: true, stored: true }
+            }
             "_id" => {
                 return Err(EsException::illegal_argument(
                     "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
@@ -1070,7 +1079,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
         }
         Kind::Text { fielddata: false } | Kind::MatchOnlyText | Kind::Completion => unreachable!("refused above"),
-        Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash | Kind::Text { fielddata: true } => {
+        Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash | Kind::Id | Kind::Text { fielddata: true } => {
             let missing = match &f.missing {
                 Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),
                 _ => None,
@@ -1084,7 +1093,16 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                     None => FrequencyFilter::default(),
                 }
             });
-            (SortType::String, Source::Terms { field, max: mode == Mode::Max, missing, constant, key: flattened_key.clone(), uninvert })
+            let split = match resolved.kind {
+                // ColumnarIdFieldType: BinaryIndexFieldData, each value the
+                // decoded id (WrappingIdFieldData)
+                Kind::Id => Some(BinarySplit(|blob| Ok(vec![Some(es_codec::uid::decode_id(blob).into_bytes())]))),
+                _ => mapping.lookup(&name).and_then(|fm| fm.columnar_string()).map(crate::dsl::columnar_split),
+            };
+            (
+                SortType::String,
+                Source::Terms { field, max: mode == Mode::Max, missing, constant, key: flattened_key.clone(), uninvert, split },
+            )
         }
         Kind::Number(_) | Kind::Floating(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => {
             let data = match &resolved.kind {
@@ -1341,6 +1359,33 @@ enum LeafData {
     Uninverted(std::sync::Arc<LeafOrdinals>),
 }
 
+/// A segment's binary doc values as the ordinals of its distinct values
+/// in byte order (BytesRefFieldComparatorSource compares the values: the
+/// lowest, or highest, of a document's), nulls left out.
+fn binary_ordinals(blobs: &[Option<Vec<u8>>], split: BinarySplit) -> Result<(Vec<Vec<u64>>, Vec<Vec<u8>>), String> {
+    let mut per_doc = Vec::with_capacity(blobs.len());
+    let mut all = std::collections::BTreeSet::new();
+    for blob in blobs {
+        let values: Vec<Vec<u8>> = match blob {
+            Some(b) => (split.0)(b)?.into_iter().flatten().collect(),
+            None => Vec::new(),
+        };
+        all.extend(values.iter().cloned());
+        per_doc.push(values);
+    }
+    let terms: Vec<Vec<u8>> = all.into_iter().collect();
+    let ords = per_doc
+        .into_iter()
+        .map(|values| {
+            let mut ords: Vec<u64> = values.iter().map(|v| terms.binary_search(v).expect("a collected value") as u64).collect();
+            ords.sort_unstable();
+            ords.dedup();
+            ords
+        })
+        .collect();
+    Ok((ords, terms))
+}
+
 fn internal(e: impl std::fmt::Display) -> EsException {
     EsException::internal(e.to_string())
 }
@@ -1406,6 +1451,13 @@ impl SortField {
             }
             Source::Numeric { field: Some(f), .. } => match seg.numeric_dv_by_doc(f).map_err(internal)? {
                 Some(v) => LeafData::Numeric(v),
+                None => LeafData::Empty,
+            },
+            Source::Terms { field: Some(f), constant: None, split: Some(split), .. } => match seg.binary_dv_by_doc(f).map_err(internal)? {
+                Some(blobs) => {
+                    let (ords, terms) = binary_ordinals(&blobs, *split).map_err(|e| internal(format!("field [{f}]: {e}")))?;
+                    LeafData::Terms(ords, terms)
+                }
                 None => LeafData::Empty,
             },
             Source::Terms { field: Some(f), constant: None, key, .. } => match seg.ordinal_dv_by_doc(f).map_err(internal)? {

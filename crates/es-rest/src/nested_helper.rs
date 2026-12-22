@@ -179,6 +179,7 @@ fn query_fields(q: &Query, out: &mut Vec<String>) {
         | Query::FieldExists { field }
         | Query::Automaton { field, .. }
         | Query::DocValues { field, .. }
+        | Query::BinaryDocValues { field, .. }
         | Query::SortedNumericRange { field, .. }
         | Query::Intervals { field, .. }
         | Query::MultiTerm { field, .. } => out.push(field.clone()),

@@ -323,6 +323,7 @@ impl Extractor<'_> {
             | Query::DocScores(_)
             | Query::ToChildBlockJoin { .. }
             | Query::DocValues { .. }
+            | Query::BinaryDocValues { .. }
             | Query::SortedNumericRange { .. } => {}
             Query::Intervals { .. } => {
                 return Err(not_supported("highlighting an intervals query with the plain highlighter".to_string()))

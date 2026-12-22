@@ -117,6 +117,10 @@
 // JVM artifact not carried over: the streaming XContentParser cursor and the
 // per-document context objects; the document is walked as a tree that keeps
 // each token's location for error messages.
+//   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java (Mode.COLUMNAR: columnarIdField)
+//   server/src/main/java/org/elasticsearch/index/mapper/ColumnarBinaryDocValuesField.java (payload slots, typeWhenValueless)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse: enforceSingleValue, markRequiredSatisfied)
+//   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (diskFormat, the columnar arms of parseCreateField)
 
 use core_codec_lucene::indexing_chain::{
     compute_norm, DocField, DocValue, IndexOptions, InvertState, InvertToken, InvertValue, KnnVector, TermVectorOptions,
@@ -256,6 +260,17 @@ struct BinaryDv {
     /// RangeFieldMapper.BinaryRangesDocValuesField: the ranges of a range
     /// field (`values` unused)
     ranges: Option<(crate::range::RangeType, Vec<crate::range::Range>)>,
+    /// ColumnarBinaryDocValuesField: the slots of a keyword field's
+    /// payload (`values` unused)
+    payload: Option<ColumnarPayload>,
+}
+
+/// ColumnarBinaryDocValuesField's slots in arrival order (a null None),
+/// and typeWhenValueless: the index options and omit-norms flag the field
+/// states when the document gave it no value (an indexed field only).
+struct ColumnarPayload {
+    slots: Vec<Option<Vec<u8>>>,
+    valueless: Option<(IndexOptions, bool)>,
 }
 
 struct Ctx<'a> {
@@ -337,6 +352,12 @@ struct Ctx<'a> {
     copied: HashSet<String>,
     /// FieldTypeLookup.getCopyToDestinationFields, once asked for
     copy_destinations: Option<HashSet<String>>,
+    /// DocumentParserContext.singleValuedFields: the multi_value=false
+    /// fields that took their one value
+    single_valued: HashSet<String>,
+    /// LuceneDocument.satisfiedRequiredFields of the root document: the
+    /// nullability=false fields that took a non-null value
+    satisfied: HashSet<String>,
 }
 
 /// The array offsets of one field (FieldArrayContext.offsetsPerDoc) and
@@ -673,7 +694,8 @@ pub(crate) fn failed_to_parse(location: &str, cause: DocError) -> DocError {
 impl Ctx<'_> {
     /// DocumentParserContext.canAddIgnoredField
     fn can_add_ignored(&self) -> bool {
-        self.synthetic && !self.recorded
+        // a strictly columnar index keeps no _ignored_source
+        self.synthetic && !self.recorded && self.mapping.mode.columnar.is_none()
     }
 
     /// DocumentParserContext.isCopyToDestinationField: the mapping copies
@@ -702,6 +724,14 @@ impl Ctx<'_> {
     /// _ignored_source fallback of oversized offsets.
     fn add_malformed(&mut self, f: &FieldMapping, node: &Node) {
         let name = f.full_path.as_str();
+        // a strictly columnar index keeps such values in the field's
+        // failure column, which this node does not write yet
+        if let (Some(c), None) = (self.mapping.mode.columnar, &self.unsupported) {
+            self.unsupported = Some(format!(
+                "ignoring a malformed value of field [{name}] in the [{}] index mode is not supported yet",
+                c.mode_name
+            ));
+        }
         self.add_ignored(name);
         if self.synthetic {
             let encoded = xcontent_data::encode_token(node);
@@ -736,7 +766,7 @@ impl Ctx<'_> {
         let mut count = DocField::new(format!("{name}{}", crate::synthetic::COUNT_SUFFIX));
         count.dv_skip_index = true;
         self.fields.push(count);
-        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value], ranges: None });
+        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value], ranges: None, payload: None });
     }
 
     fn add_ignored(&mut self, name: &str) {
@@ -750,7 +780,10 @@ impl Ctx<'_> {
     /// outside an array is written as one already, and one inside a value
     /// kept in _ignored_source is not read from doc values.
     fn offsets_target(&self, f: &FieldMapping) -> Option<String> {
-        if !self.array_parent || !self.can_add_ignored() {
+        // a strictly columnar index rebuilds arrays from the offsets alone:
+        // a multi-valued field records every value
+        let every_value = self.mapping.mode.columnar.is_some() && f.columnar_doc_values().multi_value;
+        if !every_value && (!self.array_parent || !self.can_add_ignored()) {
             return None;
         }
         crate::synthetic::offsets_field(self.mapping, f)
@@ -771,6 +804,12 @@ impl Ctx<'_> {
     /// recordOffset (a value, as the field's doc values sort it) or
     /// recordNull (None) for an array element of `f`
     fn record_offset(&mut self, f: &FieldMapping, value: Option<OffsetKey>) {
+        // recordNull(context, ...): a null outside an array takes no slot
+        // (MultiValuedBinaryDocValuesField.keepsNullSlot; outside the
+        // strictly columnar modes only array elements are recorded anyway)
+        if value.is_none() && !self.array_parent {
+            return;
+        }
         if let Some(name) = self.offsets_target(f) {
             let offsets = self.offsets_of(name, &f.kind);
             match value {
@@ -814,8 +853,41 @@ impl Ctx<'_> {
             dv.values.push(value);
             return;
         }
-        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value], ranges: None });
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value], ranges: None, payload: None });
         self.fields.push(DocField::new(name));
+    }
+
+    /// ColumnarBinaryDocValuesField.getOrCreate: the payload of keyword
+    /// field `f` in this document, its field added where the first slot is
+    /// recorded (recordSingleValue, recordValue and recordNull alike).
+    fn payload_of(&mut self, f: &FieldMapping) -> &mut ColumnarPayload {
+        let name = f.full_path.as_str();
+        let fields = &self.fields;
+        let i = match self.binary_dv.iter().position(|dv| dv.payload.is_some() && fields[dv.slot].name == name) {
+            Some(i) => i,
+            None => {
+                let valueless = match &f.kind {
+                    LeafKind::Keyword { norms, index_options, .. } if f.index => Some((
+                        match index_options {
+                            IndexOptionsParam::Freqs => IndexOptions::DocsAndFreqs,
+                            _ => IndexOptions::Docs,
+                        },
+                        !norms,
+                    )),
+                    _ => None,
+                };
+                self.binary_dv.push(BinaryDv {
+                    slot: self.fields.len(),
+                    count_slot: None,
+                    values: Vec::new(),
+                    ranges: None,
+                    payload: Some(ColumnarPayload { slots: Vec::new(), valueless }),
+                });
+                self.fields.push(DocField::new(name));
+                self.binary_dv.len() - 1
+            }
+        };
+        self.binary_dv[i].payload.as_mut().expect("a payload")
     }
 
     /// RangeType.createFields' doc value: the document's
@@ -829,7 +901,7 @@ impl Ctx<'_> {
             ranges.push(range);
             return;
         }
-        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: Vec::new(), ranges: Some((ty, vec![range])) });
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: Vec::new(), ranges: Some((ty, vec![range])), payload: None });
         self.fields.push(DocField::new(name));
     }
 
@@ -877,14 +949,6 @@ pub fn parse_request_document(
     seq: &SeqNos,
     request: &RequestTemplates,
 ) -> Result<ParsedDocument, DocError> {
-    if let Some(c) = mapping.mode.columnar {
-        // the columns of a strictly columnar index (ColumNAR payloads, array
-        // offsets, failure columns, the columnar _id) are not written yet
-        return Err(DocError::new(
-            "feature_not_supported",
-            format!("indexing documents into an index in the [{}] index mode is not supported yet", c.mode_name),
-        ));
-    }
     if source.is_empty() {
         return Err(DocError::new("document_parsing_exception", "failed to parse, document is empty"));
     }
@@ -936,6 +1000,8 @@ pub fn parse_request_document(
         in_copy_to: false,
         copied: HashSet::new(),
         copy_destinations: None,
+        single_valued: HashSet::new(),
+        satisfied: HashSet::new(),
     };
 
     // preParse, metadata mappers sorted by name. A time_series index adds
@@ -948,11 +1014,7 @@ pub fn parse_request_document(
         let Some(id) = id else {
             return Err(DocError::new("illegal_state_exception", "_id should have been set on the coordinating node"));
         };
-        let uid = es_codec::uid::encode_id(id);
-        let mut id_field = DocField::new("_id");
-        id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
-        id_field.stored = Some(StoredW::Bin(uid));
-        ctx.fields.push(id_field);
+        ctx.fields.push(provided_id_field(mapping, id));
     }
     if let Some(r) = routing.filter(|_| time_series.is_none()) {
         // StringField(_routing, routing, Store.YES), then its _field_names entry
@@ -993,6 +1055,7 @@ pub fn parse_request_document(
     let pending = std::mem::take(&mut ctx.pending_contexts);
     resolve_contexts(ctx.mapping, &ctx.dynamic, &mut ctx.fields, pending)?;
 
+    enforce_required_fields(&mut ctx).map_err(|e| failed_to_parse(&root.end_location(), e))?;
     // CustomBinaryDocValuesField.binaryValue, when the document is indexed
     finish_binary_doc_values(&mut ctx.fields, std::mem::take(&mut ctx.binary_dv));
     process_array_offsets(&mut ctx).map_err(|e| failed_to_parse(&root.end_location(), e))?;
@@ -1067,6 +1130,11 @@ fn process_array_offsets(ctx: &mut Ctx) -> Result<(), DocError> {
         if !entry.offsets.has_recorded_slots() {
             continue;
         }
+        // a strictly columnar index: one non-null value says nothing the
+        // doc values do not (a one-value array reads back as the value)
+        if ctx.mapping.mode.columnar.is_some() && entry.offsets.current_offset() <= 1 && !entry.offsets.has_nulls() {
+            continue;
+        }
         let encoded = entry.offsets.encode();
         if encoded.len() <= MAX_TERM_LENGTH {
             let mut field = DocField::new(entry.field.clone());
@@ -1077,6 +1145,26 @@ fn process_array_offsets(ctx: &mut Ctx) -> Result<(), DocError> {
         }
     }
     Ok(())
+}
+
+/// DocumentParserContext.enforceRequiredFields for the root document: a
+/// nullability=false field without a non-null value fails the document, or
+/// with on_failure=ignore is named in _ignored.
+fn enforce_required_fields(ctx: &mut Ctx) -> Result<(), DocError> {
+    let mut to_fail = Vec::new();
+    for (name, on_failure) in ctx.mapping.required_fields() {
+        if ctx.satisfied.contains(name) {
+            continue;
+        }
+        match on_failure {
+            crate::mapping::OnFailure::Ignore => ctx.add_ignored(name),
+            crate::mapping::OnFailure::Fail => to_fail.push(name),
+        }
+    }
+    if to_fail.is_empty() {
+        return Ok(());
+    }
+    Err(DocError::iae(format!("Field(s) [{}] are configured with [nullability=false] but no value was provided", to_fail.join(", "))))
 }
 
 /// FieldArrayContext.oversizedOffsetsMessage
@@ -1306,6 +1394,25 @@ fn time_series_post_parse(
 /// Lucene document gathered.
 fn finish_binary_doc_values(fields: &mut [DocField], binary_dv: Vec<BinaryDv>) {
     for dv in binary_dv {
+        if let Some(payload) = &dv.payload {
+            let slots: Vec<Option<&[u8]>> = payload.slots.iter().map(|s| s.as_deref()).collect();
+            let field = &mut fields[dv.slot];
+            field.doc_value = Some(DocValue::Binary(es_codec::columnar_string::encode_payload(&slots)));
+            // ColumnarBinaryDocValuesField.fieldType: a document without a
+            // value states the index options its values would carry,
+            // inverted into nothing
+            if let (false, Some((options, omit_norms))) = (slots.iter().any(Option::is_some), payload.valueless) {
+                let empty = InvertValue::Tokens {
+                    tokens: Vec::new(),
+                    final_offset: 0,
+                    final_position_increment: 0,
+                    position_increment_gap: 0,
+                    offset_gap: 0,
+                };
+                field.invert = Some((options, omit_norms, empty));
+            }
+            continue;
+        }
         if let Some((ty, ranges)) = &dv.ranges {
             fields[dv.slot].doc_value = Some(DocValue::Binary(crate::range::encode_ranges(*ty, ranges)));
             continue;
@@ -1456,12 +1563,31 @@ pub fn delete_tombstone(id: &str, seq: &SeqNos, seq_no_doc_values_only: bool) ->
     let mut version = DocField::new("_version");
     version.doc_value = Some(DocValue::Numeric(seq.version));
     fields.push(version);
+    fields.push(standard_id_field(id));
+    fields
+}
+
+/// ProvidedIdFieldMapper.standardIdField: the uid indexed and stored.
+fn standard_id_field(id: &str) -> DocField {
     let uid = es_codec::uid::encode_id(id);
     let mut id_field = DocField::new("_id");
     id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
     id_field.stored = Some(StoredW::Bin(uid));
-    fields.push(id_field);
-    fields
+    id_field
+}
+
+/// The `_id` field of the index `mapping` belongs to: standardIdField, or
+/// in Mode.COLUMNAR columnarIdField (the uid indexed, docs only, and kept
+/// in binary doc values instead of a stored field).
+fn provided_id_field(mapping: &Mapping, id: &str) -> DocField {
+    if !mapping.columnar_id() {
+        return standard_id_field(id);
+    }
+    let uid = es_codec::uid::encode_id(id);
+    let mut id_field = DocField::new("_id");
+    id_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(uid.clone())));
+    id_field.doc_value = Some(DocValue::Binary(uid));
+    id_field
 }
 
 /// ParsedDocument.deleteTombstone for the index `mapping` belongs to: a
@@ -1469,7 +1595,12 @@ pub fn delete_tombstone(id: &str, seq: &SeqNos, seq_no_doc_values_only: bool) ->
 /// doc values it is read back from. Err for an id too short to be one.
 pub fn delete_tombstone_in(mapping: &Mapping, id: &str, seq: &SeqNos) -> Result<Vec<DocField>, DocError> {
     let Some(ts) = mapping.time_series.as_ref().filter(|ts| ts.synthetic_id) else {
-        return Ok(delete_tombstone(id, seq, mapping.seq_no_doc_values_only));
+        let mut fields = tombstone_seq_fields(seq.seq_no, seq.primary_term, mapping.seq_no_doc_values_only);
+        let mut version = DocField::new("_version");
+        version.doc_value = Some(DocValue::Numeric(seq.version));
+        fields.push(version);
+        fields.push(provided_id_field(mapping, id));
+        return Ok(fields);
     };
     let uid = es_codec::uid::encode_id(id);
     let Some((tsid, timestamp, hash)) = crate::time_series::split_synthetic_uid(&uid) else {
@@ -3332,7 +3463,11 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
                 cause
             }),
         },
-        _ => parse_create_field(ctx, f, node),
+        _ => match enforce_doc_values(ctx, f, node) {
+            Ok(true) => Ok(()),
+            Ok(false) => parse_create_field(ctx, f, node),
+            Err(e) => Err(e),
+        },
     };
     result.map_err(|cause| {
         let shown = match (&f.kind, &node.val) {
@@ -3358,6 +3493,52 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
         e.caused_by = Some(Box::new(cause));
         e
     })
+}
+
+/// FieldMapper.parse before parseCreateField: a multi_value=false field
+/// takes one value a document (a null counts when null_value stands in for
+/// it), and a non-null value satisfies nullability=false. Ok(true): the
+/// value goes to the failure column instead of the field (on_failure:
+/// ignore, which this node does not write yet).
+fn enforce_doc_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<bool, DocError> {
+    let Some(dv) = f.echo.dv_attrs.effective else { return Ok(false) };
+    if !matches!(
+        f.kind,
+        LeafKind::Keyword { .. }
+            | LeafKind::Number { .. }
+            | LeafKind::FloatingPoint { .. }
+            | LeafKind::Date { .. }
+            | LeafKind::Boolean { .. }
+            | LeafKind::Ip { .. }
+            | LeafKind::Binary
+    ) {
+        return Ok(false);
+    }
+    let is_null = matches!(node.val, JVal::Null);
+    if !dv.multi_value && (!is_null || f.has_null_value()) && !ctx.single_valued.insert(f.full_path.clone()) {
+        match dv.on_failure {
+            crate::mapping::OnFailure::Fail => {
+                return Err(DocError::iae(format!(
+                    "Field [{}] is configured with [multi_value=false] but encountered multiple values in the same document",
+                    f.full_path
+                )))
+            }
+            crate::mapping::OnFailure::Ignore => {
+                if ctx.unsupported.is_none() {
+                    ctx.unsupported = Some(format!(
+                        "[on_failure] [ignore] keeping the extra values of field [{}] is not supported yet",
+                        f.full_path
+                    ));
+                }
+                ctx.add_ignored(&f.full_path);
+                return Ok(true);
+            }
+        }
+    }
+    if !f.is_nullable() && !is_null {
+        ctx.satisfied.insert(f.full_path.clone());
+    }
+    Ok(false)
 }
 
 /// Object.toString of a value XContentParser.map() read (HashMaps, ArrayLists,
@@ -4310,15 +4491,30 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 JVal::Null => null_value.clone(),
                 _ => Some(text_of(node)?),
             };
+            // KeywordFieldType.diskFormat: BINARY_COLUMNAR_SINGLE_VALUE
+            // (Some(true)) or BINARY_COLUMNAR_PAYLOAD (Some(false))
+            let columnar = f.columnar_string();
             let Some(value) = value else {
-                ctx.record_offset(f, None);
+                match columnar {
+                    // storesArrayOrderInline: a payload under synthetic
+                    // source keeps a null's slot where the immediate parent
+                    // is an array (keepsNullSlot)
+                    Some(false) if ctx.synthetic => {
+                        if ctx.array_parent {
+                            ctx.payload_of(f).slots.push(None);
+                        }
+                    }
+                    Some(_) => {}
+                    None => ctx.record_offset(f, None),
+                }
                 return Ok(());
             };
             if !f.index && !f.store && !f.doc_values {
                 return Ok(());
             }
-            if let Some(limit) = ignore_above {
-                if value.encode_utf16().count() > *limit {
+            // IgnoreAbove.isNoOp: a strictly columnar index drops no value
+            if let Some(limit) = ignore_above.filter(|_| ctx.mapping.mode.columnar.is_none()) {
+                if value.encode_utf16().count() > limit {
                     ctx.add_ignored(name);
                     // a value over ignore_above takes no slot; it is kept
                     // for the _ignored_source fallback of oversized offsets
@@ -4345,12 +4541,29 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             if let Some(dims) = ctx.dimension_values(f) {
                 dims.add_string(name, &bytes).map_err(|e| DocError::new("feature_not_supported", e))?;
             }
-            if bytes.len() > MAX_TERM_LENGTH {
+            // IndexSettings.maxValueLength: a value without terms in a
+            // strictly columnar index is held to the non-indexed limit
+            let max_length = match ctx.mapping.mode.columnar {
+                Some(c) if columnar.is_some() && !f.index => c.non_indexed_max_value_length as usize,
+                _ => MAX_TERM_LENGTH,
+            };
+            if bytes.len() > max_length {
                 let prefix: Vec<String> = bytes.iter().take(30).map(|b| (*b as i8).to_string()).collect();
                 return Err(DocError::iae(format!(
-                    "Document contains at least one immense term in field=\"{name}\" (whose UTF8 encoding is longer than the max length {MAX_TERM_LENGTH}), all of which were skipped. Please correct the analyzer to not produce such terms. The prefix of the first immense term is: '[{}]...'",
+                    "Document contains at least one immense term in field=\"{name}\" (whose UTF8 encoding is longer than the max length {max_length}), all of which were skipped. Please correct the analyzer to not produce such terms. The prefix of the first immense term is: '[{}]...'",
                     prefix.join(", ")
                 )));
+            }
+            match columnar {
+                // a BinaryDocValuesField of the raw bytes
+                Some(true) => {
+                    let mut dv = DocField::new(name);
+                    dv.doc_value = Some(DocValue::Binary(bytes.clone()));
+                    ctx.fields.push(dv);
+                }
+                // the slots in arrival order
+                Some(false) => ctx.payload_of(f).slots.push(Some(bytes.clone())),
+                None => {}
             }
             let mut field = DocField::new(name);
             if f.index {
@@ -4360,7 +4573,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 };
                 field.invert = Some((opts, !norms, InvertValue::Term(bytes.clone())));
             }
-            if f.doc_values {
+            if f.doc_values && columnar.is_none() {
                 field.doc_value = Some(DocValue::SortedSet(bytes.clone()));
                 field.dv_skip_index = ctx.skip_index(f);
             }
@@ -4368,7 +4581,10 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             if f.store {
                 field.stored = Some(StoredW::Bin(bytes));
             }
-            ctx.fields.push(field);
+            // the KeywordField: binary doc values live on their own field
+            if field.invert.is_some() || field.doc_value.is_some() || field.stored.is_some() {
+                ctx.fields.push(field);
+            }
             if !f.doc_values && !norms {
                 ctx.add_to_field_names(name);
             }
@@ -4911,6 +5127,82 @@ mod tests {
         m.doc_values_skipper = skippers;
         m.apply_index_defaults();
         m
+    }
+
+    /// A strictly columnar index's mapping (synthetic source, its
+    /// settings' defaults).
+    fn columnar_mapping(v: serde_json::Value) -> Mapping {
+        let defaults = crate::mapping::ColumnarDefaults {
+            mode_name: "columnar",
+            multi_value: true,
+            nullability: true,
+            on_failure: crate::mapping::OnFailure::Fail,
+            index_disabled_by_default: true,
+            columnar_id_by_default: true,
+            non_indexed_max_value_length: 8,
+        };
+        let mut m = Mapping::parse_in(&v, &crate::analysis::IndexAnalyzers::none(), Some(defaults)).unwrap();
+        m.mode.columnar = Some(defaults);
+        m.source = crate::mapping::SourceConfig {
+            mode: crate::mapping::SourceMode::Synthetic,
+            keep: crate::mapping::SourceKeepMode::None,
+            synthetic_recovery: true,
+        };
+        m.apply_index_defaults();
+        m
+    }
+
+    #[test]
+    fn columnar_documents() {
+        let m = columnar_mapping(json!({"properties": {
+            "kw": {"type": "keyword", "multi_value": false},
+            "mv": {"type": "keyword"},
+            "ix": {"type": "keyword", "index": true},
+            "req": {"type": "long", "nullability": false},
+        }}));
+        let parsed = parse_document(&m, "1", br#"{"kw": "a", "mv": ["x", null, "y", "x"], "ix": [null], "req": 1}"#, &SEQ).unwrap();
+        let binary = |f: &DocField| match &f.doc_value {
+            Some(DocValue::Binary(b)) => Some(b.clone()),
+            _ => None,
+        };
+        let field = |name: &str| parsed.fields.iter().filter(|f| f.name == name).collect::<Vec<_>>();
+        // the columnar _id: terms and binary doc values, nothing stored
+        let id = field("_id");
+        assert_eq!(id.len(), 1);
+        assert_eq!(binary(id[0]), Some(es_codec::uid::encode_id("1")));
+        assert!(id[0].stored.is_none() && id[0].invert.is_some());
+        // BINARY_COLUMNAR_SINGLE_VALUE: the raw bytes, no KeywordField
+        let kw = field("kw");
+        assert_eq!(kw.len(), 1);
+        assert_eq!(binary(kw[0]), Some(b"a".to_vec()));
+        assert!(kw[0].invert.is_none());
+        // BINARY_COLUMNAR_PAYLOAD: the slots in order, nulls kept under
+        // an array, and no offsets field
+        let mv = field("mv");
+        assert_eq!(mv.len(), 1);
+        let slots = [Some(&b"x"[..]), None, Some(b"y"), Some(b"x")];
+        assert_eq!(binary(mv[0]), Some(es_codec::columnar_string::encode_payload(&slots)));
+        assert!(field("mv.offsets").is_empty());
+        // an indexed field whose payload holds only nulls states its index
+        // options, inverted into nothing
+        let ix = field("ix");
+        assert_eq!(ix.len(), 1);
+        assert_eq!(binary(ix[0]), Some(es_codec::columnar_string::encode_payload(&[None])));
+        assert!(matches!(&ix[0].invert, Some((IndexOptions::Docs, true, InvertValue::Tokens { tokens, .. })) if tokens.is_empty()));
+
+        // multi_value=false takes one value a document
+        let e = parse_document(&m, "2", br#"{"kw": ["a", "b"], "req": 1}"#, &SEQ).unwrap_err();
+        assert_eq!(e.reason, "[1:14] failed to parse field [kw] of type [keyword] in document with id '2'. Preview of field's value: 'b'");
+        assert_eq!(
+            e.caused_by.unwrap().reason,
+            "Field [kw] is configured with [multi_value=false] but encountered multiple values in the same document"
+        );
+        // nullability=false wants a non-null value
+        let e = parse_document(&m, "3", br#"{"req": null}"#, &SEQ).unwrap_err();
+        assert!(e.reason.ends_with("failed to parse: Field(s) [req] are configured with [nullability=false] but no value was provided"), "{}", e.reason);
+        // a value longer than the non-indexed limit
+        let e = parse_document(&m, "4", br#"{"kw": "123456789", "req": 1}"#, &SEQ).unwrap_err();
+        assert!(e.caused_by.unwrap().reason.contains("longer than the max length 8"));
     }
 
     /// The document tsprobe1 indexes first, as json.dumps writes it.

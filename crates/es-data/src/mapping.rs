@@ -365,6 +365,42 @@ pub struct FieldMapping {
 }
 
 impl FieldMapping {
+    /// KeywordFieldMapper.columnarStringOptions: a keyword field with doc
+    /// values in a strictly columnar index (whose doc values are always of
+    /// high cardinality there) writes them to the ColumNAR codec, as raw
+    /// bytes when single-valued (Some(true): BINARY_COLUMNAR_SINGLE_VALUE)
+    /// or as a payload of slots (Some(false): BINARY_COLUMNAR_PAYLOAD).
+    pub fn columnar_string(&self) -> Option<bool> {
+        match (&self.kind, self.echo.dv_attrs.effective) {
+            (LeafKind::Keyword { .. }, Some(dv)) if self.doc_values => Some(!dv.multi_value),
+            _ => None,
+        }
+    }
+
+    /// The doc_values sub-parameters in force (DocValuesParameter.Values;
+    /// the defaults outside the strictly columnar modes).
+    pub fn columnar_doc_values(&self) -> ColumnarDocValues {
+        self.echo.dv_attrs.effective.unwrap_or(ColumnarDocValues::DEFAULT)
+    }
+
+    /// The mapper's null_value is set (its isNullable and
+    /// shouldEnforceSingleValue exempt the field when it is).
+    pub fn has_null_value(&self) -> bool {
+        match &self.kind {
+            LeafKind::Keyword { null_value, .. } => null_value.is_some(),
+            LeafKind::Number { null_value, .. } | LeafKind::Date { null_value, .. } => null_value.is_some(),
+            LeafKind::Boolean { null_value, .. } => null_value.is_some(),
+            LeafKind::Ip { null_value, .. } => null_value.is_some(),
+            _ => false,
+        }
+    }
+
+    /// FieldMapper.isNullable of the mappers with the doc_values
+    /// sub-parameters: `nullability`, or a null_value.
+    pub fn is_nullable(&self) -> bool {
+        self.columnar_doc_values().nullability || self.has_null_value()
+    }
+
     /// FieldMapper.iterator: the field mappers below this one, its
     /// multi-fields and then (FlattenedFieldMapper) its mapped sub-fields.
     pub fn sub_fields(&self) -> impl Iterator<Item = &FieldMapping> {
@@ -2152,6 +2188,44 @@ impl Mapping {
             })
         }
         walk(self, &self.root)
+    }
+
+    /// MappingLookup.requiredFields(""): the [nullability=false] fields
+    /// (multi-fields included) a document must give a non-null value, with
+    /// their on_failure; by name. Only the strictly columnar modes have
+    /// them, and those map no nested objects, so every one belongs to the
+    /// root document.
+    pub fn required_fields(&self) -> Vec<(&str, OnFailure)> {
+        fn add<'m>(f: &'m FieldMapping, out: &mut Vec<(&'m str, OnFailure)>) {
+            if !f.is_nullable() {
+                out.push((f.full_path.as_str(), f.columnar_doc_values().on_failure));
+            }
+            for sub in f.sub_fields() {
+                add(sub, out);
+            }
+        }
+        fn walk<'m>(o: &'m ObjectMapping, out: &mut Vec<(&'m str, OnFailure)>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Leaf(f) => add(f, out),
+                    Mapper::Object(child) => walk(child, out),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if self.mode.columnar.is_some() {
+            walk(&self.root, &mut out);
+        }
+        out.sort_by_key(|(name, _)| *name);
+        out
+    }
+
+    /// ProvidedIdFieldMapper in Mode.COLUMNAR: `_id` indexed and in binary
+    /// doc values, not stored (the mode index.mapping
+    /// .use_columnar_id_mode_by_default gives; an explicit `_id` mapping is
+    /// refused as not supported yet).
+    pub fn columnar_id(&self) -> bool {
+        self.mode.columnar.is_some_and(|c| c.columnar_id_by_default)
     }
 
     /// MapperService.getEagerGlobalOrdinalsFields: the mapped fields,

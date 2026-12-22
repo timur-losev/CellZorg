@@ -202,6 +202,13 @@ pub(crate) fn build(spec: &CollapseSpec, mapping: Option<&Mapping>, index: &str)
         return Err(EsException::illegal_argument(format!("no mapping found for `{field}` in order to collapse on")));
     };
     let ty = match &fm.kind {
+        // a ColumNAR keyword's BinaryIndexFieldData
+        LeafKind::Keyword { .. } if fm.columnar_string().is_some() => {
+            return Err(EsException::not_supported(format!(
+                "collapsing on the keyword field [{}], whose values a strictly columnar index keeps in binary doc values, is not supported yet",
+                fm.full_path
+            )))
+        }
         LeafKind::Keyword { .. } => CollapseType::Keyword,
         LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } => CollapseType::Numeric,
         other => {

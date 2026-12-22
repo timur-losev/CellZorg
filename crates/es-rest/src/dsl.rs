@@ -67,7 +67,7 @@ use es_data::analysis::{IndexAnalyzers, NamedAnalyzer, Resolved};
 use es_data::mapping::Echo;
 use core_codec_lucene::field_infos::{DocValuesType, IndexOptions};
 use core_codec_lucene::reader::IndexReader;
-use core_codec_lucene::search::Query;
+use core_codec_lucene::search::{BinarySplit, Query};
 use serde_json::Value;
 
 use crate::multi_term::{failed, field_lookup, Lookup};
@@ -236,6 +236,10 @@ pub struct MappedField {
     /// a text field with `fielddata: true`: its frequency filter
     /// (TextFieldType.fielddataBuilder's PagedBytesIndexFieldData)
     pub text_fielddata: Option<es_index::fielddata::FrequencyFilter>,
+    /// a keyword field's values kept in ColumNAR binary doc values
+    /// (KeywordFieldType.binaryQueries): how a document's blob reads as
+    /// its values
+    pub binary_split: Option<BinarySplit>,
 }
 
 impl MappedField {
@@ -256,6 +260,7 @@ impl MappedField {
             has_positions: true,
             similarity: false,
             text_fielddata: None,
+            binary_split: None,
         }
     }
 }
@@ -286,6 +291,8 @@ pub struct FieldMap {
     /// a time_series index: only its mappings hold the _tsid and
     /// _ts_routing_hash field types (IndexMode.TIME_SERIES)
     pub time_series: bool,
+    /// ProvidedIdFieldMapper Mode.COLUMNAR: _id has binary doc values
+    pub columnar_id: bool,
     /// the index's analyzers (SearchExecutionContext.getIndexAnalyzers)
     pub analyzers: Arc<IndexAnalyzers>,
     /// a query is parsed only, not built against an index: every field,
@@ -436,6 +443,13 @@ impl FieldTypes<'_> {
     pub fn time_series(&self) -> bool {
         let FieldTypes::Mapping(m) = self;
         m.time_series
+    }
+
+    /// The index keeps _id in binary doc values (ProvidedIdFieldMapper
+    /// Mode.COLUMNAR)
+    pub fn columnar_id(&self) -> bool {
+        let FieldTypes::Mapping(m) = self;
+        m.columnar_id
     }
 
     /// A metadata field type of this index: _tsid and _ts_routing_hash
@@ -681,6 +695,7 @@ fn mapped_indexed(def: &Value) -> bool {
 /// (off by default in a time_series index).
 pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mapping) {
     fields.time_series = mapping.time_series.is_some();
+    fields.columnar_id = mapping.columnar_id();
     fields.aliases = mapping.passthrough_aliases().into_iter().map(|(alias, f)| (alias, f.full_path.clone())).collect();
     for (path, f) in fields.iter_mut() {
         if let (FieldKind::Text, Some(m)) = (&f.kind, mapping.lookup(path)) {
@@ -702,7 +717,18 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
         }
         if let Some(m) = mapping.lookup(path) {
             f.indexed = mapping.indexes_terms_or_points(m);
+            f.binary_split = m.columnar_string().map(columnar_split);
         }
+    }
+}
+
+/// How a ColumNAR keyword's blob reads as its values: the value itself
+/// (BINARY_COLUMNAR_SINGLE_VALUE, `single_valued`), or the payload's slots
+/// (BINARY_COLUMNAR_PAYLOAD).
+pub(crate) fn columnar_split(single_valued: bool) -> BinarySplit {
+    match single_valued {
+        true => BinarySplit(|blob| Ok(vec![Some(blob.to_vec())])),
+        false => BinarySplit(es_codec::columnar_string::decode_payload),
     }
 }
 
@@ -1491,7 +1517,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 FieldKind::Id => id_terms(arr)?,
                 FieldKind::Number(t) => match field_lookup(field, types)? {
                     Lookup::Terms => crate::number_query::terms_query(t, field, arr).map_err(to_query_failure)?,
-                    Lookup::DocValues => crate::number_query::dv_terms_query(t, field, arr).map_err(to_query_failure)?,
+                    Lookup::DocValues(_) => crate::number_query::dv_terms_query(t, field, arr).map_err(to_query_failure)?,
                 },
                 // DateFieldType: MappedFieldType.termsQuery
                 FieldKind::Date(formatter, resolution) => {
@@ -1510,7 +1536,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                             .collect::<Result<_, _>>()
                             .map_err(to_query_failure)?,
                     },
-                    Lookup::DocValues => default_terms_query(arr, |v| {
+                    Lookup::DocValues(_) => default_terms_query(arr, |v| {
                         let b = boolean_value(v).map_err(to_query_failure)? as i64;
                         Ok(Query::SortedNumericRange { field: field.into(), lo: b, hi: b })
                     })?,
@@ -2320,7 +2346,7 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             let b = boolean_value(value).map_err(to_query_failure)?;
             Ok(match lookup {
                 Lookup::Terms => Query::Term { field: field.into(), term: boolean_term(b) },
-                Lookup::DocValues => Query::SortedNumericRange { field: field.into(), lo: b as i64, hi: b as i64 },
+                Lookup::DocValues(_) => Query::SortedNumericRange { field: field.into(), lo: b as i64, hi: b as i64 },
             })
         }
         FieldKind::Ip => {
@@ -2371,7 +2397,7 @@ fn date_term(
     let hi = date_bound(value, true, parser, resolution).map_err(to_query_failure)?;
     Ok(match lookup {
         Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
-        Lookup::DocValues => Query::SortedNumericRange { field: field.into(), lo, hi },
+        Lookup::DocValues(_) => Query::SortedNumericRange { field: field.into(), lo, hi },
     })
 }
 
@@ -2568,7 +2594,7 @@ fn date_range(
     }
     Ok(match lookup {
         Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
-        Lookup::DocValues => Query::SortedNumericRange { field: field.into(), lo, hi },
+        Lookup::DocValues(_) => Query::SortedNumericRange { field: field.into(), lo, hi },
     })
 }
 
@@ -2671,7 +2697,7 @@ pub(crate) fn boolean_range_query(
                 include_upper,
             ))
         }
-        Lookup::DocValues => {
+        Lookup::DocValues(_) => {
             let (mut l, mut u) = (0i64, 1i64);
             if let Some(v) = lower {
                 l = boolean_value(v)? as i64;

@@ -849,7 +849,21 @@ fn validate_columnar_mapping_setting(key: &str, text: &str, mode: IndexMode) -> 
             }
             Ok(())
         }
-        _ => parse_bool_setting(text).map(|_| ()),
+        _ => {
+            let on = parse_bool_setting(text)?;
+            // read by the mappers of every mode; this node applies them in
+            // the strictly columnar ones only
+            if on
+                && !mode.is_strict_columnar()
+                && matches!(key, INDEX_MAPPING_INDEX_DISABLED_BY_DEFAULT | INDEX_MAPPING_USE_COLUMNAR_ID_BY_DEFAULT)
+            {
+                return Err(EsException::not_supported(format!(
+                    "index setting [{key}] set to [true] in the [{}] index mode is not supported yet",
+                    mode.name()
+                )));
+            }
+            Ok(())
+        }
     }
 }
 

@@ -467,11 +467,12 @@ fn field_context(mapping: &Mapping, name: &str) -> es_codec::tsdb_pipeline::Fiel
         _ => None,
     };
     match &f.kind {
-        LeafKind::Number { .. } => FieldContext { data_type: Some(DataType::Long), metric_role, completion: false },
-        LeafKind::FloatingPoint { ty: FloatType::Double, .. } => FieldContext { data_type: Some(DataType::Double), metric_role, completion: false },
-        LeafKind::FloatingPoint { .. } => FieldContext { data_type: Some(DataType::Float), metric_role, completion: false },
-        LeafKind::Date { .. } => FieldContext { data_type: Some(DataType::Long), metric_role: None, completion: false },
+        LeafKind::Number { .. } => FieldContext { data_type: Some(DataType::Long), metric_role, ..FieldContext::default() },
+        LeafKind::FloatingPoint { ty: FloatType::Double, .. } => FieldContext { data_type: Some(DataType::Double), metric_role, ..FieldContext::default() },
+        LeafKind::FloatingPoint { .. } => FieldContext { data_type: Some(DataType::Float), metric_role, ..FieldContext::default() },
+        LeafKind::Date { .. } => FieldContext { data_type: Some(DataType::Long), metric_role: None, ..FieldContext::default() },
         LeafKind::Completion(_) => FieldContext { completion: true, ..FieldContext::default() },
+        LeafKind::Keyword { .. } => FieldContext { columnar_string: f.columnar_string(), ..FieldContext::default() },
         _ => FieldContext::default(),
     }
 }
@@ -515,7 +516,7 @@ impl SegmentCodec for Es96Codec {
     }
 
     fn check_merged(&self, merged: &MergedSegment) -> Result<(), BoxErr> {
-        es_codec::es_writer::check_merged_segment(merged).map_err(|e| Box::new(NotSupported(e)) as BoxErr)
+        es_codec::es_writer::check_merged_segment(merged, self.options).map_err(|e| Box::new(NotSupported(e)) as BoxErr)
     }
 
     fn write_merged(
@@ -586,6 +587,20 @@ pub fn synthesized_ids(handle: &SegmentHandle) -> Result<Option<Vec<Option<Strin
         ids.push(Some(es_data::time_series::synthetic_id(&tsids[tsid as usize], timestamp, hash)));
     }
     Ok(Some(ids))
+}
+
+/// ProvidedIdFieldMapper in Mode.COLUMNAR keeps `_id` in binary doc
+/// values rather than a stored field: the _id of each document of a
+/// segment that has them, by doc. None: the segment keeps no such values.
+pub fn columnar_ids(handle: &SegmentHandle) -> Result<Option<Vec<Option<String>>>, BoxErr> {
+    let has_binary_id = handle
+        .fields
+        .iter()
+        .any(|f| f.name == "_id" && f.doc_values == core_codec_lucene::field_infos::DocValuesType::Binary);
+    if !has_binary_id {
+        return Ok(None);
+    }
+    Ok(handle.binary_dv_by_doc("_id")?.map(|ids| ids.into_iter().map(|uid| uid.map(|u| es_codec::uid::decode_id(&u))).collect()))
 }
 
 impl SegmentDocs {

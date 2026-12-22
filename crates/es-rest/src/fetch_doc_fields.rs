@@ -494,6 +494,10 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         return match name {
             // TsidExtractingIdFieldMapper's field type
             "_id" if mapping.time_series.is_some() => Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in [time_series] indices")),
+            // ColumnarIdFieldType's BinaryIndexFieldData
+            "_id" if mapping.columnar_id() => Err(EsException::not_supported(
+                "[docvalue_fields] of the [_id] field of an index that keeps it in doc values are not supported yet",
+            )),
             "_id" => Err(EsException::illegal_argument(
                 "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
             )),
@@ -515,7 +519,8 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     let unsupported = || {
         EsException::not_supported(format!("the doc values of the [{ty}] field [{name}] in [docvalue_fields] are not supported yet"))
     };
-    if matches!(fm.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_)) {
+    // a ColumNAR keyword's BinaryIndexFieldData
+    if matches!(fm.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_)) || fm.columnar_string().is_some() {
         return Err(unsupported());
     }
     // docValueFormat runs first: it checks the format

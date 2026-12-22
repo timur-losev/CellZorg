@@ -258,6 +258,11 @@ pub enum Query {
     /// A query answered from the field's SORTED / SORTED_SET doc values:
     /// the docs holding a value the matcher accepts; constant score 1.0
     DocValues { field: String, matcher: DvMatcher },
+    /// A query answered from the field's BINARY doc values, each
+    /// document's blob read as its values by `split` (the layout is the
+    /// caller's): the docs holding a value the matcher accepts; constant
+    /// score 1.0
+    BinaryDocValues { field: String, matcher: DvMatcher, split: BinarySplit },
     /// SortedNumericDocValuesField.newSlowRangeQuery (newSlowExactQuery
     /// for lo == hi): the docs holding a NUMERIC or SORTED_NUMERIC value
     /// within [lo, hi]; constant score 1.0. Its rewrites (a
@@ -316,6 +321,26 @@ pub struct CustomQuery(pub Arc<dyn ReaderRewrite>);
 impl PartialEq for CustomQuery {
     fn eq(&self, other: &Self) -> bool {
         self.0.equals(&*other.0)
+    }
+}
+
+/// How a `Query::BinaryDocValues` reads a document's blob as its values
+/// (None for a value it does not hold, a null slot). Two splits are equal
+/// when they are the same function.
+#[derive(Clone, Copy)]
+pub struct BinarySplit(pub fn(&[u8]) -> Result<Vec<Option<Vec<u8>>>, String>);
+
+impl PartialEq for BinarySplit {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 as usize == other.0 as usize
+    }
+}
+
+impl Eq for BinarySplit {}
+
+impl std::fmt::Debug for BinarySplit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BinarySplit")
     }
 }
 
@@ -728,6 +753,7 @@ fn build_scorers(
         | Query::Rewrite(_)
         | Query::Automaton { .. }
         | Query::DocValues { .. }
+        | Query::BinaryDocValues { .. }
         | Query::SortedNumericRange { .. }
         | Query::Intervals { .. } => {}
         Query::Span { query } => {
@@ -1250,6 +1276,20 @@ fn eval_leaf(
             }
             Ok(out)
         }
+        Query::BinaryDocValues { field, matcher, split } => {
+            let mut out = Matches::new();
+            let Some(per_doc) = seg.binary_dv_by_doc(field)? else {
+                return Ok(out);
+            };
+            for (doc, blob) in per_doc.iter().enumerate() {
+                let Some(blob) = blob else { continue };
+                let values = (split.0)(blob).map_err(|e| format!("the binary doc values of [{field}]: {e}"))?;
+                if values.iter().flatten().any(|v| matcher.accepts(v)) {
+                    out.insert(doc as i32, boost);
+                }
+            }
+            Ok(out)
+        }
         Query::SortedNumericRange { field, lo, hi } => {
             let mut out = Matches::new();
             if lo > hi {
@@ -1674,7 +1714,9 @@ fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result
             }
         },
         Query::Automaton { .. } | Query::MultiTerm { .. } => return Ok(Err("multi-term")),
-        Query::DocValues { .. } | Query::SortedNumericRange { .. } => return Ok(Err("doc values")),
+        Query::DocValues { .. } | Query::BinaryDocValues { .. } | Query::SortedNumericRange { .. } => {
+            return Ok(Err("doc values"))
+        }
         Query::DisMax { .. } => return Ok(Err("dis_max")),
         Query::Intervals { .. } => return Ok(Err("intervals")),
         Query::Span { .. } => return Ok(Err("span")),

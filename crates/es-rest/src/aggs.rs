@@ -1018,6 +1018,10 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     // ValuesSourceConfig.resolve: the field type's fielddataBuilder
     // (TsidExtractingIdFieldMapper's in a time_series index, else
     // IdFieldMapper's, behind indices.id_field_data.enabled, which is off)
+    if kind == FieldKind::Id && types.columnar_id() {
+        // ColumnarIdFieldType's BinaryIndexFieldData
+        return Err(unsupported("aggregating on the [_id] field of an index that keeps it in doc values is not supported yet"));
+    }
     if kind == FieldKind::Id {
         return Err(DslError {
             kind: "illegal_argument_exception",
@@ -1031,6 +1035,13 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             caused_by: Vec::new(),
             exception: None,
         });
+    }
+    // a ColumNAR keyword's BinaryIndexFieldData
+    if types.mapped(&spec.field).is_some_and(|m| m.binary_split.is_some()) {
+        return Err(unsupported(format!(
+            "aggregating on the keyword field [{}], whose values a strictly columnar index keeps in binary doc values, is not supported yet",
+            spec.field
+        )));
     }
     // TextFieldType.fielddataBuilder: a text field's field data only with
     // fielddata=true

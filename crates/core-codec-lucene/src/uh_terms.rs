@@ -327,6 +327,7 @@ impl Walker<'_> {
             | Query::RangeField { field, .. }
             | Query::PointSet { field, .. }
             | Query::DocValues { field, .. }
+            | Query::BinaryDocValues { field, .. }
             | Query::SortedNumericRange { field, .. } => {
                 if v.accept_field(field) {
                     v.visit_leaf(LeafKind::Other);

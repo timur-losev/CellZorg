@@ -217,6 +217,7 @@ impl<'a> Flattener<'a> {
             | Query::FieldExists { .. }
             | Query::DocScores(_)
             | Query::DocValues { .. }
+            | Query::BinaryDocValues { .. }
             | Query::SortedNumericRange { .. } => {}
             Query::Boost { .. } => unreachable!("unwrapped above"),
         }

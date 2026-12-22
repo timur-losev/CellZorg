@@ -42,6 +42,7 @@
 // This port reads indices of the current index version only (coalesced
 // _ignored_source entries, separate-count binary doc values, fallback
 // copies in stored fields), the only ones this node writes.
+//   server/src/main/java/org/elasticsearch/index/mapper/ColumnarPayloadBinaryDocValuesSyntheticFieldLoaderLayer.java
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -170,6 +171,8 @@ enum StoredConv {
 enum BinConv {
     /// XContentDataHelper.decodeAndWrite (ignore_malformed values)
     Decode,
+    /// a keyword's UTF-8 bytes (BINARY_COLUMNAR_SINGLE_VALUE)
+    Utf8,
 }
 
 /// CompositeSyntheticFieldLoader.Layer. A doc values layer with an
@@ -181,6 +184,9 @@ enum Layer {
     Stored { field: String, conv: StoredConv },
     /// BinaryDocValuesSyntheticFieldLoaderLayer over SeparateCount values
     Binary { field: String, conv: BinConv },
+    /// ColumnarPayloadBinaryDocValuesSyntheticFieldLoaderLayer: a keyword
+    /// payload's slots in order, a null slot as null
+    Payload { field: String },
 }
 
 /// The values a layer writes for a document and its valueCount, which
@@ -272,6 +278,25 @@ impl Layer {
                 }
             }
             Layer::Stored { field, conv } => LayerValues::plain(doc.stored_values(field).map(|v| stored_text(*conv, v)).collect()),
+            Layer::Payload { field } => match doc.binary.get(field) {
+                Some(raw) => {
+                    let slots = es_codec::columnar_string::decode_payload(raw)
+                        .map_err(|e| SynthError::Corrupt(format!("the payload of [{field}]: {e}")))?;
+                    // an empty payload, or one null slot, still reads as an
+                    // array: a count of two is what gives the brackets
+                    let all_null = slots.is_empty() || (slots.len() == 1 && slots[0].is_none());
+                    let count = if all_null { 2 } else { slots.len() };
+                    let values = slots
+                        .iter()
+                        .map(|s| match s {
+                            Some(v) => set_text(SetConv::Utf8, v),
+                            None => Ok("null".to_string()),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    LayerValues { values, count }
+                }
+                None => LayerValues::plain(Vec::new()),
+            },
             Layer::Binary { field, conv } => match doc.binary.get(field) {
                 Some(raw) => {
                     let count = doc.numeric.get(&format!("{field}{COUNT_SUFFIX}")).and_then(|c| c.first().copied()).unwrap_or(1);
@@ -283,6 +308,7 @@ impl Layer {
                                 xcontent_data::decode_and_write(&mut out, v)?;
                                 Ok(out)
                             }
+                            BinConv::Utf8 => set_text(SetConv::Utf8, v),
                         })
                         .collect::<Result<_, SynthError>>()
                         .map(LayerValues::plain)?
@@ -453,6 +479,7 @@ impl FieldLoader {
                             out.2.push(field.clone());
                             out.0.push(format!("{field}{COUNT_SUFFIX}"));
                         }
+                        Layer::Payload { field } => out.2.push(field.clone()),
                         Layer::Stored { .. } => {}
                     }
                 }
@@ -933,6 +960,14 @@ fn keyword_layers(f: &FieldMapping, offsets: OffsetsOf) -> Option<Vec<Layer>> {
     let full = &f.full_path;
     let mut layers = if f.store {
         vec![Layer::Stored { field: full.clone(), conv: StoredConv::Utf8Bytes }]
+    } else if let Some(single_valued) = f.columnar_string() {
+        // BINARY_COLUMNAR_SINGLE_VALUE reads as raw bytes, like a
+        // single-valued SeparateCount field
+        if single_valued {
+            vec![Layer::Binary { field: full.clone(), conv: BinConv::Utf8 }]
+        } else {
+            vec![Layer::Payload { field: full.clone() }]
+        }
     } else if f.doc_values {
         vec![Layer::SortedSet { field: full.clone(), conv: SetConv::Utf8, offsets: offsets(f) }]
     } else {
@@ -940,7 +975,8 @@ fn keyword_layers(f: &FieldMapping, offsets: OffsetsOf) -> Option<Vec<Layer>> {
     };
     // IgnoreAbove.valuesPotentiallyIgnored: values over ignore_above keep
     // a stored copy
-    if ignore_above.is_some_and(|n| n != i32::MAX as usize) {
+    // (inert in a strictly columnar index: IgnoreAbove.isNoOp)
+    if ignore_above.is_some_and(|n| n != i32::MAX as usize) && f.echo.dv_attrs.effective.is_none() {
         layers.push(Layer::Stored { field: format!("{full}{FALLBACK_SUFFIX}"), conv: StoredConv::Utf8Bytes });
     }
     Some(layers)
@@ -988,6 +1024,20 @@ pub fn offsets_field(mapping: &Mapping, f: &FieldMapping) -> Option<String> {
             | LeafKind::Date { .. }
             | LeafKind::Boolean { .. }
     );
+    if mapping.mode.columnar.is_some() {
+        // the columnar arm (the arrays arm cannot apply: a strictly
+        // columnar index keeps nothing): a multi-valued field with doc
+        // values under synthetic source, without copy_to, nested and
+        // multi-fields allowed; a keyword's binary doc values keep the
+        // order inline instead (arrayOrderBinaryDocValues)
+        return (records
+            && f.columnar_string().is_none()
+            && f.columnar_doc_values().multi_value
+            && f.doc_values
+            && mapping.source.mode == SourceMode::Synthetic
+            && f.copy_to.is_empty())
+        .then(|| field_array::offsets_field_name(&f.full_path));
+    }
     (records
         && f.source_keep.unwrap_or(mapping.source.keep) == SourceKeepMode::Arrays
         && mapping.source.mode == SourceMode::Synthetic

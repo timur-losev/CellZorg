@@ -771,15 +771,16 @@ fn fuzzy_field_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTy
         // DOC_VALUES_REWRITE: the doc values' terms FuzzyTermsEnum accepts,
         // those of the automaton for its edits; an empty term accepts
         // itself alone (its first bottomChanged takes the edits to 0)
-        Lookup::DocValues => {
+        Lookup::DocValues(split) => {
             let edits = if term.is_empty() { 0 } else { max_edits };
-            Query::DocValues {
-                field: field.to_string(),
-                matcher: DvMatcher::Automaton {
+            crate::multi_term::doc_values_query(
+                field,
+                DvMatcher::Automaton {
                     automaton: std::sync::Arc::new(levenshtein::fuzzy_automaton(&term, edits, f.prefix_length, f.transpositions)),
                     binary: false,
                 },
-            }
+                split,
+            )
         }
     })
 }

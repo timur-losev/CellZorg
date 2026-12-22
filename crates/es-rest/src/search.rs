@@ -3044,7 +3044,7 @@ fn load_leaf(
     };
     let synthetic_ids = match plan.synthetic_id {
         true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
-        false => None,
+        false => es_index::engine::columnar_ids(&leaf.seg).map_err(internal)?,
     };
     Ok(LeafFetch {
         docs,
