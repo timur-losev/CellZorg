@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit eab6515 (YAML run 147), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields, the `columnar_stored` source mode, match_only_text doc values and flattened fields in the columnar, logsdb and time_series index modes, geo_point fields and nested objects under synthetic source, sparse_vector fields, `indices_boost`, the `diversify` retriever and `function_score` queries.*
-
-*Since then: exact knn searches (the fallback of filtered and nested searches) on scalar-quantized vector fields, and Painless score scripts in `script_score` queries and `function_score` functions.*
+*Last updated 2026-12-22, at commit a0d3016 (YAML run 148), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields, the `columnar_stored` source mode, match_only_text doc values and flattened fields in the columnar, logsdb and time_series index modes, geo_point fields and nested objects under synthetic source, sparse_vector fields, `indices_boost`, the `diversify` retriever, `function_score` queries, exact knn searches on scalar-quantized vector fields, and Painless score scripts in `script_score` queries and `function_score` functions.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **2,065 of 2,595 (79.6%)**, run on 927b287 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **2,119 of 2,595 (81.7%)**, run on a9e3cb8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 9 crates, about 243,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -165,6 +163,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | sparse_vector fields | 2042 (78.7%) |
 | 2026-12-22 | indices_boost, the diversify retriever | 2059 (79.3%) |
 | 2026-12-22 | function_score queries | 2065 (79.6%) |
+| 2026-12-22 | Painless score scripts | 2119 (81.7%) |
 
 ## Milestones
 
