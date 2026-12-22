@@ -76,7 +76,9 @@
 //     ip and boolean mappers' parseCreateField
 //   malformed values under synthetic source: FallbackPostMapper.java (captureMalformed),
 //     IgnoreMalformedStoredValues.java (storeMalformedValueForSyntheticSource, saveToBinaryDocValues),
-//     MultiValuedBinaryDocValuesField.java (SeparateCount.addToDoc and binaryValue, ValueOrdering.SORTED)
+//     MultiValuedBinaryDocValuesField.java (SeparateCount.addToDoc and binaryValue, ValueOrdering)
+//   the failure column: OnFailureStoredValues.java, FallbackPostMapper.java (route: MALFORMED to ON_FAILURE),
+//     DocumentParserContext.java (enforceSingleValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java (Mode.COLUMNAR: columnarIdField)
 //   server/src/main/java/org/elasticsearch/index/mapper/ColumnarBinaryDocValuesField.java (payload slots, typeWhenValueless)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse: enforceSingleValue, markRequiredSatisfied)
