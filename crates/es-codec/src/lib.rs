@@ -10,6 +10,10 @@
 pub mod bfloat16_vectors;
 pub mod bloom_filter;
 pub mod cluster_state;
+pub mod columnar_format;
+pub mod columnar_numeric;
+pub mod columnar_string;
+pub mod columnar_substrate;
 pub mod es812_postings;
 pub mod es94_bloom_dv;
 pub mod es_for_util;
