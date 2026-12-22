@@ -112,7 +112,7 @@ fn wrapped(reason: String, inner: DslError) -> DslError {
     }
     let mut caused_by = vec![(inner.kind, inner.reason)];
     caused_by.extend(inner.caused_by);
-    DslError { kind: "x_content_parse_exception", reason, to_query_cause: None, caused_by }
+    DslError { kind: "x_content_parse_exception", reason, to_query_cause: None, caused_by, exception: None }
 }
 
 /// ObjectParser.parseValue's wrapping of a field parser's failure.

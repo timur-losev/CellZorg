@@ -1402,7 +1402,7 @@ impl SortField {
                     None if seg.field(f).is_none() => Ok(std::sync::Arc::new(LeafOrdinals::empty(seg.max_doc as usize))),
                     None => es_index::fielddata::load_direct(seg, f, *filter).map(std::sync::Arc::new),
                 };
-                LeafData::Uninverted(data.map_err(internal)?)
+                LeafData::Uninverted(data.map_err(EsException::from_error)?)
             }
             Source::Numeric { field: Some(f), .. } => match seg.numeric_dv_by_doc(f).map_err(internal)? {
                 Some(v) => LeafData::Numeric(v),

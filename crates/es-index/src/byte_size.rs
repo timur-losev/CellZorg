@@ -75,6 +75,11 @@ impl ByteSizeValue {
     pub const ONE: ByteSizeValue = ByteSizeValue { bytes: 1, desired_unit: Unit::Bytes };
     pub const MINUS_ONE: ByteSizeValue = ByteSizeValue { bytes: -1, desired_unit: Unit::Bytes };
 
+    /// ByteSizeValue.ofBytes
+    pub fn of_bytes(bytes: i64) -> ByteSizeValue {
+        ByteSizeValue { bytes, desired_unit: Unit::Bytes }
+    }
+
     /// ByteSizeValue.of
     pub fn of(size: i64, unit: Unit) -> Result<ByteSizeValue, EsException> {
         if size < -1 || (size == -1 && unit != Unit::Bytes) {

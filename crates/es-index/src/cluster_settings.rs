@@ -138,18 +138,21 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
         MAX_OPEN_SCROLL_CONTEXT => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
+        k if crate::breaker::DYNAMIC_SETTINGS.contains(&k) => crate::breaker::validate_value(key, text),
         _ => unreachable!("not a modelled cluster setting: {key}"),
     }
 }
 
 pub fn is_modelled(key: &str) -> bool {
-    MODELLED.contains(&key)
+    MODELLED.contains(&key) || crate::breaker::DYNAMIC_SETTINGS.contains(&key)
 }
 
 /// A static setting this node knows: updating it is refused as
 /// Elasticsearch refuses it.
 fn is_known_static(key: &str) -> bool {
-    STATIC_NODE_SETTINGS.contains(&key) || (key.starts_with(NODE_ATTR_PREFIX) && key.len() > NODE_ATTR_PREFIX.len())
+    STATIC_NODE_SETTINGS.contains(&key)
+        || crate::breaker::TYPE_SETTINGS.contains(&key)
+        || (key.starts_with(NODE_ATTR_PREFIX) && key.len() > NODE_ATTR_PREFIX.len())
 }
 
 /// Settings.get: a list reads as java.util.List.toString.

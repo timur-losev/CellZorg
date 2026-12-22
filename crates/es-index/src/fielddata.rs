@@ -15,6 +15,9 @@
 //   index/fielddata/plain/AbstractIndexOrdinalsFieldData.java (loadGlobal, loadGlobalInternal)
 //   index/fielddata/ordinals/GlobalOrdinalsBuilder.java (build: the ordinal map, its size and build time)
 //   index/fielddata/ordinals/GlobalOrdinalsIndexFieldData.java (ramBytesUsed, getValueCount)
+//   index/fielddata/plain/PagedBytesIndexFieldData.java (PagedBytesEstimator),
+//   index/fielddata/RamAccountingTermsEnum.java, indices/IndicesService.java (the
+//     field data cache's removal listener): the fielddata circuit breaker
 //
 // Field data of text fields with `fielddata: true`, built by uninverting
 // the inverted index of a segment: every term in order gets the next
@@ -100,8 +103,52 @@ impl LeafOrdinals {
 }
 
 /// PagedBytesIndexFieldData.loadDirect: the segment's terms of the field
-/// in order, each with its postings.
+/// in order, each with its postings. Field data loaded outside a cache (a
+/// read-only index, which keeps none) is not counted on the fielddata
+/// breaker: nothing would release it.
 pub fn load_direct(seg: &mut SegmentHandle, field: &str, filter: FrequencyFilter) -> Result<LeafOrdinals, BoxErr> {
+    load_direct_counted(seg, field, filter, false)
+}
+
+/// RamAccountingTermsEnum.FLUSH_BUFFER_SIZE: the estimates are reserved
+/// every 5 MB
+const FLUSH_BUFFER_SIZE: i64 = 1024 * 1024 * 5;
+
+/// PagedBytesEstimator.bytesPerValue: the term's length plus 64 bytes of
+/// overhead, over a 1.5 compression, plus one
+fn bytes_per_value(term: &[u8]) -> i64 {
+    let bytes = term.len() as i64 + 64;
+    (bytes as f64 / 1.5) as i64 + 1
+}
+
+/// loadDirect through a PagedBytesEstimator when `counted`: each loaded
+/// term's estimate is reserved on the fielddata breaker (every 5 MB and
+/// at the end, labelled with the field), which may refuse it; once loaded
+/// the reservation becomes the field data's size (afterLoad), and a
+/// failed load gives it back.
+fn load_direct_counted(seg: &mut SegmentHandle, field: &str, filter: FrequencyFilter, counted: bool) -> Result<LeafOrdinals, BoxErr> {
+    let breakers = crate::breaker::service();
+    let mut estimated = 0i64;
+    let result = load_direct_inner(seg, field, filter, &mut |bytes| {
+        if counted {
+            breakers.add_estimate_bytes_and_maybe_break(crate::breaker::FIELDDATA, bytes, field)?;
+            estimated += bytes;
+        }
+        Ok(())
+    });
+    if counted {
+        let actual = result.as_ref().map_or(0, |d| d.ram_bytes_used);
+        breakers.add_without_breaking(crate::breaker::FIELDDATA, -(estimated - actual));
+    }
+    result
+}
+
+fn load_direct_inner(
+    seg: &mut SegmentHandle,
+    field: &str,
+    filter: FrequencyFilter,
+    reserve: &mut dyn FnMut(i64) -> Result<(), crate::errors::EsException>,
+) -> Result<LeafOrdinals, BoxErr> {
     let max_doc = seg.max_doc as usize;
     let Some(data) = seg.field_data(field)? else {
         return Ok(LeafOrdinals::empty(max_doc));
@@ -115,11 +162,17 @@ pub fn load_direct(seg: &mut SegmentHandle, field: &str, filter: FrequencyFilter
     let mut term_ord_to_bytes_offset = PackedLongValues::builder(PackedKind::Monotonic, PackedLongValues::DEFAULT_PAGE_SIZE, packed_ram::COMPACT);
     let mut builder = OrdinalsBuilder::new(max_doc);
     let mut loaded = Vec::new();
+    let mut flush_buffer = 0i64;
     for (term, state) in terms {
         if let Some((min_freq, max_freq)) = bounds {
             if state.doc_freq < min_freq || state.doc_freq > max_freq {
                 continue;
             }
+        }
+        // RamAccountingTermsEnum.next over the filtered terms
+        flush_buffer += bytes_per_value(&term);
+        if flush_buffer >= FLUSH_BUFFER_SIZE {
+            reserve(std::mem::take(&mut flush_buffer))?;
         }
         let ord = builder.next_ordinal();
         term_ord_to_bytes_offset.add(bytes.copy_using_length_prefix(term.len())?);
@@ -127,6 +180,10 @@ pub fn load_direct(seg: &mut SegmentHandle, field: &str, filter: FrequencyFilter
             builder.add_doc(doc as usize, ord);
         }
         loaded.push(term);
+    }
+    // the end of the terms: the rest of the estimate
+    if flush_buffer != 0 {
+        reserve(flush_buffer)?;
     }
     let bytes_ram = bytes.freeze_ram_bytes_used(true);
     let ordinals_ram = builder.ordinals_ram_bytes_used();
@@ -294,8 +351,10 @@ impl GlobalSource {
 }
 
 impl CacheState {
-    /// ShardFieldData.onRemoval
+    /// ShardFieldData.onRemoval, and IndicesService's listener, which
+    /// gives the entry's bytes back to the fielddata breaker
     fn on_removal(&mut self, entry: &CacheEntry, evicted: bool) {
+        crate::breaker::service().add_without_breaking(crate::breaker::FIELDDATA, -entry.ram_bytes_used);
         if evicted {
             self.evictions += 1;
         }
@@ -331,6 +390,15 @@ impl CacheState {
     }
 }
 
+/// IndexFieldCache.clear when the shard's index closes: what the cache
+/// still holds goes back to the fielddata breaker.
+impl Drop for FieldDataCache {
+    fn drop(&mut self) {
+        let total = self.state.get_mut().map_or(0, |s| s.total);
+        crate::breaker::service().add_without_breaking(crate::breaker::FIELDDATA, -total);
+    }
+}
+
 impl FieldDataCache {
     /// AbstractIndexOrdinalsFieldData.load through IndexFieldCache.load: a
     /// segment without the field gets empty field data, not cached; else
@@ -346,7 +414,7 @@ impl FieldDataCache {
             e.last_access = now;
             return Ok(e.data.clone().expect("a segment entry holds its field data"));
         }
-        let data = Arc::new(load_direct(seg, field, filter)?);
+        let data = Arc::new(load_direct_counted(seg, field, filter, true)?);
         state.on_cache(field, data.ram_bytes_used);
         state.entries.push(CacheEntry {
             key: EntryKey::Segment(seg.seg_name.clone()),
@@ -403,6 +471,9 @@ impl FieldDataCache {
         if state.entries.iter().any(|e| e.is_reader(key) && e.field == field) {
             return Ok(true);
         }
+        // GlobalOrdinalsBuilder.build: the ordinal map's size is reserved
+        // on the fielddata breaker, which may refuse it
+        crate::breaker::service().add_estimate_bytes_and_maybe_break(crate::breaker::FIELDDATA, map.ram_bytes_used, "Global Ordinals")?;
         // ShardFieldData.onCache(Accountable), then
         // onCache(GlobalOrdinalsAccounting)
         state.on_cache(field, map.ram_bytes_used);

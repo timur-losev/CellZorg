@@ -100,6 +100,15 @@ impl EsException {
         EsException { is_elasticsearch: false, ..EsException::new("exception", reason, 500) }
     }
 
+    /// A boxed failure: the exception it carries (a circuit breaker's
+    /// trip), else an internal one with its message.
+    pub fn from_error(e: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        match e.downcast::<EsException>() {
+            Ok(whole) => *whole,
+            Err(e) => EsException::internal(e.to_string()),
+        }
+    }
+
     /// ActionRequestValidationException: "Validation Failed: 1: a;2: b;"
     pub fn validation(errors: &[String]) -> Self {
         let mut reason = String::from("Validation Failed: ");

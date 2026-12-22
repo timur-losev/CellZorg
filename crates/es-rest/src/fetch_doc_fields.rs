@@ -322,7 +322,7 @@ impl DocFieldsPlan {
                 Ok(match dv {
                     DocValue::TextFieldData { field, filter } => {
                         let data = match field_data {
-                            Some(cache) => cache.load(seg, field, *filter).map_err(internal)?,
+                            Some(cache) => cache.load(seg, field, *filter).map_err(EsException::from_error)?,
                             None => std::sync::Arc::new(es_index::fielddata::load_direct(seg, field, *filter).map_err(internal)?),
                         };
                         LeafColumn::Terms(Some((data.ords.clone(), data.terms.clone())))

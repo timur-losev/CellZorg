@@ -177,6 +177,7 @@ impl TermsOpts {
                 reason: format!("Unknown `execution_hint`: [{other}], expected any of [map, global_ordinals]"),
                 to_query_cause: None,
                 caused_by: Vec::new(),
+                exception: None,
             }),
             None if match_none && self.min_doc_count > 0 => Ok(ExecutionMode::Map),
             None => Ok(ExecutionMode::GlobalOrdinals),
@@ -254,6 +255,7 @@ fn field_failure(ty: &str, field: &str, causes: Vec<(&'static str, String)>) -> 
         reason: format!("[{ty}] failed to parse field [{field}]"),
         to_query_cause: None,
         caused_by: causes,
+        exception: None,
     }
 }
 
@@ -277,6 +279,7 @@ fn int_value(agg: &str, field: &str, v: &Value) -> Result<i32, DslError> {
             reason: format!("[{agg}] {field} doesn't support values of type: {t}"),
             to_query_cause: None,
             caused_by: Vec::new(),
+            exception: None,
         },
     })
 }
@@ -409,6 +412,7 @@ fn parse_order(ty: &str, v: &Value) -> Result<TermsOrder, DslError> {
                 reason: format!("[{ty}] order doesn't support values of type: {}", token_name(other)),
                 to_query_cause: None,
                 caused_by: Vec::new(),
+                exception: None,
             })
         }
     }
@@ -455,11 +459,11 @@ const MAX_NESTED_DEPTH: usize = 100;
 /// A ParsingException of AggregatorFactories.parseAggregators
 /// (DIVERGENCES D-0001: without its line and col).
 fn parsing(reason: impl Into<String>) -> DslError {
-    DslError { kind: "parsing_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
+    DslError { kind: "parsing_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new(), exception: None }
 }
 
 fn unsupported(reason: impl Into<String>) -> DslError {
-    DslError { kind: "unsupported_query_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
+    DslError { kind: "unsupported_query_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new(), exception: None }
 }
 
 /// XContentParser.intValue() with coerce: integers, floats (truncated) and
@@ -544,6 +548,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<Vec
                 reason: format!("Aggregator [{name}] of type [{ty}] cannot accept sub-aggregations"),
                 to_query_cause: None,
                 caused_by: Vec::new(),
+                exception: None,
             });
         }
         out.push(AggSpec { name: name.clone(), field, kind, subs: subs.unwrap_or_default() });
@@ -742,7 +747,7 @@ pub(crate) fn date_value_string_in(
     value: i64,
     resolution: es_data::date::Resolution,
 ) -> Result<String, DslError> {
-    let iae = |reason: String| DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new() };
+    let iae = |reason: String| DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new(), exception: None };
     let (seconds, nanos) = resolution.to_instant(value).map_err(iae)?;
     f.format_instant(seconds, nanos)
         .map_err(|_| iae(format!("Failed formatting value [{value}] as date with pattern [{}]", f.pattern())))
@@ -1022,6 +1027,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             .into(),
             to_query_cause: None,
             caused_by: Vec::new(),
+            exception: None,
         });
     }
     // TextFieldType.fielddataBuilder: a text field's field data only with
@@ -1036,6 +1042,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             ),
             to_query_cause: None,
             caused_by: Vec::new(),
+            exception: None,
         });
     }
     // the ordinal doc values of a keyword or ip field, _tsid and
@@ -1074,6 +1081,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             ),
             to_query_cause: None,
             caused_by: Vec::new(),
+            exception: None,
         });
     }
     if let Some(m) = types.mapped(&spec.field) {
@@ -1091,6 +1099,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
                 ),
                 to_query_cause: None,
                 caused_by: Vec::new(),
+                exception: None,
             });
         }
     }
@@ -1136,6 +1145,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
                     ),
                     to_query_cause: None,
                     caused_by: Vec::new(),
+                    exception: None,
                 });
             }
             Ok(Source::Bytes(format))
@@ -1150,7 +1160,18 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
 }
 
 fn internal(e: Box<dyn std::error::Error + Send + Sync>) -> DslError {
-    DslError { kind: "exception", reason: e.to_string(), to_query_cause: None, caused_by: Vec::new() }
+    // a failure with an exception of its own (a circuit breaker's trip
+    // while field data loads) is reported as it is
+    match e.downcast::<es_index::errors::EsException>() {
+        Ok(whole) => DslError {
+            kind: "exception",
+            reason: whole.reason.clone(),
+            to_query_cause: None,
+            caused_by: Vec::new(),
+            exception: Some(whole),
+        },
+        Err(e) => DslError { kind: "exception", reason: e.to_string(), to_query_cause: None, caused_by: Vec::new(), exception: None },
+    }
 }
 
 /// NanoSecondFieldData.getLongValues: DateUtils.toMilliSeconds, which
@@ -1161,6 +1182,7 @@ fn nanos_to_millis(v: i64) -> Result<i64, DslError> {
         reason: m,
         to_query_cause: None,
         caused_by: Vec::new(),
+        exception: None,
     })
 }
 

@@ -163,11 +163,12 @@ pub(super) fn type_failure(ty: &str, field: &str, v: &Value) -> DslError {
         reason: format!("[{ty}] {field} doesn't support values of type: {}", token_name(v)),
         to_query_cause: None,
         caused_by: Vec::new(),
+        exception: None,
     }
 }
 
 fn iae(reason: impl Into<String>) -> DslError {
-    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
+    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new(), exception: None }
 }
 
 /// A setter's IllegalArgumentException under ObjectParser's field failure.
@@ -287,6 +288,7 @@ fn double_bounds(ty: &str, field: &str, v: &Value) -> Result<DoubleBounds, DslEr
                     reason: format!("[double_bounds] unknown field [{k}]"),
                     to_query_cause: None,
                     caused_by: Vec::new(),
+                    exception: None,
                 }))
             }
         };
@@ -664,6 +666,7 @@ fn parse_long(format: HistFormat, text: &str) -> Result<i64, DslError> {
                     reason,
                     to_query_cause: None,
                     caused_by: Vec::new(),
+                    exception: None,
                 },
                 DateMathError::Convert(e) => iae(e.message()),
                 DateMathError::Unsupported(m) => unsupported(m),
@@ -682,6 +685,7 @@ fn parse_long(format: HistFormat, text: &str) -> Result<i64, DslError> {
                     reason: m,
                     to_query_cause: None,
                     caused_by: Vec::new(),
+                    exception: None,
                 },
                 JavaNumberError::Unsupported(m) => unsupported(format!("a bound given as a {m} is not supported yet")),
             })?;

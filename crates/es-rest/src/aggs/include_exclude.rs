@@ -191,12 +191,12 @@ fn array_values(field: &str, a: &[Value]) -> Result<Vec<Text>, DslError> {
 fn automaton_error(e: AutomatonError) -> DslError {
     match e {
         AutomatonError::Unsupported(m) => unsupported(m),
-        e => DslError { kind: e.java_type(), reason: e.message(), to_query_cause: None, caused_by: Vec::new() },
+        e => DslError { kind: e.java_type(), reason: e.message(), to_query_cause: None, caused_by: Vec::new(), exception: None },
     }
 }
 
 fn iae(reason: impl Into<String>) -> DslError {
-    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
+    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new(), exception: None }
 }
 
 /// How a bytes source's terms are tested (StringFilter and
@@ -363,7 +363,7 @@ pub(super) fn double_value(text: &str) -> Result<i64, DslError> {
 fn double_value_of(text: &str) -> Result<f64, DslError> {
     java_parse_double(text).map_err(|e| match e {
         JavaNumberError::Format(m) => {
-            DslError { kind: "number_format_exception", reason: m, to_query_cause: None, caused_by: Vec::new() }
+            DslError { kind: "number_format_exception", reason: m, to_query_cause: None, caused_by: Vec::new(), exception: None }
         }
         JavaNumberError::Unsupported(m) => unsupported(format!("an include/exclude value given as a {m} is not supported yet")),
     })

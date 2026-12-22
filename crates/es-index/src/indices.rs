@@ -1491,6 +1491,7 @@ impl IndicesService {
         for key in cluster_settings.persistent.keys().filter(|k| !crate::cluster_settings::is_modelled(k)) {
             eprintln!("persistent cluster setting [{key}] is kept in the cluster state but not applied by this node");
         }
+        crate::breaker::service().apply(&cluster_settings);
         let svc = IndicesService {
             env,
             foreign,
@@ -1562,6 +1563,7 @@ impl IndicesService {
             gateway.set_persistent_settings(&update.settings.persistent).map_err(publish_failed)?;
             gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
             *self.cluster_settings.write().unwrap() = update.settings.clone();
+            crate::breaker::service().apply(&update.settings);
             // TransportClusterUpdateSettingsAction reroutes after an update
             // that changed the state, acknowledged or not
             gateway.balance.submit();

@@ -23,11 +23,11 @@
 // GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: the statistics
 // of this node. The sections it reports: indices (at the node, indices or
 // shards level), os, process, thread_pool (the work done under each pool's
-// name, DIVERGENCES D-0069), fs, repositories (none can be registered) and
-// allocations. The other metrics are accepted and their sections left
-// out: the node has no JVM, no transport layer, no
-// circuit breakers, no scripting, no ingest pipelines, no adaptive replica
-// selection and no indexing pressure accounting, and keeps no HTTP
+// name, DIVERGENCES D-0069), fs, breakers (D-0070), repositories (none
+// can be registered) and allocations. The other metrics are accepted and
+// their sections left out: the node has no JVM, no transport layer, no
+// scripting, no ingest pipelines, no adaptive replica selection and no
+// indexing pressure accounting, and keeps no HTTP
 // connection or cluster coordination statistics (DIVERGENCES D-0034).
 //
 // The disk watermarks of the fs section are the node's (its `-E`
@@ -293,6 +293,7 @@ struct NodeStatsData {
     /// the registered repositories' names
     repositories: Option<Vec<String>>,
     thread_pool: Option<Vec<crate::thread_pool::PoolStats>>,
+    breakers: Option<Vec<es_index::breaker::BreakerStats>>,
 }
 
 /// NodeService.stats with the request's flags, then the master's
@@ -311,7 +312,8 @@ fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
         None
     };
     let thread_pool = r.metrics.contains("thread_pool").then(|| node.thread_pools.stats());
-    Ok(NodeStatsData { timestamp, indices, os, process, fs, allocations, repositories, thread_pool })
+    let breakers = r.metrics.contains("breaker").then(|| es_index::breaker::service().stats());
+    Ok(NodeStatsData { timestamp, indices, os, process, fs, allocations, repositories, thread_pool, breakers })
 }
 
 /// GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]
@@ -376,6 +378,9 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
     }
     if let Some(fs) = &data.fs {
         render_fs(b, fs, &node.settings.disk_watermarks);
+    }
+    if let Some(breakers) = &data.breakers {
+        render_breakers(b, breakers);
     }
     if r.metrics.contains("repositories") {
         // RepositoriesStats: one entry per registered repository
@@ -497,6 +502,30 @@ fn render_os(b: &mut XContentBuilder, os: &OsStats) {
 
 /// ProcessStats.toXContent
 /// ThreadPoolStats: each pool, by name; a figure of -1 is left out
+/// AllCircuitBreakerStats.toXContent: each breaker's limit and estimate,
+/// in bytes and as a ByteSizeValue whatever `human` says
+/// (addBytesFieldsSafe), its overhead and trips.
+fn render_breakers(b: &mut XContentBuilder, breakers: &[es_index::breaker::BreakerStats]) {
+    let bytes = |b: &mut XContentBuilder, raw: &str, human: &str, v: i64| {
+        b.field_i64(raw, v);
+        if v >= -1 {
+            b.field_str(human, &es_index::byte_size::ByteSizeValue::of_bytes(v).to_java_string());
+        } else {
+            b.field_str(human, "");
+        }
+    };
+    b.start_object(Some("breakers"));
+    for s in breakers {
+        b.start_object(Some(s.name));
+        bytes(b, "limit_size_in_bytes", "limit_size", s.limit);
+        bytes(b, "estimated_size_in_bytes", "estimated_size", s.estimated);
+        b.field_f64("overhead", s.overhead);
+        b.field_i64("tripped", s.tripped);
+        b.end_object();
+    }
+    b.end_object();
+}
+
 fn render_thread_pool(b: &mut XContentBuilder, pools: &[crate::thread_pool::PoolStats]) {
     b.start_object(Some("thread_pool"));
     for s in pools {

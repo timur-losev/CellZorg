@@ -10,6 +10,8 @@
 //   server/src/main/java/org/elasticsearch/action/search/MultiSearchResponse.java (toXContentChunked)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java
 //     (nodeStringValue, nodeStringArrayValue, nodeBooleanValue)
+//   server/src/main/java/org/elasticsearch/action/search/TransportMultiSearchAction.java
+//     (doExecuteSearch, accountFailureItemOrAbort, MultiSearchBreakerAccounting)
 //
 // Multi-search: newline-delimited pairs of a header (the item's indices,
 // search type, routing and indices options) and a search body. Every item
@@ -18,7 +20,10 @@
 // what fails while an item runs (an index that does not exist, a shard
 // failure) is that item's response. The items run one after another;
 // max_concurrent_searches only bounds how many may run at once, which a
-// sequential run honours whatever its value.
+// sequential run honours whatever its value. Each item's response (or
+// failure) stays reserved on the request circuit breaker until the whole
+// response is sent; an item the breaker refuses aborts the multi-search,
+// which fails with that refusal (crate::msearch_breaker).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -27,6 +32,7 @@ use es_data::json::{JVal, Node as JNode};
 use es_index::errors::EsException;
 
 use crate::admin::body_parse_error;
+use crate::msearch_breaker::{estimate_actual_bytes, estimate_failure_bytes, MSEARCH_FAILURE_BREAKER_LABEL, MSEARCH_RESPONSE_BREAKER_LABEL};
 use crate::http::Response;
 use crate::indices_options::{node_boolean_value, split_string_by_comma, IndicesOptions};
 use crate::action::Node;
@@ -346,21 +352,33 @@ impl Node {
             return Err(EsException::validation(&errors));
         }
         let mut out = String::from("[");
+        // MultiSearchBreakerAccounting: the bytes reserved for the
+        // buffered items, released once the response is built
+        let accounting = Reserved(std::cell::Cell::new(0));
+        let breakers = es_index::breaker::service();
         for (i, item) in items.into_iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             let mut params = item.params;
             params.pre_filter_shard_size = pre_filter_shard_size;
-            match self.run_search_or_count(&item.request, true, item.index, params, Instant::now()) {
+            let (bytes, label) = match self.run_search_or_count(&item.request, true, item.index, params, Instant::now()) {
                 Ok(response) => {
                     // the search response's fields, then its status
                     let body = response.body.trim();
                     let inner = body.strip_prefix('{').and_then(|b| b.strip_suffix('}')).unwrap_or(body);
                     out.push_str(&format!(r#"{{{inner},"status":{}}}"#, response.status));
+                    (estimate_actual_bytes(body), MSEARCH_RESPONSE_BREAKER_LABEL)
                 }
-                Err(e) => out.push_str(&format!(r#"{{{},"status":{}}}"#, failure_xcontent(&e), e.status)),
-            }
+                Err(e) => {
+                    out.push_str(&format!(r#"{{{},"status":{}}}"#, failure_xcontent(&e), e.status));
+                    (estimate_failure_bytes(&e), MSEARCH_FAILURE_BREAKER_LABEL)
+                }
+            };
+            // a refusal aborts the multi-search: the items after it are
+            // cancelled, and the whole request fails with it
+            breakers.add_estimate_bytes_and_maybe_break(es_index::breaker::REQUEST, bytes, label)?;
+            accounting.0.set(accounting.0.get() + bytes);
         }
         out.push(']');
         let took = started.elapsed().as_millis();
@@ -369,6 +387,16 @@ impl Node {
 }
 
 /// SearchType.fromString's check.
+/// The bytes a multi-search holds on the request breaker, given back when
+/// it ends (MultiSearchBreakerAccounting.releaseAll).
+struct Reserved(std::cell::Cell<i64>);
+
+impl Drop for Reserved {
+    fn drop(&mut self) {
+        es_index::breaker::service().add_without_breaking(es_index::breaker::REQUEST, -self.0.get());
+    }
+}
+
 fn search_type_of(t: &str) -> Result<(), EsException> {
     if t != "dfs_query_then_fetch" && t != "query_then_fetch" {
         return Err(EsException::illegal_argument(format!("No search type for [{t}]")));

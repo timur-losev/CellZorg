@@ -38,6 +38,7 @@ fn main() {
         std::process::exit(78); // ExitCodes.CONFIG
     });
     settings.http_address = args[0].clone();
+    es_rest::action::install_breakers();
     eprintln!("  node.name [{}], cluster.name [{}]", settings.node_name, settings.cluster_name);
     let node = if args[1] == "--data" {
         let data = args.get(2).expect("--data <path.data>");

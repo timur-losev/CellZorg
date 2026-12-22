@@ -243,7 +243,7 @@ pub fn rest_pool(api: &str) -> Option<&'static str> {
         "exists" | "exists_source" | "explain" | "get" | "get_source" | "mget" |
         "mtermvectors" | "termvectors" => "get",
         "_internal.delete_desired_balance" | "_internal.get_desired_balance" | "cat.aliases" |
-        "cat.allocation" | "cat.component_templates" | "cat.fielddata" | "cat.health" |
+        "cat.allocation" | "cat.circuit_breaker" | "cat.component_templates" | "cat.fielddata" | "cat.health" |
         "cat.indices" | "cat.master" | "cat.nodeattrs" | "cat.nodes" | "cat.plugins" |
         "cat.recovery" | "cat.segments" | "cat.shards" | "cat.snapshots" | "cat.tasks" |
         "cat.thread_pool" | "cluster.allocation_explain" | "cluster.health" | "cluster.state" |

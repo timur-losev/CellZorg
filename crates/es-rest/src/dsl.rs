@@ -919,6 +919,10 @@ pub struct DslError {
     /// e.g. ObjectParser's "[terms] failed to parse field [order]" over
     /// the parser's own failure. DIVERGENCES D-0001: no positions.
     pub caused_by: Vec<(&'static str, String)>,
+    /// A failure that is a whole exception of its own (a circuit breaker's
+    /// trip while field data loads), reported as it is in place of the
+    /// fields above.
+    pub exception: Option<Box<es_index::errors::EsException>>,
 }
 
 impl DslError {
@@ -931,6 +935,7 @@ impl DslError {
                 reason: self.reason.strip_prefix("failed to create query: ").unwrap_or(&self.reason).to_string(),
                 to_query_cause: None,
                 caused_by: self.caused_by,
+                exception: None,
             },
             None => self,
         }
@@ -949,7 +954,7 @@ impl std::fmt::Display for DslError {
 impl std::error::Error for DslError {}
 
 pub(crate) fn err(kind: &'static str, reason: impl Into<String>) -> DslError {
-    DslError { kind, reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
+    DslError { kind, reason: reason.into(), to_query_cause: None, caused_by: Vec::new(), exception: None }
 }
 
 pub(crate) fn unsupported(reason: impl Into<String>) -> DslError {
@@ -1212,7 +1217,7 @@ fn object_parser_query<T>(r: Result<T, DslError>) -> Result<T, DslError> {
         "illegal_argument_exception" | "x_content_parse_exception" if e.to_query_cause.is_none() => {
             let mut caused_by = vec![(e.kind, e.reason.clone())];
             caused_by.extend(e.caused_by);
-            DslError { kind: "parsing_exception", reason: e.reason, to_query_cause: None, caused_by }
+            DslError { kind: "parsing_exception", reason: e.reason, to_query_cause: None, caused_by, exception: None }
         }
         _ => e,
     })
@@ -1258,6 +1263,7 @@ fn failed_to_parse_field(parser: &str, field: &str, e: DslError) -> DslError {
         reason: format!("[{parser}] failed to parse field [{field}]"),
         to_query_cause: None,
         caused_by,
+        exception: None,
     }
 }
 

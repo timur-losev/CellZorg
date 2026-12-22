@@ -85,6 +85,73 @@ pub fn node_thread_pools() -> Arc<crate::thread_pool::ThreadPools> {
     Arc::new(crate::thread_pool::ThreadPools::new(crate::thread_pool::allocated_processors()))
 }
 
+/// RestHandler.canTripCircuitBreaker: false for the handlers that override
+/// it (RestMainAction, RestClusterHealthAction, RestClusterStateAction,
+/// RestClusterStatsAction, RestClusterGetSettingsAction,
+/// RestClusterUpdateSettingsAction, RestClusterAllocationExplainAction,
+/// RestGetHealthAction, RestListTasksAction, RestCancelTasksAction,
+/// RestNodesInfoAction, RestNodesStatsAction, RestNodesUsageAction,
+/// RestNodesHotThreadsAction, RestNodesCapabilitiesAction,
+/// RestReloadSecureSettingsAction, RestRemoteClusterInfoAction,
+/// RestPrevalidateNodeRemovalAction, RestAddVotingConfigExclusionAction,
+/// RestClearVotingConfigExclusionsAction, RestIndicesStatsAction,
+/// RestClearIndicesCacheAction), true for every other.
+fn can_trip_circuit_breaker(api: &str) -> bool {
+    !matches!(
+        api,
+        "info"
+            | "cluster.health"
+            | "cluster.state"
+            | "cluster.stats"
+            | "cluster.get_settings"
+            | "cluster.put_settings"
+            | "cluster.allocation_explain"
+            | "health_report"
+            | "tasks.list"
+            | "tasks.cancel"
+            | "nodes.info"
+            | "nodes.stats"
+            | "nodes.usage"
+            | "nodes.hot_threads"
+            | "capabilities"
+            | "nodes.reload_secure_settings"
+            | "cluster.remote_info"
+            | "cluster.prevalidate_node_removal"
+            | "cluster.post_voting_config_exclusions"
+            | "cluster.delete_voting_config_exclusions"
+            | "indices.stats"
+            | "indices.clear_cache"
+    )
+}
+
+/// The bytes of a request's body on the in-flight requests breaker, given
+/// back when the response is sent.
+struct InFlight(i64);
+
+impl InFlight {
+    fn reserve(content_length: i64, can_trip: bool) -> Result<InFlight, EsException> {
+        let breakers = es_index::breaker::service();
+        if can_trip {
+            breakers.add_estimate_bytes_and_maybe_break(es_index::breaker::IN_FLIGHT_REQUESTS, content_length, "<http_request>")?;
+        } else {
+            breakers.add_without_breaking(es_index::breaker::IN_FLIGHT_REQUESTS, content_length);
+        }
+        Ok(InFlight(content_length))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        es_index::breaker::service().add_without_breaking(es_index::breaker::IN_FLIGHT_REQUESTS, -self.0);
+    }
+}
+
+/// The node's circuit breakers, sized for the heap the request cache is
+/// sized for.
+pub fn install_breakers() {
+    es_index::breaker::install(es_index::request_cache::default_heap(crate::os_probe::os_stats().mem_total));
+}
+
 pub fn node_request_cache() -> Arc<es_index::request_cache::IndicesRequestCache> {
     let heap = es_index::request_cache::default_heap(crate::os_probe::os_stats().mem_total);
     Arc::new(es_index::request_cache::IndicesRequestCache::new(heap))
@@ -323,7 +390,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices", "indices.clear_cache", "cat.fielddata",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
-    "cat.recovery", "cat.nodes", "tasks.list", "tasks.get", "tasks.cancel", "cat.tasks", "cat.thread_pool", "indices.reload_search_analyzers", "msearch",
+    "cat.recovery", "cat.nodes", "tasks.list", "tasks.get", "tasks.cancel", "cat.tasks", "cat.thread_pool", "cat.circuit_breaker", "indices.reload_search_analyzers", "msearch",
     "open_point_in_time", "close_point_in_time", "cluster.allocation_explain", "health_report",
     "snapshot.create_repository", "snapshot.get_repository", "snapshot.delete_repository",
     "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete", "snapshot.get", "snapshot.create",
@@ -346,6 +413,9 @@ fn route_not_supported(route: &SpecRoute) -> EsException {
 
 
 pub(crate) fn dsl_exception(e: DslError) -> EsException {
+    if let Some(whole) = e.exception {
+        return *whole;
+    }
     let exception = |kind: &str, reason: String, cause: Option<EsException>| {
         let mut out = EsException::new(kind, reason, 400);
         out.is_elasticsearch = !es_index::errors::is_java_exception(kind);
@@ -1020,6 +1090,13 @@ impl Node {
                 ("tasks.get", Box::new(|r| crate::tasks_api::get_task(self, r)))
             }
             ("GET", ["_cat", "tasks"]) => ("cat.tasks", Box::new(|r| crate::tasks_api::cat_tasks(self, r))),
+            ("GET", ["_cat", "circuit_breaker"]) => {
+                ("cat.circuit_breaker", Box::new(|r| crate::cat_circuit_breaker::cat_circuit_breaker(self, r)))
+            }
+            ("GET", ["_cat", "circuit_breaker", patterns]) => {
+                bind(r, &[("circuit_breaker_patterns", patterns)]);
+                ("cat.circuit_breaker", Box::new(|r| crate::cat_circuit_breaker::cat_circuit_breaker(self, r)))
+            }
             ("GET", ["_cat", "thread_pool"]) => {
                 ("cat.thread_pool", Box::new(|r| crate::cat_thread_pool::cat_thread_pool(self, r)))
             }
@@ -1115,6 +1192,11 @@ impl Node {
         if r.media.rest_api_version.is_some_and(|v| v < crate::media_type::CURRENT_REST_API_VERSION) {
             return Err(EsException::not_supported("REST API compatibility with version 8 is not supported yet"));
         }
+        // RestController.dispatchRequest: the body is reserved on the
+        // in-flight requests breaker until the response is sent
+        // (ResourceHandlingHttpChannel); a handler that cannot trip the
+        // breaker counts it whatever the limit
+        let _in_flight = InFlight::reserve(r.content_length(), can_trip_circuit_breaker(api))?;
         r.read_channel_params()?;
         // TransportAction.execute: the action runs as a task of the node,
         // the current task of this thread while it runs

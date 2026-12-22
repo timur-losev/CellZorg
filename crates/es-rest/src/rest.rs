@@ -415,6 +415,11 @@ impl RestRequest {
         !self.body.is_empty()
     }
 
+    /// RestRequest.contentLength(): the body's length in bytes
+    pub fn content_length(&self) -> i64 {
+        self.body.len() as i64
+    }
+
     /// RestRequest.content(): the body, marked consumed.
     pub fn content(&self) -> &[u8] {
         self.content_consumed.set(true);

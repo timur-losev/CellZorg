@@ -46,7 +46,7 @@ fn java_text(v: &Value) -> String {
 }
 
 fn iae(reason: impl Into<String>) -> DslError {
-    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new() }
+    DslError { kind: "illegal_argument_exception", reason: reason.into(), to_query_cause: None, caused_by: Vec::new(), exception: None }
 }
 
 /// KEYWORD.replaceMissing: the format's parseBytesRef of the value's text
@@ -103,6 +103,7 @@ pub(super) fn number(v: &Value, format: Format) -> Result<Number, DslError> {
                         reason: m,
                         to_query_cause: None,
                         caused_by: Vec::new(),
+                        exception: None,
                     },
                     es_data::java_fmt::JavaNumberError::Unsupported(m) => {
                         unsupported(format!("a [missing] value given as a {m} is not supported yet"))

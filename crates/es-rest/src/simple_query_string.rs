@@ -169,6 +169,7 @@ pub(crate) fn json_parse(message: String) -> DslError {
         reason: message.clone(),
         to_query_cause: None,
         caused_by: vec![("json_parse_exception", message)],
+        exception: None,
     }
 }
 
@@ -198,7 +199,7 @@ pub(crate) fn int_param(query: &str, v: &Value) -> Result<i32, DslError> {
     crate::aggs::x_content_int(v).map_err(|e| match e {
         IntFailure::Chain(mut causes) => {
             let (kind, reason) = causes.remove(0);
-            DslError { kind, reason, to_query_cause: None, caused_by: causes }
+            DslError { kind, reason, to_query_cause: None, caused_by: causes, exception: None }
         }
         IntFailure::Unserved(m) => unsupported(format!("[{query}] a number given as a {m} is not supported yet")),
         IntFailure::Token(_) => not_numeric(v),

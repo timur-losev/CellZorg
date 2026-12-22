@@ -3628,7 +3628,7 @@ fn parse_request(
     if !body.is_empty() {
         let root = body_node(body).map_err(dsl_exception)?;
         let JVal::Obj(fields) = &root.val else {
-            return Err(dsl_exception(DslError { kind: "parsing_exception", reason: "request body must be an object".into(), to_query_cause: None, caused_by: Vec::new() }));
+            return Err(dsl_exception(DslError { kind: "parsing_exception", reason: "request body must be an object".into(), to_query_cause: None, caused_by: Vec::new(), exception: None }));
         };
         for (k, node) in fields {
             // a search body is a SearchSourceBuilder (a count body's keys
@@ -3642,6 +3642,7 @@ fn parse_request(
                     reason: format!("request body key [{k}] is not supported yet"),
                     to_query_cause: None,
                     caused_by: Vec::new(),
+                    exception: None,
                 }));
             }
             match k.as_str() {
@@ -3715,7 +3716,7 @@ fn parse_request(
                         } else {
                             format!("[size] parameter cannot be negative, found [{n}]")
                         };
-                        return Err(dsl_exception(DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new() }));
+                        return Err(dsl_exception(DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new(), exception: None }));
                     }
                     if k == "size" {
                         body_size = Some(n);
@@ -4082,7 +4083,7 @@ fn body_has_knn(body: &[u8]) -> bool {
 /// The body parsed the way ES reads it (comments allowed; syntax errors
 /// were reported by search_params' read of the same body).
 fn body_node(body: &[u8]) -> Result<JNode, DslError> {
-    es_data::json::parse(body).map_err(|e| DslError { kind: "x_content_parse_exception", reason: e.message, to_query_cause: None, caused_by: Vec::new() })
+    es_data::json::parse(body).map_err(|e| DslError { kind: "x_content_parse_exception", reason: e.message, to_query_cause: None, caused_by: Vec::new(), exception: None })
 }
 
 /// RestSearchAction.checkSearchType's failure.
@@ -4146,7 +4147,7 @@ pub(crate) fn rest_parse_query(query: &Value) -> Result<(), EsException> {
 fn body_value(body: &[u8]) -> Result<Value, DslError> {
     es_data::json::parse(body)
         .map(|root| crate::admin::to_value(&root))
-        .map_err(|e| DslError { kind: "x_content_parse_exception", reason: e.message, to_query_cause: None, caused_by: Vec::new() })
+        .map_err(|e| DslError { kind: "x_content_parse_exception", reason: e.message, to_query_cause: None, caused_by: Vec::new(), exception: None })
 }
 
 /// The body's aggregations; None when it has no aggs / aggregations key.
