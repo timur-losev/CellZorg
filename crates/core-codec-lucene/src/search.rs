@@ -1229,7 +1229,7 @@ fn score_phrase(
 /// the other queries (constant-score ones, intervals, joins, ...) are
 /// taken to have one when they match a document of the leaf, deleted ones
 /// included (`matches`, when known, are the query's matches here).
-fn has_scorer(
+pub(crate) fn has_scorer(
     seg: &mut crate::reader::SegmentHandle,
     q: &Query,
     scorers: &ScorerMap,

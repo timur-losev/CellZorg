@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below), and
+//   apache/lucene 10.5.2 lucene/core/src/java/org/apache/lucene/
+//   search/{IndexOrDocValuesQuery,PointRangeQuery,
+//   SortedNumericDocValuesRangeQuery}.java, document/{RangeFieldQuery,
+//   LongRange,DoubleRange}.java (toString; Apache-2.0, notice in
+//   THIRD_PARTY_LICENSES.md)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
@@ -10,8 +15,10 @@
 //   index/shard/ShardId.java (toString)
 //   index/similarity/SimilarityService.java (PerFieldSimilarity, the
 //     searcher's similarity whose class the weights name)
-//   index/mapper/RangeType.java (dvRangeQuery: the bounds a range field's
-//     doc values query keeps)
+//   index/mapper/RangeType.java (rangeQuery, dvRangeQuery: the bounds a
+//     range field's doc values query keeps)
+//   index/mapper/{NumberFieldMapper,DateFieldMapper}.java (rangeQuery: an
+//     IndexOrDocValuesQuery over points and doc values)
 //   lucene/queries/BinaryDocValuesRangeQuery.java (toString)
 //
 // Why a hit scored what it did. Lucene's Weight.explain builds the tree
@@ -56,33 +63,139 @@ fn context<'a>(text: &'a EsQueryText<'a>) -> ExplainContext<'a> {
 }
 
 /// Query.toString of the queries Elasticsearch builds as classes of its
-/// own: a range field with doc values searches with an
-/// IndexOrDocValuesQuery, which explains with its doc values weight, a
-/// BinaryDocValuesRangeQuery keeping the bounds RangeType.dvRangeQuery
-/// moved in (the ones the packed point range holds).
-struct EsQueryText<'a> {
+/// own, or as one of several Lucene classes the query tree does not tell
+/// apart: a numeric, date or range field indexed with doc values searches
+/// with an IndexOrDocValuesQuery (LongField.newRangeQuery and its kin,
+/// RangeType.rangeQuery), which explains with its doc values weight; a
+/// range field's doc values query is a BinaryDocValuesRangeQuery keeping
+/// the bounds RangeType.dvRangeQuery moved in (the ones the packed point
+/// range holds).
+pub(crate) struct EsQueryText<'a> {
     types: FieldTypes<'a>,
 }
 
-impl QueryText for EsQueryText<'_> {
-    fn text(&self, q: &Query, _field: &str) -> Option<String> {
-        let Query::RangeField { field, range, relation } = q else {
-            return None;
-        };
-        let mapped = self.types.mapped(field)?;
-        let FieldKind::Range(ty, _) = mapped.kind else {
-            return None;
-        };
-        if !mapped.doc_values {
-            return None;
+/// The texts of a range query over points and doc values: the point
+/// query's, the doc values query's, each where the field has them.
+struct RangeTexts {
+    index: Option<String>,
+    dv: Option<String>,
+}
+
+impl<'a> EsQueryText<'a> {
+    pub(crate) fn new(kinds: &'a FieldMap) -> Self {
+        EsQueryText { types: FieldTypes::Mapping(kinds) }
+    }
+
+    fn range_texts(&self, q: &Query, default_field: &str) -> Option<RangeTexts> {
+        let prefix = |f: &str| if f == default_field { String::new() } else { format!("{f}:") };
+        match q {
+            Query::RangeField { field, range, relation } => {
+                let mapped = self.types.mapped(field)?;
+                let FieldKind::Range(ty, _) = mapped.kind else {
+                    return None;
+                };
+                let (from, to) = range.split_at(range.len() / 2);
+                let (from, to) = (point_bound(ty, from).java_string(), point_bound(ty, to).java_string());
+                Some(RangeTexts {
+                    // RangeFieldQuery.toString over one dimension
+                    index: mapped.indexed.then(|| format!("{}<ranges:[{from} : {to}]>", prefix(field))),
+                    dv: mapped.doc_values.then(|| {
+                        format!("BinaryDocValuesRangeQuery(fieldName={field},queryType={},from={from},to={to})", relation.name())
+                    }),
+                })
+            }
+            Query::PointRange { field, .. } | Query::LongRange { field, .. } | Query::IntRange { field, .. } => {
+                let mapped = self.types.mapped(field)?;
+                if !matches!(mapped.kind, FieldKind::Number(_) | FieldKind::Date(..)) && !is_float_type(mapped.type_name) {
+                    return None;
+                }
+                let (index, dv) = numeric_bounds(q, mapped.type_name)?;
+                Some(RangeTexts {
+                    // PointRangeQuery.toString and
+                    // SortedNumericDocValuesRangeQuery.toString
+                    index: mapped.indexed.then(|| format!("{}[{} TO {}]", prefix(field), index.0, index.1)),
+                    dv: mapped.doc_values.then(|| format!("{}[{} TO {}]", prefix(field), dv.0, dv.1)),
+                })
+            }
+            _ => None,
         }
-        let (from, to) = range.split_at(range.len() / 2);
-        Some(format!(
-            "BinaryDocValuesRangeQuery(fieldName={field},queryType={},from={},to={})",
-            relation.name(),
-            point_bound(ty, from).java_string(),
-            point_bound(ty, to).java_string()
-        ))
+    }
+}
+
+fn is_float_type(type_name: &str) -> bool {
+    matches!(type_name, "double" | "float")
+}
+
+/// The bounds of a numeric point range as its point type prints them and
+/// as the doc values (sortable longs) hold them.
+fn numeric_bounds(q: &Query, type_name: &str) -> Option<((String, String), (String, String))> {
+    let longs = |lo: i64, hi: i64| ((lo.to_string(), hi.to_string()), (lo.to_string(), hi.to_string()));
+    match q {
+        Query::LongRange { lo, hi, .. } => Some(longs(*lo, *hi)),
+        Query::IntRange { lo, hi, .. } => Some(longs(*lo as i64, *hi as i64)),
+        Query::PointRange { lower, upper, .. } => {
+            let int = |b: &[u8]| i32::from_be_bytes(b.try_into().expect("4 bytes")) ^ i32::MIN;
+            let long = |b: &[u8]| i64::from_be_bytes(b.try_into().expect("8 bytes")) ^ i64::MIN;
+            match (type_name, lower.len()) {
+                ("double", 8) => Some((
+                    (
+                        es_data::java_fmt::java_double(sortable_long_to_double(long(lower))),
+                        es_data::java_fmt::java_double(sortable_long_to_double(long(upper))),
+                    ),
+                    (long(lower).to_string(), long(upper).to_string()),
+                )),
+                ("float", 4) => Some((
+                    (
+                        crate::json::java_float(sortable_int_to_float(int(lower))),
+                        crate::json::java_float(sortable_int_to_float(int(upper))),
+                    ),
+                    (int(lower).to_string(), int(upper).to_string()),
+                )),
+                ("double" | "float", _) => None,
+                (_, 8) => Some(longs(long(lower), long(upper))),
+                (_, 4) => Some(longs(int(lower) as i64, int(upper) as i64)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+impl QueryText for EsQueryText<'_> {
+    fn text(&self, q: &Query, field: &str) -> Option<String> {
+        let texts = self.range_texts(q, field)?;
+        match (texts.index, texts.dv) {
+            // IndexOrDocValuesQuery.toString
+            (Some(index), Some(dv)) => Some(format!("IndexOrDocValuesQuery(indexQuery={index}, dvQuery={dv})")),
+            (index, dv) => index.or(dv),
+        }
+    }
+
+    fn leaf_text(&self, q: &Query, field: &str) -> Option<String> {
+        let texts = self.range_texts(q, field)?;
+        texts.dv.or(texts.index)
+    }
+
+    fn class_name(&self, q: &Query) -> Option<&'static str> {
+        match q {
+            Query::ToParentBlockJoin { .. } => Some("ESToParentBlockJoinQuery"),
+            Query::FunctionScore { function, .. } => {
+                Some(if function.0.as_any().is::<crate::script_score::ScriptScore>() {
+                    "ScriptScoreQuery"
+                } else {
+                    "FunctionScoreQuery"
+                })
+            }
+            _ => {
+                let texts = self.range_texts(q, "")?;
+                match (texts.index.is_some(), texts.dv.is_some(), q) {
+                    (true, true, _) => Some("IndexOrDocValuesQuery"),
+                    (false, true, Query::RangeField { .. }) => Some("BinaryDocValuesRangeQuery"),
+                    (false, true, _) => Some("SortedNumericDocValuesRangeQuery"),
+                    _ => None,
+                }
+            }
+        }
     }
 }
 
@@ -110,7 +223,7 @@ pub(crate) fn explain_hit(
     rescored: &[Vec<i32>],
     doc: i32,
 ) -> Result<Explanation, EsException> {
-    let text = EsQueryText { types: FieldTypes::Mapping(kinds) };
+    let text = EsQueryText::new(kinds);
     let cx = context(&text);
     let explanation = explain_doc(reader, query, doc, &cx)?;
     crate::rescore::explain(reader, rescorers, rescored, doc, explanation, &cx)
@@ -136,7 +249,7 @@ pub(crate) fn explain_in_searcher(
     kinds: &FieldMap,
     doc: i32,
 ) -> Result<Explanation, EsException> {
-    let text = EsQueryText { types: FieldTypes::Mapping(kinds) };
+    let text = EsQueryText::new(kinds);
     explain_doc(reader, query, doc, &context(&text))
 }
 

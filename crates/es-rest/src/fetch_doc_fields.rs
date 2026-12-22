@@ -294,6 +294,17 @@ fn matching_field_names<'m>(mapping: &'m Mapping, pattern: &str) -> Vec<(String,
 }
 
 impl DocFieldsPlan {
+    /// The stored fields the plan reads (StoredFieldsPhase's
+    /// StoredFieldsSpec).
+    pub(crate) fn stored_field_names(&self) -> impl Iterator<Item = &str> {
+        self.stored.iter().map(|(_, field, _)| field.as_str())
+    }
+
+    /// FetchDocValuesPhase runs: doc values fields are asked for.
+    pub(crate) fn has_doc_values(&self) -> bool {
+        !self.doc_values.is_empty()
+    }
+
     /// StoredFieldsPhase and FetchDocValuesPhase getProcessor over the
     /// index's mapping. The doc-value fields were resolved and counted by
     /// `resolve_doc_values` already; the fielddata of each is built here.

@@ -172,6 +172,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "rescore",
     "indices_boost",
     "script_fields",
+    "profile",
 ];
 const COUNT_BODY_KEYS: &[&str] = &["query"];
 
@@ -741,6 +742,8 @@ struct Translated {
     track_scores: bool,
     /// the explain option: each hit explained (ExplainPhase)
     explain: bool,
+    /// the profile option: the shard's phases profiled (Profilers)
+    profile: bool,
     /// the version and seq_no_primary_term options
     version: bool,
     seq_no: bool,
@@ -1558,6 +1561,7 @@ impl ShardRequest {
             search_after,
             track_scores: parsed.track_scores,
             explain: parsed.explain,
+            profile: parsed.profile,
             version: parsed.version,
             seq_no: parsed.seq_no,
             named,
@@ -1643,6 +1647,8 @@ struct ShardResult {
     /// with explain: the query the shard searched and the documents each
     /// rescorer's window held (ExplainPhase reads them)
     explain: Option<(Query, Vec<Vec<i32>>)>,
+    /// with profile: what the shard's DFS and query phases profiled
+    profile: Option<crate::profile::ShardQueryProfile>,
 }
 
 /// A shard's request cache entry: its counters, the mapping and reader
@@ -1922,6 +1928,8 @@ impl Node {
     ) -> Result<Response, EsException> {
         let is_scroll = !matches!(phase, ScrollPhase::None);
         let continuing = matches!(phase, ScrollPhase::Round(_));
+        // SearchRequest.indices as given: a profile's request reports them
+        let profile_indices: Vec<String> = index.as_deref().map(split_string_by_comma).unwrap_or_default();
         // RestSearchAction.checkSearchType
         if is_search && params.search_type_param && body_has_knn(&params.body) {
             return Err(knn_search_type());
@@ -2207,6 +2215,15 @@ impl Node {
         // each shard's searcher: the DFS and query phases read the same
         // point in time
         let tr = |t: usize| translated[t].as_ref().expect("translated").as_ref().expect("no failure");
+        // SearchService.createContext: Profilers when the source asks for a
+        // profile
+        let profiling = shards.first().is_some_and(|&(_, t)| tr(t).profile);
+        if profiling && !specs.is_empty() {
+            return Err(EsException::not_supported("profiling a search with aggregations is not supported yet"));
+        }
+        if profiling && is_scroll {
+            return Err(EsException::not_supported("profiling a scroll search is not supported yet"));
+        }
         let mut readers: Vec<IndexReader> = Vec::with_capacity(shards.len());
         match &mut phase {
             ScrollPhase::Round(round) => {
@@ -2239,11 +2256,32 @@ impl Node {
                 "a knn search beside a query scored with term statistics over more than one shard (dfs_query_then_fetch) is not supported yet",
             ));
         }
+        // with profile: each shard's knn searches, profiled
+        let mut dfs_knn: Vec<Vec<crate::profile::QueryProfile>> = vec![Vec::new(); shards.len()];
         for (i, hits) in knn_hits.iter_mut().enumerate() {
             let mut per_shard: Vec<Vec<(i32, f32)>> = Vec::with_capacity(shards.len());
             for (s, &(_, t)) in shards.iter().enumerate() {
                 let (plan, k, _) = &tr(t).knn[i];
-                let top = crate::knn::dfs_top_k(plan, &mut readers[s], *k as usize)?;
+                let search_started = Instant::now();
+                let (top, scored) = crate::knn::dfs_top_k(plan, &mut readers[s], *k as usize)?;
+                if tr(t).profile {
+                    // DfsPhase.executeKnnVectorQuery: the knn query rewritten
+                    // (the search) to the hits' DocAndScoreQuery, searched
+                    let search_nanos = crate::profile::elapsed_nanos(search_started);
+                    let rewritten = crate::knn::doc_scores(&readers[s], &top, 1.0);
+                    let es_text = crate::explain::EsQueryText::new(&tr(t).kinds);
+                    let text = crate::profile::ProfileText::new(&es_text, &readers[s], crate::profile::DocScoresAs::KnnQuery);
+                    let fail = search_failure(&rewritten);
+                    dfs_knn[s].push(crate::profile::dfs_knn_profile(
+                        &mut readers[s],
+                        &rewritten,
+                        search_nanos,
+                        scored as i64,
+                        &text,
+                        ES_DEFAULT_SIMILARITY,
+                        &fail,
+                    )?);
+                }
                 per_shard.push(top.iter().map(|&(li, doc, score)| (readers[s].leaves[li].doc_base + doc, score)).collect());
             }
             let k = tr(shards[0].1).knn[i].1;
@@ -2266,13 +2304,14 @@ impl Node {
             _ => vec![None; shards.len()],
         };
         // IndicesService.canCache: not a scroll, query_then_fetch (a knn
-        // section searches dfs_query_then_fetch; that search type and
-        // profile are not served here), not request_cache=false, and, without
+        // section searches dfs_query_then_fetch; that search type is not
+        // served here), not profiled, not request_cache=false, and, without
         // the parameter, the index's setting on and no hits asked for. Every
         // query served here is deterministic (`now`, scripts and unseeded
         // random scores are not served), so none makes a request uncacheable.
         let request_key =
-            (!is_scroll && knn_count == 0 && request.request_cache != Some(false)).then(|| request_cache_key(req, is_search, &request.body));
+            (!is_scroll && knn_count == 0 && !profiling && request.request_cache != Some(false))
+                .then(|| request_cache_key(req, is_search, &request.body));
         let cache_entry = |s: usize, t: usize, reader: &IndexReader| -> Option<CacheEntry> {
             let key = request_key.as_ref()?;
             // TransportSearchAction.adjustSearchType: a request that only
@@ -2473,6 +2512,7 @@ impl Node {
             };
             // SearchService.loadOrExecuteQueryPhase: from the shard request
             // cache when the request may use it
+            let executed = Instant::now();
             let QueryPhaseResult { total, hits, sorted, groups, max_score, aggs, terminated_early, suggest, rescored } =
                 match cache_entry(s, t, &reader) {
                     Some((shard, mapping, reader_key, key)) => {
@@ -2483,6 +2523,7 @@ impl Node {
                     }
                     None => execute(&mut reader)?,
                 };
+            let collect_nanos = crate::profile::elapsed_nanos(executed);
             // MatchedQueriesPhase: each named query's weight over the shard
             // (boost 1 around the query it registered)
             let mut named_scores = Vec::new();
@@ -2491,6 +2532,10 @@ impl Node {
                     named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(search_failure(q))?));
                 }
             }
+            let profile = match translated.profile {
+                true => Some(profile_query_phase(&mut reader, query, translated, is_search, size, &rescored, knn_count > 0, collect_nanos)?),
+                false => None,
+            };
             let explain = translated.explain.then(|| (query.clone(), rescored));
             Ok(ShardResult {
                 total,
@@ -2504,6 +2549,7 @@ impl Node {
                 terminated_early,
                 suggest,
                 explain,
+                profile,
             })
         };
         // a shard whose query phase fails (a value its sort or aggregation
@@ -2523,7 +2569,18 @@ impl Node {
                 m.post_query(&groups, tr(t).suggest_only, query_started.elapsed(), result.is_err());
             }
             match result {
-                Ok(r) => results.push(r),
+                Ok(mut r) => {
+                    // the DFS phase's profile of a knn search: its term
+                    // statistics (the query's weight) and its knn searches
+                    if let Some(p) = r.profile.as_mut().filter(|_| knn_count > 0) {
+                        let create_weight = p.searches.first().map_or(0, |q| q.rewrite_time);
+                        p.dfs = Some(crate::profile::DfsProfile {
+                            statistics: Some(crate::profile::dfs_statistics(create_weight, 0)),
+                            knn: Some(std::mem::take(&mut dfs_knn[s])),
+                        });
+                    }
+                    results.push(r)
+                }
                 // a query built against the shard's reader (over field
                 // patterns) fails there
                 Err(e) => shard_failures.push(shard_exception_of(e, &targets[t])),
@@ -2753,6 +2810,8 @@ impl Node {
         // FetchSearchPhase fetches from the shards with hits in the window
         let mut fetch_took: Vec<Option<std::time::Duration>> =
             vec![fetch_with_query.then_some(std::time::Duration::ZERO); shards.len()];
+        // with profile: what each shard's fetch did
+        let mut fetch_tally: Vec<crate::profile::FetchTally> = vec![Default::default(); shards.len()];
         for (k, w) in window.iter().enumerate() {
             let (i, doc) = (w.shard, w.doc);
             let fetch_started = Instant::now();
@@ -2830,6 +2889,12 @@ impl Node {
                 };
                 fetch_hit(&mut result.reader, &mut stored, i, doc, w.score, extra, index, plan, highlight, (&inner, &mut inner_state))
             });
+            if profiling {
+                let tally = &mut fetch_tally[i];
+                tally.hits += 1;
+                tally.leaves.insert(results[i].reader.leaves.partition_point(|l| l.doc_base <= doc).saturating_sub(1));
+                tally.nanos += crate::profile::elapsed_nanos(fetch_started);
+            }
             let took = fetch_took[i].unwrap_or_default() + fetch_started.elapsed();
             if hit.is_err() {
                 record_fetch(i, took, true);
@@ -2983,11 +3048,16 @@ impl Node {
         };
         // SearchPhaseController.newSearchPhaseResults: a request that only
         // wants an accurate count (size 0, no aggregations, no suggest, no
-        // knn section; rank and profile are not served here) is reduced by
+        // knn section, no profile; rank is not served here) is reduced by
         // CountOnlyQueryPhaseResultConsumer, whose terminatedEarly is always
         // set; a search of no shard has no consumer
-        let count_only =
-            !shards.is_empty() && size == 0 && !aggs_requested && !has_suggest && knn_count == 0 && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE;
+        let count_only = !shards.is_empty()
+            && size == 0
+            && !aggs_requested
+            && !has_suggest
+            && knn_count == 0
+            && !profiling
+            && total_hits.up_to == TRACK_TOTAL_HITS_ACCURATE;
         let terminated_early = match (count_only, terminated) {
             (true, t) => format!(r#""terminated_early":{},"#, t.unwrap_or(false)),
             (false, Some(t)) => format!(r#""terminated_early":{t},"#),
@@ -2997,6 +3067,37 @@ impl Node {
         // rendered
         let renders_typed = !(specs.is_empty() || results.is_empty()) || reduced_suggest.is_some();
         let typed_keys = renders_typed && crate::rest::value_as_bool(typed_keys_param.as_deref(), false)?;
+        // SearchResponse's profile: each shard's (FetchPhase profiles a
+        // shard with hits to fetch), the request as given
+        let profile_json = if profiling {
+            let shard_profiles: Vec<crate::profile::ShardProfile> = results
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(s, r)| {
+                    let p = r.profile.take()?;
+                    let t = shards[s].1;
+                    let fetch = (fetch_tally[s].hits > 0)
+                        .then(|| plans.get(&t).map(|plan| crate::profile::fetch_result(&plan.profile_shape(tr(t)), &fetch_tally[s])))
+                        .flatten();
+                    Some(crate::profile::ShardProfile {
+                        node_id: self.local.id.clone(),
+                        index: targets[t].name.clone(),
+                        shard_id: shards[s].0 as i32,
+                        dfs: p.dfs,
+                        searches: p.searches,
+                        aggregations: Vec::new(),
+                        rescore: p.rescore,
+                        fetch,
+                    })
+                })
+                .collect();
+            let source = profile_source(&request.body);
+            let mut out = String::from(",");
+            crate::profile::render_profile(&shard_profiles, source.as_deref(), Some(&profile_indices), req.human(), &mut out);
+            out
+        } else {
+            String::new()
+        };
         let aggs_json = if specs.is_empty() || results.is_empty() {
             None
         } else {
@@ -3007,7 +3108,7 @@ impl Node {
         Ok(Response::json(
             200,
             format!(
-                r#"{{{scroll_json}"took":{took},"timed_out":false,{terminated_early}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}}}"#,
+                r#"{{{scroll_json}"took":{took},"timed_out":false,{terminated_early}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}{profile_json}}}"#,
                 max_score.map(java_float).unwrap_or_else(|| "null".into()),
                 hit_json.join(","),
                 aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default(),
@@ -3273,6 +3374,164 @@ impl FetchPlan {
     fn reads_source(&self) -> bool {
         !matches!(self.source_phase, SourcePhase::Skip) || self.fields.is_some()
     }
+
+    /// FetchPhase.getProcessors as a profile reports them: the sub-phases
+    /// whose getProcessor gives a processor (the request's options this
+    /// plan does not hold read from the index's request), and the fields
+    /// StoredFieldLoader.fieldsToLoad gives (_id and _routing, _source when
+    /// a sub-phase needs it, the stored fields asked for; sorted).
+    fn profile_shape(&self, t: &Translated) -> crate::profile::FetchShape {
+        let mut sub_phases = Vec::new();
+        let mut needs_source = false;
+        if t.explain {
+            sub_phases.push("ExplainPhase");
+        }
+        // stored_fields _none_: neither stored fields nor fields
+        if !self.no_metadata {
+            sub_phases.push("StoredFieldsPhase");
+            sub_phases.push("FetchFieldsPhase");
+            needs_source |= self.fields.is_some();
+        }
+        if self.doc_fields.as_ref().is_some_and(|d| d.has_doc_values()) {
+            sub_phases.push("FetchDocValuesPhase");
+        }
+        if !self.script_fields.is_empty() {
+            sub_phases.push("ScriptFieldsPhase");
+        }
+        let fetches_source = !self.no_metadata && !matches!(self.source_phase, SourcePhase::Skip);
+        if fetches_source {
+            sub_phases.push("FetchSourcePhase");
+            needs_source = true;
+        }
+        if self.version {
+            sub_phases.push("FetchVersionPhase");
+        }
+        if self.seq_no {
+            sub_phases.push("SeqNoPrimaryTermPhase");
+        }
+        if !t.named.is_empty() || t.rescore.iter().any(|r| !r.named.is_empty()) {
+            sub_phases.push("MatchedQueriesPhase");
+        }
+        if t.highlight.is_some() {
+            sub_phases.push("HighlightPhase");
+            needs_source = true;
+        }
+        // FetchContext.fetchScores: a sort with track_scores
+        if t.track_scores && t.sort.as_ref().is_some_and(|s| !(s.fields.len() == 1 && s.fields[0].ty == sort::SortType::Score)) {
+            sub_phases.push("FetchScorePhase");
+        }
+        if !t.inner_hits.is_empty() {
+            sub_phases.push("InnerHitsPhase");
+        }
+        let mut stored_fields: Vec<String> = Vec::new();
+        if !self.no_metadata {
+            stored_fields.push("_id".to_string());
+            stored_fields.push("_routing".to_string());
+            if needs_source {
+                stored_fields.push("_source".to_string());
+            }
+            if let Some(d) = &self.doc_fields {
+                stored_fields.extend(d.stored_field_names().map(str::to_string));
+            }
+            stored_fields.sort();
+            stored_fields.dedup();
+        }
+        crate::profile::FetchShape {
+            sub_phases,
+            stored_fields,
+            loads_source: needs_source,
+            source_fast_path: matches!(self.source_phase, SourcePhase::Raw),
+        }
+    }
+}
+
+/// Profilers over a shard's query phase (QueryPhase and RescorePhase under
+/// the profilers): the searched query's trees, then each rescore query's
+/// tagged with its rescorer, the collectors, and the rescorers.
+#[allow(clippy::too_many_arguments)]
+fn profile_query_phase(
+    reader: &mut IndexReader,
+    query: &Query,
+    t: &Translated,
+    is_search: bool,
+    size: usize,
+    rescored: &[Vec<i32>],
+    knn_section: bool,
+    collect_nanos: i64,
+) -> Result<crate::profile::ShardQueryProfile, EsException> {
+    use crate::profile::{DocScoresAs, ProfileText, QueryMode};
+    let doc_scores = match (knn_section, t.knn_in_query > 0) {
+        (true, true) => {
+            return Err(EsException::not_supported(
+                "profiling a search with both a knn section and a knn query is not supported yet",
+            ))
+        }
+        (true, false) => DocScoresAs::KnnSection,
+        (false, true) => DocScoresAs::KnnQuery,
+        (false, false) => DocScoresAs::Other,
+    };
+    let es_text = crate::explain::EsQueryText::new(&t.kinds);
+    let text = ProfileText::new(&es_text, reader, doc_scores);
+    // QueryPhase: the top docs need scores when sorted by them (a single
+    // _score sort is none) or with track_scores; none are collected
+    // without hits to return
+    let field_sort = t.sort.as_ref().filter(|s| !(s.fields.len() == 1 && s.fields[0].ty == sort::SortType::Score));
+    let size_zero = size == 0 || !is_search;
+    let by_score = field_sort.is_none_or(|s| s.score_index().is_some()) || t.track_scores;
+    let mode = QueryMode {
+        scores: (!size_zero && by_score) || t.limits.min_score.is_some(),
+        count_only: size_zero && t.limits.none(),
+    };
+    let fail = search_failure(query);
+    let (mut roots, rewrite_time) =
+        crate::profile::profile_query(reader, query, mode, &text, ES_DEFAULT_SIMILARITY, &[], &fail)?;
+    // RescorePhase: each rescorer that ran, timed; its query weighted
+    // under the main query's profiler, tagged with its position
+    let mut rescore = Vec::new();
+    for (i, r) in t.rescore.iter().enumerate() {
+        if rescored.get(i).is_none_or(|w| w.is_empty()) {
+            continue;
+        }
+        let started = Instant::now();
+        match &r.kind {
+            crate::rescore::Kind::Query => {
+                let debug = vec![("rescorer".to_string(), i.to_string())];
+                let fail = search_failure(&r.query);
+                let scored = QueryMode { scores: true, count_only: false };
+                let (trees, _) =
+                    crate::profile::profile_query(reader, &r.query, scored, &text, ES_DEFAULT_SIMILARITY, &debug, &fail)?;
+                roots.extend(trees);
+                let description = core_codec_lucene::weight_explain::query_string(&r.query, "", &text);
+                rescore.push(crate::profile::rescore_result("query", description, r.window(), crate::profile::elapsed_nanos(started)));
+            }
+            // RescoreContext.profileDescription
+            crate::rescore::Kind::Script(_) => rescore.push(crate::profile::rescore_result(
+                "script",
+                "rescore top documents".to_string(),
+                r.window(),
+                crate::profile::elapsed_nanos(started),
+            )),
+        }
+    }
+    // QueryPhaseCollectorManager's top docs collector
+    let top = if size_zero {
+        "PartialHitCountCollector"
+    } else if t.collapse.is_some() || (field_sort.is_some() && t.track_scores) {
+        // MultiCollector.wrap(top docs, MaxScoreCollector)
+        "MultiCollector"
+    } else if field_sort.is_some() && t.search_after.is_some() {
+        "PagingFieldCollector"
+    } else if field_sort.is_some() {
+        "SimpleFieldCollector"
+    } else {
+        "TopScoreDocCollector"
+    };
+    let collector = crate::profile::query_phase_collector(top, size_zero, collect_nanos);
+    Ok(crate::profile::ShardQueryProfile {
+        dfs: None,
+        searches: vec![crate::profile::QueryProfile { query: roots, rewrite_time, collector, vector_operations_count: None }],
+        rescore,
+    })
 }
 
 fn synth_exception(e: SynthError) -> EsException {
@@ -4146,6 +4405,8 @@ struct Parsed {
     track_scores: bool,
     /// the explain option (ExplainPhase), the URL's over the body's
     explain: bool,
+    /// the profile option (Profilers)
+    profile: bool,
     /// the version and seq_no_primary_term options (FetchVersionPhase,
     /// SeqNoPrimaryTermPhase), the URL's over the body's
     version: bool,
@@ -4202,6 +4463,7 @@ fn parse_request(
     let mut sort_specs: Vec<SortSpec> = Vec::new();
     let mut track_scores = false;
     let mut explain = false;
+    let mut profile = false;
     let (mut version, mut seq_no) = (false, false);
     let mut search_after: Option<Vec<AfterValue>> = None;
     let mut body_size: Option<i32> = None;
@@ -4332,6 +4594,7 @@ fn parse_request(
                 "track_scores" => track_scores = sort::parse_track_scores(node)?,
                 // parser.booleanValue(), as track_scores
                 "explain" => explain = sort::parse_track_scores(node)?,
+                "profile" => profile = sort::parse_track_scores(node)?,
                 // parser.booleanValue(), as track_scores
                 "version" => version = sort::parse_track_scores(node)?,
                 "seq_no_primary_term" => seq_no = sort::parse_track_scores(node)?,
@@ -4417,6 +4680,7 @@ fn parse_request(
         sort: sort_specs,
         track_scores,
         explain,
+        profile,
         version,
         seq_no,
         search_after,
@@ -4746,6 +5010,223 @@ fn body_node(body: &[u8]) -> Result<JNode, DslError> {
     es_data::json::parse(body).map_err(|e| DslError { kind: "x_content_parse_exception", reason: e.message, to_query_cause: None, caused_by: Vec::new(), exception: None })
 }
 
+/// SearchSourceBuilder.toXContent as a profile's request reports it: the
+/// body's sections in the builder's order, each as its builder prints it
+/// where this node prints it (DIVERGENCES D-0077: as given otherwise),
+/// track_total_hits false as -1.
+fn profile_source(body: &[u8]) -> Option<String> {
+    const ORDER: &[&str] = &[
+        "from", "size", "timeout", "terminate_after", "retriever", "query", "post_filter", "knn", "rank", "min_score",
+        "version", "seq_no_primary_term", "explain", "profile", "_source", "stored_fields", "docvalue_fields", "fields",
+        "script_fields", "sort", "track_scores", "track_total_hits", "search_after", "slice", "indices_boost",
+        "aggregations", "highlight", "suggest", "rescore", "stats", "ext", "collapse", "pit", "runtime_mappings",
+    ];
+    let body = body_value(body).ok()?;
+    let o = body.as_object()?;
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    for (k, v) in o {
+        let key = if k == "aggs" { "aggregations" } else { k.as_str() };
+        let rank = ORDER.iter().position(|o| *o == key).unwrap_or(ORDER.len());
+        let printed = match key {
+            "query" | "post_filter" => crate::query_builder_json::render_query(v),
+            "track_total_hits" if v == &Value::Bool(false) => Some("-1".to_string()),
+            "track_total_hits" if v == &Value::Bool(true) => Some(i32::MAX.to_string()),
+            "stored_fields" => printed_stored_fields(v),
+            "fields" | "docvalue_fields" => printed_field_list(v),
+            "sort" => printed_sort(v),
+            "rescore" => printed_rescore(v),
+            "knn" => printed_knn(v),
+            "script_fields" => printed_script_fields(v),
+            _ => None,
+        };
+        let value = printed.unwrap_or_else(|| serde_json::to_string(v).unwrap_or_default());
+        entries.push((rank, format!("{}:{value}", crate::json::string(key))));
+    }
+    entries.sort_by_key(|e| e.0);
+    Some(format!("{{{}}}", entries.into_iter().map(|e| e.1).collect::<Vec<_>>().join(",")))
+}
+
+/// StoredFieldsContext.toXContent: one field as a string, else an array.
+fn printed_stored_fields(v: &Value) -> Option<String> {
+    let names: Vec<&str> = match v {
+        Value::String(s) => vec![s.as_str()],
+        Value::Array(a) => a.iter().map(Value::as_str).collect::<Option<_>>()?,
+        _ => return None,
+    };
+    Some(match names.as_slice() {
+        [one] => crate::json::string(one),
+        _ => format!("[{}]", names.iter().map(|n| crate::json::string(n)).collect::<Vec<_>>().join(",")),
+    })
+}
+
+/// FieldAndFormat.toXContent of each entry: field, format, include_unmapped.
+fn printed_field_list(v: &Value) -> Option<String> {
+    let mut out = Vec::new();
+    for e in v.as_array()? {
+        let (field, format, unmapped) = match e {
+            Value::String(f) => (f.as_str(), None, None),
+            Value::Object(o) if o.keys().all(|k| matches!(k.as_str(), "field" | "format" | "include_unmapped")) => {
+                let format = match o.get("format") {
+                    Some(f) => Some(f.as_str()?),
+                    None => None,
+                };
+                let unmapped = match o.get("include_unmapped") {
+                    Some(u) => Some(u.as_bool()?),
+                    None => None,
+                };
+                (o.get("field")?.as_str()?, format, unmapped)
+            }
+            _ => return None,
+        };
+        let mut entry = format!(r#"{{"field":{}"#, crate::json::string(field));
+        if let Some(f) = format {
+            entry.push_str(&format!(r#","format":{}"#, crate::json::string(f)));
+        }
+        if let Some(u) = unmapped {
+            entry.push_str(&format!(r#","include_unmapped":{u}"#));
+        }
+        entry.push('}');
+        out.push(entry);
+    }
+    Some(format!("[{}]", out.join(",")))
+}
+
+/// FieldSortBuilder and ScoreSortBuilder.toXContent of sorts given by name
+/// and order only: `{"name":{"order":...}}` (by score descending, by a
+/// field ascending, by default).
+fn printed_sort(v: &Value) -> Option<String> {
+    let entries: Vec<&Value> = match v {
+        Value::Array(a) => a.iter().collect(),
+        e => vec![e],
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let (name, order) = match e {
+            Value::String(n) => (n.as_str(), None),
+            Value::Object(o) if o.len() == 1 => {
+                let (n, spec) = o.iter().next()?;
+                match spec {
+                    Value::String(order) => (n.as_str(), Some(order.as_str())),
+                    Value::Object(so) if so.len() == 1 => (n.as_str(), Some(so.get("order")?.as_str()?)),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        if name == "_script" || name == "_geo_distance" {
+            return None;
+        }
+        let order = match order.map(str::to_lowercase) {
+            Some(o) if o == "asc" || o == "desc" => o,
+            Some(_) => return None,
+            None if name == "_score" => "desc".to_string(),
+            None => "asc".to_string(),
+        };
+        out.push(format!(r#"{{{}:{{"order":{}}}}}"#, crate::json::string(name), crate::json::string(&order)));
+    }
+    Some(format!("[{}]", out.join(",")))
+}
+
+/// RescorerBuilder.toXContent of query rescorers: the window, then the
+/// rescore query, its weights and score mode.
+fn printed_rescore(v: &Value) -> Option<String> {
+    let entries: Vec<&Value> = match v {
+        Value::Array(a) => a.iter().collect(),
+        e => vec![e],
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let o = e.as_object()?;
+        if o.keys().any(|k| k != "window_size" && k != "query") {
+            return None;
+        }
+        let q = o.get("query")?.as_object()?;
+        if q.keys().any(|k| !matches!(k.as_str(), "rescore_query" | "query_weight" | "rescore_query_weight" | "score_mode")) {
+            return None;
+        }
+        let weight = |k: &str| -> Option<String> {
+            Some(es_data::java_fmt::java_float(match q.get(k) {
+                None => 1.0,
+                Some(w) => w.as_f64()? as f32,
+            }))
+        };
+        let mode = match q.get("score_mode") {
+            None => "total".to_string(),
+            Some(m) => m.as_str()?.to_lowercase(),
+        };
+        if !matches!(mode.as_str(), "total" | "multiply" | "avg" | "max" | "min") {
+            return None;
+        }
+        let mut entry = String::from("{");
+        if let Some(w) = o.get("window_size") {
+            entry.push_str(&format!(r#""window_size":{},"#, w.as_i64()?));
+        }
+        entry.push_str(&format!(
+            r#""query":{{"rescore_query":{},"query_weight":{},"rescore_query_weight":{},"score_mode":{}}}}}"#,
+            crate::query_builder_json::render_query(q.get("rescore_query")?)?,
+            weight("query_weight")?,
+            weight("rescore_query_weight")?,
+            crate::json::string(&mode)
+        ));
+        out.push(entry);
+    }
+    Some(format!("[{}]", out.join(",")))
+}
+
+/// KnnSearchBuilder.toXContent of entries holding a field, k,
+/// num_candidates and a query vector only (floats).
+fn printed_knn(v: &Value) -> Option<String> {
+    let entries: Vec<&Value> = match v {
+        Value::Array(a) => a.iter().collect(),
+        e => vec![e],
+    };
+    let mut out = Vec::new();
+    for e in entries {
+        let o = e.as_object()?;
+        if o.keys().any(|k| !matches!(k.as_str(), "field" | "k" | "num_candidates" | "query_vector")) {
+            return None;
+        }
+        let vector: Vec<String> = o
+            .get("query_vector")?
+            .as_array()?
+            .iter()
+            .map(|x| x.as_f64().map(|f| es_data::java_fmt::java_float(f as f32)))
+            .collect::<Option<_>>()?;
+        out.push(format!(
+            r#"{{"field":{},"k":{},"num_candidates":{},"query_vector":[{}]}}"#,
+            crate::json::string(o.get("field")?.as_str()?),
+            o.get("k")?.as_i64()?,
+            o.get("num_candidates")?.as_i64()?,
+            vector.join(",")
+        ));
+    }
+    Some(format!("[{}]", out.join(",")))
+}
+
+/// SearchSourceBuilder.ScriptField.toXContent: each inline script with its
+/// language, and ignore_failure.
+fn printed_script_fields(v: &Value) -> Option<String> {
+    let mut out = Vec::new();
+    for (name, spec) in v.as_object()? {
+        let o = spec.as_object()?;
+        if o.keys().any(|k| k != "script" && k != "ignore_failure") {
+            return None;
+        }
+        let script = match o.get("script")? {
+            Value::String(source) => format!(r#"{{"source":{},"lang":"painless"}}"#, crate::json::string(source)),
+            Value::Object(s) if s.keys().all(|k| k == "source" || k == "lang") => format!(
+                r#"{{"source":{},"lang":{}}}"#,
+                crate::json::string(s.get("source")?.as_str()?),
+                crate::json::string(s.get("lang").map_or(Some("painless"), Value::as_str)?)
+            ),
+            _ => return None,
+        };
+        let ignore = o.get("ignore_failure").map_or(Some(false), Value::as_bool)?;
+        out.push(format!(r#"{}:{{"script":{script},"ignore_failure":{ignore}}}"#, crate::json::string(name)));
+    }
+    Some(format!("{{{}}}", out.join(",")))
+}
+
 /// RestSearchAction.checkSearchType's failure.
 fn knn_search_type() -> EsException {
     EsException::illegal_argument(
@@ -4821,6 +5302,17 @@ fn body_aggs(body: &[u8]) -> Result<Option<Vec<AggSpec>>, DslError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_sources_print_as_the_builder_does() {
+        let body = br#"{"rescore":{"window_size":2,"query":{"rescore_query":{"term":{"k":"a"}}}},"profile":true,
+            "sort":["k",{"n":"desc"},"_score"],"stored_fields":["_source"],"docvalue_fields":["n"],"size":3,
+            "track_total_hits":false,"query":{"term":{"keyword":"a"}}}"#;
+        assert_eq!(
+            super::profile_source(body).unwrap(),
+            r#"{"size":3,"query":{"term":{"keyword":{"value":"a"}}},"profile":true,"stored_fields":"_source","docvalue_fields":[{"field":"n"}],"sort":[{"k":{"order":"asc"}},{"n":{"order":"desc"}},{"_score":{"order":"desc"}}],"track_total_hits":-1,"rescore":[{"window_size":2,"query":{"rescore_query":{"term":{"k":{"value":"a"}}},"query_weight":1.0,"rescore_query_weight":1.0,"score_mode":"total"}}]}"#
+        );
+    }
+
     use super::*;
 
     #[test]

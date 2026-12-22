@@ -598,10 +598,22 @@ fn range(body: &Value, stage: Stage) -> Option<String> {
         }
     }
     if stage == Stage::Built {
+        // timeZone.getId() of the parsed zone: not printed here
+        if o.contains_key("time_zone") {
+            return None;
+        }
         if let Some(Value::String(format)) = o.get("format") {
             if !format.trim().is_empty() {
                 f.field("format", string(format));
             }
+        }
+        // ShapeRelation.getRelationName (getRelationByName ignores case)
+        if let Some(v) = o.get("relation") {
+            let relation = name_text(v)?.to_lowercase();
+            if !matches!(relation.as_str(), "intersects" | "disjoint" | "within" | "contains") {
+                return None;
+            }
+            f.field("relation", string(&relation));
         }
     }
     print_boost_and_name(&mut f, &o, stage, false)?;
@@ -711,6 +723,16 @@ fn nested(body: &Value, stage: Stage) -> Option<String> {
     };
     out.field("score_mode", string(&score_mode));
     print_boost_and_name(&mut out, o, stage, true)?;
+    // InnerHitBuilder.toXContent: an empty one only
+    if stage == Stage::Built {
+        match o.get("inner_hits") {
+            None => {}
+            Some(Value::Object(m)) if m.is_empty() => {
+                out.field("inner_hits", "{}".to_string());
+            }
+            Some(_) => return None,
+        }
+    }
     Some(out.done())
 }
 

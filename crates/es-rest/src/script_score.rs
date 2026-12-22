@@ -457,7 +457,7 @@ struct FieldDoc {
 }
 
 /// ScriptScoreQuery's scoring of the wrapped query's matches.
-struct ScriptScore {
+pub(crate) struct ScriptScore {
     script: ScoreScript,
     min_score: Option<f32>,
 }

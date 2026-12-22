@@ -44,6 +44,19 @@ use crate::search::{
 pub trait QueryText {
     /// Query.toString(field) of `q`, or None to render it from the Query.
     fn text(&self, q: &Query, field: &str) -> Option<String>;
+
+    /// The text a constant-score leaf's explanation names `q` by: the
+    /// query whose weight explains it (an IndexOrDocValuesQuery explains
+    /// with its doc values query's weight); its own text by default.
+    fn leaf_text(&self, q: &Query, field: &str) -> Option<String> {
+        self.text(q, field)
+    }
+
+    /// The class of `q`, where the caller built it as one of its own or
+    /// knows which of several classes it stands for.
+    fn class_name(&self, _q: &Query) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Renders every query from the Query alone.
@@ -149,7 +162,7 @@ fn constant_score(
     at: LeafDoc,
     cx: &ExplainContext,
 ) -> Result<Explanation, BoxErr> {
-    let text = query_string(q, "", cx.text);
+    let text = cx.text.leaf_text(q, "").unwrap_or_else(|| query_string(q, "", cx.text));
     Ok(match eval_leaf(seg, q, scorers, boost)?.get(&at.doc) {
         Some(&score) => {
             let desc = if score == 1.0 { text } else { format!("{text}^{}", java_float(score)) };

@@ -1947,12 +1947,15 @@ fn by_score_then_doc(reader: &IndexReader) -> impl Fn(&LeafHit, &LeafHit) -> std
 
 /// DfsPhase.singleKnnSearch: the shard's best k of the knn query (boost
 /// 1), in score order.
-pub(crate) fn dfs_top_k(plan: &KnnPlan, reader: &mut IndexReader, k: usize) -> Result<Vec<LeafHit>, EsException> {
-    let KnnPlan::Field(plan) = plan else { return Ok(Vec::new()) };
+pub(crate) fn dfs_top_k(plan: &KnnPlan, reader: &mut IndexReader, k: usize) -> Result<(Vec<LeafHit>, usize), EsException> {
+    let KnnPlan::Field(plan) = plan else { return Ok((Vec::new(), 0)) };
     let mut hits = shard_matches(plan, reader, true)?;
+    // the vectors the search scored (each a hit before the best k are
+    // kept): what a profile counts as its vector operations
+    let scored = hits.len();
     hits.sort_by(by_score_then_doc(reader));
     hits.truncate(k);
-    Ok(hits)
+    Ok((hits, scored))
 }
 
 /// KnnScoreDocQuery under the BoostQuery AbstractQueryBuilder.toQuery
