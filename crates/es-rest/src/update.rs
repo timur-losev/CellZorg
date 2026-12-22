@@ -59,7 +59,7 @@ use crate::resolver::{resolve_write_index, resolve_write_index_routing, Project}
 use crate::rest::RestRequest;
 use crate::script::{parse_script, Script};
 use crate::source_filter::{detected_as_json, FetchSourceContext};
-use crate::token_filter::write_node;
+use es_data::token_filter::write_node;
 
 // ------------------------------------------------------------ the request
 
@@ -509,7 +509,7 @@ pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared,
         item.source = source;
         return Ok(Prepared::Index(item));
     };
-    if g.source.is_empty() {
+    if g.source.is_empty() || !svc.mapping().source_enabled() {
         return Err(shard_error(EsException::new("document_source_missing_exception", format!("[{}]: document source missing", r.id), 400)));
     }
     // getForUpdate reads with FETCH_ALL_SOURCE: the vectors put back

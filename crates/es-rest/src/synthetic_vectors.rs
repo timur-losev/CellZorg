@@ -75,8 +75,8 @@ impl Loaded {
     /// Source.filter: filterBytes for bytes, filterMap for a map.
     pub(crate) fn filter(&self, filter: &SourceFilter) -> Result<Vec<u8>, EsException> {
         match self {
-            Loaded::Bytes(b) => filter.filter_bytes(b),
-            Loaded::Map(m) => filter.filter_map_bytes(m),
+            Loaded::Bytes(b) => Ok(filter.filter_bytes(b)?),
+            Loaded::Map(m) => Ok(filter.filter_map_bytes(m)?),
         }
     }
 }
@@ -254,6 +254,11 @@ pub(crate) fn get_source(
     vectors: &DocVectors,
     fetch: Option<&FetchSourceContext>,
 ) -> Result<Option<Vec<u8>>, EsException> {
+    // ShardGetService.innerGetFetch: no source when the mapping disables
+    // it (or the document has none stored)
+    if !mapping.source_enabled() || stored.is_empty() {
+        return Ok(None);
+    }
     let loader = VectorSource::new(mapping, fetch);
     if loader.is_plain() {
         return fetched_source(stored, fetch);

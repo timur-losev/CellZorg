@@ -286,6 +286,19 @@ pub fn is_java_exception(error_type: &str) -> bool {
     )
 }
 
+/// A source filter's failure: the explicit refusals of filtering a source
+/// that is not a JSON object, and FilterPath's depth limit.
+impl From<es_data::source_filter::FilterError> for EsException {
+    fn from(e: es_data::source_filter::FilterError) -> Self {
+        use es_data::source_filter::FilterError;
+        match e {
+            FilterError::NotJson => EsException::not_supported("filtering a _source that is not JSON is not supported yet"),
+            FilterError::NotObject => EsException::not_supported("filtering a _source that is not a JSON object is not supported yet"),
+            FilterError::MaxDepth(head) => EsException::illegal_argument(format!("Filter exceeds maximum depth at [{head}]")),
+        }
+    }
+}
+
 impl From<DocError> for EsException {
     fn from(e: DocError) -> Self {
         let mut out = EsException::new(&e.error_type, e.reason, 400);

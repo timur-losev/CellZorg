@@ -293,6 +293,15 @@ pub fn check_source_params(params: Option<&SourceParams>, mode: IndexMode, sourc
     if (matches!(mode, IndexMode::TimeSeries | IndexMode::Logsdb) || mode.is_strict_columnar()) && !enabled {
         return Err(failed_to_parse(&format!("_source can not be disabled in index using [{}] index mode", mode.name())));
     }
+    // a mapper other than the default one decides whether the source is
+    // stored by its `enabled` whatever the mode, and filters what a
+    // columnar source writes
+    if !p.is_default() && source_mode.rebuilt() {
+        return Err(EsException::not_supported(format!(
+            "metadata field [_source] with [enabled: false], [includes] or [excludes] in an index whose source mode is [{}] is not supported yet",
+            source_mode.name().to_lowercase()
+        )));
+    }
     Ok(())
 }
 

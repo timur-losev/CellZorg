@@ -9,7 +9,8 @@
 //   codecs/PointsWriter.java, codecs/KnnVectorsWriter.java (merge)
 //   codecs/lucene90/Lucene90PointsWriter.java (merge), util/bkd/BKDWriter.java (merge)
 //   codecs/lucene90/compressing/Lucene90CompressingStoredFieldsWriter.java (merge,
-//     getMergeStrategy, tooDirty)
+//     getMergeStrategy, tooDirty), codecs/StoredFieldsWriter.java (MergeVisitor),
+//     index/FilterCodecReader.java (a wrapped reader's stored fields are never bulk-copied)
 //   codecs/perfield/PerFieldKnnVectorsFormat.java (FieldsWriter.merge)
 //   index/MergeState.java (verifyIndexSort, buildDocMaps), index/MultiSorter.java,
 //   index/OrdinalMap.java (global ordinals of the string sorts), index/DocIDMerger.java
@@ -94,11 +95,37 @@ pub struct MergeInput<'a> {
     /// a numeric doc-values field whose values only these documents keep
     /// (ES's PruningMergePolicy pruning `_recovery_source_size`)
     pub numeric_dv_filter: Option<(String, Vec<bool>)>,
+    /// a stored field only these documents keep (ES's PruningMergePolicy
+    /// pruning `_recovery_source`): the reader is then a filtering one,
+    /// which the stored-fields writer never copies in bulk
+    pub stored_filter: Option<(String, Vec<bool>)>,
 }
 
 impl MergeInput<'_> {
     fn is_live(&self, doc: i32) -> bool {
         self.live.as_ref().is_none_or(|l| l[doc as usize])
+    }
+
+    /// The reader's stored fields as the merge reads them, and whether the
+    /// writer may copy them in bulk: a stored-fields filter drops its
+    /// field from the documents it does not keep (the visitor path writes
+    /// every other field as it was serialized).
+    fn stored_view(&self, mode: &StoredFieldsMode) -> Result<(MergeView, bool), BoxErr> {
+        let mut view = self.seg.stored_merge_view()?;
+        let Some((field, keep)) = &self.stored_filter else {
+            let bulk = self.live.is_none() && view.bulk_copyable_into(mode);
+            return Ok((view, bulk));
+        };
+        if let Some(number) = self.seg.field(field).map(|f| f.number) {
+            for (doc, (blob, count)) in view.docs.iter_mut().enumerate() {
+                if !keep[doc] {
+                    let (kept, n) = crate::stored_fields::without_field(blob, *count, number)?;
+                    *blob = kept;
+                    *count = n;
+                }
+            }
+        }
+        Ok((view, false))
     }
 }
 
@@ -344,8 +371,7 @@ pub fn merge(
     let mut stored = Vec::with_capacity(inputs.len());
     let sorted_stored = if sorted { Some(sorted_stored_fields(inputs, &doc_maps, stored_mode)?) } else { None };
     for input in inputs.iter().filter(|_| !sorted) {
-        let view = input.seg.stored_merge_view()?;
-        let bulk = input.live.is_none() && view.bulk_copyable_into(stored_mode);
+        let (view, bulk) = input.stored_view(stored_mode)?;
         stored.push(if bulk {
             StoredSource::Bulk(view)
         } else {
@@ -519,8 +545,8 @@ fn sorted_stored_fields(
     let mut views = Vec::with_capacity(inputs.len());
     let mut bulk = Vec::with_capacity(inputs.len());
     for input in inputs.iter() {
-        let view = input.seg.stored_merge_view()?;
-        bulk.push(input.live.is_none() && view.bulk_copyable_into(stored_mode));
+        let (view, copyable) = input.stored_view(stored_mode)?;
+        bulk.push(copyable);
         views.push(view);
     }
     let chunk_docs: Vec<Vec<u32>> = views.iter().map(|v| v.chunks.iter().map(|c| c.docs).collect()).collect();

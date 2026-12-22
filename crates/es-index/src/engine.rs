@@ -2119,7 +2119,7 @@ impl Engine {
                         // synthetic source rebuilt from the operation parsed
                         let source = match self.synthetic_source()? {
                             Some(loader) => self.translog_synthetic_source(&loader, id, routing.as_deref(), &source)?,
-                            None => source,
+                            None => self.translog_stored_source(source)?,
                         };
                         let vectors = self.translog_vectors(id, routing.as_deref(), &source);
                         let (stored, ignored) = match stored {
@@ -2161,6 +2161,23 @@ impl Engine {
             return Ok(None);
         }
         SyntheticSource::new(&self.mapping).map(Some).map_err(EngineError::NotSupported)
+    }
+
+    /// The source a get reads of a translog operation's document
+    /// (TranslogDirectoryReader.readStoredFieldsDirectly):
+    /// SourceFieldMapper.applyFilters over the source as sent - none
+    /// (empty) when the source is not stored, else filtered by the
+    /// _source includes and excludes.
+    fn translog_stored_source(&self, source: Vec<u8>) -> Result<Vec<u8>, EngineError> {
+        if !self.mapping.source_stored() {
+            return Ok(Vec::new());
+        }
+        match self.mapping.source_filter() {
+            Some(filter) => filter
+                .filter_bytes(&source)
+                .map_err(|e| EngineError::Internal(format!("Failed to reapply filters after reading from translog: {e:?}"))),
+            None => Ok(source),
+        }
     }
 
     /// The synthetic source of a translog operation's document, rebuilt from
@@ -2751,6 +2768,65 @@ mod tests {
         drop(reader);
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"n":[1,2],"t":"a"}"#);
         assert_eq!(e.get_from_searcher("3").unwrap().unwrap().source, br#"{"n":3}"#);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn a_filtered_or_disabled_source_keeps_a_recovery_source_until_merged_away() {
+        let read = |e: &mut Engine| -> Vec<(Option<String>, Option<String>, Option<i64>)> {
+            e.refresh(Scope::External).unwrap();
+            let r = e.open_reader(Scope::External).unwrap();
+            let mut out = Vec::new();
+            for l in &r.leaves {
+                let markers = l.seg.numeric_dv_by_doc(es_data::document::RECOVERY_SOURCE).unwrap();
+                for (d, doc) in l.seg.stored_documents().unwrap().iter().enumerate() {
+                    let field = |name: &str| {
+                        doc.iter().find_map(|f| match &f.value {
+                            StoredValue::Binary(b) if l.seg.fields[f.field_number as usize].name == name => {
+                                Some(String::from_utf8(b.clone()).unwrap())
+                            }
+                            _ => None,
+                        })
+                    };
+                    let marker = markers.as_ref().and_then(|m| m[d].first().copied());
+                    out.push((field("_source"), field(es_data::document::RECOVERY_SOURCE), marker));
+                }
+            }
+            out
+        };
+        // includes: the filtered source is stored, the source as sent kept
+        // for recovery
+        let shard = temp_shard("srcfilter");
+        let m = serde_json::json!({"_source": {"includes": ["a"]}, "properties": {"a": {"type": "long"}, "b": {"type": "long"}}});
+        let mut e = Engine::create(&shard, 1, Arc::new(Mapping::parse(&m).unwrap()), EngineSettings::default()).unwrap();
+        e.index(&op("1", br#"{"a": 1, "b": 2}"#)).unwrap();
+        // a realtime get from the translog filters as the stored field is
+        assert_eq!(e.get("1").unwrap().unwrap().source, br#"{"a":1}"#);
+        assert_eq!(read(&mut e), [(Some(r#"{"a":1}"#.into()), Some(r#"{"a": 1, "b": 2}"#.into()), Some(1))]);
+        e.flush(false).unwrap();
+        e.set_min_lease_retaining_seq_no(e.global_checkpoint() + 1);
+        e.index(&op("2", br#"{"b": 3}"#)).unwrap();
+        e.flush(false).unwrap();
+        // the retention query keeps seq_no >= 1: the first document loses
+        // its recovery source, stored field and marker alike (the forced
+        // merge interleaves the segments, the smaller first)
+        e.force_merge(true, 1, false, "u").unwrap();
+        assert_eq!(
+            read(&mut e),
+            [(Some("{}".into()), Some(r#"{"b": 3}"#.into()), Some(1)), (Some(r#"{"a":1}"#.into()), None, None)]
+        );
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+
+        // enabled false: no _source, the source as sent kept for recovery
+        let shard = temp_shard("srcoff");
+        let m = serde_json::json!({"_source": {"enabled": false}, "properties": {"a": {"type": "long"}}});
+        let mut e = Engine::create(&shard, 1, Arc::new(Mapping::parse(&m).unwrap()), EngineSettings::default()).unwrap();
+        e.index(&op("1", br#"{"a": 1}"#)).unwrap();
+        assert_eq!(e.get("1").unwrap().unwrap().source, b"");
+        assert_eq!(read(&mut e), [(None, Some(r#"{"a": 1}"#.into()), Some(1))]);
+        assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, b"");
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }

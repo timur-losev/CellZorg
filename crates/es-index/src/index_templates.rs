@@ -670,10 +670,7 @@ fn validate_composite_template(templates: &Templates, name: &str, t: &Composable
     let mode = crate::indices::ModeContext::of(&settings);
     let analysis = settings.analyzers(&temporary)?;
     let composed = compose_mappings(&mappings, &analysis, mode.columnar).and_then(|m| match &m {
-        Some(m) => {
-            crate::indices::check_new_mapping(&mode, settings.source.mode, m)?;
-            crate::indices::check_metadata_supported(m)
-        }
+        Some(m) => crate::indices::check_new_mapping(&mode, settings.source.mode, m),
         None => Ok(()),
     });
     composed.map_err(|e| {

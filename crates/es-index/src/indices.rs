@@ -1407,9 +1407,6 @@ pub(crate) fn servable_metadata(meta: &IndexMetadata) -> Result<Mapping, String>
     }
     IndexRouting::from_metadata(meta)?;
     let mapping = load_mapping(meta).map_err(|e| e.to_string())?;
-    if let Some(reason) = crate::settings::unsupported_source_config(&mapping.source) {
-        return Err(reason);
-    }
     if mapping.source.mode.rebuilt() {
         // synthetic source reads the _ignored_source layout and fallback
         // copies of the version this node writes
@@ -2057,7 +2054,6 @@ impl IndicesService {
             crate::time_series::validate_timestamp_mapping(&mapping)?;
         }
         crate::index_sort::validate_sort_mapping(&settings.index_sort, &mapping)?;
-        check_metadata_supported(&mapping)?;
         check_synthetic_mapping(&mapping)?;
         let index_sort = crate::index_sort::build_index_sort(&settings.index_sort, &mapping, &req.name)?;
         if !index_sort.is_empty() {
@@ -2540,7 +2536,6 @@ impl IndicesService {
             // .build's data stream @timestamp rule sees the merged value)
             merged.apply_index_defaults();
             check_merged_mapping(&meta, &merged)?;
-            check_metadata_supported(incoming)?;
             check_synthetic_mapping(&merged)?;
             check_sort_mapping(&meta, &merged)?;
             let source = mapping_source_bytes(&merged);
@@ -3189,17 +3184,6 @@ fn check_columnar_mapping(mode_name: &str, mapping: &Mapping) -> Result<(), EsEx
         ))),
         None => Ok(()),
     }
-}
-
-/// The metadata mapper parameters this node does not honour yet: a
-/// disabled or filtered _source.
-pub(crate) fn check_metadata_supported(mapping: &Mapping) -> Result<(), EsException> {
-    if mapping.metadata.source.as_ref().is_some_and(|p| !p.is_default()) {
-        return Err(EsException::not_supported(
-            "metadata field [_source] with [enabled: false], [includes] or [excludes] is not supported yet",
-        ));
-    }
-    Ok(())
 }
 
 /// A mapping whose synthetic _source this node cannot write or rebuild yet

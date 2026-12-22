@@ -21,8 +21,8 @@ use es_data::json::{parse, JVal, Node};
 use es_data::time_series::RoutingHashBuilder;
 use es_index::errors::EsException;
 
-use crate::source_filter::{FilterPath, FilterPathBasedFilter};
-use crate::token_filter::{filter_root, Inclusion, TokenFilter, Tree};
+use es_data::source_filter::{FilterPath, FilterPathBasedFilter};
+use es_data::token_filter::{filter_root, Inclusion, TokenFilter, Tree};
 
 fn extracting_error(message: &str) -> EsException {
     EsException::illegal_argument(format!("Error extracting routing: {message}"))

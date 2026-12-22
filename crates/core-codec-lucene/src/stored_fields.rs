@@ -2,6 +2,7 @@
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/compressing/
 //   (Lucene90CompressingStoredFieldsReader/Writer, StoredFieldsInts)
+//   lucene/core/src/java/org/apache/lucene/codecs/StoredFieldsWriter.java (MergeVisitor)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/LZ4WithPresetDictCompressionMode.java
 //   lucene/core/src/java/org/apache/lucene/util/compress/LZ4.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
@@ -438,6 +439,25 @@ fn lz4_with_preset_dict_decompress(
     Ok(())
 }
 
+/// A document's serialized fields without those of field `number`, and
+/// their count: what a merge's visitor writes for a document read through
+/// a reader that filters the field out (every other field written again
+/// as it was serialized).
+pub fn without_field(blob: &[u8], count: u32, number: i32) -> Result<(Vec<u8>, u32)> {
+    let mut input = ByteSliceInput::new(blob);
+    let mut out = Vec::with_capacity(blob.len());
+    let mut kept = 0u32;
+    for _ in 0..count {
+        let start = input.position();
+        let field = read_field(&mut input)?;
+        if field.field_number != number {
+            out.extend_from_slice(&blob[start..input.position()]);
+            kept += 1;
+        }
+    }
+    Ok((out, kept))
+}
+
 /// One stored field: vlong (fieldNumber << 3 | type), then the value.
 fn read_field(input: &mut ByteSliceInput) -> Result<StoredField> {
     let info_and_bits = input.read_vlong()? as u64;
@@ -544,5 +564,22 @@ mod tests {
                 (w, v) => panic!("{w:?} decoded as {v:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_field_filtered_out_of_a_document() {
+        let fields = [
+            (0, StoredW::Bin(b"id".to_vec())),
+            (3, StoredW::Bin(b"{}".to_vec())),
+            (5, StoredW::Str("r".into())),
+            (3, StoredW::Bin(b"again".to_vec())),
+            (7, StoredW::Long(42)),
+        ];
+        let blob = encode_stored_doc(&fields);
+        let (kept, n) = without_field(&blob, 5, 3).unwrap();
+        assert_eq!(n, 3);
+        let rest: Vec<(i32, StoredW)> = fields.iter().filter(|(f, _)| *f != 3).cloned().collect();
+        assert_eq!(kept, encode_stored_doc(&rest));
+        assert_eq!(without_field(&blob, 5, 9).unwrap(), (blob.clone(), 5));
     }
 }

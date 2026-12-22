@@ -1532,19 +1532,6 @@ pub fn source_config(get: &dyn Fn(&str) -> Option<String>) -> Result<SourceConfi
     Ok(SourceConfig { mode, keep, synthetic_recovery })
 }
 
-/// The source settings this node cannot serve yet, as the
-/// feature_not_supported reason.
-pub fn unsupported_source_config(c: &SourceConfig) -> Option<String> {
-    match c.mode {
-        // the _recovery_source a merge prunes is not written here yet
-        SourceMode::Disabled => Some(format!("index setting [{INDEX_MAPPING_SOURCE_MODE}] set to [disabled] is not supported yet")),
-        SourceMode::Synthetic if !c.synthetic_recovery => {
-            Some(format!("index setting [{INDEX_RECOVERY_USE_SYNTHETIC_SOURCE}] set to [false] is not supported yet"))
-        }
-        _ => None,
-    }
-}
-
 /// Setting.boolSetting's parser (Booleans.parseBoolean): only `true` and
 /// `false`.
 pub fn parse_bool_setting(value: &str) -> Result<bool, EsException> {
@@ -1942,12 +1929,6 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     // given must be those defaults)
     out.index_sort = crate::index_sort::sort_specs(&|k| settings.get(k).and_then(raw_setting))?;
     out.source = source_config(&|k| settings.get(k).and_then(SettingRaw::as_text))?;
-    if let Some(reason) = unsupported_source_config(&out.source) {
-        // a disabled source fails a time_series or logsdb index's mapping
-        if !(matches!(mode, IndexMode::TimeSeries | IndexMode::Logsdb) && out.source.mode == SourceMode::Disabled) {
-            return Err(EsException::not_supported(reason));
-        }
-    }
     // an explicit null leaves the metadata builder without a shard count
     // (sic: a 500, once the settings validated)
     if settings.get(INDEX_NUMBER_OF_SHARDS) == Some(&SettingRaw::Null) {

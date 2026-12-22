@@ -15,19 +15,17 @@
 // integers as their value, other numbers through Double.toString, strings
 // re-escaped.
 
-use es_data::json::{JVal, Node};
-
-use crate::json::string;
+use crate::json::{string, JVal, Node};
 
 /// What a TokenFilter answers for a property: TokenFilter.INCLUDE_ALL,
 /// null, or another filter for the property's value.
-pub(crate) enum Inclusion<F> {
+pub enum Inclusion<F> {
     All,
     Exclude,
     Sub(F),
 }
 
-pub(crate) trait TokenFilter: Sized {
+pub trait TokenFilter: Sized {
     fn include_property(&self, name: &str) -> Inclusion<Self>;
     /// _includeScalar: whether a scalar under this filter is written
     fn include_scalar(&self) -> bool;
@@ -39,7 +37,7 @@ pub(crate) trait TokenFilter: Sized {
 
 /// A document as the filtered parser hands it on.
 #[derive(Clone, Debug)]
-pub(crate) enum Tree<'a> {
+pub enum Tree<'a> {
     /// a value copied whole
     Whole(&'a Node),
     Obj(Vec<(&'a str, Tree<'a>)>),
@@ -66,7 +64,7 @@ fn view<'a>(t: &Tree<'a>) -> View<'a> {
 
 /// The root value through a filter: None when nothing of it is written
 /// (the filtered parser then has no token at all).
-pub(crate) fn filter_root<'a, F: TokenFilter>(root: &Tree<'a>, filter: &F) -> Option<Tree<'a>> {
+pub fn filter_root<'a, F: TokenFilter>(root: &Tree<'a>, filter: &F) -> Option<Tree<'a>> {
     filter_value(root, filter)
 }
 
@@ -104,7 +102,7 @@ fn filter_value<'a, F: TokenFilter>(t: &Tree<'a>, f: &F) -> Option<Tree<'a>> {
 }
 
 /// The tree written by Jackson's generator copying it.
-pub(crate) fn write(t: &Tree, out: &mut String) {
+pub fn write(t: &Tree, out: &mut String) {
     match t {
         Tree::Whole(n) => write_node(n, out),
         Tree::Obj(fields) => {
@@ -132,7 +130,7 @@ pub(crate) fn write(t: &Tree, out: &mut String) {
     }
 }
 
-pub(crate) fn write_node(n: &Node, out: &mut String) {
+pub fn write_node(n: &Node, out: &mut String) {
     match &n.val {
         JVal::Obj(fields) => {
             out.push('{');
@@ -162,6 +160,6 @@ pub(crate) fn write_node(n: &Node, out: &mut String) {
 
 /// A scalar as copied (integers as their value, other numbers through
 /// Double.toString, strings re-escaped).
-pub(crate) fn scalar(v: &JVal) -> String {
-    es_data::json::copy_scalar(v)
+pub fn scalar(v: &JVal) -> String {
+    crate::json::copy_scalar(v)
 }

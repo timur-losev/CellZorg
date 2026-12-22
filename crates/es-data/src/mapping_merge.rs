@@ -10,7 +10,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (merge, mergeBuilders, getBudget)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingBuilder.java (mergeWith: root, metadata, _meta)
 //   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java,
-//   DataStreamTimestampFieldMapper.java, ProvidedIdFieldMapper.java (their parameters' merge validators)
+//   DataStreamTimestampFieldMapper.java, ProvidedIdFieldMapper.java, SourceFieldMapper.java (their parameters'
+//     merge validators)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (Builder.merge)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java
 //     (Builder.mergeWith, merge, flattenBuildersIfNeeded, mergeChildMappers)
@@ -704,8 +705,7 @@ impl Mapping {
         }
         merged.runtime_removed.clear();
         // the metadata mappers the update configures, in the order their
-        // builders are registered (the _source parameters accepted are its
-        // defaults, which merge to nothing)
+        // builders are registered
         let default_id_mode = merged.default_id_mode();
         let default_routing_doc_values = merged.default_routing_doc_values();
         merge_metadata(&mut merged.metadata, &incoming.metadata, default_id_mode, default_routing_doc_values)?;
@@ -778,6 +778,34 @@ fn merge_metadata(
         }
         existing.routing_doc_values = Some(to);
     }
+    // SourceFieldMapper's parameters: `enabled` may go from true to false
+    // only (its merge validator), the includes and excludes not at all;
+    // every conflict is reported (Conflicts.check); an incoming builder
+    // without a configured parameter is not merged
+    let configured = |p: &crate::mapping::SourceParams| p.enabled.is_some() || !p.includes.is_empty() || !p.excludes.is_empty();
+    if let Some(to) = incoming.source.as_ref().filter(|p| configured(p)) {
+        let from = existing.source.clone().unwrap_or_default();
+        let mut conflicts = Vec::new();
+        let (was, is) = (from.enabled.unwrap_or(true), to.enabled.unwrap_or(true));
+        if was != is && !(was && !is) {
+            conflicts.push(format!("Cannot update parameter [enabled] from [{was}] to [{is}]"));
+        }
+        // List.toString
+        let list = |v: &[String]| format!("[{}]", v.join(", "));
+        if from.includes != to.includes {
+            conflicts.push(format!("Cannot update parameter [includes] from [{}] to [{}]", list(&from.includes), list(&to.includes)));
+        }
+        if from.excludes != to.excludes {
+            conflicts.push(format!("Cannot update parameter [excludes] from [{}] to [{}]", list(&from.excludes), list(&to.excludes)));
+        }
+        if !conflicts.is_empty() {
+            return Err(MergeError::IllegalArgument(format!(
+                "Mapper for [_source] conflicts with existing mapper:\n\t{}",
+                conflicts.join("\n\t")
+            )));
+        }
+        existing.source = Some(to.clone());
+    }
     if let Some(enabled) = incoming.data_stream_timestamp {
         let from = existing.data_stream_timestamp_enabled();
         if from && !enabled {
@@ -842,6 +870,35 @@ mod tests {
         assert!(!mapping(json!({"_id": {"mode": null}})).columnar_id());
         // null sets the parameter, to its default
         assert!(iae(json!({"_id": {"mode": "columnar"}}), json!({"_id": {"mode": null}})).contains("from [columnar] to [document]"));
+    }
+
+    #[test]
+    fn source_parameters_merge_and_serialize_like_es() {
+        let filtered = json!({"_source": {"includes": ["a", "o.*"], "excludes": ["o.x"]}});
+        assert_eq!(merged(filtered.clone(), json!({})).unwrap(), r#"{"_doc":{"_source":{"includes":["a","o.*"],"excludes":["o.x"]}}}"#);
+        // the same parameters, or none configured, merge to no change
+        assert!(merged(filtered.clone(), filtered.clone()).is_ok());
+        assert_eq!(merged(filtered.clone(), json!({"_source": {}})).unwrap(), merged(filtered.clone(), json!({})).unwrap());
+        // every conflict is listed
+        assert_eq!(
+            iae(filtered.clone(), json!({"_source": {"includes": ["b"]}})),
+            "Mapper for [_source] conflicts with existing mapper:\n\tCannot update parameter [includes] from [[a, o.*]] to [[b]]\n\tCannot update parameter [excludes] from [[o.x]] to [[]]"
+        );
+        // enabled goes from true to false, never back
+        assert_eq!(
+            merged(json!({}), json!({"_source": {"enabled": false}})).unwrap(),
+            r#"{"_doc":{"_source":{"enabled":false}}}"#
+        );
+        assert_eq!(
+            iae(json!({"_source": {"enabled": false}}), json!({"_source": {"includes": ["a"]}})),
+            "Mapper for [_source] conflicts with existing mapper:\n\tCannot update parameter [enabled] from [false] to [true]\n\tCannot update parameter [includes] from [[]] to [[a]]"
+        );
+        // an explicit enabled: true alone builds the default mapper
+        let explicit = mapping(json!({"_source": {"enabled": true}}));
+        assert!(explicit.source_params().is_none());
+        assert_eq!(String::from_utf8(mapping_source_bytes(&explicit)).unwrap(), r#"{"_doc":{}}"#);
+        let off = mapping(json!({"_source": {"enabled": false}}));
+        assert!(!off.source_enabled() && !off.source_stored() && off.source_filter().is_none());
     }
 
     #[test]

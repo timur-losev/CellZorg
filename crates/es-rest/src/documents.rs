@@ -1263,7 +1263,8 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     let source = match &found {
         Some(g) => {
             let raw = fetch.as_ref().is_none_or(|f| f.fetch && !f.has_filter());
-            if raw && !detected_as_json(&g.source) {
+            let has_source = svc.mapping().source_enabled() && !g.source.is_empty();
+            if raw && has_source && !detected_as_json(&g.source) {
                 // GetResult.toXContent's writeRawField fails with the
                 // response object open
                 let mut e = not_x_content();

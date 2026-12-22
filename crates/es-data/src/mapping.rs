@@ -35,7 +35,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MetadataFieldMapper.java (config must be an object,
 //     Builder.parseMetadataField, FixedTypeParser)
 //   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java (Builder parameters)
-//   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (Builder parameters)
+//   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (Builder parameters, isDefault,
+//     enabled, stored, buildSourceFilter), MappingLookup.java (isSourceEnabled)
 //   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java (Builder)
 //   server/src/main/java/org/elasticsearch/index/mapper/IdFieldMapper.java (PARSER), ProvidedIdFieldMapper.java (Builder, Mode)
 //   (FieldMapper.java also: the non-columnar doc_values parameter; CopyTo and validate's copy_to checks;
@@ -1237,6 +1238,48 @@ impl SourceParams {
     /// Builder.isDefault: enabled, nothing included or excluded
     pub fn is_default(&self) -> bool {
         self.enabled != Some(false) && self.includes.is_empty() && self.excludes.is_empty()
+    }
+
+    /// The filter of the stored source (buildSourceFilter: none without
+    /// includes and excludes).
+    pub fn filter(&self) -> Option<crate::source_filter::SourceFilter> {
+        if self.includes.is_empty() && self.excludes.is_empty() {
+            return None;
+        }
+        Some(crate::source_filter::SourceFilter::new(&self.includes, &self.excludes))
+    }
+}
+
+impl Mapping {
+    /// The _source parameters as the mapper builds them: none when they are
+    /// all at their defaults (an explicit `enabled: true` alone builds the
+    /// default mapper, whose `enabled` is implicit).
+    pub fn source_params(&self) -> Option<&SourceParams> {
+        self.metadata.source.as_ref().filter(|p| !p.is_default())
+    }
+
+    /// SourceFieldMapper.enabled (MappingLookup.isSourceEnabled): an
+    /// explicit `enabled`, else whether the source mode keeps a source.
+    pub fn source_enabled(&self) -> bool {
+        match self.source_params().and_then(|p| p.enabled) {
+            Some(enabled) => enabled,
+            None => self.source.mode != SourceMode::Disabled,
+        }
+    }
+
+    /// SourceFieldMapper.stored: an explicit `enabled`, else whether the
+    /// source mode stores the source.
+    pub fn source_stored(&self) -> bool {
+        match self.source_params().and_then(|p| p.enabled) {
+            Some(enabled) => enabled,
+            None => matches!(self.source.mode, SourceMode::Stored | SourceMode::ColumnarStored),
+        }
+    }
+
+    /// The filter of the stored source (the `_source` includes and
+    /// excludes).
+    pub fn source_filter(&self) -> Option<crate::source_filter::SourceFilter> {
+        self.source_params().and_then(SourceParams::filter)
     }
 }
 

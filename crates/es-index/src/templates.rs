@@ -399,7 +399,6 @@ pub fn validate_template(
         crate::indices::check_new_mapping(&mode, dummy_settings.source.mode, &mapping)?;
         crate::indices::check_partitioned_mapping(&temp_name, dummy_settings.routing_partition_size(), &mapping)?;
         crate::index_sort::validate_sort_mapping(&dummy_settings.index_sort, &mapping)?;
-        crate::indices::check_metadata_supported(&mapping)?;
     }
     Ok(dummy_settings)
 }

@@ -8,7 +8,7 @@
 //     (getParameters order)
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java,
-//   RoutingFieldMapper.java (the metadata mappers' parameters)
+//   RoutingFieldMapper.java, SourceFieldMapper.java (the metadata mappers' parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (getParameters order,
 //     doXContentBody: the mapped sub-fields)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (doXContent)
@@ -50,7 +50,7 @@ pub fn mapping_source(m: &Mapping) -> Value {
         body.insert("_meta".into(), Value::Object(meta.clone()));
     }
     // the metadata mappers in name order, each with its configured
-    // parameters (the accepted _source parameters are its defaults)
+    // parameters
     if m.metadata.data_stream_timestamp_enabled() {
         body.insert("_data_stream_timestamp".into(), serde_json::json!({"enabled": true}));
     }
@@ -69,6 +69,25 @@ pub fn mapping_source(m: &Mapping) -> Value {
     }
     if !routing.is_empty() {
         body.insert("_routing".into(), Value::Object(routing));
+    }
+    // SourceFieldMapper: an explicit `enabled`, then the includes and
+    // excludes when there are any (`mode` is a no-op, never written); the
+    // default mapper writes nothing
+    if let Some(p) = m.source_params() {
+        let mut source = Map::new();
+        if let Some(enabled) = p.enabled {
+            source.insert("enabled".into(), Value::Bool(enabled));
+        }
+        let strings = |v: &[String]| Value::Array(v.iter().map(|s| Value::String(s.clone())).collect());
+        if !p.includes.is_empty() {
+            source.insert("includes".into(), strings(&p.includes));
+        }
+        if !p.excludes.is_empty() {
+            source.insert("excludes".into(), strings(&p.excludes));
+        }
+        if !source.is_empty() {
+            body.insert("_source".into(), Value::Object(source));
+        }
     }
     // RootObjectMapper.doXContent: the explicit dynamic templates, each a
     // single-key object, then the explicit detection settings

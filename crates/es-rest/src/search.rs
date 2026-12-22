@@ -494,6 +494,8 @@ impl Target<'_> {
                 return Ok(FetchPlan {
                     loader: VectorSource::none(),
                     source_phase,
+                    source_enabled: true,
+                    source_refused: false,
                     fields: None,
                     synthetic: None,
                     doc_fields: None,
@@ -527,9 +529,15 @@ impl Target<'_> {
         };
         let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default())?;
         let synthetic_id = mapping.time_series.as_ref().is_some_and(|t| t.synthetic_id);
+        // FetchSourcePhase.process on an index whose mapping disables the
+        // source: no source, and a filter asked for fails the hit
+        let source_enabled = mapping.source_enabled();
+        let source_refused = !source_enabled && fetch.is_some_and(|f| f.fetch && f.has_filter());
         Ok(FetchPlan {
             loader,
             source_phase,
+            source_enabled,
+            source_refused,
             fields,
             synthetic,
             doc_fields,
@@ -3362,6 +3370,12 @@ struct LeafFetch {
 struct FetchPlan {
     loader: VectorSource,
     source_phase: SourcePhase,
+    /// MappingLookup.isSourceEnabled: without, no hit reads a source (the
+    /// fields, the highlighters and the inner hits see none either)
+    source_enabled: bool,
+    /// the source is disabled and the request filters it
+    /// (FetchSourcePhase's IllegalArgumentException)
+    source_refused: bool,
     /// the `fields` option's fetcher (none when not given or empty)
     fields: Option<FieldFetcher>,
     /// the index's synthetic source loader (SourceLoader.Synthetic), when
@@ -3936,6 +3950,11 @@ fn fetch_hit(
     (inner, inner_state): (&InnerHitsCx, &mut InnerHitsState),
 ) -> Result<String, EsException> {
     let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
+    if plan.source_refused {
+        return Err(EsException::illegal_argument(format!(
+            "unable to fetch fields from _source field: _source is disabled in the mappings for index [{index}]"
+        )));
+    }
     let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
     if !stored.contains_key(&(shard, leaf_idx)) {
         let loaded = load_leaf(reader, leaf_idx, plan, inner.field_data)?;
@@ -3960,7 +3979,7 @@ fn fetch_hit(
         match (name, &sf.value) {
             (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
             (Some("_routing"), StoredValue::Str(s)) => routing = Some(s.clone()),
-            (Some("_source"), StoredValue::Binary(b)) if plan.synthetic.is_none() => {
+            (Some("_source"), StoredValue::Binary(b)) if plan.synthetic.is_none() && plan.source_enabled => {
                 loaded = source_phase.load(b, loader, &vectors, reads_source)?
             }
             _ => {}

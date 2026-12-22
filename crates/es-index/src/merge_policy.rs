@@ -29,10 +29,10 @@
 //   documents live in each input only (the writer applies it).
 // * SoftDeletesRetentionMergePolicy: applied by the writer
 //   (WriterConfig.retention_field).
-// * PruningMergePolicy: with synthetic recovery source a merge keeps the
-//   `_recovery_source_size` doc values of the documents the retention
-//   query matches only (the writer applies it). The `_recovery_source`
-//   it prunes otherwise is never written here.
+// * PruningMergePolicy: a merge keeps the recovery source of the documents
+//   the retention query matches only (the writer applies it): with
+//   synthetic recovery source the `_recovery_source_size` doc values, else
+//   the `_recovery_source` stored field and its doc values marker.
 // * ShuffleForcedMergePolicy: the segments of a forced merge (and of a
 //   forced-deletes merge) are sorted by name and interleaved oldest/newest,
 //   the smaller of each pair first; the merged segment records
@@ -86,8 +86,11 @@ pub struct EsMergePolicy {
     base: Base,
     /// the numeric doc-values field PruningMergePolicy prunes
     /// (SourceFieldMapper.RECOVERY_SOURCE_SIZE_NAME under synthetic
+    /// recovery source, else RECOVERY_SOURCE_NAME)
+    prune_numeric_dv: &'static str,
+    /// the stored field it prunes (RECOVERY_SOURCE_NAME without synthetic
     /// recovery source)
-    prune_numeric_dv: Option<&'static str>,
+    prune_stored: Option<&'static str>,
 }
 
 impl Default for EsMergePolicy {
@@ -109,7 +112,7 @@ impl EsMergePolicy {
                 max_cfs_segment_size: mb_to_bytes(DEFAULT_COMPOUND_FORMAT_MB),
                 ..LogByteSizeMergePolicy::default()
             };
-            return EsMergePolicy { base: Base::TimeBased(log), prune_numeric_dv: None };
+            return EsMergePolicy { base: Base::TimeBased(log), ..EsMergePolicy::pruning(false) };
         }
         let tiered = TieredMergePolicy {
             max_merge_at_once: DEFAULT_MAX_MERGE_AT_ONCE,
@@ -123,14 +126,23 @@ impl EsMergePolicy {
             max_cfs_segment_size: mb_to_bytes(DEFAULT_COMPOUND_FORMAT_MB),
             ..TieredMergePolicy::default()
         };
-        EsMergePolicy { base: Base::Tiered(tiered), prune_numeric_dv: None }
+        EsMergePolicy { base: Base::Tiered(tiered), ..EsMergePolicy::pruning(false) }
+    }
+
+    /// The fields PruningMergePolicy prunes, with or without synthetic
+    /// recovery source (InternalEngine.getIndexWriterConfig).
+    fn pruning(synthetic: bool) -> EsMergePolicy {
+        let (prune_numeric_dv, prune_stored) = match synthetic {
+            true => (es_data::synthetic::RECOVERY_SOURCE_SIZE, None),
+            false => (es_data::document::RECOVERY_SOURCE, Some(es_data::document::RECOVERY_SOURCE)),
+        };
+        EsMergePolicy { base: Base::Tiered(TieredMergePolicy::default()), prune_numeric_dv, prune_stored }
     }
 
     /// InternalEngine.getIndexWriterConfig: PruningMergePolicy prunes the
     /// recovery source size of an index with synthetic recovery source.
-    pub fn with_synthetic_recovery_source(mut self, synthetic: bool) -> Self {
-        self.prune_numeric_dv = synthetic.then_some(es_data::synthetic::RECOVERY_SOURCE_SIZE);
-        self
+    pub fn with_synthetic_recovery_source(self, synthetic: bool) -> Self {
+        EsMergePolicy { base: self.base, ..EsMergePolicy::pruning(synthetic) }
     }
 }
 
@@ -220,7 +232,11 @@ impl MergePolicy for EsMergePolicy {
     }
 
     fn prune_numeric_dv_field(&self) -> Option<&str> {
-        self.prune_numeric_dv
+        Some(self.prune_numeric_dv)
+    }
+
+    fn prune_stored_field(&self) -> Option<&str> {
+        self.prune_stored
     }
 }
 

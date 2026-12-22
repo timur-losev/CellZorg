@@ -72,7 +72,7 @@
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (getDefaultKnnVectorsFormat)
 //   server/src/main/java/org/elasticsearch/index/mapper/FallbackPostMapper.java (resolvePrecaptureReason, parseField,
 //     capture, captureParent, captureScope), IgnoredSourceFieldMapper.java (NameValue.fromContext, postParse),
-//     SourceFieldMapper.java (preParse under synthetic source)
+//     SourceFieldMapper.java (preParse: the stored, filtered or absent source and the recovery source)
 //   synthetic_source_keep: arrays: FallbackPostMapper.java (FieldContext.forField, forArrayElements),
 //     DocumentParser.java (parseArray, parseArrayElements, parseObject: the immediate parent; parseObjectOrNested),
 //     DocumentParserContext.java (maybeCloneForArray, inArrayScope, createNestedContext, getOffSetContext,
@@ -1191,16 +1191,44 @@ pub fn parse_request_document(
     }
     if ctx.synthetic {
         // SourceFieldMapper.preParse: no _source; with synthetic recovery
-        // only the size of the source (BytesSource.estimatedSizeInBytes)
+        // only the size of the source (BytesSource.estimatedSizeInBytes),
+        // else the source (without its synthetic vectors) as the recovery
+        // source
         if mapping.source.synthetic_recovery {
             let mut size = DocField::new(crate::synthetic::RECOVERY_SOURCE_SIZE);
             size.doc_value = Some(DocValue::Numeric(source.len() as i64));
             ctx.fields.push(size);
+        } else {
+            push_recovery_source(&mut ctx.fields, stored_source_of(mapping, &root, source));
         }
     } else {
-        let mut source_field = DocField::new("_source");
-        source_field.stored = Some(StoredW::Bin(stored_source_of(mapping, &root, source)));
-        ctx.fields.push(source_field);
+        // SourceFieldMapper.preParse of a stored source (or of none, when
+        // `enabled: false` or the disabled source mode says so): the
+        // source without its synthetic vectors, filtered by the _source
+        // includes and excludes. A source left out or altered is kept
+        // whole as the recovery source (indices.recovery.recovery_source
+        // .enabled is at its default, true).
+        let stored = mapping.source_stored();
+        let mut altered = !stored;
+        if stored {
+            let mut bytes = stored_source_of(mapping, &root, source);
+            if let Some(filter) = mapping.source_filter() {
+                // Source.filter always serializes anew: never the same bytes
+                bytes = filter.filter_bytes(&bytes).map_err(|e| match e {
+                    crate::source_filter::FilterError::MaxDepth(head) => {
+                        DocError::new("illegal_argument_exception", format!("Filter exceeds maximum depth at [{head}]"))
+                    }
+                    _ => DocError::new("feature_not_supported", "filtering a _source that is not a JSON object is not supported yet"),
+                })?;
+                altered = true;
+            }
+            let mut source_field = DocField::new("_source");
+            source_field.stored = Some(StoredW::Bin(bytes));
+            ctx.fields.push(source_field);
+        }
+        if altered {
+            push_recovery_source(&mut ctx.fields, stored_source_of(mapping, &root, source));
+        }
     }
     let mut version = DocField::new("_version");
     version.doc_value = Some(DocValue::Numeric(seq.version));
@@ -2148,6 +2176,8 @@ fn parse_path(ctx: &mut Ctx, obj: &ObjectMapping, parts: &[&str], node: &Node, d
 
 /// DocCountFieldMapper.NAME
 pub const DOC_COUNT: &str = "_doc_count";
+/// SourceFieldMapper.RECOVERY_SOURCE_NAME
+pub const RECOVERY_SOURCE: &str = "_recovery_source";
 
 /// The metadata field mapper a root key names: those MappingLookup holds
 /// for an index outside the time_series mode (a time_series index's
@@ -2655,6 +2685,18 @@ fn dynamic_object(
 /// value (geo points as [lon, lat], vectors).
 fn parses_array_value(m: &Mapper) -> bool {
     matches!(m, Mapper::Leaf(FieldMapping { kind: LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) | LeafKind::Completion(_), .. }))
+}
+
+/// SourceFieldMapper.preParse's reduced recovery source: the
+/// `_recovery_source` stored field, then its numeric doc value 1 (what a
+/// merge's PruningMergePolicy looks for).
+fn push_recovery_source(fields: &mut Vec<DocField>, source: Vec<u8>) {
+    let mut recovery = DocField::new(RECOVERY_SOURCE);
+    recovery.stored = Some(StoredW::Bin(source));
+    fields.push(recovery);
+    let mut marker = DocField::new(RECOVERY_SOURCE);
+    marker.doc_value = Some(DocValue::Numeric(1));
+    fields.push(marker);
 }
 
 /// The _source SourceFieldMapper.preParse stores for a document: the source

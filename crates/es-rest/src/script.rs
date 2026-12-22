@@ -15,7 +15,7 @@ use core_codec_lucene::java_hash::hash_map_order;
 use es_index::errors::EsException;
 
 use crate::aliases::{expect_start_object, unknown_field, xcp, Cursor, Kind};
-use crate::token_filter::write_node;
+use es_data::token_filter::write_node;
 
 /// Script.DEFAULT_SCRIPT_LANG
 pub(crate) const DEFAULT_SCRIPT_LANG: &str = "painless";

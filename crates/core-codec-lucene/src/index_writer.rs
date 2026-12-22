@@ -174,6 +174,12 @@ pub trait MergePolicy {
     fn prune_numeric_dv_field(&self) -> Option<&str> {
         None
     }
+    /// A stored field the same merge reader drops from the documents it
+    /// does not keep the numeric doc values of (PruningMergePolicy's
+    /// stored-fields filter, over the same documents).
+    fn prune_stored_field(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// One merge a policy picked: its segments in merge order, and the
@@ -1760,6 +1766,7 @@ impl IndexWriter {
         let mut lives = Vec::with_capacity(idx.len());
         let mut filters = Vec::with_capacity(idx.len());
         let mut dv_filters = Vec::with_capacity(idx.len());
+        let mut stored_filters = Vec::with_capacity(idx.len());
         let mut soft_del_count = 0i32;
         for &i in &idx {
             let s = &self.segments[i];
@@ -1787,16 +1794,28 @@ impl IndexWriter {
                 Some(field) => self.numeric_dv_keep(s, field, min_retained)?.map(|keep| (field.to_string(), keep)),
                 None => None,
             };
+            let stored_filter = match (policy.prune_stored_field(), &dv_filter) {
+                (Some(field), Some((_, keep))) => Some((field.to_string(), keep.clone())),
+                _ => None,
+            };
             lives.push(live);
             filters.push(filter);
             dv_filters.push(dv_filter);
+            stored_filters.push(stored_filter);
         }
         let mut inputs: Vec<MergeInput> = handles
             .iter_mut()
             .zip(lives)
             .zip(filters)
             .zip(dv_filters)
-            .map(|(((seg, live), postings_filter), numeric_dv_filter)| MergeInput { seg, live, postings_filter, numeric_dv_filter })
+            .zip(stored_filters)
+            .map(|((((seg, live), postings_filter), numeric_dv_filter), stored_filter)| MergeInput {
+                seg,
+                live,
+                postings_filter,
+                numeric_dv_filter,
+                stored_filter,
+            })
             .collect();
         let stored_mode = self.codec.stored_fields_mode();
         let merged = crate::merge::merge(
