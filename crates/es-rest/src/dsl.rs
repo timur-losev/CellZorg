@@ -241,6 +241,13 @@ pub struct MappedField {
     /// (KeywordFieldType.binaryQueries): how a document's blob reads as
     /// its values
     pub binary_split: Option<BinarySplit>,
+    /// TextFieldType.answersTextQueryFromValues: a text field indexing no
+    /// terms in a strictly columnar index answers its text queries by
+    /// analyzing the values its doc values keep
+    pub values: Option<crate::reanalyzing::Values>,
+    /// TextFieldType.answersFromValues of a field that indexes terms: a
+    /// strictly columnar index's text field without positions
+    pub positions_from_values: bool,
 }
 
 impl MappedField {
@@ -262,6 +269,8 @@ impl MappedField {
             similarity: false,
             text_fielddata: None,
             binary_split: None,
+            values: None,
+            positions_from_values: false,
         }
     }
 }
@@ -725,8 +734,35 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
     fields.columnar_default_fields = mapping.mode.columnar.map(|_| indexed);
     fields.aliases = mapping.passthrough_aliases().into_iter().map(|(alias, f)| (alias, f.full_path.clone())).collect();
     for (path, f) in fields.iter_mut() {
-        if let (FieldKind::Text, Some(m)) = (&f.kind, mapping.lookup(path)) {
-            if let es_data::mapping::LeafKind::Text { norms, .. } = m.kind {
+        // a text field, indexed or not (an unindexed one is Unsupported
+        // until its doc values make it queryable)
+        let text = mapping.lookup(path).filter(|m| f.type_name == "text" && matches!(m.kind, es_data::mapping::LeafKind::Text { .. }));
+        if let Some(m) = text {
+            if let es_data::mapping::LeafKind::Text { norms, index_options, position_increment_gap, .. } = m.kind {
+                use es_data::mapping::IndexOptionsParam;
+                // TextSearchInfo.hasPositions, of the field as built (a
+                // strictly columnar index defaults index_options to docs)
+                f.has_positions = m.index && matches!(index_options, IndexOptionsParam::Positions | IndexOptionsParam::Offsets);
+                f.indexed = m.index;
+                f.doc_values = m.doc_values;
+                if m.doc_values {
+                    // TextFieldType.binaryQueries: ColumNAR payloads, else
+                    // SeparateCount values with their count
+                    let split = if m.columnar_text() { columnar_split(false) } else { separate_count_split() };
+                    f.binary_split = Some(split);
+                    // a field searching with an analyzer this port has
+                    if f.search_named.is_some() {
+                        f.kind = FieldKind::Text;
+                    }
+                    f.positions_from_values = m.columnar_text() && m.index && !f.has_positions;
+                    if m.columnar_text() && !m.index && f.kind == FieldKind::Text {
+                        f.values = Some(crate::reanalyzing::Values {
+                            split,
+                            analyzer: mapping.analysis.analyzer(m.echo.index_analyzer_name()),
+                            position_increment_gap,
+                        });
+                    }
+                }
                 let via_norms = m.index && norms;
                 f.exists = if m.doc_values || via_norms { ExistsVia::FieldExists } else { ExistsVia::FieldNames };
                 f.text_fielddata = m.echo.fielddata.then(|| match m.echo.fielddata_frequency_filter {
@@ -754,21 +790,34 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
 /// (BINARY_COLUMNAR_PAYLOAD).
 pub(crate) fn columnar_split(single_valued: bool) -> BinarySplit {
     match single_valued {
-        true => BinarySplit(|blob| Ok(vec![Some(blob.to_vec())])),
-        false => BinarySplit(es_codec::columnar_string::decode_payload),
+        true => BinarySplit(|blob, _| Ok(vec![Some(blob.to_vec())]), false),
+        false => BinarySplit(|blob, _| es_codec::columnar_string::decode_payload(blob), false),
     }
+}
+
+/// How a text field's SeparateCount binary doc values read as its values:
+/// the value itself when the document has one, else each value after its
+/// vInt length (MultiValuedSortableBinaryDocValues.from).
+pub(crate) fn separate_count_split() -> BinarySplit {
+    BinarySplit(
+        |blob, count| match count {
+            None | Some(..=1) => Ok(vec![Some(blob.to_vec())]),
+            Some(_) => es_data::synthetic::separate_count_split(blob),
+        },
+        true,
+    )
 }
 
 /// How an ip field's binary doc values read as its addresses (the
 /// address bytes, or an ArrayOrderInlineNull blob's slots).
 pub(crate) fn ip_split() -> BinarySplit {
-    BinarySplit(es_data::synthetic::ip_binary_values)
+    BinarySplit(|blob, _| es_data::synthetic::ip_binary_values(blob), false)
 }
 
 /// How a columnar _id's blob reads as its value: the decoded id
 /// (ProvidedIdFieldMapper's WrappingIdFieldData).
 pub(crate) fn columnar_id_split() -> BinarySplit {
-    BinarySplit(|blob| Ok(vec![Some(es_codec::uid::decode_id(blob).into_bytes())]))
+    BinarySplit(|blob, _| Ok(vec![Some(es_codec::uid::decode_id(blob).into_bytes())]), false)
 }
 
 /// The query kind of a mapped field. A keyword, numeric, date or boolean

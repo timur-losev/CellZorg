@@ -1034,10 +1034,11 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             exception: None,
         });
     }
-    // TextFieldType.fielddataBuilder: a text field's field data only with
-    // fielddata=true
-    let text_fielddata = types.mapped(&spec.field).and_then(|m| m.text_fielddata);
-    if kind == FieldKind::Text && text_fielddata.is_none() {
+    // TextFieldType.fielddataBuilder: a text field's doc values, else its
+    // field data only with fielddata=true
+    let text_doc_values = types.mapped(&spec.field).is_some_and(|m| m.doc_values);
+    let text_fielddata = types.mapped(&spec.field).filter(|_| !text_doc_values).and_then(|m| m.text_fielddata);
+    if kind == FieldKind::Text && text_fielddata.is_none() && !text_doc_values {
         return Err(DslError {
             kind: "illegal_argument_exception",
             reason: format!(
@@ -1275,7 +1276,9 @@ fn load_text_field_data(
     cache: Option<&FieldDataCache>,
 ) -> Result<(), DslError> {
     for (spec, r) in specs.iter().zip(resolved.iter_mut()) {
-        if let (Source::Bytes(_), Some(filter)) = (r.source, types.mapped(&spec.field).and_then(|m| m.text_fielddata)) {
+        if let (Source::Bytes(_), Some(filter)) =
+            (r.source, types.mapped(&spec.field).filter(|m| !m.doc_values).and_then(|m| m.text_fielddata))
+        {
             let mut per_leaf = Vec::with_capacity(reader.leaves.len());
             for leaf in reader.leaves.iter_mut() {
                 per_leaf.push(match cache {
@@ -1454,10 +1457,7 @@ fn segment_ordinals(
         _ => types.mapped(field).and_then(|m| m.binary_split),
     };
     match split {
-        Some(split) => match seg.binary_dv_by_doc(field)? {
-            Some(blobs) => Ok(Some(crate::sort::binary_ordinals(&blobs, split).map_err(|e| format!("field [{field}]: {e}"))?)),
-            None => Ok(None),
-        },
+        Some(split) => Ok(split.values_by_doc(seg, field)?.map(crate::sort::binary_ordinals)),
         None => seg.ordinal_dv_by_doc(field),
     }
 }

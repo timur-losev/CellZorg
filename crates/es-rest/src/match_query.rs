@@ -121,6 +121,34 @@ pub trait MatchField {
     fn fuzzy_query(&self, term: &str, fuzzy: &FuzzyOptions) -> Result<Query, DslError>;
     /// prefixQuery(term.text(), null, context)
     fn prefix_query(&self, term: &str) -> Result<Query, DslError>;
+    /// TextFamilyFieldType.answersPositionsFromValues: how a query about
+    /// positions the field did not index is answered
+    fn positions_from_values(&self) -> PositionsFromValues {
+        PositionsFromValues::No
+    }
+}
+
+/// How a text field answers a query about positions it did not index.
+pub enum PositionsFromValues {
+    /// it does not: checkForPositions decides
+    No,
+    /// by reading its values, every document's (it indexes no terms)
+    Scan(crate::reanalyzing::Values),
+    /// by reading the values of the documents its terms name (a strictly
+    /// columnar index's text indexing terms without positions)
+    Indexed,
+}
+
+/// The refusal of a phrase over a strictly columnar text field that
+/// indexes terms without positions, which Elasticsearch confirms against
+/// each document's values under its BM25 weights.
+fn phrase_from_indexed_values(field: &str) -> DslError {
+    err(
+        "feature_not_supported",
+        format!(
+            "a phrase query on the text field [{field}], which a strictly columnar index keeps without positions, is not supported yet"
+        ),
+    )
 }
 
 /// What getAnalyzer gives for a field, applied to the value.
@@ -392,6 +420,19 @@ impl Builder<'_> {
                     self.field.type_name()
                 ),
             ));
+        }
+        match self.field.positions_from_values() {
+            PositionsFromValues::Scan(_) => {
+                return Err(err(
+                    "feature_not_supported",
+                    format!(
+                        "a phrase prefix query on the text field [{}], which a strictly columnar index keeps without terms, is not supported yet",
+                        self.field.name()
+                    ),
+                ))
+            }
+            PositionsFromValues::Indexed if tokens.len() > 1 => return Err(phrase_from_indexed_values(self.field.name())),
+            _ => {}
         }
         if tokens.len() > 1 {
             check_for_positions(self.field, false)?;
@@ -702,8 +743,15 @@ pub(crate) fn field_phrase_query(field: &dyn MatchField, tokens: &[Token], slop:
             ),
         ));
     }
+    let q = || if multi { multi_phrase(field.name(), tokens, slop) } else { phrase(field.name(), tokens, slop) };
+    match field.positions_from_values() {
+        // reanalyzePositions: the phrase wraps itself
+        PositionsFromValues::Scan(values) => return Ok(crate::reanalyzing::reading_values(field.name(), q(), &values)),
+        PositionsFromValues::Indexed => return Err(phrase_from_indexed_values(field.name())),
+        PositionsFromValues::No => {}
+    }
     check_for_positions(field, multi)?;
-    Ok(if multi { multi_phrase(field.name(), tokens, slop) } else { phrase(field.name(), tokens, slop) })
+    Ok(q())
 }
 
 /// TextFieldType.checkForPositions

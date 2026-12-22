@@ -262,6 +262,12 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if f.store {
                 put("store", true.into());
             }
+            // DocValuesParameter: enabled by default in a strictly columnar
+            // index only
+            if f.doc_values != m.mode.columnar.is_some() {
+                put("doc_values", f.doc_values.into());
+            }
+            put_dv_attrs(m, f, &mut put);
             if let Some(fields) = multi_fields(m, f) {
                 put("fields", fields);
             }
@@ -272,7 +278,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("synthetic_source_keep", keep.as_str().into());
             }
             meta(e, &mut put);
-            if *index_options != IndexOptionsParam::Positions {
+            if *index_options != m.default_text_index_options(e.position_increment_gap.is_some()) {
                 put("index_options", index_options_name(*index_options).into());
             }
             if *term_vector != "no" {

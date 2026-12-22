@@ -516,6 +516,15 @@ impl MatchField for MappedType<'_> {
         self.has_positions
     }
 
+    fn positions_from_values(&self) -> crate::match_query::PositionsFromValues {
+        use crate::match_query::PositionsFromValues;
+        match self.types.mapped(self.field).filter(|_| self.kind == FieldKind::Text) {
+            Some(m) if m.values.is_some() => PositionsFromValues::Scan(m.values.clone().expect("values")),
+            Some(m) if m.positions_from_values => PositionsFromValues::Indexed,
+            _ => PositionsFromValues::No,
+        }
+    }
+
     fn is_text_or_keyword(&self) -> bool {
         self.is_text() || (self.kind == FieldKind::Keyword && self.type_name != "flattened")
     }

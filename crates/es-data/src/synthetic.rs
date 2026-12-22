@@ -369,6 +369,14 @@ fn separate_count_values(raw: &[u8], count: i64) -> Result<Vec<&[u8]>, SynthErro
     Ok(out)
 }
 
+/// A SeparateCount blob of several values read as them (each after its
+/// vInt length).
+pub fn separate_count_split(raw: &[u8]) -> Result<Vec<Option<Vec<u8>>>, String> {
+    separate_count_values(raw, i64::MAX)
+        .map(|values| values.into_iter().map(|v| Some(v.to_vec())).collect())
+        .map_err(|e| format!("{e:?}"))
+}
+
 fn read_vint(b: &[u8], pos: &mut usize) -> Option<u32> {
     let mut v = 0u32;
     for shift in (0..35).step_by(7) {
@@ -909,6 +917,14 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         LeafKind::Text { .. } => {
             if f.store {
                 return composite(vec![Layer::Stored { field: full.clone(), conv: StoredConv::Text }]);
+            }
+            // syntheticFieldLoaderFromDocValues: a payload in a strictly
+            // columnar index, else SeparateCount binary doc values
+            if f.doc_values {
+                return composite(vec![match f.columnar_text() {
+                    true => Layer::Payload { field: full.clone() },
+                    false => Layer::Binary { field: full.clone(), conv: BinConv::Utf8 },
+                }]);
             }
             // the fallback copy this field keeps, then the delegate's values
             let mut layers = vec![Layer::Stored { field: format!("{full}{FALLBACK_SUFFIX}"), conv: StoredConv::Text }];

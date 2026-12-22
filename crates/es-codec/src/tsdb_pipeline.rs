@@ -125,6 +125,10 @@ pub struct FieldContext {
     /// columnarStringOptions (Some: written single-valued or not), so its
     /// binary doc values go to the ColumNAR format
     pub columnar_string: Option<bool>,
+    /// TextFieldMapper.columnarStringOptions: a text column, written
+    /// without a dictionary or a summary (DictionaryPolicy.NONE,
+    /// SummaryPolicy.NONE)
+    pub columnar_text: bool,
 }
 
 /// StageSpec

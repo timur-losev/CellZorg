@@ -234,6 +234,8 @@ pub(crate) enum LeafColumn {
     Numeric(Option<Vec<Vec<i64>>>),
     Terms(Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>),
     Binary(Option<Vec<Option<Vec<u8>>>>),
+    /// binary doc values read through their split, per document
+    Split(Option<Vec<Vec<Option<Vec<u8>>>>>),
     Constant,
 }
 
@@ -353,9 +355,10 @@ impl DocFieldsPlan {
                     DocValue::Long(field) | DocValue::Floating(field, _) | DocValue::Boolean(field) | DocValue::Date { field, .. } => {
                         LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
                     }
-                    DocValue::Binary(field) | DocValue::Range { field, .. } | DocValue::Columnar { field, .. } => {
+                    DocValue::Binary(field) | DocValue::Range { field, .. } => {
                         LeafColumn::Binary(seg.binary_dv_by_doc(field).map_err(internal)?)
                     }
+                    DocValue::Columnar { field, split, .. } => LeafColumn::Split(split.values_by_doc(seg, field).map_err(internal)?),
                     DocValue::Index(_) => LeafColumn::Constant,
                 })
             })
@@ -557,6 +560,11 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     // TextFieldType.fielddataBuilder, after docValueFormat: field data
     // when enabled
     if let LeafKind::Text { .. } = fm.kind {
+        // fieldDataFromDocValues: its binary doc values first
+        if fm.doc_values {
+            let split = if fm.columnar_text() { crate::dsl::columnar_split(false) } else { crate::dsl::separate_count_split() };
+            return Ok(DocValue::Columnar { field: fm.full_path.clone(), split, ip: false });
+        }
         if !fm.echo.fielddata {
             return Err(EsException::illegal_argument(format!(
                 "Fielddata is disabled on [{name}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{name}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
@@ -686,10 +694,9 @@ impl DocValue {
                     _ => Vec::new(),
                 }
             }
-            (DocValue::Columnar { split, ip, .. }, LeafColumn::Binary(Some(values))) => match &values[doc] {
-                Some(blob) => {
-                    let mut values: Vec<Vec<u8>> =
-                        (split.0)(blob).map_err(|e| EsException::internal(e))?.into_iter().flatten().collect();
+            (DocValue::Columnar { ip, .. }, LeafColumn::Split(Some(values))) => match values[doc].is_empty() {
+                false => {
+                    let mut values: Vec<Vec<u8>> = values[doc].iter().flatten().cloned().collect();
                     // SortingArrayOrderBinaryDocValues: an ip's values in
                     // byte order, duplicates kept
                     if *ip {
@@ -703,7 +710,7 @@ impl DocValue {
                         })
                         .collect()
                 }
-                None => Vec::new(),
+                true => Vec::new(),
             },
             (DocValue::Range { ty, printer, .. }, LeafColumn::Binary(Some(values))) => match &values[doc] {
                 Some(bytes) => {

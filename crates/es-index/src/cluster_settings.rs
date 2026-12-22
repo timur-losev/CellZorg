@@ -18,7 +18,7 @@
 //   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java (SETTING_CLUSTER_MAX_SHARDS_PER_NODE)
 //   server/src/main/java/org/elasticsearch/search/SearchService.java (DEFAULT_KEEPALIVE_SETTING,
 //     MAX_KEEPALIVE_SETTING, MAX_OPEN_SCROLL_CONTEXT, validateKeepAlives,
-//     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS)
+//     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS, ALLOW_EXPENSIVE_QUERIES)
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java (validateUpdate)
 //   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
 //     env/Environment.java (the static node settings named here)
@@ -72,8 +72,14 @@ const MAX_KEEPALIVE_DEFAULT: &str = "24h";
 /// are not served), so the value is validated and kept.
 pub const DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS: &str = "search.default_allow_partial_results";
 
+/// SearchService.ALLOW_EXPENSIVE_QUERIES (boolean, default true, Dynamic,
+/// NodeScope): whether the queries that read every document may run. Only
+/// its default is served: `false` would have to be honoured by every query
+/// that checks it, which this node does not do yet, so it is refused.
+pub const ALLOW_EXPENSIVE_QUERIES: &str = "search.allow_expensive_queries";
+
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 8] = [
+const MODELLED: [&str; 9] = [
     MAX_SYNONYM_RULES,
     DESTRUCTIVE_REQUIRES_NAME,
     ALLOCATION_ENABLE,
@@ -82,6 +88,7 @@ const MODELLED: [&str; 8] = [
     MAX_KEEPALIVE,
     MAX_OPEN_SCROLL_CONTEXT,
     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS,
+    ALLOW_EXPENSIVE_QUERIES,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -135,6 +142,10 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
     match key {
         MAX_SYNONYM_RULES | MAX_SHARDS_PER_NODE => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
         DESTRUCTIVE_REQUIRES_NAME | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS => parse_bool_setting(text).map(|_| ()),
+        ALLOW_EXPENSIVE_QUERIES => match parse_bool_setting(text)? {
+            true => Ok(()),
+            false => Err(EsException::not_supported(format!("[{ALLOW_EXPENSIVE_QUERIES}] set to [false] is not supported yet"))),
+        },
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
         MAX_OPEN_SCROLL_CONTEXT => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),

@@ -285,18 +285,9 @@ impl<'p> GroupSelector<'p> {
                 CollapseType::Keyword => {
                     seg.ordinal_dv_by_doc(field).map_err(internal)?.map_or(LeafGroups::Empty, |(o, t)| LeafGroups::Terms(o, t))
                 }
-                CollapseType::Columnar(split) => match seg.binary_dv_by_doc(field).map_err(internal)? {
+                CollapseType::Columnar(split) => match split.values_by_doc(seg, field).map_err(internal)? {
                     None => LeafGroups::Empty,
-                    Some(blobs) => LeafGroups::Values(
-                        blobs
-                            .iter()
-                            .map(|blob| match blob {
-                                Some(b) => (split.0)(b).map(|v| v.into_iter().flatten().collect()),
-                                None => Ok(Vec::new()),
-                            })
-                            .collect::<Result<_, _>>()
-                            .map_err(EsException::internal)?,
-                    ),
+                    Some(per_doc) => LeafGroups::Values(per_doc.into_iter().map(|v| v.into_iter().flatten().collect()).collect()),
                 },
             };
             self.leaves.insert(li, data);

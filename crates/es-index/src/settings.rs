@@ -710,6 +710,8 @@ const SKIPPERS_ENABLED_BY_DEFAULT: i32 = 9_043_000;
 const SKIPPER_DEFAULTS_ONLY_ON_TSDB: i32 = 9_052_000;
 /// IndexVersions.DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB
 const DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB: i32 = 9_036_000;
+/// IndexVersions.TEXT_INDEX_OPTIONS_DOCS_BY_DEFAULT_IN_COLUMNAR
+const TEXT_INDEX_OPTIONS_DOCS_BY_DEFAULT_IN_COLUMNAR: i32 = 9_120_000;
 
 /// The version an index was created with (settings that hold none are an
 /// index being created: the current version).
@@ -758,6 +760,9 @@ pub fn mode_defaults(
         text_norms_off: mode.is_columnar()
             && mode != IndexMode::VectordbColumnar
             && created_version(get) >= DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB,
+        text_docs_by_default: mode.is_strict_columnar()
+            && mode != IndexMode::VectordbColumnar
+            && created_version(get) >= TEXT_INDEX_OPTIONS_DOCS_BY_DEFAULT_IN_COLUMNAR,
         timestamp_skipper: mode == IndexMode::Logsdb && sorted_on(es_data::document::TIMESTAMP_FIELD),
         host_name_skipper: mode.logsdb_like()
             && sorted_on(es_data::mapping::HOST_NAME_FIELD)

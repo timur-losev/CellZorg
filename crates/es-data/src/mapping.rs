@@ -378,6 +378,14 @@ impl FieldMapping {
         }
     }
 
+    /// TextFieldType.usesColumnarPayload: a text field with doc values in
+    /// a strictly columnar index (high cardinality there) writes them to
+    /// the ColumNAR codec as a payload of slots, whether multi-valued or
+    /// not (outside those modes they are SeparateCount binary doc values).
+    pub fn columnar_text(&self) -> bool {
+        matches!(self.kind, LeafKind::Text { .. }) && self.doc_values && self.echo.dv_attrs.effective.is_some()
+    }
+
     /// IpFieldMapper.usesBinaryDocValues: an ip field with doc values in a
     /// strictly columnar index (high cardinality there) keeps them in
     /// binary doc values, the address bytes alone when single-valued
@@ -537,6 +545,13 @@ pub struct Echo {
     /// text: `norms` as given; without it the parameter takes the index
     /// mode's default (Mapping::default_text_norms)
     pub norms_given: Option<bool>,
+    /// text: `index_options` was given; without it a strictly columnar
+    /// index defaults it to docs (ModeDefaults::text_docs_by_default)
+    pub index_options_given: bool,
+    /// text: `doc_values` was given; without it the parameter takes its
+    /// default, enabled in a strictly columnar index
+    /// (DocValuesParameter.defaultValues)
+    pub doc_values_given: bool,
     /// the doc_values sub-parameters given (a strictly columnar index)
     pub dv_attrs: DocValuesAttrs,
 }
@@ -882,6 +897,11 @@ pub struct ModeDefaults {
     /// that is not search-optimized (time_series, logsdb), the index
     /// created on or after DISABLE_NORMS_BY_DEFAULT_FOR_LOGSDB_AND_TSDB
     pub text_norms_off: bool,
+    /// TextFieldMapper's `index_options` default is docs: a strictly
+    /// columnar index mode that is not search-optimized, created on or
+    /// after TEXT_INDEX_OPTIONS_DOCS_BY_DEFAULT_IN_COLUMNAR (and a field
+    /// configuring no position_increment_gap; index_phrases is refused here)
+    pub text_docs_by_default: bool,
     /// DateFieldMapper.indexType: a logsdb index whose sort has @timestamp
     /// keeps that field in doc values with a skip index (under
     /// index.mapping.use_doc_values_skipper); a time_series index always
@@ -1548,6 +1568,16 @@ impl Mapping {
         !self.mode.text_norms_off
     }
 
+    /// TextFieldMapper's `index_options` default: docs in the strictly
+    /// columnar modes that are not search-optimized (positions where the
+    /// field configures position_increment_gap, which needs them).
+    pub fn default_text_index_options(&self, gap_configured: bool) -> IndexOptionsParam {
+        match self.mode.text_docs_by_default && !gap_configured {
+            true => IndexOptionsParam::Docs,
+            false => IndexOptionsParam::Positions,
+        }
+    }
+
     /// The index-level settings of `from` (the index's mapping), which a
     /// mapping parsed from a definition does not carry.
     pub fn take_index_settings(&mut self, from: &Mapping) {
@@ -1644,6 +1674,14 @@ impl Mapping {
             let norms_given = f.echo.norms_given;
             if let (None, LeafKind::Text { norms, .. }) = (norms_given, &mut f.kind) {
                 *norms = m.default_text_norms();
+            }
+            if let LeafKind::Text { index_options, .. } = &mut f.kind {
+                if !f.echo.index_options_given {
+                    *index_options = m.default_text_index_options(f.echo.position_increment_gap.is_some());
+                }
+                if !f.echo.doc_values_given {
+                    f.doc_values = m.mode.columnar.is_some();
+                }
             }
         }
         match mapper {
@@ -2958,7 +2996,7 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
 /// The field types a strictly columnar index maps here: those whose
 /// columns are written as Elasticsearch writes them.
 const COLUMNAR_LEAF_TYPES: &[&str] =
-    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip"];
+    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text"];
 
 /// A field of type `ty` in a strictly columnar index: the other types'
 /// columns (payloads, failure columns) are not written here yet.
@@ -3488,12 +3526,20 @@ fn parse_leaf(
                     continue;
                 }
                 let on = node_bool(v, "doc_values")?;
-                if matches!(kind, LeafKind::Text { .. } | LeafKind::MatchOnlyText) {
-                    if on {
-                        pending.unsupported(unsupported(k));
+                match kind {
+                    // TextFieldMapper: DISABLED_HIGH_CARDINALITY outside the
+                    // strictly columnar modes, so `true` keeps the values in
+                    // binary doc values (SeparateCount, SORTED_UNIQUE)
+                    LeafKind::Text { .. } => {
+                        f.doc_values = on;
+                        f.echo.doc_values_given = true;
                     }
-                } else {
-                    f.doc_values = on;
+                    LeafKind::MatchOnlyText => {
+                        if on {
+                            pending.unsupported(unsupported(k));
+                        }
+                    }
+                    _ => f.doc_values = on,
                 }
             }
             ("multi_value" | "nullability" | "on_failure", _) => dv_attr(k, v, &mut f.echo.dv_attrs, pending)?,
@@ -3579,7 +3625,8 @@ fn parse_leaf(
                     "freqs" => IndexOptionsParam::Freqs,
                     "positions" => IndexOptionsParam::Positions,
                     _ => IndexOptionsParam::Offsets,
-                }
+                };
+                f.echo.index_options_given = true;
             }
             ("index_options", LeafKind::Keyword { index_options: io, .. }) => {
                 *io = if restricted(v, k, &["docs", "freqs"])? == "docs" {
@@ -4718,6 +4765,7 @@ mod tests {
     fn columnar(v: Value) -> Result<Mapping, MappingError> {
         let mut m = Mapping::parse_in(&v, &IndexAnalyzers::none(), Some(COLUMNAR))?;
         m.mode.columnar = Some(COLUMNAR);
+        m.mode.text_docs_by_default = true;
         m.apply_index_defaults();
         Ok(m)
     }
@@ -4791,7 +4839,7 @@ mod tests {
         assert_eq!(e.reason, "mapping-level runtime fields are not allowed in index using [columnar] index mode");
         // the field types and features not written here yet
         for v in [
-            json!({"properties": {"t": {"type": "text"}}}),
+            json!({"properties": {"t": {"type": "match_only_text"}}}),
             json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "keyword"}}}}}),
             json!({"properties": {"n": {"type": "nested"}}}),
             json!({"properties": {"k": {"type": "keyword", "doc_values": {"multi_value": false}}}}),
@@ -4800,6 +4848,16 @@ mod tests {
         ] {
             assert_eq!(fails(v).error_type, "feature_not_supported");
         }
+        // a text field keeps its values in a payload, its terms without
+        // positions; outside the columnar modes doc values are asked for
+        let m = columnar(json!({"properties": {"t": {"type": "text"}, "u": {"type": "text", "index_options": "positions"}}})).unwrap();
+        let t = m.lookup("t").unwrap();
+        assert!(t.doc_values && t.columnar_text());
+        assert!(matches!(t.kind, LeafKind::Text { index_options: IndexOptionsParam::Docs, .. }));
+        assert!(matches!(m.lookup("u").unwrap().kind, LeafKind::Text { index_options: IndexOptionsParam::Positions, .. }));
+        let m = Mapping::parse(&json!({"properties": {"t": {"type": "text", "doc_values": true}, "u": {"type": "text"}}})).unwrap();
+        assert!(m.lookup("t").unwrap().doc_values && !m.lookup("t").unwrap().columnar_text());
+        assert!(!m.lookup("u").unwrap().doc_values);
         // a field without doc values cannot rebuild its source
         let m = columnar(json!({"properties": {"n": {"type": "long", "doc_values": false}}})).unwrap();
         assert_eq!(m.first_field_not_reconstructable().as_deref(), Some("n"));

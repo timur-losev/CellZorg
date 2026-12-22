@@ -1031,6 +1031,8 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         ))
     };
     match &resolved.kind {
+        // TextFieldType.fielddataBuilder: its doc values first
+        Kind::Text { .. } if resolved.doc_values => {}
         Kind::Text { fielddata: false } => {
             return Err(EsException::illegal_argument(format!(
                 "Fielddata is disabled on [{name}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{name}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
@@ -1078,8 +1080,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         Kind::DenseVector => {
             return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
         }
-        Kind::Text { fielddata: false } | Kind::MatchOnlyText | Kind::Completion => unreachable!("refused above"),
-        Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash | Kind::Id | Kind::Text { fielddata: true } => {
+        Kind::Text { fielddata: false } if !resolved.doc_values => unreachable!("refused above"),
+        Kind::MatchOnlyText | Kind::Completion => unreachable!("refused above"),
+        Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash | Kind::Id | Kind::Text { .. } => {
             let missing = match &f.missing {
                 Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),
                 _ => None,
@@ -1087,7 +1090,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             let constant = matches!(resolved.kind, Kind::Index).then(|| index.as_bytes().to_vec());
             // BytesRefFieldComparatorSource over the field data, with the
             // text field's frequency filter
-            let uninvert = matches!(resolved.kind, Kind::Text { .. }).then(|| {
+            let uninvert = (matches!(resolved.kind, Kind::Text { .. }) && !resolved.doc_values).then(|| {
                 match mapping.lookup(&name).and_then(|fm| fm.echo.fielddata_frequency_filter) {
                     Some((min, max, min_segment_size)) => FrequencyFilter { min, max, min_segment_size },
                     None => FrequencyFilter::default(),
@@ -1097,6 +1100,11 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 // ColumnarIdFieldType: BinaryIndexFieldData, each value the
                 // decoded id (WrappingIdFieldData)
                 Kind::Id => Some(crate::dsl::columnar_id_split()),
+                // TextFieldType.fieldDataFromDocValues: its binary doc values
+                Kind::Text { .. } if resolved.doc_values => mapping.lookup(&name).map(|fm| match fm.columnar_text() {
+                    true => crate::dsl::columnar_split(false),
+                    false => crate::dsl::separate_count_split(),
+                }),
                 _ => mapping.lookup(&name).and_then(|fm| {
                     fm.columnar_string().map(crate::dsl::columnar_split).or_else(|| fm.binary_ip().map(|_| crate::dsl::ip_split()))
                 }),
@@ -1364,14 +1372,11 @@ enum LeafData {
 /// A segment's binary doc values as the ordinals of its distinct values
 /// in byte order (BytesRefFieldComparatorSource compares the values: the
 /// lowest, or highest, of a document's), nulls left out.
-pub(crate) fn binary_ordinals(blobs: &[Option<Vec<u8>>], split: BinarySplit) -> Result<(Vec<Vec<u64>>, Vec<Vec<u8>>), String> {
-    let mut per_doc = Vec::with_capacity(blobs.len());
+pub(crate) fn binary_ordinals(split_values: Vec<Vec<Option<Vec<u8>>>>) -> (Vec<Vec<u64>>, Vec<Vec<u8>>) {
+    let mut per_doc = Vec::with_capacity(split_values.len());
     let mut all = std::collections::BTreeSet::new();
-    for blob in blobs {
-        let values: Vec<Vec<u8>> = match blob {
-            Some(b) => (split.0)(b)?.into_iter().flatten().collect(),
-            None => Vec::new(),
-        };
+    for values in split_values {
+        let values: Vec<Vec<u8>> = values.into_iter().flatten().collect();
         all.extend(values.iter().cloned());
         per_doc.push(values);
     }
@@ -1385,7 +1390,7 @@ pub(crate) fn binary_ordinals(blobs: &[Option<Vec<u8>>], split: BinarySplit) -> 
             ords
         })
         .collect();
-    Ok((ords, terms))
+    (ords, terms)
 }
 
 fn internal(e: impl std::fmt::Display) -> EsException {
@@ -1455,9 +1460,9 @@ impl SortField {
                 Some(v) => LeafData::Numeric(v),
                 None => LeafData::Empty,
             },
-            Source::Terms { field: Some(f), constant: None, split: Some(split), .. } => match seg.binary_dv_by_doc(f).map_err(internal)? {
-                Some(blobs) => {
-                    let (ords, terms) = binary_ordinals(&blobs, *split).map_err(|e| internal(format!("field [{f}]: {e}")))?;
+            Source::Terms { field: Some(f), constant: None, split: Some(split), .. } => match split.values_by_doc(seg, f).map_err(internal)? {
+                Some(values) => {
+                    let (ords, terms) = binary_ordinals(values);
                     LeafData::Terms(ords, terms)
                 }
                 None => LeafData::Empty,
@@ -1910,12 +1915,15 @@ mod tests {
     #[test]
     fn binary_doc_values_read_as_ordinals() {
         let payload = |slots: &[Option<&[u8]>]| Some(es_codec::columnar_string::encode_payload(slots));
+        let split = |blobs: Vec<Option<Vec<u8>>>, s: BinarySplit| -> Vec<Vec<Option<Vec<u8>>>> {
+            blobs.iter().map(|b| b.as_ref().map_or(Vec::new(), |b| (s.0)(b, None).unwrap())).collect()
+        };
         let blobs = vec![payload(&[Some(b"z"), None, Some(b"a"), Some(b"z")]), None, payload(&[None]), payload(&[Some(b"m")])];
-        let (ords, terms) = binary_ordinals(&blobs, crate::dsl::columnar_split(false)).unwrap();
+        let (ords, terms) = binary_ordinals(split(blobs, crate::dsl::columnar_split(false)));
         assert_eq!(terms, vec![b"a".to_vec(), b"m".to_vec(), b"z".to_vec()]);
         assert_eq!(ords, vec![vec![0, 2], vec![], vec![], vec![1]]);
         let ids = vec![Some(es_codec::uid::encode_id("7")), Some(es_codec::uid::encode_id("10"))];
-        let (ords, terms) = binary_ordinals(&ids, crate::dsl::columnar_id_split()).unwrap();
+        let (ords, terms) = binary_ordinals(split(ids, crate::dsl::columnar_id_split()));
         assert_eq!(terms, vec![b"10".to_vec(), b"7".to_vec()]);
         assert_eq!(ords, vec![vec![1], vec![0]]);
     }

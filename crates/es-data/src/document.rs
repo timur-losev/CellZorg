@@ -259,6 +259,9 @@ struct BinaryDv {
     slot: usize,
     count_slot: Option<usize>,
     values: Vec<Vec<u8>>,
+    /// ValueOrdering.SORTED_UNIQUE (a SeparateCount field's values kept
+    /// once each, counted so) rather than SORTED
+    unique: bool,
     /// RangeFieldMapper.BinaryRangesDocValuesField: the ranges of a range
     /// field (`values` unused)
     ranges: Option<(crate::range::RangeType, Vec<crate::range::Range>)>,
@@ -764,6 +767,11 @@ impl Ctx<'_> {
     /// its count field (NumericDocValuesField.indexedField, a skip-indexed
     /// numeric doc value) where the document stands; later values join.
     fn add_separate_count_value(&mut self, name: &str, value: Vec<u8>) {
+        self.add_separate_count_value_ordered(name, value, false);
+    }
+
+    /// The same with ValueOrdering.SORTED_UNIQUE when `unique`.
+    fn add_separate_count_value_ordered(&mut self, name: &str, value: Vec<u8>, unique: bool) {
         if let Some(dv) = self.binary_dv.iter_mut().find(|dv| dv.count_slot.is_some() && self.fields[dv.slot].name == name) {
             dv.values.push(value);
             return;
@@ -773,7 +781,7 @@ impl Ctx<'_> {
         let mut count = DocField::new(format!("{name}{}", crate::synthetic::COUNT_SUFFIX));
         count.dv_skip_index = true;
         self.fields.push(count);
-        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value], ranges: None, payload: None });
+        self.binary_dv.push(BinaryDv { slot, count_slot: Some(slot + 1), values: vec![value], unique, ranges: None, payload: None });
     }
 
     fn add_ignored(&mut self, name: &str) {
@@ -860,7 +868,7 @@ impl Ctx<'_> {
             dv.values.push(value);
             return;
         }
-        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value], ranges: None, payload: None });
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: vec![value], unique: false, ranges: None, payload: None });
         self.fields.push(DocField::new(name));
     }
 
@@ -881,12 +889,22 @@ impl Ctx<'_> {
                         },
                         !norms,
                     )),
+                    LeafKind::Text { norms, index_options, .. } if f.index => Some((
+                        match index_options {
+                            IndexOptionsParam::Docs => IndexOptions::Docs,
+                            IndexOptionsParam::Freqs => IndexOptions::DocsAndFreqs,
+                            IndexOptionsParam::Positions => IndexOptions::DocsAndFreqsAndPositions,
+                            IndexOptionsParam::Offsets => IndexOptions::DocsAndFreqsAndPositionsAndOffsets,
+                        },
+                        !norms,
+                    )),
                     _ => None,
                 };
                 self.binary_dv.push(BinaryDv {
                     slot: self.fields.len(),
                     count_slot: None,
                     values: Vec::new(),
+                    unique: false,
                     ranges: None,
                     payload: Some(ColumnarPayload { slots: Vec::new(), valueless, counts_slot: None }),
                 });
@@ -922,6 +940,7 @@ impl Ctx<'_> {
                     slot,
                     count_slot: None,
                     values: Vec::new(),
+                    unique: false,
                     ranges: None,
                     payload: Some(ColumnarPayload { slots: Vec::new(), valueless: None, counts_slot: Some(counts_slot) }),
                 });
@@ -942,7 +961,7 @@ impl Ctx<'_> {
             ranges.push(range);
             return;
         }
-        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: Vec::new(), ranges: Some((ty, vec![range])), payload: None });
+        self.binary_dv.push(BinaryDv { slot: self.fields.len(), count_slot: None, values: Vec::new(), unique: false, ranges: Some((ty, vec![range])), payload: None });
         self.fields.push(DocField::new(name));
     }
 
@@ -1436,7 +1455,7 @@ fn time_series_post_parse(
 fn finish_binary_doc_values(fields: &mut Vec<DocField>, binary_dv: Vec<BinaryDv>) {
     // the blobs of in-order fields whose every slot is null
     let mut dropped = Vec::new();
-    for dv in binary_dv {
+    for mut dv in binary_dv {
         if let Some(ColumnarPayload { slots, counts_slot: Some(counts_slot), .. }) = &dv.payload {
             // ArrayOrderInlineNull: the slot count, and the blob when a
             // slot holds a value (a single slot as its bytes)
@@ -1482,6 +1501,11 @@ fn finish_binary_doc_values(fields: &mut Vec<DocField>, binary_dv: Vec<BinaryDv>
         match dv.count_slot {
             None => fields[dv.slot].doc_value = Some(DocValue::Binary(encode_binary_doc_value(dv.values))),
             Some(count_slot) => {
+                // SORTED_UNIQUE: a TreeSet of the values
+                if dv.unique {
+                    dv.values.sort();
+                    dv.values.dedup();
+                }
                 fields[count_slot].doc_value = Some(DocValue::Numeric(dv.values.len() as i64));
                 fields[dv.slot].doc_value = Some(DocValue::Binary(encode_separate_count(dv.values)));
             }
@@ -4658,9 +4682,25 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
         }
         LeafKind::Text { position_increment_gap, norms, index_options, term_vector } => {
             let value = match &node.val {
-                JVal::Null => return Ok(()),
+                // keepsNullSlot: a payload under synthetic source keeps a
+                // null's slot where the immediate parent is an array
+                JVal::Null => {
+                    if f.columnar_text() && ctx.synthetic && ctx.array_parent {
+                        ctx.payload_of(f).slots.push(None);
+                    }
+                    return Ok(());
+                }
                 _ => text_of(node)?,
             };
+            // parseCreateField's doc values: the payload's slots in arrival
+            // order (ColumnarBinaryDocValuesField, UNSORTED) in a strictly
+            // columnar index, else SeparateCount with SORTED_UNIQUE
+            if f.doc_values {
+                match f.columnar_text() {
+                    true => ctx.payload_of(f).slots.push(Some(value.clone().into_bytes())),
+                    false => ctx.add_separate_count_value_ordered(name, value.clone().into_bytes(), true),
+                }
+            }
             if f.index || f.store {
                 let mut field = DocField::new(name);
                 if f.index {
@@ -4720,7 +4760,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             // needsFallbackStorageForSyntheticSource: an unstored text field
             // outside a multi-field rebuilds from its keyword delegate when
             // that keeps the value, else from a stored copy
-            if ctx.synthetic && !f.store && !ctx.in_multi_field {
+            if ctx.synthetic && !f.store && !f.doc_values && !ctx.in_multi_field {
                 let delegate_keeps = crate::synthetic::text_delegate(f).is_some_and(|d| match &d.kind {
                     LeafKind::Keyword { ignore_above, .. } => ignore_above.is_none_or(|l| value.encode_utf16().count() <= l),
                     _ => false,

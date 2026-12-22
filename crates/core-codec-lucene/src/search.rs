@@ -324,15 +324,55 @@ impl PartialEq for CustomQuery {
     }
 }
 
+/// The function reading a document's blob as its values, given the
+/// document's companion count when the split reads one.
+pub type SplitFn = fn(&[u8], Option<i64>) -> Result<Vec<Option<Vec<u8>>>, String>;
+
 /// How a `Query::BinaryDocValues` reads a document's blob as its values
-/// (None for a value it does not hold, a null slot). Two splits are equal
-/// when they are the same function.
+/// (None for a value it does not hold, a null slot), and whether it needs
+/// the document's count from the field's `.counts` companion (a framing
+/// that stores a lone value raw and several encoded). Two splits are
+/// equal when they are the same function.
 #[derive(Clone, Copy)]
-pub struct BinarySplit(pub fn(&[u8]) -> Result<Vec<Option<Vec<u8>>>, String>);
+pub struct BinarySplit(pub SplitFn, pub bool);
 
 impl PartialEq for BinarySplit {
     fn eq(&self, other: &Self) -> bool {
-        self.0 as usize == other.0 as usize
+        self.0 as usize == other.0 as usize && self.1 == other.1
+    }
+}
+
+/// The suffix of the numeric field counting a binary field's values
+/// (MultiValuedBinaryDocValuesField.SeparateCount.COUNT_FIELD_SUFFIX).
+pub const COUNTS_SUFFIX: &str = ".counts";
+
+impl BinarySplit {
+    /// The values of every document of a segment's binary doc values
+    /// field (none for a document without a blob), or None when the
+    /// segment has no such field.
+    pub fn values_by_doc(
+        &self,
+        seg: &crate::reader::SegmentHandle,
+        field: &str,
+    ) -> Result<Option<Vec<Vec<Option<Vec<u8>>>>>, crate::reader::BoxErr> {
+        let Some(blobs) = seg.binary_dv_by_doc(field)? else {
+            return Ok(None);
+        };
+        let counts = match self.1 {
+            true => seg.numeric_dv_by_doc(&format!("{field}{COUNTS_SUFFIX}"))?,
+            false => None,
+        };
+        let mut out = Vec::with_capacity(blobs.len());
+        for (doc, blob) in blobs.iter().enumerate() {
+            out.push(match blob {
+                None => Vec::new(),
+                Some(blob) => {
+                    let count = counts.as_ref().and_then(|c| c.get(doc)).and_then(|v| v.first().copied());
+                    (self.0)(blob, count).map_err(|e| format!("the binary doc values of [{field}]: {e}"))?
+                }
+            });
+        }
+        Ok(Some(out))
     }
 }
 
@@ -1278,12 +1318,10 @@ fn eval_leaf(
         }
         Query::BinaryDocValues { field, matcher, split } => {
             let mut out = Matches::new();
-            let Some(per_doc) = seg.binary_dv_by_doc(field)? else {
+            let Some(per_doc) = split.values_by_doc(seg, field)? else {
                 return Ok(out);
             };
-            for (doc, blob) in per_doc.iter().enumerate() {
-                let Some(blob) = blob else { continue };
-                let values = (split.0)(blob).map_err(|e| format!("the binary doc values of [{field}]: {e}"))?;
+            for (doc, values) in per_doc.iter().enumerate() {
                 if values.iter().flatten().any(|v| matcher.accepts(v)) {
                     out.insert(doc as i32, boost);
                 }

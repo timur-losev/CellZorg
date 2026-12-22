@@ -481,8 +481,12 @@ fn write_segment(
             .iter()
             .zip(&docs)
             .map(|(f, docs)| {
-                let options = crate::columnar_string::StringColumnOptions::DEFAULT
-                    .with_single_valued(field_context(&f.name).columnar_string == Some(true));
+                use crate::columnar_string::{DictionaryPolicy, StringColumnOptions, SummaryPolicy};
+                let context = field_context(&f.name);
+                let options = match context.columnar_text {
+                    true => StringColumnOptions::DEFAULT.with_policies(DictionaryPolicy::NONE, SummaryPolicy::NONE),
+                    false => StringColumnOptions::DEFAULT.with_single_valued(context.columnar_string == Some(true)),
+                };
                 crate::columnar_format::StringField { number: f.number, options, docs }
             })
             .collect();

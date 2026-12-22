@@ -389,6 +389,9 @@ impl Opts<'_> {
 struct TextType {
     name: String,
     has_positions: bool,
+    /// answersFromValues: a strictly columnar index's text field without
+    /// positions reads its values for them (ReanalyzingIntervalsSource)
+    from_values: bool,
     search_analyzer: Arc<NamedAnalyzer>,
 }
 
@@ -485,6 +488,7 @@ fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
                 Some(a) => Ok(TextType {
                     name: types.resolve(given).to_string(),
                     has_positions: m.indexed && m.has_positions,
+                    from_values: m.values.is_some() || m.positions_from_values,
                     search_analyzer: a.clone(),
                 }),
                 None => Err(unsupported(format!("[intervals] on field [{name}] is not supported yet"))),
@@ -548,6 +552,11 @@ fn check_regex_length(pattern: &str, rule: &str, types: &FieldTypes) -> Result<(
 fn with_positions(ft: &TextType, source: IntervalsSource) -> Result<IntervalsSource, DslError> {
     if ft.has_positions {
         Ok(source)
+    } else if ft.from_values {
+        Err(unsupported(format!(
+            "[intervals] on the text field [{}], which a strictly columnar index keeps without positions, is not supported yet",
+            ft.name
+        )))
     } else {
         Err(illegal(format!("Cannot create intervals over field [{}] with no positions indexed", ft.name)))
     }
