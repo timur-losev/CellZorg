@@ -473,7 +473,7 @@ fn field_context(mapping: &Mapping, name: &str) -> es_codec::tsdb_pipeline::Fiel
         LeafKind::Date { .. } => FieldContext { data_type: Some(DataType::Long), metric_role: None, ..FieldContext::default() },
         LeafKind::Completion(_) => FieldContext { completion: true, ..FieldContext::default() },
         LeafKind::Keyword { .. } => FieldContext { columnar_string: f.columnar_string(), ..FieldContext::default() },
-        LeafKind::Text { .. } if f.columnar_text() => {
+        LeafKind::Text { .. } | LeafKind::MatchOnlyText if f.columnar_text() => {
             FieldContext { columnar_string: Some(false), columnar_text: true, ..FieldContext::default() }
         }
         _ => FieldContext::default(),

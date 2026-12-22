@@ -12,6 +12,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/{TextFieldMapper,
 //   TextFamilyFieldType}.java (termQuery, prefixQuery of a text field that
 //   indexes nothing: failIfNotIndexedNorDocValuesFallback)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//   (answersPositionsFromValues)
 //   server/src/main/java/org/elasticsearch/lucene/search/FuzzyQueries.java (create)
 //
 // The match, match_phrase, match_phrase_prefix, match_bool_prefix and
@@ -521,6 +523,7 @@ impl MatchField for MappedType<'_> {
         match self.types.mapped(self.field).filter(|_| self.kind == FieldKind::Text) {
             Some(m) if m.values.is_some() => PositionsFromValues::Scan(m.values.clone().expect("values")),
             Some(m) if m.positions_from_values => PositionsFromValues::Indexed,
+            Some(m) if m.match_only_text && !m.indexed => PositionsFromValues::Refused,
             _ => PositionsFromValues::No,
         }
     }

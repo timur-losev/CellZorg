@@ -927,6 +927,8 @@ impl Ctx<'_> {
                         },
                         !norms,
                     )),
+                    // MatchOnlyTextFieldMapper.Defaults.FIELD_TYPE
+                    LeafKind::MatchOnlyText if f.index => Some((IndexOptions::Docs, true)),
                     _ => None,
                 };
                 self.binary_dv.push(BinaryDv {
@@ -3705,6 +3707,8 @@ fn enforce_doc_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<bo
             | LeafKind::Boolean { .. }
             | LeafKind::Ip { .. }
             | LeafKind::Binary
+            | LeafKind::Text { .. }
+            | LeafKind::MatchOnlyText
     ) {
         return Ok(false);
     }
@@ -4880,11 +4884,20 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
         }
         // MatchOnlyTextFieldMapper.parseCreateField: the value analyzed into
-        // a docs-only, norms-free field; with doc values off (the only
-        // setting here) the field's name always goes to _field_names
+        // a docs-only, norms-free field, then its doc values (a payload's
+        // slots in arrival order in a strictly columnar index, else
+        // SeparateCount with SORTED_UNIQUE); without doc values the field's
+        // name goes to _field_names
         LeafKind::MatchOnlyText => {
             let value = match &node.val {
-                JVal::Null => return Ok(()),
+                // keepsNullSlot: a payload under synthetic source keeps a
+                // null's slot where the immediate parent is an array
+                JVal::Null => {
+                    if f.columnar_text() && ctx.synthetic && ctx.array_parent {
+                        ctx.payload_of(f).slots.push(None);
+                    }
+                    return Ok(());
+                }
                 _ => text_of(node)?,
             };
             if f.index {
@@ -4916,7 +4929,11 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 field.text = Some(value.clone());
                 ctx.fields.push(field);
             }
-            ctx.add_to_field_names(name);
+            match (f.doc_values, f.columnar_text()) {
+                (true, true) => ctx.payload_of(f).slots.push(Some(value.into_bytes())),
+                (true, false) => ctx.add_separate_count_value_ordered(name, value.into_bytes(), ValueOrdering::SortedUnique),
+                (false, _) => ctx.add_to_field_names(name),
+            }
         }
         LeafKind::Number { ty, coerce, ignore_malformed, null_value } => {
             let parsed: Result<Option<i64>, DocError> = match &node.val {
@@ -5478,6 +5495,46 @@ mod tests {
         assert_eq!(source, expected);
         let text = String::from_utf8(source).unwrap();
         assert!(text.contains(r#""x""#) && text.contains(r#""a""#), "{text}");
+    }
+
+    #[test]
+    fn match_only_text_doc_values() {
+        let dv = |p: &ParsedDocument, name: &str| p.fields.iter().find(|f| f.name == name).and_then(|f| f.doc_value.clone());
+        // outside the columnar modes: SeparateCount binary doc values,
+        // SORTED_UNIQUE, and no _field_names entry
+        let m = Mapping::parse(&json!({"properties": {"m": {"type": "match_only_text", "index": false, "doc_values": true}}})).unwrap();
+        let parsed = parse_document(&m, "1", br#"{"m": ["b", "a", "b"]}"#, &SEQ).unwrap();
+        assert!(matches!(dv(&parsed, "m"), Some(DocValue::Binary(b)) if b == b"\x01a\x01b"));
+        assert!(matches!(dv(&parsed, "m.counts"), Some(DocValue::Numeric(2))));
+        assert!(parsed.fields.iter().all(|f| f.name != "_field_names"));
+        // a strictly columnar index: on by default, a payload of slots in
+        // arrival order, read back by synthetic source
+        let m = columnar_mapping(json!({"properties": {"m": {"type": "match_only_text", "index": false}}}));
+        assert!(m.lookup("m").unwrap().columnar_text());
+        let parsed = parse_document(&m, "1", br#"{"m": ["b x", "a", "b x"]}"#, &SEQ).unwrap();
+        assert!(matches!(dv(&parsed, "m"), Some(DocValue::Binary(_))));
+        let source = crate::synthetic::SyntheticSource::new(&m)
+            .unwrap()
+            .synthesize(&crate::synthetic::DocView::from_fields(&parsed.fields))
+            .unwrap();
+        assert_eq!(String::from_utf8(source).unwrap(), r#"{"m":["b x","a","b x"]}"#);
+        // multi_value false holds for match_only_text, extra values going
+        // to the failure column under on_failure ignore; a text field
+        // drops the sub-parameters (its mapping source never shows them)
+        let m = columnar_mapping(json!({"properties": {
+            "t": {"type": "text", "multi_value": false},
+            "m": {"type": "match_only_text", "multi_value": false, "on_failure": "ignore"},
+        }}));
+        assert!(parse_document(&m, "1", br#"{"t": ["a", "b"]}"#, &SEQ).is_ok());
+        let e = parse_document(&m, "1", br#"{"m": ["a", "b"], "t": "x"}"#, &SEQ).map(|p| p.fields.iter().any(|f| f.name == "m._on_failure"));
+        assert!(matches!(e, Ok(true)));
+        let parsed = parse_document(&m, "1", br#"{"m": ["p", "q"]}"#, &SEQ).unwrap();
+        assert!(dv(&parsed, "m._on_failure").is_some());
+        let source = crate::synthetic::SyntheticSource::new(&m)
+            .unwrap()
+            .synthesize(&crate::synthetic::DocView::from_fields(&parsed.fields))
+            .unwrap();
+        assert_eq!(String::from_utf8(source).unwrap(), r#"{"m":["p","q"]}"#);
     }
 
     #[test]

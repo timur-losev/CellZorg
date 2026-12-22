@@ -559,6 +559,11 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     };
     // TextFieldType.fielddataBuilder, after docValueFormat: field data
     // when enabled
+    // MatchOnlyTextFieldType.fielddataBuilder: its doc values, as text's
+    if matches!(fm.kind, LeafKind::MatchOnlyText) && fm.doc_values {
+        let split = if fm.columnar_text() { crate::dsl::columnar_split(false) } else { crate::dsl::separate_count_split() };
+        return Ok(DocValue::Columnar { field: fm.full_path.clone(), split, ip: false });
+    }
     if let LeafKind::Text { .. } = fm.kind {
         // fieldDataFromDocValues: its binary doc values first
         if fm.doc_values {

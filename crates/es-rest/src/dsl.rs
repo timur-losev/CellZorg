@@ -38,6 +38,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/{TextFieldMapper,BooleanFieldMapper,
 //     KeywordFieldMapper}.java (the term queries of a field that indexes no terms;
 //     BooleanFieldType.termsQuery; KeywordFieldType.indexedValueForSearch)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (MatchOnlyTextFieldType: the queries of a field that indexes no terms, answersTextQueryFromValues)
 //   server/src/main/java/org/elasticsearch/index/search/MatchQueryParser.java (getAnalyzer, parse:
 //     the keyword analyzer's single term, the term queries of other analyzers' tokens)
 //   server/src/main/java/org/elasticsearch/index/mapper/SimpleMappedFieldType.java
@@ -248,6 +250,8 @@ pub struct MappedField {
     /// TextFieldType.answersFromValues of a field that indexes terms: a
     /// strictly columnar index's text field without positions
     pub positions_from_values: bool,
+    /// a match_only_text field (MatchOnlyTextFieldType)
+    pub match_only_text: bool,
 }
 
 impl MappedField {
@@ -271,6 +275,7 @@ impl MappedField {
             binary_split: None,
             values: None,
             positions_from_values: false,
+            match_only_text: false,
         }
     }
 }
@@ -279,7 +284,7 @@ impl MappedField {
 const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
-    "double_range", "date_range", "ip_range",
+    "double_range", "date_range", "ip_range", "match_only_text",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -760,6 +765,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
                             split,
                             analyzer: mapping.analysis.analyzer(m.echo.index_analyzer_name()),
                             position_increment_gap,
+                            constant_score: false,
                         });
                     }
                 }
@@ -769,6 +775,28 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
                     Some((min, max, min_segment_size)) => es_index::fielddata::FrequencyFilter { min, max, min_segment_size },
                     None => es_index::fielddata::FrequencyFilter::default(),
                 });
+            }
+            continue;
+        }
+        // a match_only_text field that indexes no terms answers its queries
+        // from its doc values, as a text field does (its doc values hold
+        // the same values); an indexed one is not queryable here yet
+        let mot = mapping.lookup(path).filter(|m| f.match_only_text && matches!(m.kind, es_data::mapping::LeafKind::MatchOnlyText));
+        if let Some(m) = mot {
+            f.indexed = m.index;
+            f.doc_values = m.doc_values;
+            if !m.index && m.doc_values && f.search_named.is_some() {
+                let split = if m.columnar_text() { columnar_split(false) } else { separate_count_split() };
+                f.binary_split = Some(split);
+                f.kind = FieldKind::Text;
+                f.exists = ExistsVia::FieldExists;
+                // MatchOnlyTextFieldType.answersTextQueryFromValues; its
+                // queries read the values under a constant score (toQuery)
+                if m.columnar_text() {
+                    let analyzer = mapping.analysis.analyzer(m.echo.index_analyzer_name());
+                    let position_increment_gap = analyzer.position_increment_gap.max(0) as u32;
+                    f.values = Some(crate::reanalyzing::Values { split, analyzer, position_increment_gap, constant_score: true });
+                }
             }
             continue;
         }
@@ -888,8 +916,10 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
     f.doc_values = def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text"));
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
     f.similarity = def.get("similarity").is_some_and(|v| !v.is_null());
-    if ty == "text" {
-        f.has_positions = !matches!(def.get("index_options").and_then(Value::as_str), Some("docs" | "freqs"));
+    f.match_only_text = ty == "match_only_text";
+    if ty == "text" || ty == "match_only_text" {
+        // MatchOnlyTextFieldMapper.Defaults.FIELD_TYPE: docs only
+        f.has_positions = ty == "text" && !matches!(def.get("index_options").and_then(Value::as_str), Some("docs" | "freqs"));
         let given = |k: &str| def.get(k).and_then(Value::as_str).map(str::to_string);
         let echo = Echo {
             analyzer: given("analyzer"),

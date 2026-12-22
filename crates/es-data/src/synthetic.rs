@@ -29,6 +29,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/IgnoredSourceFieldMapper.java (ignoredSourceFormat,
 //     DOC_VALUES_IGNORED_SOURCE.loadIgnoredFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (newSourceLoader under columnar_stored)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (syntheticFieldLoaderFromDocValues)
 //
 // Synthetic _source: an index with index.mapping.source.mode synthetic
 // stores no _source; reads rebuild it from each field's doc values or
@@ -358,6 +360,21 @@ impl Layer {
             },
         })
     }
+}
+
+/// The doc values layers of a text or match_only_text field
+/// (syntheticFieldLoaderFromDocValues): its payload in a strictly columnar
+/// index, else its SeparateCount values, then its failure column when
+/// on_failure is ignore (onFailureColumnEnabled).
+fn text_doc_values_layers(f: &FieldMapping, full: &str) -> Vec<Layer> {
+    let mut layers = vec![match f.columnar_text() {
+        true => Layer::Payload { field: full.to_string() },
+        false => Layer::Binary { field: full.to_string(), conv: BinConv::Utf8 },
+    }];
+    if on_failure_ignore(f) {
+        layers.push(Layer::Binary { field: format!("{full}{ON_FAILURE_SUFFIX}"), conv: BinConv::Decode });
+    }
+    layers
 }
 
 /// MultiValuedSortableBinaryDocValues.from: a SeparateCount value is the
@@ -958,12 +975,10 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
                 return composite(vec![Layer::Stored { field: full.clone(), conv: StoredConv::Text }]);
             }
             // syntheticFieldLoaderFromDocValues: a payload in a strictly
-            // columnar index, else SeparateCount binary doc values
+            // columnar index, else SeparateCount binary doc values; the
+            // failure column last
             if f.doc_values {
-                return composite(vec![match f.columnar_text() {
-                    true => Layer::Payload { field: full.clone() },
-                    false => Layer::Binary { field: full.clone(), conv: BinConv::Utf8 },
-                }]);
+                return composite(text_doc_values_layers(f, &full));
             }
             // the fallback copy this field keeps, then the delegate's values
             let mut layers = vec![Layer::Stored { field: format!("{full}{FALLBACK_SUFFIX}"), conv: StoredConv::Text }];
@@ -1016,7 +1031,11 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         LeafKind::GeoPoint { .. } if !f.doc_values => Ok(Support::Fallback),
         LeafKind::GeoPoint { .. } => Err(format!("synthetic _source of [geo_point] field [{full}] with doc values is not supported yet")),
         LeafKind::DenseVector(_) => Err(format!("synthetic _source of [dense_vector] field [{full}] is not supported yet")),
-        LeafKind::MatchOnlyText => Err(format!("synthetic _source of [match_only_text] field [{full}] is not supported yet")),
+        // MatchOnlyTextFieldMapper.syntheticFieldLoaderFromDocValues, as
+        // text's; without doc values its fallback copies are not written
+        // here yet
+        LeafKind::MatchOnlyText if f.doc_values => composite(text_doc_values_layers(f, &full)),
+        LeafKind::MatchOnlyText => Err(format!("synthetic _source of [match_only_text] field [{full}] without doc values is not supported yet")),
         // FlattenedFieldMapper.syntheticSourceSupport: native over its doc
         // values (and the stored copies of what ignore_above leaves out),
         // else a fallback

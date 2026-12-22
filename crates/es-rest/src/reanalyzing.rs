@@ -12,6 +12,8 @@
 //     (TextFieldType.answersFromValues, scansEveryDocument, readingValues)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldValueFetchers.java
 //     (fromBinaryDocValues)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (MatchOnlyTextFieldType.toQuery, readingValues)
 //
 // A text field that indexes no terms in a strictly columnar index answers
 // its text queries by reading its values from its doc values and analyzing
@@ -48,6 +50,9 @@ pub struct Values {
     pub split: BinarySplit,
     pub analyzer: Arc<NamedAnalyzer>,
     pub position_increment_gap: u32,
+    /// MatchOnlyTextFieldType.toQuery: the reading query under a
+    /// ConstantScoreQuery
+    pub constant_score: bool,
 }
 
 /// ReanalyzingTextQuery with scansEveryDocument: `query` answered over the
@@ -65,11 +70,17 @@ pub fn reading_values(field: &str, query: Query, values: &Values) -> Query {
     match query {
         // a query matching nothing reads nothing (ReanalyzingTextQuery.rewrite)
         Query::MatchNone => Query::MatchNone,
-        query => Query::Custom(CustomQuery(Arc::new(ReanalyzingTextQuery {
-            field: field.to_string(),
-            query,
-            values: values.clone(),
-        }))),
+        query => {
+            let reading = Query::Custom(CustomQuery(Arc::new(ReanalyzingTextQuery {
+                field: field.to_string(),
+                query,
+                values: values.clone(),
+            })));
+            match values.constant_score {
+                true => Query::ConstantScore(Box::new(reading)),
+                false => reading,
+            }
+        }
     }
 }
 
@@ -295,6 +306,7 @@ mod tests {
             split: crate::dsl::columnar_split(false),
             analyzer: analysis.analyzer("standard"),
             position_increment_gap: 100,
+            constant_score: false,
         };
         let values: Vec<Option<Vec<u8>>> = values.iter().map(|s| Some(s.as_bytes().to_vec())).collect();
         DocTokens::of(&values, &v)

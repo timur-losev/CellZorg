@@ -477,6 +477,12 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
         // getParameters order
         LeafKind::MatchOnlyText => {
             meta(e, &mut put);
+            // DocValuesParameter: enabled by default in a strictly columnar
+            // index only
+            if f.doc_values != m.mode.columnar.is_some() {
+                put("doc_values", f.doc_values.into());
+            }
+            put_dv_attrs(m, f, &mut put);
             put_index(m, f, &mut put);
         }
         LeafKind::Binary => {

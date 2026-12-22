@@ -381,12 +381,13 @@ impl FieldMapping {
         }
     }
 
-    /// TextFieldType.usesColumnarPayload: a text field with doc values in
-    /// a strictly columnar index (high cardinality there) writes them to
-    /// the ColumNAR codec as a payload of slots, whether multi-valued or
-    /// not (outside those modes they are SeparateCount binary doc values).
+    /// TextFieldType.usesColumnarPayload (and MatchOnlyTextFieldType's): a
+    /// text or match_only_text field with doc values in a strictly
+    /// columnar index (high cardinality there) writes them to the ColumNAR
+    /// codec as a payload of slots, whether multi-valued or not (outside
+    /// those modes they are SeparateCount binary doc values).
     pub fn columnar_text(&self) -> bool {
-        matches!(self.kind, LeafKind::Text { .. }) && self.doc_values && self.echo.dv_attrs.effective.is_some()
+        matches!(self.kind, LeafKind::Text { .. } | LeafKind::MatchOnlyText) && self.doc_values && self.echo.dv_attrs.effective.is_some()
     }
 
     /// IpFieldMapper.usesBinaryDocValues: an ip field with doc values in a
@@ -1791,6 +1792,9 @@ impl Mapping {
             if let (None, LeafKind::Text { norms, .. }) = (norms_given, &mut f.kind) {
                 *norms = m.default_text_norms();
             }
+            if matches!(f.kind, LeafKind::MatchOnlyText) && !f.echo.doc_values_given {
+                f.doc_values = m.mode.columnar.is_some();
+            }
             if let LeafKind::Text { index_options, .. } = &mut f.kind {
                 if !f.echo.index_options_given {
                     *index_options = m.default_text_index_options(f.echo.position_increment_gap.is_some());
@@ -3173,7 +3177,7 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
 /// The field types a strictly columnar index maps here: those whose
 /// columns are written as Elasticsearch writes them.
 const COLUMNAR_LEAF_TYPES: &[&str] =
-    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text"];
+    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text"];
 
 /// A field of type `ty` in a strictly columnar index: the other types'
 /// columns (payloads, failure columns) are not written here yet.
@@ -3706,10 +3710,10 @@ fn parse_leaf(
                         f.doc_values = on;
                         f.echo.doc_values_given = true;
                     }
+                    // MatchOnlyTextFieldMapper: the same defaults
                     LeafKind::MatchOnlyText => {
-                        if on {
-                            pending.unsupported(unsupported(k));
-                        }
+                        f.doc_values = on;
+                        f.echo.doc_values_given = true;
                     }
                     _ => f.doc_values = on,
                 }
@@ -3997,8 +4001,14 @@ fn parse_leaf(
     };
     for &p in params {
         match p {
-            // DocValuesParameter's validator
-            "doc_values" if !f.doc_values => {
+            // DocValuesParameter's validator (the text family's doc values
+            // are on by default in a strictly columnar index)
+            "doc_values"
+                if !f.doc_values
+                    && !(matches!(f.kind, LeafKind::Text { .. } | LeafKind::MatchOnlyText)
+                        && !f.echo.doc_values_given
+                        && pending.columnar.is_some()) =>
+            {
                 if let Some(c) = pending.columnar {
                     let a = f.echo.dv_attrs;
                     if a.multi_value.is_some_and(|v| v != c.multi_value)
@@ -4084,6 +4094,14 @@ fn parse_leaf(
             }
             _ => {}
         }
+    }
+    // TextFieldMapper.doXContentBody writes doc_values alone, not its
+    // multi_value, nullability and on_failure: validated here, they are
+    // gone once the mapping is parsed again from its source, so a text
+    // field keeps the index's defaults
+    if let LeafKind::Text { .. } = f.kind {
+        let a = &mut f.echo.dv_attrs;
+        (a.multi_value, a.nullability, a.on_failure) = (None, None, None);
     }
     if let (Some(n), LeafKind::Keyword { ignore_above: slot, .. }) = (ignore_above, &mut f.kind) {
         *slot = Some(n as usize);
@@ -5011,7 +5029,7 @@ mod tests {
         assert_eq!(e.reason, "mapping-level runtime fields are not allowed in index using [columnar] index mode");
         // the field types and features not written here yet
         for v in [
-            json!({"properties": {"t": {"type": "match_only_text"}}}),
+            json!({"properties": {"b": {"type": "binary"}}}),
             json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "long"}}}}}),
             json!({"properties": {"n": {"type": "nested"}}}),
             json!({"prefix_properties": {"o": {"passthrough": 1}}}),

@@ -11,6 +11,8 @@
 //     (phraseQuery, multiPhraseQuery, phrasePrefixQuery, spanPrefixQuery:
 //     the refusals; TextFieldType.spanPrefixQuery)
 //   server/src/main/java/org/elasticsearch/index/query/ZeroTermsQueryOption.java
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (failIfNotIndexedForPhraseQueries)
 //
 // MatchQueryParser: the query a match, match_phrase, match_phrase_prefix
 // or match_bool_prefix query makes of a field and a value. The value goes through the field's
@@ -137,6 +139,17 @@ pub enum PositionsFromValues {
     /// by reading the values of the documents its terms name (a strictly
     /// columnar index's text indexing terms without positions)
     Indexed,
+    /// it cannot: a match_only_text field that indexes no terms and whose
+    /// values no query reads (failIfNotIndexedForPhraseQueries)
+    Refused,
+}
+
+/// MatchOnlyTextFieldType.failIfNotIndexedForPhraseQueries
+fn phrase_not_indexed(field: &str, description: &str) -> DslError {
+    err(
+        "illegal_argument_exception",
+        format!("Cannot run {description} on field [{field}] since it is not indexed; set [index] to true on the field mapping to enable them"),
+    )
 }
 
 /// The refusal of a phrase over a strictly columnar text field that
@@ -422,6 +435,7 @@ impl Builder<'_> {
             ));
         }
         match self.field.positions_from_values() {
+            PositionsFromValues::Refused => return Err(phrase_not_indexed(self.field.name(), "phrase prefix queries")),
             PositionsFromValues::Scan(_) => {
                 return Err(err(
                     "feature_not_supported",
@@ -748,6 +762,7 @@ pub(crate) fn field_phrase_query(field: &dyn MatchField, tokens: &[Token], slop:
         // reanalyzePositions: the phrase wraps itself
         PositionsFromValues::Scan(values) => return Ok(crate::reanalyzing::reading_values(field.name(), q(), &values)),
         PositionsFromValues::Indexed => return Err(phrase_from_indexed_values(field.name())),
+        PositionsFromValues::Refused => return Err(phrase_not_indexed(field.name(), "phrase queries")),
         PositionsFromValues::No => {}
     }
     check_for_positions(field, multi)?;
