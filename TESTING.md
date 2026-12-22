@@ -305,6 +305,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | ingest pipeline put, get and delete (c75b7a2) | 2241 (86.4%): 20 regressions, 10 new passes (ingest/10_basic 5, ingest/20_tracking 5). The regressions (snapshot.create, clone, delete, get, get_repository, restore and status, tsdb/30_snapshot) are snapshots refusing the cluster state's new `ingest` custom, which a deleted pipeline leaves behind as an empty list; fixed in the next code commit |
 | 2026-12-22 | ingest pipelines at index time, the ingest custom in snapshots (169d8ad) | 2266 (87.3%): no regressions against run 160 (run 161's 20 snapshot regressions fixed), 15 new passes (ingest/10_basic 5, ingest/20_tracking 5, cat.component_templates 3, bulk/90_pipeline, indices.put_index_template/15_composition with pipelines) |
 | 2026-12-22 | repositories.default_repository, the resolve index API (31cb007) | 2271 (87.5%): no regressions, 5 new passes (indices.resolve_index). The nine repositories/10_default_repository tests now pass their bodies and fail only in their teardown, whose `catch: missing` on deleting a repository that still exists gets 200 |
+| 2026-12-23 | stored `_source` enabled, includes and excludes, the recovery source (d99df56) | 2276 (87.7%): no regressions, 5 new passes (get_source/85_source_missing, logsdb/20_source_mapping include/exclude, search.inner_hits with a disabled `_source`, cluster.stats/40_source_modes) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
