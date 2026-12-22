@@ -220,6 +220,9 @@ impl Extractor<'_> {
             }
             Query::Span { query } => self.extract_weighted_span_terms(terms, query, boost)?,
             Query::ConstantScore(inner) => self.extract(inner, boost, terms)?,
+            // CustomWeightedSpanTermExtractor: the subquery of
+            // FunctionScoreQuery
+            Query::FunctionScore { query, .. } => self.extract(query, boost, terms)?,
             Query::DisMax { disjuncts, .. } => {
                 for d in disjuncts {
                     self.extract(d, boost, terms)?;

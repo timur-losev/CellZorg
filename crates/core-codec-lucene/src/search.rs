@@ -297,6 +297,15 @@ pub enum Query {
     /// above (`ReaderRewrite`). Like a `Query::MultiTerm`, the search entry
     /// points rewrite it before a weight is built.
     Custom(CustomQuery),
+    /// A query class defined outside Lucene that wraps a query and scores
+    /// its matches anew (a Weight whose scorer is a FilterScorer over the
+    /// wrapped query's, as Lucene's queries module builds
+    /// FunctionScoreQuery): the wrapped query's matches, with the boost
+    /// passed down to it, each scored by the function from its score and
+    /// the documents matching the function's own queries (searched
+    /// without scores). QueryVisitor visits the wrapped query only, as a
+    /// MUST clause.
+    FunctionScore { query: Box<Query>, function: ScoreFunctionRef },
 }
 
 /// Query.rewrite(IndexSearcher) and Query.equals of a query class defined
@@ -319,6 +328,44 @@ pub trait ReaderRewrite: std::fmt::Debug + Send + Sync {
 pub struct CustomQuery(pub Arc<dyn ReaderRewrite>);
 
 impl PartialEq for CustomQuery {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.equals(&*other.0)
+    }
+}
+
+/// The scoring of a `Query::FunctionScore`.
+pub trait ScoreFunction: std::fmt::Debug + Send + Sync {
+    /// The queries whose matching documents the function reads, in the
+    /// order `score_leaf` is given them.
+    fn queries(&self) -> Vec<Query>;
+
+    /// The same function over its queries rewritten (Query.rewrite of a
+    /// query holding others rewrites them too).
+    fn with_queries(&self, queries: Vec<Query>) -> ScoreFunctionRef;
+
+    /// One leaf's scores: the wrapped query's matches with their scores
+    /// (deleted documents included) and the documents of each of
+    /// `queries`, giving each match its score; a match left out does not
+    /// match (a minimum score). An error fails the search.
+    fn score_leaf(
+        &self,
+        seg: &mut crate::reader::SegmentHandle,
+        matches: BTreeMap<i32, f32>,
+        query_docs: Vec<Vec<i32>>,
+    ) -> Result<BTreeMap<i32, f32>, BoxErr>;
+
+    /// Query.equals: the same class (`as_any` downcasts the other) and
+    /// the same parameters.
+    fn equals(&self, other: &dyn ScoreFunction) -> bool;
+
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// The function of a `Query::FunctionScore`.
+#[derive(Debug, Clone)]
+pub struct ScoreFunctionRef(pub Arc<dyn ScoreFunction>);
+
+impl PartialEq for ScoreFunctionRef {
     fn eq(&self, other: &Self) -> bool {
         self.0.equals(&*other.0)
     }
@@ -824,6 +871,14 @@ fn build_scorers(
                 build_scorers(reader, sub, sim, boost, out)?;
             }
         }
+        // the wrapped query's weight takes the boost; the function's
+        // queries are weighted without scores
+        Query::FunctionScore { query, function } => {
+            build_scorers(reader, query, sim, boost, out)?;
+            for sub in function.0.queries() {
+                build_scorers(reader, &sub, sim, 1.0, out)?;
+            }
+        }
     }
     Ok(())
 }
@@ -962,6 +1017,8 @@ fn has_scorer(
         }
         Query::Boost { query, boost: b } => has_scorer(seg, query, scorers, b * boost, None)?,
         Query::ConstantScore(inner) => has_scorer(seg, inner, scorers, 1.0, None)?,
+        // a FilterScorer: the wrapped query's scorer
+        Query::FunctionScore { query, .. } => has_scorer(seg, query, scorers, boost, None)?,
         // DisjunctionMaxWeight: the disjuncts' scorers, none without one
         Query::DisMax { disjuncts, .. } => {
             let mut any = false;
@@ -1195,6 +1252,17 @@ fn eval_leaf(
             .map(|docs| docs.iter().map(|&(d, s)| (d, s * boost)).collect())
             .unwrap_or_default()),
         Query::Boost { query, boost: b } => eval_leaf(seg, query, scorers, b * boost),
+        Query::FunctionScore { query, function } => {
+            let matches = eval_leaf(seg, query, scorers, boost)?;
+            if matches.is_empty() {
+                return Ok(matches);
+            }
+            let mut query_docs = Vec::new();
+            for sub in function.0.queries() {
+                query_docs.push(eval_leaf(seg, &sub, scorers, 1.0)?.into_keys().collect());
+            }
+            function.0.score_leaf(seg, matches, query_docs)
+        }
         Query::DisMax { disjuncts, tie_breaker } => {
             // DisjunctionMaxScorer.score: the disjuncts on the doc in turn;
             // a score at least the best so far takes its place, the
@@ -1651,7 +1719,7 @@ fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result
         Query::MatchNone => None,
         // KnnScoreDocQuery: its documents of the leaf
         Query::DocScores(by_segment) => by_segment.get(&seg.seg_name).filter(|d| !d.is_empty()).map(|d| d.len() as u64),
-        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => match leaf_cost(seg, inner)? {
+        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => match leaf_cost(seg, inner)? {
             Ok(c) => c,
             Err(e) => return Ok(Err(e)),
         },

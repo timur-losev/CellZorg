@@ -135,8 +135,8 @@ fn shortcut_applies(query: &Query, reader: &IndexReader) -> Option<bool> {
 
 /// QueryPhaseCollectorManager.hasInfMaxScore: a nested query with a score
 /// mode, or a span query that hands a MUST sub-visitor out, on a path of
-/// MUST clauses (MaxScoreQueryVisitor; function_score and script_score
-/// queries are not built here). SpanTermQuery only consumes its term and
+/// MUST clauses (MaxScoreQueryVisitor), or a function score query, which
+/// hands one out (script_score queries are not built here). SpanTermQuery only consumes its term and
 /// SpanOrQuery visits its clauses as SHOULD; the other span queries visit
 /// theirs as MUST, which checks the span query itself.
 fn has_inf_max_score(query: &Query) -> bool {
@@ -145,6 +145,7 @@ fn has_inf_max_score(query: &Query) -> bool {
         Query::ToParentBlockJoin { child, score_mode, .. } => *score_mode != ScoreMode::None || has_inf_max_score(child),
         Query::Bool { must, .. } => must.iter().any(has_inf_max_score),
         Query::Boost { query, .. } => has_inf_max_score(query),
+        Query::FunctionScore { .. } => true,
         _ => false,
     }
 }

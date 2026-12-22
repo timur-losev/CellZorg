@@ -50,6 +50,9 @@
 //     (serializationParams): the version and seq_no_primary_term options
 //   index/mapper/vectors/SparseVectorFieldMapper.java (syntheticVectorsLoader: the term vectors
 //     a stored field is read back from)
+//   index/query/functionscore/FunctionScoreQueryBuilder.java (fromXContent: the order its
+//     query and filters parse in), common/lucene/search/function/RandomScoreFunction.java
+//     (the index and shard salt)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -1000,6 +1003,13 @@ fn knn_contexts(q: &Query, context: KnnContext, out: &mut [KnnContext]) {
             let c = if context == Unscored { context } else { Unknown };
             knn_contexts(child, c, out);
         }
+        // FunctionScoreQuery: without scores (and no min_score) the
+        // subquery's own weight, else a FilterScorer over the subquery's
+        // scorer; the filters are matched, not scored
+        Query::FunctionScore { query, function } => {
+            knn_contexts(query, if context == Unscored { context } else { OneAtATime }, out);
+            function.0.queries().iter().for_each(|f| knn_contexts(f, Unscored, out));
+        }
         _ => {}
     }
 }
@@ -1023,6 +1033,10 @@ fn substitute_knn(q: &Query, inner: &[Query]) -> Query {
             child: Box::new(substitute_knn(child, inner)),
             parents: parents.clone(),
             score_mode: *score_mode,
+        },
+        Query::FunctionScore { query, function } => Query::FunctionScore {
+            query: Box::new(substitute_knn(query, inner)),
+            function: function.0.with_queries(all(&function.0.queries())),
         },
         other => other.clone(),
     }
@@ -1843,7 +1857,7 @@ impl Node {
         // (SearchSourceBuilder), then ActionRequest.validate runs, before
         // any index is resolved: the failures that need no mapping come
         // first (a query_shard_exception is a shard's, raised later)
-        let no_mapping = Kinds::new();
+        let no_mapping = Kinds::coordinator();
         let mut usage = SearchUsage::default();
         let rest_parse = request.parse_tracking_usage(&dsl::FieldTypes::Mapping(&no_mapping), &mut usage);
         if let Err(e) = rest_parse {
@@ -1916,7 +1930,7 @@ impl Node {
         // the HashMap<Index> holding them, raises its READ block (the body
         // was parsed before, in the REST layer)
         if let Some(blocked) = read_blocked(&targets).filter(|_| !continuing) {
-            request.parse(&dsl::FieldTypes::Mapping(&Kinds::new()))?;
+            request.parse(&dsl::FieldTypes::Mapping(&Kinds::coordinator()))?;
             return Err(blocked);
         }
 
@@ -2010,7 +2024,7 @@ impl Node {
         let mut skipped = 0;
         if pre_filter {
             // the coordinator parsed the request before asking any shard
-            if let Err(e) = request.parse(&dsl::FieldTypes::Mapping(&Kinds::new())) {
+            if let Err(e) = request.parse(&dsl::FieldTypes::Mapping(&Kinds::coordinator())) {
                 if e.error_type != "query_shard_exception" {
                     return Err(e);
                 }
@@ -2076,7 +2090,7 @@ impl Node {
             }
             // with no shard to run the query, only its parse can fail; a
             // shard-level failure of a query that no shard runs is none
-            None => match request.parse(&dsl::FieldTypes::Mapping(&Kinds::new())) {
+            None => match request.parse(&dsl::FieldTypes::Mapping(&Kinds::coordinator())) {
                 Ok(parsed) => (parsed.size, parsed.from),
                 Err(_) if skipped > 0 => (0, 0),
                 Err(e) => return Err(e),
@@ -2181,7 +2195,14 @@ impl Node {
             }
             let translated = tr(t);
             let kinds = &translated.kinds;
-            let (query, named) = translated.shard_queries(&mut reader, &knn_hits, s, (slots[s], num_shards))?;
+            let (mut query, mut named) = translated.shard_queries(&mut reader, &knn_hits, s, (slots[s], num_shards))?;
+            // RandomScoreFunctionBuilder.doToFunction: random_score
+            // functions are salted with the shard that builds them
+            if crate::function_score::has_random_score(&query) || named.iter().any(|(_, q)| crate::function_score::has_random_score(q)) {
+                let (index, shard_id) = (&targets[t].name, shards[s].0 as i32);
+                query = crate::function_score::salt_for_shard(&query, index, shard_id);
+                named = named.into_iter().map(|(n, q)| (n, crate::function_score::salt_for_shard(&q, index, shard_id))).collect();
+            }
             let query = &query;
             // QueryPhase.execute, with its rescore and suggest phases: the
             // shard result the request cache keeps
@@ -4209,6 +4230,26 @@ fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<(&'a str, &'a JNode)>) {
                 nested_knn_bodies(v, out);
             }
         }
+        // FunctionScoreQueryBuilder.fromXContent parses each query and
+        // each function's filter as it meets them
+        "function_score" => {
+            for (k, v) in members {
+                match (k.as_str(), &v.val) {
+                    ("query", JVal::Obj(_)) => nested_knn_bodies(v, out),
+                    ("functions", JVal::Arr(items)) => {
+                        for item in items {
+                            let JVal::Obj(entry) = &item.val else { continue };
+                            for (fk, fv) in entry {
+                                if fk == "filter" && matches!(fv.val, JVal::Obj(_)) {
+                                    nested_knn_bodies(fv, out);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -4289,7 +4330,7 @@ pub(crate) fn rest_checks(params: &SearchParams, index: Option<&str>) -> Result<
         return Err(knn_search_type());
     }
     let (request, stored_errors) = ShardRequest::of(params, index, true, params.scroll.is_some());
-    let no_mapping = Kinds::new();
+    let no_mapping = Kinds::coordinator();
     let types = dsl::FieldTypes::Mapping(&no_mapping);
     if let Err(e) = request.parse(&types) {
         if e.error_type != "query_shard_exception" {
@@ -4319,7 +4360,7 @@ pub(crate) fn rest_parse_query(query: &Value) -> Result<(), EsException> {
     let body = serde_json::to_vec(&serde_json::json!({ "query": query })).expect("json");
     let params = SearchParams { body, ..SearchParams::default() };
     let (request, _) = ShardRequest::of(&params, None, true, false);
-    match request.parse(&dsl::FieldTypes::Mapping(&Kinds::new())) {
+    match request.parse(&dsl::FieldTypes::Mapping(&Kinds::coordinator())) {
         Err(e) if e.error_type != "query_shard_exception" => Err(e),
         _ => Ok(()),
     }

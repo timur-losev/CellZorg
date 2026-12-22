@@ -326,6 +326,12 @@ pub struct FieldMap {
     /// filter, which Elasticsearch parses on the coordinator and only
     /// rewrites)
     pub parse_only: bool,
+    /// the body is parsed on the coordinator before any index is
+    /// resolved (RestSearchAction: SearchSourceBuilder.parseXContent):
+    /// no mapping is at hand, and a query whose build raises a shard's
+    /// failure other than a query_shard_exception (function_score's
+    /// unknown decay field) leaves its build to the shards
+    pub coordinator: bool,
     /// FieldTypeLookup's pass-through aliases: a name reaching a passed
     /// through field (the alias, its full path)
     pub aliases: std::collections::BTreeMap<String, String>,
@@ -379,6 +385,11 @@ impl Default for QueryLimits {
 impl FieldMap {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The empty mapping a body is parsed against on the coordinator
+    pub fn coordinator() -> Self {
+        FieldMap { coordinator: true, ..Self::default() }
     }
 }
 
@@ -505,6 +516,12 @@ impl FieldTypes<'_> {
     pub(crate) fn mapped(&self, field: &str) -> Option<&MappedField> {
         let FieldTypes::Mapping(m) = self;
         m.get(field)
+    }
+
+    /// MappingLookup.hasMappings: the index maps fields
+    pub(crate) fn has_mappings(&self) -> bool {
+        let FieldTypes::Mapping(m) = self;
+        !m.fields.is_empty()
     }
 
     /// SearchExecutionContext.isFieldMapped (a pass-through alias is one
@@ -1300,6 +1317,38 @@ pub(crate) struct Cx {
     knn_scopes: Vec<Vec<String>>,
 }
 
+impl Cx {
+    /// The inner hits found so far, taken away (a query that does not pass
+    /// on its clauses' inner hits restores them after its clause).
+    pub(crate) fn take_inner_hits(&mut self) -> Vec<crate::inner_hits::InnerHitDef> {
+        std::mem::take(&mut self.inner_hits)
+    }
+
+    pub(crate) fn restore_inner_hits(&mut self, inner_hits: Vec<crate::inner_hits::InnerHitDef>) {
+        self.inner_hits = inner_hits;
+    }
+
+    /// How many named queries were registered so far.
+    pub(crate) fn named_len(&self) -> usize {
+        self.named.as_ref().map_or(0, Vec::len)
+    }
+
+    /// The named queries registered after the first `before`.
+    pub(crate) fn named_after(&self, before: usize) -> Option<&[(String, Query)]> {
+        self.named.as_ref().and_then(|list| list.get(before..)).filter(|l| !l.is_empty())
+    }
+
+    /// Unregisters the last named query of a name (a query renamed after
+    /// it was built).
+    pub(crate) fn forget_last_named(&mut self, name: &str) {
+        if let Some(list) = &mut self.named {
+            if let Some(i) = list.iter().rposition(|(n, _)| n == name) {
+                list.remove(i);
+            }
+        }
+    }
+}
+
 /// indices.query.bool.max_nested_depth's default (SearchModule): a node
 /// setting this node does not take.
 const MAX_NESTED_DEPTH: usize = 30;
@@ -1481,7 +1530,7 @@ pub(crate) fn track_query_usage(name: &str) {
     });
 }
 
-fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+pub(crate) fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
     parse_inner(v, cx, |name, body, cx| parse_named(name, body, types, cx))
 }
 
@@ -1590,6 +1639,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             named(cx, "term", name, Query::boosted(q, boost))
         }
         "constant_score" => parse_constant_score(body, types, cx),
+        "function_score" => crate::function_score::parse(body, types, cx),
         "dis_max" => parse_dis_max(body, types, cx),
         "terms" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[terms] query malformed"))?;

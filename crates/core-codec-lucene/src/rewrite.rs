@@ -139,6 +139,25 @@ fn rewrite_once(q: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxEr
             .map(|parent| Query::ToChildBlockJoin { parent: Box::new(parent), parents: parents.clone() }),
         Query::MultiTerm { field, terms, method } => cx.rewrite_multi_term(field, terms, *method)?,
         Query::Custom(c) => cx.rewrite_custom(c)?,
+        // the wrapped query, then the function's queries, one step at a time
+        Query::FunctionScore { query, function } => match rewrite_once(query, cx)? {
+            Some(query) => Some(Query::FunctionScore { query: Box::new(query), function: function.clone() }),
+            None => {
+                let queries = function.0.queries();
+                let mut changed = false;
+                let mut rewritten = Vec::with_capacity(queries.len());
+                for sub in &queries {
+                    match rewrite_once(sub, cx)? {
+                        Some(r) => {
+                            changed = true;
+                            rewritten.push(r);
+                        }
+                        None => rewritten.push(sub.clone()),
+                    }
+                }
+                changed.then(|| Query::FunctionScore { query: query.clone(), function: function.0.with_queries(rewritten) })
+            }
+        },
         Query::Span { query } => cx.rewrite_span(query)?.map(|q| Query::Span { query: std::sync::Arc::new(q) }),
         _ => None,
     })
@@ -735,6 +754,9 @@ pub fn same(a: &Query, b: &Query) -> bool {
             f1 == f2 && sorted_distinct(p1) == sorted_distinct(p2)
         }
         (Query::ConstantScore(x), Query::ConstantScore(y)) => same(x, y),
+        (Query::FunctionScore { query: x, function: fx }, Query::FunctionScore { query: y, function: fy }) => {
+            fx == fy && same(x, y)
+        }
         (Query::Boost { query: x, boost: bx }, Query::Boost { query: y, boost: by }) => {
             bx.to_bits() == by.to_bits() && same(x, y)
         }

@@ -41,6 +41,7 @@ pub mod dsl;
 pub mod fetch_doc_fields;
 pub mod fetch_fields;
 pub(crate) mod flattened_query;
+pub(crate) mod function_score;
 pub(crate) mod fuzziness;
 pub(crate) mod intervals_query;
 pub(crate) mod blended_term_query;

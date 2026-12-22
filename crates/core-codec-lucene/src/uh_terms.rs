@@ -313,6 +313,12 @@ impl Walker<'_> {
                     }
                 }
             }
+            // FunctionScoreQuery.visit: the subquery, as a MUST clause
+            Query::FunctionScore { query, .. } => {
+                if v.sub_visitor(Occur::Must, false) {
+                    self.visit(query, v)?;
+                }
+            }
             // ESToParentBlockJoinQuery.visit: the child query, for the
             // highlighters
             Query::ToParentBlockJoin { child, .. } => {

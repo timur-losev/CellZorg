@@ -453,6 +453,7 @@ fn interval_queries<'q>(q: &'q Query, out: &mut Vec<(&'q String, &'q IntervalsSo
             must.iter().chain(should).chain(must_not).chain(filter).for_each(|c| interval_queries(c, out))
         }
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => interval_queries(inner, out),
+        Query::FunctionScore { query, .. } => interval_queries(query, out),
         Query::DisMax { disjuncts, .. } => disjuncts.iter().for_each(|d| interval_queries(d, out)),
         Query::ToParentBlockJoin { child, parents, .. } => {
             interval_queries(child, out);

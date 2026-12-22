@@ -1556,6 +1556,8 @@ fn custom_flatten(fl: &mut Flattener, q: &Query, boost: f32, out: &mut FlatSet) 
             None => return Ok(false),
         },
         Query::ConstantScore(inner) => fl.flatten(inner, boost, out)?,
+        // a function score query's subquery
+        Query::FunctionScore { query, .. } => fl.flatten(query, boost, out)?,
         Query::MultiPhrase { field, terms, positions, slop } => {
             // more than 16 terms: each term alone
             if terms.iter().map(Vec::len).sum::<usize>() > 16 {
@@ -1649,7 +1651,10 @@ fn has_script_query(q: &Query) -> bool {
         Query::Bool { must, should, must_not, filter, .. } => {
             must.iter().chain(should).chain(must_not).chain(filter).any(has_script_query)
         }
-        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => has_script_query(inner),
+        // FunctionScoreQuery.visit: its subquery
+        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => {
+            has_script_query(inner)
+        }
         Query::DisMax { disjuncts, .. } => disjuncts.iter().any(has_script_query),
         _ => false,
     }
@@ -1664,7 +1669,9 @@ fn has_nested_query(q: &Query) -> bool {
         Query::Bool { must, should, must_not, filter, .. } => {
             must.iter().chain(should).chain(must_not).chain(filter).any(has_nested_query)
         }
-        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => has_nested_query(inner),
+        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => {
+            has_nested_query(inner)
+        }
         Query::DisMax { disjuncts, .. } => disjuncts.iter().any(has_nested_query),
         _ => false,
     }

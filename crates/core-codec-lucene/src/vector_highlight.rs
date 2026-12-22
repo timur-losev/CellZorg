@@ -206,6 +206,7 @@ impl<'a> Flattener<'a> {
             | Query::CombinedField { .. }
             | Query::ToParentBlockJoin { .. }
             | Query::ToChildBlockJoin { .. }
+            | Query::FunctionScore { .. }
             | Query::Intervals { .. }
             | Query::MatchAll
             | Query::MatchNone
