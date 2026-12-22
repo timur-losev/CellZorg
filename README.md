@@ -23,6 +23,8 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 *Last updated 2026-12-22, at commit 6ffd146 (YAML run 137), with documents in the columnar and logsdb_columnar index modes, their keyword and ip columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, and the `_id` mapping's mode.*
 
+*Since then: aggregations on the columnar `_id`.*
+
 | Measure | Value |
 |---|---|
 | Elasticsearch YAML REST tests passed | **1,934 of 2,595 (74.5%)**, run on 6c38d39 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
