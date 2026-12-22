@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit 7c87309 (YAML run 131), with pass-through aliases.*
-
-*Since then: HNSW graphs, built at flush and searched, equal to Elasticsearch's.*
+*Last updated 2026-12-22, at commit 554dd6b (YAML run 132), with HNSW graphs.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,849 of 2,595 (71.3%)**, run on bb6597e against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,849 of 2,595 (71.3%)**, run on 8d4bae4 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 224,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -149,6 +147,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | the cluster info API | 1847 (71.2%) |
 | 2026-12-22 | indexing pressure | 1849 (71.3%) |
 | 2026-12-22 | pass-through aliases | 1849 (71.3%) |
+| 2026-12-22 | HNSW graphs | 1849 (71.3%) |
 
 ## Milestones
 
