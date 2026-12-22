@@ -300,6 +300,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | search profiling (00cfd3d) | 2203 (84.9%): no regressions, 13 new passes (search/370_profile 12: query, collector, rescore, fetch sub-phases and the DFS phase of knn searches; search.vectors/100_knn_nested_search inner_hits and profiling) |
 | 2026-12-22 | the `dfs_query_then_fetch` search type (667b6fe) | 2204 (84.9%): no regressions, 1 new pass (search/370_profile dfs profile for search with dfs_query_then_fetch) |
 | 2026-12-22 | explanations of function_score, span, intervals and combined_fields queries (00b2181) | 2204 (84.9%): no regressions, no new passes (the corpus does not explain these queries) |
+| 2026-12-22 | `bbq_hnsw` and `bbq_flat` dense_vector fields (8cb913f) | 2238 (86.2%): no regressions, 34 new passes (search.vectors 41_knn_search_bbq_hnsw 9, 41_knn_search_bbq_hnsw_bfloat16 8, 42_knn_search_bbq_flat 7, 42_knn_search_bbq_flat_bfloat16 6, 270_dense_vector_query_bbq_hnsw 3; 131_knn_query_nested_inner_hits_score on a quantized field, the native euclidean correction fused) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
