@@ -2196,12 +2196,28 @@ pub fn score_leaf(
     source: &IntervalsSource,
     boost: f32,
 ) -> Result<BTreeMap<i32, f32>, BoxErr> {
+    Ok(freqs_leaf(leaf, field, source)?.into_iter().map(|(doc, freq)| (doc, saturation(boost, freq))).collect())
+}
+
+/// SaturationFunction's score with pivot 1: weight * (1.0f - pivot /
+/// (pivot + freq))
+pub(crate) fn saturation(weight: f32, freq: f32) -> f32 {
+    let pivot = 1.0f32;
+    weight * (1.0f32 - pivot / (pivot + freq))
+}
+
+/// Each matching document of the leaf with its interval frequency
+/// (IntervalScorer.freq).
+pub(crate) fn freqs_leaf(
+    leaf: &mut dyn IntervalsLeaf,
+    field: &str,
+    source: &IntervalsSource,
+) -> Result<BTreeMap<i32, f32>, BoxErr> {
     let mut out = BTreeMap::new();
     let Some(mut it) = source.intervals(field, leaf)? else {
         return Ok(out);
     };
     let min_extent = source.min_extent();
-    let pivot = 1.0f32;
     loop {
         let doc = it.next_doc();
         if doc == NO_MORE_DOCS {
@@ -2222,8 +2238,7 @@ pub fn score_leaf(
                 break;
             }
         }
-        // SaturationFunction: weight * (1.0f - pivot / (pivot + freq))
-        out.insert(doc, boost * (1.0f32 - pivot / (pivot + freq)));
+        out.insert(doc, freq);
     }
     Ok(out)
 }

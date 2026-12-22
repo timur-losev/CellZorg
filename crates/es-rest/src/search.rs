@@ -3259,6 +3259,8 @@ impl Node {
         let mut reader = target.open_reader(shard)?;
         let translated = request.translate(project.as_ref(), &target)?;
         let (query, _) = translated.shard_queries(&mut reader, &[], 0, (0, 1))?;
+        // random_score functions salted with the shard that builds them
+        let query = crate::function_score::salt_for_shard(&query, svc.name(), shard as i32);
         // Engine.Get from the searcher: the live document with the id
         // (PerThreadIDVersionAndSeqNoLookup: the last of a segment's, a
         // nested block's root following its nested documents)

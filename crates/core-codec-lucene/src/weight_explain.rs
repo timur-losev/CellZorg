@@ -17,10 +17,11 @@
 //   core/src/java/org/apache/lucene/util/BytesRef.java (toString)
 //   join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,
 //     ToChildBlockJoinQuery}.java (explain, toString)
-//   queries/src/java/org/apache/lucene/queries/intervals/IntervalQuery.java
-//     (toString)
-//   sandbox/src/java/org/apache/lucene/sandbox/search/CombinedFieldQuery.java
-//     (toString)
+//   queries/src/java/org/apache/lucene/queries/intervals/{IntervalQuery,
+//     IntervalScoreFunction}.java (explain, toString)
+//   queries/src/java/org/apache/lucene/queries/spans/SpanWeight.java (explain)
+//   sandbox/src/java/org/apache/lucene/sandbox/search/{CombinedFieldQuery,
+//     MultiNormsLeafSimScorer}.java (explain, toString)
 //
 // Weight.explain for the queries of `search::Query`: why one document of a
 // leaf matched and how it scored, built the way each query's Weight
@@ -123,11 +124,6 @@ impl std::fmt::Display for ExplainUnsupported {
 
 impl std::error::Error for ExplainUnsupported {}
 
-/// The error of a query whose explanation is not built yet.
-fn unsupported(what: &str) -> BoxErr {
-    Box::new(ExplainUnsupported(format!("explaining a [{what}] is not supported yet")))
-}
-
 /// The doc's freq of a term in a segment (none: the term is not on it).
 fn term_freq(seg: &mut SegmentHandle, field: &str, term: &[u8], doc: i32) -> Result<Option<i32>, BoxErr> {
     let state = match seg.field_data(field)? {
@@ -182,12 +178,23 @@ fn cached_explanation(
     at: LeafDoc,
     cx: &ExplainContext,
 ) -> Result<Explanation, BoxErr> {
-    let text = query_string(q, "", cx.text);
+    let text = query_string(unscored_weight_query(q), "", cx.text);
     Ok(if eval_leaf(seg, q, scorers, boost)?.contains_key(&at.doc) {
         Explanation::float(1.0, text, vec![])
     } else {
         Explanation::no_match(format!("{text} doesn't match id {}", at.doc), vec![])
     })
+}
+
+/// The query of the weight a query is weighted with without scores
+/// (Weight.getQuery): a boost's wrapped query, and a function's that
+/// hands its wrapped query's weight over.
+fn unscored_weight_query(q: &Query) -> &Query {
+    match q {
+        Query::Boost { query, .. } => unscored_weight_query(query),
+        Query::FunctionScore { query, function } if function.0.unscored_is_wrapped() => unscored_weight_query(query),
+        _ => q,
+    }
 }
 
 /// PhraseWeight.explain over a phrase's freqs on the segment.
@@ -325,21 +332,28 @@ fn explain_in(
             })
         }
         Query::Bool { must, should, must_not, filter, minimum_should_match } => {
-            bool_explanation(seg, q, (must, should, must_not, filter), *minimum_should_match, scorers, boost, at, cx)
+            let clauses = (&must[..], &should[..], &must_not[..], &filter[..]);
+            bool_explanation(seg, q, clauses, *minimum_should_match, scorers, boost, at, cx, true)
         }
         // a FilterScorer over the wrapped query: no match without the
         // wrapped query's, else the function's explanation
         Query::FunctionScore { query, function } => {
             let (inner_boost, own) = if function.0.keeps_boost() { (1.0, boost) } else { (boost, 1.0) };
-            let inner = explain_in(seg, query, scorers, inner_boost, at, cx)?;
+            let inner = if function.0.sub_query_scores() {
+                explain_in(seg, query, scorers, inner_boost, at, cx)?
+            } else {
+                explain_unscored(seg, query, scorers, inner_boost, at, cx)?
+            };
             if !inner.matched {
                 return Ok(inner);
             }
             let mut query_docs = Vec::new();
+            let mut query_texts = Vec::new();
             for sub in function.0.queries() {
                 query_docs.push(eval_leaf(seg, &sub, scorers, 1.0)?.into_keys().collect());
+                query_texts.push(query_string(&sub, "", cx.text));
             }
-            function.0.explain_doc(seg, doc, inner, query_docs, own)
+            function.0.explain_doc(seg, doc, inner, query_docs, query_texts, own)
         }
         // BlockJoinWeight.explain / BlockJoinScorer.explain: the best
         // matching child of the block (the worst for score mode Min)
@@ -389,12 +403,92 @@ fn explain_in(
             let desc = format!("Score based on parent document {}", parent_doc + at.doc_base);
             Ok(Explanation::float(score, desc, vec![inner]))
         }
-        Query::CombinedField { .. } => Err(unsupported("combined_fields query")),
-        Query::Span { .. } => Err(unsupported("span query")),
-        Query::Intervals { .. } => Err(unsupported("intervals query")),
+        // CombinedFieldWeight.explain: the weighted frequency and the
+        // combined norm through the similarity
+        Query::CombinedField { fields, terms } => {
+            let scorer = scorers.get(&crate::search::combined_field_key(fields, terms, boost)).and_then(Option::as_ref);
+            match (scorer, crate::combined_field::leaf_freqs(seg, fields, terms)?.get(&doc)) {
+                (Some(scorer), Some(&(freq, norm))) => {
+                    let freq = Explanation::float(freq, format!("termFreq={}", java_float(freq)), vec![]);
+                    let score = scorer.explain(freq, norm);
+                    let desc = format!("weight({} in {doc}), result of:", query_string(q, "", cx.text));
+                    Ok(Explanation::matched(score.value, desc, vec![score]))
+                }
+                _ => Ok(Explanation::no_match("no matching term", vec![])),
+            }
+        }
+        // SpanWeight.explain: the sloppy frequency of the spans through
+        // the similarity
+        Query::Span { query: span } => {
+            let freqs = {
+                let mut leaf = crate::intervals::SegmentLeaf::new(seg);
+                crate::spans::sloppy_freqs(span, &mut leaf)?
+            };
+            let Some(&(_, freq)) = freqs.iter().find(|(d, _)| *d == doc) else {
+                return Ok(Explanation::no_match("no matching term", vec![]));
+            };
+            match scorers.get(&crate::search::span_key(span, boost)).and_then(Option::as_ref) {
+                Some(scorer) => {
+                    let norm = match span.weight_field() {
+                        Some(field) => norm(seg, field, doc)?,
+                        None => 1,
+                    };
+                    let freq = Explanation::float(freq, format!("phraseFreq={}", java_float(freq)), vec![]);
+                    let score = scorer.explain(freq, norm);
+                    Ok(weight_explanation(q, doc, score, cx))
+                }
+                // a weight without terms: no sim scorer
+                None => {
+                    Ok(Explanation::float(0.0, format!("match {} in {doc} without score", query_string(q, "", cx.text)), vec![]))
+                }
+            }
+        }
+        // IntervalWeight.explain: the saturation function over the
+        // interval frequency
+        Query::Intervals { field, source } => {
+            let freqs = {
+                let mut leaf = crate::intervals::SegmentLeaf::new(seg);
+                crate::intervals::freqs_leaf(&mut leaf, field, source)?
+            };
+            let Some(&freq) = freqs.get(&doc) else {
+                return Ok(Explanation::no_match("no matching intervals", vec![]));
+            };
+            let text = query_string(q, "", cx.text);
+            Ok(Explanation::float(
+                crate::intervals::saturation(boost, freq),
+                "Saturation function on interval frequency, computed as w * S / (S + k) from:",
+                vec![
+                    Explanation::float(boost, "w, weight of this function", vec![]),
+                    Explanation::float(1.0, "k, pivot feature value that would give a score contribution equal to w/2", vec![]),
+                    Explanation::float(freq, format!("S, the sloppy frequency of the interval query {text}"), vec![]),
+                ],
+            ))
+        }
         Query::MultiTerm { .. } | Query::Custom(_) | Query::Rewrite(_) => {
             Err("explaining a query that was not rewritten".into())
         }
+    }
+}
+
+/// Weight.explain of a weight created without scores by the query itself
+/// (Query.createWeight with COMPLETE_NO_SCORES, not through the
+/// searcher): a boolean query's clauses are then all weighted as filters,
+/// through the query cache.
+fn explain_unscored(
+    seg: &mut SegmentHandle,
+    q: &Query,
+    scorers: &ScorerMap,
+    boost: f32,
+    at: LeafDoc,
+    cx: &ExplainContext,
+) -> Result<Explanation, BoxErr> {
+    match q {
+        Query::Bool { must, should, must_not, filter, minimum_should_match } => {
+            let clauses = (&must[..], &should[..], &must_not[..], &filter[..]);
+            bool_explanation(seg, q, clauses, *minimum_should_match, scorers, boost, at, cx, false)
+        }
+        Query::Boost { query, boost: b } => explain_unscored(seg, query, scorers, b * boost, at, cx),
+        _ => explain_in(seg, q, scorers, boost, at, cx),
     }
 }
 
@@ -435,7 +529,7 @@ impl Occur {
 }
 
 /// BooleanWeight.explain; the value of a match is the score the search
-/// gives the document.
+/// gives the document. `scores`: the weight was created with scores.
 #[allow(clippy::too_many_arguments)]
 fn bool_explanation(
     seg: &mut SegmentHandle,
@@ -446,12 +540,13 @@ fn bool_explanation(
     boost: f32,
     at: LeafDoc,
     cx: &ExplainContext,
+    scores: bool,
 ) -> Result<Explanation, BoxErr> {
     let mut subs = Vec::new();
     let mut failing_optionals = Vec::new();
     let (mut fail, mut match_count, mut should_match_count) = (false, 0, 0);
     for (occur, clause) in clauses(must, should, must_not, filter) {
-        let scoring = matches!(occur, Occur::Must | Occur::Should);
+        let scoring = scores && matches!(occur, Occur::Must | Occur::Should);
         let e = if !scoring && cx.query_cache {
             cached_explanation(seg, clause, scorers, boost, at, cx)?
         } else {
@@ -669,7 +764,8 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
         }
         Query::DocScores(_) => "DocAndScoreQuery".to_string(),
         Query::Intervals { field: f, source } => format!("{}{source}", prefix(f, field)),
-        Query::Span { .. } => "SpanQuery".to_string(),
+        // SpanQuery.toString (the field is always the default "" here)
+        Query::Span { query } => query.to_string(),
         Query::ToParentBlockJoin { child, .. } => {
             format!("ToParentBlockJoinQuery ({})", query_string(child, "", text))
         }

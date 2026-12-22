@@ -219,6 +219,17 @@ pub(crate) fn leaf_matches(
     terms: &[Vec<u8>],
     scorer: &Bm25Scorer,
 ) -> Result<BTreeMap<i32, f32>, BoxErr> {
+    Ok(leaf_freqs(seg, fields, terms)?.into_iter().map(|(doc, (freq, norm))| (doc, scorer.score(freq, norm))).collect())
+}
+
+/// Each document of the leaf holding a pair: its weighted frequency
+/// (CombinedFieldScorer.freq) and its combined norm
+/// (MultiNormsLeafSimScorer.getNormValue).
+pub(crate) fn leaf_freqs(
+    seg: &mut SegmentHandle,
+    fields: &[(String, f32)],
+    terms: &[Vec<u8>],
+) -> Result<BTreeMap<i32, (f32, i64)>, BoxErr> {
     let mut freqs: BTreeMap<i32, f32> = BTreeMap::new();
     for (field, weight) in fields {
         let states: Vec<_> = match seg.field_data(field)? {
@@ -255,7 +266,7 @@ pub(crate) fn leaf_matches(
             }
             int_to_byte4(java_round(norm_value))
         };
-        out.insert(doc, scorer.score(freq, norm));
+        out.insert(doc, (freq, norm));
     }
     Ok(out)
 }

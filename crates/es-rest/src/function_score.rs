@@ -13,7 +13,8 @@
 //     ExponentialDecayFunctionBuilder}.java
 //   common/lucene/search/function/{FunctionScoreQuery,CombineFunction,
 //     ScoreFunction,WeightFactorFunction,FieldValueFactorFunction,
-//     RandomScoreFunction,ScriptScoreFunction,MinScoreScorer}.java
+//     RandomScoreFunction,ScriptScoreFunction,MinScoreScorer}.java (scoring;
+//     CustomBoostFactorWeight.explain, explainScore, CombineFunction.explain)
 //   search/MultiValueMode.java (fromString, pick of sorted doubles)
 //   index/fielddata/FieldData.java (toString: a numeric field's values as
 //     sorted strings)
@@ -55,10 +56,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use core_codec_lucene::explain::Explanation;
 use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::reader::{BoxErr, SegmentHandle};
 use core_codec_lucene::search::{Query, ScoreFunction as EngineFunction, ScoreFunctionRef};
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
+use es_data::java_fmt::java_double;
 use es_index::errors::EsException;
 use serde_json::Value;
 
@@ -85,6 +88,18 @@ enum ScoreMode {
 }
 
 impl ScoreMode {
+    /// ScoreMode.toString lower-cased, as the explanation prints it
+    fn text(self) -> &'static str {
+        match self {
+            ScoreMode::First => "first",
+            ScoreMode::Avg => "avg",
+            ScoreMode::Max => "max",
+            ScoreMode::Sum => "sum",
+            ScoreMode::Min => "min",
+            ScoreMode::Multiply => "multiply",
+        }
+    }
+
     /// ScoreMode.fromString: valueOf of the upper-cased text
     fn from_text(text: &str) -> Result<ScoreMode, DslError> {
         let upper = text.to_uppercase();
@@ -134,6 +149,22 @@ impl Combine {
                 ))
             }
         })
+    }
+
+    /// CombineFunction.explain: the query's and the function's
+    /// explanations combined, the function's capped at max_boost
+    fn explain(self, query: Explanation, func: Explanation, max_boost: f32) -> Explanation {
+        let (q, f) = (query.value.float_value(), func.value.float_value());
+        let capped = java_min(f as f64, max_boost as f64) as f32;
+        let min_of = Explanation::float(capped, "min of:", vec![func, Explanation::float(max_boost, "maxBoost", vec![])]);
+        match self {
+            Combine::Multiply => Explanation::float(q * capped, "function score, product of:", vec![query, min_of]),
+            Combine::Replace => min_of,
+            Combine::Sum => Explanation::float(capped + q, "sum of", vec![query, min_of]),
+            Combine::Avg => Explanation::float(((capped + q) as f64 / 2.0) as f32, "avg of", vec![query, min_of]),
+            Combine::Min => Explanation::float(java_min(capped as f64, q as f64) as f32, "min of", vec![query, min_of]),
+            Combine::Max => Explanation::float(java_max(capped as f64, q as f64) as f32, "max of:", vec![query, min_of]),
+        }
     }
 
     /// CombineFunction.combine
@@ -214,6 +245,22 @@ impl Modifier {
         })
     }
 
+    /// Modifier.toString: the name lower-cased
+    fn text(self) -> &'static str {
+        match self {
+            Modifier::None => "none",
+            Modifier::Log => "log",
+            Modifier::Log1p => "log1p",
+            Modifier::Log2p => "log2p",
+            Modifier::Ln => "ln",
+            Modifier::Ln1p => "ln1p",
+            Modifier::Ln2p => "ln2p",
+            Modifier::Square => "square",
+            Modifier::Sqrt => "sqrt",
+            Modifier::Reciprocal => "reciprocal",
+        }
+    }
+
     fn apply(self, n: f64) -> f64 {
         match self {
             Modifier::None => n,
@@ -242,6 +289,17 @@ enum MultiValueMode {
 }
 
 impl MultiValueMode {
+    /// MultiValueMode.name()
+    fn name(self) -> &'static str {
+        match self {
+            MultiValueMode::Sum => "SUM",
+            MultiValueMode::Avg => "AVG",
+            MultiValueMode::Median => "MEDIAN",
+            MultiValueMode::Min => "MIN",
+            MultiValueMode::Max => "MAX",
+        }
+    }
+
     /// MultiValueMode.fromString
     fn from_text(text: &str) -> Result<MultiValueMode, DslError> {
         Ok(match text.to_uppercase().as_str() {
@@ -298,6 +356,17 @@ impl Curve {
             Curve::Linear => java_max(0.0, (scale - value) / scale),
             Curve::Exp => (scale * value).exp(),
         }
+    }
+
+    /// DecayFunction.explainFunction: the curve over the distance's text
+    fn explain(self, distance_text: &str, value: f64, scale: f64) -> Explanation {
+        let (scale_text, negated) = (java_double(scale), java_double(-1.0 * scale));
+        let desc = match self {
+            Curve::Gauss => format!("exp(-0.5*pow({distance_text},2.0)/{negated})"),
+            Curve::Linear => format!("max(0.0, (({scale_text} - {distance_text})/{scale_text})"),
+            Curve::Exp => format!("exp(- {distance_text} * {negated})"),
+        };
+        Explanation::float(self.evaluate(value, scale) as f32, desc, vec![])
     }
 
     fn name(self) -> &'static str {
@@ -490,7 +559,16 @@ impl FunctionScore {
     /// One function's score of a document (LeafScoreFunction.score), its
     /// weight multiplied in.
     fn score(&self, f: &Scored, values: &LeafValues, doc: i32, sub_score: f32) -> Result<f64, BoxErr> {
-        let raw = match &f.function {
+        let raw = self.raw_score(f, values, doc, sub_score)?;
+        Ok(match f.weight {
+            Some(w) => raw * w as f64,
+            None => raw,
+        })
+    }
+
+    /// One function's score of a document without its weight.
+    fn raw_score(&self, f: &Scored, values: &LeafValues, doc: i32, sub_score: f32) -> Result<f64, BoxErr> {
+        Ok(match &f.function {
             Function::One => 1.0,
             Function::Random { salt, source, seed } => {
                 let salted = core_codec_lucene::bit_mixer::mix32(*seed ^ *salt);
@@ -533,22 +611,7 @@ impl FunctionScore {
                 }
                 result
             }
-            Function::Decay { curve, origin, scale, offset, mode, .. } => {
-                // FieldData.replaceMissing(..., 0): a document without
-                // values is at distance 0
-                let distance = match values {
-                    LeafValues::Doubles(per_doc) => match per_doc.get(doc as usize) {
-                        Some(v) if !v.is_empty() => {
-                            let mut distances: Vec<f64> = v.iter().map(|x| java_max(0.0, (x - origin).abs() - offset)).collect();
-                            distances.sort_by(f64::total_cmp);
-                            mode.pick(&distances)
-                        }
-                        _ => 0.0,
-                    },
-                    _ => 0.0,
-                };
-                curve.evaluate(distance, *scale)
-            }
+            Function::Decay { curve, scale, .. } => curve.evaluate(decay_distance(&f.function, values, doc), *scale),
             Function::Script(_) => {
                 let LeafValues::Script(script) = values else { unreachable!("a script function's leaf") };
                 let result = script.execute(doc, sub_score)?;
@@ -560,10 +623,64 @@ impl FunctionScore {
                 }
                 result
             }
+        })
+    }
+
+    /// One function's explanation of its score of a document
+    /// (LeafScoreFunction.explainScore), a weight's product around it
+    /// (WeightFactorFunction).
+    fn explain_function(&self, f: &Scored, values: &LeafValues, doc: i32, sub: &Explanation) -> Result<Explanation, BoxErr> {
+        let raw = self.raw_score(f, values, doc, sub.value.float_value())? as f32;
+        let explanation = match &f.function {
+            Function::One => Explanation::float(1.0, "constant score 1.0 - no function provided", vec![]),
+            Function::Random { seed, source, .. } => {
+                let field = match source {
+                    RandomSource::Doc => "null",
+                    RandomSource::Numeric { field, .. } | RandomSource::Terms { field } => field.as_str(),
+                };
+                Explanation::float(raw, format!("random score function (seed: {seed}, field: {field})"), vec![])
+            }
+            Function::FieldValueFactor { field, factor, modifier, missing, .. } => {
+                let missing = missing.map(|m| format!("?:{}", java_double(m))).unwrap_or_default();
+                let desc = format!(
+                    "field value function: {}(doc['{field}'].value{missing} * factor={})",
+                    modifier.text(),
+                    es_data::java_fmt::java_float(*factor)
+                );
+                Explanation::float(raw, desc, vec![])
+            }
+            Function::Decay { curve, field, origin, scale, offset, mode, .. } => {
+                // NumericFieldDataScoreFunction.getDistanceString
+                let doc_values = match values {
+                    LeafValues::Doubles(per_doc) => per_doc.get(doc as usize).map(Vec::as_slice).unwrap_or_default(),
+                    _ => &[],
+                };
+                let mut text = format!("{}[", mode.name());
+                if doc_values.is_empty() {
+                    text.push_str("0.0");
+                }
+                let (origin, offset) = (java_double(*origin), java_double(*offset));
+                let parts: Vec<String> = doc_values
+                    .iter()
+                    .map(|v| format!("Math.max(Math.abs({}(=doc value) - {origin}(=origin))) - {offset}(=offset), 0)", java_double(*v)))
+                    .collect();
+                text.push_str(&parts.join(", "));
+                text.push(']');
+                let distance = decay_distance(&f.function, values, doc);
+                Explanation::float(raw, format!("Function for field {field}:"), vec![curve.explain(&text, distance, *scale)])
+            }
+            Function::Script(script) => {
+                let desc = format!("script score function, computed with script:\"{}\"", script.display());
+                Explanation::float(raw, desc, vec![Explanation::matched(sub.value, "_score: ", vec![sub.clone()])])
+            }
         };
         Ok(match f.weight {
-            Some(w) => raw * w as f64,
-            None => raw,
+            Some(w) => Explanation::float(
+                explanation.value.float_value() * w,
+                "product of:",
+                vec![explanation, Explanation::float(w, "weight", vec![])],
+            ),
+            None => explanation,
         })
     }
 
@@ -681,6 +798,20 @@ impl EngineFunction for FunctionScore {
         self.filters.clone()
     }
 
+    /// FunctionScoreQuery.createWeight: the wrapped query is weighted
+    /// without scores when the boost mode replaces its score and no
+    /// function reads it
+    /// createWeight without scores and without min_score: the wrapped
+    /// query's weight
+    fn unscored_is_wrapped(&self) -> bool {
+        self.min_score.is_none()
+    }
+
+    fn sub_query_scores(&self) -> bool {
+        self.combine != Combine::Replace
+            || self.functions.iter().any(|f| matches!(&f.function, Function::Script(s) if s.needs_score()))
+    }
+
     fn with_queries(&self, queries: Vec<Query>) -> ScoreFunctionRef {
         ScoreFunctionRef(Arc::new(FunctionScore { filters: queries, ..self.clone() }))
     }
@@ -718,17 +849,60 @@ impl EngineFunction for FunctionScore {
         Ok(out)
     }
 
+    /// CustomBoostFactorWeight.explain: the functions whose filters
+    /// match the document, combined by the score mode (a single function
+    /// without a filter alone), then with the query's score by the boost
+    /// mode; below min_score, no match.
     fn explain_doc(
         &self,
-        _seg: &mut SegmentHandle,
-        _doc: i32,
-        _inner: core_codec_lucene::explain::Explanation,
-        _query_docs: Vec<Vec<i32>>,
+        seg: &mut SegmentHandle,
+        doc: i32,
+        inner: Explanation,
+        query_docs: Vec<Vec<i32>>,
+        query_texts: Vec<String>,
         _boost: f32,
-    ) -> Result<core_codec_lucene::explain::Explanation, BoxErr> {
-        Err(Box::new(core_codec_lucene::weight_explain::ExplainUnsupported(
-            "explaining a [function_score] query is not supported yet".to_string(),
-        )))
+    ) -> Result<Explanation, BoxErr> {
+        let seg: &SegmentHandle = seg;
+        let mut explanation = inner;
+        if !self.functions.is_empty() {
+            let values = self.leaf_values(seg)?;
+            let in_filter = |f: usize, doc: i32| query_docs[f].binary_search(&doc).is_ok();
+            let single = self.functions.len() == 1 && self.functions[0].filter.is_none();
+            let mut explained = Vec::new();
+            for (i, f) in self.functions.iter().enumerate() {
+                if f.filter.is_some_and(|filter| !in_filter(filter, doc)) {
+                    continue;
+                }
+                let e = self.explain_function(f, &values[i], doc, &explanation)?;
+                // FilterScoreFunction
+                explained.push(match f.filter {
+                    Some(filter) => Explanation::float(
+                        e.value.float_value(),
+                        "function score, product of:",
+                        vec![Explanation::float(1.0, format!("match filter: {}", query_texts[filter]), vec![]), e],
+                    ),
+                    None => e,
+                });
+            }
+            let factor = if explained.is_empty() {
+                Explanation::float(1.0, "No function matched", vec![])
+            } else if single && explained.len() == 1 {
+                explained.pop().expect("one explanation")
+            } else {
+                let score = self.factor(&values, &in_filter, doc, explanation.value.float_value())?;
+                Explanation::float(score as f32, format!("function score, score mode [{}]", self.score_mode.text()), explained)
+            };
+            explanation = self.combine.explain(explanation, factor, self.max_boost);
+        }
+        if let Some(min) = self.min_score.filter(|m| *m > explanation.value.float_value()) {
+            let desc = format!(
+                "Score value is too low, expected at least {} but got {}",
+                es_data::java_fmt::java_float(min),
+                explanation.value.java_string()
+            );
+            explanation = Explanation::no_match(desc, vec![explanation]);
+        }
+        Ok(explanation)
     }
 
     /// FunctionScoreQuery.toString: the functions' own toString is not
@@ -743,6 +917,25 @@ impl EngineFunction for FunctionScore {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+/// A decay function's distance of a document: its values' distances to
+/// the origin less the offset, picked by the mode;
+/// FieldData.replaceMissing(..., 0): a document without values is at
+/// distance 0.
+fn decay_distance(function: &Function, values: &LeafValues, doc: i32) -> f64 {
+    let Function::Decay { origin, offset, mode, .. } = function else { return 0.0 };
+    match values {
+        LeafValues::Doubles(per_doc) => match per_doc.get(doc as usize) {
+            Some(v) if !v.is_empty() => {
+                let mut distances: Vec<f64> = v.iter().map(|x| java_max(0.0, (x - origin).abs() - offset)).collect();
+                distances.sort_by(f64::total_cmp);
+                mode.pick(&distances)
+            }
+            _ => 0.0,
+        },
+        _ => 0.0,
     }
 }
 
@@ -1377,6 +1570,34 @@ fn decay(curve: Curve, field: &str, params: &serde_json::Map<String, Value>, mod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combine_explains_as_it_scores() {
+        let q = || Explanation::float(2.0, "query", vec![]);
+        let f = || Explanation::float(10.0, "function", vec![]);
+        let e = Combine::Multiply.explain(q(), f(), 3.0);
+        assert_eq!((e.value.float_value(), e.description.as_str()), (6.0, "function score, product of:"));
+        assert_eq!(e.details[1].description, "min of:");
+        assert_eq!(e.details[1].details[1].description, "maxBoost");
+        let e = Combine::Replace.explain(q(), f(), 3.0);
+        assert_eq!((e.value.float_value(), e.description.as_str()), (3.0, "min of:"));
+        let e = Combine::Avg.explain(q(), f(), 3.0);
+        assert_eq!((e.value.float_value(), e.description.as_str()), (2.5, "avg of"));
+        let e = Combine::Max.explain(q(), f(), 3.0);
+        assert_eq!((e.value.float_value(), e.description.as_str()), (3.0, "max of:"));
+    }
+
+    #[test]
+    fn decay_curves_explain_their_formula() {
+        let e = Curve::Linear.explain("MIN[0.0]", 0.0, 2.0);
+        assert_eq!((e.value.float_value(), e.description.as_str()), (1.0, "max(0.0, ((2.0 - MIN[0.0])/2.0)"));
+        let e = Curve::Exp.explain("MIN[0.0]", 0.0, -0.5);
+        assert_eq!(e.description, "exp(- MIN[0.0] * 0.5)");
+        let e = Curve::Gauss.explain("MAX[0.0]", 0.0, -1.5);
+        assert_eq!(e.description, "exp(-0.5*pow(MAX[0.0],2.0)/1.5)");
+        assert_eq!(ScoreMode::Multiply.text(), "multiply");
+        assert_eq!(Modifier::Log1p.text(), "log1p");
+    }
 
     #[test]
     fn combine_caps_the_function_score() {

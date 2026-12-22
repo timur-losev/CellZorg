@@ -319,6 +319,11 @@ impl PartialEq for ScoreScript {
 }
 
 impl ScoreScript {
+    /// The Script as Script.toString prints it
+    pub(crate) fn display(&self) -> &str {
+        &self.display
+    }
+
     /// ScoreScript.LeafFactory.needs_score: whether the script reads
     /// `_score` (the score context's second global)
     pub(crate) fn needs_score(&self) -> bool {
@@ -481,6 +486,12 @@ impl EngineFunction for ScriptScore {
         true
     }
 
+    /// ScriptScoreQuery.createWeight without scores and without
+    /// min_score: the wrapped query's weight
+    fn unscored_is_wrapped(&self) -> bool {
+        self.min_score.is_none()
+    }
+
     fn score_leaf(
         &self,
         seg: &mut SegmentHandle,
@@ -515,6 +526,7 @@ impl EngineFunction for ScriptScore {
         doc: i32,
         inner: Explanation,
         _query_docs: Vec<Vec<i32>>,
+        _query_texts: Vec<String>,
         boost: f32,
     ) -> Result<Explanation, BoxErr> {
         let mut explanation = self.script.explain_score(seg, doc, inner)?;

@@ -420,6 +420,20 @@ pub trait ScoreFunction: std::fmt::Debug + Send + Sync {
         false
     }
 
+    /// Whether the wrapped query is weighted with scores; without, a
+    /// boolean query weights its clauses as filters (which an
+    /// explanation shows).
+    fn sub_query_scores(&self) -> bool {
+        true
+    }
+
+    /// Whether the query weighted without scores is its wrapped query's
+    /// weight (FunctionScoreQuery and ScriptScoreQuery without a minimum
+    /// score): a cached filter then describes itself as that query.
+    fn unscored_is_wrapped(&self) -> bool {
+        false
+    }
+
     /// One leaf's scores: the wrapped query's matches with their scores
     /// (deleted documents included) and the documents of each of
     /// `queries`, giving each match its score; a match left out does not
@@ -435,13 +449,15 @@ pub trait ScoreFunction: std::fmt::Debug + Send + Sync {
 
     /// Weight.explain of a document the wrapped query matches: `inner`
     /// is the wrapped query's explanation of it, `query_docs` and `boost`
-    /// as `score_leaf` is given them. An error fails the request.
+    /// as `score_leaf` is given them, `query_texts` the Query.toString of
+    /// each of `queries`. An error fails the request.
     fn explain_doc(
         &self,
         seg: &mut crate::reader::SegmentHandle,
         doc: i32,
         inner: crate::explain::Explanation,
         query_docs: Vec<Vec<i32>>,
+        query_texts: Vec<String>,
         boost: f32,
     ) -> Result<crate::explain::Explanation, BoxErr>;
 
