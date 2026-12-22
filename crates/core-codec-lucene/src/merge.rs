@@ -391,6 +391,43 @@ fn sort_doc_maps(inputs: &mut [MergeInput], sort: &[SortField]) -> Result<Option
     let mut keys: Vec<Vec<Vec<i64>>> = vec![Vec::new(); inputs.len()];
     for field in sort {
         let name = field.field();
+        if matches!(field, SortField::Binary { .. }) {
+            // BinarySorter.getComparableValues: each reader's keys from its
+            // binary doc values (and the subclass's companion), compared
+            // across readers in unsigned byte order
+            let companion = field.binary_companion();
+            let mut per_reader: Vec<Vec<Option<Vec<u8>>>> = Vec::with_capacity(inputs.len());
+            for input in inputs.iter_mut() {
+                let max_doc = input.seg.max_doc as usize;
+                let mut doc_keys = vec![None; max_doc];
+                match input.seg.field(name).map(|f| f.doc_values) {
+                    None | Some(DocValuesType::None) => {}
+                    Some(t) if !field.doc_values_types().contains(&t.name()) => {
+                        return Err(field.unexpected_doc_values(t.name()).into())
+                    }
+                    Some(_) => {
+                        let blobs = input.seg.binary_dv_by_doc(name)?.unwrap_or_default();
+                        let counts = match &companion {
+                            Some(c) if input.seg.field(c).is_some_and(|f| f.doc_values != DocValuesType::None) => {
+                                Some(input.seg.numeric_dv_by_doc(c)?.unwrap_or_default())
+                            }
+                            _ => None,
+                        };
+                        for (doc, blob) in blobs.iter().enumerate() {
+                            let Some(blob) = blob else { continue };
+                            let count =
+                                counts.as_ref().map(|c| c.get(doc).and_then(|v| v.first().copied()).unwrap_or(0));
+                            doc_keys[doc] = field.binary_key(blob, count)?;
+                        }
+                    }
+                }
+                per_reader.push(doc_keys);
+            }
+            for (r, ranks) in field.binary_ranks(&per_reader).into_iter().enumerate() {
+                keys[r].push(ranks);
+            }
+            continue;
+        }
         // per reader: the values of each document (numbers, or segment
         // ordinals with the segment's dictionary)
         let mut per_reader: Vec<Vec<Vec<i64>>> = Vec::with_capacity(inputs.len());

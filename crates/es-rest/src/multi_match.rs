@@ -25,7 +25,9 @@
 // (BlendedTermQuery, blended_term_query.rs).
 //
 // No field given: the index's default fields (index.query.default_field,
-// `*`, the only value here: the setting is refused at index creation).
+// `*`, the only value here: the setting is refused at index creation),
+// which a strictly columnar index expands to its fields with terms or
+// points (SearchExecutionContext.defaultFields); lenient either way.
 // A pattern (any field holding `*`) reaches only the fields that search
 // text and that this shard's segments hold (the field infos of its
 // leaves: SearchExecutionContext.fieldExistsInIndex): such a query is
@@ -333,10 +335,10 @@ pub(crate) fn multi_match_query(body: &Value, types: &FieldTypes) -> Result<(Que
 
 impl MultiMatch {
     /// The fields and patterns the query searches: those given, else the
-    /// default fields (parseFieldsAndWeights of `*`).
-    fn fields_or_default(&self) -> BTreeMap<String, f32> {
+    /// default fields (parseFieldsAndWeights of defaultFields()).
+    fn fields_or_default(&self, types: &FieldTypes) -> BTreeMap<String, f32> {
         if self.fields.is_empty() {
-            BTreeMap::from([("*".to_string(), 1.0)])
+            types.default_fields().into_iter().collect()
         } else {
             self.fields.clone()
         }
@@ -348,7 +350,7 @@ impl MultiMatch {
     fn to_query(&self, types: &FieldTypes) -> Result<Query, DslError> {
         named_analyzer(NAME, &self.analyzer, types)?;
         self.parser().map_err(to_query_failure)?;
-        if self.fields_or_default().keys().any(|f| crate::glob::is_simple_match_pattern(f)) {
+        if self.fields_or_default(types).keys().any(|f| crate::glob::is_simple_match_pattern(f)) {
             let FieldTypes::Mapping(kinds) = types;
             return Ok(Query::Custom(CustomQuery(Arc::new(DeferredMultiMatch {
                 query: self.clone(),
@@ -362,7 +364,8 @@ impl MultiMatch {
     /// fields are (or default to) every field and lenient is not given.
     fn parser(&self) -> Result<MatchQueryParser, DslError> {
         let rewrite = fuzzy_rewrite_method(&self.fuzzy_rewrite)?;
-        let all_fields = self.fields_or_default().contains_key("*");
+        // no fields: hasAllFieldsWildcardDefaultField, true here
+        let all_fields = self.fields.is_empty() || self.fields.contains_key("*");
         Ok(MatchQueryParser {
             must: self.must,
             phrase_slop: self.slop,
@@ -387,7 +390,7 @@ impl MultiMatch {
     fn build(&self, types: &FieldTypes, in_index: &dyn Fn(&str) -> bool) -> Result<Query, DslError> {
         let named = named_analyzer(NAME, &self.analyzer, types)?;
         let parser = self.parser().map_err(to_query_failure)?;
-        let fields: Vec<(String, f32)> = self.fields_or_default().into_iter().collect();
+        let fields: Vec<(String, f32)> = self.fields_or_default(types).into_iter().collect();
         let resolved = resolve_mapping_fields(NAME, types, &fields, None, in_index).map_err(to_query_failure)?;
         let mm = MultiMatchQueryParser { parser, types, named: named.as_deref(), tie_breaker: self.tie_breaker };
         let q = mm.parse(self.kind, &resolved, &self.value, self.minimum_should_match.as_deref()).map_err(to_query_failure)?;

@@ -4,6 +4,7 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (pass-through aliases resolved to their source field)
+//   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java (defaultFields)
 //   server/src/main/java/org/elasticsearch/index/query/{BoolQueryBuilder,
 //   TermQueryBuilder,TermsQueryBuilder,MatchQueryBuilder,MatchPhraseQueryBuilder,
 //   RangeQueryBuilder,MatchAllQueryBuilder,MatchNoneQueryBuilder,
@@ -293,6 +294,10 @@ pub struct FieldMap {
     pub time_series: bool,
     /// ProvidedIdFieldMapper Mode.COLUMNAR: _id has binary doc values
     pub columnar_id: bool,
+    /// SearchExecutionContext.defaultFields in a strictly columnar index:
+    /// the all-fields wildcard index.query.default_field expanded to the
+    /// fields with terms or points
+    pub columnar_default_fields: Option<Vec<String>>,
     /// the index's analyzers (SearchExecutionContext.getIndexAnalyzers)
     pub analyzers: Arc<IndexAnalyzers>,
     /// a query is parsed only, not built against an index: every field,
@@ -450,6 +455,20 @@ impl FieldTypes<'_> {
     pub fn columnar_id(&self) -> bool {
         let FieldTypes::Mapping(m) = self;
         m.columnar_id
+    }
+
+    /// The default fields of a query that names none (parseFieldsAndWeights
+    /// of SearchExecutionContext.defaultFields): `*`, or in a strictly
+    /// columnar index the fields with terms or points. Either way the
+    /// setting is the all-fields wildcard
+    /// (hasAllFieldsWildcardDefaultField), which makes the query lenient
+    /// unless it says otherwise.
+    pub fn default_fields(&self) -> Vec<(String, f32)> {
+        let FieldTypes::Mapping(m) = self;
+        match &m.columnar_default_fields {
+            Some(fields) => fields.iter().map(|f| (f.clone(), 1.0)).collect(),
+            None => vec![("*".to_string(), 1.0)],
+        }
     }
 
     /// A metadata field type of this index: _tsid and _ts_routing_hash
@@ -696,6 +715,14 @@ fn mapped_indexed(def: &Value) -> bool {
 pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mapping) {
     fields.time_series = mapping.time_series.is_some();
     fields.columnar_id = mapping.columnar_id();
+    // SearchExecutionContext.defaultFields: the field mappers (no metadata
+    // ones) whose index type has a dense index (terms or points)
+    let indexed: Vec<String> = fields
+        .keys()
+        .filter(|path| mapping.lookup(path).is_some_and(|m| m.full_path == **path && mapping.indexes_terms_or_points(m)))
+        .cloned()
+        .collect();
+    fields.columnar_default_fields = mapping.mode.columnar.map(|_| indexed);
     fields.aliases = mapping.passthrough_aliases().into_iter().map(|(alias, f)| (alias, f.full_path.clone())).collect();
     for (path, f) in fields.iter_mut() {
         if let (FieldKind::Text, Some(m)) = (&f.kind, mapping.lookup(path)) {

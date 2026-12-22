@@ -503,8 +503,13 @@ impl QueryString {
                 let all = self.fields.iter().any(|(f, _)| crate::glob::is_match_all_pattern(f));
                 (None, resolved, if all { self.lenient.unwrap_or(true) } else { is_lenient })
             }
-            // context.defaultFields(): index.query.default_field, `*`
-            None => (Some("*"), all_fields(in_index), self.lenient.unwrap_or(true)),
+            // context.defaultFields(): index.query.default_field, `*`;
+            // in a strictly columnar index the fields it expands to,
+            // lenient as the wildcard is (hasAllFieldsWildcardDefaultField)
+            None => match types.default_fields() {
+                d if d.len() == 1 && d[0].0 == "*" => (Some("*"), all_fields(in_index), self.lenient.unwrap_or(true)),
+                d => (None, resolve_mapping_fields(NAME, types, &d, None, in_index), self.lenient.unwrap_or(true)),
+            },
         };
         let force_analyzer = named_analyzer(NAME, &self.analyzer, types)?;
         let force_quote_analyzer = match &self.quote_analyzer {

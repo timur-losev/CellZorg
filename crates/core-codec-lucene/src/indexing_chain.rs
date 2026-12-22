@@ -510,6 +510,21 @@ impl InvertedSegment {
                 let (ords, _) = fd.ordinals();
                 Ok(field.keys(max_doc, ords.iter(), false))
             }
+            // BinarySorter.getDocComparator: each document's key from its
+            // bytes (and its companion's value: the subclass advances the
+            // companion with nextDoc to the document)
+            _ if matches!(field, crate::index_sort::SortField::Binary { .. }) => {
+                let companion: Option<std::collections::HashMap<i32, i64>> = field
+                    .binary_companion()
+                    .and_then(|c| self.fields.iter().find(|f| f.name == c))
+                    .map(|c| c.dv_numbers.iter().filter_map(|(d, v)| v.first().map(|v| (d, *v))).collect());
+                let mut keys = vec![None; max_doc];
+                for (doc, blob) in &fd.dv_binary {
+                    let count = companion.as_ref().map(|c| c.get(doc).copied().unwrap_or(0));
+                    keys[*doc as usize] = field.binary_key(blob, count)?;
+                }
+                Ok(field.binary_ranks(&[keys]).pop().expect("one reader"))
+            }
             _ => Ok(field.keys(max_doc, fd.dv_numbers.iter(), false)),
         }
     }

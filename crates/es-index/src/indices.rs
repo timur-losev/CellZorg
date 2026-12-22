@@ -1920,6 +1920,12 @@ impl IndicesService {
             settings.mode_settings.iter().find(|(n, _)| n == crate::settings::INDEX_ROUTING_PATH).map(|(_, raw)| raw),
         );
         mapping.time_series = time_series_settings(&req.name, &given_setting, routing_paths)?;
+        // IdFieldMapper.PARSER: a time_series index's _id is not configurable
+        if mapping.time_series.is_some() && mapping.metadata.id_mode.is_some() {
+            return Err(mapping_exception(es_data::mapping::MappingError::parse(
+                "Failed to parse mapping: _id is not configurable if index mode is time_series",
+            )));
+        }
         mapping.field_limits = crate::settings::field_limits(&given_setting)?;
         mapping.param_defaults = crate::settings::param_defaults(&given_setting)?;
         mapping.mode = crate::settings::mode_defaults(&given_setting, &settings.index_sort)?;
@@ -2372,6 +2378,12 @@ impl IndicesService {
                 Mapping::parse_put_builders_into(body, &svc.mapping().analysis, Some(&svc.mapping()))
                     .map_err(mapping_exception)?;
             let incoming = &incoming;
+            // IdFieldMapper.PARSER: a time_series index's _id is not configurable
+            if svc.mapping().time_series.is_some() && incoming.metadata.id_mode.is_some() {
+                return Err(mapping_exception(es_data::mapping::MappingError::parse(
+                    "Failed to parse mapping: _id is not configurable if index mode is time_series",
+                )));
+            }
             // the update's _source mapper as built for the index
             let index_mode = crate::settings::settings_index_mode(&|k| meta.setting(k).map(str::to_string));
             crate::time_series::check_source_params(incoming.metadata.source.as_ref(), index_mode, svc.mapping().source.mode)?;

@@ -52,6 +52,11 @@ pub fn mapping_source(m: &Mapping) -> Value {
     if m.metadata.data_stream_timestamp_enabled() {
         body.insert("_data_stream_timestamp".into(), serde_json::json!({"enabled": true}));
     }
+    // MetadataFieldMapper.toXContent: `_id` when its mode is not the
+    // default
+    if m.id_mode() != m.default_id_mode() {
+        body.insert("_id".into(), serde_json::json!({"mode": m.id_mode().name()}));
+    }
     if m.metadata.routing_required() {
         body.insert("_routing".into(), serde_json::json!({"required": true}));
     }

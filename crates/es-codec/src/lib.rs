@@ -8,6 +8,7 @@
 // segment assembly (service fields, commit user data).
 
 pub mod bfloat16_vectors;
+pub mod binary_sort_field;
 pub mod bloom_filter;
 pub mod cluster_state;
 pub mod columnar_format;
@@ -49,6 +50,7 @@ pub fn register_formats() {
     core_codec_lucene::reader::register_dv_resolver(dv_resolver);
     core_codec_lucene::reader::register_dv_merge_state_resolver(es94_bloom_dv::dv_merge_state);
     tsdb_dv_reader::register();
+    binary_sort_field::register();
     zstd_stored_fields::register();
 }
 

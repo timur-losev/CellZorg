@@ -1009,6 +1009,27 @@ pub struct MetadataMappers {
     pub source: Option<SourceParams>,
     /// DataStreamTimestampFieldMapper `enabled`
     pub data_stream_timestamp: Option<bool>,
+    /// ProvidedIdFieldMapper `mode`, when `_id` gives it
+    pub id_mode: Option<IdMode>,
+}
+
+/// ProvidedIdFieldMapper.Mode: `_id` as a stored field with terms
+/// (document), or with terms and binary doc values and nothing stored
+/// (columnar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdMode {
+    Document,
+    Columnar,
+}
+
+impl IdMode {
+    /// Mode.toString
+    pub fn name(self) -> &'static str {
+        match self {
+            IdMode::Document => "document",
+            IdMode::Columnar => "columnar",
+        }
+    }
 }
 
 impl MetadataMappers {
@@ -1398,6 +1419,35 @@ fn parse_routing_params(params: &serde_json::Map<String, Value>, pending: &mut P
         }
     }
     Ok(required)
+}
+
+/// ProvidedIdFieldMapper.Builder's `mode` (restrictedEnumParam: null is
+/// the default), and IdFieldMapper.PARSER's refusal of the document mode
+/// in a strictly columnar index.
+fn parse_id_params(params: &serde_json::Map<String, Value>, pending: &Pending) -> Result<Option<IdMode>, MappingError> {
+    let mut mode = None;
+    for (name, v) in params {
+        match name.as_str() {
+            // set, to the default (a merge then compares it)
+            "mode" if v.is_null() => {
+                mode = Some(match pending.columnar {
+                    Some(c) if c.columnar_id_by_default => IdMode::Columnar,
+                    _ => IdMode::Document,
+                })
+            }
+            "mode" => {
+                mode = Some(match restricted(v, "mode", &["document", "columnar"])?.as_str() {
+                    "document" => IdMode::Document,
+                    _ => IdMode::Columnar,
+                })
+            }
+            _ => return Err(unknown_metadata_param(name, "_id")),
+        }
+    }
+    if let (Some(IdMode::Document), Some(c)) = (mode, pending.columnar) {
+        return Err(mpe(format!("_id does not support [mode=document] in a strictly columnar index mode [{}]", c.mode_name)));
+    }
+    Ok(mode)
 }
 
 /// SourceFieldMapper.Builder's parameters, and its build-time check of
@@ -1976,6 +2026,9 @@ impl Mapping {
                         }
                         m.metadata.data_stream_timestamp = enabled;
                     }
+                    // IdFieldMapper.PARSER over ProvidedIdFieldMapper.Builder
+                    // (the time_series refusal is the index's to make)
+                    "_id" => m.metadata.id_mode = parse_id_params(params, &pending)?,
                     // FixedTypeParser
                     "_doc_count" | "_ignored" | "_ignored_source" | "_index" | "_index_mode" | "_nested_path"
                     | "_seq_no" | "_tsid" | "_ts_routing_hash" | "_version" => {
@@ -2233,11 +2286,25 @@ impl Mapping {
     }
 
     /// ProvidedIdFieldMapper in Mode.COLUMNAR: `_id` indexed and in binary
-    /// doc values, not stored (the mode index.mapping
-    /// .use_columnar_id_mode_by_default gives; an explicit `_id` mapping is
-    /// refused as not supported yet).
+    /// doc values, not stored (the `_id` mapping's mode, else the one
+    /// index.mapping.use_columnar_id_mode_by_default gives).
     pub fn columnar_id(&self) -> bool {
-        self.mode.columnar.is_some_and(|c| c.columnar_id_by_default)
+        self.id_mode() == IdMode::Columnar
+    }
+
+    /// The `_id` mapper's mode: the mapping's, else its default.
+    pub fn id_mode(&self) -> IdMode {
+        self.metadata.id_mode.unwrap_or(self.default_id_mode())
+    }
+
+    /// ProvidedIdFieldMapper.Builder's default mode
+    /// (IndexSettings.isUseColumnarIdByDefault).
+    pub fn default_id_mode(&self) -> IdMode {
+        if self.mode.columnar.is_some_and(|c| c.columnar_id_by_default) {
+            IdMode::Columnar
+        } else {
+            IdMode::Document
+        }
     }
 
     /// MapperService.getEagerGlobalOrdinalsFields: the mapped fields,

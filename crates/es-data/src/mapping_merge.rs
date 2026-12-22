@@ -682,7 +682,8 @@ impl Mapping {
         // the metadata mappers the update configures, in the order their
         // builders are registered (the _source parameters accepted are its
         // defaults, which merge to nothing)
-        merge_metadata(&mut merged.metadata, &incoming.metadata)?;
+        let default_id_mode = merged.default_id_mode();
+        merge_metadata(&mut merged.metadata, &incoming.metadata, default_id_mode)?;
         if incoming.meta.is_some() {
             merged.meta = incoming.meta.clone();
         }
@@ -720,8 +721,13 @@ impl Mapping {
 
 /// MappingBuilder.mergeWith over the metadata mappers an update configures:
 /// RoutingFieldMapper `required` (not updateable), then
-/// DataStreamTimestampFieldMapper `enabled` (false may become true).
-fn merge_metadata(existing: &mut crate::mapping::MetadataMappers, incoming: &crate::mapping::MetadataMappers) -> Result<(), MergeError> {
+/// DataStreamTimestampFieldMapper `enabled` (false may become true), then
+/// ProvidedIdFieldMapper `mode` (not updateable).
+fn merge_metadata(
+    existing: &mut crate::mapping::MetadataMappers,
+    incoming: &crate::mapping::MetadataMappers,
+    default_id_mode: crate::mapping::IdMode,
+) -> Result<(), MergeError> {
     let conflict = |mapper: &str, param: &str, from: bool, to: bool| {
         MergeError::IllegalArgument(format!(
             "Mapper for [{mapper}] conflicts with existing mapper:\n\tCannot update parameter [{param}] from [{from}] to [{to}]"
@@ -740,6 +746,17 @@ fn merge_metadata(existing: &mut crate::mapping::MetadataMappers, incoming: &cra
             return Err(conflict("_data_stream_timestamp", "enabled", from, enabled));
         }
         existing.data_stream_timestamp = Some(enabled);
+    }
+    if let Some(to) = incoming.id_mode {
+        let from = existing.id_mode.unwrap_or(default_id_mode);
+        if from != to {
+            return Err(MergeError::IllegalArgument(format!(
+                "Mapper for [_id] conflicts with existing mapper:\n\tCannot update parameter [mode] from [{}] to [{}]",
+                from.name(),
+                to.name()
+            )));
+        }
+        existing.id_mode = Some(to);
     }
     Ok(())
 }
@@ -764,6 +781,29 @@ mod tests {
             Err(MergeError::IllegalArgument(m)) => m,
             other => panic!("expected an IllegalArgumentException, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_id_mode_parses_serializes_and_is_not_updateable() {
+        let columnar = json!({"_id": {"mode": "columnar"}, "properties": {"v": {"type": "long"}}});
+        assert!(mapping(columnar.clone()).columnar_id());
+        assert_eq!(
+            merged(columnar.clone(), json!({"properties": {"w": {"type": "long"}}})).unwrap(),
+            r#"{"_doc":{"_id":{"mode":"columnar"},"properties":{"v":{"type":"long"},"w":{"type":"long"}}}}"#
+        );
+        // the default mode is not serialized
+        assert_eq!(merged(json!({"_id": {"mode": "document"}}), json!({})).unwrap(), r#"{"_doc":{}}"#);
+        assert_eq!(
+            iae(columnar, json!({"_id": {"mode": "document"}})),
+            "Mapper for [_id] conflicts with existing mapper:\n\tCannot update parameter [mode] from [columnar] to [document]"
+        );
+        let e = Mapping::parse_put(&json!({"_id": {"mode": "Columnar"}})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Unknown value [Columnar] for field [mode] - accepted values are [document, columnar]");
+        let e = Mapping::parse_put(&json!({"_id": {"x": 1}})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: unknown parameter [x] on metadata field [_id]");
+        assert!(!mapping(json!({"_id": {"mode": null}})).columnar_id());
+        // null sets the parameter, to its default
+        assert!(iae(json!({"_id": {"mode": "columnar"}}), json!({"_id": {"mode": null}})).contains("from [columnar] to [document]"));
     }
 
     #[test]

@@ -12,6 +12,8 @@
 //   server/src/main/java/org/elasticsearch/index/fielddata/fieldcomparator/LongValuesComparatorSource.java (missingObject)
 //   server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedSetOrdinalsIndexFieldData.java
 //   server/src/main/java/org/elasticsearch/index/fielddata/plain/SortedOrdinalsIndexFieldData.java (sortField)
+//   server/src/main/java/org/elasticsearch/index/fielddata/plain/BytesBinaryIndexFieldData.java (indexSort)
+//   server/src/main/java/org/elasticsearch/index/mapper/IpFieldMapper.java (IpFieldType.binaryFormat)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (fielddataBuilder)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentMapper.java (validate: nested)
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java (setParentField)
@@ -23,7 +25,9 @@
 // (alias, runtime, scaled_float, ...) never arise: such mappings are
 // refused before the sort is built.
 
-use core_codec_lucene::index_sort::{NumericMissing, NumericSelector, NumericType, PlainKind, SetSelector, SortField, StringMissing};
+use core_codec_lucene::index_sort::{
+    BinarySubclass, NumericMissing, NumericSelector, NumericType, PlainKind, SetSelector, SortField, StringMissing,
+};
 use es_data::mapping::{FloatType, LeafKind, Mapping, NumberType};
 
 use crate::errors::EsException;
@@ -382,6 +386,31 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
                 return Err(EsException::not_supported(format!(
                     "sorting an index on field [{field}] of type [flattened] without [index] is not supported yet"
                 )))
+            }
+            // BytesBinaryIndexFieldData.indexSort (sortFieldForFormat):
+            // the binary doc values of a strictly columnar index's keyword
+            // and ip fields, the raw bytes a plain BinarySortField when
+            // the framing holds one value alone
+            LeafKind::Keyword { .. } | LeafKind::Ip { .. } if ft.columnar_string().or(ft.binary_ip()).is_some() => {
+                use es_codec::binary_sort_field::{params, BinaryDocValuesFormat, PROVIDER_NAME};
+                let format = match (ft.columnar_string(), ft.binary_ip()) {
+                    (Some(true), _) => BinaryDocValuesFormat::Plain,
+                    (Some(false), _) => BinaryDocValuesFormat::ColumnarPayload,
+                    // IpFieldType.binaryFormat: array order with the
+                    // columnar offsets of a multi-valued field
+                    (_, Some(false)) => BinaryDocValuesFormat::ArrayOrderInlineNull,
+                    _ => BinaryDocValuesFormat::SeparateCount,
+                };
+                let subclass = (format != BinaryDocValuesFormat::Plain).then(|| BinarySubclass {
+                    provider: PROVIDER_NAME.to_string(),
+                    params: params(s.max, format),
+                });
+                SortField::Binary {
+                    field: field.to_string(),
+                    reverse: s.reverse,
+                    missing: Some(if !s.missing_first ^ s.reverse { StringMissing::Last } else { StringMissing::First }),
+                    subclass,
+                }
             }
             LeafKind::Keyword { .. } | LeafKind::Ip { .. } | LeafKind::Flattened(_) => SortField::SortedSet {
                 field: field.to_string(),

@@ -442,9 +442,9 @@ impl SimpleQueryString {
 
     /// The fields given, else the default fields (parseFieldsAndWeights
     /// of index.query.default_field, `*`).
-    fn fields_or_default(&self) -> Vec<(String, f32)> {
+    fn fields_or_default(&self, types: &FieldTypes) -> Vec<(String, f32)> {
         if self.fields.is_empty() {
-            vec![("*".to_string(), 1.0)]
+            types.default_fields()
         } else {
             self.fields.clone()
         }
@@ -453,7 +453,7 @@ impl SimpleQueryString {
     /// doToQuery; a pattern among the fields defers it to each shard's
     /// reader.
     fn to_query(&self, types: &FieldTypes) -> Result<Query, DslError> {
-        if self.fields_or_default().iter().any(|(f, _)| crate::glob::is_simple_match_pattern(f)) {
+        if self.fields_or_default(types).iter().any(|(f, _)| crate::glob::is_simple_match_pattern(f)) {
             let FieldTypes::Mapping(kinds) = types;
             return Ok(Query::Custom(CustomQuery(Arc::new(DeferredSimpleQueryString {
                 query: self.clone(),
@@ -472,7 +472,7 @@ impl SimpleQueryString {
     /// searched, the analyzer named, the string parsed, then the minimum
     /// should match.
     fn build_query(&self, types: &FieldTypes, in_index: &dyn Fn(&str) -> bool) -> Result<Query, DslError> {
-        let resolved = resolve_mapping_fields(NAME, types, &self.fields_or_default(), None, in_index)?;
+        let resolved = resolve_mapping_fields(NAME, types, &self.fields_or_default(types), None, in_index)?;
         let all_field = self.fields.is_empty() || self.fields.iter().any(|(f, _)| crate::glob::is_match_all_pattern(f));
         let lenient = self.lenient.unwrap_or(all_field);
         let named = named_analyzer(NAME, &self.analyzer, types)?;

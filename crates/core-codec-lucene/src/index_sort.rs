@@ -8,7 +8,8 @@
 //   search/SortedNumericSortField.java (Provider, serialize, getIndexSorter, toString)
 //   search/SortedSetSortField.java (Provider, serialize, getIndexSorter, toString)
 //   search/SortedNumericSelector.java, search/SortedSetSelector.java
-//   index/SortFieldProvider.java, index/IndexSorter.java (Int/Long/Float/Double/StringSorter)
+//   search/BinarySortField.java (Provider, serialize, comparator, getIndexSorter, toString)
+//   index/SortFieldProvider.java, index/IndexSorter.java (Int/Long/Float/Double/String/BinarySorter)
 //   index/Sorter.java (sort, sortAndLeaveUnpacked), index/MultiSorter.java
 //   index/IndexWriter.java (isCongruentSort)
 //
@@ -17,7 +18,10 @@
 // field's SortFieldProvider name, then the provider's serialization).
 // Elasticsearch sorts with SortedNumericSortField (numeric fields),
 // SortedSetSortField (keyword-like fields) and a plain STRING SortField
-// (the _tsid of a time_series index); those three providers are ported.
+// (the _tsid of a time_series index); those three providers are ported,
+// with BinarySortField (fields that keep their values in BINARY doc
+// values) and a registry for its subclasses' providers, which derive the
+// key from the bytes as the codec family defining them encodes them.
 //
 // A flush sorts the buffered documents (Sorter.sort): every sort field
 // gives each document a comparable key read from the buffer's doc values
@@ -39,6 +43,7 @@
 
 use std::cmp::Ordering;
 use std::fmt;
+use std::sync::RwLock;
 
 use crate::input::ByteSliceInput;
 use crate::numeric_points::{double_to_sortable_long, float_to_sortable_int};
@@ -162,18 +167,67 @@ pub enum SortField {
     SortedSet { field: String, reverse: bool, selector: SetSelector, missing: Option<StringMissing> },
     /// SortField over single-valued SORTED (STRING) or NUMERIC doc values
     Plain { field: String, kind: PlainKind, reverse: bool },
+    /// BinarySortField over BINARY doc values: the unsigned byte order of
+    /// each document's key, the bytes themselves or, for a subclass, what
+    /// its registered provider derives from them
+    Binary { field: String, reverse: bool, missing: Option<StringMissing>, subclass: Option<BinarySubclass> },
+}
+
+/// A BinarySortField subclass as a segment records it: the name of its
+/// SortFieldProvider and the ints that provider writes after the missing
+/// value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinarySubclass {
+    pub provider: String,
+    pub params: Vec<i32>,
+}
+
+/// The SortFieldProvider of a BinarySortField subclass, registered by the
+/// codec family that defines it (the provider SPI). Its serialization is
+/// BinarySortField's followed by `params` ints.
+#[derive(Clone, Copy)]
+pub struct BinarySortProvider {
+    pub name: &'static str,
+    /// how many ints follow the missing value
+    pub params: usize,
+    /// readSortField's checks of those ints (the message of the
+    /// CorruptIndexException it throws)
+    pub check: fn(&[i32]) -> std::result::Result<(), String>,
+    /// the NUMERIC doc values field getSortKeyDocValues reads beside the
+    /// field's binary values, if any
+    pub companion: fn(field: &str, params: &[i32]) -> Option<String>,
+    /// getSortKeyDocValues: a document's key from its bytes and its
+    /// companion value (None when the segment has no companion field);
+    /// None sorts the document as missing
+    pub key: fn(params: &[i32], blob: &[u8], companion: Option<i64>) -> std::result::Result<Option<Vec<u8>>, String>,
+}
+
+static BINARY_SORT_PROVIDERS: RwLock<Vec<BinarySortProvider>> = RwLock::new(Vec::new());
+
+/// Registers a BinarySortField subclass's provider (idempotent by name).
+pub fn register_binary_sort_provider(provider: BinarySortProvider) {
+    let mut providers = BINARY_SORT_PROVIDERS.write().unwrap_or_else(|e| e.into_inner());
+    if !providers.iter().any(|p| p.name == provider.name) {
+        providers.push(provider);
+    }
+}
+
+fn binary_sort_provider(name: &str) -> Option<BinarySortProvider> {
+    BINARY_SORT_PROVIDERS.read().unwrap_or_else(|e| e.into_inner()).iter().find(|p| p.name == name).copied()
 }
 
 const SORTED_NUMERIC_PROVIDER: &str = "SortedNumericSortField";
 const SORTED_SET_PROVIDER: &str = "SortedSetSortField";
 const PLAIN_PROVIDER: &str = "SortField";
+const BINARY_PROVIDER: &str = "BinarySortField";
 
 impl SortField {
     pub fn field(&self) -> &str {
         match self {
-            SortField::SortedNumeric { field, .. } | SortField::SortedSet { field, .. } | SortField::Plain { field, .. } => {
-                field
-            }
+            SortField::SortedNumeric { field, .. }
+            | SortField::SortedSet { field, .. }
+            | SortField::Plain { field, .. }
+            | SortField::Binary { field, .. } => field,
         }
     }
 
@@ -181,7 +235,8 @@ impl SortField {
         match self {
             SortField::SortedNumeric { reverse, .. }
             | SortField::SortedSet { reverse, .. }
-            | SortField::Plain { reverse, .. } => *reverse,
+            | SortField::Plain { reverse, .. }
+            | SortField::Binary { reverse, .. } => *reverse,
         }
     }
 
@@ -200,6 +255,7 @@ impl SortField {
             SortField::SortedSet { .. } => &["SORTED", "SORTED_SET"],
             SortField::Plain { kind: PlainKind::String(_), .. } => &["SORTED"],
             SortField::Plain { kind: PlainKind::Numeric(..), .. } => &["NUMERIC"],
+            SortField::Binary { .. } => &["BINARY"],
         }
     }
 
@@ -219,11 +275,13 @@ impl SortField {
     }
 
     /// IndexSorter.getProviderName
-    pub fn provider_name(&self) -> &'static str {
+    pub fn provider_name(&self) -> &str {
         match self {
             SortField::SortedNumeric { .. } => SORTED_NUMERIC_PROVIDER,
             SortField::SortedSet { .. } => SORTED_SET_PROVIDER,
             SortField::Plain { .. } => PLAIN_PROVIDER,
+            SortField::Binary { subclass: None, .. } => BINARY_PROVIDER,
+            SortField::Binary { subclass: Some(sub), .. } => &sub.provider,
         }
     }
 
@@ -273,6 +331,19 @@ impl SortField {
                         out.write_le_i32(1);
                         write_numeric_missing(out, m);
                     }
+                }
+            }
+            // BinarySortField.serialize, then a subclass's own ints
+            SortField::Binary { field, reverse, missing, subclass } => {
+                out.write_string(field);
+                out.write_le_i32(*reverse as i32);
+                out.write_le_i32(match missing {
+                    None => 0,
+                    Some(StringMissing::First) => 1,
+                    Some(StringMissing::Last) => 2,
+                });
+                for p in subclass.iter().flat_map(|s| &s.params) {
+                    out.write_le_i32(*p);
                 }
             }
         }
@@ -376,6 +447,29 @@ impl SortField {
                 let missing = if has_missing { Some(read_numeric_missing(input, numeric_type)?) } else { None };
                 Ok(SortField::Plain { field, kind: PlainKind::Numeric(numeric_type, missing), reverse })
             }
+            // BinarySortField.Provider.readSortField, and a registered
+            // subclass's provider
+            name if name == BINARY_PROVIDER || binary_sort_provider(name).is_some() => {
+                let field = input.read_string()?;
+                let reverse = input.read_le_i32()? == 1;
+                let missing = match input.read_le_i32()? {
+                    1 => Some(StringMissing::First),
+                    2 => Some(StringMissing::Last),
+                    _ => None,
+                };
+                let subclass = match binary_sort_provider(name) {
+                    Some(p) if name != BINARY_PROVIDER => {
+                        let mut params = Vec::with_capacity(p.params);
+                        for _ in 0..p.params {
+                            params.push(input.read_le_i32()?);
+                        }
+                        (p.check)(&params).map_err(|m| CorruptIndex::msg(input.position(), m))?;
+                        Some(BinarySubclass { provider: name.to_string(), params })
+                    }
+                    _ => None,
+                };
+                Ok(SortField::Binary { field, reverse, missing, subclass })
+            }
             // NamedSPILoader.lookup: the providers this port knows
             other => Err(CorruptIndex::msg(
                 input.position(),
@@ -473,7 +567,73 @@ impl SortField {
                 }
                 keys
             }
+            // binary keys are bytes, ranked by binary_ranks; a field
+            // without values leaves every document missing
+            SortField::Binary { .. } => {
+                debug_assert!(values.count() == 0, "binary sort keys come from binary_ranks");
+                vec![self.binary_missing_key(); max_doc]
+            }
         }
+    }
+
+    /// BinarySortField's comparator: a missing document sorts before every
+    /// key, after every one with STRING_LAST (reverse then flips both).
+    fn binary_missing_key(&self) -> i64 {
+        match self {
+            SortField::Binary { missing: Some(StringMissing::Last), .. } => i64::MAX,
+            _ => i64::MIN,
+        }
+    }
+
+    /// The NUMERIC doc values field a binary sort's getSortKeyDocValues
+    /// reads beside the field's own values (a subclass's companion).
+    pub fn binary_companion(&self) -> Option<String> {
+        match self {
+            SortField::Binary { field, subclass: Some(sub), .. } => {
+                binary_sort_provider(&sub.provider).and_then(|p| (p.companion)(field, &sub.params))
+            }
+            _ => None,
+        }
+    }
+
+    /// getSortKeyDocValues for one document of a binary sort: the bytes
+    /// of its field (BinarySortField), or the key a subclass derives from
+    /// them and its companion value (None when the segment has no
+    /// companion field). None: the document sorts as missing.
+    pub fn binary_key(&self, blob: &[u8], companion: Option<i64>) -> std::result::Result<Option<Vec<u8>>, String> {
+        match self {
+            SortField::Binary { subclass: None, .. } => Ok(Some(blob.to_vec())),
+            SortField::Binary { subclass: Some(sub), .. } => match binary_sort_provider(&sub.provider) {
+                Some(p) => (p.key)(&sub.params, blob, companion),
+                None => Err(format!(
+                    "An SPI class of type org.apache.lucene.index.SortFieldProvider with name '{}' does not exist",
+                    sub.provider
+                )),
+            },
+            _ => Err(format!("sort field {self} does not read binary doc values")),
+        }
+    }
+
+    /// IndexSorter.BinarySorter: the documents' keys (per reader, per
+    /// document; None for a document without one) as comparable numbers,
+    /// their ranks in the unsigned byte order of the keys of all readers
+    /// (equal keys, equal ranks), the missing documents first or last.
+    pub fn binary_ranks(&self, per_reader: &[Vec<Option<Vec<u8>>>]) -> Vec<Vec<i64>> {
+        let mut all: Vec<&Vec<u8>> = per_reader.iter().flatten().flatten().collect();
+        all.sort();
+        all.dedup();
+        let missing = self.binary_missing_key();
+        per_reader
+            .iter()
+            .map(|docs| {
+                docs.iter()
+                    .map(|k| match k {
+                        Some(k) => all.binary_search(&k).expect("key in the union") as i64,
+                        None => missing,
+                    })
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -587,6 +747,18 @@ impl fmt::Display for SortField {
                     PlainKind::String(Some(StringMissing::Last)) => f.write_str(" missingValue=SortField.STRING_LAST"),
                     PlainKind::Numeric(_, Some(m)) => fmt_numeric_missing(f, m),
                     _ => Ok(()),
+                }
+            }
+            // BinarySortField.toString (its subclasses keep it)
+            SortField::Binary { field, reverse, missing, .. } => {
+                write!(f, "<binary: \"{field}\">")?;
+                if *reverse {
+                    f.write_str("!")?;
+                }
+                match missing {
+                    Some(StringMissing::First) => f.write_str(" missingValue=SortField.STRING_FIRST"),
+                    Some(StringMissing::Last) => f.write_str(" missingValue=SortField.STRING_LAST"),
+                    None => Ok(()),
                 }
             }
         }
@@ -730,6 +902,50 @@ pub fn merge_doc_maps(reverse: &[bool], inputs: &[MergeSortInput]) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_sort_fields_serialize_rank_and_find_their_subclass() {
+        let plain = SortField::Binary {
+            field: "tag".into(),
+            reverse: true,
+            missing: Some(StringMissing::First),
+            subclass: None,
+        };
+        let mut out = Output::new();
+        plain.write(&mut out);
+        // BinarySortField.serialize: name, field, reverse, missing (1 first)
+        let mut expected = Output::new();
+        expected.write_string("BinarySortField");
+        expected.write_string("tag");
+        expected.write_le_i32(1);
+        expected.write_le_i32(1);
+        assert_eq!(out.buf, expected.buf);
+        assert_eq!(SortField::read(&mut ByteSliceInput::new(&out.buf)).unwrap(), plain);
+        assert_eq!(plain.to_string(), "<binary: \"tag\">! missingValue=SortField.STRING_FIRST");
+        assert_eq!(
+            plain.unexpected_doc_values("SORTED_SET").split(" (").nth(1),
+            Some("expected=BINARY). Re-index with correct docvalues type.")
+        );
+        // a subclass no codec registered cannot be read back
+        let sub = SortField::Binary {
+            field: "tag".into(),
+            reverse: false,
+            missing: None,
+            subclass: Some(BinarySubclass { provider: "NoSuchBinarySort".into(), params: vec![1] }),
+        };
+        let mut out = Output::new();
+        sub.write(&mut out);
+        assert!(SortField::read(&mut ByteSliceInput::new(&out.buf)).is_err());
+        // ranks across readers in unsigned byte order, missing last
+        let last =
+            SortField::Binary { field: "tag".into(), reverse: false, missing: Some(StringMissing::Last), subclass: None };
+        let ranks = last.binary_ranks(&[
+            vec![Some(b"b".to_vec()), None, Some(vec![0xC3])],
+            vec![Some(b"a".to_vec()), Some(b"b".to_vec())],
+        ]);
+        assert_eq!(ranks, vec![vec![1, i64::MAX, 2], vec![0, 1]]);
+        assert_eq!(last.binary_key(b"raw", None).unwrap(), Some(b"raw".to_vec()));
+    }
 
     #[test]
     fn sort_fields_round_trip_through_their_providers() {
