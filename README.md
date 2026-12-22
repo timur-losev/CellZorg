@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit ba0bd95 (YAML run 138), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, and text fields with doc values.*
+*Last updated 2026-12-22, at commit 5e1e25b (YAML run 139), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, and per-prefix `dynamic` and `enabled` in `prefix_properties`.*
 
-*Since then: per-prefix dynamic and disabled objects (`prefix_properties`) and the `dynamic_strings` settings in the columnar index modes; the `on_failure: ignore` failure column and keyword multi-fields there.*
+*Since then: the `on_failure: ignore` failure column and keyword multi-fields in the columnar index modes.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,952 of 2,595 (75.2%)**, run on 98e1929 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,971 of 2,595 (76.0%)**, run on 6a46ba7 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 231,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -156,6 +156,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | ip fields in the columnar index modes | 1921 (74.0%) |
 | 2026-12-22 | columnar index sorting and the `_id` mode | 1934 (74.5%) |
 | 2026-12-22 | text doc values and columnar text | 1952 (75.2%) |
+| 2026-12-22 | columnar prefix_properties and dynamic strings | 1971 (76.0%) |
 
 ## Milestones
 
