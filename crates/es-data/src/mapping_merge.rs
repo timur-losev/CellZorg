@@ -10,7 +10,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (merge, mergeBuilders, getBudget)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingBuilder.java (mergeWith: root, metadata, _meta)
 //   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java,
-//   DataStreamTimestampFieldMapper.java (their parameters' merge validators)
+//   DataStreamTimestampFieldMapper.java, ProvidedIdFieldMapper.java (their parameters' merge validators)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (Builder.merge)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java
 //     (Builder.mergeWith, merge, flattenBuildersIfNeeded, mergeChildMappers)

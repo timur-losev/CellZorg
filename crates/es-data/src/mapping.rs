@@ -35,6 +35,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java (Builder parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (Builder parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java (Builder)
+//   server/src/main/java/org/elasticsearch/index/mapper/IdFieldMapper.java (PARSER), ProvidedIdFieldMapper.java (Builder, Mode)
 //   (FieldMapper.java also: the non-columnar doc_values parameter; CopyTo and validate's copy_to checks;
 //   ObjectMapper.findParentMapper; FieldTypeLookup.getCopyToDestinationFields)
 //   server/src/main/java/org/elasticsearch/index/analysis/AnalysisRegistry.java (built-in analyzers)
