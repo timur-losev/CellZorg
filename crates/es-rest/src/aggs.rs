@@ -13,7 +13,8 @@
 //   aggregations/bucket/terms/TermsAggregator.java (BucketCountThresholds)
 //   aggregations/bucket/terms/SignificantTermsAggregatorFactory.java (matchNoDocs),
 //     aggregations/support/ValuesSource.java (WithOrdinals.globalMaxOrd)
-// and server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (TextFieldType.fielddataBuilder)
+// and server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (TextFieldType.fielddataBuilder),
+//   ProvidedIdFieldMapper.java (ColumnarIdFieldType.fielddataBuilder, WrappingIdFieldData)
 //   aggregations/{InternalAggregation,InternalAggregations,AggregatorsReducer,
 //     TopBucketBuilder}.java
 //   aggregations/metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,
