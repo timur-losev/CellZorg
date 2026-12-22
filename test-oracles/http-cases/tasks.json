@@ -1,0 +1,945 @@
+[
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&group_by=nodes",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&group_by=parents",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&detailed",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&detailed=false&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&human&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&human&detailed&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&nodes=_local",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&nodes=_all&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&nodes=_master&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&nodes=data:true&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&nodes=non_existent",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&nodes=non_existent&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&parent_task_id=unset&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&parent_task_id=&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&parent_task_id=foo:1",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&parent_task_id=foo:1&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&wait_for_completion=true&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&wait_for_completion&timeout=10s&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&timeout=1m&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists*&group_by=parents",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists*&group_by=parents&detailed",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists[n]&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/*,nope&group_by=parents",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=nope&group_by=none",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=nope",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=nope&group_by=parents",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&group_by=none",
+  "headers": {
+   "X-Opaque-Id": "zz-me"
+  },
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&group_by=none",
+  "headers": {
+   "X-elastic-product-origin": "kibana"
+  },
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&group_by=none",
+  "headers": {
+   "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+  },
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&group_by=none",
+  "headers": {
+   "traceparent": "00-short"
+  },
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&group_by=none",
+  "headers": [
+   [
+    "X-Opaque-Id",
+    "a"
+   ],
+   [
+    "X-Opaque-Id",
+    "b"
+   ]
+  ],
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=cluster:monitor/tasks/lists&group_by=none",
+  "headers": [
+   [
+    "X-Opaque-Id",
+    "a"
+   ],
+   [
+    "X-Opaque-Id",
+    "a"
+   ]
+  ],
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"nodes\":\\{\"[A-Za-z0-9_-]{22}\":\\{\"name\".*?\"tasks\":"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?group_by=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?group_by="
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?detailed=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?wait_for_completion=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?timeout=bad"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?parent_task_id=bad"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?parent_task_id=a:b:c"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?parent_task_id=a:"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks?actions=nope&group_by=x&bogus=1"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks"
+ },
+ {
+  "method": "DELETE",
+  "path": "/_tasks"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:1"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:1?wait_for_completion=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:1?timeout=5s"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:1?follow_relocations=false"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/bad"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:x"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/unset"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:1?wait_for_completion=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:1?timeout=bad"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:1?follow_relocations=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:1?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/foo:1?human"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&group_by=none"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&group_by=parents"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope*"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&nodes=_local"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&nodes=non_existent"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&parent_task_id=foo:1"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&wait_for_completion=true"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/zz:1/_cancel"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/zz:1/_cancel?group_by=none"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/zz:1/_cancel?nodes=x"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/zz:1/_cancel?actions=nope"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/bad/_cancel"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&group_by=x"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&wait_for_completion=x"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&parent_task_id=bad"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&bogus=1"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&detailed=true"
+ },
+ {
+  "method": "POST",
+  "path": "/_tasks/_cancel?actions=nope&timeout=1s"
+ },
+ {
+  "method": "GET",
+  "path": "/_tasks/_cancel?actions=nope"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&help",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&detailed",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&h=*",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&h=action,type,ip,version,x",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&h=ac,ty,i,v,x,desc&detailed",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&v&h=action,type,ip,version,x_opaque_id",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&v&h=action,type&s=action:desc",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&nodes=non_existent",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&nodes=_local&h=ac",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&parent_task_id=foo:1",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&h=ac&wait_for_completion=true",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&h=ac&timeout=5s",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&format=json&time=ms&h=ac,running_time",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists*&help&detailed",
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=cluster:monitor/tasks/lists&format=json&h=ac,x",
+  "headers": {
+   "X-Opaque-Id": "TestID"
+  },
+  "mask": [
+   "\"[A-Za-z0-9_-]{22}:\\d+\"",
+   "\"(node|parent_task_id)\":\"[^\"]*\"",
+   "\"id\":\\d+",
+   "\"start_time_in_millis\":\\d+",
+   "\"running_time_in_nanos\":\\d+",
+   "\"start_time\":\"[^\"]*\"",
+   "\"running_time\":\"[^\"]*\"",
+   "\"(task_id|ti|parent_task_id|pti|start_time|start|timestamp|ts|hms|hhmmss|running_time_ns|running_time|time|node_id|ni|node|n|port|po|id)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=nope&full_id=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=nope&group_by=none"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=nope&detailed=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=nope&parent_task_id=bad"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=nope&bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=nope&h=nope&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=nope&s=nope"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/tasks?actions=nope&timeout=bad"
+ }
+]

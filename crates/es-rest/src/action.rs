@@ -72,6 +72,8 @@ pub struct Node {
     pub pits: std::sync::Arc<crate::pit::PitRegistry>,
     /// the shard request cache (IndicesService's IndicesRequestCache)
     pub request_cache: Arc<es_index::request_cache::IndicesRequestCache>,
+    /// the node's task manager
+    pub tasks: Arc<crate::tasks::TaskManager>,
 }
 
 /// The node's request cache: 1% of the heap a node of this machine would
@@ -241,7 +243,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache() })
+        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {
@@ -314,7 +316,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices", "indices.clear_cache", "cat.fielddata",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
-    "cat.recovery", "cat.nodes", "indices.reload_search_analyzers", "msearch",
+    "cat.recovery", "cat.nodes", "tasks.list", "tasks.get", "tasks.cancel", "cat.tasks", "indices.reload_search_analyzers", "msearch",
     "open_point_in_time", "close_point_in_time", "cluster.allocation_explain", "health_report",
     "snapshot.create_repository", "snapshot.get_repository", "snapshot.delete_repository",
     "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete", "snapshot.get", "snapshot.create",
@@ -379,6 +381,9 @@ impl Node {
         // RestController.dispatchBadRequest answers a request whose headers
         // failed before any route is looked up
         let bad_request = r.bad_request.take();
+        // ActionModule.copyRequestHeadersToThreadContext: a single-valued
+        // header given twice with different values fails the request
+        let bad_request = bad_request.or_else(|| crate::tasks::task_headers(&r.headers).err());
         let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match bad_request {
             Some(bad) => error_response(&bad),
             None => match crate::router::route(&method, raw_path) {
@@ -410,6 +415,11 @@ impl Node {
         }
         if !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
             resp.headers.push(("content-type".to_string(), content_type));
+        }
+        // DefaultRestChannel.sendResponse: the request's X-Opaque-Id comes
+        // back first
+        if let Some(opaque) = r.header(crate::tasks::X_OPAQUE_ID) {
+            resp.headers.insert(0, (crate::tasks::X_OPAQUE_ID.to_string(), opaque.to_string()));
         }
         resp
     }
@@ -990,6 +1000,19 @@ impl Node {
                 bind(r, &[("index", index)]);
                 ("cat.recovery", Box::new(|r| crate::recovery::cat_recovery(self, r)))
             }
+            // RestListTasksAction, RestGetTaskAction, RestCancelTasksAction,
+            // RestTasksAction
+            ("GET", ["_tasks"]) => ("tasks.list", Box::new(|r| crate::tasks_api::list_tasks(self, r))),
+            ("POST", ["_tasks", "_cancel"]) => ("tasks.cancel", Box::new(|r| crate::tasks_api::cancel_tasks(self, r))),
+            ("POST", ["_tasks", task_id, "_cancel"]) => {
+                bind(r, &[("task_id", task_id)]);
+                ("tasks.cancel", Box::new(|r| crate::tasks_api::cancel_tasks(self, r)))
+            }
+            ("GET", ["_tasks", task_id]) => {
+                bind(r, &[("task_id", task_id)]);
+                ("tasks.get", Box::new(|r| crate::tasks_api::get_task(self, r)))
+            }
+            ("GET", ["_cat", "tasks"]) => ("cat.tasks", Box::new(|r| crate::tasks_api::cat_tasks(self, r))),
             ("GET", ["_cat", "nodes"]) => ("cat.nodes", Box::new(|r| crate::cat_nodes::cat_nodes(self, r))),
             ("GET", ["_cat", "master"]) => ("cat.master", Box::new(|r| crate::cat_cluster::master(self, r))),
             ("GET", ["_cat", "allocation"]) => {
@@ -1078,6 +1101,21 @@ impl Node {
         if r.media.rest_api_version.is_some_and(|v| v < crate::media_type::CURRENT_REST_API_VERSION) {
             return Err(EsException::not_supported("REST API compatibility with version 8 is not supported yet"));
         }
-        r.read_channel_params().and_then(|_| handler(r))
+        r.read_channel_params()?;
+        // TransportAction.execute: the action runs as a task of the node,
+        // the current task of this thread while it runs
+        let registered = match crate::task_actions::rest_action(api) {
+            Some((action, cancellable)) => Some(self.tasks.register(crate::tasks::NewTask {
+                kind: "transport",
+                action,
+                description: String::new(),
+                parent: crate::tasks::TaskId::empty(),
+                headers: crate::tasks::task_headers(&r.headers)?,
+                cancellable,
+            })),
+            None => None,
+        };
+        let _current = crate::tasks::enter(registered.as_ref().map(|g| g.task.clone()));
+        handler(r)
     }
 }

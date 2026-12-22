@@ -2063,7 +2063,13 @@ impl Node {
             let reader_key = reader.keep_alive.clone()?;
             Some((shard, mapping, reader_key, format!("{key}|{}", tr(t).alias_key)))
         };
+        // the search task: a shard's query phase starts only while it is
+        // not cancelled (SearchService checks the task before each phase)
+        let search_task = crate::tasks::current();
         let query_phase = |s: usize, t: usize, mut reader: IndexReader| -> Result<ShardResult, EsException> {
+            if let Some(task) = &search_task {
+                task.ensure_not_cancelled()?;
+            }
             let translated = tr(t);
             let kinds = &translated.kinds;
             let (query, named) = translated.shard_queries(&mut reader, &knn_hits, s, (slots[s], num_shards))?;
