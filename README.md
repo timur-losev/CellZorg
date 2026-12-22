@@ -23,7 +23,7 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 *Last updated 2026-12-22, at commit f7924b0 (YAML run 150), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields, the `columnar_stored` source mode, match_only_text doc values and flattened fields in the columnar, logsdb and time_series index modes, geo_point fields and nested objects under synthetic source, sparse_vector fields, `indices_boost`, the `diversify` retriever, `function_score` queries, exact knn searches on scalar-quantized vector fields, Painless score scripts in `script_score` queries and `function_score` functions, the script rescorer, the field API in score scripts, script fields, Painless constant folding and the compiler's control-flow checks, and runtime fields in mappings (defined, validated, stored, merged and listed by field capabilities, not evaluated yet).*
 
-*Since then: rollover over aliases (`_rollover` with its conditions, dry runs and the alias swap).*
+*Since then: rollover over aliases (`_rollover` with its conditions, dry runs and the alias swap); Lucene's `addIndexes` and hard deletes, groundwork for index split, shrink and clone.*
 
 | Measure | Value |
 |---|---|
