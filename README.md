@@ -21,13 +21,11 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit efe27e6 (YAML run 140), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column and keyword multi-fields.*
-
-*Since then: the `columnar_stored` source mode, and `_ignored_source` kept in binary doc values in indices with the time-series doc values format, as Elasticsearch 9.6 keeps it.*
+*Last updated 2026-12-22, at commit df6c2e7 (YAML run 141), with documents in the columnar and logsdb_columnar index modes, their keyword, ip and text columns queried, sorted, index-sorted, aggregated, collapsed and fetched as doc values, the `_id` mapping's mode, text fields with doc values, per-prefix `dynamic` and `enabled` in `prefix_properties`, the `on_failure: ignore` failure column, keyword multi-fields and the `columnar_stored` source mode.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,983 of 2,595 (76.4%)**, run on 60bd0c3 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,994 of 2,595 (76.8%)**, run on 9c8e0d8 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 231,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -158,6 +156,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | text doc values and columnar text | 1952 (75.2%) |
 | 2026-12-22 | columnar prefix_properties and dynamic strings | 1971 (76.0%) |
 | 2026-12-22 | the columnar failure column and keyword multi-fields | 1983 (76.4%) |
+| 2026-12-22 | the `columnar_stored` source mode | 1994 (76.8%) |
 
 ## Milestones
 
