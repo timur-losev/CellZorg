@@ -248,7 +248,15 @@ pub fn parse_memory_size(value: &str, key: &str, memory: i64) -> Result<i64, EsE
     if value.ends_with('%') {
         parse_heap_ratio(value, memory)
     } else {
-        Ok(parse_bytes_size_value(value, key)?.bytes)
+        // Setting.get: an ElasticsearchParseException becomes an
+        // IllegalArgumentException with its message, caused by it
+        parse_bytes_size_value(value, key).map(|v| v.bytes).map_err(|e| {
+            if e.error_type == "parse_exception" {
+                EsException::illegal_argument(e.reason.clone()).with_cause(e)
+            } else {
+                e
+            }
+        })
     }
 }
 
@@ -495,6 +503,8 @@ mod tests {
     fn settings_are_validated_as_elasticsearch_parses_them() {
         assert!(validate_value(REQUEST_LIMIT, "60%").is_ok());
         assert_eq!(validate_value(REQUEST_LIMIT, "160%").unwrap_err().reason, "percentage should be in [0-100], got [160]");
+        let e = validate_value(REQUEST_LIMIT, "abc").unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.caused_by.as_ref().map(|c| c.error_type.as_str())), ("illegal_argument_exception", Some("parse_exception")));
         assert_eq!(validate_value(REQUEST_LIMIT, "x%").unwrap_err().reason, "failed to parse [x] as a double");
         assert_eq!(
             validate_value(REQUEST_OVERHEAD, "-1").unwrap_err().reason,

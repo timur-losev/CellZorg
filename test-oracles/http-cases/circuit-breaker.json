@@ -1,0 +1,541 @@
+[
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker?help"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request?help&circuit_breaker_patterns=x"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request,fielddata,inflight_requests,parent?format=json&h=br,o",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request,fielddata,inflight_requests,parent?format=json&h=breaker,overhead,estimated,estimated_bytes",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request,fielddata,inflight_requests,parent?format=json&h=br,e,eb,o&s=br:desc",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request,fielddata,inflight_requests,parent?format=json&h=breaker,limit,tripped",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request,fielddata,inflight_requests,parent?v&h=br,o,e"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request?format=json&h=id,nn,br,l,lb,e,eb,t,o",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/field*?format=json&h=id,nn,br,l,lb,e,eb,t,o",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/*requests?format=json&h=id,nn,br,l,lb,e,eb,t,o",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/nope?format=json&h=id,nn,br,l,lb,e,eb,t,o",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/parent?format=json&h=id,nn,br,l,lb,e,eb,t,o",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request,fielddata?format=json&h=id,nn,br,l,lb,e,eb,t,o",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\"",
+   "\"(limit|l|limit_bytes|lb)\":\"[^\"]*\"",
+   "\"(tripped|t)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker?circuit_breaker_patterns=fielddata&format=json&h=br,o"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request?local=true"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request?master_timeout=1s"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request?bogus=1"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request?h=nope&v"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request?s=nope"
+ },
+ {
+  "method": "POST",
+  "path": "/_cat/circuit_breaker"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.request.limit": "160%"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.request.limit": "x%"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.request.limit": "abc"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.request.limit": "-5b"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.fielddata.limit": "-1%"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "network.breaker.inflight_requests.limit": "1.5zb"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.total.limit": "101%"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.request.overhead": "-1"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.fielddata.overhead": "abc"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.total.use_real_memory": "maybe"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.fielddata.type": "noop"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.request.type": "memory"
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.request.limit": "50%",
+    "indices.breaker.request.overhead": "1.5",
+    "network.breaker.inflight_requests.overhead": 3
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request,inflight_requests?format=json&h=br,o"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.request.limit": null,
+    "indices.breaker.request.overhead": null,
+    "network.breaker.inflight_requests.overhead": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "indices.breaker.request.limit": "50%",
+    "indices.breaker.request.overhead": "1.5",
+    "network.breaker.inflight_requests.overhead": 3
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request,inflight_requests?format=json&h=br,o"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "indices.breaker.request.limit": null,
+    "indices.breaker.request.overhead": null,
+    "network.breaker.inflight_requests.overhead": null
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings"
+ },
+ {
+  "method": "PUT",
+  "path": "/cb-ms",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_bulk?refresh=true",
+  "raw": "{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"1\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"2\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"3\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"4\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"5\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"6\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"7\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"8\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"9\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"10\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"11\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"12\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"13\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"14\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"15\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"16\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"17\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"18\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"19\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"20\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"21\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"22\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"23\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"24\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"25\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"26\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"27\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"28\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"29\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"30\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"31\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"32\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"33\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"34\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"35\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"36\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"37\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"38\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"39\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"40\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"41\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"42\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"43\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"44\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"45\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"46\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"47\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"48\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"49\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"50\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"51\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"52\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"53\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"54\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"55\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"56\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"57\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"58\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"59\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"60\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"61\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"62\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"63\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"64\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"65\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"66\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"67\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"68\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"69\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"70\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"71\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"72\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"73\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"74\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"75\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"76\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"77\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"78\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"79\"}}\n{}\n{\"index\": {\"_index\": \"cb-ms\", \"_id\": \"80\"}}\n{}\n",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "indices.breaker.request.limit": "63000b"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?max_concurrent_searches=1",
+  "raw": "{\"index\": \"cb-ms\"}\n{\"query\": {\"match_all\": {}}, \"size\": 80}\n{\"index\": \"cb-ms\"}\n{\"query\": {\"match_all\": {}}, \"size\": 80}\n{\"index\": \"cb-ms-missing\"}\n{\"query\": {\"match_all\": {}}}\n"
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"cb-ms\"}\n{\"query\": {\"match_all\": {}}, \"size\": 80}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch?filter_path=responses.status",
+  "raw": "{\"index\": \"cb-ms\"}\n{\"size\": 80}\n",
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/_msearch",
+  "raw": "{\"index\": \"cb-ms\"}\n{\"size\": 40}\n{\"index\": \"cb-ms\"}\n{\"size\": 40}\n",
+  "mask": [
+   "\"took\":\\d+",
+   "\"_score\":[0-9.]+",
+   "\"max_score\":[0-9.]+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/request?format=json&h=br,e,eb"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "persistent": {
+    "indices.breaker.request.limit": null
+   }
+  }
+ },
+ {
+  "method": "DELETE",
+  "path": "/cb-ms",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/cb-fd",
+  "body": {
+   "settings": {
+    "number_of_shards": 1
+   },
+   "mappings": {
+    "properties": {
+     "t": {
+      "type": "text",
+      "fielddata": true
+     }
+    }
+   }
+  },
+  "compare": false
+ },
+ {
+  "method": "POST",
+  "path": "/cb-fd/_doc/1?refresh=true",
+  "body": {
+   "t": "hello world foo"
+  },
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.fielddata.limit": "100b"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/cb-fd/_search?size=0",
+  "body": {
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "t"
+     }
+    }
+   }
+  },
+  "root_cause_only": true
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/fielddata?format=json&h=br,e,eb"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.fielddata.limit": null
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/cb-fd/_search?size=0",
+  "body": {
+   "aggs": {
+    "a": {
+     "terms": {
+      "field": "t"
+     }
+    }
+   }
+  },
+  "mask": [
+   "\"took\":\\d+"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/fielddata?format=json&h=br,e,eb"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/fielddata/t?format=json&h=field,size",
+  "mask": [
+   "\"(node_id|id|node_name|nn)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/cb-fd/_cache/clear?fielddata=true",
+  "compare": false
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/fielddata?format=json&h=br,e,eb"
+ },
+ {
+  "method": "DELETE",
+  "path": "/cb-fd",
+  "compare": false
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "network.breaker.inflight_requests.limit": "10b"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_search",
+  "body": {
+   "size": 0
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_search"
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings?flat_settings",
+  "body": {
+   "transient": {}
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "network.breaker.inflight_requests.limit": null
+   }
+  }
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.total.limit": "10b"
+   }
+  }
+ },
+ {
+  "method": "POST",
+  "path": "/_search",
+  "body": {
+   "size": 0
+  },
+  "mask": [
+   "usages \\[[^\\]]*\\]"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/_cluster/settings",
+  "body": {
+   "transient": {
+    "indices.breaker.total.limit": null
+   }
+  }
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/circuit_breaker/inflight_requests?format=json&h=br,e,eb"
+ },
+ {
+  "method": "GET",
+  "path": "/_cluster/settings"
+ }
+]
