@@ -274,6 +274,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | indexing pressure (027b60b) | 1849 (71.3%): no regressions, 2 new passes (nodes.stats/50_indexing_pressure); indexing_pressure_probe.py 27 of 27 writes charge the same |
 | 2026-12-22 | pass-through aliases (bb6597e) | 1849 (71.3%): no regressions, no new passes; passthrough-queries.json 70 of 70 |
 | 2026-12-22 | HNSW graphs (8d4bae4) | 1849 (71.3%): no regressions, no new passes; hnsw_graph_probe.py 10 of 10 cases, graph files equal and 96 of 96 searches |
+| 2026-12-22 | the columnar and logsdb_columnar index modes' settings and mappings (4c3ae57) | 1865 (71.9%): no regressions, 16 new passes (mapping/60_columnar_runtime_fields 4, mapping/42_doc_values_on_failure 3, mapping/70_columnar_prefix_dynamic_properties 3, mapping/40_doc_values_multi_value 2, mapping/41_doc_values_nullability 2, indices.create/10_basic 2); about 100 index creations and mapping updates answered as the reference answers them |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
