@@ -23,6 +23,8 @@
 //   libs/core/src/main/java/org/elasticsearch/core/WelfordVariance.java (add, mean, sampleStdDev)
 //   index/query/support/NestedScope.java (parentLevel, nearestAncestorOf)
 //   common/lucene/search/function/MinScoreScorer.java
+//   index/codec/vectors/{QuantizedAndRawFloatVectorValues,es94/ES94ScalarQuantizedVectorsFormat}.java
+//     (the exact search's scorer of a scalar-quantized field)
 //
 // k-nearest-neighbour search: the `knn` section of a search (one object or
 // an array of them) and the `knn` query. A section entry runs on every
@@ -1614,13 +1616,9 @@ fn search_leaf(
     let accepted = |ord: usize| accept(vector_docs[ord]);
     let by_score = |a: &(i32, f32), b: &(i32, f32)| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0));
     // exactSearch scores the field's own vector values
-    // (FloatVectorValues.scorer): the raw vectors, also of a quantized field
-    if matches!(mode, LeafSearch::Exact(_)) && matches!(search, SearchVectors::Quantized { .. }) {
-        return Err(EsException::not_supported(format!(
-            "an exact knn search of the raw vectors of quantized field [{}] is not supported yet",
-            plan.field
-        )));
-    }
+    // (FloatVectorValues.scorer): of a scalar-quantized field, the
+    // quantized ones (QuantizedAndRawFloatVectorValues.scorer), as the
+    // approximate search does
     Ok((match (mode, parents) {
         // Lucene99HnswVectorsReader.search through the graph
         (LeafSearch::Approximate(k), None) if graph.is_some() => {
