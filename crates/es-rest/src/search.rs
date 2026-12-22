@@ -337,6 +337,15 @@ impl Target<'_> {
         }
     }
 
+    /// IndexSettings.isRequestCacheEnabled (a read-only index keeps no
+    /// statistics, and so no cache).
+    fn request_cache_enabled(&self) -> bool {
+        match &self.source {
+            Resolved::Managed(svc) => es_index::settings::requests_cache_enabled(&|k: &str| svc.setting_text(k)),
+            Resolved::Static(_) => false,
+        }
+    }
+
     /// The mapping of a managed index (a read-only index has none).
     fn mapping(&self) -> Option<std::sync::Arc<es_data::mapping::Mapping>> {
         match &self.source {
@@ -634,6 +643,9 @@ impl Target<'_> {
 struct Translated {
     main: MainPlan,
     alias_filter: Option<Query>,
+    /// the alias filters as the request cache keys them (ShardSearchRequest's
+    /// AliasFilter)
+    alias_key: String,
     /// each knn section entry: its plan, k and boost
     knn: Vec<(KnnPlan, i32, f32)>,
     kinds: Kinds,
@@ -1183,6 +1195,13 @@ impl ShardRequest {
             (Some(project), Some(aliases)) => crate::aliases::alias_filter(project, &target.name, aliases, &types)?,
             _ => None,
         };
+        let alias_key = match (project, &target.filtering) {
+            (Some(project), Some(aliases)) => {
+                let sources = crate::aliases::alias_filter_sources(project, &target.name, aliases)?;
+                serde_json::to_string(&sources).map_err(internal)?
+            }
+            _ => String::new(),
+        };
         let (mapping, uuid) = (target.mapping(), target.uuid());
         let plan = |request: &KnnRequest, k: i32, num_candidates: i32| {
             let filter = alias_filter.as_ref();
@@ -1358,6 +1377,7 @@ impl ShardRequest {
             slice,
             main,
             alias_filter,
+            alias_key,
             knn,
             kinds,
             size: parsed.size,
@@ -1445,6 +1465,56 @@ struct ShardResult {
     /// QuerySearchResult.terminatedEarly (set with terminate_after)
     terminated_early: Option<bool>,
     /// the suggest phase's suggestions
+    suggest: Vec<crate::suggest::ShardSuggestion>,
+}
+
+/// A shard's request cache entry: its counters, the mapping and reader
+/// the result is of, and the request's key.
+type CacheEntry = (
+    Arc<es_index::request_cache::ShardRequestCache>,
+    es_index::request_cache::Identity,
+    es_index::request_cache::Identity,
+    String,
+);
+
+/// ShardSearchRequest.cacheKey as far as this node models it: the
+/// endpoint, the parameters that reach the shard request (those of the
+/// coordinating node and of index resolution left out) and the body as
+/// parsed, whitespace aside. The shard, mapping, reader and alias filters
+/// key the entry besides (DIVERGENCES D-0066).
+fn request_cache_key(req: &RestRequest, is_search: bool, body: &[u8]) -> String {
+    const NOT_KEYED: &[&str] = &[
+        "pretty", "human", "error_trace", "filter_path", "format", "typed_keys", "batched_reduce_size",
+        "pre_filter_shard_size", "max_concurrent_shard_requests", "ccs_minimize_roundtrips", "preference", "routing",
+        "index", "expand_wildcards", "allow_no_indices", "ignore_unavailable", "ignore_throttled", "search_type",
+        "source", "source_content_type",
+    ];
+    let mut key = String::from(if is_search { "_search" } else { "_count" });
+    for (k, v) in req.params() {
+        if !NOT_KEYED.contains(&k.as_str()) {
+            key.push_str(&format!("|{k}={v}"));
+        }
+    }
+    key.push('|');
+    match serde_json::from_slice::<Value>(body) {
+        Ok(v) => key.push_str(&v.to_string()),
+        Err(_) => key.push_str(&String::from_utf8_lossy(body)),
+    }
+    key
+}
+
+/// What a shard's query phase computes, and the shard request cache
+/// keeps (QuerySearchResult): everything of a ShardResult but the reader
+/// and the named queries' matches (the fetch phase's).
+#[derive(Clone)]
+struct QueryPhaseResult {
+    total: usize,
+    hits: Vec<Hit>,
+    sorted: Vec<SortedHit>,
+    groups: Vec<crate::collapse::GroupKey>,
+    max_score: Option<f32>,
+    aggs: Option<Vec<ShardAgg>>,
+    terminated_early: Option<bool>,
     suggest: Vec<crate::suggest::ShardSuggestion>,
 }
 
@@ -1970,154 +2040,199 @@ impl Node {
             ScrollPhase::Round(round) => round.contexts.iter().map(|(_, ctx)| ctx.last_emitted.clone()).collect(),
             _ => vec![None; shards.len()],
         };
+        // IndicesService.canCache: not a scroll, query_then_fetch (a knn
+        // section searches dfs_query_then_fetch; that search type and
+        // profile are not served here), not request_cache=false, and, without
+        // the parameter, the index's setting on and no hits asked for. Every
+        // query served here is deterministic (`now`, scripts and unseeded
+        // random scores are not served), so none makes a request uncacheable.
+        let request_key =
+            (!is_scroll && knn_count == 0 && request.request_cache != Some(false)).then(|| request_cache_key(req, is_search, &request.body));
+        let cache_entry = |s: usize, t: usize, reader: &IndexReader| -> Option<CacheEntry> {
+            let key = request_key.as_ref()?;
+            // TransportSearchAction.adjustSearchType: a request that only
+            // suggests never uses the cache
+            if tr(t).suggest_only {
+                return None;
+            }
+            if request.request_cache != Some(true) && !(targets[t].request_cache_enabled() && (!is_search || size == 0)) {
+                return None;
+            }
+            let shard = metrics[s].as_ref()?.request_cache.clone();
+            let mapping: es_index::request_cache::Identity = targets[t].mapping()?;
+            let reader_key = reader.keep_alive.clone()?;
+            Some((shard, mapping, reader_key, format!("{key}|{}", tr(t).alias_key)))
+        };
         let query_phase = |s: usize, t: usize, mut reader: IndexReader| -> Result<ShardResult, EsException> {
             let translated = tr(t);
             let kinds = &translated.kinds;
             let (query, named) = translated.shard_queries(&mut reader, &knn_hits, s, (slots[s], num_shards))?;
             let query = &query;
-            let (mut hits, mut sorted, mut max_score) = (Vec::new(), Vec::new(), None);
-            let mut groups = Vec::new();
-            // QueryPhaseCollectorManager: at least each rescore window
-            let top_n = crate::rescore::num_docs(from + size, &translated.rescore);
-            let mut terminated_early = None;
-            let (total, aggs);
-            if translated.suggest_only {
-                total = 0;
-                aggs = None;
-            } else if !translated.limits.none() {
-                // QueryPhaseCollector: the documents min_score keeps, up to
-                // terminate_after
-                let collapsing = is_search && size > 0 && translated.collapse.is_some();
-                let shape = Shape {
-                    size_zero: size == 0 || !is_search,
-                    // a collapse (with hits to return) counts every collected doc
-                    up_to: if is_search && !collapsing { up_to } else { TRACK_TOTAL_HITS_ACCURATE },
-                    aggs: !specs.is_empty(),
-                    by_score: translated.sort.as_ref().is_none_or(|s| s.score_index() == Some(0)),
-                    complete: collapsing,
-                };
-                let collected =
-                    crate::query_phase::collect(&mut reader, query, ES_DEFAULT_SIMILARITY, translated.limits, shape)?;
-                total = collected.total();
-                terminated_early = collected.terminated_early;
-                aggs = if specs.is_empty() {
-                    None
-                } else {
-                    let matching: Vec<Vec<i32>> =
-                        collected.leaves.iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
-                    let types = dsl::FieldTypes::Mapping(kinds);
-                    Some(crate::aggs::collect(
-                        &mut reader,
-                        &matching,
-                        &specs,
-                        &types,
-                        query.rewrites_to_match_all(),
-                        matches!(query, core_codec_lucene::search::Query::MatchNone),
-                        metrics[s].as_ref().map(|m| &m.field_data),
-                        &targets[t].name,
-                    ).map_err(dsl_exception)?)
-                };
-                if is_search && from + size > 0 {
-                    let mut all: Vec<Hit> = Vec::with_capacity(total);
-                    for (leaf, docs) in reader.leaves.iter().zip(&collected.leaves) {
-                        all.extend(docs.iter().map(|&(doc, score)| Hit { doc: leaf.doc_base + doc, score }));
+            // QueryPhase.execute, with its rescore and suggest phases: the
+            // shard result the request cache keeps
+            let execute = |reader: &mut IndexReader| -> Result<QueryPhaseResult, EsException> {
+                let (mut hits, mut sorted, mut max_score) = (Vec::new(), Vec::new(), None);
+                let mut groups = Vec::new();
+                // QueryPhaseCollectorManager: at least each rescore window
+                let top_n = crate::rescore::num_docs(from + size, &translated.rescore);
+                let mut terminated_early = None;
+                let (total, aggs);
+                if translated.suggest_only {
+                    total = 0;
+                    aggs = None;
+                } else if !translated.limits.none() {
+                    // QueryPhaseCollector: the documents min_score keeps, up to
+                    // terminate_after
+                    let collapsing = is_search && size > 0 && translated.collapse.is_some();
+                    let shape = Shape {
+                        size_zero: size == 0 || !is_search,
+                        // a collapse (with hits to return) counts every collected doc
+                        up_to: if is_search && !collapsing { up_to } else { TRACK_TOTAL_HITS_ACCURATE },
+                        aggs: !specs.is_empty(),
+                        by_score: translated.sort.as_ref().is_none_or(|s| s.score_index() == Some(0)),
+                        complete: collapsing,
+                    };
+                    let collected =
+                        crate::query_phase::collect(&mut *reader, query, ES_DEFAULT_SIMILARITY, translated.limits, shape)?;
+                    total = collected.total();
+                    terminated_early = collected.terminated_early;
+                    aggs = if specs.is_empty() {
+                        None
+                    } else {
+                        let matching: Vec<Vec<i32>> =
+                            collected.leaves.iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
+                        let types = dsl::FieldTypes::Mapping(kinds);
+                        Some(crate::aggs::collect(
+                            &mut *reader,
+                            &matching,
+                            &specs,
+                            &types,
+                            query.rewrites_to_match_all(),
+                            matches!(query, core_codec_lucene::search::Query::MatchNone),
+                            metrics[s].as_ref().map(|m| &m.field_data),
+                            &targets[t].name,
+                        ).map_err(dsl_exception)?)
+                    };
+                    if is_search && from + size > 0 {
+                        let mut all: Vec<Hit> = Vec::with_capacity(total);
+                        for (leaf, docs) in reader.leaves.iter().zip(&collected.leaves) {
+                            all.extend(docs.iter().map(|&(doc, score)| Hit { doc: leaf.doc_base + doc, score }));
+                        }
+                        all.sort_by(|a, b| b.score.partial_cmp(&a.score).expect("finite scores").then(a.doc.cmp(&b.doc)));
+                        let fd = metrics[s].as_ref().map(|m| &m.field_data);
+                        match &translated.sort {
+                            _ if translated.collapse.is_some() => {
+                                (sorted, groups, max_score) = collapse_top(&mut *reader, translated, &all, fd, s, top_n)?;
+                            }
+                            Some(sort) => {
+                                sort.check_missing()?;
+                                max_score = all.first().map(|h| h.score);
+                                let fd = metrics[s].as_ref().map(|m| &m.field_data);
+                                let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
+                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, from + size)?;
+                            }
+                            None => {
+                                if is_scroll {
+                                    max_score = all.first().map(|h| h.score);
+                                    retain_after(&mut all, &after[s]);
+                                }
+                                all.truncate(top_n);
+                                hits = all;
+                            }
+                        }
                     }
-                    all.sort_by(|a, b| b.score.partial_cmp(&a.score).expect("finite scores").then(a.doc.cmp(&b.doc)));
-                    let fd = metrics[s].as_ref().map(|m| &m.field_data);
-                    match &translated.sort {
-                        _ if translated.collapse.is_some() => {
-                            (sorted, groups, max_score) = collapse_top(&mut reader, translated, &all, fd, s, top_n)?;
-                        }
-                        Some(sort) => {
-                            sort.check_missing()?;
-                            max_score = all.first().map(|h| h.score);
-                            let fd = metrics[s].as_ref().map(|m| &m.field_data);
-                            let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
-                            sorted = sort.top_docs(&mut reader, fd, &all, after_values, after_doc, s, from + size)?;
-                        }
-                        None => {
-                            if is_scroll {
+                } else {
+                    total = count(&mut *reader, query).map_err(search_failure(query))?;
+                    aggs = if specs.is_empty() {
+                        None
+                    } else {
+                        let matching = matching_docs(&mut *reader, query).map_err(search_failure(query))?;
+                        let types = dsl::FieldTypes::Mapping(kinds);
+                        Some(crate::aggs::collect(
+                            &mut *reader,
+                            &matching,
+                            &specs,
+                            &types,
+                            query.rewrites_to_match_all(),
+                            matches!(query, core_codec_lucene::search::Query::MatchNone),
+                            metrics[s].as_ref().map(|m| &m.field_data),
+                            &targets[t].name,
+                        ).map_err(dsl_exception)?)
+                    };
+                    if is_search && from + size > 0 {
+                        match &translated.sort {
+                            _ if translated.collapse.is_some() => {
+                                let all = search_with(&mut *reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
+                                let fd = metrics[s].as_ref().map(|m| &m.field_data);
+                                (sorted, groups, max_score) = collapse_top(&mut *reader, translated, &all, fd, s, top_n)?;
+                            }
+                            Some(sort) => {
+                                // the comparators exist once the top-docs collector does
+                                sort.check_missing()?;
+                                let all = search_with(&mut *reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
+                                max_score = all.first().map(|h| h.score);
+                                let fd = metrics[s].as_ref().map(|m| &m.field_data);
+                                let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
+                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, from + size)?;
+                            }
+                            None if is_scroll => {
+                                // TopScoreDocCollector after the last emitted doc;
+                                // the shard's best score is the scroll's
+                                let mut all =
+                                    search_with(&mut *reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
                                 max_score = all.first().map(|h| h.score);
                                 retain_after(&mut all, &after[s]);
+                                all.truncate(from + size);
+                                hits = all;
                             }
-                            all.truncate(top_n);
-                            hits = all;
+                            None => hits = search_with(&mut *reader, query, top_n, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?,
                         }
                     }
                 }
-            } else {
-                total = count(&mut reader, query).map_err(search_failure(query))?;
-                aggs = if specs.is_empty() {
-                    None
-                } else {
-                    let matching = matching_docs(&mut reader, query).map_err(search_failure(query))?;
-                    let types = dsl::FieldTypes::Mapping(kinds);
-                    Some(crate::aggs::collect(
-                        &mut reader,
-                        &matching,
-                        &specs,
-                        &types,
-                        query.rewrites_to_match_all(),
-                        matches!(query, core_codec_lucene::search::Query::MatchNone),
-                        metrics[s].as_ref().map(|m| &m.field_data),
-                        &targets[t].name,
-                    ).map_err(dsl_exception)?)
+                // RescorePhase.execute: the shard's top docs rescored (a search
+                // with hits to return)
+                if is_search && size > 0 && !translated.rescore.is_empty() {
+                    let rescore = |reader: &mut IndexReader, hits: Vec<Hit>| {
+                        crate::rescore::rescore(reader, hits, &translated.rescore, ES_DEFAULT_SIMILARITY)
+                    };
+                    if translated.collapse.is_some() {
+                        // RescorePhase.rewriteTopFieldGroups: the groups in the
+                        // rescored order, their score sort value the new score
+                        let top: Vec<Hit> = sorted.iter().map(|h: &SortedHit| Hit { doc: h.doc, score: h.score }).collect();
+                        let rescored = rescore(&mut *reader, top)?;
+                        let mut by_doc: HashMap<i32, (SortedHit, crate::collapse::GroupKey)> =
+                            std::mem::take(&mut sorted).into_iter().zip(std::mem::take(&mut groups)).map(|(h, g)| (h.doc, (h, g))).collect();
+                        for r in &rescored {
+                            let (mut h, g) = by_doc.remove(&r.doc).expect("a rescored group doc");
+                            h.score = r.score;
+                            h.values[0] = SortValue::Float(r.score);
+                            sorted.push(h);
+                            groups.push(g);
+                        }
+                        max_score = rescored.first().map(|h| h.score);
+                    } else {
+                        hits = rescore(&mut *reader, hits)?;
+                    }
+                }
+                // SuggestPhase.execute, after the query
+                let suggest = match &translated.suggest {
+                    Some(s) => s.execute(&mut *reader)?,
+                    None => Vec::new(),
                 };
-                if is_search && from + size > 0 {
-                    match &translated.sort {
-                        _ if translated.collapse.is_some() => {
-                            let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
-                            let fd = metrics[s].as_ref().map(|m| &m.field_data);
-                            (sorted, groups, max_score) = collapse_top(&mut reader, translated, &all, fd, s, top_n)?;
-                        }
-                        Some(sort) => {
-                            // the comparators exist once the top-docs collector does
-                            sort.check_missing()?;
-                            let all = search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
-                            max_score = all.first().map(|h| h.score);
-                            let fd = metrics[s].as_ref().map(|m| &m.field_data);
-                            let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
-                            sorted = sort.top_docs(&mut reader, fd, &all, after_values, after_doc, s, from + size)?;
-                        }
-                        None if is_scroll => {
-                            // TopScoreDocCollector after the last emitted doc;
-                            // the shard's best score is the scroll's
-                            let mut all =
-                                search_with(&mut reader, query, usize::MAX, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?;
-                            max_score = all.first().map(|h| h.score);
-                            retain_after(&mut all, &after[s]);
-                            all.truncate(from + size);
-                            hits = all;
-                        }
-                        None => hits = search_with(&mut reader, query, top_n, ES_DEFAULT_SIMILARITY).map_err(search_failure(query))?,
+                Ok(QueryPhaseResult { total, hits, sorted, groups, max_score, aggs, terminated_early, suggest })
+            };
+            // SearchService.loadOrExecuteQueryPhase: from the shard request
+            // cache when the request may use it
+            let QueryPhaseResult { total, hits, sorted, groups, max_score, aggs, terminated_early, suggest } =
+                match cache_entry(s, t, &reader) {
+                    Some((shard, mapping, reader_key, key)) => {
+                        let cached = self.request_cache.get_or_compute(&shard, &mapping, &reader_key, &key, || {
+                            execute(&mut reader).map(|r| Arc::new(r) as Arc<dyn std::any::Any + Send + Sync>)
+                        })?;
+                        cached.downcast_ref::<QueryPhaseResult>().expect("a query phase result").clone()
                     }
-                }
-            }
-            // RescorePhase.execute: the shard's top docs rescored (a search
-            // with hits to return)
-            if is_search && size > 0 && !translated.rescore.is_empty() {
-                let rescore = |reader: &mut IndexReader, hits: Vec<Hit>| {
-                    crate::rescore::rescore(reader, hits, &translated.rescore, ES_DEFAULT_SIMILARITY)
+                    None => execute(&mut reader)?,
                 };
-                if translated.collapse.is_some() {
-                    // RescorePhase.rewriteTopFieldGroups: the groups in the
-                    // rescored order, their score sort value the new score
-                    let top: Vec<Hit> = sorted.iter().map(|h: &SortedHit| Hit { doc: h.doc, score: h.score }).collect();
-                    let rescored = rescore(&mut reader, top)?;
-                    let mut by_doc: HashMap<i32, (SortedHit, crate::collapse::GroupKey)> =
-                        std::mem::take(&mut sorted).into_iter().zip(std::mem::take(&mut groups)).map(|(h, g)| (h.doc, (h, g))).collect();
-                    for r in &rescored {
-                        let (mut h, g) = by_doc.remove(&r.doc).expect("a rescored group doc");
-                        h.score = r.score;
-                        h.values[0] = SortValue::Float(r.score);
-                        sorted.push(h);
-                        groups.push(g);
-                    }
-                    max_score = rescored.first().map(|h| h.score);
-                } else {
-                    hits = rescore(&mut reader, hits)?;
-                }
-            }
             // MatchedQueriesPhase: each named query's weight over the shard
             // (boost 1 around the query it registered)
             let mut named_scores = Vec::new();
@@ -2126,11 +2241,6 @@ impl Node {
                     named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(search_failure(q))?));
                 }
             }
-            // SuggestPhase.execute, after the query
-            let suggest = match &translated.suggest {
-                Some(s) => s.execute(&mut reader)?,
-                None => Vec::new(),
-            };
             Ok(ShardResult { total, hits, sorted, groups, max_score, aggs, reader, named: named_scores, terminated_early, suggest })
         };
         // a shard whose query phase fails (a value its sort or aggregation

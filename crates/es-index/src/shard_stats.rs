@@ -580,8 +580,7 @@ pub fn shard_level_stats(
                 ))
             }
             Flag::Translog => stats.translog = Some(translog_stats(engine.translog_stats())?),
-            // no shard request cache
-            Flag::RequestCache => stats.request_cache = Some(RequestCacheStats::default()),
+            Flag::RequestCache => stats.request_cache = Some(m.request_cache.stats()),
             // recoveries run inline when a copy is assigned: none current
             Flag::Recovery => stats.recovery_stats = Some(RecoveryStats::default()),
             Flag::Bulk => stats.bulk = Some(bulk_stats(m)),

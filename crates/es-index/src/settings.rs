@@ -1002,6 +1002,16 @@ pub fn highlight_weight_matches(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get(INDEX_HIGHLIGHT_WEIGHT_MATCHES).and_then(|v| parse_bool_setting(&v).ok()).unwrap_or(true)
 }
 
+/// IndicesRequestCache.INDEX_CACHE_REQUEST_ENABLED_SETTING (Dynamic,
+/// IndexScope): boolean, true by default; whether a search without the
+/// request_cache parameter may use the shard request cache.
+pub const INDEX_REQUESTS_CACHE_ENABLE: &str = crate::request_cache::INDEX_REQUESTS_CACHE_ENABLE;
+
+/// IndexSettings.isRequestCacheEnabled (validated when it was set).
+pub fn requests_cache_enabled(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(INDEX_REQUESTS_CACHE_ENABLE).and_then(|v| parse_bool_setting(&v).ok()).unwrap_or(true)
+}
+
 /// Setting.get of index.store.stats_refresh_interval (a plain
 /// Setting.timeSetting: TimeValue.parseTimeValue, -1 allowed).
 pub fn store_stats_refresh_interval(get: &dyn Fn(&str) -> Option<String>) -> Result<TimeMillis, EsException> {
@@ -1102,7 +1112,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 64] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 65] = [
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1166,6 +1176,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 64] = [
     INDEX_STORE_STATS_REFRESH_INTERVAL,
     INDEX_QUERY_STRING_LENIENT,
     INDEX_HIGHLIGHT_WEIGHT_MATCHES,
+    INDEX_REQUESTS_CACHE_ENABLE,
     INDEX_SEARCH_IDLE_AFTER,
 ];
 
@@ -1394,6 +1405,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_STORE_STATS_REFRESH_INTERVAL
             || key == INDEX_QUERY_STRING_LENIENT
             || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
+            || key == INDEX_REQUESTS_CACHE_ENABLE
             || key == INDEX_SEARCH_IDLE_AFTER
             || key.starts_with(INDEX_ANALYSIS_PREFIX);
         match key.as_str() {
@@ -1589,7 +1601,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     parse_time_value(&text, INDEX_STORE_STATS_REFRESH_INTERVAL)?;
                     out.limit_settings.push((key.clone(), text));
                 }
-                INDEX_QUERY_STRING_LENIENT | INDEX_HIGHLIGHT_WEIGHT_MATCHES => {
+                INDEX_QUERY_STRING_LENIENT | INDEX_HIGHLIGHT_WEIGHT_MATCHES | INDEX_REQUESTS_CACHE_ENABLE => {
                     let text = raw.as_text().expect("not null");
                     parse_bool_setting(&text)?;
                     out.limit_settings.push((key.clone(), text));

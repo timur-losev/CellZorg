@@ -751,7 +751,7 @@ pub(crate) fn date_value_string_in(
 /// One bucket of a shard's terms result: its key, doc count and the
 /// results of its sub-aggregations (its InternalAggregations, in request
 /// order).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Bucket<K> {
     pub key: K,
     pub count: u64,
@@ -760,7 +760,7 @@ pub struct Bucket<K> {
 
 /// One shard's terms buckets: its top shard_size buckets, by key (the
 /// reduce order shard results travel in).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum TermBuckets {
     /// UnmappedTerms: cannot lead the reduction
     Unmapped,
@@ -806,7 +806,7 @@ impl KeyFormat {
 
 /// One shard's result of one aggregation: the InternalAggregation it
 /// sends to the coordinating node.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ShardAgg {
     Terms {
         buckets: TermBuckets,

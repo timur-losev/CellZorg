@@ -464,6 +464,7 @@ impl ParentScore {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct Hit {
     pub doc: i32,
     pub score: f32,

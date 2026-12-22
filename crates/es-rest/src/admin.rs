@@ -408,6 +408,9 @@ pub fn clear_cache(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
         Project::from_node(node)?.check_blocks(BlockLevel::MetadataWrite, &names)?;
     }
     let clear_field_data = fielddata || (!query && !request);
+    // IndicesService.clearIndexShardCache: the request cache when asked
+    // for, or when no cache was named (and no field)
+    let clear_request = request || (!query && !fielddata && fields.is_empty());
     let (mut total, mut successful) = (0u32, 0u32);
     for t in targets {
         match t {
@@ -422,6 +425,11 @@ pub fn clear_cache(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
                                 cache.clear_field(f);
                             }
                         }
+                    }
+                }
+                if clear_request {
+                    for shard in 0..svc.number_of_shards() {
+                        node.request_cache.clear(&svc.shard_metrics(shard)?.request_cache);
                     }
                 }
                 total += svc.number_of_shards() * (1 + svc.number_of_replicas());

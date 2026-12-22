@@ -29,6 +29,7 @@ pub mod node_stats;
 pub mod recovery_state;
 pub mod blob_store_format;
 pub mod repositories_metadata;
+pub mod request_cache;
 pub mod repository_data;
 pub mod snapshot_info;
 pub mod snapshot_metadata;

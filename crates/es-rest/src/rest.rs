@@ -320,6 +320,11 @@ impl RestRequest {
     }
 
     /// RestRequest.param: reading a parameter consumes it.
+    /// Every parameter, without consuming any.
+    pub fn params(&self) -> &BTreeMap<String, String> {
+        &self.params
+    }
+
     pub fn param(&self, key: &str) -> Option<String> {
         self.consumed.borrow_mut().insert(key.to_string());
         self.params.get(key).cloned()

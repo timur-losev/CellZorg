@@ -70,6 +70,15 @@ pub struct Node {
     pub scrolls: std::sync::Arc<crate::scroll::ScrollRegistry>,
     /// the point in time contexts
     pub pits: std::sync::Arc<crate::pit::PitRegistry>,
+    /// the shard request cache (IndicesService's IndicesRequestCache)
+    pub request_cache: Arc<es_index::request_cache::IndicesRequestCache>,
+}
+
+/// The node's request cache: 1% of the heap a node of this machine would
+/// get (DIVERGENCES D-0066).
+pub fn node_request_cache() -> Arc<es_index::request_cache::IndicesRequestCache> {
+    let heap = es_index::request_cache::default_heap(crate::os_probe::os_stats().mem_total);
+    Arc::new(es_index::request_cache::IndicesRequestCache::new(heap))
 }
 
 /// The node settings this node reads (`-E` on the command line).
@@ -232,7 +241,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default() })
+        Ok(Node { indices: Some(indices), statics, settings, local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {

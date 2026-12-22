@@ -94,8 +94,9 @@ pub struct SearchParams {
     pub min_score: Option<f32>,
     /// the `scroll` keep alive (ms): the search opens a scroll
     pub scroll: Option<es_index::settings::TimeMillis>,
-    /// the `request_cache` URL parameter (no request cache runs here: a
-    /// true is refused, unless the scroll validation refuses it first)
+    /// the `request_cache` URL parameter: whether the search uses the
+    /// shard request cache (by default, a search without hits does when
+    /// its index lets it)
     pub request_cache: Option<bool>,
     /// SearchRequest.preFilterShardSize, when the URL sets it
     pub pre_filter_shard_size: Option<i32>,
@@ -404,8 +405,6 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     // back in parseSearchRequest
     p.request_cache = req.param_as_opt_bool("request_cache")?;
     p.scroll = req.param_as_time("scroll")?;
-    let nv = &mut p.not_yet;
-    mark(nv, "request_cache", p.request_cache == Some(true));
     p.routing = search_routing(req)?;
     let nv = &mut p.not_yet;
     mark(nv, "preference", req.param("preference").is_some());
