@@ -1,0 +1,227 @@
+[
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool?help"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/generic,write_coordination,write,get,analyze,search,search_coordination,auto_complete,management,flush,refresh,warmer,snapshot,snapshot_meta,fetch_shard_started,merge,force_merge,cluster_coordination,fetch_shard_store,system_read,system_write,system_write_coordination,system_critical_read,system_critical_write?format=json&h=name,type,queue,rejected,keep_alive",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/generic,write_coordination,write,get,analyze,search,search_coordination,auto_complete,management,flush,refresh,warmer,snapshot,snapshot_meta,fetch_shard_started,merge,force_merge,cluster_coordination,fetch_shard_store,system_read,system_write,system_write_coordination,system_critical_read,system_critical_write?format=json&h=n,t,q,r,ka&s=n:desc",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/generic,write_coordination,write,get,analyze,search,search_coordination,auto_complete,management,flush,refresh,warmer,snapshot,snapshot_meta,fetch_shard_started,merge,force_merge,cluster_coordination,fetch_shard_store,system_read,system_write,system_write_coordination,system_critical_read,system_critical_write?v&h=name,type,queue,rejected,keep_alive",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/generic,write_coordination,write,get,analyze,search,search_coordination,auto_complete,management,flush,refresh,warmer,snapshot,snapshot_meta,fetch_shard_started,merge,force_merge,cluster_coordination,fetch_shard_store,system_read,system_write,system_write_coordination,system_critical_read,system_critical_write?format=json&h=name,ka&time=ms",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/generic,write_coordination,write,get,analyze,search,search_coordination,auto_complete,management,flush,refresh,warmer,snapshot,snapshot_meta,fetch_shard_started,merge,force_merge,cluster_coordination,fetch_shard_store,system_read,system_write,system_write_coordination,system_critical_read,system_critical_write?format=json&h=name,ka&time=s",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write?format=json&h=name,type,queue,queue_size,rejected,keep_alive,size,core,max",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(queue_size|qs|core|cr|max|mx|size|sz)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write?format=json&h=nn,id,eid,p,h,i,po,n,t,a,psz,q,qs,r,l,c,cr,mx,sz,ka",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(pool_size|psz|queue_size|qs|core|cr|max|mx|size|sz|active|a|largest|l|completed|c)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/search?format=json&h=name,type,queue,queue_size,rejected,keep_alive,size,core,max",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(queue_size|qs|core|cr|max|mx|size|sz)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/search?format=json&h=nn,id,eid,p,h,i,po,n,t,a,psz,q,qs,r,l,c,cr,mx,sz,ka",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(pool_size|psz|queue_size|qs|core|cr|max|mx|size|sz|active|a|largest|l|completed|c)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/fetch*?format=json&h=name,type,queue,queue_size,rejected,keep_alive,size,core,max",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(queue_size|qs|core|cr|max|mx|size|sz)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/fetch*?format=json&h=nn,id,eid,p,h,i,po,n,t,a,psz,q,qs,r,l,c,cr,mx,sz,ka",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(pool_size|psz|queue_size|qs|core|cr|max|mx|size|sz|active|a|largest|l|completed|c)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write,search?format=json&h=name,type,queue,queue_size,rejected,keep_alive,size,core,max",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(queue_size|qs|core|cr|max|mx|size|sz)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write,search?format=json&h=nn,id,eid,p,h,i,po,n,t,a,psz,q,qs,r,l,c,cr,mx,sz,ka",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(pool_size|psz|queue_size|qs|core|cr|max|mx|size|sz|active|a|largest|l|completed|c)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/nope?format=json&h=name,type,queue,queue_size,rejected,keep_alive,size,core,max",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(queue_size|qs|core|cr|max|mx|size|sz)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/nope?format=json&h=nn,id,eid,p,h,i,po,n,t,a,psz,q,qs,r,l,c,cr,mx,sz,ka",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(pool_size|psz|queue_size|qs|core|cr|max|mx|size|sz|active|a|largest|l|completed|c)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/management,flush,generic,force_merge,write?format=json&h=name,type,queue,queue_size,rejected,keep_alive,size,core,max",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(queue_size|qs|core|cr|max|mx|size|sz)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/management,flush,generic,force_merge,write?format=json&h=nn,id,eid,p,h,i,po,n,t,a,psz,q,qs,r,l,c,cr,mx,sz,ka",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(pool_size|psz|queue_size|qs|core|cr|max|mx|size|sz|active|a|largest|l|completed|c)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/*coordination?format=json&h=name,type,queue,queue_size,rejected,keep_alive,size,core,max",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(queue_size|qs|core|cr|max|mx|size|sz)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/*coordination?format=json&h=nn,id,eid,p,h,i,po,n,t,a,psz,q,qs,r,l,c,cr,mx,sz,ka",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(pool_size|psz|queue_size|qs|core|cr|max|mx|size|sz|active|a|largest|l|completed|c)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/system_*?format=json&h=name,type,queue,queue_size,rejected,keep_alive,size,core,max",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(queue_size|qs|core|cr|max|mx|size|sz)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/system_*?format=json&h=nn,id,eid,p,h,i,po,n,t,a,psz,q,qs,r,l,c,cr,mx,sz,ka",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"(pool_size|psz|queue_size|qs|core|cr|max|mx|size|sz|active|a|largest|l|completed|c)\":(\"[^\"]*\"|null)"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write?local=true&h=name",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write?local=x",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write?master_timeout=bad",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write?bogus=1",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write?h=nope&v",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write?s=nope",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/_cat/thread_pool/write"
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool?thread_pool_patterns=write,get&format=json&h=name,type,queue_size",
+  "mask": [
+   "\"(node_name|nn|node_id|id|ephemeral_node_id|eid|pid|p|host|h|ip|i|port|po)\":\"[^\"]*\"",
+   "\"queue_size\":\"[^\"]*\""
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/_cat/thread_pool/write?help&thread_pool_patterns=x"
+ }
+]
