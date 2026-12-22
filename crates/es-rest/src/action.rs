@@ -404,6 +404,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
     "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
+    "ingest.put_pipeline", "ingest.get_pipeline", "ingest.delete_pipeline",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
@@ -556,6 +557,22 @@ impl Node {
         type H<'n> = Box<dyn FnOnce(&RestRequest) -> Result<Response, EsException> + 'n>;
         let (api, handler): (&str, H) = match (method.as_str(), s.as_slice()) {
             ("GET" | "HEAD", []) => (if head { "ping" } else { "info" }, Box::new(|r| crate::root::main_action(self, r))),
+            // RestPutPipelineAction, RestGetPipelineAction, RestDeletePipelineAction
+            ("PUT", ["_ingest", "pipeline", id]) if route.api == "ingest.put_pipeline" => {
+                bind(r, &[("id", id)]);
+                ("ingest.put_pipeline", Box::new(|r| crate::ingest::put_pipeline(self, r)))
+            }
+            ("GET", ["_ingest", "pipeline"]) if route.api == "ingest.get_pipeline" => {
+                ("ingest.get_pipeline", Box::new(|r| crate::ingest::get_pipeline(self, r)))
+            }
+            ("GET", ["_ingest", "pipeline", id]) if route.api == "ingest.get_pipeline" => {
+                bind(r, &[("id", id)]);
+                ("ingest.get_pipeline", Box::new(|r| crate::ingest::get_pipeline(self, r)))
+            }
+            ("DELETE", ["_ingest", "pipeline", id]) if route.api == "ingest.delete_pipeline" => {
+                bind(r, &[("id", id)]);
+                ("ingest.delete_pipeline", Box::new(|r| crate::ingest::delete_pipeline(self, r)))
+            }
             // RestPutComponentTemplateAction, RestGetComponentTemplateAction,
             // RestDeleteComponentTemplateAction
             ("PUT" | "POST", ["_component_template", name]) if route.api == "cluster.put_component_template" => {

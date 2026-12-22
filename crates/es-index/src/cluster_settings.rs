@@ -20,6 +20,8 @@
 //     MAX_KEEPALIVE_SETTING, MAX_OPEN_SCROLL_CONTEXT, validateKeepAlives,
 //     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS, ALLOW_EXPENSIVE_QUERIES)
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java (validateUpdate)
+//   server/src/main/java/org/elasticsearch/ingest/IngestSettings.java (MAX_PIPELINES,
+//     MAX_PIPELINE_SIZE, MAX_TOTAL_METADATA_SIZE)
 //   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
 //     env/Environment.java (the static node settings named here)
 //
@@ -38,6 +40,7 @@ use std::collections::BTreeMap;
 
 use es_codec::index_metadata::SettingValue;
 
+use crate::byte_size::ByteSizeValue;
 use crate::errors::EsException;
 use crate::settings::{parse_bool_setting, parse_int_setting, parse_time_value, time_value_string, SettingRaw};
 
@@ -79,7 +82,7 @@ pub const DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS: &str = "search.default_allow_par
 pub const ALLOW_EXPENSIVE_QUERIES: &str = "search.allow_expensive_queries";
 
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 9] = [
+const MODELLED: [&str; 12] = [
     MAX_SYNONYM_RULES,
     DESTRUCTIVE_REQUIRES_NAME,
     ALLOCATION_ENABLE,
@@ -89,6 +92,9 @@ const MODELLED: [&str; 9] = [
     MAX_OPEN_SCROLL_CONTEXT,
     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS,
     ALLOW_EXPENSIVE_QUERIES,
+    crate::ingest::MAX_PIPELINES,
+    crate::ingest::MAX_PIPELINE_SIZE,
+    crate::ingest::MAX_TOTAL_METADATA_SIZE,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -149,6 +155,11 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
         MAX_OPEN_SCROLL_CONTEXT => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
+        crate::ingest::MAX_PIPELINES => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
+        // Setting.byteSizeSetting: ByteSizeValue.parseBytesSizeValue
+        crate::ingest::MAX_PIPELINE_SIZE | crate::ingest::MAX_TOTAL_METADATA_SIZE => {
+            crate::translog_settings::bytes_setting(text, key).map(|_| ())
+        }
         k if crate::breaker::DYNAMIC_SETTINGS.contains(&k) => crate::breaker::validate_value(key, text),
         _ => unreachable!("not a modelled cluster setting: {key}"),
     }
@@ -230,6 +241,28 @@ impl ClusterSettings {
     /// search.max_keep_alive in milliseconds
     pub fn max_keep_alive_ms(&self) -> i64 {
         parse_positive_time(&self.keep_alive_text(MAX_KEEPALIVE), MAX_KEEPALIVE).unwrap_or(24 * 3_600_000)
+    }
+
+    /// ingest.pipeline.max_pipelines
+    pub fn max_pipelines(&self) -> i64 {
+        self.int_value(crate::ingest::MAX_PIPELINES, crate::ingest::DEFAULT_MAX_PIPELINES)
+    }
+
+    /// A byte size setting's value (its default when unset).
+    fn byte_size_value(&self, key: &str, default_mb: i64) -> ByteSizeValue {
+        self.get(key)
+            .and_then(|t| crate::translog_settings::bytes_setting(&t, key).ok())
+            .unwrap_or(ByteSizeValue { bytes: default_mb * 1024 * 1024, desired_unit: crate::byte_size::Unit::Mb })
+    }
+
+    /// ingest.pipeline.max_pipeline_size (1mb)
+    pub fn max_pipeline_size(&self) -> ByteSizeValue {
+        self.byte_size_value(crate::ingest::MAX_PIPELINE_SIZE, 1)
+    }
+
+    /// ingest.pipeline.max_total_metadata_size (25mb)
+    pub fn max_total_pipeline_metadata_size(&self) -> ByteSizeValue {
+        self.byte_size_value(crate::ingest::MAX_TOTAL_METADATA_SIZE, 25)
     }
 
     /// search.max_open_scroll_context

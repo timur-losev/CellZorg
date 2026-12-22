@@ -52,7 +52,7 @@ use crate::settings_xcontent::to_xcontent_nullable;
 /// XContentHelper.convertToMap(bytes, false): the root object, its members
 /// in a HashMap; a body whose first token is not `{` reads as an empty map
 /// (what follows the root object is never read).
-fn convert_to_map(body: &[u8]) -> Result<Vec<(String, JNode)>, EsException> {
+pub(crate) fn convert_to_map(body: &[u8]) -> Result<Vec<(String, JNode)>, EsException> {
     if body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         return Ok(Vec::new());
     }

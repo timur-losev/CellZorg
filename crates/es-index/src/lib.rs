@@ -25,6 +25,7 @@ pub mod global_state_restore;
 pub use es_data::glob;
 pub mod index_sort;
 pub mod index_templates;
+pub mod ingest;
 pub mod indices;
 pub mod legacy_templates;
 pub mod merge_policy;

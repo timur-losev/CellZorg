@@ -67,6 +67,7 @@ pub mod get_index;
 pub use es_index::glob;
 pub mod health;
 pub mod inner_hits;
+pub mod ingest;
 pub(crate) mod highlight;
 pub(crate) mod jdk_break;
 pub mod http;
