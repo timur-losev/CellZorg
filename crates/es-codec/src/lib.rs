@@ -12,6 +12,7 @@ pub mod bloom_filter;
 pub mod cluster_state;
 pub mod columnar_format;
 pub mod columnar_numeric;
+pub mod columnar_reader;
 pub mod columnar_string;
 pub mod columnar_substrate;
 pub mod es812_postings;
@@ -52,14 +53,18 @@ pub fn register_formats() {
 }
 
 /// The doc-values formats beside Lucene90 (PerFieldDocValuesFormat's
-/// lookup by name): the TSDB formats and the synthetic _id's bloom filter.
+/// lookup by name): the TSDB formats, ColumNAR and the synthetic _id's
+/// bloom filter.
 fn dv_resolver(
     seg: &core_codec_lucene::reader::SegmentHandle,
     info: &core_codec_lucene::field_infos::FieldInfo,
 ) -> Result<Option<core_codec_lucene::reader::ResolvedDocValues>, core_codec_lucene::reader::BoxErr> {
-    match tsdb_dv_reader::dv_resolver(seg, info)? {
-        Some(values) => Ok(Some(values)),
-        None => es94_bloom_dv::dv_resolver(seg, info),
+    if let Some(values) = tsdb_dv_reader::dv_resolver(seg, info)? {
+        return Ok(Some(values));
     }
+    if let Some(values) = columnar_reader::dv_resolver(seg, info)? {
+        return Ok(Some(values));
+    }
+    es94_bloom_dv::dv_resolver(seg, info)
 }
 pub mod uid;
