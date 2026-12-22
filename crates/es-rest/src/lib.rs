@@ -20,6 +20,7 @@ pub mod cat;
 pub mod cat_actions;
 pub mod cat_allocation;
 pub mod cat_indices;
+pub mod cat_nodes;
 pub mod cat_cluster;
 pub mod cat_segments;
 pub mod cat_shards;

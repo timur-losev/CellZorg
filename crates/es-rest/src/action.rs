@@ -314,7 +314,7 @@ const SERVED_APIS: &[&str] = &[
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices", "indices.clear_cache", "cat.fielddata",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
-    "cat.recovery", "indices.reload_search_analyzers", "msearch",
+    "cat.recovery", "cat.nodes", "indices.reload_search_analyzers", "msearch",
     "open_point_in_time", "close_point_in_time", "cluster.allocation_explain", "health_report",
     "snapshot.create_repository", "snapshot.get_repository", "snapshot.delete_repository",
     "snapshot.verify_repository", "snapshot.cleanup_repository", "snapshot.delete", "snapshot.get", "snapshot.create",
@@ -990,6 +990,7 @@ impl Node {
                 bind(r, &[("index", index)]);
                 ("cat.recovery", Box::new(|r| crate::recovery::cat_recovery(self, r)))
             }
+            ("GET", ["_cat", "nodes"]) => ("cat.nodes", Box::new(|r| crate::cat_nodes::cat_nodes(self, r))),
             ("GET", ["_cat", "master"]) => ("cat.master", Box::new(|r| crate::cat_cluster::master(self, r))),
             ("GET", ["_cat", "allocation"]) => {
                 ("cat.allocation", Box::new(|r| crate::cat_allocation::cat_allocation(self, r)))
