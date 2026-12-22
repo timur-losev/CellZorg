@@ -21,13 +21,13 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit fa2a36f (YAML run 125), with the shard request cache.*
+*Last updated 2026-12-22, at commit 5adb20e (YAML run 126), with `_cat/nodes` and the task manager.*
 
-*Since then: `_cat/nodes`; the task manager and the tasks APIs; thread pools.*
+*Since then: thread pools.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,826 of 2,595 (70.4%)**, run on cac6f24 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,835 of 2,595 (70.7%)**, run on 9f186bb against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
 | Code | 8 crates, about 219,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
@@ -143,6 +143,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | the desired balance API | 1825 (70.3%) |
 | 2026-12-22 | rescore | 1826 (70.4%) |
 | 2026-12-22 | the shard request cache | 1826 (70.4%) |
+| 2026-12-22 | `_cat/nodes` and the task manager | 1835 (70.7%) |
 
 ## Milestones
 
