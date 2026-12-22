@@ -11,7 +11,8 @@
 //   IndicesOptions.fromRequest, SearchParamsParser.parseCcsMinimizeRoundtrips,
 //   SearchType.fromString, Operator.fromString (server/, same release),
 //   RestRequest.contentOrSourceParam, RestActions.getQueryContent,
-//   SearchSourceBuilder.parseXContent (the root token, the `_source` and `fields` keys)
+//   SearchSourceBuilder.parseXContent (the root token, the `_source` and `fields` keys),
+//   CompoundRetrieverBuilder.rewrite (the inner searches' requests)
 //
 // The URL parameters of _search and _count, read in the handlers' order.
 // The order is a contract twice over: the first invalid value is the error
@@ -106,6 +107,18 @@ pub struct SearchParams {
     /// a search the node runs itself (a collapse's group searches): not
     /// one the REST layer parsed, its usage not counted
     pub internal: bool,
+    /// SearchSourceBuilder.fetchEmbeddingsFields: the field whose dense
+    /// vector embeddings a compound retriever's inner search fetches
+    pub fetch_embeddings: Option<String>,
+    /// SearchSourceBuilder.skipInnerHits: the query's inner hits are not
+    /// built (a compound retriever's inner search)
+    pub skip_inner_hits: bool,
+    /// the rank docs of a compound retriever's final search, which its
+    /// query (RankDocsQueryBuilder) matches and scores
+    pub(crate) rank_docs: Option<std::sync::Arc<crate::compound_retriever::RankDocsPlan>>,
+    /// the search runs over a point in time a compound retriever opened,
+    /// whose id the response leaves out (a keep alive of -1)
+    pub hide_pit_id: bool,
 }
 
 impl SearchParams {
@@ -547,6 +560,24 @@ pub fn group_search_params(outer: &SearchParams, body: Vec<u8>, seq_no_render: b
         request_cache: outer.request_cache,
         pre_filter_shard_size: outer.pre_filter_shard_size,
         allow_partial_search_results: outer.allow_partial_search_results,
+        internal: true,
+        ..SearchParams::default()
+    })
+}
+
+/// CompoundRetrieverBuilder's inner search: `new SearchRequest()` with
+/// the source it built (its own options all defaults), the shards kept in
+/// their order (setPreFilterShardSize(Integer.MAX_VALUE)).
+pub fn compound_search_params(body: Vec<u8>) -> Result<SearchParams, EsException> {
+    let keys = body_source_and_fields(&body)?;
+    Ok(SearchParams {
+        body,
+        fetch_source: keys.source,
+        fetch_fields: keys.fields,
+        track_total_hits_up_to: keys.track_total_hits,
+        stored_fields: keys.stored_fields,
+        docvalue_fields: keys.docvalue_fields,
+        pre_filter_shard_size: Some(i32::MAX),
         internal: true,
         ..SearchParams::default()
     })

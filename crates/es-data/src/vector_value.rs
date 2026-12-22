@@ -521,6 +521,25 @@ fn decode(text: &str, element: ElementType, dims: usize, parse_hex_allowed: bool
     Ok(Decoded::Floats(bytes.chunks(4).map(|p| f32::from_be_bytes([p[0], p[1], p[2], p[3]])).collect()))
 }
 
+/// A vector given as a string in the source, decoded for a fetch
+/// (DenseVectorSourceValueFetcher: DecodedVector.decode, hex allowed for
+/// byte and bit elements only): its components (toValueList) and their
+/// canonical binary form (toBase64's bytes: one a component for bytes,
+/// four big-endian ones for floats). Err is the IllegalArgumentException
+/// message.
+pub enum SourceVector {
+    Bytes(Vec<u8>),
+    Floats(Vec<f32>),
+}
+
+pub fn decode_source_vector(text: &str, element: ElementType, dims: usize) -> Result<SourceVector, String> {
+    let parse_hex = matches!(element, ElementType::Byte | ElementType::Bit);
+    Ok(match decode(text, element, dims, parse_hex)? {
+        Decoded::Bytes(b) => SourceVector::Bytes(b),
+        Decoded::Floats(f) => SourceVector::Floats(f),
+    })
+}
+
 /// Element.parseDimensionCount for a field without a dimension count: the
 /// elements of an array (BitElement: 8 dimensions each), or the length of
 /// an encoded string - floats from base64 only (4 bytes a dimension), bytes

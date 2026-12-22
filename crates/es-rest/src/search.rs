@@ -15,7 +15,8 @@
 //   action/search/SearchPhaseController.java (sortDocs / mergeTopDocs,
 //     TopDocsStats.getTotalHits, reducedQueryPhase, newSearchPhaseResults)
 //   action/search/{QueryPhaseResultConsumer,CountOnlyQueryPhaseResultConsumer}.java
-//   search/SearchService.java (canRewriteToMatchNone)
+//   search/SearchService.java (canRewriteToMatchNone; parseSource: the embeddings field)
+//   index/mapper/MappedFieldType.java (unsupportedEmbeddings)
 //   search/DefaultSearchContext.java (buildFilteredQuery, preProcess: the result window,
 //     the index boost)
 //   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
@@ -709,6 +710,8 @@ struct Translated {
     rescore: Vec<crate::rescore::QueryRescorer>,
     /// ShardSearchRequest.indexBoost (1: none)
     index_boost: f32,
+    /// a compound retriever's rank docs (RankDocsQueryBuilder)
+    rank_docs: Option<Arc<crate::compound_retriever::RankDocsPlan>>,
 }
 
 /// One inner hits definition as an index runs it
@@ -794,6 +797,7 @@ impl Translated {
         // an index with nested objects, no non-nested filter (a knn query
         // might match nested documents) wraps it
         let top_level = self.alias_filter.is_none()
+            && self.rank_docs.is_none()
             && self.slice.is_none()
             && self.knn.is_empty()
             && self.kinds.nested.is_empty();
@@ -848,6 +852,12 @@ impl Translated {
             0 => Query::MatchAll,
             1 => clauses.pop().expect("one"),
             _ => Query::Bool { must: Vec::new(), should: clauses, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 },
+        };
+        // a compound retriever's final search: RankDocsQueryBuilder, its
+        // topDocsQuery (the body's query) as a filter
+        let combined = match &self.rank_docs {
+            Some(plan) => plan.shard_query(reader, slot.0, combined)?,
+            None => combined,
         };
         // DefaultSearchContext.preProcess: the index's boost (BoostQuery,
         // inside the alias and slice filters)
@@ -1051,6 +1061,10 @@ struct ShardRequest {
     /// TransportSearchAction.resolveIndexBoosts: each concrete index's
     /// boost (the first indices_boost entry that resolves to it)
     index_boosts: HashMap<String, f32>,
+    /// SearchSourceBuilder.skipInnerHits
+    skip_inner_hits: bool,
+    /// a compound retriever's rank docs, which the query is built around
+    rank_docs: Option<Arc<crate::compound_retriever::RankDocsPlan>>,
 }
 
 impl ShardRequest {
@@ -1082,6 +1096,8 @@ impl ShardRequest {
             pit: false,
             pit_errors: Vec::new(),
             index_boosts: HashMap::new(),
+            skip_inner_hits: params.skip_inner_hits,
+            rank_docs: params.rank_docs.clone(),
         };
         let mut request = request;
         if is_search && body_names_pit(&params.body) {
@@ -1153,6 +1169,8 @@ impl ShardRequest {
         };
         let mut errors = Vec::new();
         if parsed.retriever {
+            // RetrieverBuilder.validate, then the source's checks
+            errors.extend(crate::retriever::validation_errors(&self.body));
             let mut specified = Vec::new();
             if parsed.has_query {
                 specified.push("query");
@@ -1366,6 +1384,10 @@ impl ShardRequest {
                 });
             }
         }
+        // SearchService.parseSource extracts none when the source skips them
+        if self.skip_inner_hits {
+            defs.clear();
+        }
         if !defs.is_empty() && self.is_search {
             if let Some(name) = crate::inner_hits::duplicate_name(&defs) {
                 return Err(EsException::illegal_argument(format!("[inner_hits] already contains an entry for key [{name}]")));
@@ -1413,6 +1435,7 @@ impl ShardRequest {
         }
         Ok(Translated {
             index_boost,
+            rank_docs: self.rank_docs.clone(),
             rescore,
             slice,
             main,
@@ -1772,7 +1795,7 @@ impl Node {
         Ok((project, targets, of_context))
     }
 
-    fn run_search(
+    pub(crate) fn run_search(
         &self,
         req: &RestRequest,
         is_search: bool,
@@ -1810,6 +1833,8 @@ impl Node {
             pre_filter_shard_size,
             indices_options,
             allow_partial_search_results,
+            fetch_embeddings,
+            hide_pit_id,
             ..
         } = params;
         // SearchRequest.resolveTrackTotalHitsUpTo: a scroll counts every hit
@@ -1841,6 +1866,13 @@ impl Node {
         }
         if let Some(e) = unsupported {
             return Err(e);
+        }
+        // TransportSearchAction.shouldOpenPIT: a compound retriever runs
+        // over a point in time, rewriting itself before the search runs
+        if is_search && !continuing {
+            if let Some(plan) = crate::retriever::compound(&request.body)? {
+                return self.run_compound(req, index, outer_params, plan, started);
+            }
         }
         // TransportSearchAction: a search over a point in time reads the
         // shards of its id, each through the context it names
@@ -1923,6 +1955,37 @@ impl Node {
         if is_search {
             let options = indices_options.unwrap_or(IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED);
             request.index_boosts = self.resolve_index_boosts(&request.body, project.as_ref(), options)?;
+        }
+        // SearchService.parseSource: the embeddings fields join the fetched
+        // fields where they are mapped; an index mapping one as a type
+        // without dense_vector embeddings fails its shards
+        let mut fetch_fields = fetch_fields;
+        if let Some(field) = &fetch_embeddings {
+            let mut failures = Vec::new();
+            let mut reached = 0;
+            for t in 0..targets.len() {
+                if !shards.iter().any(|&(_, of)| of == t) {
+                    continue;
+                }
+                reached += 1;
+                let kinds = targets[t].kinds()?;
+                let type_name = kinds.get(field.as_str()).map(|f| f.type_name);
+                if let Some(e) = crate::compound_retriever::embeddings_failure(field, type_name) {
+                    failures.push(e);
+                }
+            }
+            if let Some(first) = failures.first() {
+                if failures.len() < reached {
+                    return Err(EsException::not_supported(format!(
+                        "a search that fails on some of its shards (partial results) is not supported yet: {}",
+                        first.reason
+                    )));
+                }
+                // every shard failed: the innermost cause (DIVERGENCES D-0001)
+                return Err(first.clone());
+            }
+            let embeddings = FieldAndFormat { field: field.clone(), format: None, include_unmapped: None };
+            fetch_fields.get_or_insert_with(Vec::new).insert(0, embeddings);
         }
 
         // shouldPreFilterSearchShards (a knn section makes the search
@@ -2649,7 +2712,13 @@ impl Node {
                     for (s, r) in results.iter_mut().enumerate() {
                         run.contexts[slots[s]].1.reader = Some(take_reader(r));
                     }
-                    format!(r#""pit_id":"{}","#, run.spec.encoded())
+                    // a point in time a compound retriever opened is not
+                    // the response's (its keep alive is -1)
+                    if hide_pit_id {
+                        String::new()
+                    } else {
+                        format!(r#""pit_id":"{}","#, run.spec.encoded())
+                    }
                 }
                 None => String::new(),
             },
@@ -4333,6 +4402,8 @@ mod tests {
             pit: false,
             pit_errors: Vec::new(),
             index_boosts: HashMap::new(),
+            skip_inner_hits: false,
+            rank_docs: None,
         };
         let can_rewrite = |req: ShardRequest| {
             let body = req.body_json();

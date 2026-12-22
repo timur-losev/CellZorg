@@ -315,6 +315,12 @@ fn rescore_vector_value(v: &JNode) -> Result<f32, Fail> {
     oversample.ok_or_else(|| Fail { loc: v.end, e: EsException::illegal_argument("Required [oversample]") })
 }
 
+/// VectorData.parseXContent of a retriever's value, with where the
+/// parser stood when it failed.
+pub(crate) fn vector_data(v: &JNode) -> Result<QueryVectorInput, ((usize, usize), EsException)> {
+    vector_value(v).map_err(|Fail { loc, e }| (loc, e))
+}
+
 /// VectorData.parseXContent
 fn vector_value(v: &JNode) -> Result<QueryVectorInput, Fail> {
     match &v.val {

@@ -656,6 +656,24 @@ impl Node {
         ))
     }
 
+    /// The contexts of a point in time's shards that this node holds,
+    /// freed (ClearScrollController); how many were.
+    pub(crate) fn free_pit_contexts(&self, shards: &[PitShard]) -> usize {
+        let mut freed = 0;
+        for s in shards {
+            let Some(node) = &s.node else { continue };
+            let Some(c) = &s.context else { continue };
+            // DiscoveryNodes.get: a context on another node is not reached
+            if *node != self.local.id || s.cluster_alias.as_deref().is_some_and(|a| !a.is_empty()) {
+                continue;
+            }
+            if c.session_id == self.scrolls.session_id() && self.pits.free(c.id) {
+                freed += 1;
+            }
+        }
+        freed
+    }
+
     /// RestClosePointInTimeAction, then TransportClosePointInTimeAction.
     pub(crate) fn close_point_in_time(&self, req: &RestRequest) -> Result<Response, EsException> {
         if !req.has_content() && !req.has_param("source") {
@@ -689,18 +707,7 @@ impl Node {
             _ => return Err(EsException::illegal_argument("search context id is is not provided")),
         };
         let shards = decode_id(&id)?;
-        let mut freed = 0;
-        for s in &shards {
-            let Some(node) = &s.node else { continue };
-            let Some(c) = &s.context else { continue };
-            // DiscoveryNodes.get: a context on another node is not reached
-            if *node != self.local.id || s.cluster_alias.as_deref().is_some_and(|a| !a.is_empty()) {
-                continue;
-            }
-            if c.session_id == self.scrolls.session_id() && self.pits.free(c.id) {
-                freed += 1;
-            }
-        }
+        let freed = self.free_pit_contexts(&shards);
         let succeeded = freed == shards.len();
         let status = if succeeded || freed > 0 { 200 } else { 404 };
         Ok(Response::json(status, format!(r#"{{"succeeded":{succeeded},"num_freed":{freed}}}"#)))

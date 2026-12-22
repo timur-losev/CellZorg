@@ -231,7 +231,7 @@ enum ValueFetcher {
     Source { paths: Vec<String>, null_value: Option<Value>, parse: SourceParse },
     /// DenseVectorSourceValueFetcher: one vector, from the field's own
     /// path before a copy_to source's (the others ignored values)
-    Vector { field: String, paths: Vec<String>, element: ElementType, binary: bool },
+    Vector { field: String, paths: Vec<String>, element: ElementType, dims: usize, binary: bool },
     /// CompletionFieldType's ArraySourceValueFetcher: the source value as
     /// read, a list's elements one by one, at each source path in turn
     RawArray { paths: Vec<String> },
@@ -631,7 +631,9 @@ fn value_fetcher(
             match dv.dims {
                 // no value indexed yet
                 None => ValueFetcher::Empty,
-                Some(_) => ValueFetcher::Vector { field: name.to_string(), paths, element: dv.element_type, binary },
+                Some(dims) => {
+                    ValueFetcher::Vector { field: name.to_string(), paths, element: dv.element_type, dims: dims.max(0) as usize, binary }
+                }
             }
         }
         LeafKind::Completion(_) => {
@@ -714,7 +716,7 @@ impl ValueFetcher {
                 }
                 Ok(values)
             }
-            ValueFetcher::Vector { field, paths, element, binary } => {
+            ValueFetcher::Vector { field, paths, element, dims, binary } => {
                 let mut values: Option<Vec<Fetched>> = None;
                 let mut winner: Option<Value> = None;
                 for path in paths {
@@ -725,7 +727,7 @@ impl ValueFetcher {
                         ignored.push(found);
                         continue;
                     }
-                    match vector_values(&found, *element, *binary) {
+                    match vector_values(&found, *element, *dims, *binary) {
                         Ok(parsed) => {
                             ignored.extend(winner.take());
                             values = Some(parsed);
@@ -771,12 +773,23 @@ impl ValueFetcher {
 
 /// DenseVectorSourceValueFetcher.arrayValues / binaryValues for the one
 /// source value of the field (a failure ignores the whole value).
-fn vector_values(v: &Value, element: ElementType, binary: bool) -> Result<Vec<Fetched>, Bad> {
+fn vector_values(v: &Value, element: ElementType, dims: usize, binary: bool) -> Result<Vec<Fetched>, Bad> {
     let Value::List(items) = v else {
-        return Err(match v {
-            Value::Str(_) => Bad::NotSupported("fetching a dense_vector given as a string in _source is not supported yet".into()),
+        let Value::Str(text) = v else {
             // unsupportedSourceValue
-            _ => Bad::Ignore,
+            return Err(Bad::Ignore);
+        };
+        // DecodedVector.decode: a value that does not decode is ignored
+        let decoded = es_data::vector_value::decode_source_vector(text, element, dims).map_err(|_| Bad::Ignore)?;
+        return Ok(match (decoded, binary) {
+            (es_data::vector_value::SourceVector::Bytes(b), false) => b.into_iter().map(|b| Fetched::Long(b as i8 as i64)).collect(),
+            (es_data::vector_value::SourceVector::Floats(f), false) => f.into_iter().map(Fetched::Float).collect(),
+            // toBase64: the canonical binary form
+            (es_data::vector_value::SourceVector::Bytes(b), true) => vec![Fetched::Str(base64_encode(&b))],
+            (es_data::vector_value::SourceVector::Floats(f), true) => {
+                let raw: Vec<u8> = f.iter().flat_map(|x| x.to_be_bytes()).collect();
+                vec![Fetched::Str(base64_encode(&raw))]
+            }
         });
     };
     let bytes = matches!(element, ElementType::Byte | ElementType::Bit);
@@ -1684,12 +1697,25 @@ mod tests {
     fn vectors_fetch_as_arrays_or_base64() {
         let v = source("[1.5, -2, 3]");
         assert_eq!(
-            vector_values(&v, ElementType::Float, false).ok(),
+            vector_values(&v, ElementType::Float, 3, false).ok(),
             Some(vec![Fetched::Float(1.5), Fetched::Float(-2.0), Fetched::Float(3.0)])
         );
-        assert_eq!(vector_values(&v, ElementType::Byte, false).ok(), None);
+        assert_eq!(vector_values(&v, ElementType::Byte, 3, false).ok(), None);
         let bytes = source("[1, -2, 127]");
-        assert_eq!(vector_values(&bytes, ElementType::Byte, true).ok(), Some(vec![Fetched::Str("Af5/".into())]));
+        assert_eq!(vector_values(&bytes, ElementType::Byte, 3, true).ok(), Some(vec![Fetched::Str("Af5/".into())]));
         assert_eq!(base64_encode(b"ab"), "YWI=");
+        // strings decode as DecodedVector does: big-endian floats or
+        // bfloat16 values, hex or base64 bytes
+        let floats = |s: &str| vector_values(&Value::Str(s.into()), ElementType::Float, 4, false).ok();
+        let f = |v: [f32; 4]| Some(v.iter().map(|x| Fetched::Float(*x)).collect::<Vec<_>>());
+        assert_eq!(floats("AAAAAD+AAAAAAAAAAAAAAA=="), f([0.0, 1.0, 0.0, 0.0]));
+        assert_eq!(floats("AAAAAD+AAAA="), f([0.0, 0.0, 1.0, 0.0]));
+        assert_eq!(floats("not a vector"), None);
+        let bytes = |s: &str| vector_values(&Value::Str(s.into()), ElementType::Byte, 4, false).ok();
+        let b = |v: [i64; 4]| Some(v.iter().map(|x| Fetched::Long(*x)).collect::<Vec<_>>());
+        assert_eq!(bytes("007f0000"), b([0, 127, 0, 0]));
+        assert_eq!(bytes("AAB/AA=="), b([0, 0, 127, 0]));
+        let binary = vector_values(&Value::Str("AAAAAD+AAAA=".into()), ElementType::Float, 4, true).ok();
+        assert_eq!(binary, Some(vec![Fetched::Str("AAAAAAAAAAA/gAAAAAAAAA==".into())]));
     }
 }
