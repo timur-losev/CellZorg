@@ -267,6 +267,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | the desired balance API (96136c4) | 1825 (70.3%): no regressions, 11 new passes (cluster.desired_balance/10_basic: the stats, the cluster balance stats with node weights, the routing table, the cluster info, the reset); desired-balance.json 19 of 19 |
 | 2026-12-22 | the rescore section (2f8a4a8) | 1826 (70.4%): no regressions, 1 new pass (search/30_limits/Rescore window limits); rescore.json 120 of 120 |
 | 2026-12-22 | the shard request cache (cac6f24) | 1826 (70.4%): no regressions, no new passes (the suite checks no request cache figures); request-cache.json 76 of 76 |
+| 2026-12-22 | _cat/nodes and the task manager (9f186bb) | 1835 (70.7%): no regressions, 9 new passes (cat.nodes 3, cat.tasks 2, tasks.list 2, tasks.get, tasks.cancel); cat-nodes.json 39 of 39, tasks.json 102 of 102 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
