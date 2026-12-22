@@ -11,6 +11,10 @@
 //     the IR gets)
 //   symbol/SemanticScope.java (variables and their scopes)
 //   node/{ENumeric,EDecimal}.java semantics (constants and their limits)
+//   phase/DefaultConstantFoldingOptimizationPhase.java (the unary, binary,
+//     concatenation, boolean, comparison and cast nodes over constants
+//     made constants; a constant division or remainder by zero fails the
+//     compile)
 //
 // The semantic analysis: the user tree checked and typed into the IR the
 // interpreter runs. Each node keeps the source offset Painless writes as
@@ -27,7 +31,7 @@ use crate::ast::{self, Expr, Op, Stmt, TypeName};
 use crate::error::CompileError;
 use crate::lookup::{self, Sig};
 use crate::types::{self, legal_cast, promote_add, promote_conditional, promote_equality, promote_numeric, promote_unary, promote_xor, Prim, Ty};
-use crate::value::Value;
+use crate::value::{self, Value};
 
 /// What a script context declares: its return type, the variables it
 /// provides, and the functions it imports (static_import bindings)
@@ -43,6 +47,8 @@ pub struct Context {
 pub enum Const {
     Null,
     Bool(bool),
+    Byte(i8),
+    Short(i16),
     Int(i32),
     Long(i64),
     Float(f32),
@@ -56,6 +62,8 @@ impl Const {
         match self {
             Const::Null => Value::Null,
             Const::Bool(b) => Value::Bool(*b),
+            Const::Byte(v) => Value::Byte(*v),
+            Const::Short(v) => Value::Short(*v),
             Const::Int(v) => Value::Int(*v),
             Const::Long(v) => Value::Long(*v),
             Const::Float(v) => Value::Float(*v),
@@ -169,6 +177,32 @@ struct Var {
     read_only: bool,
 }
 
+/// How a statement leaves (SemanticScope's conditions): MethodEscape (it
+/// always returns), LoopEscape (it always leaves the loop it is in),
+/// AllEscape (no statement after it runs), AnyContinue, AnyBreak.
+#[derive(Clone, Copy, Debug, Default)]
+struct Flow {
+    method: bool,
+    loop_escape: bool,
+    all: bool,
+    any_continue: bool,
+    any_break: bool,
+}
+
+impl Flow {
+    /// a return, or the last expression returned
+    fn returns() -> Flow {
+        Flow { method: true, loop_escape: true, all: true, ..Flow::default() }
+    }
+
+    /// a loop: one with a true literal condition and no break never
+    /// completes, so it escapes the method
+    fn continuous(continuous: bool, body: &Flow) -> Flow {
+        let escapes = continuous && !body.any_break;
+        Flow { method: escapes, all: escapes, ..Flow::default() }
+    }
+}
+
 struct Cx<'c> {
     ctx: &'c Context,
     functions: Vec<(String, Vec<Ty>, Ty)>,
@@ -222,8 +256,8 @@ pub fn compile(source: &ast::Source, ctx: &Context) -> R<Program> {
                 format!("invalid function definition: found no statements for function [{}] with [{}] parameters", f.name, params.len()),
             ));
         }
-        let (body, escape) = cx.block(&f.body.statements, true)?;
-        if !escape && ret != Ty::Void {
+        let (body, flow) = cx.block(f.body.at, &f.body.statements, true, false)?;
+        if !flow.method && ret != Ty::Void {
             return Err(CompileError::iae(
                 f.at,
                 format!(
@@ -241,7 +275,7 @@ pub fn compile(source: &ast::Source, ctx: &Context) -> R<Program> {
     if source.statements.is_empty() {
         return Err(CompileError::iae(source.at, "invalid function definition: found no statements for function [execute] with [0] parameters"));
     }
-    let (body, _) = cx.block(&source.statements, true)?;
+    let (body, _) = cx.block(source.at, &source.statements, true, false)?;
     let main = FnIr { name: "execute".into(), params: vec![], ret, locals: cx.max_slot, body };
     let mut statements = cx.statements;
     statements.sort_unstable();
@@ -311,34 +345,42 @@ impl Cx<'_> {
         legal_cast(from, to, explicit, internal, &no_host).map_err(|m| cce(at, m))?;
         // a cast to def or to a supertype changes no value, but its node
         // still writes its debug line (a later error's offset)
-        Ok(E::Cast { at, expr: Box::new(e), to: to.clone(), explicit })
+        fold(E::Cast { at, expr: Box::new(e), to: to.clone(), explicit })
     }
 
-    /// A block of statements in its own scope; whether it always escapes
-    /// (returns) — the last statement of the script or a function
-    /// returns its value when it is an expression (LastSource)
-    fn block(&mut self, statements: &[Stmt], last_source: bool) -> R<(Vec<S>, bool)> {
+    /// visitBlock: a block of statements in its own scope and how it
+    /// escapes. The last statement of the script or a function returns its
+    /// value when it is an expression (LastSource); the last statement of
+    /// a loop body (LastLoop, kept through the blocks of an if) may not be
+    /// a continue; a statement after one that always escapes is
+    /// unreachable, an error at the block.
+    fn block(&mut self, at: usize, statements: &[Stmt], last_source: bool, last_loop: bool) -> R<(Vec<S>, Flow)> {
+        if statements.is_empty() {
+            return Err(CompileError::iae(at, "invalid block: found no statements"));
+        }
         self.push_scope();
         let mut out = Vec::with_capacity(statements.len());
-        let mut escape = false;
+        let mut flow = Flow::default();
         for (i, s) in statements.iter().enumerate() {
-            if escape {
-                return Err(CompileError::iae(s.at(), "invalid block: unreachable statement"));
-            }
-            let last = last_source && i + 1 == statements.len();
-            let (ir, esc) = self.statement(s, last)?;
+            let last = i + 1 == statements.len();
+            let (ir, f) = self.statement(s, last_source && last, last_loop && last)?;
             out.push(ir);
-            escape = esc;
+            if last {
+                flow.method = f.method;
+                flow.loop_escape = f.loop_escape;
+                flow.all = f.all;
+            } else if f.all {
+                return Err(CompileError::iae(at, "invalid block: unreachable statement"));
+            }
+            flow.any_continue |= f.any_continue;
+            flow.any_break |= f.any_break;
         }
         self.pop_scope();
-        Ok((out, escape))
+        Ok((out, flow))
     }
 
-    fn sub_block(&mut self, b: &ast::Block, last_source: bool) -> R<(Vec<S>, bool)> {
-        if b.statements.is_empty() {
-            return Err(CompileError::iae(b.at, "invalid block: found no statements"));
-        }
-        self.block(&b.statements, last_source)
+    fn sub_block(&mut self, b: &ast::Block, last_source: bool, last_loop: bool) -> R<(Vec<S>, Flow)> {
+        self.block(b.at, &b.statements, last_source, last_loop)
     }
 
     fn condition(&mut self, e: &Expr) -> R<E> {
@@ -346,17 +388,20 @@ impl Cx<'_> {
         self.cast(e.at(), ir, &ty, &Ty::Prim(Prim::Boolean), false, false)
     }
 
-    fn loop_body(&mut self, b: Option<&ast::Block>) -> R<Vec<S>> {
+    /// a loop's body (BeginLoop, InLoop) and how it escapes; a loop whose
+    /// body always leaves the loop without a continue is extraneous
+    fn loop_body(&mut self, at: usize, b: Option<&ast::Block>, what: &str) -> R<(Vec<S>, Flow)> {
+        let Some(b) = b else { return Ok((Vec::new(), Flow::default())) };
         self.loop_depth += 1;
-        let body = match b {
-            Some(b) => self.sub_block(b, false)?.0,
-            None => Vec::new(),
-        };
+        let (body, flow) = self.sub_block(b, false, true)?;
         self.loop_depth -= 1;
-        Ok(body)
+        if flow.loop_escape && !flow.any_continue {
+            return Err(CompileError::iae(at, format!("extraneous {what}")));
+        }
+        Ok((body, flow))
     }
 
-    fn statement(&mut self, s: &Stmt, last: bool) -> R<(S, bool)> {
+    fn statement(&mut self, s: &Stmt, last: bool, last_loop: bool) -> R<(S, Flow)> {
         self.statements.push(s.at());
         Ok(match s {
             Stmt::Expr { at, expr } => {
@@ -365,9 +410,9 @@ impl Cx<'_> {
                 if returns && ty != Ty::Void {
                     let ret = self.ret.clone();
                     let value = self.cast(expr.at(), ir, &ty, &ret, false, true)?;
-                    (S::Return { at: *at, value: Some(value) }, true)
+                    (S::Return { at: *at, value: Some(value) }, Flow::returns())
                 } else {
-                    (S::Expr { at: *at, expr: ir }, false)
+                    (S::Expr { at: *at, expr: ir }, Flow::default())
                 }
             }
             Stmt::Decl { ty, vars, .. } => {
@@ -392,10 +437,10 @@ impl Cx<'_> {
                 }
                 // SDeclBlock: one declaration per variable
                 if decls.len() == 1 {
-                    (decls.pop().expect("one"), false)
+                    (decls.pop().expect("one"), Flow::default())
                 } else {
                     let at = s.at();
-                    (S::If { at, cond: E::Const(Const::Bool(true)), then: decls, otherwise: None }, false)
+                    (S::If { at, cond: E::Const(Const::Bool(true)), then: decls, otherwise: None }, Flow::default())
                 }
             }
             Stmt::Return { at, value } => {
@@ -412,41 +457,90 @@ impl Cx<'_> {
                         Some(self.cast(e.at(), ir, &ty, &ret, false, true)?)
                     }
                 };
-                (S::Return { at: *at, value }, true)
+                (S::Return { at: *at, value }, Flow::returns())
             }
             Stmt::If { at, cond, then, otherwise } => {
                 let c = self.condition(cond)?;
-                let (t, te) = self.sub_block(then, last)?;
-                let (o, oe) = match otherwise {
+                // a literal condition (EBooleanConstant) makes the if
+                // extraneous
+                // (an empty block is none: Walker.visitBlock)
+                if matches!(cond, Expr::Bool { .. }) || then.statements.is_empty() {
+                    return Err(CompileError::iae(*at, "extraneous if block"));
+                }
+                let (t, tf) = self.sub_block(then, last, last_loop)?;
+                match otherwise {
                     Some(b) => {
-                        let (o, oe) = self.sub_block(b, last)?;
-                        (Some(o), oe)
+                        if b.statements.is_empty() {
+                            return Err(CompileError::iae(*at, "extraneous else block."));
+                        }
+                        let (o, of) = self.sub_block(b, last, last_loop)?;
+                        let flow = Flow {
+                            method: tf.method && of.method,
+                            loop_escape: tf.loop_escape && of.loop_escape,
+                            all: tf.all && of.all,
+                            any_continue: tf.any_continue || of.any_continue,
+                            any_break: tf.any_break || of.any_break,
+                        };
+                        (S::If { at: *at, cond: c, then: t, otherwise: Some(o) }, flow)
                     }
-                    None => (None, false),
-                };
-                (S::If { at: *at, cond: c, then: t, otherwise: o }, te && oe)
+                    None => {
+                        let flow = Flow { any_continue: tf.any_continue, any_break: tf.any_break, ..Flow::default() };
+                        (S::If { at: *at, cond: c, then: t, otherwise: None }, flow)
+                    }
+                }
             }
             Stmt::While { at, cond, body } => {
                 let c = self.condition(cond)?;
-                let body = self.loop_body(body.as_ref())?;
-                (S::While { at: *at, cond: c, body }, false)
+                let body = body.as_ref().filter(|b| !b.statements.is_empty());
+                let continuous = matches!(cond, Expr::Bool { value: true, .. });
+                if let Expr::Bool { value, .. } = cond {
+                    if !value {
+                        return Err(CompileError::iae(*at, "extraneous while loop"));
+                    }
+                    if body.is_none() {
+                        return Err(CompileError::iae(*at, "no paths escape from while loop"));
+                    }
+                }
+                let continuous = continuous && body.is_some();
+                let (body, flow) = self.loop_body(*at, body, "while loop")?;
+                (S::While { at: *at, cond: c, body }, Flow::continuous(continuous, &flow))
             }
             Stmt::Do { at, body, cond } => {
-                let body = self.loop_body(Some(body))?;
+                if body.statements.is_empty() {
+                    return Err(CompileError::iae(*at, "extraneous do-while loop"));
+                }
+                let (body, flow) = self.loop_body(*at, Some(body), "do-while loop")?;
                 let c = self.condition(cond)?;
-                (S::Do { at: *at, body, cond: c }, false)
+                if matches!(cond, Expr::Bool { value: false, .. }) {
+                    return Err(CompileError::iae(*at, "extraneous do-while loop"));
+                }
+                let continuous = matches!(cond, Expr::Bool { value: true, .. });
+                (S::Do { at: *at, body, cond: c }, Flow::continuous(continuous, &flow))
             }
             Stmt::For { at, init, cond, after, body } => {
                 self.push_scope();
                 let init = match init {
-                    Some(i) => Some(Box::new(self.statement(i, false)?.0)),
+                    Some(i) => Some(Box::new(self.statement(i, false, false)?.0)),
                     None => None,
                 };
-                let cond = cond.as_ref().map(|c| self.condition(c)).transpose()?;
+                let ir = cond.as_ref().map(|c| self.condition(c)).transpose()?;
+                let body = body.as_ref().filter(|b| !b.statements.is_empty());
+                let continuous = matches!(cond, None | Some(Expr::Bool { value: true, .. }));
+                if let Some(Expr::Bool { value, .. }) = cond {
+                    if !value {
+                        return Err(CompileError::iae(*at, "extraneous for loop"));
+                    }
+                    if body.is_none() {
+                        return Err(CompileError::iae(*at, "no paths escape from for loop"));
+                    }
+                }
+                let cond = ir;
                 let after = after.as_ref().map(|a| self.expr(a, false).map(|(e, _)| e)).transpose()?;
-                let body = self.loop_body(body.as_ref())?;
+                // the escape conditions come from a body (SFor's block)
+                let continuous = continuous && body.is_some();
+                let (body, flow) = self.loop_body(*at, body, "for loop")?;
                 self.pop_scope();
-                (S::For { at: *at, init, cond, after, body }, false)
+                (S::For { at: *at, init, cond, after, body }, Flow::continuous(continuous, &flow))
             }
             Stmt::Each { at, ty, name, iterable, body } => {
                 let t = self.resolve_type(ty)?;
@@ -454,31 +548,43 @@ impl Cx<'_> {
             }
             Stmt::InEach { at, name, iterable, body } => self.each(*at, Ty::Def, name, iterable, body)?,
             Stmt::Break { at } | Stmt::Continue { at } => {
+                let brk = matches!(s, Stmt::Break { .. });
                 if self.loop_depth == 0 {
-                    let what = if matches!(s, Stmt::Break { .. }) { "break" } else { "continue" };
-                    return Err(CompileError::iae(*at, format!("invalid {what} statement: not inside a loop")));
+                    let what = if brk { "break" } else { "continue" };
+                    return Err(CompileError::iae(*at, format!("invalid {what} statement: not inside loop")));
                 }
-                (if matches!(s, Stmt::Break { .. }) { S::Break } else { S::Continue }, false)
+                if brk {
+                    (S::Break, Flow { all: true, loop_escape: true, any_break: true, ..Flow::default() })
+                } else {
+                    if last_loop {
+                        return Err(CompileError::iae(*at, "extraneous continue statement"));
+                    }
+                    (S::Continue, Flow { all: true, any_continue: true, ..Flow::default() })
+                }
             }
             Stmt::Try { at, .. } => return Err(CompileError::unsupported(*at, "a try statement")),
             Stmt::Throw { at, .. } => return Err(CompileError::unsupported(*at, "a throw statement")),
         })
     }
 
-    fn each(&mut self, at: usize, t: Ty, name: &str, iterable: &Expr, body: &ast::Block) -> R<(S, bool)> {
+    fn each(&mut self, at: usize, t: Ty, name: &str, iterable: &Expr, body: &ast::Block) -> R<(S, Flow)> {
         let (it, it_ty) = self.expr(iterable, true)?;
+        self.push_scope();
+        let slot = self.define(at, name, t.clone(), true)?;
+        if body.statements.is_empty() {
+            return Err(CompileError::iae(at, "extraneous foreach loop"));
+        }
+        let (body, flow) = self.loop_body(at, Some(body), "foreach loop")?;
+        self.pop_scope();
         match &it_ty {
             Ty::Def => {}
             Ty::Class(c) if types::assignable(types::ITERABLE, c, &no_host) => {}
             other => {
-                return Err(CompileError::iae(iterable.at(), format!("cannot iterate over type [{}]", other.canonical())));
+                return Err(CompileError::iae(at, format!("invalid foreach loop: cannot iterate over type [{}].", other.canonical())));
             }
         }
-        self.push_scope();
-        let slot = self.define(at, name, t.clone(), true)?;
-        let body = self.loop_body(Some(body))?;
-        self.pop_scope();
-        Ok((S::Each { at, slot, ty: t, iterable: it, body }, false))
+        let flow = Flow { any_continue: flow.any_continue, any_break: flow.any_break, ..Flow::default() };
+        Ok((S::Each { at, slot, ty: t, iterable: it, body }, flow))
     }
 
     /// "not a statement" when an expression's value is unused
@@ -546,7 +652,7 @@ impl Cx<'_> {
                 let l = self.condition(left)?;
                 let r = self.condition(right)?;
                 let (l, r) = (Box::new(l), Box::new(r));
-                Ok((if *op == Op::And { E::And { at, left: l, right: r } } else { E::Or { at, left: l, right: r } }, Ty::Prim(Prim::Boolean)))
+                Ok((fold(if *op == Op::And { E::And { at, left: l, right: r } } else { E::Or { at, left: l, right: r } })?, Ty::Prim(Prim::Boolean)))
             }
             Expr::Conditional { cond, then, otherwise, .. } => {
                 if !read {
@@ -670,7 +776,7 @@ impl Cx<'_> {
         }
         if op == Op::Not {
             let c = self.condition(expr)?;
-            return Ok((E::Not { at, expr: Box::new(c) }, Ty::Prim(Prim::Boolean)));
+            return Ok((fold(E::Not { at, expr: Box::new(c) })?, Ty::Prim(Prim::Boolean)));
         }
         let (ir, ty) = self.expr(expr, true)?;
         let promoted = promote_unary(&ty, op != Op::BwNot).ok_or_else(|| {
@@ -680,11 +786,11 @@ impl Cx<'_> {
         let p = promoted.prim();
         let b = Box::new(ir);
         Ok((
-            match op {
+            fold(match op {
                 Op::Sub => E::Neg { at, expr: b, promoted: p },
                 Op::BwNot => E::BwNot { at, expr: b, promoted: p },
                 _ => E::Plus { at, expr: b, promoted: p },
-            },
+            })?,
             promoted,
         ))
     }
@@ -722,7 +828,7 @@ impl Cx<'_> {
         let (r, rt) = self.expr(right, true)?;
         let (ty, shift) = Self::binary_type(at, op, &lt, &rt)?;
         if op == Op::Add && ty.is_string() {
-            return Ok((E::Concat { at, left: Box::new(l), right: Box::new(r) }, ty));
+            return Ok((fold(E::Concat { at, left: Box::new(l), right: Box::new(r) })?, ty));
         }
         if ty == Ty::Def || shift == Some(Ty::Def) {
             return Ok((E::Binary { at, op, left: Box::new(l), right: Box::new(r), promoted: None }, Ty::Def));
@@ -733,7 +839,7 @@ impl Cx<'_> {
             Some(s) => self.cast(right.at(), r, &rt, &s, false, false)?,
             None => self.cast(right.at(), r, &rt, &ty, false, false)?,
         };
-        Ok((E::Binary { at, op, left: Box::new(l), right: Box::new(r), promoted: ty.prim() }, ty))
+        Ok((fold(E::Binary { at, op, left: Box::new(l), right: Box::new(r), promoted: ty.prim() })?, ty))
     }
 
     fn comp(&mut self, at: usize, op: Op, left: &Expr, right: &Expr) -> R<(E, Ty)> {
@@ -768,7 +874,7 @@ impl Cx<'_> {
         } else {
             (self.cast(left.at(), l, &lt, &ty, false, false)?, self.cast(right.at(), r, &rt, &ty, false, false)?)
         };
-        Ok((E::Comp { at, op, left: Box::new(l), right: Box::new(r), kind }, Ty::Prim(Prim::Boolean)))
+        Ok((fold(E::Comp { at, op, left: Box::new(l), right: Box::new(r), kind })?, Ty::Prim(Prim::Boolean)))
     }
 
     /// arguments cast to the parameter types (internal casts)
@@ -988,9 +1094,71 @@ fn capitalize(name: &str) -> String {
     }
 }
 
+/// DefaultConstantFoldingOptimizationPhase: a node whose operands are
+/// constants is the constant it computes (by the interpreter's own
+/// operations, so the value is the one the node would produce); a
+/// constant division or remainder by zero is a compile error at the node.
+/// Casts fold to the constant types only (primitives and String).
+fn fold(e: E) -> R<E> {
+    fn constant(e: &E) -> Option<Value> {
+        match e {
+            E::Const(c) => Some(c.value()),
+            _ => None,
+        }
+    }
+    let folded = match &e {
+        E::Cast { expr, to, explicit, .. } => match (constant(expr), to) {
+            (Some(v), Ty::Prim(_)) if !v.is_null() => value::cast(v, to, *explicit).ok(),
+            (Some(v @ Value::Str(_)), t) if t.is_string() => Some(v),
+            _ => None,
+        },
+        E::Binary { at, op, left, right, promoted: Some(p) } => match (constant(left), constant(right)) {
+            (Some(l), Some(r)) => Some(value::binary(*op, &l, &r, Some(*p)).map_err(|cause| CompileError { offset: *at, cause })?),
+            _ => None,
+        },
+        E::Concat { left, right, .. } => match (constant(left), constant(right)) {
+            (Some(l), Some(r)) => Some(Value::str(&(l.to_java_string() + &r.to_java_string()))),
+            _ => None,
+        },
+        E::Comp { op, left, right, kind, .. } => match (constant(left), constant(right)) {
+            // ordering folds only between non-null constants
+            (Some(l), Some(r)) if matches!(op, Op::Eq | Op::Ne | Op::Eqr | Op::Ner) || (!l.is_null() && !r.is_null()) => {
+                crate::interp::comparison(*op, &l, &r, *kind).ok().map(Value::Bool)
+            }
+            _ => None,
+        },
+        E::And { left, right, .. } | E::Or { left, right, .. } => match (constant(left), constant(right)) {
+            (Some(Value::Bool(l)), Some(Value::Bool(r))) => Some(Value::Bool(if matches!(e, E::And { .. }) { l && r } else { l || r })),
+            _ => None,
+        },
+        E::Not { expr, .. } => match constant(expr) {
+            Some(Value::Bool(b)) => Some(Value::Bool(!b)),
+            _ => None,
+        },
+        E::Neg { expr, promoted, .. } | E::BwNot { expr, promoted, .. } | E::Plus { expr, promoted, .. } => {
+            let op = match &e {
+                E::Neg { .. } => Op::Sub,
+                E::BwNot { .. } => Op::BwNot,
+                _ => Op::Add,
+            };
+            match constant(expr) {
+                Some(v) => crate::interp::unary(op, &v, *promoted).ok(),
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    Ok(match folded {
+        Some(v) if !v.is_null() => E::Const(const_of(&v)),
+        _ => e,
+    })
+}
+
 fn const_of(v: &Value) -> Const {
     match v {
         Value::Bool(b) => Const::Bool(*b),
+        Value::Byte(i) => Const::Byte(*i),
+        Value::Short(i) => Const::Short(*i),
         Value::Int(i) => Const::Int(*i),
         Value::Long(i) => Const::Long(*i),
         Value::Float(f) => Const::Float(*f),

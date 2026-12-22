@@ -117,7 +117,36 @@ mod tests {
         assert_eq!(double("def m = [:]; m.a = 2; m['b'] = 3; m.a * m.b"), 6.0);
         assert_eq!(double("int f(int a) { a * 2 } f(4)"), 8.0);
         assert_eq!(double("if (params.m > 2) { return 1 } else { return 2 }"), 1.0);
-        assert_eq!(double("if (false) { return 1 }"), 0.0);
+        assert_eq!(double("if (params.m < 0) { return 1 }"), 0.0);
+    }
+
+    #[test]
+    fn literal_conditions_are_extraneous() {
+        let iae = |s| compile_error(s).2;
+        assert_eq!(iae("if (false) { return 1 }"), "extraneous if block");
+        assert_eq!(iae("if (true) { return 1 } else { return 2 }"), "extraneous if block");
+        assert_eq!(iae("while (false) { return 1 }"), "extraneous while loop");
+        assert_eq!(iae("while (true);"), "no paths escape from while loop");
+        assert_eq!(iae("do { return 1 } while (false)"), "extraneous do-while loop");
+        assert_eq!(iae("for (;false;) { return 1 }"), "extraneous for loop");
+        assert_eq!(iae("for (;true;);"), "no paths escape from for loop");
+    }
+
+    #[test]
+    fn escapes_are_checked_as_the_semantic_phase_does() {
+        let err = |s| {
+            let (offset, _, reason) = compile_error(s);
+            (offset, reason)
+        };
+        assert_eq!(err("int i = 0; while (i < 3) { return 1 } return 2"), (11, "extraneous while loop".into()));
+        assert_eq!(err("for (int i = 0; i < 3; i++) { return i } return 9"), (0, "extraneous for loop".into()));
+        assert_eq!(err("int i = 0; do { i++; continue } while (i < 3); return i"), (21, "extraneous continue statement".into()));
+        assert_eq!(err("if (params.x == null) { return 1 } else { return 2 } return 3"), (0, "invalid block: unreachable statement".into()));
+        assert_eq!(err("int f() { while (true) { return 1 } } f()"), (10, "extraneous while loop".into()));
+        assert_eq!(err("break"), (0, "invalid break statement: not inside loop".into()));
+        assert_eq!(double("int i = 0; while (true) { i++; if (i > 3) { break } } return i"), 4.0);
+        assert_eq!(double("int f() { while (true) { if (params.m > 0) { return 1 } } } f()"), 1.0);
+        assert_eq!(double("int t = 0; for (int i = 0; i < 4; i++) { if (i == 2) { continue } t += i } return t"), 4.0);
     }
 
     fn compile_error(source: &str) -> (usize, String, String) {
@@ -178,6 +207,20 @@ mod tests {
         assert_eq!(reason, "cannot access method/field [foo] from a null def reference");
         let e = run("int i = 0; while (true) { i++ }", vec![]).unwrap_err();
         assert_eq!(e.cause.reason.as_deref(), Some("The maximum number of statements that can be executed in a loop has been reached."));
+    }
+
+    #[test]
+    fn constants_fold_at_compile_time() {
+        for (source, offset) in [("1/0", 0), ("return 2 + 1L % 0", 11), ("(int)2L / (byte)0", 0)] {
+            let e = compile(source, &score_ctx()).err().expect("a compile error");
+            assert_eq!((e.position.map(|p| p.offset), e.cause.kind.as_str(), e.cause.reason.as_deref()), (Some(offset), "arithmetic_exception", Some("/ by zero")));
+        }
+        assert!(compile("1.0 / 0", &score_ctx()).is_ok());
+        assert!(compile("params.m / 0", &score_ctx()).is_ok());
+        match run("return -(3 * 4) + (5 > 2 ? 1 : 0) + ('a' + 'b').length() + (true && !false ? 10 : 0)", vec![]) {
+            Ok(Value::Double(v)) => assert_eq!(v, (-12 + 1 + 2 + 10) as f64),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

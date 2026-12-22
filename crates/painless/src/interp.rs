@@ -562,7 +562,7 @@ fn capitalize(name: &str) -> String {
 }
 
 /// -, ~ and + of one operand (DefMath.neg/not/plus when def)
-fn unary(op: Op, v: &Value, promoted: Option<Prim>) -> R<Value> {
+pub(crate) fn unary(op: Op, v: &Value, promoted: Option<Prim>) -> R<Value> {
     let p = match promoted {
         Some(p) => p,
         None => match v.prim() {
@@ -586,7 +586,7 @@ fn unary(op: Op, v: &Value, promoted: Option<Prim>) -> R<Value> {
     })
 }
 
-fn comparison(op: Op, l: &Value, r: &Value, kind: CompKind) -> R<bool> {
+pub(crate) fn comparison(op: Op, l: &Value, r: &Value, kind: CompKind) -> R<bool> {
     let negate = matches!(op, Op::Ne | Op::Ner);
     let eq = match (op, kind) {
         (Op::Lt | Op::Lte | Op::Gt | Op::Gte, CompKind::Prim(p)) => return value::compare(op, l, r, Some(p)),
