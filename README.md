@@ -21,15 +21,15 @@ clean-room or ported from OpenSearch. See [LICENSE](LICENSE),
 
 ## Progress at a glance
 
-*Last updated 2026-12-22, at commit 554dd6b (YAML run 132), with HNSW graphs.*
+*Last updated 2026-12-22, at commit f6049bc (YAML run 133), with the columnar and logsdb_columnar index modes' settings and mappings.*
 
-*Since then: the ColumNAR string-column writer, byte-equal to Elasticsearch's; the columnar and logsdb_columnar index modes' settings and mappings (their documents not yet).*
+*Since then: the ColumNAR string-column reader.*
 
 | Measure | Value |
 |---|---|
-| Elasticsearch YAML REST tests passed | **1,849 of 2,595 (71.3%)**, run on 8d4bae4 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
+| Elasticsearch YAML REST tests passed | **1,865 of 2,595 (71.9%)**, run on 4c3ae57 against a live 9.6.0 reference; history in [TESTING.md](TESTING.md) |
 | Milestones | M0 (format layer) done · M1 (single node) in progress · M2 to M6 not started |
-| Code | 8 crates, about 227,000 lines of Rust |
+| Code | 8 crates, about 228,000 lines of Rust |
 | Feature matrix | 177 components: 81 direct ports of AGPL code, 5 Apache ports, 16 OpenSearch ports, 65 clean-room, 10 out of scope ([FEATURE_MATRIX.yaml](FEATURE_MATRIX.yaml)) |
 
 YAML conformance over time (full table in [TESTING.md](TESTING.md)):
@@ -150,6 +150,7 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-22 | indexing pressure | 1849 (71.3%) |
 | 2026-12-22 | pass-through aliases | 1849 (71.3%) |
 | 2026-12-22 | HNSW graphs | 1849 (71.3%) |
+| 2026-12-22 | columnar index modes' settings and mappings | 1865 (71.9%) |
 
 ## Milestones
 
@@ -171,7 +172,7 @@ A single node with one copy of each shard (primaries only).
 
 | Area | Status | Details |
 |---|---|---|
-| Lucene index format | Done for the default formats | postings, positions, stored fields, term vectors, doc values, norms, BKD points, bloom filter; flat, HNSW (with the graphs of float and byte vectors, byte-identical to Elasticsearch's) and scalar-quantized vectors; the time series doc-values format (ES819, with its ZSTD-compressed binary blocks); doc-values skip indexes; the completion postings format (Completion104, with its suggester FSTs); ZSTD stored fields (`index.codec: best_compression`); merges; time_series indices (the ES95TSDB doc values, the index sort, and the synthetic `_id` with its ES94 bloom filter, also across merges); logsdb indices (ES812 postings, ES819 doc values, the `@timestamp` sort with its skip index). Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
+| Lucene index format | Done for the default formats | postings, positions, stored fields, term vectors, doc values, norms, BKD points, bloom filter; flat, HNSW (with the graphs of float and byte vectors, byte-identical to Elasticsearch's) and scalar-quantized vectors; the time series doc-values format (ES819, with its ZSTD-compressed binary blocks); doc-values skip indexes; the completion postings format (Completion104, with its suggester FSTs); ZSTD stored fields (`index.codec: best_compression`); merges; time_series indices (the ES95TSDB doc values, the index sort, and the synthetic `_id` with its ES94 bloom filter, also across merges); logsdb indices (ES812 postings, ES819 doc values, the `@timestamp` sort with its skip index); the ColumNAR doc-values format's string columns (written byte-identical to Elasticsearch's, and read back; no index mode writes them yet). Flushed segments are byte-identical to Elasticsearch's (checked by [tools/diff_disk.py](tools/diff_disk.py)), and a live Elasticsearch serves searches from shards written by CellZorg |
 | Shard engine | Done for one node | translog (request or async durability, flush and roll thresholds), refresh, flush, soft deletes, overwrite and delete, realtime get, force merge and natural merges |
 | Cluster state on disk | Done for one node | reads and writes Elasticsearch's `_state` index; Elasticsearch and CellZorg can each start on the other's data path |
 | Index APIs | Mostly done | create, delete, get, mappings (dynamic and put), field capabilities, settings updates, close and open, blocks, aliases, component, composable and legacy templates, simulate APIs, index statistics (`_stats`; no request or query cache yet, so their counters stay at zero), shard recoveries (`_recovery`); the columnar and logsdb_columnar index modes' settings and mapping rules (flat objects, the `multi_value`, `nullability` and `on_failure` field parameters; documents in them are refused as not supported yet) |
