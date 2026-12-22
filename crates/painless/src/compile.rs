@@ -453,6 +453,11 @@ impl Cx<'_> {
                     }
                     Some(e) => {
                         let (ir, ty) = self.expr(e, true)?;
+                        // decorateWithCast to the return type: nothing but
+                        // void casts to void (def neither)
+                        if self.ret == Ty::Void && ty != Ty::Void {
+                            return Err(cce(e.at(), format!("Cannot cast from [{}] to [void].", ty.canonical())));
+                        }
                         let ret = self.ret.clone();
                         Some(self.cast(e.at(), ir, &ty, &ret, false, true)?)
                     }
@@ -622,13 +627,20 @@ impl Cx<'_> {
             }
             Expr::Null { .. } => {
                 if !read {
-                    return Err(Self::not_a_statement(at, "null constant [null] not used".into()));
+                    return Err(Self::not_a_statement(at, "null constant not used".into()));
                 }
                 Ok((E::Const(Const::Null), Ty::class(types::OBJECT)))
             }
             Expr::Symbol { name, .. } => {
+                // visitSymbol: a type, then a variable (an unknown symbol
+                // fails as it resolves)
                 if !read {
-                    return Err(Self::not_a_statement(at, format!("symbol [{name}] not used")));
+                    if let Some(t @ Ty::Class(_)) = self.type_by_name(name) {
+                        return Err(Self::not_a_statement(at, format!("static type [{}] not used", t.canonical())));
+                    }
+                    if self.vars.iter().any(|v| &v.name == name) || self.ctx.globals.iter().any(|(g, _)| g == name) {
+                        return Err(Self::not_a_statement(at, format!("variable [{name}] not used")));
+                    }
                 }
                 self.symbol(at, name)
             }
@@ -730,13 +742,13 @@ impl Cx<'_> {
             Expr::Call { prefix, name, args, null_safe, .. } => self.call(at, prefix, name, args, *null_safe),
             Expr::Dot { prefix, name, null_safe, .. } => {
                 if !read {
-                    return Err(Self::not_a_statement(at, format!("result not used from field access [{name}]")));
+                    return Err(Self::not_a_statement(at, "result of dot operator [.] not used".into()));
                 }
                 self.dot(at, prefix, name, *null_safe)
             }
             Expr::Brace { prefix, index, .. } => {
                 if !read {
-                    return Err(Self::not_a_statement(at, "result not used from brace access".into()));
+                    return Err(Self::not_a_statement(at, "result of brace operator not used".into()));
                 }
                 self.brace(at, prefix, index)
             }

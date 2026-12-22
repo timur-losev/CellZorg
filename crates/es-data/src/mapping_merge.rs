@@ -691,6 +691,18 @@ impl Mapping {
         if incoming.dynamic_templates.is_some() {
             merged.dynamic_templates = incoming.dynamic_templates.clone();
         }
+        // the runtime fields: null removes one, another replaces the one
+        // of its name, a new one takes from the budget
+        for name in &incoming.runtime_removed {
+            merged.runtime.remove(name);
+        }
+        for (name, field) in &incoming.runtime {
+            if !merged.runtime.contains_key(name) {
+                budget.decrement(1)?;
+            }
+            merged.runtime.insert(name.clone(), field.clone());
+        }
+        merged.runtime_removed.clear();
         // the metadata mappers the update configures, in the order their
         // builders are registered (the _source parameters accepted are its
         // defaults, which merge to nothing)
@@ -703,6 +715,8 @@ impl Mapping {
         crate::mapping::flatten_subobjects(&mut merged.root, Dynamic::True, &mut merged.prefix_properties).map_err(MergeError::Parse)?;
         merged.build();
         merged.check_passthrough_priorities().map_err(MergeError::Mapper)?;
+        // MappingLookup: RuntimeField.collectFieldTypes
+        crate::mapping::runtime::check_field_types(&merged.runtime).map_err(|(_, m)| MergeError::IllegalArgument(m))?;
         Ok(merged)
     }
 
@@ -719,7 +733,8 @@ impl Mapping {
             let dynamic = built.root.dynamic.unwrap_or(Dynamic::True);
             crate::mapping::flatten_children(&mut built.root, dynamic, &mut built.prefix_properties).map_err(MergeError::Parse)?;
         }
-        if built.root.properties.values().map(total_fields).sum::<usize>() as i64 > limit {
+        built.runtime_removed.clear();
+        if (built.root.properties.values().map(total_fields).sum::<usize>() + built.runtime.len()) as i64 > limit {
             return Err(MergeError::Parse(MappingError::parse_iae(format!(
                 "Failed to parse mapping: Limit of total fields [{limit}] has been exceeded"
             ))));

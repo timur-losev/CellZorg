@@ -22,7 +22,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/SourceFieldMapper.java (Builder.build checks)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentMapper.java (validate: routing paths)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (validateMatchedRoutingPath)
-//   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (getMatchingFieldNames)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (getMatchingFieldNames; the runtime field types shadow the mapped ones)
 //   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java (ExtractFromSource errors)
 //
 // The time_series index mode up to its documents: the settings it takes
@@ -401,6 +401,11 @@ pub fn metadata_fields(time_series: bool) -> Vec<&'static str> {
 pub fn validate_routing_paths(mapping: &Mapping, paths: &[String]) -> Result<(), EsException> {
     let mut fields: Vec<(&str, bool)> = mapping.field_dimensions();
     fields.extend(METADATA_FIELD_TYPES.iter().map(|n| (*n, false)));
+    // the runtime field types, which shadow the mapped fields (none is a
+    // dimension)
+    let runtime: Vec<String> = mapping.runtime.values().flat_map(|f| f.field_type_names()).collect();
+    fields.retain(|(name, _)| !runtime.iter().any(|r| r == name));
+    fields.extend(runtime.iter().map(|r| (r.as_str(), false)));
     fields.sort();
     let objects = mapping.object_paths();
     for path in paths {

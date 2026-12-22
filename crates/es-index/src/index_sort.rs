@@ -17,7 +17,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java
 //     (RootFlattenedFieldType.fielddataBuilder: BytesBinaryIndexFieldData)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (fielddataBuilder)
-//   server/src/main/java/org/elasticsearch/index/mapper/DocumentMapper.java (validate: nested)
+//   server/src/main/java/org/elasticsearch/index/mapper/DocumentMapper.java (validate: nested, runtime fields shadowing a sort field)
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java (setParentField)
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java (getAsList)
 //   server/src/main/java/org/elasticsearch/search/MultiValueMode.java, search/sort/SortOrder.java
@@ -304,6 +304,27 @@ pub fn validate_sort_mapping(specs: &[SortSpec], mapping: &Mapping) -> Result<()
                 "cannot apply index sort to field [{}] under nested object [{parent}]",
                 s.field
             )));
+        }
+    }
+    Ok(())
+}
+
+/// DocumentMapper.validate: no runtime field type may shadow a sort field
+/// (the runtime fields in the order their HashMap holds them).
+pub fn validate_runtime_shadowing(specs: &[SortSpec], mapping: &Mapping) -> Result<(), EsException> {
+    if specs.is_empty() || mapping.runtime.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = mapping.runtime.keys().map(String::as_str).collect();
+    for i in core_codec_lucene::java_hash::hash_map_order(&names) {
+        for name in mapping.runtime[names[i]].field_type_names() {
+            if specs.iter().any(|s| s.field == name) {
+                return Err(EsException::new(
+                    "mapper_parsing_exception",
+                    format!("runtime field [{name}] shadows an index sort field, which would prevent shards from being allocated"),
+                    400,
+                ));
+            }
         }
     }
     Ok(())

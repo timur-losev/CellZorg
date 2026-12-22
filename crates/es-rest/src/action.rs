@@ -295,6 +295,8 @@ impl Node {
     ) -> Result<Node, Box<dyn std::error::Error + Send + Sync>> {
         // the first CPU samples, the node statistics' loads are measured from
         crate::os_probe::prime();
+        // the persisted mappings' runtime fields compile their scripts
+        crate::runtime_scripts::install();
         let indices = IndicesService::open(data)?;
         indices.start_scheduler();
         let mut settings = settings;

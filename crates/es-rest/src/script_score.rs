@@ -527,7 +527,7 @@ fn to_painless(v: &Value) -> PValue {
 
 /// A ScriptException as Elasticsearch renders it: the script stack,
 /// script, lang and position after the reason, then its cause.
-fn script_exception(e: painless::ScriptException) -> EsException {
+pub(crate) fn script_exception(e: painless::ScriptException) -> EsException {
     let mut out = EsException::new("script_exception", e.reason, 400);
     let json = |s: &str| Value::String(s.to_string()).to_string();
     let stack: Vec<String> = e.script_stack.iter().map(|s| json(s)).collect();

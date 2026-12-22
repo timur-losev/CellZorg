@@ -96,6 +96,7 @@ use crate::java_time::Locale;
 pub mod completion;
 pub mod dense_vector;
 pub mod dynamic_template;
+pub mod runtime;
 pub mod sparse_vector;
 
 pub const MAX_TERM_LENGTH: usize = 32766;
@@ -116,6 +117,22 @@ pub struct MappingError {
     pub cause_type: &'static str,
     /// The causes of that exception, outermost first (type, reason).
     pub nested: Vec<(&'static str, String)>,
+    /// That exception in full, when it carries more than a type and a
+    /// reason (a script's compile error): replaces cause_type and nested.
+    pub detail: Option<Box<ErrorCause>>,
+}
+
+/// An exception in full, as the REST layer renders it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ErrorCause {
+    pub error_type: String,
+    /// None: a Java exception without a message
+    pub reason: Option<String>,
+    /// an ElasticsearchException (as opposed to a plain Java exception)
+    pub is_elasticsearch: bool,
+    /// the fields the exception renders itself, as rendered JSON members
+    pub own_xcontent: Option<String>,
+    pub caused_by: Option<Box<ErrorCause>>,
 }
 
 impl MappingError {
@@ -125,6 +142,7 @@ impl MappingError {
             reason: reason.into(),
             cause_type: "mapper_parsing_exception",
             nested: Vec::new(),
+            detail: None,
         }
     }
     /// An IllegalArgumentException wrapped by MapperService.
@@ -136,7 +154,23 @@ impl MappingError {
     /// to parse mapping: ..."): reported alone, without a cause. Its
     /// cause_type is empty.
     pub fn built(error_type: &'static str, reason: impl Into<String>) -> Self {
-        MappingError { error_type, reason: reason.into(), cause_type: "", nested: Vec::new() }
+        MappingError { error_type, reason: reason.into(), cause_type: "", nested: Vec::new(), detail: None }
+    }
+    /// MapperService's "Failed to parse mapping: ..." around `cause`.
+    pub fn with_cause(cause: ErrorCause) -> Self {
+        let cause_type = match cause.error_type.as_str() {
+            "script_exception" => "script_exception",
+            "general_script_exception" => "general_script_exception",
+            "illegal_argument_exception" => "illegal_argument_exception",
+            _ => "exception",
+        };
+        MappingError {
+            error_type: "mapper_parsing_exception",
+            reason: format!("Failed to parse mapping: {}", cause.reason.as_deref().unwrap_or("null")),
+            cause_type,
+            nested: Vec::new(),
+            detail: Some(Box::new(cause)),
+        }
     }
     pub fn not_supported(reason: impl Into<String>) -> Self {
         MappingError {
@@ -144,6 +178,7 @@ impl MappingError {
             reason: reason.into(),
             cause_type: "feature_not_supported",
             nested: Vec::new(),
+            detail: None,
         }
     }
 }
@@ -934,6 +969,10 @@ pub struct Mapping {
     pub declared_fields: usize,
     /// the index's analyzers (IndexAnalyzers; not parsed from the mapping)
     pub analysis: Arc<IndexAnalyzers>,
+    /// RootObjectMapper's runtime fields, by name
+    pub runtime: BTreeMap<String, runtime::RuntimeField>,
+    /// the runtime fields an update sets to null, to be removed
+    pub runtime_removed: Vec<String>,
 }
 
 /// MappingParserContext.tryAddFields over a definition's properties
@@ -1208,6 +1247,7 @@ fn failed(cause: &'static str, message: impl std::fmt::Display) -> MappingError 
         reason: format!("Failed to parse mapping: {message}"),
         cause_type: cause,
         nested: Vec::new(),
+        detail: None,
     }
 }
 
@@ -2177,6 +2217,8 @@ impl Mapping {
             mode: ModeDefaults::default(),
             declared_fields: declared_fields(obj.get("properties")),
             analysis: analysis.clone(),
+            runtime: BTreeMap::new(),
+            runtime_removed: Vec::new(),
         };
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first
@@ -2226,17 +2268,17 @@ impl Mapping {
                 }
                 "runtime" => match val {
                     Value::Object(fields) => {
-                        if !fields.is_empty() {
-                            // IndexMode.validateMapping (validateNoMappingRuntimeFields),
-                            // once the mapping is built
-                            match pending.columnar {
-                                Some(c) => pending.build(MappingError::built(
-                                    "illegal_argument_exception",
-                                    format!("mapping-level runtime fields are not allowed in index using [{}] index mode", c.mode_name),
-                                )),
-                                None => pending.unsupported(root_unsupported(k)),
-                            }
+                        let section = runtime::parse_section(fields, &mut pending)?;
+                        // IndexMode.validateMapping (validateNoMappingRuntimeFields),
+                        // once the mapping is built
+                        if let (Some(c), false) = (pending.columnar, section.fields.is_empty()) {
+                            pending.build(MappingError::built(
+                                "illegal_argument_exception",
+                                format!("mapping-level runtime fields are not allowed in index using [{}] index mode", c.mode_name),
+                            ));
                         }
+                        m.runtime = section.fields;
+                        m.runtime_removed = section.removed;
                     }
                     _ => return Err(failed("parse_exception", "runtime must be a map type")),
                 },
@@ -2336,7 +2378,31 @@ impl Mapping {
             return Err(mpe(format!("Root mapping definition has unsupported parameters: {}", remaining_fields(&rest))));
         }
         m.root = root;
+        // MappingLookup: RuntimeField.collectFieldTypes
+        if let Err((ty, message)) = runtime::check_field_types(&m.runtime) {
+            pending.build(MappingError::built(ty, message));
+        }
         pending.finish_builders(m)
+    }
+
+    /// MappingLookup.validateDoesNotShadow for a time_series index: the
+    /// first runtime field type (in the order the runtime fields' HashMap
+    /// holds them) that shadows a dimension or a metric, as the
+    /// MapperParsingException's message.
+    pub fn runtime_shadowing(&self) -> Option<String> {
+        let names: Vec<&str> = self.runtime.keys().map(String::as_str).collect();
+        for i in core_codec_lucene::java_hash::hash_map_order(&names) {
+            for name in self.runtime[names[i]].field_type_names() {
+                let Some(shadowed) = self.lookup(&name) else { continue };
+                if shadowed.time_series_dimension {
+                    return Some(format!("Field [{name}] attempted to shadow a time_series_dimension"));
+                }
+                if shadowed.time_series_metric.is_some() {
+                    return Some(format!("Field [{name}] attempted to shadow a time_series_metric"));
+                }
+            }
+        }
+        None
     }
 
     /// RootObjectMapper.dateDetection()
@@ -2351,15 +2417,16 @@ impl Mapping {
 
     /// RootObjectMapper.canRetainUnmappedFields: a document may keep a field
     /// no mapper holds, because the root or an object below it is disabled
-    /// or has dynamic false or runtime (runtime fields are not supported),
-    /// or a prefix of a strictly columnar index is (prefix_properties).
+    /// or has dynamic false or runtime, or a prefix of a strictly columnar
+    /// index is (prefix_properties); or the mapping has runtime fields.
     pub fn can_retain_unmapped_fields(&self) -> bool {
         fn retains(o: &ObjectMapping) -> bool {
             !o.enabled
                 || matches!(o.dynamic, Some(Dynamic::False | Dynamic::Runtime))
                 || o.properties.values().any(|m| matches!(m, Mapper::Object(child) if retains(child)))
         }
-        retains(&self.root)
+        !self.runtime.is_empty()
+            || retains(&self.root)
             || self
                 .prefix_properties
                 .values()
@@ -2393,8 +2460,10 @@ impl Mapping {
 
     /// Mapping.getRoot().getTotalFieldsCount(): every object and field
     /// mapper below the root, multi-fields included (no runtime fields).
+    /// RootObjectMapper.getTotalFieldsCount: the mappers, and each runtime
+    /// field
     pub fn total_fields_count(&self) -> usize {
-        self.root.total_fields_count()
+        self.root.total_fields_count() + self.runtime.len()
     }
 
     /// MappingLookup.syntheticVectorFields: the full paths of the fields

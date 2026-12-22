@@ -21,6 +21,8 @@
 //     BooleanFieldMapper,IpFieldMapper,GeoPointFieldMapper,TextFieldMapper,BinaryFieldMapper,
 //     IndexType,MappingLookup,ConstantFieldType}.java and vectors/DenseVectorFieldMapper.java
 //     (isSearchable, isAggregatable, fieldHasValue, isPassthrough, isMultiField)
+//   index/mapper/{AbstractScriptFieldType,LookupRuntimeFieldType,FieldTypeLookup}.java (the runtime
+//     field types: isSearchable, isAggregatable, fieldHasValue; shadowing the mapped fields)
 //   index/mapper/*FieldMapper.java of the metadata fields (their field types' flags)
 //   index/shard/IndexShard.java, index/engine/Engine.java (getFieldInfos, shardFieldInfos)
 //   common/util/Maps.java (newHashMapWithExpectedSize, capacity), common/regex/Regex.java
@@ -259,7 +261,8 @@ struct FieldType<'m> {
     mapper: Option<&'m FieldMapping>,
     /// a multi-field (MappingLookup.isMultiField)
     multi: bool,
-    /// ConstantFieldType: it always has a value
+    /// it always has a value (ConstantFieldType, and a script's runtime
+    /// field, whose fieldHasValue is true)
     constant: bool,
 }
 
@@ -354,6 +357,40 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
         if let Some(ft) = out.iter().find(|ft| ft.mapper.is_some_and(|m| std::ptr::eq(m, target))) {
             let cap = FieldCap { passthrough: None, ..ft.cap.clone() };
             out.push(FieldType { name: alias, cap, mapper: Some(target), multi: false, constant: false });
+        }
+    }
+    // FieldTypeLookup: the runtime field types, which shadow the mapped
+    // fields of their names (AbstractScriptFieldType: searchable,
+    // aggregatable, and taken to have a value without running the script;
+    // LookupRuntimeFieldType: neither, nor indexed)
+    for field in mapping.runtime.values() {
+        let meta_of = |f: &es_data::mapping::runtime::RuntimeField| {
+            f.meta
+                .as_ref()
+                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_string))).collect())
+                .unwrap_or_default()
+        };
+        let leaves: Vec<&es_data::mapping::runtime::RuntimeField> =
+            if field.children.is_empty() { vec![field] } else { field.children.iter().collect() };
+        for ((name, ty), leaf) in field.field_types().into_iter().zip(leaves) {
+            let scripted = ty != es_data::mapping::runtime::RuntimeType::Lookup;
+            out.retain(|ft| ft.name != name);
+            out.push(FieldType {
+                name,
+                cap: FieldCap {
+                    ty: ty.name().to_string(),
+                    metadata: false,
+                    searchable: scripted,
+                    aggregatable: scripted,
+                    dimension: false,
+                    metric: None,
+                    passthrough: None,
+                    meta: meta_of(leaf),
+                },
+                mapper: None,
+                multi: false,
+                constant: scripted,
+            });
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));

@@ -13,6 +13,7 @@
 //   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex, stats,
 //     statsByIndex, statsByShard, OldShardsStats.beforeIndexShardClosed)
 //   server/src/main/java/org/elasticsearch/indices/PostRecoveryMerger.java (index version gate)
+//   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (validateDoesNotShadow)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (reloadSearchAnalyzers),
 //     index/analysis/AnalysisRegistry.java (reloadAnalyzerInPlace), and the load of search analyzers
 //     before a shard recovers (IndicesService's beforeIndexShardRecovery listener)
@@ -286,8 +287,11 @@ pub fn mapping_exception(e: MappingError) -> EsException {
     // thrown while the parsed mapping is built: reported alone (a
     // MapperException has no status of its own)
     if e.cause_type.is_empty() {
-        let status = if e.error_type == "mapper_exception" { 500 } else { 400 };
+        let status = if matches!(e.error_type, "mapper_exception" | "illegal_state_exception") { 500 } else { 400 };
         return EsException::new(e.error_type, e.reason, status);
+    }
+    if let Some(detail) = e.detail {
+        return EsException::new(e.error_type, e.reason, 400).with_cause(error_cause(*detail));
     }
     let inner = e.reason.strip_prefix("Failed to parse mapping: ").unwrap_or(&e.reason).to_string();
     // a NullPointerException without a message: "Failed to parse mapping: null"
@@ -306,6 +310,18 @@ pub fn mapping_exception(e: MappingError) -> EsException {
         cause = cause.with_cause(chain);
     }
     EsException::new(e.error_type, e.reason, 400).with_cause(cause)
+}
+
+/// An exception the mapping parser carries in full.
+fn error_cause(c: es_data::mapping::ErrorCause) -> EsException {
+    let mut ex = EsException::new(&c.error_type, c.reason.clone().unwrap_or_else(|| "null".into()), 400);
+    ex.null_reason = c.reason.is_none();
+    ex.is_elasticsearch = c.is_elasticsearch;
+    ex.own_xcontent = c.own_xcontent;
+    match c.caused_by {
+        Some(inner) => ex.with_cause(error_cause(*inner)),
+        None => ex,
+    }
 }
 
 // ---------------------------------------------------------- index service
@@ -1942,6 +1958,7 @@ impl IndicesService {
         // updateIndexMappingsAndBuildSortOrder: the merge validates the
         // mapping (DocumentMapper.validate), the index mode's timestamp
         // field is checked, then the sort is built
+        crate::index_sort::validate_runtime_shadowing(&settings.index_sort, &mapping)?;
         check_new_mapping(&mode, settings.source.mode, &mapping)?;
         if time_series {
             crate::time_series::validate_timestamp_mapping(&mapping)?;
@@ -2942,6 +2959,7 @@ pub(crate) fn check_metadata_field_names(mapping: &Mapping, time_series: bool) -
 /// DocumentMapper.validate with the index mode's checks (a time_series
 /// index's IndexMode.validateMapping and routing paths).
 fn check_merged_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), EsException> {
+    crate::index_sort::validate_runtime_shadowing(&index_sort_specs(meta)?, mapping)?;
     let get = |k: &str| meta.setting(k).map(str::to_string);
     let time_series = crate::settings::settings_index_mode(&get) == crate::settings::IndexMode::TimeSeries;
     check_metadata_field_names(mapping, time_series)?;
@@ -2953,6 +2971,7 @@ fn check_merged_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), E
     if !time_series {
         return Ok(());
     }
+    check_runtime_shadowing(mapping)?;
     crate::time_series::validate_mapping(mapping, get(crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD).as_deref())?;
     crate::time_series::validate_routing_paths(mapping, &meta_routing_paths(meta))
 }
@@ -3015,10 +3034,20 @@ pub(crate) fn check_new_mapping(
         check_columnar_mapping(c.mode_name, mapping)?;
     }
     if mode.time_series() {
+        check_runtime_shadowing(mapping)?;
         crate::time_series::validate_mapping(mapping, mode.temporality.as_deref())?;
         crate::time_series::validate_routing_paths(mapping, &mode.routing_paths)?;
     }
     Ok(())
+}
+
+/// MappingLookup.validateDoesNotShadow in a time_series index: no runtime
+/// field may shadow a dimension or a metric.
+fn check_runtime_shadowing(mapping: &Mapping) -> Result<(), EsException> {
+    match mapping.runtime_shadowing() {
+        Some(message) => Err(EsException::new("mapper_parsing_exception", message, 400)),
+        None => Ok(()),
+    }
 }
 
 /// The strictly columnar modes' IndexMode.validateMapping after the runtime

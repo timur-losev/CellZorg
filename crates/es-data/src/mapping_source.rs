@@ -81,8 +81,13 @@ pub fn mapping_source(m: &Mapping) -> Value {
     if let Some(n) = m.numeric_detection {
         body.insert("numeric_detection".into(), n.into());
     }
-    // then (after the runtime fields, which are not supported) the
-    // prefix_properties in key order, each with the facets it declares
+    // the runtime fields, sorted by name
+    if !m.runtime.is_empty() {
+        let fields = m.runtime.iter().map(|(name, f)| (name.clone(), f.to_xcontent())).collect();
+        body.insert("runtime".into(), Value::Object(fields));
+    }
+    // then the prefix_properties in key order, each with the facets it
+    // declares
     if !m.prefix_properties.is_empty() {
         let mut prefixes = Map::new();
         for (path, pp) in &m.prefix_properties {

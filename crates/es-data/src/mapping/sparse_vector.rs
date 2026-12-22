@@ -267,6 +267,7 @@ fn parse_index_options(v: &Value) -> Result<SparseVectorIndexOptions, MappingErr
             reason: format!("Failed to parse mapping: {message}"),
             cause_type,
             nested: chain[1..].to_vec(),
+            detail: None,
         }
     };
     let Value::Object(map) = v else {

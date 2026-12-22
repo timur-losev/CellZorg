@@ -583,6 +583,15 @@ impl Target<'_> {
     fn kinds(&self) -> Result<Kinds, EsException> {
         match &self.source {
             Resolved::Managed(svc) => {
+                // runtime fields are not evaluated yet: a request over an
+                // index that has them is refused, rather than run as if
+                // they were unmapped
+                if !svc.mapping().runtime.is_empty() {
+                    return Err(EsException::not_supported(format!(
+                        "searching index [{}], which has runtime fields in its mapping, is not supported yet",
+                        self.name
+                    )));
+                }
                 let analysis = svc.mapping().analysis.clone();
                 let mut kinds: Kinds =
                     svc.mapping_source().as_ref().map(|m| dsl::kinds_from_mapping_with(m, &analysis)).unwrap_or_default();

@@ -178,6 +178,17 @@ mod tests {
         assert_eq!(compile_error("x + 1").2, "cannot resolve symbol [x]");
         assert_eq!(compile_error("int x = 1; int x = 2; x").2, "variable [x] is already defined");
         assert_eq!(compile_error("1 + 2; 3").2, "not a statement: result not used from addition operation [+]");
+        // visitDot, visitBrace, visitSymbol, visitNull
+        for (source, reason) in [
+            ("params.m; 1", "result of dot operator [.] not used"),
+            ("params['m']; 1", "result of brace operator not used"),
+            ("int y = 1; y; 1", "variable [y] not used"),
+            ("params; 1", "variable [params] not used"),
+            ("String; 1", "static type [java.lang.String] not used"),
+            ("null; 1", "null constant not used"),
+        ] {
+            assert_eq!(compile_error(source).2, format!("not a statement: {reason}"), "{source}");
+        }
         // the `$` shortcut needs a field method in the context
         assert_eq!(
             compile_error(" $('count', -1)"),
