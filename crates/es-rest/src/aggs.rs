@@ -1018,11 +1018,8 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     // ValuesSourceConfig.resolve: the field type's fielddataBuilder
     // (TsidExtractingIdFieldMapper's in a time_series index, else
     // IdFieldMapper's, behind indices.id_field_data.enabled, which is off)
-    if kind == FieldKind::Id && types.columnar_id() {
-        // ColumnarIdFieldType's BinaryIndexFieldData
-        return Err(unsupported("aggregating on the [_id] field of an index that keeps it in doc values is not supported yet"));
-    }
-    if kind == FieldKind::Id {
+    // (ColumnarIdFieldType's BinaryIndexFieldData serves a columnar _id)
+    if kind == FieldKind::Id && !types.columnar_id() {
         return Err(DslError {
             kind: "illegal_argument_exception",
             reason: if types.time_series() {
@@ -1059,6 +1056,9 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         FieldKind::Keyword => Some((types.mapped(&spec.field).map_or("keyword", |m| m.type_name), KeyFormat::Raw)),
         FieldKind::Text => Some(("text", KeyFormat::Raw)),
         FieldKind::Ip => Some(("ip", KeyFormat::Ip)),
+        // a columnar _id: its binary doc values, the ids decoded
+        // (ProvidedIdFieldMapper's WrappingIdFieldData)
+        FieldKind::Id => Some(("_id", KeyFormat::Raw)),
         // a key of a flattened field (KeyedFlattenedFieldData)
         FieldKind::FlattenedKeyed => Some(("flattened", KeyFormat::Raw)),
         FieldKind::Unsupported if spec.field == es_data::document::TSID_FIELD => Some(("_tsid", KeyFormat::Tsid)),
@@ -1448,7 +1448,11 @@ fn segment_ordinals(
     field: &str,
     types: &FieldTypes,
 ) -> Result<Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, core_codec_lucene::reader::BoxErr> {
-    match types.mapped(field).and_then(|m| m.binary_split) {
+    let split = match field {
+        "_id" if types.columnar_id() => Some(crate::dsl::columnar_id_split()),
+        _ => types.mapped(field).and_then(|m| m.binary_split),
+    };
+    match split {
         Some(split) => match seg.binary_dv_by_doc(field)? {
             Some(blobs) => Ok(Some(crate::sort::binary_ordinals(&blobs, split).map_err(|e| format!("field [{field}]: {e}"))?)),
             None => Ok(None),
