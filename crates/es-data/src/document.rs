@@ -172,8 +172,11 @@ pub const TS_ROUTING_HASH_FIELD: &str = "_ts_routing_hash";
 const MAX_NUMERIC_STRING_LENGTH: usize = 1000;
 /// MapperService.INDEX_MAPPING_DEPTH_LIMIT_SETTING default
 const DEPTH_LIMIT: usize = 20;
-/// DenseVectorFieldMapper.MIN_DIMS_FOR_DYNAMIC_FLOAT_MAPPING, MAX_DIMS_COUNT
-const DENSE_VECTOR_DIMS: std::ops::RangeInclusive<usize> = 128..=4096;
+/// DenseVectorFieldMapper.MIN_DIMS_FOR_DYNAMIC_FLOAT_MAPPING,
+/// MIN_DIMS_FOR_DYNAMIC_FLOAT_MAPPING_VECTORDB and MAX_DIMS_COUNT
+const DENSE_VECTOR_MIN_DIMS: usize = 128;
+const DENSE_VECTOR_MIN_DIMS_VECTORDB: usize = 32;
+const DENSE_VECTOR_MAX_DIMS: usize = 4096;
 
 /// Values InternalEngine writes into the metadata fields.
 #[derive(Clone, Copy, Debug)]
@@ -2544,17 +2547,31 @@ fn parse_unmapped(
             }
             ctx.array_parent = parent;
             // DocumentParser.postProcessDynamicArrayMapping (not for a
-            // field a template mapped)
-            if DENSE_VECTOR_DIMS.contains(&values) && !ctx.dynamic.from_template.contains(&full) && !ctx.is_copy_to_destination(&full) {
+            // field a template mapped): the float field this array created
+            // is replaced by a dense_vector field of its length (a new
+            // DenseVectorFieldMapper.Builder with its defaults); the
+            // operation runs again once the mapping holds it
+            let min_dims = if ctx.mapping.mode.vectordb { DENSE_VECTOR_MIN_DIMS_VECTORDB } else { DENSE_VECTOR_MIN_DIMS };
+            if (min_dims..=DENSE_VECTOR_MAX_DIMS).contains(&values)
+                && !ctx.dynamic.from_template.contains(&full)
+                && !ctx.is_copy_to_destination(&full)
+            {
                 if let Some(Mapper::Leaf(FieldMapping { kind: LeafKind::FloatingPoint { ty: FloatType::Float, .. }, .. })) =
                     ctx.dynamic.get(&full).as_deref()
                 {
-                    return Err(DocError::new(
-                        "feature_not_supported",
-                        format!(
-                            "dynamic mapping of the float array [{full}] as [dense_vector] is not supported yet; map the field explicitly"
-                        ),
-                    ));
+                    if ctx.mapping.mode.vectordb {
+                        // the vectordb modes' builder defaults are not modelled
+                        return Err(DocError::new(
+                            "feature_not_supported",
+                            format!(
+                                "dynamic mapping of the float array [{full}] as [dense_vector] in a vectordb index mode is not supported yet; map the field explicitly"
+                            ),
+                        ));
+                    }
+                    let def = serde_json::json!({ "type": "dense_vector", "dims": values });
+                    let mapper = crate::mapping::mapper_from_definition(&full, &def, &ctx.mapping.analysis)
+                        .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
+                    ctx.dynamic.add_update(&full, mapper);
                 }
             }
             Ok(())
@@ -3320,7 +3337,14 @@ fn parse_dense_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, node: &
             return Ok(());
         }
         let mut updated = f.clone();
-        updated.kind = LeafKind::DenseVector(Box::new(DenseVector { dims: Some(dims), ..dv.clone() }));
+        // the update is merged as the mapping source it serializes to,
+        // parsed again: options left to their default take the default
+        // of the now configured dims (Builder.defaultIndexOptions)
+        let index_options = dv
+            .index_options
+            .clone()
+            .or_else(|| crate::mapping::dense_vector::default_index_options(dv.element_type, f.index, Some(dims)));
+        updated.kind = LeafKind::DenseVector(Box::new(DenseVector { dims: Some(dims), index_options, ..dv.clone() }));
         ctx.dynamic.add_update(&f.full_path, Mapper::Leaf(updated));
         return Ok(());
     };
@@ -6765,9 +6789,22 @@ mod tests {
         let runtime = mapping(json!({"dynamic": "runtime"}));
         assert!(parse_document(&runtime, "x", br#"{"o": {"n": null}}"#, &SEQ).unwrap().dynamic_update.is_none());
         assert_eq!(parse_document(&runtime, "x", br#"{"o": {"n": 1}}"#, &SEQ).unwrap_err().error_type, "feature_not_supported");
+        // a float array of 128 to 4096 values is mapped as a dense_vector
+        // field of its length, with the defaults of that dimension count
         let floats: Vec<String> = (0..128).map(|i| format!("{i}.5")).collect();
-        let e = parse_document(&m, "x", format!("{{\"v\": [{}]}}", floats.join(",")).as_bytes(), &SEQ).unwrap_err();
-        assert_eq!(e.error_type, "feature_not_supported");
+        let update = parse_document(&m, "x", format!("{{\"v\": [{}]}}", floats.join(",")).as_bytes(), &SEQ)
+            .unwrap()
+            .dynamic_update
+            .expect("a mapping update");
+        let Mapper::Leaf(FieldMapping { kind: LeafKind::DenseVector(dv), .. }) = &update.mappers[0].1 else { panic!("a dense_vector") };
+        assert_eq!(dv.dims, Some(128));
+        assert_eq!(dv.index_options.as_ref().map(|io| io.ty), Some(crate::mapping::dense_vector::IndexType::Int8Hnsw));
+        let short: Vec<String> = (0..127).map(|i| format!("{i}.5")).collect();
+        let update = parse_document(&m, "x", format!("{{\"v\": [{}]}}", short.join(",")).as_bytes(), &SEQ)
+            .unwrap()
+            .dynamic_update
+            .expect("a mapping update");
+        assert!(matches!(&update.mappers[0].1, Mapper::Leaf(FieldMapping { kind: LeafKind::FloatingPoint { .. }, .. })));
     }
 
     #[test]

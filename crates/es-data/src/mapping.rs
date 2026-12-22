@@ -1074,6 +1074,9 @@ pub struct ModeDefaults {
     /// what a strictly columnar index mode (columnar, logsdb_columnar)
     /// changes in its mappers; None in other modes
     pub columnar: Option<ColumnarDefaults>,
+    /// IndexMode.isVectorDb: float arrays from 32 dimensions are mapped
+    /// dynamically as dense_vector fields
+    pub vectordb: bool,
 }
 
 /// DocValuesParameter.Values.OnFailure: what a document that breaks a

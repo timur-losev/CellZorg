@@ -779,6 +779,7 @@ pub fn mode_defaults(
         },
         es812_postings: es812_postings(get)?,
         columnar: columnar_defaults(get)?,
+        vectordb: matches!(mode, IndexMode::VectordbDocument | IndexMode::VectordbColumnar),
     })
 }
 

@@ -402,7 +402,7 @@ impl DenseVector {
 /// (the choice waits for it); bbq_hnsw from 384 dimensions, else int8_hnsw.
 /// (bbq_disk is the default only where a vectors format provider allows it,
 /// which needs a license above trial.)
-fn default_index_options(element: ElementType, index: bool, dims: Option<i32>) -> Option<IndexOptions> {
+pub(crate) fn default_index_options(element: ElementType, index: bool, dims: Option<i32>) -> Option<IndexOptions> {
     if !matches!(element, ElementType::Float | ElementType::Bfloat16) || !index {
         return None;
     }
