@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99SegmentInfoFormat.java
+//   lucene/core/src/java/org/apache/lucene/index/SegmentInfo.java (setFiles, namedForThisSegment)
+//   lucene/core/src/java/org/apache/lucene/index/IndexFileNames.java (stripSegmentName, indexOfSegmentName)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -33,7 +35,34 @@ pub struct SegmentInfo {
 }
 
 /// Lucene99SegmentInfoFormat.read over a fully loaded .si file.
-pub fn read(file: &[u8], segment_id: &[u8; ID_LENGTH]) -> Result<SegmentInfo> {
+/// IndexFileNames.stripSegmentName: the file name from the '_' after its
+/// segment name (else from its first '.') on
+pub fn strip_segment_name(file: &str) -> &str {
+    let idx = file.get(1..).and_then(|rest| rest.find('_')).map(|i| i + 1).or_else(|| file.find('.'));
+    match idx {
+        Some(i) => &file[i..],
+        None => file,
+    }
+}
+
+/// SegmentInfo.namedForThisSegment: a file of another segment renamed for
+/// segment `name`
+pub fn named_for_this_segment(name: &str, file: &str) -> String {
+    format!("{name}{}", strip_segment_name(file))
+}
+
+/// The .si of segment `name`. Its file set is renamed for the segment
+/// (SegmentInfo.setFiles): a segment copied under a new name by
+/// IndexWriter.addIndexes(Directory...) keeps the .si it had, listing the
+/// files by the old name.
+pub fn read(file: &[u8], segment_id: &[u8; ID_LENGTH], name: &str) -> Result<SegmentInfo> {
+    let mut si = read_as_written(file, segment_id)?;
+    si.files = si.files.iter().map(|f| named_for_this_segment(name, f)).collect();
+    Ok(si)
+}
+
+/// The .si as written: its file set under the names it holds
+pub fn read_as_written(file: &[u8], segment_id: &[u8; ID_LENGTH]) -> Result<SegmentInfo> {
     codec_util::check_footer(file)?;
     let mut input = ByteSliceInput::new(file);
     codec_util::check_index_header(

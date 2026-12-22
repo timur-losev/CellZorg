@@ -4,6 +4,7 @@
 //   lucene/core/src/java/org/apache/lucene/index/SegmentCommitInfo.java
 //   lucene/core/src/java/org/apache/lucene/index/PendingSoftDeletes.java
 //   lucene/core/src/java/org/apache/lucene/index/IndexFileDeleter.java
+//   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90LiveDocsFormat.java (writeLiveDocs)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 // Also: IndexFileNames.java (parseGeneration), SoftDeletesRetentionMergePolicy
@@ -12,7 +13,8 @@
 // (applyMergeChanges), IndexWriter.validateIndexSort, IndexingChain
 // .maybeSortSegment, DocumentsWriterPerThread.updateDocuments (the parent
 // field a sorted block needs), IndexFileDeleter (commits, deleteCommits)
-// and KeepOnlyLastCommitDeletionPolicy (the default IndexDeletionPolicy).
+// and KeepOnlyLastCommitDeletionPolicy (the default IndexDeletionPolicy),
+// IndexWriter.addIndexes(Directory...) and copySegmentAsIs.
 //
 // The part of IndexWriter a single-threaded soft-deletes engine needs:
 //
@@ -650,6 +652,57 @@ impl IndexWriter {
         Ok(writer)
     }
 
+    /// The writer's state of a committed segment (IndexWriter's
+    /// SegmentInfos and ReaderPool entry): `disk_gen` is the highest
+    /// generation of its files on disk.
+    fn writer_segment(
+        config: &WriterConfig,
+        sci: &segment_infos::SegmentCommitInfo,
+        handle: &SegmentHandle,
+        si: &crate::segment_info::SegmentInfo,
+        disk_gen: i64,
+    ) -> Result<WriterSegment, BoxErr> {
+        let max_doc = handle.max_doc;
+        let mut soft_values = vec![false; max_doc as usize];
+        if let Some(soft) = &config.soft_deletes_field {
+            for d in handle.numeric_dv_docs(soft)?.unwrap_or_default() {
+                soft_values[d as usize] = true;
+            }
+        }
+        let retention_max = match &config.retention_field {
+            Some(field) => handle
+                .numeric_dv_by_doc(field)?
+                .map(|col| col.iter().flatten().copied().max().unwrap_or(i64::MIN))
+                .unwrap_or(i64::MIN),
+            None => i64::MIN,
+        };
+        let next_gen = |g: i64| (if g == -1 { 1 } else { g + 1 }).max(disk_gen + 1);
+        Ok(WriterSegment {
+            ord: u64::from_str_radix(&sci.name[1..], 36)?,
+            name: sci.name.clone(),
+            id: sci.id,
+            sci_id: sci.sci_id.unwrap_or_else(|| new_segment_id(0x11)),
+            codec: sci.codec.clone(),
+            max_doc,
+            base_files: si.files.clone(),
+            version: si.version,
+            compound: si.is_compound_file,
+            del_gen: sci.del_gen,
+            del_count: sci.del_count,
+            field_infos_gen: sci.field_infos_gen,
+            dv_gen: sci.dv_gen,
+            next_field_infos_gen: next_gen(sci.field_infos_gen),
+            next_dv_gen: next_gen(sci.dv_gen),
+            soft_del_count: sci.soft_del_count,
+            field_infos_files: sci.field_infos_files.clone(),
+            dv_update_files: sci.dv_update_files.iter().map(|(k, v)| (*k, v.clone())).collect(),
+            retention_max,
+            soft_values,
+            hard_live: handle.hard_live_docs()?,
+            pending: Vec::new(),
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn init(
         dir: &Path,
@@ -675,7 +728,7 @@ impl IndexWriter {
             for f in &handle.fields {
                 numbers.add_or_get(&f.name, f.number);
             }
-            let si = crate::segment_info::read(&std::fs::read(dir.join(format!("{}.si", sci.name)))?, &sci.id)?;
+            let si = crate::segment_info::read(&std::fs::read(dir.join(format!("{}.si", sci.name)))?, &sci.id, &sci.name)?;
             // IndexWriter.validateIndexSort
             if !create
                 && !config.index_sort.is_empty()
@@ -693,46 +746,8 @@ impl IndexWriter {
                 )
                 .into());
             }
-            let max_doc = handle.max_doc;
-            let mut soft_values = vec![false; max_doc as usize];
-            if let Some(soft) = &config.soft_deletes_field {
-                for d in handle.numeric_dv_docs(soft)?.unwrap_or_default() {
-                    soft_values[d as usize] = true;
-                }
-            }
-            let retention_max = match &config.retention_field {
-                Some(field) => handle
-                    .numeric_dv_by_doc(field)?
-                    .map(|col| col.iter().flatten().copied().max().unwrap_or(i64::MIN))
-                    .unwrap_or(i64::MIN),
-                None => i64::MIN,
-            };
             let disk_gen = max_per_segment_gen.get(&sci.name).copied().unwrap_or(0);
-            let next_gen = |g: i64| (if g == -1 { 1 } else { g + 1 }).max(disk_gen + 1);
-            segments.push(WriterSegment {
-                ord: u64::from_str_radix(&sci.name[1..], 36)?,
-                name: sci.name.clone(),
-                id: sci.id,
-                sci_id: sci.sci_id.unwrap_or_else(|| new_segment_id(0x11)),
-                codec: sci.codec.clone(),
-                max_doc,
-                base_files: si.files.clone(),
-                version: si.version,
-                compound: si.is_compound_file,
-                del_gen: sci.del_gen,
-                del_count: sci.del_count,
-                field_infos_gen: sci.field_infos_gen,
-                dv_gen: sci.dv_gen,
-                next_field_infos_gen: next_gen(sci.field_infos_gen),
-                next_dv_gen: next_gen(sci.dv_gen),
-                soft_del_count: sci.soft_del_count,
-                field_infos_files: sci.field_infos_files.clone(),
-                dv_update_files: sci.dv_update_files.iter().map(|(k, v)| (*k, v.clone())).collect(),
-                retention_max,
-                soft_values,
-                hard_live: handle.hard_live_docs()?,
-                pending: Vec::new(),
-            });
+            segments.push(Self::writer_segment(&config, sci, &handle, &si, disk_gen)?);
         }
 
         let committed: HashSet<String> = segments.iter().flat_map(|s| s.files()).collect();
@@ -770,6 +785,162 @@ impl IndexWriter {
         writer.commits.push(KeptCommit { files, user_data: commit.user_data.clone() });
         writer.delete_unreferenced_files();
         Ok(writer)
+    }
+
+    /// IndexWriter.addIndexes(Directory...) without buffered documents:
+    /// the segments of each directory's latest commit, in order, join this
+    /// index under new names (newSegmentName), their files hard-linked,
+    /// else copied, byte for byte under the new names (copySegmentAsIs: a
+    /// segment keeps its ids, generations and deletes; its .si lists its
+    /// files by the old name). Returns each directory's (old, new) segment
+    /// names. No merge follows here: the caller runs its merges.
+    pub fn add_indexes(&mut self, sources: &[&Path]) -> Result<Vec<Vec<(String, String)>>, BoxErr> {
+        if self.buffer.max_doc() > 0 {
+            return Err("addIndexes(Directory...) over buffered documents is not supported".into());
+        }
+        let mut commits = Vec::with_capacity(sources.len());
+        for dir in sources {
+            let names = list_files(dir)?;
+            let (file, generation) = segment_infos::latest_segments_file(&names)
+                .ok_or_else(|| format!("no segments* file found in {}", dir.display()))?;
+            let sis = segment_infos::read_commit(&std::fs::read(dir.join(&file))?, generation)?;
+            if sis.index_created_version_major != LUCENE_VERSION.0 as i32 {
+                return Err(format!(
+                    "Cannot use addIndexes(Directory) with indexes that have been created by a different Lucene version. \
+                     The current index was generated by Lucene {} while one of the directories contains an index that was \
+                     generated with Lucene {}",
+                    LUCENE_VERSION.0, sis.index_created_version_major
+                )
+                .into());
+            }
+            commits.push((dir, sis));
+        }
+        let mut renamed = Vec::with_capacity(commits.len());
+        let mut added = Vec::new();
+        for (dir, sis) in &commits {
+            let mut names = Vec::with_capacity(sis.segments.len());
+            for sci in &sis.segments {
+                let source = SegmentHandle::open(dir, &sci.name, &sci.id, sci.del_gen, sci.field_infos_gen)?;
+                let si = crate::segment_info::read(&std::fs::read(dir.join(format!("{}.si", sci.name)))?, &sci.id, &sci.name)?;
+                if !self.config.index_sort.is_empty() && !crate::index_sort::is_congruent_sort(&self.config.index_sort, &si.index_sort) {
+                    let previous = if si.index_sort.is_empty() {
+                        "null".to_string()
+                    } else {
+                        crate::index_sort::sort_to_string(&si.index_sort)
+                    };
+                    return Err(format!(
+                        "cannot change index sort from {previous} to {}",
+                        crate::index_sort::sort_to_string(&self.config.index_sort)
+                    )
+                    .into());
+                }
+                // newSegmentName
+                let ord = self.counter;
+                self.counter += 1;
+                self.change_count += 1;
+                self.version += 1;
+                let name = format!("_{}", to_base36(ord));
+                // globalFieldNumberMap.addOrGet
+                let numbers = self.buffer.field_numbers_mut();
+                for f in &source.fields {
+                    numbers.add_or_get(&f.name, f.number);
+                }
+                let mut files: Vec<String> = si.files.clone();
+                if sci.del_gen != -1 {
+                    files.push(format!("{}_{}.liv", sci.name, to_base36(sci.del_gen as u64)));
+                }
+                files.extend(sci.field_infos_files.iter().cloned());
+                for fs in sci.dv_update_files.values() {
+                    files.extend(fs.iter().cloned());
+                }
+                for file in &files {
+                    let target = self.dir.join(crate::segment_info::named_for_this_segment(&name, file));
+                    if std::fs::hard_link(dir.join(file), &target).is_err() {
+                        std::fs::copy(dir.join(file), &target)?;
+                    }
+                    self.unsynced.insert(crate::segment_info::named_for_this_segment(&name, file));
+                }
+                let copied = segment_infos::SegmentCommitInfo {
+                    name: name.clone(),
+                    id: sci.id,
+                    codec: sci.codec.clone(),
+                    del_gen: sci.del_gen,
+                    del_count: sci.del_count,
+                    field_infos_gen: sci.field_infos_gen,
+                    dv_gen: sci.dv_gen,
+                    soft_del_count: sci.soft_del_count,
+                    sci_id: sci.sci_id,
+                    field_infos_files: sci.field_infos_files.iter().map(|f| crate::segment_info::named_for_this_segment(&name, f)).collect(),
+                    dv_update_files: sci
+                        .dv_update_files
+                        .iter()
+                        .map(|(k, fs)| (*k, fs.iter().map(|f| crate::segment_info::named_for_this_segment(&name, f)).collect()))
+                        .collect(),
+                };
+                let handle = SegmentHandle::open(&self.dir, &name, &sci.id, sci.del_gen, sci.field_infos_gen)?;
+                let si = crate::segment_info::read(&std::fs::read(self.dir.join(format!("{name}.si")))?, &sci.id, &name)?;
+                let disk_gen = sci.del_gen.max(sci.field_infos_gen).max(sci.dv_gen).max(0);
+                added.push(Self::writer_segment(&self.config, &copied, &handle, &si, disk_gen)?);
+                names.push((sci.name.clone(), name));
+            }
+            renamed.push(names);
+        }
+        // segmentInfos.addAll, checkpoint
+        self.segments.extend(added);
+        self.checkpoint();
+        Ok(renamed)
+    }
+
+    /// IndexWriter.deleteDocuments for the documents a query matched in
+    /// one segment, applied at once: they leave the segment's live docs,
+    /// written as its next live docs generation (Lucene90LiveDocsFormat).
+    /// Returns how many were newly deleted.
+    pub fn delete_documents_hard(&mut self, segment: &str, docs: &[i32]) -> Result<i32, BoxErr> {
+        let i = self.segments.iter().position(|s| s.name == segment).ok_or_else(|| format!("no segment [{segment}]"))?;
+        let seg = &mut self.segments[i];
+        let mut live = seg.hard_live.clone().unwrap_or_else(|| vec![true; seg.max_doc as usize]);
+        let mut newly = 0;
+        for &d in docs {
+            let d = d as usize;
+            // a soft-deleted document counts once, as a hard delete
+            if d < live.len() && live[d] {
+                live[d] = false;
+                newly += 1;
+                if seg.soft_values[d] {
+                    seg.soft_del_count -= 1;
+                }
+            }
+        }
+        if newly == 0 {
+            return Ok(0);
+        }
+        // SegmentCommitInfo.getNextDelGen
+        let gen = if seg.del_gen == -1 { 1 } else { seg.del_gen + 1 };
+        let mut out = crate::output::Output::new();
+        out.write_index_header("Lucene90LiveDocs", 0, &seg.id, &to_base36(gen as u64));
+        let mut deleted = 0;
+        for word in live.chunks(64) {
+            let mut w = 0u64;
+            for (bit, l) in word.iter().enumerate() {
+                if *l {
+                    w |= 1 << bit;
+                } else {
+                    deleted += 1;
+                }
+            }
+            out.write_le_i64(w as i64);
+        }
+        out.write_footer();
+        let file = format!("{}_{}.liv", seg.name, to_base36(gen as u64));
+        std::fs::write(self.dir.join(&file), &out.buf)?;
+        self.unsynced.insert(file);
+        seg.del_gen = gen;
+        seg.del_count = deleted;
+        seg.hard_live = Some(live);
+        // advanceDelGen: a new SegmentCommitInfo id
+        seg.sci_id = new_segment_id(0x37);
+        self.checkpoint();
+        Ok(newly)
     }
 
     /// IndexWriter.deleteAll: buffered documents are discarded (the name
@@ -1795,5 +1966,64 @@ mod tests {
         assert!(is_index_file("_0.si") && is_index_file("segments_3") && !is_index_file("write.lock"));
         // buckets 1, 3, 1: same-bucket keys keep insertion order
         assert_eq!(int_hash_map_order(&[17, 3, 1]), vec![0, 2, 1]);
+    }
+
+    fn text_doc(text: &str) -> Vec<DocField> {
+        let tokens = vec![crate::indexing_chain::InvertToken {
+            term: text.as_bytes().to_vec(),
+            position_increment: 1,
+            start_offset: 0,
+            end_offset: text.len(),
+            payload: None,
+        }];
+        let mut f = DocField::new("t");
+        f.invert = Some((
+            IndexOptions::DocsAndFreqs,
+            false,
+            crate::indexing_chain::InvertValue::Tokens {
+                tokens,
+                final_offset: text.len(),
+                final_position_increment: 0,
+                position_increment_gap: 100,
+                offset_gap: 1,
+            },
+        ));
+        vec![f]
+    }
+
+    #[test]
+    fn added_indexes_keep_their_segments_and_take_hard_deletes() {
+        let base = std::env::temp_dir().join(format!("cz-add-indexes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let config = || WriterConfig { soft_deletes_field: None, retention_field: None, index_sort: Vec::new(), parent_field: None, keep_commits: false };
+        let codec = || Box::new(crate::lucene104_codec::Lucene104Codec { compound: false });
+        let norm = |_: &str, o: IndexOptions, st: &InvertState| crate::indexing_chain::compute_norm(o, st);
+        let (a, b, target) = (base.join("a"), base.join("b"), base.join("target"));
+        for (dir, words) in [(&a, ["x", "y", "z"]), (&b, ["u", "v", "w"])] {
+            let mut w = IndexWriter::create(dir, codec(), config()).unwrap();
+            for word in words {
+                w.add_document(&text_doc(word), &norm).unwrap();
+            }
+            w.commit(Vec::new(), &mut || 0).unwrap();
+        }
+        let mut w = IndexWriter::create(&target, codec(), config()).unwrap();
+        let names = w.add_indexes(&[&a, &b]).unwrap();
+        assert_eq!(names, vec![vec![("_0".to_string(), "_0".to_string())], vec![("_0".to_string(), "_1".to_string())]]);
+        assert_eq!(w.delete_documents_hard("_1", &[0, 2]).unwrap(), 2);
+        assert_eq!(w.delete_documents_hard("_1", &[2]).unwrap(), 0);
+        w.commit(vec![("k".into(), "v".into())], &mut || 0).unwrap();
+        drop(w);
+        let reader = IndexReader::open(&target, None).unwrap();
+        assert_eq!(reader.leaves.len(), 2);
+        assert_eq!(reader.num_docs(), 4);
+        assert!(target.join("_1_1.liv").exists() && target.join("_1.si").exists());
+        drop(reader);
+        // the writer reopens what it committed
+        let w = IndexWriter::create(&target, codec(), config()).unwrap();
+        drop(w);
+        let (w, _) = IndexWriter::open(&target, codec(), config()).unwrap();
+        assert_eq!(w.segments().iter().map(|s| (s.name.clone(), s.num_docs())).collect::<Vec<_>>(), vec![("_0".into(), 3), ("_1".into(), 1)]);
+        drop(w);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

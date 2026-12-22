@@ -410,7 +410,7 @@ fn commit_files(index_dir: &Path) -> Result<Vec<String>, BoxErr> {
     let infos = segment_infos::read_commit(&std::fs::read(index_dir.join(&files[0]))?, generation)?;
     for s in &infos.segments {
         let si = std::fs::read(index_dir.join(format!("{}.si", s.name)))?;
-        let info = core_codec_lucene::segment_info::read(&si, &s.id)?;
+        let info = core_codec_lucene::segment_info::read(&si, &s.id, &s.name)?;
         // new HashSet<>(info.files()), then the live docs, the doc values
         // updates' and the field infos' files
         let mut set = JavaHashSet::from_collection(info.files.iter().map(String::as_str));

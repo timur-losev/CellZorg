@@ -244,7 +244,7 @@ impl SegmentHandle {
         field_infos_gen: i64,
     ) -> Result<SegmentHandle, BoxErr> {
         let si_bytes = std::fs::read(dir.join(format!("{name}.si")))?;
-        let si = segment_info::read(&si_bytes, id)?;
+        let si = segment_info::read(&si_bytes, id, name)?;
         let (fnm, fnm_suffix) = if field_infos_gen != -1 {
             let g = to_base36(field_infos_gen as u64);
             (std::fs::read(dir.join(format!("{name}_{g}.fnm")))?, g)

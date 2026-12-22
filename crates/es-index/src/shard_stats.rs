@@ -252,7 +252,7 @@ fn read_latest_commit(index_dir: &Path) -> Result<CommitSegments, BoxErr> {
     let mut segments = Vec::with_capacity(infos.segments.len());
     for s in &infos.segments {
         let si = std::fs::read(index_dir.join(format!("{}.si", s.name)))?;
-        let info = core_codec_lucene::segment_info::read(&si, &s.id)?;
+        let info = core_codec_lucene::segment_info::read(&si, &s.id, &s.name)?;
         let mut generation_files = Vec::new();
         if s.del_gen != -1 {
             generation_files.push(format!("{}_{}.liv", s.name, core_codec_lucene::segment_writer::to_base36(s.del_gen as u64)));

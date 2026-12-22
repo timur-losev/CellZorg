@@ -69,7 +69,7 @@ fn run(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         );
 
         let si_bytes = std::fs::read(dir.join(format!("{}.si", sci.name)))?;
-        let si = segment_info::read(&si_bytes, &sci.id)?;
+        let si = segment_info::read(&si_bytes, &sci.id, &sci.name)?;
         println!("maxDoc      : {}", si.max_doc);
         println!("luceneVer   : {} (min {})", si.version,
             si.min_version.map(|v| v.to_string()).unwrap_or_else(|| "-".into()));

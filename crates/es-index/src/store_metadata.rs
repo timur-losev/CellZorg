@@ -124,7 +124,7 @@ pub fn load_latest_commit(dir: &Path) -> Result<CommitMetadata, EsException> {
     for sci in &infos.segments {
         let si_name = format!("{}.si", sci.name);
         let si_bytes = fs::read(dir.join(&si_name)).map_err(|e| EsException::java("no_such_file_exception", format!("{si_name}: {e}")))?;
-        let si = segment_info::read(&si_bytes, &sci.id).map_err(|e| corrupt(e.to_string()))?;
+        let si = segment_info::read(&si_bytes, &sci.id, &sci.name).map_err(|e| corrupt(e.to_string()))?;
         // Lucene.getNumDocs
         num_docs += (si.max_doc - sci.del_count - sci.soft_del_count) as i64;
         let version = si.version;
