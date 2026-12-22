@@ -27,6 +27,18 @@ Jean-Philippe Barrette-LaPierre. This library is available under an MIT license,
 see http://sites.google.com/site/rrettesite/moman and
 http://bitbucket.org/jpbarrette/moman/overview/
 
+`crates/core-codec-lucene/src/sloppy_math.rs` is ported from Lucene's
+`SloppyMath.java`, whose code is in part derived from jodk
+(http://code.google.com/p/jodk/, Apache 2.0) and whose `asin` is derived from
+fdlibm (http://www.netlib.org/fdlibm/e_asin.c), under this notice:
+
+    Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+    Developed at SunSoft, a Sun Microsystems, Inc. business.
+    Permission to use, copy, modify, and distribute this
+    software is freely granted, provided that this notice
+    is preserved.
+
 ## Guava (via Elasticsearch)
 
 `crates/es-data/src/inet.rs` is derived from Elasticsearch's

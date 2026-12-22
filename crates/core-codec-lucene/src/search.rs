@@ -338,6 +338,18 @@ pub enum Query {
     /// FieldExistsQuery for the whole long range, nothing when lo > hi,
     /// the skippers' global bounds) match the same docs.
     SortedNumericRange { field: String, lo: i64, hi: i64 },
+    /// LongDistanceFeatureQuery (LongField.newDistanceFeatureQuery, built
+    /// by `distance_feature::long_query`): on a segment with points for
+    /// the field, the docs with a NUMERIC or SORTED_NUMERIC value, scored
+    /// `boost * pivot / (pivot + |value - origin|)` from the value
+    /// closest to the origin.
+    LongDistanceFeature { field: String, origin: i64, pivot: i64 },
+    /// LatLonPointDistanceFeatureQuery (LatLonPoint.newDistanceFeatureQuery,
+    /// built by `distance_feature::lat_lon_query`): on a segment with
+    /// points for the field, the docs with a LatLonDocValuesField value,
+    /// scored `boost * pivot / (pivot + meters)` from the haversine
+    /// distance of the value nearest the origin.
+    LatLonDistanceFeature { field: String, lat: f64, lon: f64, pivot: f64 },
     /// IntervalQuery(field, source) with the default saturation score
     /// function (pivot 1): the docs with at least one interval, scored
     /// `boost * (1 - 1 / (1 + freq))` from IntervalScorer's sloppy freq
@@ -432,6 +444,14 @@ pub trait ScoreFunction: std::fmt::Debug + Send + Sync {
     /// score): a cached filter then describes itself as that query.
     fn unscored_is_wrapped(&self) -> bool {
         false
+    }
+
+    /// Whether the query's weight is built over the wrapped query's (a
+    /// FilterScorer's); false for a query class that only uses the
+    /// wrapped query to find its candidates and weights nothing below it
+    /// (a profile then shows it as a leaf).
+    fn weights_wrapped(&self) -> bool {
+        true
     }
 
     /// One leaf's scores: the wrapped query's matches with their scores
@@ -963,6 +983,8 @@ pub(crate) fn build_scorers(
         | Query::DocValues { .. }
         | Query::BinaryDocValues { .. }
         | Query::SortedNumericRange { .. }
+        | Query::LongDistanceFeature { .. }
+        | Query::LatLonDistanceFeature { .. }
         | Query::Intervals { .. } => {}
         Query::Span { query } => {
             let key = span_key(query, boost);
@@ -1563,6 +1585,7 @@ pub(crate) fn eval_leaf(
             }
             Ok(out)
         }
+        Query::LongDistanceFeature { .. } | Query::LatLonDistanceFeature { .. } => crate::distance_feature::score_leaf(seg, q, boost),
         // IntervalWeight: an IntervalScorer over the source's iterator
         // (no corpus statistics); deleted docs are filtered by the callers
         Query::Intervals { field, source } => {
@@ -1972,9 +1995,11 @@ fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result
             }
         },
         Query::Automaton { .. } | Query::MultiTerm { .. } => return Ok(Err("multi-term")),
-        Query::DocValues { .. } | Query::BinaryDocValues { .. } | Query::SortedNumericRange { .. } => {
-            return Ok(Err("doc values"))
-        }
+        Query::DocValues { .. }
+        | Query::BinaryDocValues { .. }
+        | Query::SortedNumericRange { .. }
+        | Query::LongDistanceFeature { .. }
+        | Query::LatLonDistanceFeature { .. } => return Ok(Err("doc values")),
         Query::DisMax { .. } => return Ok(Err("dis_max")),
         Query::Intervals { .. } => return Ok(Err("intervals")),
         Query::Span { .. } => return Ok(Err("span")),

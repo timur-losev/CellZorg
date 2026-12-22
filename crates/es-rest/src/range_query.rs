@@ -127,7 +127,7 @@ fn parse_value(ty: RangeType, v: &Value, formatter: &es_data::date::DateFormatte
                 Value::Bool(b) => b.to_string(),
                 other => return Err(unsupported(format!("a [date_range] query value [{other}] is not supported yet"))),
             };
-            let ms = crate::dsl::parse_date_in(formatter, &text, round_up, es_data::date::Resolution::Milliseconds)?;
+            let ms = crate::dsl::parse_date_in(formatter, &text, round_up, es_data::date::Resolution::Milliseconds, None)?;
             Ok(Bound::Long(ms))
         }
         RangeType::Ip => {

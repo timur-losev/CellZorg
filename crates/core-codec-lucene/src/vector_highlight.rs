@@ -219,7 +219,9 @@ impl<'a> Flattener<'a> {
             | Query::DocScores(_)
             | Query::DocValues { .. }
             | Query::BinaryDocValues { .. }
-            | Query::SortedNumericRange { .. } => {}
+            | Query::SortedNumericRange { .. }
+            | Query::LongDistanceFeature { .. }
+            | Query::LatLonDistanceFeature { .. } => {}
             Query::Boost { .. } => unreachable!("unwrapped above"),
         }
         Ok(())

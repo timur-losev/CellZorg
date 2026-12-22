@@ -327,7 +327,9 @@ impl Extractor<'_> {
             | Query::ToChildBlockJoin { .. }
             | Query::DocValues { .. }
             | Query::BinaryDocValues { .. }
-            | Query::SortedNumericRange { .. } => {}
+            | Query::SortedNumericRange { .. }
+            | Query::LongDistanceFeature { .. }
+            | Query::LatLonDistanceFeature { .. } => {}
             Query::Intervals { .. } => {
                 return Err(not_supported("highlighting an intervals query with the plain highlighter".to_string()))
             }

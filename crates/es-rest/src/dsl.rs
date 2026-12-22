@@ -353,6 +353,36 @@ pub struct FieldMap {
     /// the index's name (SearchExecutionContext.index), empty when not
     /// known
     pub index_name: String,
+    /// SearchExecutionContext.nowInMillis: the current time the request
+    /// fixed when it started, which "now" in date math reads; None where
+    /// a query is built outside a request that fixes one (date math with
+    /// "now" is then refused)
+    pub now_millis: Option<i64>,
+    /// SearchExecutionContext.nowInMillisUsed: whether a query built
+    /// against these types read `now_millis` (isCacheable is then false)
+    pub now_used: NowUsed,
+}
+
+/// Whether the current time was read, shared by the copies of the field
+/// types one request builds its queries against. Compared as always
+/// equal: it is a record of what building did, not part of the types.
+#[derive(Debug, Clone, Default)]
+pub struct NowUsed(Arc<std::sync::atomic::AtomicBool>);
+
+impl NowUsed {
+    fn mark(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for NowUsed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The search limits of an index (index.max_result_window,
@@ -431,6 +461,16 @@ pub enum FieldTypes<'a> {
 }
 
 impl FieldTypes<'_> {
+    /// SearchExecutionContext.nowInMillis, when the request fixed it;
+    /// reading it makes the request uncacheable (nowInMillisUsed).
+    pub fn now_millis(&self) -> Option<i64> {
+        let FieldTypes::Mapping(m) = self;
+        if m.now_millis.is_some() {
+            m.now_used.mark();
+        }
+        m.now_millis
+    }
+
     pub fn kind(&self, field: &str) -> FieldKind {
         let FieldTypes::Mapping(m) = self;
         if m.parse_only {
@@ -851,6 +891,15 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
             }
             continue;
         }
+        // a geo_point field's index type as built (a position metric in a
+        // time_series index has no points by default)
+        if f.type_name == "geo_point" {
+            if let Some(m) = mapping.lookup(path).filter(|m| m.full_path == *path) {
+                f.indexed = mapping.indexes_terms_or_points(m);
+                f.doc_values = m.doc_values;
+            }
+            continue;
+        }
         if !matches!(
             f.kind,
             FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip | FieldKind::Range(..)
@@ -1257,7 +1306,7 @@ pub(crate) fn check_boost(name: &str, body: &Value, boost: f32) -> Result<(), Ds
 /// The standard fields of a query (AbstractQueryBuilder's boost and
 /// _name) among its options, once the parser read the rest: the boost,
 /// checked, and the name.
-fn standard_fields(name: &str, o: &serde_json::Map<String, Value>, body: &Value) -> Result<(f32, Option<String>), DslError> {
+pub(crate) fn standard_fields(name: &str, o: &serde_json::Map<String, Value>, body: &Value) -> Result<(f32, Option<String>), DslError> {
     let boost = match o.get("boost") {
         None => 1.0,
         Some(v) => boost_value(name, v)?,
@@ -1668,6 +1717,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         "constant_score" => parse_constant_score(body, types, cx),
         "function_score" => crate::function_score::parse(body, types, cx),
         "script_score" => crate::script_score::parse(body, types, cx),
+        "distance_feature" => crate::distance_feature::parse(body, types, cx),
         "dis_max" => parse_dis_max(body, types, cx),
         "terms" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[terms] query malformed"))?;
@@ -1726,7 +1776,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 // DateFieldType: MappedFieldType.termsQuery
                 FieldKind::Date(formatter, resolution) => {
                     let lookup = field_lookup(field, types)?;
-                    default_terms_query(arr, |v| date_term(field, v, formatter, resolution, lookup))?
+                    default_terms_query(arr, |v| date_term(field, v, formatter, resolution, lookup, Some(types)))?
                 }
                 // BooleanFieldType.termsQuery: a TermInSetQuery over the
                 // indexed values, else the doc-values term query of each
@@ -1840,7 +1890,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 _ if unbounded => exists_query(field, types)?,
                 FieldKind::Date(formatter, resolution) => {
                     let lookup = field_lookup(field, types)?;
-                    date_range(field, range_bounds(o), formatter, resolution, forced.as_ref(), lookup)?
+                    date_range(field, range_bounds(o), formatter, resolution, forced.as_ref(), lookup, Some(types))?
                 }
                 FieldKind::Number(t) => {
                     let points = field_lookup(field, types)? == Lookup::Terms;
@@ -2548,7 +2598,7 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             let points = field_lookup(field, types)? == Lookup::Terms;
             crate::number_query::term_query(t, field, value, points).map_err(to_query_failure)
         }
-        FieldKind::Date(formatter, resolution) => date_term(field, value, formatter, resolution, field_lookup(field, types)?),
+        FieldKind::Date(formatter, resolution) => date_term(field, value, formatter, resolution, field_lookup(field, types)?, Some(types)),
         FieldKind::Boolean => {
             // BooleanFieldType.termQuery: the indexed value (T or F), else
             // the doc value (1 or 0)
@@ -2607,12 +2657,13 @@ fn date_term(
     formatter: &es_data::date::DateFormatter,
     resolution: es_data::date::Resolution,
     lookup: Lookup,
+    now: Option<&FieldTypes>,
 ) -> Result<Query, DslError> {
     // (inside SearchExecutionContext.toQuery: an instant outside the
     // resolution's range fails as "failed to create query")
     let parser = date_math_parser(formatter, None, value.is_number());
-    let lo = date_bound(value, false, parser, resolution).map_err(to_query_failure)?;
-    let hi = date_bound(value, true, parser, resolution).map_err(to_query_failure)?;
+    let lo = date_bound(value, false, parser, resolution, now).map_err(to_query_failure)?;
+    let hi = date_bound(value, true, parser, resolution, now).map_err(to_query_failure)?;
     Ok(match lookup {
         Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
         Lookup::DocValues(_) => Query::SortedNumericRange { field: field.into(), lo, hi },
@@ -2750,6 +2801,7 @@ fn date_bound(
     round_up: bool,
     parser: &es_data::date::DateFormatter,
     resolution: es_data::date::Resolution,
+    now: Option<&FieldTypes>,
 ) -> Result<i64, DslError> {
     let text = match v {
         Value::Number(n) => match (n.as_i64(), n.as_u64()) {
@@ -2759,12 +2811,12 @@ fn date_bound(
         },
         other => value_to_string(other)?,
     };
-    parse_date_in(parser, &text, round_up, resolution)
+    parse_date_in(parser, &text, round_up, resolution, now)
 }
 
 /// JavaDateMathParser.parse, then Resolution.convert: a date and its date
-/// math ("now" is not served: the request's fixed current time is not
-/// kept yet), its failure a parse_exception that repeats the formatter's
+/// math ("now" reads the request's fixed current time; without one it is
+/// refused as not supported), its failure a parse_exception that repeats the formatter's
 /// message, an instant beyond a long (or outside the nanosecond range) an
 /// illegal_argument_exception.
 pub(crate) fn parse_date_in(
@@ -2772,9 +2824,17 @@ pub(crate) fn parse_date_in(
     text: &str,
     round_up: bool,
     resolution: es_data::date::Resolution,
+    now: Option<&FieldTypes>,
 ) -> Result<i64, DslError> {
     use es_data::date::DateMathError;
-    parser.parse_date_math_now(text, es_data::date::Now::Unsupported, round_up, resolution, 0).map_err(|e| match e {
+    // the request's time is read (and the request then not cached) only
+    // when the text starts with "now", as JavaDateMathParser calls its
+    // supplier
+    let now = match now.filter(|_| text.starts_with("now")).and_then(FieldTypes::now_millis) {
+        Some(millis) => es_data::date::Now::At(millis),
+        None => es_data::date::Now::Unsupported,
+    };
+    parser.parse_date_math_now(text, now, round_up, resolution, 0).map_err(|e| match e {
         DateMathError::Parse(reason, _) => err("parse_exception", reason),
         DateMathError::Convert(e) => err("illegal_argument_exception", e.message()),
         DateMathError::Unsupported(m) => unsupported(m),
@@ -2791,18 +2851,19 @@ fn date_range(
     resolution: es_data::date::Resolution,
     forced: Option<&es_data::date::DateFormatter>,
     lookup: Lookup,
+    now: Option<&FieldTypes>,
 ) -> Result<Query, DslError> {
     let parser = date_math_parser(formatter, forced, bounds.has_number());
     let mut lo = i64::MIN;
     let mut hi = i64::MAX;
     if let Some((v, inclusive)) = bounds.from {
-        lo = date_bound(v, !inclusive, parser, resolution)?;
+        lo = date_bound(v, !inclusive, parser, resolution, now)?;
         if !inclusive {
             lo = lo.wrapping_add(1);
         }
     }
     if let Some((v, inclusive)) = bounds.to {
-        hi = date_bound(v, inclusive, parser, resolution)?;
+        hi = date_bound(v, inclusive, parser, resolution, now)?;
         if !inclusive {
             hi = hi.wrapping_sub(1);
         }
@@ -2839,7 +2900,7 @@ pub(crate) fn text_range_query(
     match types.kind(field) {
         FieldKind::Date(formatter, resolution) => {
             let lookup = field_lookup(field, types)?;
-            date_range(field, bounds, formatter, resolution, None, lookup)
+            date_range(field, bounds, formatter, resolution, None, lookup, Some(types))
         }
         FieldKind::Number(t) => {
             let points = field_lookup(field, types)? == Lookup::Terms;
@@ -2961,7 +3022,7 @@ pub(crate) fn date_range_relation(
     let parser = date_math_parser(formatter, forced.as_ref(), bounds.has_number());
     let mut from = i64::MIN;
     if let Some((v, inclusive)) = bounds.from {
-        from = date_bound(v, !inclusive, parser, resolution)?;
+        from = date_bound(v, !inclusive, parser, resolution, None)?;
         if !inclusive {
             if from == i64::MAX {
                 return Ok(Relation::Disjoint);
@@ -2971,7 +3032,7 @@ pub(crate) fn date_range_relation(
     }
     let mut to = i64::MAX;
     if let Some((v, inclusive)) = bounds.to {
-        to = date_bound(v, inclusive, parser, resolution)?;
+        to = date_bound(v, inclusive, parser, resolution, None)?;
         if !inclusive {
             if to == i64::MIN {
                 return Ok(Relation::Disjoint);
@@ -3204,6 +3265,57 @@ mod tests {
         assert_eq!(e.kind, "illegal_argument_exception");
         assert!(e.reason.starts_with("negative [boost] are not allowed in [{\n  \"exists\" : {\n    \"field\" : \"k\",\n    \"boost\" : 1.0,\n    \"_name\" : \"n\""), "{}", e.reason);
         assert_eq!(failure(json!({"exists": {"field": "k", "_name": "n"}})).kind, "unsupported_query_exception");
+    }
+
+    #[test]
+    fn now_reads_the_requests_time_and_makes_it_uncacheable() {
+        let mut m = FieldMap::new();
+        let props = json!({
+            "d": {"type": "date", "index": false},
+            "dx": {"type": "date", "index": false},
+            "g": {"type": "geo_point"},
+            "k": {"type": "keyword"},
+        });
+        flatten_props("", props.as_object().unwrap(), &IndexAnalyzers::none(), &mut m);
+        let dv = |f: &str, lo, hi| Query::SortedNumericRange { field: f.into(), lo, hi };
+        // without a request's time "now" is refused
+        let e = parse_query(&json!({"range": {"d": {"gte": "now-1d"}}}), &FieldTypes::Mapping(&m)).unwrap_err();
+        assert_eq!(e.kind, "unsupported_query_exception");
+        m.now_millis = Some(86_400_000 * 3 + 5);
+        let types = FieldTypes::Mapping(&m);
+        // a date that does not read it leaves the request cacheable
+        assert_eq!(parse_query(&json!({"range": {"d": {"gte": 10}}}), &types).unwrap(), dv("d", 10, i64::MAX));
+        assert!(!m.now_used.get());
+        // "now-1d/d" rounds down to the start of day 2; "lte now/d" rounds up
+        assert_eq!(
+            parse_query(&json!({"range": {"d": {"gte": "now-1d/d", "lte": "now/d"}}}), &types).unwrap(),
+            dv("d", 86_400_000 * 2, 86_400_000 * 4 - 1)
+        );
+        assert!(m.now_used.get());
+        // distance_feature: a date origin is parsed rounding up, its pivot
+        // in the field's resolution; doc values alone take the script query
+        let q = parse_query(&json!({"distance_feature": {"field": "dx", "origin": "1970-01-02", "pivot": "1h"}}), &types).unwrap();
+        let Query::FunctionScore { query, function } = &q else { panic!("{q:?}") };
+        assert_eq!(**query, Query::MatchAll);
+        assert_eq!(function.0.query_string(""), "dx:LongScriptFieldDistanceFeatureQuery(origin=172799999,pivot=3600000)");
+        assert_eq!(
+            parse_query(&json!({"distance_feature": {"field": "g", "origin": [2.5, 1.5], "pivot": "2km", "boost": 3}}), &types).unwrap(),
+            Query::Boost {
+                query: Box::new(Query::LatLonDistanceFeature { field: "g".into(), lat: 1.5, lon: 2.5, pivot: 2000.0 }),
+                boost: 3.0
+            }
+        );
+        assert_eq!(parse_query(&json!({"distance_feature": {"field": "nope", "origin": 1, "pivot": "1h"}}), &types).unwrap(), Query::MatchNone);
+        let fail = |v: Value| parse_query(&v, &types).unwrap_err();
+        assert_eq!(fail(json!({"distance_feature": {"pivot": "1h"}})).reason, "Required [field, origin]");
+        assert_eq!(
+            fail(json!({"distance_feature": {"field": "k", "origin": 1, "pivot": "1h"}})).reason,
+            "failed to create query: Illegal data type of [keyword]![distance_feature] query can only be run on a date, date_nanos or geo_point field type!"
+        );
+        assert_eq!(
+            fail(json!({"distance_feature": {"field": "d", "origin": true, "pivot": "1h"}})).reason,
+            "[distance_feature] origin doesn't support values of type: VALUE_BOOLEAN"
+        );
     }
 
     #[test]

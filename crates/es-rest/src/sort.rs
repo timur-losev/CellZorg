@@ -1774,7 +1774,7 @@ fn parse_long_format(format: &ValueFormat, text: &str) -> Result<i64, EsExceptio
         // DateTime.parseLong: its formatter's date math parser, then
         // Resolution.convert
         ValueFormat::Date { field, custom, resolution } => {
-            crate::dsl::parse_date_in(custom.as_ref().unwrap_or(field), text, false, *resolution)
+            crate::dsl::parse_date_in(custom.as_ref().unwrap_or(field), text, false, *resolution, None)
                 .map_err(crate::action::dsl_exception)
         }
         // the formats of bytes sorts (they never sort as longs)

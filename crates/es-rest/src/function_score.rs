@@ -1512,11 +1512,14 @@ fn decay(curve: Curve, field: &str, params: &serde_json::Map<String, Value>, mod
                     _ => return Err(wrapped("parse_exception", format!("parameter [{k}] not supported!"))),
                 }
             }
-            let Some(origin) = origin else {
-                return Err(unsupported(format!("a [{}] decay function on a date without an origin (now) is not supported yet", curve.name())));
+            // without an origin: the request's current time
+            let origin = match origin {
+                Some(origin) => crate::dsl::parse_date_in(formatter, &origin, false, es_data::date::Resolution::Milliseconds, Some(types))
+                    .map_err(crate::dsl::to_query_failure)?,
+                None => types.now_millis().ok_or_else(|| {
+                    unsupported(format!("a [{}] decay function on a date without an origin (now) is not supported yet", curve.name()))
+                })?,
             };
-            let origin = crate::dsl::parse_date_in(formatter, &origin, false, es_data::date::Resolution::Milliseconds)
-                .map_err(crate::dsl::to_query_failure)?;
             let Some(scale) = scale else {
                 return Err(wrapped("parse_exception", "[scale] must be set for date fields.".into()));
             };

@@ -232,6 +232,7 @@ fn explain_in(
 ) -> Result<Explanation, BoxErr> {
     let doc = at.doc;
     match q {
+        Query::LongDistanceFeature { .. } | Query::LatLonDistanceFeature { .. } => crate::distance_feature::explain(seg, q, boost, doc),
         // TermWeight.explain
         Query::Term { field, term } | Query::TermWithStates { field, term, .. } => {
             let key = match q {
@@ -743,6 +744,7 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
         Query::LongRange { field: f, lo, hi } => format!("{}[{lo} TO {hi}]", prefix(f, field)),
         Query::IntRange { field: f, lo, hi } => format!("{}[{lo} TO {hi}]", prefix(f, field)),
         Query::SortedNumericRange { field: f, lo, hi } => format!("{}[{lo} TO {hi}]", prefix(f, field)),
+        Query::LongDistanceFeature { .. } | Query::LatLonDistanceFeature { .. } => crate::distance_feature::query_string(q, field),
         // a numeric field's range explains as its doc values query
         // (IndexOrDocValuesQuery explains with it): the sortable long or
         // int the point encodes

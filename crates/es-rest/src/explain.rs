@@ -180,7 +180,9 @@ impl QueryText for EsQueryText<'_> {
         match q {
             Query::ToParentBlockJoin { .. } => Some("ESToParentBlockJoinQuery"),
             Query::FunctionScore { function, .. } => {
-                Some(if function.0.as_any().is::<crate::script_score::ScriptScore>() {
+                Some(if let Some(d) = function.0.as_any().downcast_ref::<crate::distance_feature::ScriptFieldDistance>() {
+                    d.class_name()
+                } else if function.0.as_any().is::<crate::script_score::ScriptScore>() {
                     "ScriptScoreQuery"
                 } else {
                     "FunctionScoreQuery"

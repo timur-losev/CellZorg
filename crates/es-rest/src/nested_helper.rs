@@ -179,6 +179,8 @@ fn query_fields(q: &Query, out: &mut Vec<String>) {
         | Query::DocValues { field, .. }
         | Query::BinaryDocValues { field, .. }
         | Query::SortedNumericRange { field, .. }
+        | Query::LongDistanceFeature { field, .. }
+        | Query::LatLonDistanceFeature { field, .. }
         | Query::Intervals { field, .. }
         | Query::MultiTerm { field, .. } => out.push(field.clone()),
         Query::CombinedField { fields, .. } => out.extend(fields.iter().map(|(f, _)| f.clone())),

@@ -110,7 +110,7 @@ pub(super) fn number(v: &Value, format: Format) -> Result<Number, DslError> {
                     }
                 })?,
                 Format::Date(f) => {
-                    crate::dsl::parse_date_in(f, &text, false, es_data::date::Resolution::Milliseconds)? as f64
+                    crate::dsl::parse_date_in(f, &text, false, es_data::date::Resolution::Milliseconds, None)? as f64
                 }
                 Format::Boolean => match text.as_str() {
                     "false" => 0.0,

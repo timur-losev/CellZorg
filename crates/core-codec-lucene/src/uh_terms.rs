@@ -334,7 +334,9 @@ impl Walker<'_> {
             | Query::PointSet { field, .. }
             | Query::DocValues { field, .. }
             | Query::BinaryDocValues { field, .. }
-            | Query::SortedNumericRange { field, .. } => {
+            | Query::SortedNumericRange { field, .. }
+            | Query::LongDistanceFeature { field, .. }
+            | Query::LatLonDistanceFeature { field, .. } => {
                 if v.accept_field(field) {
                     v.visit_leaf(LeafKind::Other);
                 }

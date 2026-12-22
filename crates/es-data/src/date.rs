@@ -1454,6 +1454,7 @@ impl DateFormatter {
                         truncate_for_error(text)
                     )));
                 }
+                Now::At(millis) => (millis.div_euclid(1000), millis.rem_euclid(1000) * 1_000_000, &text["now".len()..]),
             }
         } else {
             match text.find("||") {
@@ -1501,6 +1502,9 @@ pub enum Now {
     Indexing,
     /// a request whose fixed current time this port does not hold yet
     Unsupported,
+    /// a request's fixed current time in epoch milliseconds
+    /// (SearchExecutionContext.nowInMillis; Instant.ofEpochMilli of it)
+    At(i64),
 }
 
 /// JavaDateMathParser.parseMath at a fixed offset: each operation (`+`n

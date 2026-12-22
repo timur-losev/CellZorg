@@ -1124,6 +1124,10 @@ struct ShardRequest {
     /// errors of a search over one
     pit: bool,
     pit_errors: Vec<String>,
+    /// SearchRequest.getOrCreateAbsoluteStartMillis: the current time
+    /// fixed when the request started, the nowInMillis of every shard's
+    /// queries
+    now_millis: i64,
     /// TransportSearchAction.resolveIndexBoosts: each concrete index's
     /// boost (the first indices_boost entry that resolves to it)
     index_boosts: HashMap<String, f32>,
@@ -1143,6 +1147,7 @@ impl ShardRequest {
             params.fetch_fields.is_some(),
         );
         let request = ShardRequest {
+            now_millis: es_index::shard::now_millis(),
             q: params.q.clone(),
             size: params.size,
             from: params.from,
@@ -1304,7 +1309,8 @@ impl ShardRequest {
     /// its mapping, with the filter of the aliases it was reached through
     /// (also a filter of every knn search).
     fn translate(&self, project: Option<&Project>, target: &Target) -> Result<Translated, EsException> {
-        let kinds = target.kinds()?;
+        let mut kinds = target.kinds()?;
+        kinds.now_millis = Some(self.now_millis);
         let types = dsl::FieldTypes::Mapping(&kinds);
         let parsed = self.parse(&types).map_err(|e| shard_exception_of(e, target))?;
         let alias_filter = match (project, &target.filtering) {
@@ -2014,7 +2020,8 @@ impl Node {
         if is_search && !continuing {
             // a body that only parses against a mapping (a nested path) is
             // validated here (the DSL translator builds queries as it parses)
-            let kinds = targets.first().and_then(|t| t.kinds().ok()).unwrap_or_default();
+            let mut kinds = targets.first().and_then(|t| t.kinds().ok()).unwrap_or_default();
+            kinds.now_millis = Some(request.now_millis);
             if let Some(failure) = request.validation_failure(&dsl::FieldTypes::Mapping(&kinds), &stored_errors) {
                 return Err(failure);
             }
@@ -2325,9 +2332,10 @@ impl Node {
         // IndicesService.canCache: not a scroll, not DFS (a knn section
         // searches dfs_query_then_fetch), not profiled, not
         // request_cache=false, and, without
-        // the parameter, the index's setting on and no hits asked for. Every
-        // query served here is deterministic (`now`, scripts and unseeded
-        // random scores are not served), so none makes a request uncacheable.
+        // the parameter, the index's setting on and no hits asked for; then
+        // SearchExecutionContext.isCacheable: a query that read the
+        // request's current time is not cached (scripts and unseeded random
+        // scores are not served, so nothing else makes it uncacheable).
         let request_key =
             (!is_scroll && !dfs && !profiling && request.request_cache != Some(false))
                 .then(|| request_cache_key(req, is_search, &request.body));
@@ -2335,7 +2343,7 @@ impl Node {
             let key = request_key.as_ref()?;
             // TransportSearchAction.adjustSearchType: a request that only
             // suggests never uses the cache
-            if tr(t).suggest_only {
+            if tr(t).suggest_only || tr(t).kinds.now_used.get() {
                 return None;
             }
             if request.request_cache != Some(true) && !(targets[t].request_cache_enabled() && (!is_search || size == 0)) {
@@ -5413,6 +5421,7 @@ mod tests {
     #[test]
     fn match_all_cannot_rewrite_to_match_none() {
         let r = |q: Option<&str>, body: &str| ShardRequest {
+            now_millis: 0,
             q: q.map(|q| serde_json::json!({ "query": q })),
             size: None,
             from: None,

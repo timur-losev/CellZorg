@@ -335,7 +335,7 @@ pub(super) fn long_filter(
 /// collects), "now" not served (Elasticsearch gives it no clock).
 pub(super) fn long_value(format: Format, text: &str) -> Result<i64, DslError> {
     match format {
-        Format::Date(f) => crate::dsl::parse_date_in(f, text, false, Resolution::Milliseconds),
+        Format::Date(f) => crate::dsl::parse_date_in(f, text, false, Resolution::Milliseconds, None),
         Format::Boolean => match text {
             "false" => Ok(0),
             "true" => Ok(1),

@@ -62,6 +62,8 @@ pub fn class_name(q: &Query) -> Option<&'static str> {
         Query::Boost { .. } => "BoostQuery",
         Query::DisMax { .. } => "DisjunctionMaxQuery",
         Query::SortedNumericRange { .. } => "SortedNumericDocValuesRangeQuery",
+        Query::LongDistanceFeature { .. } => "LongDistanceFeatureQuery",
+        Query::LatLonDistanceFeature { .. } => "LatLonPointDistanceFeatureQuery",
         Query::Intervals { .. } => "IntervalQuery",
         Query::DocValues { matcher: crate::search::DvMatcher::Range { .. }, .. } => "SortedSetDocValuesRangeQuery",
         Query::Span { query } => return span_class_name(query),
@@ -132,7 +134,7 @@ pub fn weight_children(q: &Query, boost: f32, scores: bool) -> Vec<WeightChild> 
         // its filters' weights without scores
         Query::FunctionScore { query, function } => {
             let inner = if function.0.keeps_boost() { 1.0 } else { boost };
-            let mut out = weight_children(query, inner, scores);
+            let mut out = if function.0.weights_wrapped() { weight_children(query, inner, scores) } else { Vec::new() };
             out.extend(function.0.queries().iter().map(|f| child(f, 1.0, false)));
             out
         }
