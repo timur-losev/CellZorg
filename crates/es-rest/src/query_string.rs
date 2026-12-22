@@ -1196,6 +1196,12 @@ struct DeferredQueryString {
     kinds: Arc<FieldMap>,
 }
 
+/// Whether a custom query is this builder's doToQuery, deferred to the
+/// shard's reader.
+pub(crate) fn is_deferred(q: &dyn ReaderRewrite) -> bool {
+    q.as_any().is::<DeferredQueryString>()
+}
+
 impl ReaderRewrite for DeferredQueryString {
     fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
         // SearchExecutionContext.fieldExistsInIndex: the field infos of

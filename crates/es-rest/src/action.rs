@@ -400,7 +400,7 @@ fn content_type_not_supported(r: &RestRequest) -> Response {
 const SERVED_APIS: &[&str] = &[
     "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.forcemerge", "indices.create", "indices.rollover", "indices.shrink", "indices.split", "indices.clone",
     "indices.delete",
-    "index", "create", "get", "exists", "delete", "search", "count", "indices.get_mapping", "indices.get_settings",
+    "index", "create", "get", "exists", "delete", "search", "count", "explain", "indices.get_mapping", "indices.get_settings",
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
     "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
@@ -1046,6 +1046,10 @@ impl Node {
             ("POST", [index, "_pit"]) => {
                 bind(r, &[("index", index)]);
                 ("open_point_in_time", Box::new(|r| self.open_point_in_time(r)))
+            }
+            ("GET" | "POST", [index, "_explain", id]) => {
+                bind(r, &[("index", index), ("id", id)]);
+                ("explain", Box::new(|r| self.run_explain(r)))
             }
             ("GET" | "POST", ["_count"]) => ("count", Box::new(|r| self.search_or_count(r, false))),
             ("GET" | "POST", [index, "_count"]) => {

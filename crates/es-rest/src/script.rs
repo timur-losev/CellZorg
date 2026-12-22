@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
-//   server/src/main/java/org/elasticsearch/script/Script.java (parse, PARSER, Builder)
+//   server/src/main/java/org/elasticsearch/script/Script.java (parse, PARSER, Builder, toString)
 //   server/src/main/java/org/elasticsearch/script/ScriptType.java (field names)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
@@ -37,9 +37,30 @@ pub(crate) struct Script {
     pub(crate) id_or_code: String,
     /// the `params` object, empty when not given
     pub(crate) params: serde_json::Map<String, serde_json::Value>,
+    /// the compiler options of an inline script, in insertion order
+    /// (None for a stored script)
+    pub(crate) options: Option<Vec<(String, String)>>,
 }
 
 impl Script {
+    /// Script.toString: its maps printed as the HashMaps they are.
+    pub(crate) fn to_java_string(&self) -> String {
+        let script_type = match self.script_type {
+            ScriptType::Inline => "inline",
+            ScriptType::Stored => "stored",
+        };
+        let options = match &self.options {
+            Some(o) => hash_map_string(o),
+            None => "null".to_string(),
+        };
+        format!(
+            "Script{{type={script_type}, lang='{}', idOrCode='{}', options={options}, params={}}}",
+            self.lang.as_deref().unwrap_or("null"),
+            self.id_or_code,
+            json_map_string(&self.params)
+        )
+    }
+
     /// The script as a refusal names it.
     pub(crate) fn describe(&self) -> String {
         match self.script_type {
@@ -62,6 +83,7 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
             lang: Some(DEFAULT_SCRIPT_LANG.to_string()),
             id_or_code: c.text()?,
             params: serde_json::Map::new(),
+            options: Some(Vec::new()),
         });
     }
     const P: &str = "script";
@@ -154,7 +176,7 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
                 options.retain(|(k, _)| k != CONTENT_TYPE_OPTION);
                 return Err(EsException::illegal_argument(format!("illegal compiler options [{}] specified", hash_map_string(&options))));
             }
-            Ok(Script { script_type, lang: Some(lang), id_or_code, params })
+            Ok(Script { script_type, lang: Some(lang), id_or_code, params, options: Some(options) })
         }
         ScriptType::Stored => {
             if lang.is_some() {
@@ -166,7 +188,7 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
             if !options.is_empty() {
                 return Err(EsException::illegal_argument("field [options] cannot be specified using a stored script"));
             }
-            Ok(Script { script_type, lang: None, id_or_code, params })
+            Ok(Script { script_type, lang: None, id_or_code, params, options: None })
         }
     }
 }
@@ -198,6 +220,34 @@ fn put(map: &mut Vec<(String, String)>, key: &str, value: &str) {
 fn hash_map_string(map: &[(String, String)]) -> String {
     let keys: Vec<&str> = map.iter().map(|(k, _)| k.as_str()).collect();
     let entries: Vec<String> = hash_map_order(&keys).into_iter().map(|i| format!("{}={}", map[i].0, map[i].1)).collect();
+    format!("{{{}}}", entries.join(", "))
+}
+
+/// Object.toString of a value XContentParser.map read: a map as a
+/// HashMap prints, a list as an ArrayList, a number as its Integer, Long
+/// or Double.
+fn json_string(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "null".to_string(),
+        serde_json::Value::Bool(b) => b.to_string(),
+        serde_json::Value::Number(n) => match n.as_f64() {
+            Some(f) if !n.is_i64() && !n.is_u64() => es_data::java_fmt::java_double(f),
+            _ => n.to_string(),
+        },
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(items) => {
+            format!("[{}]", items.iter().map(json_string).collect::<Vec<_>>().join(", "))
+        }
+        serde_json::Value::Object(map) => json_map_string(map),
+    }
+}
+
+/// AbstractMap.toString of a HashMap read from JSON.
+fn json_map_string(map: &serde_json::Map<String, serde_json::Value>) -> String {
+    let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+    let values: Vec<&serde_json::Value> = map.values().collect();
+    let entries: Vec<String> =
+        hash_map_order(&keys).into_iter().map(|i| format!("{}={}", keys[i], json_string(values[i]))).collect();
     format!("{{{}}}", entries.join(", "))
 }
 

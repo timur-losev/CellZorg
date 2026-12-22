@@ -7,10 +7,10 @@
 // Sources, under server/src/main/java/org/elasticsearch/search/:
 //   rescore/{RescorerBuilder (parseFromXContent, window_size),
 //     QueryRescorerBuilder (its ObjectParser), QueryRescoreMode,
-//     QueryRescorer (rescore, combine), Rescorer (topN,
+//     QueryRescorer (rescore, combine, explain), Rescorer (topN,
 //     SCORE_DOC_COMPARATOR), RescorePhase (validateSort),
 //     ScriptRescorerBuilder (its ObjectParser, the script_score query
-//     over match_all), ScriptRescorer (rescore, combine)}.java,
+//     over match_all), ScriptRescorer (rescore, combine, explain)}.java,
 //   DefaultSearchContext.java (preProcess: the sort and the window),
 //   query/QueryPhaseCollectorManager.java (numDocs over the windows)
 //   builder/SearchSourceBuilder.java (parseXContent: the rescore key)
@@ -31,7 +31,9 @@
 // through Lucene's QueryRescorer; here the script runs on each hit of the
 // window, leaf by leaf, with its first score.
 
+use core_codec_lucene::explain::Explanation;
 use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::weight_explain::{explain_docs, ExplainContext, ExplainUnsupported};
 use core_codec_lucene::search::{scores_by_leaf, Hit, Query, Similarity};
 use es_data::json::{JVal, Node as JNode};
 use es_index::errors::EsException;
@@ -64,6 +66,18 @@ impl ScoreMode {
             "multiply" => ScoreMode::Multiply,
             _ => return Err(EsException::illegal_argument(format!("illegal score_mode [{name}]"))),
         })
+    }
+
+    /// QueryRescoreMode.toString (each mode's own: total is "sum",
+    /// multiply "product")
+    fn name(self) -> &'static str {
+        match self {
+            ScoreMode::Avg => "avg",
+            ScoreMode::Max => "max",
+            ScoreMode::Min => "min",
+            ScoreMode::Total => "sum",
+            ScoreMode::Multiply => "product",
+        }
     }
 
     fn combine(self, primary: f32, secondary: f32) -> f32 {
@@ -496,14 +510,17 @@ fn java_float_compare(a: f32, b: f32) -> std::cmp::Ordering {
 }
 
 /// RescorePhase.execute over a shard's hits (score-ordered, shard-global
-/// doc ids): each rescorer in turn (QueryRescorer.rescore).
+/// doc ids): each rescorer in turn (QueryRescorer.rescore). Also gives
+/// the documents each rescorer's window held (RescoreContext's rescored
+/// docs, sorted), which the explanations read.
 pub(crate) fn rescore(
     reader: &mut IndexReader,
     mut hits: Vec<Hit>,
     rescorers: &[QueryRescorer],
     sim: Similarity,
-) -> Result<Vec<Hit>, EsException> {
-    for r in rescorers {
+) -> Result<(Vec<Hit>, Vec<Vec<i32>>), EsException> {
+    let mut rescored = vec![Vec::new(); rescorers.len()];
+    for (r, window_docs) in rescorers.iter().zip(&mut rescored) {
         if hits.is_empty() {
             break;
         }
@@ -513,6 +530,8 @@ pub(crate) fn rescore(
         }
         let window = r.window() as usize;
         let n = window.min(hits.len());
+        *window_docs = hits[..n].iter().map(|h| h.doc).collect();
+        window_docs.sort_unstable();
         if let Kind::Script(script) = &r.kind {
             let script = script.as_ref().ok_or_else(|| EsException::internal("a script rescorer that was not built"))?;
             let mut rest = hits.split_off(n);
@@ -555,7 +574,90 @@ pub(crate) fn rescore(
             hits.sort_by(score_doc_order);
         }
     }
-    Ok(hits)
+    Ok((hits, rescored))
+}
+
+/// Each rescorer's Rescorer.explain over a hit's explanation, in turn
+/// (ExplainPhase): `doc` is shard-global, `rescored` what `rescore` gave.
+pub(crate) fn explain(
+    reader: &mut IndexReader,
+    rescorers: &[QueryRescorer],
+    rescored: &[Vec<i32>],
+    doc: i32,
+    mut explanation: Explanation,
+    cx: &ExplainContext,
+) -> Result<Explanation, EsException> {
+    let leaf = reader.leaves.partition_point(|l| l.doc_base <= doc) - 1;
+    let local = doc - reader.leaves[leaf].doc_base;
+    for (r, window) in rescorers.iter().zip(rescored) {
+        let in_window = window.binary_search(&doc).is_ok();
+        explanation = match &r.kind {
+            // QueryRescorer.explain
+            Kind::Query => {
+                let primary = r.query_weight;
+                let prim = if explanation.matched {
+                    let value = explanation.value.float_value() * primary;
+                    Explanation::float(
+                        value,
+                        "product of:",
+                        vec![explanation, Explanation::float(primary, "primaryWeight", vec![])],
+                    )
+                } else {
+                    Explanation::no_match("First pass did not match", vec![explanation])
+                };
+                let second = if in_window {
+                    let e = explain_docs(reader, &r.query, cx, &[(leaf, local)]).map_err(|e| explain_failure(e, &r.query))?;
+                    e.into_iter().next().filter(|e| e.matched)
+                } else {
+                    None
+                };
+                match second {
+                    Some(e) => {
+                        let secondary = r.rescore_query_weight;
+                        let sec = Explanation::float(
+                            e.value.float_value() * secondary,
+                            "product of:",
+                            vec![e, Explanation::float(secondary, "secondaryWeight", vec![])],
+                        );
+                        let score = r.score_mode.combine(prim.value.float_value(), sec.value.float_value());
+                        Explanation::float(score, format!("{} of:", r.score_mode.name()), vec![prim, sec])
+                    }
+                    None => prim,
+                }
+            }
+            // ScriptRescorer.explain: the script_score query over the
+            // window's hits with their scores (KnnScoreDocQuery) when the
+            // script reads `_score`, else over match_all
+            Kind::Script(script) => {
+                let script = script.as_ref().ok_or_else(|| EsException::internal("a script rescorer that was not built"))?;
+                if !explanation.matched {
+                    Explanation::no_match("no match", vec![explanation])
+                } else if !in_window {
+                    explanation
+                } else if script.needs_score() {
+                    let sub = Explanation::matched(explanation.value, "within top k documents", vec![]);
+                    let seg = &reader.leaves[leaf].seg;
+                    let e = script.explain_score(seg, local, sub).map_err(|e| explain_failure(e, &Query::MatchAll))?;
+                    let score_exp = Explanation::matched(explanation.value, "_score: ", vec![explanation]);
+                    Explanation::matched(e.value, format!("{}, computed as:", e.description), vec![score_exp])
+                } else {
+                    let sub = Explanation::float(1.0, "*:*", vec![]);
+                    let seg = &reader.leaves[leaf].seg;
+                    script.explain_score(seg, local, sub).map_err(|e| explain_failure(e, &Query::MatchAll))?
+                }
+            }
+        };
+    }
+    Ok(explanation)
+}
+
+/// A failure to explain a hit, as Elasticsearch reports it (a query the
+/// explanation is not built for yet is not supported).
+pub(crate) fn explain_failure(e: core_codec_lucene::reader::BoxErr, query: &Query) -> EsException {
+    if let Some(u) = e.downcast_ref::<ExplainUnsupported>() {
+        return EsException::not_supported(u.0.clone());
+    }
+    scoring_failure(e, query)
 }
 
 #[cfg(test)]

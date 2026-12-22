@@ -1358,14 +1358,18 @@ pub(crate) fn get_result_xcontent(
     let Some(g) = found else {
         return format!(r#"{{"_index":{},"_id":{},"found":false}}"#, string(index), string(id));
     };
-    let mut b = format!(
-        r#"{{"_index":{},"_id":{},"_version":{},"_seq_no":{},"_primary_term":{}"#,
-        string(index),
-        string(id),
-        g.version,
-        g.seq_no,
-        g.primary_term
-    );
+    let embedded = get_result_embedded(g, source, fields);
+    format!(r#"{{"_index":{},"_id":{},"_version":{},{}"#, string(index), string(id), g.version, &embedded[1..])
+}
+
+/// GetResult.toXContentEmbedded of a found document: its sequence
+/// number, metadata fields, source and fields.
+pub(crate) fn get_result_embedded(
+    g: &es_index::engine::GetResult,
+    source: Option<&[u8]>,
+    fields: Option<&crate::fetch_doc_fields::GetFields>,
+) -> String {
+    let mut b = format!(r#"{{"_seq_no":{},"_primary_term":{}"#, g.seq_no, g.primary_term);
     match fields {
         // _ignored as its values, the others as their first value
         Some(f) => {

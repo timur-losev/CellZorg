@@ -126,9 +126,18 @@ pub fn byte4_to_int(b: u8) -> i64 {
 
 // ---------------- BM25 ----------------
 
+/// BM25Similarity's defaults: k1 and b.
+const BM25_K1: f32 = 1.2;
+const BM25_B: f32 = 0.75;
+
 pub struct Bm25Scorer {
     weight: f32,
     cache: [f32; 256],
+    /// the query boost, the idf (with how it was computed) and the
+    /// average field length, which the explanation shows
+    boost: f32,
+    idf: crate::explain::Explanation,
+    avgdl: f32,
 }
 
 impl Bm25Scorer {
@@ -137,23 +146,83 @@ impl Bm25Scorer {
         (1f64 + (doc_count as f64 - doc_freq as f64 + 0.5) / (doc_freq as f64 + 0.5)).ln() as f32
     }
 
+    /// BM25Similarity.idfExplain of one term.
+    pub fn idf_explain(doc_freq: u64, doc_count: u64) -> crate::explain::Explanation {
+        use crate::explain::{ExplValue, Explanation};
+        Explanation::float(
+            Self::idf(doc_freq, doc_count),
+            "idf, computed as log(1 + (N - n + 0.5) / (n + 0.5)) from:",
+            vec![
+                Explanation::matched(ExplValue::Long(doc_freq as i64), "n, number of documents containing term", vec![]),
+                Explanation::matched(ExplValue::Long(doc_count as i64), "N, total number of documents with field", vec![]),
+            ],
+        )
+    }
+
+    /// BM25Similarity.idfExplain of several terms (a phrase): their float
+    /// idfs summed in a double.
+    pub fn idf_explain_sum(doc_freqs: &[u64], doc_count: u64) -> crate::explain::Explanation {
+        let details: Vec<_> = doc_freqs.iter().map(|df| Self::idf_explain(*df, doc_count)).collect();
+        let idf = details.iter().map(|e| e.value.float_value() as f64).sum::<f64>() as f32;
+        crate::explain::Explanation::float(idf, "idf, sum of:", details)
+    }
+
     /// Mirror of BM25Similarity.scorer with k1 1.2, b 0.75 and a query boost.
     pub fn new(boost: f32, doc_freq: u64, doc_count: u64, sum_total_term_freq: u64) -> Self {
-        Self::with_idf(boost, Self::idf(doc_freq, doc_count), doc_count, sum_total_term_freq)
+        Self::with_idf_explanation(boost, Self::idf_explain(doc_freq, doc_count), doc_count, sum_total_term_freq)
     }
 
     /// Scorer with a precomputed idf (multi-term queries sum idfs first).
-    /// BM25Scorer: weight = boost * idf (float multiply).
     pub fn with_idf(boost: f32, idf: f32, doc_count: u64, sum_total_term_freq: u64) -> Self {
-        let k1 = 1.2f32;
-        let b = 0.75f32;
+        Self::with_idf_explanation(boost, crate::explain::Explanation::float(idf, "idf", vec![]), doc_count, sum_total_term_freq)
+    }
+
+    /// BM25Similarity.scorer: the idf as idfExplain gives it; BM25Scorer:
+    /// weight = boost * idf (float multiply).
+    pub fn with_idf_explanation(
+        boost: f32,
+        idf: crate::explain::Explanation,
+        doc_count: u64,
+        sum_total_term_freq: u64,
+    ) -> Self {
         let avgdl = (sum_total_term_freq as f64 / doc_count as f64) as f32;
         let mut cache = [0f32; 256];
         for (i, c) in cache.iter_mut().enumerate() {
             let length = byte4_to_int(i as u8) as f32;
-            *c = 1f32 / (k1 * ((1f32 - b) + b * length / avgdl));
+            *c = 1f32 / (BM25_K1 * ((1f32 - BM25_B) + BM25_B * length / avgdl));
         }
-        Bm25Scorer { weight: boost * idf, cache }
+        Bm25Scorer { weight: boost * idf.value.float_value(), cache, boost, idf, avgdl }
+    }
+
+    /// BM25Scorer.explain: boost (when not 1), idf and tf; the value is
+    /// the score.
+    pub fn explain(&self, freq: crate::explain::Explanation, encoded_norm: i64) -> crate::explain::Explanation {
+        use crate::explain::Explanation;
+        let mut subs = Vec::with_capacity(3);
+        if self.boost != 1.0 {
+            subs.push(Explanation::float(self.boost, "boost", vec![]));
+        }
+        subs.push(self.idf.clone());
+        let f = freq.value.float_value();
+        let desc = format!("score(freq={}), computed as boost * idf * tf from:", freq.value.java_string());
+        // explainTF
+        let norm = (encoded_norm as u8) as usize;
+        let doclen = byte4_to_int(norm as u8) as f32;
+        let dl = if norm > 39 { "dl, length of field (approximate)" } else { "dl, length of field" };
+        let norm_inverse = 1f32 / (BM25_K1 * ((1f32 - BM25_B) + BM25_B * doclen / self.avgdl));
+        let tf = Explanation::float(
+            1f32 - 1f32 / (1f32 + f * norm_inverse),
+            "tf, computed as freq / (freq + k1 * (1 - b + b * dl / avgdl)) from:",
+            vec![
+                freq,
+                Explanation::float(BM25_K1, "k1, term saturation parameter", vec![]),
+                Explanation::float(BM25_B, "b, length normalization parameter", vec![]),
+                Explanation::float(doclen, dl, vec![]),
+                Explanation::float(self.avgdl, "avgdl, average length of field", vec![]),
+            ],
+        );
+        subs.push(tf);
+        Explanation::float(self.weight - self.weight / (1f32 + f * self.cache[norm]), desc, subs)
     }
 
     /// BM25Scorer.score: weight - weight / (1 + freq * normInverse).
@@ -363,6 +432,21 @@ pub trait ScoreFunction: std::fmt::Debug + Send + Sync {
         query_docs: Vec<Vec<i32>>,
         boost: f32,
     ) -> Result<BTreeMap<i32, f32>, BoxErr>;
+
+    /// Weight.explain of a document the wrapped query matches: `inner`
+    /// is the wrapped query's explanation of it, `query_docs` and `boost`
+    /// as `score_leaf` is given them. An error fails the request.
+    fn explain_doc(
+        &self,
+        seg: &mut crate::reader::SegmentHandle,
+        doc: i32,
+        inner: crate::explain::Explanation,
+        query_docs: Vec<Vec<i32>>,
+        boost: f32,
+    ) -> Result<crate::explain::Explanation, BoxErr>;
+
+    /// Query.toString of the query, given the wrapped query's.
+    fn query_string(&self, inner: &str) -> String;
 
     /// Query.equals: the same class (`as_any` downcasts the other) and
     /// the same parameters.
@@ -593,22 +677,22 @@ pub struct Hit {
 }
 
 /// local docID -> score
-type Matches = BTreeMap<i32, f32>;
+pub(crate) type Matches = BTreeMap<i32, f32>;
 /// Keyed by (field, term or phrase key, boost bits): the same term under
 /// another boost has another weight.
-type ScorerMap = HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>;
+pub(crate) type ScorerMap = HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>;
 
 /// Phrase scorers are keyed by (field, PHRASE_KEY_MARK + length-prefixed
 /// terms), synonym and multi-phrase scorers by their own marks.
 const PHRASE_KEY_MARK: u8 = 0xFF;
-const SYNONYM_KEY_MARK: u8 = 0xFE;
+pub(crate) const SYNONYM_KEY_MARK: u8 = 0xFE;
 const MULTI_PHRASE_KEY_MARK: u8 = 0xFD;
 const TERM_STATES_KEY_MARK: u8 = 0xFC;
 const COMBINED_FIELD_KEY_MARK: u8 = 0xFB;
 
 /// A CombinedFieldQuery's weight: (no field, COMBINED_FIELD_KEY_MARK + its
 /// fields and terms).
-fn combined_field_key(fields: &[(String, f32)], terms: &[Vec<u8>], boost: f32) -> (String, Vec<u8>, u32) {
+pub(crate) fn combined_field_key(fields: &[(String, f32)], terms: &[Vec<u8>], boost: f32) -> (String, Vec<u8>, u32) {
     let mut k = vec![COMBINED_FIELD_KEY_MARK];
     k.extend(crate::combined_field::scorer_key(fields, terms));
     (String::new(), k, boost.to_bits())
@@ -616,16 +700,16 @@ fn combined_field_key(fields: &[(String, f32)], terms: &[Vec<u8>], boost: f32) -
 
 /// A term scored with given statistics: (field, TERM_STATES_KEY_MARK +
 /// docFreq + the term, length-prefixed).
-fn term_states_key(field: &str, term: &[u8], doc_freq: u64, boost: f32) -> (String, Vec<u8>, u32) {
+pub(crate) fn term_states_key(field: &str, term: &[u8], doc_freq: u64, boost: f32) -> (String, Vec<u8>, u32) {
     let df = doc_freq.to_le_bytes().to_vec();
     marked_key(TERM_STATES_KEY_MARK, field, [&df, &term.to_vec()].into_iter(), boost)
 }
 
-fn phrase_key(field: &str, terms: &[Vec<u8>], boost: f32) -> (String, Vec<u8>, u32) {
+pub(crate) fn phrase_key(field: &str, terms: &[Vec<u8>], boost: f32) -> (String, Vec<u8>, u32) {
     marked_key(PHRASE_KEY_MARK, field, terms.iter(), boost)
 }
 
-fn marked_key<'a>(mark: u8, field: &str, terms: impl Iterator<Item = &'a Vec<u8>>, boost: f32) -> (String, Vec<u8>, u32) {
+pub(crate) fn marked_key<'a>(mark: u8, field: &str, terms: impl Iterator<Item = &'a Vec<u8>>, boost: f32) -> (String, Vec<u8>, u32) {
     let mut k = vec![mark];
     for t in terms {
         k.extend_from_slice(&(t.len() as u32).to_le_bytes());
@@ -634,7 +718,7 @@ fn marked_key<'a>(mark: u8, field: &str, terms: impl Iterator<Item = &'a Vec<u8>
     (field.to_string(), k, boost.to_bits())
 }
 
-fn multi_phrase_key(field: &str, terms: &[Vec<Vec<u8>>], boost: f32) -> (String, Vec<u8>, u32) {
+pub(crate) fn multi_phrase_key(field: &str, terms: &[Vec<Vec<u8>>], boost: f32) -> (String, Vec<u8>, u32) {
     // each position's term count, then its terms, length-prefixed
     let mut k = vec![MULTI_PHRASE_KEY_MARK];
     for slot in terms {
@@ -655,11 +739,11 @@ fn phrase_scorer(dfs: &[u64], doc_count: u64, sum_ttf: u64, boost: f32) -> Optio
     let present: Vec<u64> = dfs.iter().copied().filter(|d| *d > 0).collect();
     (!present.is_empty() && doc_count > 0).then(|| {
         let idf = if present.len() == 1 {
-            Bm25Scorer::idf(present[0], doc_count)
+            Bm25Scorer::idf_explain(present[0], doc_count)
         } else {
-            present.iter().map(|df| Bm25Scorer::idf(*df, doc_count) as f64).sum::<f64>() as f32
+            Bm25Scorer::idf_explain_sum(&present, doc_count)
         };
-        Bm25Scorer::with_idf(boost, idf, doc_count, sum_ttf)
+        Bm25Scorer::with_idf_explanation(boost, idf, doc_count, sum_ttf)
     })
 }
 
@@ -709,7 +793,7 @@ impl Query {
 }
 
 /// The scorer-map key of a span query under a boost.
-fn span_key(query: &crate::spans::SpanQuery, boost: f32) -> (String, Vec<u8>, u32) {
+pub(crate) fn span_key(query: &crate::spans::SpanQuery, boost: f32) -> (String, Vec<u8>, u32) {
     (format!("\u{0}span:{query:?}"), Vec::new(), boost.to_bits())
 }
 
@@ -767,7 +851,7 @@ fn field_term_stats(
 /// Corpus-wide BM25 scorers for every term in the query (IndexSearcher's
 /// collectionStatistics + TermStates.build, summed over leaves), each
 /// built with the boost its parents hand down (createWeight's boost).
-fn build_scorers(
+pub(crate) fn build_scorers(
     reader: &mut IndexReader,
     q: &Query,
     sim: Similarity,
@@ -967,15 +1051,13 @@ fn term_leaf(
 }
 
 /// PhraseScorer over a SloppyPhraseMatcher: the docs holding every
-/// position's term(s) (the approximation), in docID order, each scored
-/// from its sloppy freq when it has a match within the slop.
-fn sloppy_matches(
+/// position's term(s) (the approximation), in docID order, each with its
+/// sloppy freq when it has a match within the slop.
+fn sloppy_freqs(
     mut matcher: crate::sloppy_phrase::SloppyPhraseMatcher,
     per_position: &[BTreeMap<i32, Vec<i32>>],
-    scorer: &Bm25Scorer,
-    norms: &[i64],
-) -> Matches {
-    let mut out = Matches::new();
+) -> PhraseFreqs {
+    let mut out = PhraseFreqs::new();
     'docs: for doc in per_position[0].keys() {
         let mut positions = Vec::with_capacity(per_position.len());
         for m in per_position {
@@ -984,11 +1066,158 @@ fn sloppy_matches(
                 None => continue 'docs,
             }
         }
-        if let Some(freq) = matcher.freq(positions) {
-            out.insert(*doc, scorer.score(freq, norms[*doc as usize]));
-        }
+        out.insert(*doc, matcher.freq(positions));
     }
     out
+}
+
+/// ExactPhraseMatcher, the first position leading: the docs holding every
+/// position's term(s), each with one match (sloppyWeight 1) per lead
+/// position p where position j's term sits at p + positions[j] -
+/// positions[0] (none: no match).
+fn exact_freqs(per_position: &[BTreeMap<i32, Vec<i32>>], positions: &[i32]) -> PhraseFreqs {
+    let mut out = PhraseFreqs::new();
+    'docs: for (doc, lead_positions) in &per_position[0] {
+        let mut others = Vec::with_capacity(per_position.len() - 1);
+        for m in &per_position[1..] {
+            match m.get(doc) {
+                Some(p) => others.push(p),
+                None => continue 'docs,
+            }
+        }
+        let mut freq = 0u32;
+        for &p in lead_positions {
+            if others
+                .iter()
+                .enumerate()
+                .all(|(j, ps)| ps.binary_search(&(p + positions[j + 1] - positions[0])).is_ok())
+            {
+                freq += 1;
+            }
+        }
+        out.insert(*doc, (freq > 0).then_some(freq as f32));
+    }
+    out
+}
+
+/// The phrase frequency of each document a phrase matcher approximates
+/// (it holds every position's terms): none when the phrase does not
+/// match it.
+pub(crate) type PhraseFreqs = BTreeMap<i32, Option<f32>>;
+
+/// PhraseWeight.getPhraseMatcher of a PhraseQuery on one segment: none
+/// when one of its terms is not in the segment.
+pub(crate) fn phrase_freqs(
+    seg: &mut crate::reader::SegmentHandle,
+    field: &str,
+    terms: &[Vec<u8>],
+    positions: &[i32],
+    slop: i32,
+) -> Result<Option<PhraseFreqs>, BoxErr> {
+    // every term must exist in this segment
+    let mut states = Vec::with_capacity(terms.len());
+    match seg.field_data(field)? {
+        Some(data) => {
+            for t in terms {
+                match data.terms.get(t) {
+                    Some(st) => states.push(st.clone()),
+                    None => return Ok(None),
+                }
+            }
+        }
+        None => return Ok(None),
+    }
+    // per term: doc -> sorted positions
+    let mut per_term: Vec<BTreeMap<i32, Vec<i32>>> = Vec::with_capacity(terms.len());
+    for st in &states {
+        let plist = seg.postings(field, st)?;
+        let pos = seg.positions(field, st, &plist)?;
+        per_term.push(plist.iter().map(|(d, _)| *d).zip(pos).collect());
+    }
+    if slop != 0 {
+        // SloppyPhraseMatcher: a PhrasePositions per term
+        let matcher = crate::sloppy_phrase::SloppyPhraseMatcher::new(
+            terms.iter().zip(positions).map(|(t, p)| (*p, vec![t.clone()])).collect(),
+            slop,
+        );
+        return Ok(Some(sloppy_freqs(matcher, &per_term)));
+    }
+    Ok(Some(exact_freqs(&per_term, positions)))
+}
+
+/// PhraseWeight.getPhraseMatcher of a MultiPhraseQuery on one segment:
+/// none when none of a position's terms is in the segment.
+pub(crate) fn multi_phrase_freqs(
+    seg: &mut crate::reader::SegmentHandle,
+    field: &str,
+    terms: &[Vec<Vec<u8>>],
+    positions: &[i32],
+    slop: i32,
+) -> Result<Option<PhraseFreqs>, BoxErr> {
+    // per position: the states of its terms in this segment
+    let mut slots = Vec::with_capacity(terms.len());
+    match seg.field_data(field)? {
+        Some(data) => {
+            for slot in terms {
+                let states: Vec<_> = slot.iter().filter_map(|t| data.terms.get(t).cloned()).collect();
+                if states.is_empty() {
+                    return Ok(None);
+                }
+                slots.push(states);
+            }
+        }
+        None => return Ok(None),
+    }
+    // per position: doc -> its terms' positions merged and sorted
+    // (UnionPostingsEnum: duplicates kept)
+    let mut per_slot: Vec<BTreeMap<i32, Vec<i32>>> = Vec::with_capacity(slots.len());
+    for states in &slots {
+        let mut merged: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
+        for st in states {
+            let plist = seg.postings(field, st)?;
+            let pos = seg.positions(field, st, &plist)?;
+            for ((doc, _), p) in plist.iter().zip(pos) {
+                merged.entry(*doc).or_default().extend(p);
+            }
+        }
+        for p in merged.values_mut() {
+            p.sort_unstable();
+        }
+        per_slot.push(merged);
+    }
+    if slop != 0 {
+        // SloppyPhraseMatcher: a PhrasePositions per position, with all
+        // its terms (those not in this segment too)
+        let matcher = crate::sloppy_phrase::SloppyPhraseMatcher::new(
+            terms.iter().zip(positions).map(|(slot, p)| (*p, slot.clone())).collect(),
+            slop,
+        );
+        return Ok(Some(sloppy_freqs(matcher, &per_slot)));
+    }
+    // a duplicate term at the lead position counts again
+    Ok(Some(exact_freqs(&per_slot, positions)))
+}
+
+/// The documents a phrase matches, scored from their phrase freqs.
+fn score_phrase(
+    seg: &mut crate::reader::SegmentHandle,
+    field: &str,
+    freqs: Option<PhraseFreqs>,
+    scorer: &Bm25Scorer,
+) -> Result<Matches, BoxErr> {
+    let mut out = Matches::new();
+    let Some(freqs) = freqs else {
+        return Ok(out);
+    };
+    let Some(data) = seg.field_data(field)? else {
+        return Ok(out);
+    };
+    for (doc, freq) in freqs {
+        if let Some(freq) = freq {
+            out.insert(doc, scorer.score(freq, data.norms[doc as usize]));
+        }
+    }
+    Ok(out)
 }
 
 /// Whether the query's Weight supplies a scorer on this leaf
@@ -1076,7 +1305,7 @@ fn has_scorer(
 
 /// The query's matches in one segment, scored with the boost its parents
 /// hand down (a constant-score query scores the boost itself).
-fn eval_leaf(
+pub(crate) fn eval_leaf(
     seg: &mut crate::reader::SegmentHandle,
     q: &Query,
     scorers: &ScorerMap,
@@ -1093,64 +1322,11 @@ fn eval_leaf(
         }
         Query::MultiTerm { .. } | Query::Custom(_) => Err(not_rewritten()),
         Query::Phrase { field, terms, positions, slop } => {
-            let mut out = Matches::new();
             let Some(Some(scorer)) = scorers.get(&phrase_key(field, terms, boost)) else {
-                return Ok(out);
+                return Ok(Matches::new());
             };
-            // every term must exist in this segment
-            let mut states = Vec::with_capacity(terms.len());
-            match seg.field_data(field)? {
-                Some(data) => {
-                    for t in terms {
-                        match data.terms.get(t) {
-                            Some(st) => states.push(st.clone()),
-                            None => return Ok(out),
-                        }
-                    }
-                }
-                None => return Ok(out),
-            }
-            // per term: doc -> sorted positions
-            let mut per_term: Vec<BTreeMap<i32, Vec<i32>>> = Vec::with_capacity(terms.len());
-            for st in &states {
-                let plist = seg.postings(field, st)?;
-                let pos = seg.positions(field, st, &plist)?;
-                per_term.push(plist.iter().map(|(d, _)| *d).zip(pos).collect());
-            }
-            let data = seg.field_data(field)?.expect("loaded above");
-            if *slop != 0 {
-                // SloppyPhraseMatcher: a PhrasePositions per term
-                let matcher = crate::sloppy_phrase::SloppyPhraseMatcher::new(
-                    terms.iter().zip(positions).map(|(t, p)| (*p, vec![t.clone()])).collect(),
-                    *slop,
-                );
-                return Ok(sloppy_matches(matcher, &per_term, scorer, &data.norms));
-            }
-            'docs: for (doc, lead_positions) in &per_term[0] {
-                let mut others = Vec::with_capacity(per_term.len() - 1);
-                for m in &per_term[1..] {
-                    match m.get(doc) {
-                        Some(p) => others.push(p),
-                        None => continue 'docs,
-                    }
-                }
-                // ExactPhraseMatcher: one match (sloppyWeight 1) per lead
-                // position p where term j sits at p + positions[j] - positions[0]
-                let mut freq = 0u32;
-                for &p in lead_positions {
-                    if others
-                        .iter()
-                        .enumerate()
-                        .all(|(j, ps)| ps.binary_search(&(p + positions[j + 1] - positions[0])).is_ok())
-                    {
-                        freq += 1;
-                    }
-                }
-                if freq > 0 {
-                    out.insert(*doc, scorer.score(freq as f32, data.norms[*doc as usize]));
-                }
-            }
-            Ok(out)
+            let freqs = phrase_freqs(seg, field, terms, positions, *slop)?;
+            score_phrase(seg, field, freqs, scorer)
         }
         Query::Synonym { field, terms } => {
             let mut out = Matches::new();
@@ -1179,77 +1355,11 @@ fn eval_leaf(
             _ => Ok(Matches::new()),
         },
         Query::MultiPhrase { field, terms, positions, slop } => {
-            let mut out = Matches::new();
             let Some(Some(scorer)) = scorers.get(&multi_phrase_key(field, terms, boost)) else {
-                return Ok(out);
+                return Ok(Matches::new());
             };
-            // per position: the states of its terms in this segment; a
-            // position none of whose terms is here matches nothing
-            let mut slots = Vec::with_capacity(terms.len());
-            match seg.field_data(field)? {
-                Some(data) => {
-                    for slot in terms {
-                        let states: Vec<_> = slot.iter().filter_map(|t| data.terms.get(t).cloned()).collect();
-                        if states.is_empty() {
-                            return Ok(out);
-                        }
-                        slots.push(states);
-                    }
-                }
-                None => return Ok(out),
-            }
-            // per position: doc -> its terms' positions merged and sorted
-            // (UnionPostingsEnum: duplicates kept)
-            let mut per_slot: Vec<BTreeMap<i32, Vec<i32>>> = Vec::with_capacity(slots.len());
-            for states in &slots {
-                let mut merged: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
-                for st in states {
-                    let plist = seg.postings(field, st)?;
-                    let pos = seg.positions(field, st, &plist)?;
-                    for ((doc, _), p) in plist.iter().zip(pos) {
-                        merged.entry(*doc).or_default().extend(p);
-                    }
-                }
-                for p in merged.values_mut() {
-                    p.sort_unstable();
-                }
-                per_slot.push(merged);
-            }
-            let data = seg.field_data(field)?.expect("loaded above");
-            if *slop != 0 {
-                // SloppyPhraseMatcher: a PhrasePositions per position, with
-                // all its terms (those not in this segment too)
-                let matcher = crate::sloppy_phrase::SloppyPhraseMatcher::new(
-                    terms.iter().zip(positions).map(|(slot, p)| (*p, slot.clone())).collect(),
-                    *slop,
-                );
-                return Ok(sloppy_matches(matcher, &per_slot, scorer, &data.norms));
-            }
-            'docs: for (doc, lead_positions) in &per_slot[0] {
-                let mut others = Vec::with_capacity(per_slot.len() - 1);
-                for m in &per_slot[1..] {
-                    match m.get(doc) {
-                        Some(p) => others.push(p),
-                        None => continue 'docs,
-                    }
-                }
-                // ExactPhraseMatcher, the first position leading: one match
-                // per lead position (a duplicate one counts again)
-                let mut freq = 0u32;
-                for &p in lead_positions {
-                    if others
-                        .iter()
-                        .enumerate()
-                        .all(|(j, ps)| ps.binary_search(&(p + positions[j + 1] - positions[0])).is_ok())
-                    {
-                        freq += 1;
-                    }
-                }
-                if freq > 0 {
-                    out.insert(*doc, scorer.score(freq as f32, data.norms[*doc as usize]));
-                }
-            }
-            Ok(out)
+            let freqs = multi_phrase_freqs(seg, field, terms, positions, *slop)?;
+            score_phrase(seg, field, freqs, scorer)
         }
         Query::MatchAll => Ok((0..seg.max_doc).map(|d| (d, boost)).collect()),
         Query::FieldExists { field } => {

@@ -19,6 +19,9 @@
 //   index/mapper/MappedFieldType.java (unsupportedEmbeddings)
 //   search/DefaultSearchContext.java (buildFilteredQuery, preProcess: the result window,
 //     the index boost)
+//   index/query/SearchExecutionContext.java (toQuery: the query built before it is filtered)
+//   rest/action/search/RestExplainAction.java, action/explain/{ExplainRequest,
+//     TransportExplainAction,ExplainResponse}.java (the explain API)
 //   search/{SearchHit,SearchHits}.java (toXContent shape, metadata fields)
 //   index/mapper/IgnoredFieldMapper.java (_ignored read from doc values)
 //   search/fetch/subphase/FetchSourcePhase.java (getProcessor, hitExecute)
@@ -134,7 +137,7 @@ use crate::search_params::{
 /// scores with BM25Similarity.scorer(boost * (1 + k1), ...) — k1 = 1.2f.
 /// (server/src/main/java/org/elasticsearch/lucene/similarity/
 /// LegacyBM25Similarity.java, Apache-2.0 header.)
-const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 + 1.2f32) };
+pub(crate) const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 + 1.2f32) };
 
 /// SearchRequest.DEFAULT_PRE_FILTER_SHARD_SIZE
 const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
@@ -152,6 +155,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "fields",
     "sort",
     "track_scores",
+    "explain",
     "search_after",
     "track_total_hits",
     "stored_fields",
@@ -249,6 +253,42 @@ pub(crate) fn runtime_failure(e: &(dyn std::error::Error + Send + Sync + 'static
         });
     }
     None
+}
+
+/// SearchExecutionContext.toQuery of the query builders the shard builds
+/// against its reader (query_string, simple_query_string, multi_match and
+/// combined_fields read which fields its segments hold): Elasticsearch has
+/// built them before DefaultSearchContext.buildFilteredQuery looks at the
+/// query (NestedHelper reads the clauses they build), so they are built
+/// here where that helper looks: through boolean, boost and constant score
+/// queries.
+fn build_deferred(q: Query, reader: &mut IndexReader) -> Result<Query, core_codec_lucene::reader::BoxErr> {
+    let deferred = |c: &core_codec_lucene::search::CustomQuery| {
+        let r = &*c.0;
+        crate::query_string::is_deferred(r)
+            || crate::simple_query_string::is_deferred(r)
+            || crate::multi_match::is_deferred(r)
+            || crate::combined_fields::is_deferred(r)
+    };
+    let all = |qs: Vec<Query>, reader: &mut IndexReader| -> Result<Vec<Query>, core_codec_lucene::reader::BoxErr> {
+        qs.into_iter().map(|q| build_deferred(q, reader)).collect()
+    };
+    Ok(match q {
+        Query::Custom(c) if deferred(&c) => {
+            let built = c.0.rewrite(reader)?;
+            build_deferred(built, reader)?
+        }
+        Query::Bool { must, should, must_not, filter, minimum_should_match } => Query::Bool {
+            must: all(must, reader)?,
+            should: all(should, reader)?,
+            must_not: all(must_not, reader)?,
+            filter: all(filter, reader)?,
+            minimum_should_match,
+        },
+        Query::Boost { query, boost } => Query::Boost { query: Box::new(build_deferred(*query, reader)?), boost },
+        Query::ConstantScore(inner) => Query::ConstantScore(Box::new(build_deferred(*inner, reader)?)),
+        other => other,
+    })
 }
 
 type Kinds = dsl::FieldMap;
@@ -699,6 +739,8 @@ struct Translated {
     /// the search_after values in the sort's types
     search_after: Option<Vec<SortValue>>,
     track_scores: bool,
+    /// the explain option: each hit explained (ExplainPhase)
+    explain: bool,
     /// the version and seq_no_primary_term options
     version: bool,
     seq_no: bool,
@@ -886,6 +928,7 @@ impl Translated {
         // DefaultSearchContext.preProcess: the index's boost (BoostQuery,
         // inside the alias and slice filters)
         let combined = Query::boosted(combined, self.index_boost);
+        let combined_query = combined.clone();
         let types = dsl::FieldTypes::Mapping(&self.kinds);
         let named = self
             .named
@@ -899,6 +942,7 @@ impl Translated {
             })
             .collect();
         let slice = self.slice.as_ref().map(|(spec, hashing, by_shard)| spec.to_filter(hashing, *by_shard, slot.0, slot.1));
+        let combined = build_deferred(combined, reader).map_err(search_failure(&combined_query))?;
         let filtered = crate::nested_helper::build_filtered_query_sliced(combined, self.alias_filter.clone(), slice, &types);
         Ok((filtered, named))
     }
@@ -1073,6 +1117,8 @@ struct ShardRequest {
     /// the `sort` and `track_scores` URL parameters
     url_sort: Option<String>,
     url_track_scores: Option<bool>,
+    /// the `explain` URL parameter
+    url_explain: Option<bool>,
     /// the `version` and `seq_no_primary_term` URL parameters
     url_version: Option<bool>,
     url_seq_no: Option<bool>,
@@ -1119,6 +1165,7 @@ impl ShardRequest {
             is_search,
             url_sort: params.sort.clone(),
             url_track_scores: params.track_scores,
+            url_explain: params.explain,
             url_version: params.version,
             url_seq_no: params.seq_no_primary_term,
             url_terminate_after: params.terminate_after,
@@ -1163,6 +1210,7 @@ impl ShardRequest {
         let url = UrlParams {
             sort: self.url_sort.as_deref(),
             track_scores: self.url_track_scores,
+            explain: self.url_explain,
             version: self.url_version,
             seq_no: self.url_seq_no,
             terminate_after: self.url_terminate_after,
@@ -1179,6 +1227,7 @@ impl ShardRequest {
         let url = UrlParams {
             sort: self.url_sort.as_deref(),
             track_scores: self.url_track_scores,
+            explain: self.url_explain,
             version: self.url_version,
             seq_no: self.url_seq_no,
             terminate_after: self.url_terminate_after,
@@ -1508,6 +1557,7 @@ impl ShardRequest {
             sort,
             search_after,
             track_scores: parsed.track_scores,
+            explain: parsed.explain,
             version: parsed.version,
             seq_no: parsed.seq_no,
             named,
@@ -1590,6 +1640,9 @@ struct ShardResult {
     terminated_early: Option<bool>,
     /// the suggest phase's suggestions
     suggest: Vec<crate::suggest::ShardSuggestion>,
+    /// with explain: the query the shard searched and the documents each
+    /// rescorer's window held (ExplainPhase reads them)
+    explain: Option<(Query, Vec<Vec<i32>>)>,
 }
 
 /// A shard's request cache entry: its counters, the mapping and reader
@@ -1640,6 +1693,8 @@ struct QueryPhaseResult {
     aggs: Option<Vec<ShardAgg>>,
     terminated_early: Option<bool>,
     suggest: Vec<crate::suggest::ShardSuggestion>,
+    /// the documents each rescorer's window held
+    rescored: Vec<Vec<i32>>,
 }
 
 /// A hit of the returned window: its shard, doc, score (None renders
@@ -2374,6 +2429,7 @@ impl Node {
                 }
                 // RescorePhase.execute: the shard's top docs rescored (a search
                 // with hits to return)
+                let mut rescored_windows = Vec::new();
                 if is_search && size > 0 && !translated.rescore.is_empty() {
                     let rescore = |reader: &mut IndexReader, hits: Vec<Hit>| {
                         crate::rescore::rescore(reader, hits, &translated.rescore, ES_DEFAULT_SIMILARITY)
@@ -2382,7 +2438,8 @@ impl Node {
                         // RescorePhase.rewriteTopFieldGroups: the groups in the
                         // rescored order, their score sort value the new score
                         let top: Vec<Hit> = sorted.iter().map(|h: &SortedHit| Hit { doc: h.doc, score: h.score }).collect();
-                        let rescored = rescore(&mut *reader, top)?;
+                        let (rescored, windows) = rescore(&mut *reader, top)?;
+                        rescored_windows = windows;
                         let mut by_doc: HashMap<i32, (SortedHit, crate::collapse::GroupKey)> =
                             std::mem::take(&mut sorted).into_iter().zip(std::mem::take(&mut groups)).map(|(h, g)| (h.doc, (h, g))).collect();
                         for r in &rescored {
@@ -2394,7 +2451,7 @@ impl Node {
                         }
                         max_score = rescored.first().map(|h| h.score);
                     } else {
-                        hits = rescore(&mut *reader, hits)?;
+                        (hits, rescored_windows) = rescore(&mut *reader, hits)?;
                     }
                 }
                 // SuggestPhase.execute, after the query
@@ -2402,11 +2459,21 @@ impl Node {
                     Some(s) => s.execute(&mut *reader)?,
                     None => Vec::new(),
                 };
-                Ok(QueryPhaseResult { total, hits, sorted, groups, max_score, aggs, terminated_early, suggest })
+                Ok(QueryPhaseResult {
+                    total,
+                    hits,
+                    sorted,
+                    groups,
+                    max_score,
+                    aggs,
+                    terminated_early,
+                    suggest,
+                    rescored: rescored_windows,
+                })
             };
             // SearchService.loadOrExecuteQueryPhase: from the shard request
             // cache when the request may use it
-            let QueryPhaseResult { total, hits, sorted, groups, max_score, aggs, terminated_early, suggest } =
+            let QueryPhaseResult { total, hits, sorted, groups, max_score, aggs, terminated_early, suggest, rescored } =
                 match cache_entry(s, t, &reader) {
                     Some((shard, mapping, reader_key, key)) => {
                         let cached = self.request_cache.get_or_compute(&shard, &mapping, &reader_key, &key, || {
@@ -2424,7 +2491,20 @@ impl Node {
                     named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(search_failure(q))?));
                 }
             }
-            Ok(ShardResult { total, hits, sorted, groups, max_score, aggs, reader, named: named_scores, terminated_early, suggest })
+            let explain = translated.explain.then(|| (query.clone(), rescored));
+            Ok(ShardResult {
+                total,
+                hits,
+                sorted,
+                groups,
+                max_score,
+                aggs,
+                reader,
+                named: named_scores,
+                terminated_early,
+                suggest,
+                explain,
+            })
         };
         // a shard whose query phase fails (a value its sort or aggregation
         // cannot convert, say) is a shard failure beside the others
@@ -2673,9 +2753,30 @@ impl Node {
         // FetchSearchPhase fetches from the shards with hits in the window
         let mut fetch_took: Vec<Option<std::time::Duration>> =
             vec![fetch_with_query.then_some(std::time::Duration::ZERO); shards.len()];
-        for w in &window {
+        for (k, w) in window.iter().enumerate() {
             let (i, doc) = (w.shard, w.doc);
             let fetch_started = Instant::now();
+            // ExplainPhase (the window's hits)
+            let explained = match results[i].explain.take() {
+                Some(state) if k < window_len => {
+                    let (query, rescored) = &state;
+                    let e = crate::explain::explain_hit(
+                        &mut results[i].reader,
+                        query,
+                        &tr(shards[i].1).kinds,
+                        &tr(shards[i].1).rescore,
+                        rescored,
+                        doc,
+                    );
+                    results[i].explain = Some(state);
+                    let shard = crate::explain::shard_id(&targets[shards[i].1].name, shards[i].0);
+                    e.map(|e| Some((shard, self.local.id.clone(), crate::explain::render(&e))))
+                }
+                state => {
+                    results[i].explain = state;
+                    Ok(None)
+                }
+            };
             let t = shards[i].1;
             let index = &targets[t].name;
             let plan = match plans.entry(t) {
@@ -2705,8 +2806,13 @@ impl Node {
             };
             let cache = highlight_caches.entry(i).or_default();
             let translated = tr(t);
-            let hit = plan.and_then(|plan| {
-                let extra = HitExtras { sort_values: w.sort.as_deref(), matched: matched.as_deref(), serialized };
+            let hit = explained.and_then(|explained| plan.map(|plan| (plan, explained))).and_then(|(plan, explained)| {
+                let extra = HitExtras {
+                    sort_values: w.sort.as_deref(),
+                    matched: matched.as_deref(),
+                    explanation: explained.as_ref(),
+                    serialized,
+                };
                 let highlight = highlight?.map(|(p, q)| (p, q, cache));
                 let result = &mut results[i];
                 let inner = InnerHitsCx {
@@ -2985,6 +3091,113 @@ impl Node {
         }
         Ok((Some(project), targets))
     }
+
+    /// RestExplainAction and TransportExplainAction: why a document (by
+    /// id) matches a query or not, on the shard its id routes to, with
+    /// the index's alias filter; the document as a get from the searcher
+    /// (not realtime) reads it.
+    pub(crate) fn run_explain(&self, req: &RestRequest) -> Result<Response, EsException> {
+        let index = req.param("index").unwrap_or_default();
+        let id = req.param("id").unwrap_or_default();
+        let routing = crate::documents::parse_routing(req)?;
+        let preference = req.param("preference");
+        // RestActions.getQueryContent of the body (only a `query`), else
+        // the query string query of `q`
+        let body = crate::search_params::content_or_source_param(req)?;
+        let q = if body.is_empty() && req.param("q").is_some() { crate::search_params::url_query(req)? } else { None };
+        if req.param("fields").is_some() {
+            return Err(EsException::illegal_argument(
+                "The parameter [fields] is no longer supported, please use [stored_fields] to retrieve stored fields",
+            ));
+        }
+        let stored_fields = req.param("stored_fields").map(|s| split_string_by_comma(&s));
+        let fetch = crate::source_filter::FetchSourceContext::parse_from_rest_request(req)?;
+        req.finish_prepare()?;
+        let has_query = q.is_some() || !body.is_empty();
+        let params = SearchParams { q, body, ..SearchParams::default() };
+        let (request, _) = ShardRequest::of(&params, Some(&index), false, false);
+        if has_query {
+            if let Err(e) = request.parse(&dsl::FieldTypes::Mapping(&Kinds::coordinator())) {
+                if e.error_type != "query_shard_exception" {
+                    return Err(e);
+                }
+            }
+        }
+        // ExplainRequest.validate
+        let mut errors = Vec::new();
+        if id.is_empty() {
+            errors.push("id is missing".to_string());
+        }
+        if !has_query {
+            errors.push("query is missing".to_string());
+        }
+        if !errors.is_empty() {
+            return Err(EsException::validation(&errors));
+        }
+        if preference.as_deref().is_some_and(|p| p.starts_with('_')) {
+            return Err(EsException::not_supported("[preference] values starting with '_' are not supported yet"));
+        }
+        // the single index (and its alias routing) a get by id reads
+        let (svc, routing) = crate::documents::resolve_get_target(self, &index, routing)?;
+        let options = IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED;
+        let (project, targets) = self.search_targets(Some(&index), None, options, req.origin.is_some())?;
+        let Some(target) = targets.into_iter().find(|t| t.name == svc.name()) else {
+            return Err(EsException::index_not_found(svc.name()));
+        };
+        let shard = svc.id_shard(&id, routing.as_deref())?;
+        let mut reader = target.open_reader(shard)?;
+        let translated = request.translate(project.as_ref(), &target)?;
+        let (query, _) = translated.shard_queries(&mut reader, &[], 0, (0, 1))?;
+        // Engine.Get from the searcher: the live document with the id
+        // (PerThreadIDVersionAndSeqNoLookup: the last of a segment's, a
+        // nested block's root following its nested documents)
+        let id_query = Query::Term { field: "_id".into(), term: es_codec::uid::encode_id(&id) };
+        let docs = matching_docs(&mut reader, &id_query).map_err(search_failure(&id_query))?;
+        let doc = reader.leaves.iter().zip(&docs).find_map(|(leaf, d)| d.last().map(|d| leaf.doc_base + d));
+        let index_name = svc.name().to_string();
+        let Some(doc) = doc else {
+            let body = format!(r#"{{"_index":{},"_id":{},"matched":false}}"#, string(&index_name), string(&id));
+            return Ok(Response::json(404, body));
+        };
+        let explanation = crate::explain::explain_in_searcher(&mut reader, &query, &translated.kinds, doc)?;
+        let mut out = format!(
+            r#"{{"_index":{},"_id":{},"matched":{},"explanation":{}"#,
+            string(&index_name),
+            string(&id),
+            explanation.matched,
+            crate::explain::render(&explanation)
+        );
+        // the document's GetResult, with the stored fields or the source
+        // asked for
+        if stored_fields.is_some() || fetch.as_ref().is_some_and(|f| f.fetch) {
+            let found = crate::documents::shard_get(
+                &svc,
+                &id,
+                routing.as_deref(),
+                false,
+                false,
+                crate::documents::MATCH_ANY,
+                crate::documents::VersionType::Internal,
+                stored_fields.is_some(),
+            )?;
+            if let Some(g) = found {
+                let fetch = crate::fetch_doc_fields::get_fetch_source(fetch.as_ref(), stored_fields.as_deref());
+                let fields = crate::fetch_doc_fields::get_fields(
+                    &svc.mapping(),
+                    stored_fields.as_deref(),
+                    fetch.as_ref().is_none_or(|f| f.fetch),
+                    &g.stored,
+                    g.routing.as_deref(),
+                    &g.ignored,
+                )?;
+                let source = crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, fetch.as_ref())?;
+                out.push_str(r#","get":"#);
+                out.push_str(&crate::documents::get_result_embedded(&g, source.as_deref(), Some(&fields)));
+            }
+        }
+        out.push('}');
+        Ok(Response::json(200, out))
+    }
 }
 
 /// The first target (in HashMap<Index> order: Index.hashCode is
@@ -3143,6 +3356,8 @@ impl SourcePhase {
 struct HitExtras<'a> {
     sort_values: Option<&'a str>,
     matched: Option<&'a str>,
+    /// the hit's explanation (ExplainPhase): its shard, node and JSON
+    explanation: Option<&'a (String, String, String)>,
     /// the hit reaches the response serialized (a fetch phase of its own)
     serialized: bool,
 }
@@ -3497,11 +3712,16 @@ fn fetch_hit(
     // fields enforce the metadata: ScriptFieldsPhase's StoredFieldsSpec),
     // and no phase fetches the metadata fields
     let (ignored, routing) = if plan.no_metadata { (Vec::new(), None) } else { (ignored, routing) };
-    let mut one = if plan.no_metadata && plan.script_fields.is_empty() {
-        format!(r#"{{"_index":{}"#, string(index))
-    } else {
-        format!(r#"{{"_index":{},"_id":{}"#, string(index), string(&id))
+    // a hit with an explanation names its shard and node first
+    let mut one = match extra.explanation {
+        Some((shard, node, _)) => format!(r#"{{"_shard":{},"_node":{},"#, string(shard), string(node)),
+        None => "{".to_string(),
     };
+    if plan.no_metadata && plan.script_fields.is_empty() {
+        one.push_str(&format!(r#""_index":{}"#, string(index)));
+    } else {
+        one.push_str(&format!(r#""_index":{},"_id":{}"#, string(index), string(&id)));
+    }
     one.push_str(&version_and_seq_no(plan, fetch, local, inner.seq_no_render));
     one.push_str(&format!(r#","_score":{score}"#));
     if !ignored.is_empty() {
@@ -3573,6 +3793,10 @@ fn fetch_hit(
     if let Some(matched) = extra.matched {
         one.push(',');
         one.push_str(matched);
+    }
+    if let Some((_, _, explanation)) = extra.explanation {
+        one.push_str(r#","_explanation":"#);
+        one.push_str(explanation);
     }
     // InnerHitsPhase: each definition over the hit's nested documents, the
     // root's source as this hit loaded it
@@ -3920,6 +4144,8 @@ struct Parsed {
     /// the body's sort entries, then the URL's
     sort: Vec<SortSpec>,
     track_scores: bool,
+    /// the explain option (ExplainPhase), the URL's over the body's
+    explain: bool,
     /// the version and seq_no_primary_term options (FetchVersionPhase,
     /// SeqNoPrimaryTermPhase), the URL's over the body's
     version: bool,
@@ -3950,6 +4176,7 @@ struct Parsed {
 struct UrlParams<'a> {
     sort: Option<&'a str>,
     track_scores: Option<bool>,
+    explain: Option<bool>,
     version: Option<bool>,
     seq_no: Option<bool>,
     terminate_after: Option<i32>,
@@ -3974,6 +4201,7 @@ fn parse_request(
 ) -> Result<Parsed, EsException> {
     let mut sort_specs: Vec<SortSpec> = Vec::new();
     let mut track_scores = false;
+    let mut explain = false;
     let (mut version, mut seq_no) = (false, false);
     let mut search_after: Option<Vec<AfterValue>> = None;
     let mut body_size: Option<i32> = None;
@@ -4103,6 +4331,8 @@ fn parse_request(
                 }
                 "track_scores" => track_scores = sort::parse_track_scores(node)?,
                 // parser.booleanValue(), as track_scores
+                "explain" => explain = sort::parse_track_scores(node)?,
+                // parser.booleanValue(), as track_scores
                 "version" => version = sort::parse_track_scores(node)?,
                 "seq_no_primary_term" => seq_no = sort::parse_track_scores(node)?,
                 // the stats groups the shards count the search in (read
@@ -4155,6 +4385,7 @@ fn parse_request(
     if let Some(t) = url.track_scores {
         track_scores = t;
     }
+    explain = url.explain.unwrap_or(explain);
     version = url.version.unwrap_or(version);
     seq_no = url.seq_no.unwrap_or(seq_no);
     sort_given |= url.sort.is_some();
@@ -4185,6 +4416,7 @@ fn parse_request(
         knn,
         sort: sort_specs,
         track_scores,
+        explain,
         version,
         seq_no,
         search_after,
@@ -4665,6 +4897,7 @@ mod tests {
             is_search: true,
             url_sort: None,
             url_track_scores: None,
+            url_explain: None,
             url_version: None,
             url_seq_no: None,
             url_terminate_after: None,

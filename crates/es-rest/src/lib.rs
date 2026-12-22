@@ -37,6 +37,7 @@ pub mod desired_balance;
 pub mod desired_nodes;
 pub mod disk_watermarks;
 pub mod documents;
+pub mod explain;
 pub mod dsl;
 pub mod fetch_doc_fields;
 pub mod fetch_fields;

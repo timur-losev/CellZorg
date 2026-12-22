@@ -6,7 +6,7 @@
 //   index/query/functionscore/ScriptScoreQueryBuilder.java (PARSER,
 //     doToQuery)
 //   common/lucene/search/function/ScriptScoreQuery.java (ScriptScorer: the
-//     score checked and boosted; MinScoreScorer)
+//     score checked and boosted; MinScoreScorer; explain, toString)
 //   script/ScoreScript.java (params, _score, doc)
 //   script/FieldScript.java (the field context: params and doc)
 //   script/ScoreScriptUtils.java (saturation, sigmoid, decayNumeric*)
@@ -55,6 +55,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
+use core_codec_lucene::explain::Explanation;
 use core_codec_lucene::reader::{BoxErr, SegmentHandle};
 use core_codec_lucene::search::{Query, ScoreFunction as EngineFunction, ScoreFunctionRef};
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
@@ -288,6 +289,7 @@ pub(crate) fn compile_for(
         params: script.params.clone(),
         fields: Arc::new(fields),
         index: map.index_name.clone(),
+        display: script.to_java_string(),
     })
 }
 
@@ -300,6 +302,8 @@ pub(crate) struct ScoreScript {
     params: serde_json::Map<String, Value>,
     fields: Arc<BTreeMap<String, FieldDoc>>,
     index: String,
+    /// the Script as Script.toString prints it
+    display: String,
 }
 
 impl std::fmt::Debug for ScoreScript {
@@ -315,6 +319,44 @@ impl PartialEq for ScoreScript {
 }
 
 impl ScoreScript {
+    /// ScoreScript.LeafFactory.needs_score: whether the script reads
+    /// `_score` (the score context's second global)
+    pub(crate) fn needs_score(&self) -> bool {
+        self.context == ScriptContext::Score && self.script.reads_global(1)
+    }
+
+    /// The script's score of a document, checked as ScriptScorer.score
+    /// checks it.
+    pub(crate) fn checked_score(&self, seg: &SegmentHandle, doc: i32, sub_score: f32) -> Result<f32, BoxErr> {
+        let score = self.leaf(seg).execute(doc, sub_score)? as f32;
+        if score < 0.0 || score.is_nan() {
+            return Err(Box::new(EsException::illegal_argument(format!(
+                "script_score script returned an invalid score [{}] for doc [{doc}]. Must be a non-negative score!",
+                es_data::java_fmt::java_float(score)
+            ))));
+        }
+        Ok(score)
+    }
+
+    /// ScriptScoreQuery's explanation of the script's score (its weight's
+    /// explain, boost 1): the script and, when it reads it, the `_score`
+    /// it was given.
+    pub(crate) fn explain_score(
+        &self,
+        seg: &SegmentHandle,
+        doc: i32,
+        sub: Explanation,
+    ) -> Result<Explanation, BoxErr> {
+        let score = self.checked_score(seg, doc, sub.value.float_value())?;
+        let desc = format!("script score function, computed with script:\"{}\"", self.display);
+        Ok(if self.needs_score() {
+            let score_exp = Explanation::matched(sub.value, "_score: ", vec![sub]);
+            Explanation::float(score, desc, vec![score_exp])
+        } else {
+            Explanation::float(score, desc, vec![])
+        })
+    }
+
     /// newInstance for a leaf: its params (a copy the script may change,
     /// with LeafSearchLookup's doc, _doc, _source and _fields) and the
     /// doc lookup
@@ -463,6 +505,40 @@ impl EngineFunction for ScriptScore {
             }
         }
         Ok(out)
+    }
+
+    /// ScriptScoreQuery's weight explain: the script's explanation,
+    /// boosted, refused below the minimum score
+    fn explain_doc(
+        &self,
+        seg: &mut SegmentHandle,
+        doc: i32,
+        inner: Explanation,
+        _query_docs: Vec<Vec<i32>>,
+        boost: f32,
+    ) -> Result<Explanation, BoxErr> {
+        let mut explanation = self.script.explain_score(seg, doc, inner)?;
+        if boost != 1.0 {
+            explanation = Explanation::float(
+                boost * explanation.value.float_value(),
+                "Boosted score, product of:",
+                vec![Explanation::float(boost, "boost", vec![]), explanation],
+            );
+        }
+        if let Some(min) = self.min_score.filter(|m| *m > explanation.value.float_value()) {
+            let desc = format!(
+                "Score value is too low, expected at least {} but got {}",
+                es_data::java_fmt::java_float(min),
+                explanation.value.java_string()
+            );
+            explanation = Explanation::no_match(desc, vec![explanation]);
+        }
+        Ok(explanation)
+    }
+
+    /// ScriptScoreQuery.toString (its parenthesis left open)
+    fn query_string(&self, inner: &str) -> String {
+        format!("script_score ({inner}, script: {{{}}}", self.script.display)
     }
 
     fn equals(&self, other: &dyn EngineFunction) -> bool {

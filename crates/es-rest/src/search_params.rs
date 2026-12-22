@@ -73,6 +73,8 @@ pub struct SearchParams {
     pub stats: Option<Vec<String>>,
     /// the `track_scores` URL parameter (replaces the body's)
     pub track_scores: Option<bool>,
+    /// the `explain` URL parameter (replaces the body's; no text: unset)
+    pub explain: Option<bool>,
     /// include_named_queries_score: matched queries with their scores
     pub named_queries_score: bool,
     /// the `version` and `seq_no_primary_term` URL parameters (replace the
@@ -188,7 +190,7 @@ fn enum_value_of(class: &str, constants: &[&str], value: &str) -> Result<(), EsE
 /// RestActions.urlParamsToQueryBuilder: the query_string query of `q`
 /// (its default field, analyzer, analyze_wildcard, lenient and default
 /// operator from the URL), as the body of its builder.
-fn url_query(req: &RestRequest) -> Result<Option<serde_json::Value>, EsException> {
+pub(crate) fn url_query(req: &RestRequest) -> Result<Option<serde_json::Value>, EsException> {
     let q = req.param("q");
     if q.is_none() {
         let given: Vec<&str> = QUERY_STRING_PARAMS.iter().copied().filter(|k| req.param(k).is_some()).collect();
@@ -326,8 +328,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         p.size = Some(size);
     }
     if req.has_param("explain") {
-        req.param_as_opt_bool("explain")?;
-        nv.push("explain");
+        p.explain = Some(req.param_as_opt_bool("explain")?.unwrap_or(false));
     }
     // paramAsBoolean(key, null) replaces the body's value even when the
     // parameter has no text (a null source value, the same as false)
@@ -756,11 +757,11 @@ mod tests {
         assert_eq!((p.size, p.from, p.routing.as_deref()), (Some(3), Some(1), Some("r")));
         p.check_supported("_search").unwrap();
 
-        let r = req("GET", "/i/_search?sort=a&explain=true&track_scores=true", b"");
+        let r = req("GET", "/i/_search?sort=a&explain=true&track_scores=true&search_type=dfs_query_then_fetch", b"");
         let p = read_search_params(&r).unwrap();
         r.finish_prepare().unwrap();
-        assert_eq!(p.not_yet, ["explain"]);
-        assert_eq!((p.sort.as_deref(), p.track_scores), (Some("a"), Some(true)));
+        assert_eq!(p.not_yet, ["search_type"]);
+        assert_eq!((p.sort.as_deref(), p.track_scores, p.explain), (Some("a"), Some(true), Some(true)));
         assert_eq!(p.check_supported("_search").unwrap_err().error_type, "feature_not_supported");
 
         // with a body, _count does not read q at all

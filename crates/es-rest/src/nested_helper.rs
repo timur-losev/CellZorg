@@ -77,8 +77,7 @@ pub fn might_match_nested_docs(query: &Query, types: &FieldTypes) -> bool {
         Query::TermSet { field, terms } => !terms.is_empty() && field_might_match_nested_docs(field, types),
         Query::LongRange { field, .. }
         | Query::IntRange { field, .. }
-        | Query::PointRange { field, .. }
-        | Query::RangeField { field, .. } => field_might_match_nested_docs(field, types),
+        | Query::PointRange { field, .. } => field_might_match_nested_docs(field, types),
         Query::Bool { must, should, filter, .. } => {
             if must.is_empty() && filter.is_empty() {
                 should.iter().any(|q| might_match_nested_docs(q, types))
@@ -119,8 +118,7 @@ pub fn might_match_non_nested_docs(query: &Query, nested_path: &str, types: &Fie
         }
         Query::LongRange { field, .. }
         | Query::IntRange { field, .. }
-        | Query::PointRange { field, .. }
-        | Query::RangeField { field, .. } => field_might_match_non_nested_docs(field, nested_path, types),
+        | Query::PointRange { field, .. } => field_might_match_non_nested_docs(field, nested_path, types),
         Query::Bool { must, should, filter, .. } => {
             if must.is_empty() && filter.is_empty() {
                 should.iter().any(|q| might_match_non_nested_docs(q, nested_path, types))

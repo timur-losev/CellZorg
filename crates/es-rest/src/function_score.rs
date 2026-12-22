@@ -718,6 +718,25 @@ impl EngineFunction for FunctionScore {
         Ok(out)
     }
 
+    fn explain_doc(
+        &self,
+        _seg: &mut SegmentHandle,
+        _doc: i32,
+        _inner: core_codec_lucene::explain::Explanation,
+        _query_docs: Vec<Vec<i32>>,
+        _boost: f32,
+    ) -> Result<core_codec_lucene::explain::Explanation, BoxErr> {
+        Err(Box::new(core_codec_lucene::weight_explain::ExplainUnsupported(
+            "explaining a [function_score] query is not supported yet".to_string(),
+        )))
+    }
+
+    /// FunctionScoreQuery.toString: the functions' own toString is not
+    /// rendered (DIVERGENCES D-0076)
+    fn query_string(&self, inner: &str) -> String {
+        format!("function score ({inner}, functions: [{}])", "{}".repeat(self.functions.len()))
+    }
+
     fn equals(&self, other: &dyn EngineFunction) -> bool {
         other.as_any().downcast_ref::<FunctionScore>().is_some_and(|o| o == self)
     }
