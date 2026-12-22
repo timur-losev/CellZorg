@@ -227,7 +227,9 @@ pub fn validate_mode_settings(mode: IndexMode, settings: &BTreeMap<String, Setti
             Some(text) => crate::settings::parse_bool_setting(&text)?,
             None => false,
         };
-        let checked = mode == IndexMode::Standard || (mode == IndexMode::Logsdb && !route_on_sort_fields);
+        // COLUMNAR validates as STANDARD, LOGSDB_COLUMNAR as LOGSDB
+        let checked = matches!(mode, IndexMode::Standard | IndexMode::Columnar)
+            || (matches!(mode, IndexMode::Logsdb | IndexMode::LogsdbColumnar) && !route_on_sort_fields);
         // settingRequiresTimeSeries
         if checked && !paths.is_empty() {
             return Err(EsException::illegal_argument(format!("[{}] requires {TSDB_MODE}", crate::settings::INDEX_ROUTING_PATH)));
@@ -288,7 +290,7 @@ pub fn check_source_params(params: Option<&SourceParams>, mode: IndexMode, sourc
     // the mapper built: DISABLED when the setting says so, else enabled
     // unless `enabled: false` is given
     let enabled = source_mode != SourceMode::Disabled && p.enabled != Some(false);
-    if matches!(mode, IndexMode::TimeSeries | IndexMode::Logsdb) && !enabled {
+    if (matches!(mode, IndexMode::TimeSeries | IndexMode::Logsdb) || mode.is_strict_columnar()) && !enabled {
         return Err(failed_to_parse(&format!("_source can not be disabled in index using [{}] index mode", mode.name())));
     }
     Ok(())

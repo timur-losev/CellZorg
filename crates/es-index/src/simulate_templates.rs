@@ -189,7 +189,13 @@ fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: 
         .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
         .collect();
     let analysis = crate::settings::index_analyzers(&analysis_settings, index)?;
-    let mapping = compose_mappings(&mappings, &analysis)?
+    let columnar = crate::settings::columnar_defaults(&|k: &str| {
+        template_settings.iter().find(|(n, _)| n.as_str() == k).and_then(|(_, v)| match v {
+            Some(es_codec::index_metadata::SettingValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        })
+    })?;
+    let mapping = compose_mappings(&mappings, &analysis, columnar)?
         .map(|m| serde_json::from_slice::<Value>(&mapping_source_bytes(&m)).expect("a mapping source is JSON"));
     let mut settings = additional;
     settings.extend(template_settings);

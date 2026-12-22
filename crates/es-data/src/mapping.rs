@@ -488,6 +488,8 @@ pub struct Echo {
     /// text: `norms` as given; without it the parameter takes the index
     /// mode's default (Mapping::default_text_norms)
     pub norms_given: Option<bool>,
+    /// the doc_values sub-parameters given (a strictly columnar index)
+    pub dv_attrs: DocValuesAttrs,
 }
 
 #[derive(Clone, Debug)]
@@ -514,6 +516,10 @@ pub struct ObjectMapping {
     /// a pass-through object's own parameters (PassThroughObjectMapper),
     /// whose subobjects are always false
     pub passthrough: Option<PassThrough>,
+    /// an object of a strictly columnar index, whose subobjects are
+    /// implicitly false (ObjectMapper.Defaults.SUBOBJECTS_COLUMNAR, never
+    /// serialized)
+    pub columnar: bool,
 }
 
 /// PassThroughObjectMapper's parameters: the priority (-1 when not
@@ -568,12 +574,14 @@ impl ObjectMapping {
             nested: None,
             subobjects: None,
             passthrough: None,
+            columnar: false,
         }
     }
 
-    /// Subobjects.DISABLED (a pass-through object's implicit value)
+    /// Subobjects.DISABLED (a pass-through object's and a strictly
+    /// columnar index's objects' implicit value)
     pub fn subobjects_disabled(&self) -> bool {
-        self.subobjects == Some(false) || self.passthrough.is_some()
+        self.subobjects == Some(false) || self.passthrough.is_some() || self.columnar
     }
 
     /// The child on the way to `rest`, a path below this object: the
@@ -842,6 +850,81 @@ pub struct ModeDefaults {
     /// by default on in the columnar modes): the postings are written as
     /// ES812Postings, whose writer here has no offsets (.pay) yet
     pub es812_postings: bool,
+    /// what a strictly columnar index mode (columnar, logsdb_columnar)
+    /// changes in its mappers; None in other modes
+    pub columnar: Option<ColumnarDefaults>,
+}
+
+/// DocValuesParameter.Values.OnFailure: what a document that breaks a
+/// field's multi_value or nullability constraint gets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnFailure {
+    /// the document is refused
+    #[default]
+    Fail,
+    /// the value goes to the field's failure column
+    Ignore,
+}
+
+impl OnFailure {
+    /// toString(): the lower-case name
+    pub fn name(self) -> &'static str {
+        match self {
+            OnFailure::Fail => "fail",
+            OnFailure::Ignore => "ignore",
+        }
+    }
+}
+
+/// The settings of a strictly columnar index its mappers read
+/// (IndexSettings.isStrictColumnar and the settings read only then).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnarDefaults {
+    /// IndexMode.getName(), as messages print the mode
+    pub mode_name: &'static str,
+    /// index.mapping.doc_values.multi_value, nullability, on_failure: the
+    /// defaults of the doc_values sub-parameters (DocValuesParameter.defaultValues)
+    pub multi_value: bool,
+    pub nullability: bool,
+    pub on_failure: OnFailure,
+    /// index.mapping.index_disabled_by_default: fields are left out of the
+    /// index unless they say otherwise
+    pub index_disabled_by_default: bool,
+    /// index.mapping.use_columnar_id_mode_by_default: `_id` is kept in
+    /// binary doc values rather than a stored field
+    pub columnar_id_by_default: bool,
+    /// index.mapping.non_indexed_field.max_value_length (bytes)
+    pub non_indexed_max_value_length: i64,
+}
+
+/// The doc_values sub-parameters a field gives (DocValuesParameter's
+/// multi_value, nullability and on_failure, at the top level or in the
+/// legacy object form); a strictly columnar index only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DocValuesAttrs {
+    pub multi_value: Option<bool>,
+    pub nullability: Option<bool>,
+    pub on_failure: Option<OnFailure>,
+    /// given inside a `doc_values` object (the legacy form)
+    pub nested_form: bool,
+    /// one of them was parsed (topLevelFormParsed: the nested form sets it too)
+    pub top_level: bool,
+    /// the values in force, the index's defaults filled in (a strictly
+    /// columnar index only; set with the index defaults)
+    pub effective: Option<ColumnarDocValues>,
+}
+
+/// DocValuesParameter.Values' multi_value, nullability and on_failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnarDocValues {
+    pub multi_value: bool,
+    pub nullability: bool,
+    pub on_failure: OnFailure,
+}
+
+impl ColumnarDocValues {
+    /// the values outside the strictly columnar modes
+    pub const DEFAULT: ColumnarDocValues = ColumnarDocValues { multi_value: true, nullability: true, on_failure: OnFailure::Fail };
 }
 
 impl Default for FieldLimits {
@@ -970,6 +1053,8 @@ struct Pending {
     /// the update's builders below them before it merges a name met twice,
     /// so their properties are flat as well
     flat_paths: std::collections::BTreeSet<String>,
+    /// the index is strictly columnar (IndexSettings.getMode().isStrictColumnar())
+    columnar: Option<ColumnarDefaults>,
 }
 
 impl Pending {
@@ -1087,6 +1172,75 @@ fn frequency_filter(o: &serde_json::Map<String, Value>, name: &str) -> Result<(f
 
 /// ObjectMapper.TypeParser.parseObjectOrDocumentTypeProperties: "strict" and
 /// "runtime" in any case, otherwise a boolean named [dynamic.dynamic].
+/// DocValuesParameter's multi_value, nullability and on_failure: parsed at
+/// the top level of a field (checkTopLevelParse) or inside a `doc_values`
+/// object.
+fn dv_attr(k: &str, v: &Value, attrs: &mut DocValuesAttrs, pending: &Pending) -> Result<(), MappingError> {
+    if pending.columnar.is_none() {
+        return Err(mpe(format!("parameter [{k}] can only be used in columnar index modes")));
+    }
+    if attrs.nested_form {
+        return Err(mpe(format!("parameter [{k}] cannot be set at top level when [doc_values] is an object")));
+    }
+    attrs.top_level = true;
+    match k {
+        "multi_value" => attrs.multi_value = Some(bool_param(v, k)?),
+        "nullability" => attrs.nullability = Some(bool_param(v, k)?),
+        _ => {
+            // parseOnFailure: null stands for the default
+            let text = match v {
+                Value::Null => return Ok(()),
+                Value::String(s) => s.clone(),
+                other => java_class_and_text(other).1,
+            };
+            attrs.on_failure = Some(match text.as_str() {
+                "fail" => OnFailure::Fail,
+                "ignore" => OnFailure::Ignore,
+                _ => return Err(mpe(format!("Unknown value [{text}] for field [on_failure] - accepted values are [fail, ignore]"))),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// RootObjectMapper.Builder's build and merge in a strictly columnar index.
+pub(crate) const ROOT_DISABLED_IN_COLUMNAR: &str =
+    "[enabled] cannot be set to [false] on the root object in strict columnar index modes; this would prevent all fields from being indexed";
+
+/// RootObjectMapper.Builder's name (MapperService.SINGLE_MAPPING_NAME), as
+/// messages about the root print it.
+const ROOT_BUILDER_NAME: &str = "_doc";
+
+/// ObjectMapper.TypeParser.parseSubobjects in a strictly columnar index:
+/// only false is taken, and it stays implicit (SUBOBJECTS_COLUMNAR);
+/// elsewhere the value as given.
+fn columnar_subobjects(given: bool, pending: &Pending) -> Result<Option<bool>, MappingError> {
+    match pending.columnar {
+        Some(_) if given => Err(mpe("subobjects [true] is not supported in columnar mode")),
+        Some(_) => Ok(None),
+        None => Ok(Some(given)),
+    }
+}
+
+/// parseObjectOrDocumentTypeProperties' `dynamic`: runtime is refused in a
+/// strictly columnar index.
+fn columnar_dynamic(d: Dynamic, pending: &Pending) -> Result<Dynamic, MappingError> {
+    if d == Dynamic::Runtime && pending.columnar.is_some() {
+        return Err(mpe("dynamic [runtime] is not supported in strict columnar mode"));
+    }
+    Ok(d)
+}
+
+/// parseObjectOrDocumentTypeProperties' store_array_source and
+/// synthetic_source_keep: refused on an object of a strictly columnar
+/// index (`name` the object's leaf name).
+fn columnar_object_keep(param: &str, name: &str, pending: &Pending) -> Result<(), MappingError> {
+    match pending.columnar {
+        Some(c) => Err(mpe(format!("parameter [{param}] is not allowed on object [{name}] in index using [{}] index mode", c.mode_name))),
+        None => Ok(()),
+    }
+}
+
 fn parse_dynamic(v: &Value) -> Result<Dynamic, MappingError> {
     // fieldNode.toString()
     if v.is_null() {
@@ -1265,11 +1419,19 @@ impl Mapping {
     /// and the geo_point mapper's (a position metric is not indexed).
     pub fn default_index(&self, f: &FieldMapping) -> bool {
         let time_series = self.time_series.is_some();
+        // IndexSettings.isIndexDisabledByDefault
+        let disabled = self.mode.columnar.is_some_and(|c| c.index_disabled_by_default);
         match &f.kind {
             LeafKind::Binary => false,
-            LeafKind::Keyword { .. } | LeafKind::Ip { .. } | LeafKind::Boolean { .. } => !self.time_series_skippers(),
+            LeafKind::Keyword { .. } | LeafKind::Ip { .. } | LeafKind::Boolean { .. } => !disabled && !self.time_series_skippers(),
+            // the timestamp is indexed unless a strictly columnar index
+            // gives it a skipper instead
+            LeafKind::Date { .. } if f.full_path == crate::document::TIMESTAMP_FIELD => {
+                self.mode.columnar.is_none() || !self.doc_values_skipper
+            }
+            LeafKind::Date { .. } => !disabled,
             LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } => {
-                if self.time_series_skippers() {
+                if disabled || self.time_series_skippers() {
                     false
                 } else {
                     !(time_series && matches!(f.time_series_metric, Some("counter" | "gauge")))
@@ -1319,6 +1481,13 @@ impl Mapping {
             if f.echo.index_given.is_none() && !matches!(f.kind, LeafKind::DenseVector(_)) {
                 f.index = m.default_index(f);
             }
+            // DocValuesParameter.defaultValues: the index's settings
+            let a = &mut f.echo.dv_attrs;
+            a.effective = m.mode.columnar.map(|c| ColumnarDocValues {
+                multi_value: a.multi_value.unwrap_or(c.multi_value),
+                nullability: a.nullability.unwrap_or(c.nullability),
+                on_failure: a.on_failure.unwrap_or(c.on_failure),
+            });
             // the parameters whose defaults the index settings give
             let d = m.param_defaults;
             let given = f.echo.explicit_ignore_malformed;
@@ -1442,6 +1611,12 @@ impl Mapping {
 
     /// A mapping of an index with these analyzers.
     pub fn parse_with(v: &Value, analysis: &Arc<IndexAnalyzers>) -> Result<Mapping, MappingError> {
+        Self::parse_in(v, analysis, None)
+    }
+
+    /// parse_with in an index whose mode is strictly columnar (`columnar`
+    /// its settings), or not (None).
+    pub fn parse_in(v: &Value, analysis: &Arc<IndexAnalyzers>, columnar: Option<ColumnarDefaults>) -> Result<Mapping, MappingError> {
         let Some(mut obj) = v.as_object() else {
             return err("Failed to parse mapping: mapping must be an object");
         };
@@ -1450,7 +1625,7 @@ impl Mapping {
                 obj = inner;
             }
         }
-        let mut m = Self::parse_root(obj, analysis)?;
+        let mut m = Self::parse_root(obj, analysis, columnar)?;
         m.build();
         Ok(m)
     }
@@ -1564,11 +1739,12 @@ impl Mapping {
         existing: Option<&Mapping>,
     ) -> Result<(Mapping, Option<MappingError>), MappingError> {
         let flat_paths = existing.map(Mapping::flat_object_paths).unwrap_or_default();
+        let columnar = existing.and_then(|m| m.mode.columnar);
         let empty = serde_json::Map::new();
         let obj = v.as_object().unwrap_or(&empty);
         match obj.iter().next() {
             Some((k, inner)) if k == "_doc" => match inner {
-                Value::Object(inner) => Self::parse_root_builders(inner, analysis, flat_paths),
+                Value::Object(inner) => Self::parse_root_builders(inner, analysis, flat_paths, columnar),
                 // RootObjectMapper.parse removes "subobjects" from the null map
                 Value::Null => Err(failed(
                     "null_pointer_exception",
@@ -1584,7 +1760,7 @@ impl Mapping {
                     ))
                 }
             },
-            _ => Self::parse_root_builders(obj, analysis, flat_paths),
+            _ => Self::parse_root_builders(obj, analysis, flat_paths, columnar),
         }
     }
 
@@ -1607,8 +1783,12 @@ impl Mapping {
 
     /// RootObjectMapper.parse and MappingParser.parseToBuilder on the root
     /// object's own map, then the build.
-    fn parse_root(obj: &serde_json::Map<String, Value>, analysis: &Arc<IndexAnalyzers>) -> Result<Mapping, MappingError> {
-        match Self::parse_root_builders(obj, analysis, Default::default())? {
+    fn parse_root(
+        obj: &serde_json::Map<String, Value>,
+        analysis: &Arc<IndexAnalyzers>,
+        columnar: Option<ColumnarDefaults>,
+    ) -> Result<Mapping, MappingError> {
+        match Self::parse_root_builders(obj, analysis, Default::default(), columnar)? {
             (mut m, None) => {
                 // MapperService.applyFieldsBudget merges the builders into
                 // an empty root, flattening its children when it has
@@ -1632,9 +1812,11 @@ impl Mapping {
         obj: &serde_json::Map<String, Value>,
         analysis: &Arc<IndexAnalyzers>,
         flat_paths: std::collections::BTreeSet<String>,
+        columnar: Option<ColumnarDefaults>,
     ) -> Result<(Mapping, Option<MappingError>), MappingError> {
-        let mut pending = Pending { analysis: analysis.clone(), flat_paths, ..Pending::default() };
+        let mut pending = Pending { analysis: analysis.clone(), flat_paths, columnar, ..Pending::default() };
         let mut root = ObjectMapping::new("");
+        root.columnar = columnar.is_some();
         let mut m = Mapping {
             root: root.clone(),
             source: SourceConfig::default(),
@@ -1655,17 +1837,21 @@ impl Mapping {
         let root_unsupported = |k: &str| format!("root mapping parameter [{k}] is not supported yet");
         // RootObjectMapper.parse: parseSubobjects first
         if let Some(sub) = obj.get("subobjects").filter(|v| !v.is_null()) {
-            root.subobjects = Some(parse_subobjects(sub)?);
+            root.subobjects = columnar_subobjects(parse_subobjects(sub)?, &pending)?;
         }
         let mut remaining: Vec<(&String, &Value)> = Vec::new();
         for (k, val) in obj {
             match k.as_str() {
                 "subobjects" => {}
                 // parseObjectOrDocumentTypeProperties
-                "dynamic" => root.dynamic = Some(parse_dynamic(val)?),
+                "dynamic" => root.dynamic = Some(columnar_dynamic(parse_dynamic(val)?, &pending)?),
                 "enabled" => {
                     root.enabled = node_bool(val, "enabled.enabled")?;
                     root.explicit_enabled = true;
+                    // RootObjectMapper.Builder.build
+                    if !root.enabled && pending.columnar.is_some() {
+                        pending.build(MappingError::built("mapper_parsing_exception", ROOT_DISABLED_IN_COLUMNAR));
+                    }
                 }
                 "properties" => {
                     pending.flat = root.subobjects_disabled() || pending.flat_paths.contains("");
@@ -1673,6 +1859,7 @@ impl Mapping {
                     pending.flat = false;
                 }
                 "synthetic_source_keep" => {
+                    columnar_object_keep(k, ROOT_BUILDER_NAME, &pending)?;
                     let keep = source_keep_mode(val)?;
                     if keep == SourceKeepMode::All {
                         return Err(mpe("root object can't be configured with [synthetic_source_keep:all]"));
@@ -1681,7 +1868,10 @@ impl Mapping {
                 }
                 // ObjectMapper.TypeParser: the legacy parameter keeps
                 // arrays, whatever its value
-                "store_array_source" => root.source_keep = Some(SourceKeepMode::Arrays),
+                "store_array_source" => {
+                    columnar_object_keep(k, ROOT_BUILDER_NAME, &pending)?;
+                    root.source_keep = Some(SourceKeepMode::Arrays)
+                }
                 // include_in_all only logs a deprecation warning
                 "include_in_all" => pending.unsupported(root_unsupported(k)),
                 // RootObjectMapper.processField
@@ -1693,7 +1883,15 @@ impl Mapping {
                 "runtime" => match val {
                     Value::Object(fields) => {
                         if !fields.is_empty() {
-                            pending.unsupported(root_unsupported(k));
+                            // IndexMode.validateMapping (validateNoMappingRuntimeFields),
+                            // once the mapping is built
+                            match pending.columnar {
+                                Some(c) => pending.build(MappingError::built(
+                                    "illegal_argument_exception",
+                                    format!("mapping-level runtime fields are not allowed in index using [{}] index mode", c.mode_name),
+                                )),
+                                None => pending.unsupported(root_unsupported(k)),
+                            }
                         }
                     }
                     _ => return Err(failed("parse_exception", "runtime must be a map type")),
@@ -1907,6 +2105,19 @@ impl Mapping {
             })
         }
         walk(self, &self.root)
+    }
+
+    /// MappingLookup.firstFieldNotReconstructableFromDocValues: a field
+    /// (not a multi-field) whose synthetic source is the fallback (all of
+    /// its values kept as given), which a strictly columnar index refuses.
+    pub fn first_field_not_reconstructable(&self) -> Option<String> {
+        fn walk(o: &ObjectMapping) -> Option<String> {
+            o.properties.values().find_map(|child| match child {
+                Mapper::Leaf(f) => crate::synthetic::is_fallback(f).then(|| f.full_path.clone()),
+                Mapper::Object(c) => walk(c),
+            })
+        }
+        walk(&self.root)
     }
 
     /// CompletionFieldMapper.doValidate: each geo context mapping's path
@@ -2442,6 +2653,14 @@ fn flatten_object_into(
 
 /// ObjectMapper.Builder.ensureBuilderFlattenable
 fn ensure_flattenable(c: &ObjectMapping, dynamic: Dynamic) -> Result<(), MappingError> {
+    // a strictly columnar index keeps such an object's dynamic and enabled
+    // in the root's prefix_properties instead
+    if c.columnar && (c.dynamic.is_some_and(|d| d != dynamic) || !c.enabled) {
+        return Err(MappingError::not_supported(format!(
+            "object [{}] with its own [dynamic] or [enabled] in a strictly columnar index (prefix_properties) is not supported yet",
+            c.full_path
+        )));
+    }
     let fail = |reason: String| {
         let full = &c.full_path;
         Err(MappingError::built(
@@ -2582,6 +2801,21 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "float_range", "double_range", "date_range", "ip_range", "completion",
 ];
 
+/// The field types a strictly columnar index maps here: those whose
+/// columns are written as Elasticsearch writes them.
+const COLUMNAR_LEAF_TYPES: &[&str] =
+    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean"];
+
+/// A field of type `ty` in a strictly columnar index: the other types'
+/// columns (payloads, failure columns) are not written here yet.
+fn columnar_type_gate(full: &str, ty: &str, pending: &mut Pending) {
+    if let Some(c) = pending.columnar {
+        if !COLUMNAR_LEAF_TYPES.contains(&ty) && (SUPPORTED_LEAF_TYPES.contains(&ty) || ty == "dense_vector" || ty == "completion") {
+            pending.unsupported(format!("field type [{ty}] on field [{full}] in a [{}] index is not supported yet", c.mode_name));
+        }
+    }
+}
+
 /// Registered types whose parser is not a FieldMapper.TypeParser: they
 /// cannot be multi-fields.
 const NON_FIELD_TYPES: &[&str] = &["object", "nested", "passthrough", "alias"];
@@ -2611,6 +2845,7 @@ fn parse_mapper(
         }
         return parse_object(full, name, key, obj, true, pending).map(|o| Some(Mapper::Object(o)));
     }
+    columnar_type_gate(full, ty, pending);
     if ty == "dense_vector" {
         return dense_vector::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
     }
@@ -2636,10 +2871,15 @@ fn parse_object(
     nested: bool,
     pending: &mut Pending,
 ) -> Result<ObjectMapping, MappingError> {
-    let mut o = ObjectMapping { seq: pending.next_seq(), ..ObjectMapping::new(full) };
+    let mut o = ObjectMapping { seq: pending.next_seq(), columnar: pending.columnar.is_some(), ..ObjectMapping::new(full) };
     let unsupported = |k: &str| format!("[{k}] on object [{full}] is not supported yet");
     if let Some(sub) = obj.get("subobjects").filter(|v| !v.is_null()) {
-        o.subobjects = Some(parse_subobjects(sub)?);
+        o.subobjects = columnar_subobjects(parse_subobjects(sub)?, pending)?;
+    }
+    if let (true, Some(c)) = (nested, pending.columnar) {
+        // the single level of nesting a columnar index takes (an aligned
+        // array column per nested object) is not written here yet
+        pending.unsupported(format!("nested object [{full}] in a [{}] index is not supported yet", c.mode_name));
     }
     if nested {
         let mut n = Nested::default();
@@ -2658,7 +2898,7 @@ fn parse_object(
         match k.as_str() {
             "type" | "subobjects" => {}
             "include_in_parent" | "include_in_root" if nested && !v.is_null() => {}
-            "dynamic" => o.dynamic = Some(parse_dynamic(v)?),
+            "dynamic" => o.dynamic = Some(columnar_dynamic(parse_dynamic(v)?, pending)?),
             "enabled" => {
                 o.enabled = node_bool(v, "enabled.enabled")?;
                 o.explicit_enabled = true;
@@ -2670,9 +2910,15 @@ fn parse_object(
                 pending.flat = outer;
                 parsed?
             }
-            "synthetic_source_keep" => o.source_keep = Some(source_keep_mode(v)?),
+            "synthetic_source_keep" => {
+                columnar_object_keep(k, name, pending)?;
+                o.source_keep = Some(source_keep_mode(v)?)
+            }
             // the legacy parameter keeps arrays, whatever its value
-            "store_array_source" => o.source_keep = Some(SourceKeepMode::Arrays),
+            "store_array_source" => {
+                columnar_object_keep(k, name, pending)?;
+                o.source_keep = Some(SourceKeepMode::Arrays)
+            }
             "include_in_all" => pending.unsupported(unsupported(k)),
             _ => remaining.push((k, v)),
         }
@@ -2714,6 +2960,11 @@ fn parse_passthrough(
         .filter(|(k, v)| !(matches!(k.as_str(), "time_series_dimension" | "priority") && !v.is_null()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    if let Some(c) = pending.columnar {
+        // a pass-through object of a columnar index keeps its priority in
+        // the root's prefix_properties, which are not written here yet
+        pending.unsupported(format!("pass-through object [{full}] in a [{}] index is not supported yet", c.mode_name));
+    }
     let mut o = ObjectMapping { seq: pending.next_seq(), passthrough: Some(pt), ..ObjectMapping::new(full) };
     let mut remaining: Vec<(&String, &Value)> = Vec::new();
     for (k, v) in &rest {
@@ -2881,6 +3132,9 @@ fn builder_param(
         "type" => {}
         "fields" => parse_multi_fields(multi_fields, full, name, v, in_multi_field, pending)?,
         "copy_to" => {
+            if let Some(c) = pending.columnar {
+                return Err(iae(format!("[copy_to] is not allowed on field [{name}] in [{}] index mode", c.mode_name)));
+            }
             // TypeParsers.parseCopyFields, then CopyTo.withAddedFields
             // (List.copyOf: a null throws an NPE without a message)
             let has_null = match v {
@@ -2898,7 +3152,15 @@ fn builder_param(
             }
         }
         "boost" => return Err(mpe(format!("Unknown parameter [boost] on mapper [{name}]"))),
-        "synthetic_source_keep" => *source_keep = Some(source_keep_mode(v)?),
+        "synthetic_source_keep" => {
+            if let Some(c) = pending.columnar {
+                return Err(mpe(format!(
+                    "parameter [synthetic_source_keep] is not allowed on field [{name}] in index using [{}] index mode",
+                    c.mode_name
+                )));
+            }
+            *source_keep = Some(source_keep_mode(v)?)
+        }
         _ => return Ok(false),
     }
     Ok(true)
@@ -3035,13 +3297,41 @@ fn parse_leaf(
                 f.index = bool_param(v, k)?;
                 f.echo.index_given = Some(f.index);
             }
-            ("store", _) => f.store = bool_param(v, k)?,
+            ("store", _) => {
+                f.store = bool_param(v, k)?;
+                if let (true, Some(c)) = (f.store, pending.columnar) {
+                    return Err(iae(format!("[store] cannot be enabled on field [{name}] in [{}] index mode", c.mode_name)));
+                }
+            }
             ("doc_values", kind) => {
                 // DocValuesParameter.parse: the object form is columnar only
-                if v.is_object() {
-                    return Err(mpe(format!(
-                        "unsupported doc_values configuration for field [{name}] in non-columnar index; supported values: [true, false]"
-                    )));
+                if let Value::Object(sub) = v {
+                    if pending.columnar.is_none() {
+                        return Err(mpe(format!(
+                            "unsupported doc_values configuration for field [{name}] in non-columnar index; supported values: [true, false]"
+                        )));
+                    }
+                    if f.echo.dv_attrs.top_level {
+                        return Err(mpe(
+                            "parameters [multi_value], [nullability] and [on_failure] cannot be set both at top level and inside [doc_values]",
+                        ));
+                    }
+                    let mut any = false;
+                    for attr in ["multi_value", "nullability", "on_failure"] {
+                        if let Some(x) = sub.get(attr) {
+                            dv_attr(attr, x, &mut f.echo.dv_attrs, pending)?;
+                            any = true;
+                        }
+                    }
+                    f.echo.dv_attrs.nested_form = true;
+                    if any {
+                        // the nested form logs a deprecation warning, not sent here
+                        pending.unsupported(format!(
+                            "[multi_value], [nullability] or [on_failure] inside [doc_values] on field [{full}] is not supported yet"
+                        ));
+                    }
+                    f.doc_values = true;
+                    continue;
                 }
                 let on = node_bool(v, "doc_values")?;
                 if matches!(kind, LeafKind::Text { .. } | LeafKind::MatchOnlyText) {
@@ -3052,9 +3342,7 @@ fn parse_leaf(
                     f.doc_values = on;
                 }
             }
-            ("multi_value" | "nullability" | "on_failure", _) => {
-                return Err(mpe(format!("parameter [{k}] can only be used in columnar index modes")));
-            }
+            ("multi_value" | "nullability" | "on_failure", _) => dv_attr(k, v, &mut f.echo.dv_attrs, pending)?,
             // GeoPointFieldMapper: explicit booleans; null_value is parsed as
             // a geo point when given (not supported here yet)
             ("ignore_malformed", LeafKind::GeoPoint { ignore_malformed, .. }) => {
@@ -3336,6 +3624,18 @@ fn parse_leaf(
     };
     for &p in params {
         match p {
+            // DocValuesParameter's validator
+            "doc_values" if !f.doc_values => {
+                if let Some(c) = pending.columnar {
+                    let a = f.echo.dv_attrs;
+                    if a.multi_value.is_some_and(|v| v != c.multi_value)
+                        || a.nullability.is_some_and(|v| v != c.nullability)
+                        || a.on_failure.is_some_and(|v| v != c.on_failure)
+                    {
+                        return Err(iae("parameters [multi_value], [nullability], and [on_failure] cannot be set when [doc_values] is disabled"));
+                    }
+                }
+            }
             "ignore_above" => {
                 if let Some(n) = ignore_above {
                     if n < 0 {
@@ -3666,6 +3966,10 @@ fn parse_multi_fields(
             return Err(dense_vector::not_in_multi_fields(sub));
         }
         let sub_full = format!("{full}.{sub}");
+        if let Some(c) = pending.columnar {
+            // a multi-field's own columns and failure handling are not written here yet
+            pending.unsupported(format!("multi-field [{sub_full}] in a [{}] index is not supported yet", c.mode_name));
+        }
         if ty == "completion" {
             out.push(completion::parse(&sub_full, sub, def, true, pending)?);
         } else if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {
@@ -4246,4 +4550,104 @@ mod tests {
         assert_eq!(e.reason, "Failed to parse mapping: Limit of nested fields [100] has been exceeded");
     }
 
+    /// A strictly columnar index's settings as the index gives them.
+    const COLUMNAR: ColumnarDefaults = ColumnarDefaults {
+        mode_name: "columnar",
+        multi_value: true,
+        nullability: true,
+        on_failure: OnFailure::Fail,
+        index_disabled_by_default: true,
+        columnar_id_by_default: true,
+        non_indexed_max_value_length: 1 << 20,
+    };
+
+    fn columnar(v: Value) -> Result<Mapping, MappingError> {
+        let mut m = Mapping::parse_in(&v, &IndexAnalyzers::none(), Some(COLUMNAR))?;
+        m.mode.columnar = Some(COLUMNAR);
+        m.apply_index_defaults();
+        Ok(m)
+    }
+
+    #[test]
+    fn columnar_mappings() {
+        let src = |m: &Mapping| String::from_utf8(crate::mapping_source::mapping_source_bytes(m)).unwrap();
+        // objects are flat, fields are not indexed by default, and the
+        // doc_values sub-parameters show when other than the index's
+        let m = columnar(json!({"properties": {
+            "o": {"properties": {"p": {"properties": {"k": {"type": "keyword", "multi_value": false, "on_failure": "fail"}}}}},
+            "n": {"type": "long", "nullability": false},
+            "@timestamp": {"type": "date"}
+        }}))
+        .unwrap();
+        assert_eq!(
+            src(&m),
+            r#"{"_doc":{"properties":{"@timestamp":{"type":"date"},"n":{"type":"long","nullability":false},"o.p.k":{"type":"keyword","multi_value":false}}}}"#
+        );
+        let k = m.lookup("o.p.k").unwrap();
+        assert!(!k.index && k.doc_values);
+        assert_eq!(
+            k.echo.dv_attrs.effective,
+            Some(ColumnarDocValues { multi_value: false, nullability: true, on_failure: OnFailure::Fail })
+        );
+        // the timestamp is indexed only without a doc values skipper
+        assert!(m.lookup("@timestamp").unwrap().index);
+        // outside a columnar index the sub-parameters are refused
+        let e = Mapping::parse(&json!({"properties": {"k": {"type": "keyword", "nullability": false}}})).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: parameter [nullability] can only be used in columnar index modes");
+        let fails = |v: Value| columnar(v).unwrap_err();
+        let reason = |v: Value| fails(v).reason;
+        assert_eq!(
+            reason(json!({"properties": {"k": {"type": "keyword", "store": true}}})),
+            "Failed to parse mapping: [store] cannot be enabled on field [k] in [columnar] index mode"
+        );
+        assert_eq!(
+            reason(json!({"properties": {"k": {"type": "keyword", "copy_to": "x"}}})),
+            "Failed to parse mapping: [copy_to] is not allowed on field [k] in [columnar] index mode"
+        );
+        assert_eq!(
+            reason(json!({"properties": {"k": {"type": "keyword", "synthetic_source_keep": "arrays"}}})),
+            "Failed to parse mapping: parameter [synthetic_source_keep] is not allowed on field [k] in index using [columnar] index mode"
+        );
+        assert_eq!(
+            reason(json!({"properties": {"o": {"properties": {}, "store_array_source": true}}})),
+            "Failed to parse mapping: parameter [store_array_source] is not allowed on object [o] in index using [columnar] index mode"
+        );
+        assert_eq!(reason(json!({"subobjects": true})), "Failed to parse mapping: subobjects [true] is not supported in columnar mode");
+        assert_eq!(
+            reason(json!({"properties": {"o": {"dynamic": "runtime", "properties": {}}}})),
+            "Failed to parse mapping: dynamic [runtime] is not supported in strict columnar mode"
+        );
+        assert_eq!(
+            reason(json!({"properties": {"k": {"type": "keyword", "multi_value": false, "doc_values": {"nullability": false}}}})),
+            "Failed to parse mapping: parameters [multi_value], [nullability] and [on_failure] cannot be set both at top level and inside [doc_values]"
+        );
+        assert_eq!(
+            reason(json!({"properties": {"k": {"type": "keyword", "doc_values": {}, "multi_value": false}}})),
+            "Failed to parse mapping: parameter [multi_value] cannot be set at top level when [doc_values] is an object"
+        );
+        assert_eq!(
+            reason(json!({"properties": {"k": {"type": "keyword", "doc_values": false, "multi_value": false}}})),
+            "Failed to parse mapping: parameters [multi_value], [nullability], and [on_failure] cannot be set when [doc_values] is disabled"
+        );
+        // build failures: the root may not be disabled, nor runtime fields mapped
+        let e = fails(json!({"enabled": false}));
+        assert_eq!((e.error_type, e.cause_type), ("mapper_parsing_exception", ""));
+        assert_eq!(e.reason, ROOT_DISABLED_IN_COLUMNAR);
+        let e = fails(json!({"runtime": {"r": {"type": "keyword"}}}));
+        assert_eq!(e.reason, "mapping-level runtime fields are not allowed in index using [columnar] index mode");
+        // the field types and features not written here yet
+        for v in [
+            json!({"properties": {"t": {"type": "text"}}}),
+            json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "keyword"}}}}}),
+            json!({"properties": {"n": {"type": "nested"}}}),
+            json!({"properties": {"k": {"type": "keyword", "doc_values": {"multi_value": false}}}}),
+            json!({"properties": {"o": {"dynamic": false, "properties": {"k": {"type": "keyword"}}}}}),
+            json!({"properties": {"o": {"enabled": false}}}),
+        ] {
+            assert_eq!(fails(v).error_type, "feature_not_supported");
+        }
+        // a field without doc values cannot rebuild its source
+        let m = columnar(json!({"properties": {"n": {"type": "long", "doc_values": false}}})).unwrap();
+        assert_eq!(m.first_field_not_reconstructable().as_deref(), Some("n"));
+    }
 }

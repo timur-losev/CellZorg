@@ -212,6 +212,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
+            put_dv_attrs(m, f, &mut put);
             if f.store {
                 put("store", true.into());
             }
@@ -322,6 +323,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
+            put_dv_attrs(m, f, &mut put);
             if f.store {
                 put("store", true.into());
             }
@@ -342,6 +344,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
+            put_dv_attrs(m, f, &mut put);
             if f.store {
                 put("store", true.into());
             }
@@ -359,6 +362,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
+            put_dv_attrs(m, f, &mut put);
             if f.store {
                 put("store", true.into());
             }
@@ -384,6 +388,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
+            put_dv_attrs(m, f, &mut put);
             if f.store {
                 put("store", true.into());
             }
@@ -400,6 +405,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
+            put_dv_attrs(m, f, &mut put);
             put_index(m, f, &mut put);
             if f.store {
                 put("store", true.into());
@@ -420,6 +426,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
+            put_dv_attrs(m, f, &mut put);
             if f.store {
                 put("store", true.into());
             }
@@ -466,6 +473,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
+            put_dv_attrs(m, f, &mut put);
             if fl.depth_limit != crate::mapping::FLATTENED_DEPTH_LIMIT {
                 put("depth_limit", fl.depth_limit.into());
             }
@@ -507,6 +515,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
+            put_dv_attrs(m, f, &mut put);
             put_index(m, f, &mut put);
             if let Some(b) = null_value {
                 put("null_value", (*b).into());
@@ -551,6 +560,23 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
 
 /// Parameter.toXContent of `index`: written when it differs from the
 /// default the index mode gives it (Mapping::default_index).
+/// DocValuesParameter's multi_value, nullability and on_failure: written
+/// (DOC_VALUES_TOP_LEVEL_ATTRIBUTES on) when the doc values are on and the
+/// value was given other than the index's default.
+fn put_dv_attrs(m: &Mapping, f: &FieldMapping, put: &mut impl FnMut(&str, Value)) {
+    let (Some(c), true) = (m.mode.columnar, f.doc_values) else { return };
+    let a = &f.echo.dv_attrs;
+    if let Some(v) = a.multi_value.filter(|v| *v != c.multi_value) {
+        put("multi_value", v.into());
+    }
+    if let Some(v) = a.nullability.filter(|v| *v != c.nullability) {
+        put("nullability", v.into());
+    }
+    if let Some(v) = a.on_failure.filter(|v| *v != c.on_failure) {
+        put("on_failure", v.name().into());
+    }
+}
+
 fn put_index(m: &Mapping, f: &FieldMapping, put: &mut impl FnMut(&str, Value)) {
     if f.index != m.default_index(f) {
         put("index", f.index.into());

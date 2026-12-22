@@ -121,7 +121,7 @@ fn time_setting(value: &str, key: &str, min: (TimeMillis, &str), max: Option<(Ti
 /// Setting.get over ByteSizeValue.parseBytesSizeValue: a parse failure
 /// (ElasticsearchParseException) becomes an IllegalArgumentException with
 /// its message, caused by it.
-fn bytes_setting(value: &str, key: &str) -> Result<ByteSizeValue, EsException> {
+pub(crate) fn bytes_setting(value: &str, key: &str) -> Result<ByteSizeValue, EsException> {
     parse_bytes_size_value(value, key).map_err(|e| {
         if e.error_type == "parse_exception" {
             EsException::illegal_argument(e.reason.clone()).with_cause(e)

@@ -669,7 +669,7 @@ fn validate_composite_template(templates: &Templates, name: &str, t: &Composable
     // DocumentMapper.validate
     let mode = crate::indices::ModeContext::of(&settings);
     let analysis = settings.analyzers(&temporary)?;
-    let composed = compose_mappings(&mappings, &analysis).and_then(|m| match &m {
+    let composed = compose_mappings(&mappings, &analysis, mode.columnar).and_then(|m| match &m {
         Some(m) => {
             crate::indices::check_new_mapping(&mode, settings.source.mode, m)?;
             crate::indices::check_metadata_supported(m)
@@ -856,6 +856,7 @@ impl Raw {
 pub fn compose_mappings(
     sources: &[Vec<u8>],
     analysis: &std::sync::Arc<es_data::analysis::IndexAnalyzers>,
+    columnar: Option<es_data::mapping::ColumnarDefaults>,
 ) -> Result<Option<Mapping>, EsException> {
     let mut merged: Option<Raw> = None;
     for source in sources {
@@ -887,7 +888,7 @@ pub fn compose_mappings(
         Value::Object(m) => Value::Object(m),
         _ => Value::Object(Map::new()),
     };
-    let mut mapping = Mapping::parse_with(&definition, analysis).map_err(mapping_exception)?;
+    let mut mapping = Mapping::parse_in(&definition, analysis, columnar).map_err(mapping_exception)?;
     mapping.merge_dynamic_templates_by_name();
     Ok(Some(mapping))
 }
@@ -1356,7 +1357,7 @@ fn publish_failed(e: crate::engine::BoxErr) -> EsException {
 #[cfg(test)]
 mod tests {
     fn compose_mappings_for_test(sources: &[Vec<u8>]) -> Result<Option<Mapping>, EsException> {
-        compose_mappings(sources, &es_data::analysis::IndexAnalyzers::none())
+        compose_mappings(sources, &es_data::analysis::IndexAnalyzers::none(), None)
     }
 
     use super::*;

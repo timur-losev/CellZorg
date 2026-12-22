@@ -767,7 +767,121 @@ pub fn mode_defaults(
             None => mode.is_columnar(),
         },
         es812_postings: es812_postings(get)?,
+        columnar: columnar_defaults(get)?,
     })
+}
+
+/// IndexSettings.INDEX_DISABLED_BY_DEFAULT (Property.IndexScope,
+/// Property.Final): the `index` default of the mappers that read it, by
+/// default whether the index mode is strictly columnar.
+pub const INDEX_MAPPING_INDEX_DISABLED_BY_DEFAULT: &str = "index.mapping.index_disabled_by_default";
+/// IndexSettings.USE_COLUMNAR_ID_BY_DEFAULT (Property.IndexScope,
+/// Property.Final): the `_id` mapper's default mode, columnar when the
+/// index mode is strictly columnar (indices created on or after
+/// MAPPING_ID_MODE_DEFAULT).
+pub const INDEX_MAPPING_USE_COLUMNAR_ID_BY_DEFAULT: &str = "index.mapping.use_columnar_id_mode_by_default";
+/// FieldMapper.DOC_VALUES_MULTI_VALUE_SETTING, DOC_VALUES_NULLABILITY_SETTING
+/// (booleans, true by default) and DOC_VALUES_ON_FAILURE_SETTING (FAIL or
+/// IGNORE, FAIL by default), all Property.IndexScope, Property.Final: the
+/// defaults of the doc_values sub-parameters of a strictly columnar index.
+pub const INDEX_MAPPING_DOC_VALUES_MULTI_VALUE: &str = "index.mapping.doc_values.multi_value";
+pub const INDEX_MAPPING_DOC_VALUES_NULLABILITY: &str = "index.mapping.doc_values.nullability";
+pub const INDEX_MAPPING_DOC_VALUES_ON_FAILURE: &str = "index.mapping.doc_values.on_failure";
+/// IndexSettings.NON_INDEXED_FIELD_MAX_VALUE_LENGTH_SETTING (Property.IndexScope,
+/// Property.Final): the longest value a field without terms takes in a
+/// strictly columnar index, 1mb by default, between IndexWriter.MAX_TERM_LENGTH
+/// and Integer.MAX_VALUE bytes; only a strictly columnar index takes it.
+pub const INDEX_MAPPING_NON_INDEXED_FIELD_MAX_VALUE_LENGTH: &str = "index.mapping.non_indexed_field.max_value_length";
+/// The strictly columnar modes' mapping settings.
+pub const COLUMNAR_MAPPING_SETTINGS: [&str; 6] = [
+    INDEX_MAPPING_INDEX_DISABLED_BY_DEFAULT,
+    INDEX_MAPPING_USE_COLUMNAR_ID_BY_DEFAULT,
+    INDEX_MAPPING_DOC_VALUES_MULTI_VALUE,
+    INDEX_MAPPING_DOC_VALUES_NULLABILITY,
+    INDEX_MAPPING_DOC_VALUES_ON_FAILURE,
+    INDEX_MAPPING_NON_INDEXED_FIELD_MAX_VALUE_LENGTH,
+];
+/// IndexWriter.MAX_TERM_LENGTH
+const MAX_TERM_LENGTH: i64 = 32766;
+/// NON_INDEXED_FIELD_MAX_VALUE_LENGTH_SETTING's default, 1mb
+const NON_INDEXED_FIELD_MAX_VALUE_LENGTH_DEFAULT: i64 = 1024 * 1024;
+/// IndexVersions.MAPPING_ID_MODE_DEFAULT
+const MAPPING_ID_MODE_DEFAULT: i32 = 9_101_0_00;
+
+/// DocValuesParameter.Values.OnFailure read by Setting.enumSetting.
+fn parse_on_failure(text: &str) -> Result<es_data::mapping::OnFailure, EsException> {
+    use es_data::mapping::OnFailure;
+    parse_enum(
+        text,
+        "org.elasticsearch.index.mapper.FieldMapper.DocValuesParameter.Values.OnFailure",
+        &[("FAIL", OnFailure::Fail), ("IGNORE", OnFailure::Ignore)],
+    )
+}
+
+/// Setting.parseByteSize of NON_INDEXED_FIELD_MAX_VALUE_LENGTH_SETTING.
+fn parse_non_indexed_max_value_length(text: &str) -> Result<i64, EsException> {
+    let key = INDEX_MAPPING_NON_INDEXED_FIELD_MAX_VALUE_LENGTH;
+    let size = crate::translog_settings::bytes_setting(text, key)?.bytes;
+    if size < MAX_TERM_LENGTH {
+        return Err(EsException::illegal_argument(format!("failed to parse value [{text}] for setting [{key}], must be >= [{MAX_TERM_LENGTH}b]")));
+    }
+    if size > i32::MAX as i64 {
+        return Err(EsException::illegal_argument(format!(
+            "failed to parse value [{text}] for setting [{key}], must be <= [{}b]",
+            i32::MAX
+        )));
+    }
+    Ok(size)
+}
+
+/// One of COLUMNAR_MAPPING_SETTINGS read and validated (the max value
+/// length's validator reads the index mode).
+fn validate_columnar_mapping_setting(key: &str, text: &str, mode: IndexMode) -> Result<(), EsException> {
+    match key {
+        INDEX_MAPPING_DOC_VALUES_ON_FAILURE => parse_on_failure(text).map(|_| ()),
+        INDEX_MAPPING_NON_INDEXED_FIELD_MAX_VALUE_LENGTH => {
+            parse_non_indexed_max_value_length(text)?;
+            if !mode.is_strict_columnar() {
+                return Err(EsException::illegal_argument(format!(
+                    "The setting [{key}] is only permitted when [{INDEX_MODE}] is a columnar index mode. Current mode: [{}].",
+                    mode.name()
+                )));
+            }
+            Ok(())
+        }
+        _ => parse_bool_setting(text).map(|_| ()),
+    }
+}
+
+/// What a strictly columnar index's settings give its mappers (None for
+/// another mode): the doc_values sub-parameter defaults
+/// (DocValuesParameter.defaultValues), whether fields are left out of the
+/// index unless they say otherwise, the `_id` mode, the longest value a
+/// field without terms takes.
+pub fn columnar_defaults(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<es_data::mapping::ColumnarDefaults>, EsException> {
+    let mode = settings_index_mode(get);
+    let flag = |key: &str, default: bool| -> Result<bool, EsException> {
+        get(key).map(|t| parse_bool_setting(&t)).transpose().map(|v| v.unwrap_or(default))
+    };
+    // read in every mode (the settings are index scoped), used in the
+    // strictly columnar ones
+    let index_disabled = flag(INDEX_MAPPING_INDEX_DISABLED_BY_DEFAULT, mode.is_strict_columnar())?;
+    let columnar_id = flag(INDEX_MAPPING_USE_COLUMNAR_ID_BY_DEFAULT, mode.is_strict_columnar() && created_version(get) >= MAPPING_ID_MODE_DEFAULT)?;
+    if !mode.is_strict_columnar() {
+        return Ok(None);
+    }
+    Ok(Some(es_data::mapping::ColumnarDefaults {
+        mode_name: mode.name(),
+        multi_value: flag(INDEX_MAPPING_DOC_VALUES_MULTI_VALUE, true)?,
+        nullability: flag(INDEX_MAPPING_DOC_VALUES_NULLABILITY, true)?,
+        on_failure: get(INDEX_MAPPING_DOC_VALUES_ON_FAILURE).map(|t| parse_on_failure(&t)).transpose()?.unwrap_or_default(),
+        index_disabled_by_default: index_disabled,
+        columnar_id_by_default: columnar_id,
+        non_indexed_max_value_length: match get(INDEX_MAPPING_NON_INDEXED_FIELD_MAX_VALUE_LENGTH) {
+            Some(t) => parse_non_indexed_max_value_length(&t)?,
+            None => NON_INDEXED_FIELD_MAX_VALUE_LENGTH_DEFAULT,
+        },
+    }))
 }
 
 /// IndexSettings.SEQ_NO_INDEX_OPTIONS_SETTING (Property.IndexScope,
@@ -1256,8 +1370,8 @@ fn parse_enum<T: Copy>(text: &str, class: &str, values: &[(&str, T)]) -> Result<
 /// IndexSettings.INDEX_MAPPER_SOURCE_MODE_SETTING read and validated for
 /// an index of the standard, lookup or time_series mode (named
 /// `index_mode`), whose supportedSourceModes leave COLUMNAR_STORED out.
-fn parse_source_mode(text: &str, index_mode: &str) -> Result<SourceMode, EsException> {
-    // None: COLUMNAR_STORED, which these index modes refuse
+fn parse_source_mode(text: &str, index_mode: IndexMode) -> Result<SourceMode, EsException> {
+    // None: COLUMNAR_STORED
     let mode = parse_enum(
         text,
         "org.elasticsearch.index.mapper.SourceFieldMapper.Mode",
@@ -1268,10 +1382,21 @@ fn parse_source_mode(text: &str, index_mode: &str) -> Result<SourceMode, EsExcep
             ("COLUMNAR_STORED", None),
         ],
     )?;
+    // the validator: IndexMode.supportedSourceModes
+    let given = mode.map_or("COLUMNAR_STORED", SourceMode::name);
+    let strict = index_mode.is_strict_columnar();
+    let supported = if strict { mode.is_none() || mode == Some(SourceMode::Synthetic) } else { mode.is_some() };
+    if !supported {
+        let values = if strict { "[SYNTHETIC, COLUMNAR_STORED]" } else { "[DISABLED, STORED, SYNTHETIC]" };
+        return Err(EsException::illegal_argument(format!(
+            "unsupported source mode [{given}] for index mode [{}]; supported values: {values}",
+            index_mode.name()
+        )));
+    }
+    // SourceFieldMapper.Mode.COLUMNAR_STORED (the source rebuilt from the
+    // columns and kept whole in _ignored_source) is not written here yet
     mode.ok_or_else(|| {
-        EsException::illegal_argument(format!(
-            "unsupported source mode [COLUMNAR_STORED] for index mode [{index_mode}]; supported values: [DISABLED, STORED, SYNTHETIC]"
-        ))
+        EsException::not_supported(format!("index setting [{INDEX_MAPPING_SOURCE_MODE}] set to [columnar_stored] is not supported yet"))
     })
 }
 
@@ -1313,7 +1438,7 @@ fn default_source_mode(mode: IndexMode) -> SourceMode {
 pub fn source_config(get: &dyn Fn(&str) -> Option<String>) -> Result<SourceConfig, EsException> {
     let index_mode = settings_index_mode(get);
     let mode = get(INDEX_MAPPING_SOURCE_MODE)
-        .map(|t| parse_source_mode(&t, index_mode.name()))
+        .map(|t| parse_source_mode(&t, index_mode))
         .transpose()?
         .unwrap_or(default_source_mode(index_mode));
     let default_keep = if index_mode == IndexMode::Logsdb { SourceKeepMode::Arrays } else { SourceKeepMode::None };
@@ -1398,6 +1523,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_CODEC
             || crate::time_series::SETTINGS.contains(&key.as_str())
             || key == INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS
+            || COLUMNAR_MAPPING_SETTINGS.contains(&key.as_str())
             || MAPPING_LIMIT_SETTINGS.contains(&key.as_str())
             || MAPPING_PARAM_SETTINGS.contains(&key.as_str())
             || METADATA_SETTINGS.contains(&key.as_str())
@@ -1489,21 +1615,38 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_MAPPING_SOURCE_MODE => {
                     let text = raw.as_text().expect("not null");
                     // its validator reads the index mode
-                    parse_source_mode(&text, read_mode()?.name())?;
+                    parse_source_mode(&text, read_mode()?)?;
                     out.source_settings.push((key.clone(), text));
                 }
                 INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP => {
                     let text = raw.as_text().expect("not null");
-                    parse_source_keep(&text)?;
+                    // the validator, with the index mode: the strictly
+                    // columnar modes keep array order in .offsets instead
+                    let mode = read_mode()?;
+                    if parse_source_keep(&text)? != SourceKeepMode::None && mode.is_strict_columnar() {
+                        return Err(EsException::illegal_argument(format!(
+                            "[{INDEX_MAPPING_SYNTHETIC_SOURCE_KEEP}] is not allowed in index using [{}] index mode",
+                            mode.name()
+                        )));
+                    }
                     out.source_settings.push((key.clone(), text));
                 }
                 INDEX_RECOVERY_USE_SYNTHETIC_SOURCE => {
                     let text = raw.as_text().expect("not null");
-                    // its validator reads the source mode again
-                    if parse_bool_setting(&text)? {
-                        let index_mode = read_mode()?;
+                    // its validator reads the index mode and the source mode
+                    let index_mode = read_mode()?;
+                    if !parse_bool_setting(&text)? {
+                        // a strictly columnar mode requires synthetic recovery
+                        // source (the mode printed by name())
+                        if index_mode.is_strict_columnar() {
+                            return Err(EsException::illegal_argument(format!(
+                                "The setting [{INDEX_RECOVERY_USE_SYNTHETIC_SOURCE}] must not be false when [{INDEX_MODE}] is set to [{}].",
+                                index_mode.name().to_uppercase()
+                            )));
+                        }
+                    } else if default_source_mode(index_mode) != SourceMode::Synthetic {
                         let mode = match settings.get(INDEX_MAPPING_SOURCE_MODE).and_then(SettingRaw::as_text) {
-                            Some(t) => parse_source_mode(&t, index_mode.name())?,
+                            Some(t) => parse_source_mode(&t, index_mode)?,
                             None => default_source_mode(index_mode),
                         };
                         if mode != SourceMode::Synthetic {
@@ -1540,7 +1683,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                             "index with [lookup] mode must have [index.number_of_shards] set to 1 or unset; provided {shards}"
                         )));
                     }
-                    if matches!(mode, IndexMode::Standard | IndexMode::Lookup | IndexMode::TimeSeries | IndexMode::Logsdb) {
+                    if mode != IndexMode::VectordbColumnar {
                         crate::time_series::validate_mode_settings(mode, settings, partition)?;
                     }
                     out.mode = Some(text);
@@ -1574,6 +1717,10 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 }
                 INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS => {
                     parse_bool_setting(&raw.as_text().expect("not null"))?;
+                    out.mode_settings.push((key.clone(), raw.clone()));
+                }
+                k if COLUMNAR_MAPPING_SETTINGS.contains(&k) => {
+                    validate_columnar_mapping_setting(k, &raw.as_text().expect("not null"), read_mode()?)?;
                     out.mode_settings.push((key.clone(), raw.clone()));
                 }
                 k if is_search_limit(k) => {
@@ -1646,11 +1793,12 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     }
     // standard and lookup behave alike here (IndexModeSettingsProvider
     // gives a lookup index the one shard it may have); time_series and
-    // logsdb change the mapping, the codec, the sort and the source; the
-    // strictly columnar and vectordb modes are not taken yet
+    // logsdb change the mapping, the codec, the sort and the source, the
+    // strictly columnar modes their mappers too; vectordb_columnar is not
+    // taken yet
     if let Some(text) = &out.mode {
         let mode = parse_index_mode(text)?;
-        if !matches!(mode, IndexMode::Standard | IndexMode::Lookup | IndexMode::TimeSeries | IndexMode::Logsdb) {
+        if mode == IndexMode::VectordbColumnar {
             return Err(EsException::not_supported(format!(
                 "index setting [{INDEX_MODE}] set to [{}] is not supported yet",
                 mode.name()
@@ -1903,7 +2051,15 @@ mod tests {
         let e = validate_create_settings(&flat(&[("mode", "logsdb"), ("routing_path", "foo"), ("logsdb.route_on_sort_fields", "true")]))
             .unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
-        let e = validate_create_settings(&flat(&[("mode", "columnar")])).unwrap_err();
+        // the strictly columnar modes: synthetic source keeping nothing,
+        // their own mapping settings; vectordb_columnar is not taken yet
+        let ok = validate_create_settings(&flat(&[("mode", "columnar"), ("mapping.doc_values.on_failure", "ignore")])).unwrap();
+        assert_eq!((ok.source.mode, ok.source.keep), (SourceMode::Synthetic, SourceKeepMode::None));
+        let e = validate_create_settings(&flat(&[("mode", "columnar"), ("mapping.synthetic_source_keep", "arrays")])).unwrap_err();
+        assert_eq!(e.reason, "[index.mapping.synthetic_source_keep] is not allowed in index using [columnar] index mode");
+        let e = validate_create_settings(&flat(&[("mode", "columnar"), ("routing_path", "foo")])).unwrap_err();
+        assert_eq!(e.reason, "[index.routing_path] requires [index.mode=time_series]");
+        let e = validate_create_settings(&flat(&[("mode", "vectordb_columnar")])).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
         // the standard mode's validator, with or without index.mode
         for pairs in [&[("routing_path", "foo")][..], &[("routing_path", "foo"), ("mode", "standard")][..]] {

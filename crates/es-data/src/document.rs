@@ -877,6 +877,14 @@ pub fn parse_request_document(
     seq: &SeqNos,
     request: &RequestTemplates,
 ) -> Result<ParsedDocument, DocError> {
+    if let Some(c) = mapping.mode.columnar {
+        // the columns of a strictly columnar index (ColumNAR payloads, array
+        // offsets, failure columns, the columnar _id) are not written yet
+        return Err(DocError::new(
+            "feature_not_supported",
+            format!("indexing documents into an index in the [{}] index mode is not supported yet", c.mode_name),
+        ));
+    }
     if source.is_empty() {
         return Err(DocError::new("document_parsing_exception", "failed to parse, document is empty"));
     }

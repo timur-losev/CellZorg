@@ -53,7 +53,8 @@ use core_codec_lucene::java_hash::hash_map_order;
 use crate::mapping::dense_vector::{self, Invalid};
 use crate::mapping::Dynamic;
 use crate::mapping::{
-    FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, MappingError, ObjectMapping, NESTED_FIELDS_LIMIT,
+    ColumnarDocValues, FieldMapping, IndexOptionsParam, LeafKind, Mapper, Mapping, MappingError, ObjectMapping,
+    NESTED_FIELDS_LIMIT,
 };
 
 /// A mapping update Elasticsearch refuses.
@@ -123,9 +124,37 @@ impl Param {
 /// DocValuesParameter's value as its conflict serializer (the
 /// DocValuesParameter.Values record's toString) prints it; the columnar
 /// sub-parameters can only hold their defaults outside columnar modes.
-fn doc_values_record(enabled: bool, high_cardinality: bool) -> String {
+fn doc_values_record(enabled: bool, high_cardinality: bool, dv: ColumnarDocValues) -> String {
     let cardinality = if high_cardinality { "high" } else { "low" };
-    format!("Values[enabled={enabled}, cardinality={cardinality}, multiValue=true, nullability=true, onFailure=fail]")
+    format!(
+        "Values[enabled={enabled}, cardinality={cardinality}, multiValue={}, nullability={}, onFailure={}]",
+        dv.multi_value,
+        dv.nullability,
+        dv.on_failure.name()
+    )
+}
+
+/// DocValuesParameter and its sub-parameters (multi_value, nullability,
+/// on_failure, not updateable) in a field's parameters: its merge
+/// validator compares only `enabled` and the cardinality; a disabled
+/// value holds the sub-parameters' defaults (Values.DISABLED_LOW_CARDINALITY).
+fn doc_values_params(f: &FieldMapping, high_cardinality: bool) -> [Param; 4] {
+    let dv = match (f.doc_values, f.echo.dv_attrs.effective) {
+        (true, Some(dv)) => dv,
+        _ => ColumnarDocValues::DEFAULT,
+    };
+    // a disabled value is the low one (unless the default is disabled)
+    let high = high_cardinality && (f.doc_values || f.echo.dv_attrs.effective.is_none());
+    let shown = doc_values_record(f.doc_values, high, dv);
+    let key = format!("{}/{high}", f.doc_values);
+    // the sub-parameters keep their own values when the doc values are off
+    let own = f.echo.dv_attrs.effective.unwrap_or(ColumnarDocValues::DEFAULT);
+    [
+        Param { name: "doc_values", rule: Rule::Equal, key, shown },
+        Param::flag("multi_value", Rule::Equal, own.multi_value),
+        Param::flag("nullability", Rule::Equal, own.nullability),
+        Param::new("on_failure", Rule::Equal, own.on_failure.name()),
+    ]
 }
 
 fn index_options_name(io: IndexOptionsParam) -> &'static str {
@@ -144,11 +173,12 @@ fn params(f: &FieldMapping) -> Vec<Param> {
     let e = &f.echo;
     let index = Param::flag("index", Equal, f.index);
     let store = Param::flag("store", Equal, f.store);
-    let doc_values = |high| Param::new("doc_values", Equal, doc_values_record(f.doc_values, high));
+    // the cardinality outside the strictly columnar modes (completed below)
+    let doc_values = |high: bool| Param::new("doc_values", Equal, format!("cardinality:{high}"));
     // TimeSeriesParams: neither is updateable
     let dimension = Param::flag("time_series_dimension", Equal, f.time_series_dimension);
     let metric = Param::nullable("time_series_metric", f.time_series_metric.map(str::to_string));
-    match &f.kind {
+    let mut list = match &f.kind {
         LeafKind::Keyword { null_value, norms, index_options, normalizer, skip_original_value, .. } => vec![
             index,
             doc_values(false),
@@ -296,7 +326,16 @@ fn params(f: &FieldMapping) -> Vec<Param> {
                 },
             ),
         ],
+    };
+    // the doc_values sub-parameters follow it in every builder that has them
+    if let Some(i) = list.iter().position(|p| p.key.starts_with("cardinality:")) {
+        let columnar_high = f.echo.dv_attrs.effective.is_some()
+            && matches!(f.kind, LeafKind::Keyword { .. } | LeafKind::Ip { .. } | LeafKind::Binary | LeafKind::Text { .. });
+        let [dv, mv, nl, of] = doc_values_params(f, list[i].key == "cardinality:true" || columnar_high);
+        list[i] = dv;
+        list.splice(i + 1..i + 1, [mv, nl, of]);
     }
+    list
 }
 
 /// NewFieldsBudget.Throwing: what the merge may still add, the limit its
@@ -475,6 +514,10 @@ fn merge_object(
     inherited: Dynamic,
     budget: &mut Budget,
 ) -> Result<(), MergeError> {
+    // RootObjectMapper.Builder.merge in a strictly columnar index
+    if path == "_doc" && existing.columnar && incoming.explicit_enabled && !incoming.enabled {
+        return Err(MergeError::MapperParsing(crate::mapping::ROOT_DISABLED_IN_COLUMNAR.into()));
+    }
     // ObjectMapper.Builder.mergeWith and NestedObjectMapper.Builder.merge:
     // nested meets nested only, and its includes may not change (the
     // incoming builder's values, before Builder.build adjusts them)

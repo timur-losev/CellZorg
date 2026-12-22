@@ -1875,7 +1875,7 @@ impl IndicesService {
         // (a logsdb index adds no host.name: the private
         // index.logsdb.add_host_name_field is never set here)
         let parsed = match (templated, &req.mapping) {
-            _ if time_series || mode.mode == crate::settings::IndexMode::Logsdb => {
+            _ if time_series || mode.mode.logsdb_like() => {
                 let temporality = if time_series { mode.temporality.as_deref() } else { None };
                 let mut sources = vec![crate::time_series::default_mapping(temporality)];
                 if templated {
@@ -1883,11 +1883,11 @@ impl IndicesService {
                 } else if let Some(def) = &req.mapping {
                     sources.push(serde_json::to_vec(def).expect("a JSON value always serializes"));
                 }
-                compose_mappings(&sources, &analysis)?
+                compose_mappings(&sources, &analysis, mode.columnar)?
             }
-            (true, _) => compose_mappings(&creation.mapping_sources(req.mapping.as_ref())?, &analysis)?,
+            (true, _) => compose_mappings(&creation.mapping_sources(req.mapping.as_ref())?, &analysis, mode.columnar)?,
             (false, Some(def)) => {
-                let mut m = Mapping::parse_with(def, &analysis).map_err(mapping_exception)?;
+                let mut m = Mapping::parse_in(def, &analysis, mode.columnar).map_err(mapping_exception)?;
                 m.merge_dynamic_templates_by_name();
                 Some(m)
             }
@@ -1898,7 +1898,7 @@ impl IndicesService {
                 let bytes = mapping_source_bytes(&m);
                 (m, Some(bytes))
             }
-            None => (Mapping::parse_with(&serde_json::json!({}), &analysis).map_err(mapping_exception)?, None),
+            None => (Mapping::parse_in(&serde_json::json!({}), &analysis, mode.columnar).map_err(mapping_exception)?, None),
         };
         let mut mapping = mapping;
         mapping.source = settings.source;
@@ -2931,6 +2931,10 @@ fn check_merged_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), E
     let time_series = crate::settings::settings_index_mode(&get) == crate::settings::IndexMode::TimeSeries;
     check_metadata_field_names(mapping, time_series)?;
     check_field_mappers(mapping)?;
+    let index_mode = crate::settings::settings_index_mode(&get);
+    if index_mode.is_strict_columnar() {
+        check_columnar_mapping(index_mode.name(), mapping)?;
+    }
     if !time_series {
         return Ok(());
     }
@@ -2955,6 +2959,8 @@ pub(crate) struct ModeContext {
     pub temporality: Option<String>,
     /// index.routing_path
     pub routing_paths: Vec<String>,
+    /// what a strictly columnar index mode changes in the mappers
+    pub columnar: Option<es_data::mapping::ColumnarDefaults>,
 }
 
 impl ModeContext {
@@ -2968,6 +2974,8 @@ impl ModeContext {
             mode: crate::settings::settings_index_mode(&get),
             temporality: get(crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD),
             routing_paths: crate::time_series::routing_paths(given(crate::settings::INDEX_ROUTING_PATH)),
+            // the settings were validated with the index's (validate_create_settings)
+            columnar: crate::settings::columnar_defaults(&get).ok().flatten(),
         }
     }
 
@@ -2988,11 +2996,26 @@ pub(crate) fn check_new_mapping(
     crate::time_series::check_source_params(mapping.metadata.source.as_ref(), mode.mode, source_mode)?;
     check_metadata_field_names(mapping, mode.time_series())?;
     check_field_mappers(mapping)?;
+    if let Some(c) = mode.columnar {
+        check_columnar_mapping(c.mode_name, mapping)?;
+    }
     if mode.time_series() {
         crate::time_series::validate_mapping(mapping, mode.temporality.as_deref())?;
         crate::time_series::validate_routing_paths(mapping, &mode.routing_paths)?;
     }
     Ok(())
+}
+
+/// The strictly columnar modes' IndexMode.validateMapping after the runtime
+/// fields (refused as the mapping builds): every field's _source rebuilt
+/// from its doc values.
+fn check_columnar_mapping(mode_name: &str, mapping: &Mapping) -> Result<(), EsException> {
+    match mapping.first_field_not_reconstructable() {
+        Some(field) => Err(EsException::illegal_argument(format!(
+            "field [{field}] cannot reconstruct _source from doc values; every field must be reconstructable from doc values in index using [{mode_name}] index mode"
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The metadata mapper parameters this node does not honour yet: a
@@ -3090,7 +3113,10 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
     };
     let analysis = crate::settings::index_analyzers(&meta.settings, &meta.name)
         .map_err(|e| format!("index [{}] analysis: {}", meta.name, e.reason))?;
-    let mut mapping = Mapping::parse_with(&v, &analysis).map_err(|e| format!("index [{}] mapping: {}", meta.name, e.reason))?;
+    let columnar = crate::settings::columnar_defaults(&|k| meta.setting(k).map(str::to_string))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    let mut mapping =
+        Mapping::parse_in(&v, &analysis, columnar).map_err(|e| format!("index [{}] mapping: {}", meta.name, e.reason))?;
     mapping.source = crate::settings::source_config(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.doc_values_skipper = crate::settings::doc_values_skipper(&|k| meta.setting(k).map(str::to_string))
