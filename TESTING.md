@@ -265,6 +265,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-21 | restoring the global state of snapshots (df6fc9c) | 1808 (69.7%): no regressions, no new passes (no YAML test restores a global state); snapshots-global.json 26 of 26 |
 | 2026-12-21 | the cluster reroute API (345ab6d) | 1814 (69.9%): no regressions, 6 new passes (cluster.reroute/10_basic, 11_explain and 20_deprecated_response_filtering: reroutes with and without commands, explained, the ignored metric parameter); reroute.json 99 of 99 |
 | 2026-12-22 | the desired balance API (96136c4) | 1825 (70.3%): no regressions, 11 new passes (cluster.desired_balance/10_basic: the stats, the cluster balance stats with node weights, the routing table, the cluster info, the reset); desired-balance.json 19 of 19 |
+| 2026-12-22 | the rescore section (2f8a4a8) | 1826 (70.4%): no regressions, 1 new pass (search/30_limits/Rescore window limits); rescore.json 120 of 120 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
