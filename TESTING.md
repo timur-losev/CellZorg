@@ -269,6 +269,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | the shard request cache (cac6f24) | 1826 (70.4%): no regressions, no new passes (the suite checks no request cache figures); request-cache.json 76 of 76 |
 | 2026-12-22 | _cat/nodes and the task manager (9f186bb) | 1835 (70.7%): no regressions, 9 new passes (cat.nodes 3, cat.tasks 2, tasks.list 2, tasks.get, tasks.cancel); cat-nodes.json 39 of 39, tasks.json 102 of 102 |
 | 2026-12-22 | thread pools (cd455ea) | 1837 (70.8%): no regressions, 2 new passes (cat.thread_pool, nodes.info thread_pool metric); thread-pool.json 31 of 31 |
+| 2026-12-22 | circuit breakers (8baef62) | 1840 (70.9%): no regressions, 3 new passes (cat.circuit_breaker 2, msearch/50_circuit_breaker); circuit-breaker.json 62 of 62 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
