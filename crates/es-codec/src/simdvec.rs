@@ -261,20 +261,25 @@ pub struct CorrectionParams {
     pub query_bit_scale: f32,
     pub index_bit_scale: f32,
     pub centroid_dp: f32,
+    /// readComponentSumAsInt: the records end with a 4-byte component sum
+    /// (scalar-quantized vectors), else a 2-byte unsigned one (binarized)
+    pub component_sum_as_int: bool,
 }
 
-/// bbq_read_corrections (the component sum read as an int)
-fn read_corrections(record: &[u8], vector_bytes: usize) -> (f32, f32, f32, i32) {
+/// bbq_read_corrections: three floats, then the component sum as an int
+/// or as an unsigned short
+fn read_corrections(record: &[u8], vector_bytes: usize, as_int: bool) -> (f32, f32, f32, i32) {
     let word = |i: usize| {
         let at = vector_bytes + 4 * i;
         [record[at], record[at + 1], record[at + 2], record[at + 3]]
     };
-    (
-        f32::from_le_bytes(word(0)),
-        f32::from_le_bytes(word(1)),
-        f32::from_le_bytes(word(2)),
-        i32::from_le_bytes(word(3)),
-    )
+    let sum = if as_int {
+        i32::from_le_bytes(word(3))
+    } else {
+        let at = vector_bytes + 12;
+        i32::from(u16::from_le_bytes([record[at], record[at + 1]]))
+    };
+    (f32::from_le_bytes(word(0)), f32::from_le_bytes(word(1)), f32::from_le_bytes(word(2)), sum)
 }
 
 /// _mm_rcp_ps / _mm256_rcp_ps, lane by lane: this CPU's approximate
@@ -338,13 +343,14 @@ fn base_correction(p: &CorrectionParams, lower: f32, upper: f32, target_sum: i32
 /// One vector's score by the library's scalar corrections (the vectors
 /// left over after the groups of eight).
 fn scalar_correction(p: &CorrectionParams, record: &[u8], vector_bytes: usize, qc_dist: f32) -> f32 {
-    let (lower, upper, additional, target_sum) = read_corrections(record, vector_bytes);
+    let (lower, upper, additional, target_sum) = read_corrections(record, vector_bytes, p.component_sum_as_int);
     let score = base_correction(p, lower, upper, target_sum, qc_dist);
     let q_ac = p.query.additional_correction;
     match p.similarity {
-        // euclidean_correction
+        // euclidean_correction, clang fusing the subtraction with the
+        // product (fnmadd)
         0 => {
-            let final_score = q_ac + additional - 2.0 * score;
+            let final_score = (-2.0f32).mul_add(score, q_ac + additional);
             1.0 / (1.0 + final_score.max(0.0))
         }
         // maximum_inner_product_correction
@@ -385,8 +391,8 @@ fn base_corrections_8(p: &CorrectionParams, ax: &Reg, ui: &Reg, target_sum: &[i3
     out
 }
 
-/// bbq_apply_corrections_{euclidean,maximum_inner_product,dot_product}_bulk
-/// with 4-byte component sums: `scores` holds each record's integer dot
+/// bbq_apply_corrections_{euclidean,maximum_inner_product,dot_product}_bulk:
+/// `scores` holds each record's integer dot
 /// product on entry and its score on return; returns the highest score.
 pub fn apply_corrections_bulk(p: &CorrectionParams, records: &[&[u8]], vector_bytes: usize, scores: &mut [f32]) -> f32 {
     let mut max_score = f32::NEG_INFINITY;
@@ -399,7 +405,7 @@ pub fn apply_corrections_bulk(p: &CorrectionParams, records: &[&[u8]], vector_by
         let mut ac = [0f32; LANES];
         let mut tcs = [0i32; LANES];
         for j in 0..LANES {
-            let (l, u, a, t) = read_corrections(records[i + j], vector_bytes);
+            let (l, u, a, t) = read_corrections(records[i + j], vector_bytes, p.component_sum_as_int);
             (li[j], ui[j], ac[j], tcs[j]) = (l, u, a, t);
         }
         let mut qc = [0f32; LANES];
@@ -515,6 +521,7 @@ mod tests {
                 query_bit_scale: 1.0 / 127.0,
                 index_bit_scale: 1.0 / 127.0,
                 centroid_dp: 0.125,
+                component_sum_as_int: true,
             };
             let raw: Vec<f32> = (0..11).map(|i| 4000.0 + i as f32 * 13.0).collect();
             let mut scores = raw.clone();

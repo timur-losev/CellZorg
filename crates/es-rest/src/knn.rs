@@ -62,7 +62,8 @@
 //
 // A segment is scored on the vectors of the format it was written with:
 // the raw vectors of the flat and hnsw formats, the quantized vectors of
-// the int8 and int4 ones (es_codec::knn_scorer::QuantizedScorer).
+// the int8 and int4 ones (es_codec::knn_scorer::QuantizedScorer), the
+// binarized vectors of the bbq ones (es_codec::bbq_vectors::BinarizedScorer).
 //
 // A vector inside nested objects is searched among the nested documents
 // and diversified by a parent level: the root documents, or the nearest
@@ -92,8 +93,8 @@
 // the post-filter's retry seeded with earlier results, and the adaptive
 // early termination of indices created by 9.x (PatienceCollectorManager).
 //
-// Not served, each an explicit error: the bbq index types and bfloat16
-// vectors (they score other vectors), a rescored search whose filter is
+// Not served, each an explicit error: bfloat16 vectors (they score other
+// vectors), a rescored search whose filter is
 // applied after the search (PostFilterKnnQuery), a graph search of a
 // vector inside nested objects, graphs of quantized fields, an
 // approximate search over a segment written with a flat index type, a
@@ -119,6 +120,7 @@ use core_codec_lucene::search::{matching_docs_with_deleted, scorer_costs, Query}
 use core_codec_lucene::vectors::knn_field_format;
 use es_codec::flat_vectors::{raw_search_vectors, search_vectors, SearchVectors, FLAT_FORMAT_NAME};
 use es_codec::knn_scorer::{similarity_threshold, QuantizedScorer, QueryVector, VectorScorer};
+use es_codec::bbq_vectors::{BinarizedScorer, BQ_FORMAT_NAME};
 use es_codec::quantized_vectors::SQ_FORMAT_NAME;
 use es_data::json::{JVal, Node as JNode};
 use core_codec_lucene::vector_util::{self, Reduction};
@@ -907,6 +909,8 @@ pub(crate) fn translate(
         Some(IndexType::Hnsw) => (true, false),
         Some(IndexType::Int8Flat | IndexType::Int4Flat) => (false, true),
         Some(IndexType::Int8Hnsw | IndexType::Int4Hnsw) => (true, true),
+        Some(IndexType::BbqFlat) => (false, true),
+        Some(IndexType::BbqHnsw) => (true, true),
         None if matches!(element, ElementType::Byte | ElementType::Bit | ElementType::Bfloat16) => (true, false),
         other => {
             let what = other.map_or("the default vectors format".to_string(), |t| format!("the [{}] index type", t.name()));
@@ -1023,7 +1027,7 @@ fn translate_dense_vector(
         // the field's index types this node searches
         match dv.index_options.as_ref().map(|io| io.ty) {
             Some(IndexType::Flat | IndexType::Hnsw | IndexType::Int8Flat | IndexType::Int4Flat)
-            | Some(IndexType::Int8Hnsw | IndexType::Int4Hnsw) => {}
+            | Some(IndexType::Int8Hnsw | IndexType::Int4Hnsw | IndexType::BbqFlat | IndexType::BbqHnsw) => {}
             None if matches!(element, ElementType::Byte | ElementType::Bit | ElementType::Bfloat16) => {}
             other => {
                 let what = other.map_or("the default vectors format".to_string(), |t| format!("the [{}] index type", t.name()));
@@ -1199,12 +1203,12 @@ fn read_error(e: impl std::fmt::Display) -> EsException {
 }
 
 /// The segment's vectors of the field as the search scores them: the raw
-/// formats score the raw vectors, the scalar-quantized ones the quantized.
+/// formats score the raw vectors, the quantized ones the quantized.
 /// None: the leaf holds no vectors of the field.
 fn leaf_vectors(plan: &FieldPlan, leaf: &core_codec_lucene::reader::Leaf) -> Result<Option<SearchVectors>, EsException> {
     let Some(info) = leaf.seg.field(&plan.field) else { return Ok(None) };
     let Some((format, _)) = knn_field_format(info) else { return Ok(None) };
-    if plan.hnsw && (format == FLAT_FORMAT_NAME || format == SQ_FORMAT_NAME) {
+    if plan.hnsw && (format == FLAT_FORMAT_NAME || format == SQ_FORMAT_NAME || format == BQ_FORMAT_NAME) {
         return Err(EsException::not_supported(format!(
             "an approximate knn search of field [{}] over a segment written with a flat index type is not supported yet",
             plan.field
@@ -1219,6 +1223,7 @@ fn leaf_vectors(plan: &FieldPlan, leaf: &core_codec_lucene::reader::Leaf) -> Res
             Err(EsException::not_supported(format!("a knn search over {what} is not supported yet")))
         }
         SearchVectors::Quantized { vectors, .. } if vectors.docs.is_empty() => Ok(None),
+        SearchVectors::Binarized(vectors) if vectors.docs.is_empty() => Ok(None),
         search => Ok(Some(search)),
     }
 }
@@ -1265,6 +1270,12 @@ fn leaf_scorer<'a>(
                 return Err(EsException::internal(format!("field [{}] holds quantized vectors of a byte field", plan.field)));
             };
             (Box::new(QuantizedScorer::new(vectors, *encoding, query).map_err(read_error)?), &vectors.docs)
+        }
+        SearchVectors::Binarized(vectors) => {
+            let QueryVector::Float(query) = &plan.query else {
+                return Err(EsException::internal(format!("field [{}] holds binarized vectors of a byte field", plan.field)));
+            };
+            (Box::new(BinarizedScorer::new(vectors, query).map_err(read_error)?), &vectors.docs)
         }
         SearchVectors::NotSupported(_) => unreachable!("refused by leaf_vectors"),
     })
@@ -1816,6 +1827,7 @@ fn hnsw_matches(plan: &FieldPlan, reader: &mut IndexReader) -> Result<Vec<LeafHi
     let total_vectors: usize = vectors.iter().flatten().map(|v| match v {
         SearchVectors::Raw { vectors, .. } => vectors.docs.len(),
         SearchVectors::Quantized { vectors, .. } => vectors.docs.len(),
+        SearchVectors::Binarized(vectors) => vectors.docs.len(),
         SearchVectors::NotSupported(_) => 0,
     }).sum();
     let filter_cost: u64 = filter_costs.iter().sum();
@@ -1902,6 +1914,7 @@ fn hnsw_matches(plan: &FieldPlan, reader: &mut IndexReader) -> Result<Vec<LeafHi
                     let docs: &[i32] = match v {
                         Some(SearchVectors::Raw { vectors, .. }) => &vectors.docs,
                         Some(SearchVectors::Quantized { vectors, .. }) => &vectors.docs,
+                        Some(SearchVectors::Binarized(vectors)) => &vectors.docs,
                         _ => &[],
                     };
                     docs.iter().copied().filter(|d| excluded[li].binary_search(d).is_err()).collect()

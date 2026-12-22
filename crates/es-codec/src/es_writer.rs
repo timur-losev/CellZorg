@@ -616,6 +616,26 @@ fn write_segment(
                 // product, euclidean and inner product functions here
                 built.unwrap_or_else(|e| panic!("quantized vectors of field {}: {e}", f.name))
             }
+            crate::bbq_vectors::BQ_FORMAT_NAME | crate::bbq_vectors::HNSW_BQ_FORMAT_NAME => {
+                let direct_io = option("direct_io") == Some("true");
+                // a merge binarizes against mergeAndRecalculateCentroids' centroid
+                let merged_centroid =
+                    f.centroid_merge.as_ref().map(|st| scalar_quantized::merged_centroid(st, schema.dims as usize));
+                let centroid = merged_centroid.as_deref();
+                let built = if schema.format == crate::bbq_vectors::BQ_FORMAT_NAME {
+                    crate::bbq_vectors::build_bq_format_files(
+                        seg_id, &suffix, &field, raw, direct_io, on_disk_merge, max_doc, centroid,
+                    )
+                } else {
+                    let m = option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn");
+                    crate::bbq_vectors::build_hnsw_bq_format_files(
+                        seg_id, &suffix, &field, raw, direct_io, on_disk_merge, m, max_doc, centroid,
+                    )
+                };
+                // the mapping admits only float vectors under the dot
+                // product, euclidean and inner product functions here
+                built.unwrap_or_else(|e| panic!("binarized vectors of field {}: {e}", f.name))
+            }
             other => panic!("vector format {other} is not written by this codec"),
         };
         for (ext, bytes) in format_files {

@@ -3367,6 +3367,7 @@ fn index_knn_vector(ctx: &mut Ctx, f: &FieldMapping, dv: &DenseVector, dims: i32
 /// format too: PerFieldKnnVectorsFormat asks the codec per field).
 pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Result<VectorSchema, DocError> {
     use es_codec::hnsw_vectors::{resolve_threshold, HNSW_FORMAT_NAME, HNSW_GRAPH_THRESHOLD};
+    use es_codec::bbq_vectors::{BBQ_HNSW_GRAPH_THRESHOLD, BQ_FORMAT_NAME, HNSW_BQ_FORMAT_NAME};
     use es_codec::quantized_vectors::{HNSW_SQ_FORMAT_NAME, SQ_FORMAT_NAME};
     let element = dv.element_type;
     let io = dv.index_options.as_ref();
@@ -3386,6 +3387,14 @@ pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Resul
         Some((IndexType::Int4Hnsw, io)) if float => (HNSW_SQ_FORMAT_NAME, threshold(io), Some((4, io.on_disk_rescore))),
         Some((IndexType::Int8Flat, _)) if float => (SQ_FORMAT_NAME, None, Some((7, false))),
         Some((IndexType::Int4Flat, _)) if float => (SQ_FORMAT_NAME, None, Some((4, false))),
+        // ES93HnswBinaryQuantizedVectorsFormat resolves the threshold
+        // against its own default; one bit per dimension
+        Some((IndexType::BbqHnsw, io)) if float => (
+            HNSW_BQ_FORMAT_NAME,
+            Some((io.m, io.ef_construction, resolve_threshold(io.flat_index_threshold, BBQ_HNSW_GRAPH_THRESHOLD))),
+            Some((1, io.on_disk_rescore)),
+        ),
+        Some((IndexType::BbqFlat, _)) if float => (BQ_FORMAT_NAME, None, Some((1, false))),
         // DEFAULT_MAX_CONN, DEFAULT_BEAM_WIDTH, the default threshold
         None if matches!(element, ElementType::Byte | ElementType::Bit | ElementType::Bfloat16) => {
             (HNSW_FORMAT_NAME, Some((16, 100, HNSW_GRAPH_THRESHOLD)), None)
@@ -3419,7 +3428,10 @@ pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Resul
         format_options.push(("graph_threshold".to_string(), threshold.to_string()));
     }
     if let Some((bits, direct_io)) = quantized {
-        format_options.push(("bits".to_string(), bits.to_string()));
+        // the binarized formats have a single bit count
+        if bits > 1 {
+            format_options.push(("bits".to_string(), bits.to_string()));
+        }
         if direct_io {
             format_options.push(("direct_io".to_string(), "true".to_string()));
         }

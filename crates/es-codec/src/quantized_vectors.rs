@@ -50,6 +50,9 @@ pub fn centroid_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option
     let Some((format, suffix)) = knn_field_format(info) else {
         return Ok(None);
     };
+    if format == crate::bbq_vectors::BQ_FORMAT_NAME {
+        return crate::bbq_vectors::merge_centroid(seg, info);
+    }
     if format != SQ_FORMAT_NAME {
         return Ok(None);
     }

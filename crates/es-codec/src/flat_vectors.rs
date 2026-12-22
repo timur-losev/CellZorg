@@ -36,6 +36,7 @@ use core_codec_lucene::vectors::{build_flat_vectors, knn_field_format, read_flat
 use core_codec_lucene::scalar_quantized::{self, read_scalar_quantized, QuantizedVectors, ScalarEncoding};
 
 use crate::bfloat16_vectors::{build_bfloat16_vectors, read_bfloat16_vectors, RAW_BFLOAT16_FORMAT};
+use crate::bbq_vectors::{BinarizedVectors, BQ_FORMAT_NAME, HNSW_BQ_FORMAT_NAME};
 use crate::quantized_vectors::{HNSW_SQ_FORMAT_NAME, SQ_FORMAT_NAME};
 
 /// ES93FlatVectorFormat.NAME: the PerFieldKnnVectorsFormat name.
@@ -130,15 +131,22 @@ pub fn read_flat_format(
 }
 
 /// The search reader's vectors resolver: the raw vectors of a field the
-/// flat format wrote, or the HNSW or scalar-quantized formats (whose
+/// flat format wrote, or the HNSW, scalar-quantized or binarized formats (whose
 /// readers read raw vectors through the same generic flat format, under
 /// the same suffix); None for a field of another format.
 pub fn knn_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<FlatVectors>, BoxErr> {
     let Some((format, suffix)) = knn_field_format(info) else {
         return Ok(None);
     };
-    if ![FLAT_FORMAT_NAME, crate::hnsw_vectors::HNSW_FORMAT_NAME, crate::quantized_vectors::SQ_FORMAT_NAME, crate::quantized_vectors::HNSW_SQ_FORMAT_NAME]
-        .contains(&format)
+    if ![
+        FLAT_FORMAT_NAME,
+        crate::hnsw_vectors::HNSW_FORMAT_NAME,
+        SQ_FORMAT_NAME,
+        HNSW_SQ_FORMAT_NAME,
+        BQ_FORMAT_NAME,
+        HNSW_BQ_FORMAT_NAME,
+    ]
+    .contains(&format)
     {
         return Ok(None);
     }
@@ -154,6 +162,8 @@ pub enum SearchVectors {
     Raw { raw_format: String, vectors: FlatVectors, graph: Option<ReadHnswGraph> },
     /// the scalar-quantized vectors of an int8 or int4 field
     Quantized { encoding: ScalarEncoding, vectors: QuantizedVectors },
+    /// the binarized vectors of a bbq_flat or bbq_hnsw field
+    Binarized(BinarizedVectors),
     /// a format or segment shape the search does not read (the reason)
     NotSupported(String),
 }
@@ -164,15 +174,18 @@ pub enum SearchVectors {
 /// ES93GenericFlatVectorsReader), the quantized vectors of the
 /// scalar-quantized ones (ES94ScalarQuantizedVectorsFormat and
 /// ES94HnswScalarQuantizedVectorsFormat, through Lucene's
-/// Lucene104ScalarQuantizedVectorsReader).
+/// Lucene104ScalarQuantizedVectorsReader), the binarized vectors of the
+/// binarized ones (ES93BinaryQuantizedVectorsFormat and
+/// ES93HnswBinaryQuantizedVectorsFormat, through
+/// ES818BinaryQuantizedVectorsReader).
 pub fn search_vectors(seg: &SegmentHandle, info: &FieldInfo) -> Result<SearchVectors, BoxErr> {
     field_search_vectors(seg, info, false)
 }
 
 /// The raw vectors of a field (FloatVectorValues.rescorer and
 /// getFloatVectorValues' vectorValue): those of search_vectors for the raw
-/// formats, the generic flat files under a scalar-quantized format's
-/// quantized ones.
+/// formats, the generic flat files under a quantized format's quantized
+/// ones.
 pub fn raw_search_vectors(seg: &SegmentHandle, info: &FieldInfo) -> Result<SearchVectors, BoxErr> {
     field_search_vectors(seg, info, true)
 }
@@ -182,23 +195,27 @@ fn field_search_vectors(seg: &SegmentHandle, info: &FieldInfo, raw_only: bool) -
         return Ok(SearchVectors::NotSupported(format!("field [{}] of segment [{}] indexes no vectors", info.name, seg.seg_name)));
     };
     let quantized = format == SQ_FORMAT_NAME || format == HNSW_SQ_FORMAT_NAME;
-    if format != FLAT_FORMAT_NAME && format != crate::hnsw_vectors::HNSW_FORMAT_NAME && !quantized {
+    let binarized = format == BQ_FORMAT_NAME || format == HNSW_BQ_FORMAT_NAME;
+    if format != FLAT_FORMAT_NAME && format != crate::hnsw_vectors::HNSW_FORMAT_NAME && !quantized && !binarized {
         return Ok(SearchVectors::NotSupported(format!("vectors of the format [{format}]")));
     }
     let load = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).ok();
     let get = |ext: &str| load(ext).ok_or_else(|| format!("missing .{ext} of vector format {suffix}"));
     let mut graph = None;
-    if format == crate::hnsw_vectors::HNSW_FORMAT_NAME || format == HNSW_SQ_FORMAT_NAME {
+    if format == crate::hnsw_vectors::HNSW_FORMAT_NAME || format == HNSW_SQ_FORMAT_NAME || format == HNSW_BQ_FORMAT_NAME {
         let mut fields = core_codec_lucene::hnsw::read_hnsw(&get("vem")?, &get("vex")?, &seg.seg_id, &suffix)?;
         let (_, field_graph) =
             fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
-        if field_graph.is_some() && format == HNSW_SQ_FORMAT_NAME {
+        if field_graph.is_some() && (format == HNSW_SQ_FORMAT_NAME || format == HNSW_BQ_FORMAT_NAME) {
             return Ok(SearchVectors::NotSupported(format!(
-                "a segment holding an HNSW graph for scalar-quantized field [{}]",
+                "a segment holding an HNSW graph for quantized field [{}]",
                 info.name
             )));
         }
         graph = field_graph;
+    }
+    if binarized && !raw_only {
+        return Ok(SearchVectors::Binarized(crate::bbq_vectors::field_binarized(seg, info, &suffix)?));
     }
     if quantized && !raw_only {
         let mut fields =

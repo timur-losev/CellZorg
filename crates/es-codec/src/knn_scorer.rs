@@ -276,6 +276,7 @@ impl<'a> QuantizedScorer<'a> {
             query_bit_scale: scale,
             index_bit_scale: scale,
             centroid_dp: vectors.centroid_dp,
+            component_sum_as_int: true,
         };
         let vector_bytes = encoding.doc_packed_length(dims);
         Ok(QuantizedScorer { vectors, encoding, vector_bytes, query: quantized, params })
