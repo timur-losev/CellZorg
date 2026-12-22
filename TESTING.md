@@ -271,6 +271,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | thread pools (cd455ea) | 1837 (70.8%): no regressions, 2 new passes (cat.thread_pool, nodes.info thread_pool metric); thread-pool.json 31 of 31 |
 | 2026-12-22 | circuit breakers (8baef62) | 1840 (70.9%): no regressions, 3 new passes (cat.circuit_breaker 2, msearch/50_circuit_breaker); circuit-breaker.json 62 of 62 |
 | 2026-12-22 | the cluster info API and HTTP statistics (9131839) | 1847 (71.2%): no regressions, 7 new passes (cluster.info 6, nodes.stats http metric); cluster-info.json 24 of 24 |
+| 2026-12-22 | indexing pressure (027b60b) | 1849 (71.3%): no regressions, 2 new passes (nodes.stats/50_indexing_pressure); indexing_pressure_probe.py 27 of 27 writes charge the same |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
