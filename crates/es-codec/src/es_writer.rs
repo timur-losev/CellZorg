@@ -538,7 +538,13 @@ fn write_segment(
             }
             hnsw_vectors::HNSW_FORMAT_NAME => {
                 let m = option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn");
-                hnsw_vectors::build_hnsw_format_files(seg_id, &suffix, &field, raw, on_disk_merge, m, max_doc)
+                let beam_width =
+                    option("beam_width").and_then(|v| v.parse().ok()).expect("an HNSW field carries its beam width");
+                let threshold =
+                    option("graph_threshold").and_then(|v| v.parse().ok()).expect("an HNSW field carries its graph threshold");
+                hnsw_vectors::build_hnsw_format_files(
+                    seg_id, &suffix, &field, raw, on_disk_merge, m, beam_width, threshold, max_doc,
+                )
             }
             quantized_vectors::SQ_FORMAT_NAME | quantized_vectors::HNSW_SQ_FORMAT_NAME => {
                 let bits = option("bits").and_then(|v| v.parse().ok()).expect("a quantized field carries its bit count");

@@ -354,6 +354,19 @@ impl Target<'_> {
         }
     }
 
+    /// index.dense_vector.hnsw_enable_early_termination's default: on for
+    /// indices created by IndexVersions.DEFAULT_HNSW_EARLY_TERMINATION or
+    /// later (a read-only index has no mapping to search vectors with).
+    fn hnsw_early_termination(&self) -> bool {
+        match &self.source {
+            Resolved::Managed(svc) => svc
+                .setting_text("index.version.created")
+                .and_then(|v| v.parse::<i32>().ok())
+                .is_none_or(|v| v >= crate::knn::DEFAULT_HNSW_EARLY_TERMINATION),
+            Resolved::Static(_) => false,
+        }
+    }
+
     /// The index's UUID (`_na_` for a read-only index served from a
     /// directory).
     fn uuid(&self) -> String {
@@ -1205,7 +1218,9 @@ impl ShardRequest {
         let (mapping, uuid) = (target.mapping(), target.uuid());
         let plan = |request: &KnnRequest, k: i32, num_candidates: i32| {
             let filter = alias_filter.as_ref();
-            crate::knn::translate(request, k, num_candidates, mapping.as_deref(), &types, filter, &target.name, &uuid, false)
+            let early = target.hnsw_early_termination();
+            let (m, name) = (mapping.as_deref(), &target.name);
+            crate::knn::translate(request, k, num_candidates, m, &types, filter, name, &uuid, false, early)
         };
         let knn_query = |request: &KnnRequest| -> Result<(KnnPlan, f32), EsException> {
             let (k, num_candidates) = crate::knn::query_k(request, parsed.request_size);
@@ -1354,7 +1369,7 @@ impl ShardRequest {
             let section = parsed.knn.iter().map(|search| &search.request);
             for request in query_knn.iter().copied().chain(section) {
                 let (m, name) = (mapping.as_deref(), &target.name);
-                let plan = crate::knn::translate(request, 0, 0, m, &types, None, name, &uuid, true)?;
+                let plan = crate::knn::translate(request, 0, 0, m, &types, None, name, &uuid, true, false)?;
                 knn_exact.push((plan, request.boost));
             }
         }

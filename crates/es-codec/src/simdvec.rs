@@ -75,8 +75,9 @@ fn add(a: &Reg, b: &Reg) -> Reg {
 }
 
 /// mm256_reduce_ps<_mm_add_ps>: the high half onto the low half, then
-/// lanes 2,3 onto 0,1, then lane 1 onto lane 0.
-fn reduce(v: &Reg) -> f32 {
+/// lanes 2,3 onto 0,1, then lane 1 onto lane 0. (The same order as the
+/// JIT-compiled FloatVector.reduceLanes(ADD) of 8 lanes.)
+pub(crate) fn reduce_lanes(v: &Reg) -> f32 {
     let op128: [f32; 4] = std::array::from_fn(|l| v[l] + v[l + 4]);
     let op64_0 = op128[2] + op128[0];
     let op64_1 = op128[3] + op128[1];
@@ -99,7 +100,7 @@ fn single_f32(a: &[f32], b: &[f32], inner: fn(&[f32], &[f32], &mut Reg), scalar:
         i += stride;
     }
     let total = add(&add(&sums[0], &sums[1]), &add(&sums[2], &sums[3]));
-    let mut result = reduce(&total);
+    let mut result = reduce_lanes(&total);
     while i < a.len() {
         result += scalar(a[i], b[i]);
         i += 1;
@@ -117,7 +118,7 @@ fn batched_f32(a: &[f32], b: &[f32], inner: fn(&[f32], &[f32], &mut Reg), scalar
         inner(&a[i..i + LANES], &b[i..i + LANES], &mut sum);
         i += LANES;
     }
-    let mut result = reduce(&sum);
+    let mut result = reduce_lanes(&sum);
     while i < a.len() {
         result += scalar(a[i], b[i]);
         i += 1;
@@ -460,7 +461,7 @@ mod tests {
         // ((l2 + l6) + (l0 + l4)) + ((l3 + l7) + (l1 + l5))
         let v: Reg = [1e8, 1.0, -1e8, 1.0, 1.0, 0.5, 1.0, 0.25];
         let expected = ((v[2] + v[6]) + (v[0] + v[4])) + ((v[3] + v[7]) + (v[1] + v[5]));
-        assert_eq!(reduce(&v), expected);
+        assert_eq!(reduce_lanes(&v), expected);
     }
 
     #[test]

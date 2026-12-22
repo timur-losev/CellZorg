@@ -6,9 +6,11 @@
 //   lucene/core/src/java/org/apache/lucene/search/VectorScorer.java
 //     (DEFAULT_BULK_BATCH_SIZE, Bulk.fromRandomScorerDense / fromRandomScorerSparse)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99HnswVectorsReader.java
-//     (search: the exhaustive branch, EXHAUSTIVE_BULK_SCORE_ORDS)
+//     (search, EXHAUSTIVE_BULK_SCORE_ORDS)
+//   lucene/core/src/java/org/apache/lucene/search/AcceptDocs.java (cost)
 //   lucene/core/src/java/org/apache/lucene/search/AbstractKnnVectorQuery.java (rewrite,
-//     getLeafResults, perLeafTopKCalculation, OptimisticKnnCollectorManager)
+//     getLeafResults, perLeafTopKCalculation, OptimisticKnnCollectorManager,
+//     ReentrantKnnCollectorManager)
 //   lucene/core/src/java/org/apache/lucene/search/TopKnnCollector.java
 //   lucene/core/src/java/org/apache/lucene/search/TopDocs.java (merge, DEFAULT_TIE_BREAKER)
 //
@@ -26,8 +28,16 @@
 // the top k; on segments without a graph both passes are exhaustive, so the
 // outcome is the exact best k of the index by score, then leaf, then doc
 // (TopDocs.merge), which is what is computed here.
+//
+// A field with a graph is searched through it (hnsw_graph) when the
+// collector's k is below the vector count and a graph search is expected to
+// visit fewer vectors than the accepted ones; otherwise every accepted
+// vector is scored as above.
 
 use std::cmp::Ordering;
+
+use crate::hnsw::expected_visited_nodes;
+use crate::hnsw_graph::{java_max, search_graph, GraphScorer, HnswGraphView, KnnCollector};
 
 /// VectorScorer.DEFAULT_BULK_BATCH_SIZE
 pub const DEFAULT_BULK_BATCH_SIZE: usize = 64;
@@ -87,20 +97,27 @@ pub enum LeafSearch {
     Exact(usize),
 }
 
-/// AbstractKnnVectorQuery.rewrite over segments without a graph, with the
-/// query's (Lucene) `k` and the k its mergeLeafResults keeps (`merge_k`):
-/// each leaf's results, best first, as the last pass left them.
-/// `filter_costs`: the accepted documents of each leaf when the query is
-/// filtered (filter, field and live documents: AcceptDocs.cost). Each leaf
-/// is searched by getLeafResults with an optimistic collector of the
-/// leaf's share of k; when there is more than one leaf, the leaves whose
-/// last hit reaches the merged k-th score are searched again with k.
+/// One leaf search's results, best first, and whether the approximate
+/// search stopped at its visit limit (TotalHits relation
+/// GREATER_THAN_OR_EQUAL_TO).
+pub type LeafResults = (Vec<(i32, f32)>, bool);
+
+/// AbstractKnnVectorQuery.rewrite, with the query's (Lucene) `k` and the k
+/// its mergeLeafResults keeps (`merge_k`): each leaf's results, best
+/// first, as the last pass left them. `filter_costs`: the accepted
+/// documents of each leaf when the query is filtered (filter, field and
+/// live documents: AcceptDocs.cost). Each leaf is searched by
+/// getLeafResults with an optimistic collector of the leaf's share of k;
+/// when there is more than one leaf, the leaves whose last hit reaches the
+/// merged k-th score are searched again with k, their approximate
+/// searches seeded with their first results (ReentrantKnnCollectorManager:
+/// the third argument of `search`).
 pub fn knn_leaf_results(
     max_docs: &[i32],
     filter_costs: Option<&[usize]>,
     k: usize,
     merge_k: usize,
-    search: &mut dyn FnMut(usize, LeafSearch) -> Vec<(i32, f32)>,
+    search: &mut dyn FnMut(usize, LeafSearch, Option<&[(i32, f32)]>) -> LeafResults,
 ) -> Vec<Vec<(i32, f32)>> {
     let total: i32 = max_docs.iter().sum();
     let leaf_k = |leaf: usize| per_leaf_top_k(k, max_docs[leaf] as f32 / total as f32);
@@ -108,29 +125,34 @@ pub fn knn_leaf_results(
     // exact search when no more documents are accepted than the leaf's
     // share, else the approximate search, falling back to the exact one
     // when it finds fewer than the share
-    let leaf_results = |leaf: usize, collector_k: usize, search: &mut dyn FnMut(usize, LeafSearch) -> Vec<(i32, f32)>| {
+    type Search<'s> = dyn FnMut(usize, LeafSearch, Option<&[(i32, f32)]>) -> LeafResults + 's;
+    let leaf_results = |leaf: usize, collector_k: usize, seeds: Option<&[(i32, f32)]>, search: &mut Search| -> LeafResults {
         match filter_costs {
-            None => search(leaf, LeafSearch::Approximate(collector_k)),
+            None => search(leaf, LeafSearch::Approximate(collector_k), seeds),
             Some(costs) => {
                 let share = leaf_k(leaf);
                 if costs[leaf] <= share {
-                    return search(leaf, LeafSearch::Exact(k));
+                    return search(leaf, LeafSearch::Exact(k), None);
                 }
-                let results = search(leaf, LeafSearch::Approximate(collector_k));
-                if results.len() >= share {
-                    results
+                let (results, early) = search(leaf, LeafSearch::Approximate(collector_k), seeds);
+                if !early && results.len() >= share {
+                    (results, false)
                 } else {
-                    search(leaf, LeafSearch::Exact(k))
+                    search(leaf, LeafSearch::Exact(k), None)
                 }
             }
         }
     };
-    let mut per_leaf: Vec<Vec<(i32, f32)>> = (0..max_docs.len()).map(|leaf| leaf_results(leaf, leaf_k(leaf), search)).collect();
+    let first: Vec<LeafResults> = (0..max_docs.len()).map(|leaf| leaf_results(leaf, leaf_k(leaf), None, search)).collect();
+    // the merged relation: GREATER_THAN_OR_EQUAL_TO when any leaf's is
+    let any_early = first.iter().any(|(_, early)| *early);
+    let mut per_leaf: Vec<Vec<(i32, f32)>> = first.into_iter().map(|(hits, _)| hits).collect();
     let top = merge_top_docs(&per_leaf, merge_k);
-    if let (Some(&(_, _, min_top_score)), true) = (top.last(), per_leaf.len() > 1) {
+    if let (Some(&(_, _, min_top_score)), true, false) = (top.last(), per_leaf.len() > 1, any_early) {
         for leaf in 0..per_leaf.len() {
             if per_leaf[leaf].last().is_some_and(|&(_, score)| score >= min_top_score) {
-                per_leaf[leaf] = leaf_results(leaf, k, search);
+                let seeds = per_leaf[leaf].clone();
+                per_leaf[leaf] = leaf_results(leaf, k, Some(&seeds), search).0;
             }
         }
     }
@@ -202,6 +224,67 @@ pub fn exhaustive_top_k(scorer: &dyn OrdScorer, accepted: &dyn Fn(usize) -> bool
     hits.sort_by(by_score_then);
     hits.truncate(k);
     hits.into_iter().map(|(score, _, doc)| (doc, score)).collect()
+}
+
+/// A RandomVectorScorer over ordinals as a graph search scores them.
+struct OrdGraphScorer<'a>(&'a dyn OrdScorer);
+
+impl GraphScorer for OrdGraphScorer<'_> {
+    fn score(&mut self, node: i32) -> f32 {
+        self.0.score(node as usize)
+    }
+
+    fn bulk_score(&mut self, nodes: &[i32], scores: &mut [f32]) -> f32 {
+        let ords: Vec<usize> = nodes.iter().map(|&n| n as usize).collect();
+        let mut max = f32::NEG_INFINITY;
+        for (i, s) in self.0.bulk_score(&ords).into_iter().enumerate() {
+            scores[i] = s;
+            max = java_max(max, s);
+        }
+        max
+    }
+}
+
+/// Lucene99HnswVectorsReader.search's choice for a field with a graph:
+/// the graph search (Some(filteredDocCount)) when the collector's k is
+/// below the vector count and a graph search is expected to visit fewer
+/// vectors than the accepted ones (`accept_cost`: AcceptDocs.cost), else
+/// None: every accepted vector scored (exhaustive_top_k).
+pub fn hnsw_graph_search_count(num_vectors: usize, graph_size: usize, accept_cost: usize, k: usize) -> Option<usize> {
+    if num_vectors == 0 || k == 0 {
+        return None;
+    }
+    let filtered_doc_count = accept_cost.min(graph_size);
+    let unfiltered_visit = expected_visited_nodes(k as i32, graph_size as i32);
+    let do_hnsw = k < num_vectors && !(unfiltered_visit as i64 >= filtered_doc_count as i64 || graph_size == 0);
+    do_hnsw.then_some(filtered_doc_count)
+}
+
+/// Lucene99HnswVectorsReader.search's graph branch: HnswGraphSearcher.search
+/// over the ordinals' scores into `collector` (which collects ordinals;
+/// the caller translates them, as OrdinalTranslatedKnnCollector does).
+/// `accepted`: None when every vector is accepted (no filter and no
+/// deletions).
+pub fn hnsw_graph_search(
+    scorer: &dyn OrdScorer,
+    graph: &dyn HnswGraphView,
+    accepted: Option<&dyn Fn(usize) -> bool>,
+    collector: &mut dyn KnnCollector,
+    filtered_doc_count: usize,
+    filtered_search_threshold: i32,
+    seeds: Option<&[i32]>,
+) {
+    let accept_ords = accepted.map(|a| move |ord: i32| a(ord as usize));
+    let accept_ref: Option<&dyn Fn(i32) -> bool> = accept_ords.as_ref().map(|a| a as &dyn Fn(i32) -> bool);
+    search_graph(
+        &mut OrdGraphScorer(scorer),
+        collector,
+        graph,
+        accept_ref,
+        filtered_doc_count,
+        filtered_search_threshold,
+        seeds,
+    );
 }
 
 /// TopDocs.merge(topN, shardHits) with shard indices set from the array

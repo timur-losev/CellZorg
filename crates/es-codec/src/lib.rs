@@ -16,6 +16,7 @@ pub mod es_for_util;
 pub mod es_segment;
 pub mod es_writer;
 pub mod flat_vectors;
+pub mod hnsw_scorer;
 pub mod hnsw_vectors;
 pub mod knn_scorer;
 pub mod lucene90_terms_writer;

@@ -2915,8 +2915,10 @@ pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Resul
     use es_codec::quantized_vectors::{HNSW_SQ_FORMAT_NAME, SQ_FORMAT_NAME};
     let element = dv.element_type;
     let io = dv.index_options.as_ref();
-    let threshold = |io: &crate::mapping::dense_vector::IndexOptions| Some((io.m, resolve_threshold(io.flat_index_threshold, HNSW_GRAPH_THRESHOLD)));
-    // (format, (maxConn, graph threshold), (bits, direct I/O reads)): the
+    let threshold = |io: &crate::mapping::dense_vector::IndexOptions| {
+        Some((io.m, io.ef_construction, resolve_threshold(io.flat_index_threshold, HNSW_GRAPH_THRESHOLD)))
+    };
+    // (format, (maxConn, beam width, graph threshold), (bits, direct I/O reads)): the
     // quantized types take float and bfloat16 vectors (the element type
     // only picks the raw format under them)
     let float = matches!(element, ElementType::Float | ElementType::Bfloat16);
@@ -2929,9 +2931,9 @@ pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Resul
         Some((IndexType::Int4Hnsw, io)) if float => (HNSW_SQ_FORMAT_NAME, threshold(io), Some((4, io.on_disk_rescore))),
         Some((IndexType::Int8Flat, _)) if float => (SQ_FORMAT_NAME, None, Some((7, false))),
         Some((IndexType::Int4Flat, _)) if float => (SQ_FORMAT_NAME, None, Some((4, false))),
-        // DEFAULT_MAX_CONN, the default threshold
+        // DEFAULT_MAX_CONN, DEFAULT_BEAM_WIDTH, the default threshold
         None if matches!(element, ElementType::Byte | ElementType::Bit | ElementType::Bfloat16) => {
-            (HNSW_FORMAT_NAME, Some((16, HNSW_GRAPH_THRESHOLD)), None)
+            (HNSW_FORMAT_NAME, Some((16, 100, HNSW_GRAPH_THRESHOLD)), None)
         }
         ty => {
             let ty = ty.map(|(t, _)| t);
@@ -2956,8 +2958,9 @@ pub fn knn_vector_schema(f: &FieldMapping, dv: &DenseVector, dims: i32) -> Resul
     if dv.index_options.as_ref().is_some_and(|io| io.on_disk_merge) {
         format_options.push(("on_disk_merge".to_string(), "true".to_string()));
     }
-    if let Some((m, threshold)) = hnsw {
+    if let Some((m, beam_width, threshold)) = hnsw {
         format_options.push(("m".to_string(), m.to_string()));
+        format_options.push(("beam_width".to_string(), beam_width.to_string()));
         format_options.push(("graph_threshold".to_string(), threshold.to_string()));
     }
     if let Some((bits, direct_io)) = quantized {

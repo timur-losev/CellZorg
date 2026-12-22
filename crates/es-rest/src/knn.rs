@@ -17,6 +17,10 @@
 //   search/vectors/{PostFilterKnnQuery,PostFilterableKnnQuery,KnnQueryUtils,ESKnnFloatVectorQuery,
 //     ESKnnByteVectorQuery}.java
 //   search/vectors/{RescoreVectorBuilder,RescoreKnnVectorQuery}.java (rescore_vector)
+//   search/vectors/{PatienceCollectorManager,AdaptiveHnswQueueSaturationCollector,
+//     SeededRetryCollectorManager}.java, PostFilterKnnQuery.java (nearestSeedsPerLeaf)
+//   index/mapper/vectors/DenseVectorFieldMapper.java (FilterHeuristic, HNSW_EARLY_TERMINATION)
+//   libs/core/src/main/java/org/elasticsearch/core/WelfordVariance.java (add, mean, sampleStdDev)
 //   index/query/support/NestedScope.java (parentLevel, nearestAncestorOf)
 //   common/lucene/search/function/MinScoreScorer.java
 //
@@ -79,9 +83,17 @@
 // its inner hits score the raw vectors. rescore_vector has no effect on
 // other fields.
 //
+// A segment holding an HNSW graph for the field is searched through it
+// (Lucene99HnswVectorsReader.search: the graph walk when it is expected to
+// visit fewer vectors than the accepted ones, else every accepted vector),
+// with ACORN's filtered walk for selective filters, the second pass and
+// the post-filter's retry seeded with earlier results, and the adaptive
+// early termination of indices created by 9.x (PatienceCollectorManager).
+//
 // Not served, each an explicit error: the bbq index types and bfloat16
 // vectors (they score other vectors), a rescored search whose filter is
-// applied after the search (PostFilterKnnQuery), segments holding an HNSW graph, an
+// applied after the search (PostFilterKnnQuery), a graph search of a
+// vector inside nested objects, graphs of quantized fields, an
 // approximate search over a segment written with a flat index type, a
 // filtered search on an hnsw field whose filter holds a query of a kind
 // whose cost estimate is not modelled (the post-filter's selectivity
@@ -94,9 +106,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use core_codec_lucene::hnsw_graph::{HnswGraphView, KnnCollector, TopKnnCollector};
 use core_codec_lucene::java_math::{min_f32, round_f32};
 use core_codec_lucene::knn::{
-    exhaustive_scores, exhaustive_top_k, knn_leaf_results, merge_top_docs, next_bulk_batch, LeafSearch, OrdScorer,
+    exhaustive_scores, exhaustive_top_k, hnsw_graph_search, hnsw_graph_search_count, knn_leaf_results, merge_top_docs,
+    next_bulk_batch, LeafResults, LeafSearch, OrdScorer,
 };
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{matching_docs_with_deleted, scorer_costs, Query};
@@ -737,6 +751,9 @@ pub(crate) struct FieldPlan {
     /// RescoreKnnVectorQuery: the k the quantized matches (`k` of them)
     /// are rescored down to, by the raw vectors
     rescore_k: Option<usize>,
+    /// index.dense_vector.hnsw_enable_early_termination
+    /// (PatienceCollectorManager around the graph searches)
+    early_termination: bool,
 }
 
 /// How a plan scores the vectors (DenseVectorQuery's scorers).
@@ -791,6 +808,7 @@ pub(crate) fn translate(
     index: &str,
     index_uuid: &str,
     exact: bool,
+    early_termination: bool,
 ) -> Result<KnnPlan, EsException> {
     if let Some(options) = request.dense_vector {
         return translate_dense_vector(request, options, mapping, index, index_uuid);
@@ -932,6 +950,7 @@ pub(crate) fn translate(
         scoring,
         dense_vector: false,
         rescore_k,
+        early_termination,
     }))
 }
 
@@ -1031,6 +1050,7 @@ fn translate_dense_vector(
         scoring,
         dense_vector: true,
         rescore_k: None,
+        early_termination: false,
     }))
 }
 
@@ -1229,7 +1249,7 @@ fn leaf_scorer<'a>(
         return Ok((Box::new(scorer), &vectors.docs));
     }
     Ok(match search {
-        SearchVectors::Raw { raw_format, vectors } => {
+        SearchVectors::Raw { raw_format, vectors, .. } => {
             (Box::new(VectorScorer::new(vectors, raw_format, plan.query.clone()).map_err(read_error)?), &vectors.docs)
         }
         SearchVectors::Quantized { encoding, vectors } => {
@@ -1416,18 +1436,175 @@ fn compute_scaled_k(k: usize, selectivity: f32) -> usize {
     ((k as f64 + margin) / selectivity as f64).ceil().clamp(floor, NUM_CANDS_LIMIT as f64) as usize
 }
 
+/// AdaptiveHnswQueueSaturationCollector around a segment's collector:
+/// after each candidate's neighbors, the share of newly collected results
+/// (smoothed) is compared with its running mean; once it stays below for
+/// longer than a patience that shrinks as the rate varies, the search
+/// ends (and is not counted as cut short).
+struct AdaptivePatience<'a, 'b> {
+    inner: &'a mut TopKnnCollector<'b>,
+    /// the strategy carries the patience hook
+    enabled: bool,
+    patience_finished: bool,
+    previous_queue_size: i32,
+    current_queue_size: i32,
+    smoothed_discovery_rate: f32,
+    /// WelfordVariance
+    count: i64,
+    mean: f64,
+    m2: f64,
+    steps: i32,
+    saturated_count: i32,
+}
+
+/// AdaptiveHnswQueueSaturationCollector.DEFAULT_DISCOVERY_RATE_SMOOTHING
+const DISCOVERY_RATE_SMOOTHING: f32 = 0.9;
+/// DEFAULT_THRESHOLD_LOOSENESS
+const THRESHOLD_LOOSENESS: f32 = 0.01;
+/// DEFAULT_PATIENCE_SCALING
+const PATIENCE_SCALING: f32 = 10.0;
+
+impl<'a, 'b> AdaptivePatience<'a, 'b> {
+    fn new(inner: &'a mut TopKnnCollector<'b>, enabled: bool) -> Self {
+        AdaptivePatience {
+            inner,
+            enabled,
+            patience_finished: false,
+            previous_queue_size: 0,
+            current_queue_size: 0,
+            smoothed_discovery_rate: 0.0,
+            count: 0,
+            mean: 0.0,
+            m2: 0.0,
+            steps: 0,
+            saturated_count: 0,
+        }
+    }
+
+    /// nextCandidate
+    fn next_candidate(&mut self) {
+        let k = self.inner.k() as i32;
+        let discovery_rate =
+            ((self.current_queue_size - self.previous_queue_size) as f64 / (1e-9 + (self.steps * k) as f64)) as f32;
+        let rate = if discovery_rate >= 0.0 { discovery_rate } else { 0.0 };
+        self.smoothed_discovery_rate =
+            DISCOVERY_RATE_SMOOTHING * rate + (1.0 - DISCOVERY_RATE_SMOOTHING) * self.smoothed_discovery_rate;
+        // WelfordVariance.add
+        let value = self.smoothed_discovery_rate as f64;
+        self.count += 1;
+        let delta = value - self.mean;
+        self.mean += delta / self.count as f64;
+        self.m2 += delta * (value - self.mean);
+        let variance = if self.count < 2 { 0.0 } else { self.m2 / (self.count - 1) as f64 };
+        let stddev = variance.sqrt();
+        let adaptive_threshold = self.mean + THRESHOLD_LOOSENESS as f64 * stddev;
+        let adaptive_patience = PATIENCE_SCALING as f64 / (1.0 + stddev);
+        if (self.smoothed_discovery_rate as f64) < adaptive_threshold {
+            self.saturated_count += 1;
+        } else {
+            self.saturated_count = 0;
+        }
+        if self.saturated_count as f64 > adaptive_patience {
+            self.patience_finished = true;
+        }
+        self.previous_queue_size = self.current_queue_size;
+        self.steps = 0;
+    }
+}
+
+impl KnnCollector for AdaptivePatience<'_, '_> {
+    fn k(&self) -> usize {
+        self.inner.k()
+    }
+    fn collect(&mut self, node: i32, similarity: f32) -> bool {
+        let collected = self.inner.collect(node, similarity);
+        if collected {
+            self.current_queue_size += 1;
+        }
+        self.steps += 1;
+        collected
+    }
+    fn min_competitive_similarity(&self) -> f32 {
+        self.inner.min_competitive_similarity()
+    }
+    fn visited_count(&self) -> i64 {
+        self.inner.visited_count()
+    }
+    fn visit_limit(&self) -> i64 {
+        self.inner.visit_limit()
+    }
+    fn inc_visited_count(&mut self, count: usize) {
+        self.inner.inc_visited_count(count);
+    }
+    fn early_terminated(&self) -> bool {
+        self.patience_finished || self.inner.early_terminated()
+    }
+    fn next_vectors_block(&mut self) {
+        if self.enabled {
+            self.next_candidate();
+        }
+    }
+}
+
+/// IndexVersions.DEFAULT_HNSW_EARLY_TERMINATION: the first index version
+/// whose index.dense_vector.hnsw_enable_early_termination defaults to true
+/// (the setting itself is not accepted yet, so its default rules).
+pub(crate) const DEFAULT_HNSW_EARLY_TERMINATION: i32 = 9_059_0_00;
+
+/// KnnSearchStrategy.Hnsw.DEFAULT's filtered search threshold.
+struct KnnSearchStrategyDefault;
+impl KnnSearchStrategyDefault {
+    const THRESHOLD: i32 = 0;
+}
+
+/// DenseVectorFieldMapper.FilterHeuristic.ACORN's strategy
+/// (KnnSearchStrategy.Hnsw(60)): the default of indices created by 9.x,
+/// and the only one (index.dense_vector.hnsw_filter_heuristic is not
+/// accepted).
+const ACORN_FILTERED_SEARCH_THRESHOLD: i32 = 60;
+
+/// PostFilterKnnQuery.MAX_SEEDS_PER_LEAF
+const MAX_SEEDS_PER_LEAF: usize = 4;
+
+/// What a leaf's approximate search knows beyond its accepted documents.
+struct LeafContext<'a> {
+    /// AcceptDocs.cost
+    accept_cost: usize,
+    /// a filter applies (the visit limit is its cost + 1)
+    filtered: bool,
+    /// whether every vector is accepted (no filter, no deletions)
+    all_accepted: bool,
+    /// a retry round's seed documents (SeededRetryCollectorManager)
+    retry_seeds: Option<&'a [i32]>,
+    /// the first pass's results, when this is the second
+    /// (ReentrantKnnCollectorManager)
+    reentry: Option<&'a [(i32, f32)]>,
+}
+
 /// One leaf's search as ESKnn*VectorQuery or ESDiversifyingChildren*Query
-/// runs it over a segment without a graph (LeafSearch: the exhaustive
-/// approximate search or exactSearch), the accepted documents being
-/// `accept`'s.
+/// runs it (LeafSearch: the approximate search, through the field's graph
+/// when the segment holds one, or exactSearch), the accepted documents
+/// being `accept`'s; whether the approximate search reached its visit
+/// limit.
 fn search_leaf(
     plan: &FieldPlan,
     search: &SearchVectors,
     parents: Option<&[i32]>,
     accept: &dyn Fn(i32) -> bool,
     mode: LeafSearch,
-) -> Result<Vec<(i32, f32)>, EsException> {
+    context: &LeafContext,
+) -> Result<LeafResults, EsException> {
     let (scorer, vector_docs) = leaf_scorer(plan, search, None)?;
+    let graph = match search {
+        SearchVectors::Raw { graph: Some(g), .. } => Some(g),
+        _ => None,
+    };
+    if graph.is_some() && parents.is_some() && matches!(mode, LeafSearch::Approximate(_)) {
+        return Err(EsException::not_supported(format!(
+            "a knn search of dense_vector field [{}] inside nested objects over a segment holding an HNSW graph is not supported yet",
+            plan.field
+        )));
+    }
     let accepted = |ord: usize| accept(vector_docs[ord]);
     let by_score = |a: &(i32, f32), b: &(i32, f32)| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0));
     // exactSearch scores the field's own vector values
@@ -1438,7 +1615,50 @@ fn search_leaf(
             plan.field
         )));
     }
-    Ok(match (mode, parents) {
+    Ok((match (mode, parents) {
+        // Lucene99HnswVectorsReader.search through the graph
+        (LeafSearch::Approximate(k), None) if graph.is_some() => {
+            let graph = graph.expect("checked");
+            // docs to ordinals (MappedDISI, buildSeedOrdinals): those with
+            // a vector, ascending
+            let to_ords = |docs: &mut dyn Iterator<Item = i32>| -> Vec<i32> {
+                let mut ords: Vec<i32> = docs.filter_map(|d| vector_docs.binary_search(&d).ok().map(|o| o as i32)).collect();
+                ords.sort_unstable();
+                ords.dedup();
+                ords
+            };
+            let retry = context.retry_seeds.map(|s| to_ords(&mut s.iter().copied())).filter(|s| !s.is_empty());
+            // SeededRetryCollectorManager wraps the strategy it is given:
+            // over the second pass's seeded strategy, the search no longer
+            // finds the Hnsw strategy, runs the default one, and the
+            // patience collector finds no strategy of its own to wrap
+            // (HnswQueueSaturationCollector.getSearchStrategy)
+            let (seeds, threshold, patience) = match (retry, context.reentry) {
+                (Some(r), None) => (Some(r), ACORN_FILTERED_SEARCH_THRESHOLD, true),
+                (Some(r), Some(_)) => (Some(r), KnnSearchStrategyDefault::THRESHOLD, false),
+                (None, Some(prev)) => {
+                    (Some(to_ords(&mut prev.iter().map(|h| h.0))), ACORN_FILTERED_SEARCH_THRESHOLD, true)
+                }
+                (None, None) => (None, ACORN_FILTERED_SEARCH_THRESHOLD, true),
+            };
+            let accepted_ref: &dyn Fn(usize) -> bool = &accepted;
+            let accept_ords = (!context.all_accepted).then_some(accepted_ref);
+            let Some(filtered_doc_count) = hnsw_graph_search_count(scorer.max_ord(), graph.size(), context.accept_cost, k)
+            else {
+                let all = |_: usize| true;
+                return Ok((exhaustive_top_k(&*scorer, accept_ords.unwrap_or(&all), k), false));
+            };
+            let visit_limit = if context.filtered { context.accept_cost as i64 + 1 } else { i32::MAX as i64 };
+            let ord_to_doc = |ord: i32| scorer.ord_to_doc(ord as usize);
+            let mut top = TopKnnCollector::new(k, visit_limit, &ord_to_doc);
+            // PatienceCollectorManager (index.dense_vector.hnsw_enable_early_termination,
+            // on for indices created by 9.6.0): the collector stops the
+            // walk once new candidates stop entering the results
+            let mut collector = AdaptivePatience::new(&mut top, plan.early_termination && patience);
+            hnsw_graph_search(&*scorer, graph, accept_ords, &mut collector, filtered_doc_count, threshold, seeds.as_deref());
+            let (hits, early, _) = top.top_docs();
+            return Ok((hits, early));
+        }
         // TopKnnCollector over the accepted vectors; exactSearch scores
         // them in the same batches and keeps the same best k
         (LeafSearch::Approximate(k) | LeafSearch::Exact(k), None) => exhaustive_top_k(&*scorer, &accepted, k),
@@ -1463,19 +1683,22 @@ fn search_leaf(
             best.truncate(k);
             best
         }
-    })
+    }, false))
 }
 
 /// A kNN search over the shard's leaves (AbstractKnnVectorQuery.rewrite):
 /// Lucene's k `k`, mergeLeafResults keeping `merge_k`; the accepted
 /// documents the live ones that `filter` (per leaf, deleted documents
-/// included, ascending) holds when given. Each leaf's results, best first.
+/// included, ascending) holds when given; a retry round's seed documents
+/// per leaf. Each leaf's results, best first.
+#[allow(clippy::too_many_arguments)]
 fn knn_leaves(
     plan: &FieldPlan,
     reader: &IndexReader,
     vectors: &[Option<SearchVectors>],
     parents: Option<&[Vec<i32>]>,
     filter: Option<&[Vec<i32>]>,
+    retry_seeds: Option<&[Vec<i32>]>,
     k: usize,
     merge_k: usize,
 ) -> Result<Vec<Vec<(i32, f32)>>, EsException> {
@@ -1487,13 +1710,28 @@ fn knn_leaves(
     let costs: Option<Vec<usize>> =
         filter.map(|f| f.iter().enumerate().map(|(li, docs)| docs.iter().filter(|&&d| live(li, d)).count()).collect());
     let mut failure = None;
-    let per_leaf = knn_leaf_results(&max_docs, costs.as_deref(), k, merge_k, &mut |li, mode| {
-        let Some(search) = &vectors[li] else { return Vec::new() };
-        match search_leaf(plan, search, parents.map(|p| p[li].as_slice()), &|doc| accept(li, doc), mode) {
+    let per_leaf = knn_leaf_results(&max_docs, costs.as_deref(), k, merge_k, &mut |li, mode, reentry| {
+        let Some(search) = &vectors[li] else { return (Vec::new(), false) };
+        // BitsAcceptDocs.cost without a filter: the live documents of a
+        // segment with (soft) deletions, whose live docs are a bit set,
+        // else maxDoc
+        let live_docs = reader.leaves[li].live.as_deref();
+        let accept_cost = match &costs {
+            Some(c) => c[li],
+            None => live_docs.map_or(max_docs[li] as usize, |bits| bits.iter().filter(|&&b| b).count()),
+        };
+        let context = LeafContext {
+            accept_cost,
+            filtered: filter.is_some(),
+            all_accepted: filter.is_none() && live_docs.is_none(),
+            retry_seeds: retry_seeds.map(|s| s[li].as_slice()),
+            reentry,
+        };
+        match search_leaf(plan, search, parents.map(|p| p[li].as_slice()), &|doc| accept(li, doc), mode, &context) {
             Ok(r) => r,
             Err(e) => {
                 failure.get_or_insert(e);
-                Vec::new()
+                (Vec::new(), false)
             }
         }
     });
@@ -1560,13 +1798,13 @@ fn hnsw_matches(plan: &FieldPlan, reader: &mut IndexReader) -> Result<Vec<LeafHi
     let parents = parent_bits.as_deref();
     let merged = |per_leaf: &[Vec<(i32, f32)>], k: usize| -> Vec<LeafHit> { merge_top_docs(per_leaf, k) };
     let Some(filter_docs) = filter_docs else {
-        let per_leaf = knn_leaves(plan, reader, &vectors, parents, None, plan.num_candidates, plan.k)?;
+        let per_leaf = knn_leaves(plan, reader, &vectors, parents, None, None, plan.num_candidates, plan.k)?;
         return Ok(merged(&per_leaf, plan.k));
     };
     // the query with the filter as Lucene runs it (the inner query of
     // PostFilterKnnQuery, and its fallback)
     let prefiltered = || -> Result<Vec<LeafHit>, EsException> {
-        let per_leaf = knn_leaves(plan, reader, &vectors, parents, Some(&filter_docs), plan.num_candidates, plan.k)?;
+        let per_leaf = knn_leaves(plan, reader, &vectors, parents, Some(&filter_docs), None, plan.num_candidates, plan.k)?;
         Ok(merged(&per_leaf, plan.k))
     };
     // PostFilterKnnQuery.maybeCreatePostFilterQuery: the filter's estimated
@@ -1594,7 +1832,7 @@ fn hnsw_matches(plan: &FieldPlan, reader: &mut IndexReader) -> Result<Vec<LeafHi
     // createPostFilterDelegate: the query without the filter, for a scaled k
     let scaled_k = compute_scaled_k(k, selectivity);
     let scaled_num_cands = plan.num_candidates.clamp(scaled_k, NUM_CANDS_LIMIT as usize);
-    let delegate = knn_leaves(plan, reader, &vectors, parents, None, scaled_num_cands, scaled_k)?;
+    let delegate = knn_leaves(plan, reader, &vectors, parents, None, None, scaled_num_cands, scaled_k)?;
     if merged(&delegate, scaled_k).is_empty() {
         return prefiltered();
     }
@@ -1666,7 +1904,21 @@ fn hnsw_matches(plan: &FieldPlan, reader: &mut IndexReader) -> Result<Vec<LeafHi
                 })
                 .collect()
         });
-        let retry = knn_leaves(plan, reader, &vectors, parents, retry_filter.as_deref(), scaled_num_cands, retry_k)?;
+        // nearestSeedsPerLeaf: each leaf's best matches (score, then doc),
+        // at most four, ascending
+        let seeds: Vec<Vec<i32>> = (0..reader.leaves.len())
+            .map(|li| {
+                let mut docs: Vec<(i32, f32)> =
+                    matching.iter().filter(|h| h.0 == li).map(|&(_, doc, score)| (doc, score)).collect();
+                docs.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+                docs.truncate(MAX_SEEDS_PER_LEAF);
+                let mut ids: Vec<i32> = docs.into_iter().map(|(doc, _)| doc).collect();
+                ids.sort_unstable();
+                ids
+            })
+            .collect();
+        let retry =
+            knn_leaves(plan, reader, &vectors, parents, retry_filter.as_deref(), Some(&seeds), scaled_num_cands, retry_k)?;
         if !merged(&retry, retry_k).is_empty() {
             let (passing, _) = split(&retry);
             let mut all = score_docs.clone();

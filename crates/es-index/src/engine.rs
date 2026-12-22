@@ -2107,25 +2107,35 @@ impl Engine {
 
     /// Lucene99HnswVectorsWriter.FieldWriter.addValue starts building a
     /// field's HNSW graph once the buffer holds enough of its vectors for a
-    /// graph to pay off (the format's graph threshold). Graphs are not
-    /// built here: the document whose vector would start one is refused
-    /// before it takes a sequence number.
+    /// graph to pay off (the format's graph threshold). The flush builds
+    /// the graphs of the `hnsw` format's float and byte vectors; a vector
+    /// that would make the buffer need any other graph (the quantized
+    /// formats, bit and bfloat16 vectors, or an index-sorted segment, whose
+    /// flush remaps the graph to the sorted order) is refused before its
+    /// document takes a sequence number.
     fn check_vector_graphs(&self, block: &[Vec<DocField>]) -> Result<(), DocError> {
         let mut added: HashMap<&str, usize> = HashMap::new();
         for f in block.iter().flatten() {
             let Some(knn) = &f.vector else { continue };
-            let Some(threshold) = knn.schema.format_options.iter().find(|(k, _)| k == "graph_threshold") else {
+            let option = |key: &str| knn.schema.format_options.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+            let Some(threshold) = option("graph_threshold") else {
                 continue;
             };
-            let threshold: i32 = threshold.1.parse().expect("a numeric graph threshold");
+            let threshold: i32 = threshold.parse().expect("a numeric graph threshold");
             let before = added.entry(f.name.as_str()).or_insert(0);
             *before += 1;
             let count = self.writer.pending_vectors(&f.name) + *before;
-            if core_codec_lucene::hnsw::should_create_graph(threshold, count as i32) {
+            if !core_codec_lucene::hnsw::should_create_graph(threshold, count as i32) {
+                continue;
+            }
+            let built = knn.schema.format == es_codec::hnsw_vectors::HNSW_FORMAT_NAME
+                && option("raw_format") == Some(es_codec::flat_vectors::RAW_FLOAT_BYTE_FORMAT)
+                && self.settings.index_sort.is_empty();
+            if !built {
                 return Err(DocError {
                     error_type: "feature_not_supported".into(),
                     reason: format!(
-                        "a segment of {count} vectors of dense_vector field [{}] needs an HNSW graph, which is not supported yet",
+                        "a segment of {count} vectors of dense_vector field [{}] needs an HNSW graph, which is built only for float and byte vectors of the [hnsw] index type in indices without an index sort",
                         f.name
                     ),
                     caused_by: None,

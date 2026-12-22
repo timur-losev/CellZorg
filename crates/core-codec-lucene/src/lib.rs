@@ -81,6 +81,7 @@ pub mod term_vectors;
 pub mod unicode_util;
 pub mod vectors;
 pub mod hnsw;
+pub mod hnsw_graph;
 pub mod java_math;
 pub mod knn;
 pub mod scalar_quantized;
