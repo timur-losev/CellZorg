@@ -28,7 +28,11 @@
 //   search/fetch/subphase/MatchedQueriesPhase.java (named queries: matches and scores per hit)
 //   search/lookup/{Source,SourceFilter}.java (filter: a source read as a map is filtered as one)
 //   search/fetch/FetchPhase.java (maybeExcludeVectorFields, the `fields` option: fetch_fields.rs)
-//   action/search/DfsQueryPhase.java (mergeKnnResults)
+//   action/search/DfsQueryPhase.java (mergeKnnResults, aggregateDfs)
+//   search/dfs/{DfsPhase,AggregatedDfs}.java (collectStatistics: the statistics the weights of
+//     the query and the rescore queries read), search/internal/ContextIndexSearcher.java
+//     (termStatistics, collectionStatistics with an aggregated DFS)
+//   action/search/TransportSearchAction.java (adjustSearchType: knn always, one shard never)
 //   action/search/SearchDfsQueryThenFetchAsyncAction.java (rewriteShardSearchRequest)
 //   search/builder/SearchSourceBuilder.java (query(): the sub-searches; parseXContent: the keys
 //     read per token, throwUnknownKey; IndexBoost)
@@ -97,7 +101,7 @@ use core_codec_lucene::java_hash::{hash_code_order, string_hash_code, JavaHashSe
 use core_codec_lucene::knn::merge_top_docs;
 use core_codec_lucene::matches::SegmentDocsCache;
 use core_codec_lucene::reader::IndexReader;
-use core_codec_lucene::search::{count, matching_docs, scores_by_leaf, search_with, Hit, Query, RewriteMethod, Similarity};
+use core_codec_lucene::search::{count, matching_docs, scores_by_leaf, search_with, Hit, Query, Similarity};
 use core_codec_lucene::stored_fields::{StoredField, StoredValue};
 use crate::fetch_doc_fields::{DocFieldsPlan, LeafColumn, SourceRequest, StoredFieldsContext};
 use es_index::blocks::{index_blocked_exception, BlockLevel};
@@ -948,36 +952,6 @@ impl Translated {
         let combined = build_deferred(combined, reader).map_err(search_failure(&combined_query))?;
         let filtered = crate::nested_helper::build_filtered_query_sliced(combined, self.alias_filter.clone(), slice, &types);
         Ok((filtered, named))
-    }
-
-    /// The request's query scores with term statistics, which a DFS phase
-    /// would gather across the shards.
-    fn uses_term_statistics(&self) -> bool {
-        fn scored(q: &Query) -> bool {
-            match q {
-                Query::Term { .. }
-                | Query::Phrase { .. }
-                | Query::Synonym { .. }
-                | Query::MultiPhrase { .. }
-                | Query::CombinedField { .. } => true,
-                // a phrase prefix (MultiPhrasePrefixQuery), and the rewrites
-                // of a multi-term query into scored term queries
-                Query::Custom(_) => true,
-                Query::MultiTerm { method, .. } => !matches!(
-                    method,
-                    RewriteMethod::ConstantScore
-                        | RewriteMethod::ConstantScoreBlended
-                        | RewriteMethod::ConstantScoreBoolean
-                        | RewriteMethod::TopTermsBoost(_)
-                ),
-                Query::Bool { must, should, .. } => must.iter().chain(should).any(scored),
-                Query::Boost { query, .. } => scored(query),
-                Query::DisMax { disjuncts, .. } => disjuncts.iter().any(scored),
-                Query::ToParentBlockJoin { child, .. } => scored(child),
-                _ => false,
-            }
-        }
-        matches!(&self.main, MainPlan::Query(q, _) if scored(q))
     }
 }
 
@@ -1928,6 +1902,7 @@ impl Node {
     ) -> Result<Response, EsException> {
         let is_scroll = !matches!(phase, ScrollPhase::None);
         let continuing = matches!(phase, ScrollPhase::Round(_));
+        let dfs_requested = params.dfs;
         // SearchRequest.indices as given: a profile's request reports them
         let profile_indices: Vec<String> = index.as_deref().map(split_string_by_comma).unwrap_or_default();
         // RestSearchAction.checkSearchType
@@ -2251,10 +2226,46 @@ impl Node {
             return Err(EsException::not_supported("a knn search in a scroll context is not supported yet"));
         }
         let mut knn_hits: Vec<Vec<Vec<LeafHit>>> = vec![vec![Vec::new(); shards.len()]; knn_count];
-        if knn_count > 0 && shards.len() > 1 && shards.iter().any(|&(_, t)| tr(t).uses_term_statistics()) {
-            return Err(EsException::not_supported(
-                "a knn search beside a query scored with term statistics over more than one shard (dfs_query_then_fetch) is not supported yet",
-            ));
+        // TransportSearchAction.adjustSearchType: a knn search always runs
+        // the DFS phase, dfs_query_then_fetch over more than one shard (a
+        // scroll's rounds search with the statistics its opening gathered)
+        let dfs = !continuing && (knn_count > 0 || (dfs_requested && total_shards > 1));
+        // DfsPhase.collectStatistics on each shard: the statistics the
+        // weights of its query and rescore queries read, then
+        // DfsQueryPhase.aggregateDfs: summed, every shard searching with
+        // the sums (ContextIndexSearcher.setAggregatedDfs)
+        let mut dfs_statistics: Vec<Option<crate::profile::ProfileResult>> = vec![None; shards.len()];
+        if dfs && !shards.is_empty() {
+            let no_knn: Vec<Vec<Vec<LeafHit>>> = vec![vec![Vec::new(); shards.len()]; knn_count];
+            let mut noted = Vec::with_capacity(shards.len());
+            for (s, &(_, t)) in shards.iter().enumerate() {
+                if let Some(task) = crate::tasks::current() {
+                    task.ensure_not_cancelled()?;
+                }
+                let started = Instant::now();
+                let (query, _) = tr(t)
+                    .shard_queries(&mut readers[s], &no_knn, s, (slots[s], num_shards))
+                    .map_err(|e| shard_exception_of(e, &targets[t]))?;
+                let mut queries = vec![query];
+                queries.extend(
+                    tr(t).rescore.iter().filter(|r| matches!(r.kind, crate::rescore::Kind::Query)).map(|r| r.query.clone()),
+                );
+                let stats = core_codec_lucene::statistics::note_statistics(&mut readers[s], &queries, ES_DEFAULT_SIMILARITY)
+                    .map_err(|(i, e)| shard_exception_of(search_failure(&queries[i])(e), &targets[t]))?;
+                if tr(t).profile {
+                    dfs_statistics[s] = Some(crate::profile::dfs_statistics(
+                        crate::profile::elapsed_nanos(started),
+                        queries.len() as i64 - 1,
+                        stats.term_calls as i64,
+                        stats.field_calls as i64,
+                    ));
+                }
+                noted.push(stats);
+            }
+            let aggregated = Arc::new(core_codec_lucene::statistics::SearcherStatistics::merge(&noted));
+            for reader in readers.iter_mut() {
+                reader.statistics.given = Some(aggregated.clone());
+            }
         }
         // with profile: each shard's knn searches, profiled
         let mut dfs_knn: Vec<Vec<crate::profile::QueryProfile>> = vec![Vec::new(); shards.len()];
@@ -2303,14 +2314,14 @@ impl Node {
             ScrollPhase::Round(round) => round.contexts.iter().map(|(_, ctx)| ctx.last_emitted.clone()).collect(),
             _ => vec![None; shards.len()],
         };
-        // IndicesService.canCache: not a scroll, query_then_fetch (a knn
-        // section searches dfs_query_then_fetch; that search type is not
-        // served here), not profiled, not request_cache=false, and, without
+        // IndicesService.canCache: not a scroll, not DFS (a knn section
+        // searches dfs_query_then_fetch), not profiled, not
+        // request_cache=false, and, without
         // the parameter, the index's setting on and no hits asked for. Every
         // query served here is deterministic (`now`, scripts and unseeded
         // random scores are not served), so none makes a request uncacheable.
         let request_key =
-            (!is_scroll && knn_count == 0 && !profiling && request.request_cache != Some(false))
+            (!is_scroll && !dfs && !profiling && request.request_cache != Some(false))
                 .then(|| request_cache_key(req, is_search, &request.body));
         let cache_entry = |s: usize, t: usize, reader: &IndexReader| -> Option<CacheEntry> {
             let key = request_key.as_ref()?;
@@ -2572,11 +2583,10 @@ impl Node {
                 Ok(mut r) => {
                     // the DFS phase's profile of a knn search: its term
                     // statistics (the query's weight) and its knn searches
-                    if let Some(p) = r.profile.as_mut().filter(|_| knn_count > 0) {
-                        let create_weight = p.searches.first().map_or(0, |q| q.rewrite_time);
+                    if let Some(p) = r.profile.as_mut().filter(|_| dfs) {
                         p.dfs = Some(crate::profile::DfsProfile {
-                            statistics: Some(crate::profile::dfs_statistics(create_weight, 0)),
-                            knn: Some(std::mem::take(&mut dfs_knn[s])),
+                            statistics: dfs_statistics[s].take(),
+                            knn: (knn_count > 0).then(|| std::mem::take(&mut dfs_knn[s])),
                         });
                     }
                     results.push(r)
@@ -2952,7 +2962,7 @@ impl Node {
         }
 
         // the scroll's contexts keep the readers and the last emitted docs
-        let take_reader = |r: &mut ShardResult| std::mem::replace(&mut r.reader, IndexReader { leaves: Vec::new(), keep_alive: None });
+        let take_reader = |r: &mut ShardResult| std::mem::replace(&mut r.reader, IndexReader { leaves: Vec::new(), keep_alive: None, statistics: Default::default() });
         let scroll_json = match &mut phase {
             // SearchResponse: the point in time's id follows the scroll id
             ScrollPhase::None => match pit_run.as_mut() {

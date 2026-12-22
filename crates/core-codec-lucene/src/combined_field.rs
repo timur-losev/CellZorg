@@ -152,15 +152,13 @@ pub(crate) fn weight(
     validate_consistent_norms(reader, fields)?;
     let mut doc_freq: i64 = 0;
     let mut total_term_freq: i64 = 0;
-    // per field: docCount and sumTotalTermFreq over the leaves (BM25
-    // reads neither maxDoc nor sumDocFreq)
+    // per field: the searcher's docCount and sumTotalTermFreq (BM25 reads
+    // neither maxDoc nor sumDocFreq)
     let mut collection: Vec<(i64, i64)> = vec![(0, 0); fields.len()];
     for (fi, (field, weight)) in fields.iter().enumerate() {
         let mut stats = vec![(0i64, 0i64); terms.len()];
         for leaf in reader.leaves.iter_mut() {
             let Some(data) = leaf.seg.field_data(field)? else { continue };
-            collection[fi].0 += data.doc_count as i64;
-            collection[fi].1 += data.sum_total_term_freq as i64;
             for (ti, t) in terms.iter().enumerate() {
                 if let Some(st) = data.terms.get(t) {
                     stats[ti].0 += i64::from(st.doc_freq);
@@ -168,14 +166,19 @@ pub(crate) fn weight(
                 }
             }
         }
-        // the (field, term) pairs in field, then term order
-        for (df, ttf) in stats {
+        // the (field, term) pairs in field, then term order, each term the
+        // reader holds with the searcher's termStatistics
+        for (t, (df, ttf)) in terms.iter().zip(stats) {
             if df > 0 {
-                doc_freq = doc_freq.max(df);
+                let ts = crate::statistics::term_statistics(reader, field, t, df as u64, ttf.max(0) as u64);
+                doc_freq = doc_freq.max(ts.doc_freq as i64);
                 // totalTermFreq += (double) weight * ttf: a long compound
                 // assignment
-                total_term_freq = (total_term_freq as f64 + f64::from(*weight) * ttf as f64) as i64;
+                total_term_freq = (total_term_freq as f64 + f64::from(*weight) * ts.total_term_freq as f64) as i64;
             }
+        }
+        if let Some(c) = crate::statistics::collection_statistics(reader, field)? {
+            collection[fi] = (c.doc_count as i64, c.sum_total_term_freq as i64);
         }
     }
     if doc_freq == 0 {

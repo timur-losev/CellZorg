@@ -1189,6 +1189,10 @@ pub struct IndexReader {
     /// held for the reader's lifetime: a writer keeps the files of the view
     /// alive while any reader of it exists (IndexFileDeleter reference)
     pub keep_alive: Option<Arc<dyn Any + Send + Sync>>,
+    /// the statistics its searcher reports instead of the reader's, and
+    /// those it notes (IndexSearcher.termStatistics and
+    /// collectionStatistics overridden)
+    pub statistics: crate::statistics::StatisticsHooks,
 }
 
 /// One segment of a writer's point-in-time view (SegmentCommitInfo state
@@ -1253,7 +1257,7 @@ impl IndexReader {
             leaves.push(Leaf { seg, doc_base, live });
             doc_base += max_doc;
         }
-        Ok(IndexReader { leaves, keep_alive: None })
+        Ok(IndexReader { leaves, keep_alive: None, statistics: Default::default() })
     }
 
     /// Let every leaf resolve wrapped postings formats with `resolver`.

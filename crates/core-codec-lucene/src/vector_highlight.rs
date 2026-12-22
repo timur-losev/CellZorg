@@ -1197,7 +1197,7 @@ mod tests {
     }
 
     fn highlight(query: &Query, text: &str, frag_char_size: i32, n: i32) -> Vec<String> {
-        let mut reader = IndexReader { leaves: Vec::new(), keep_alive: None };
+        let mut reader = IndexReader { leaves: Vec::new(), keep_alive: None, statistics: Default::default() };
         let mut flat = FlatSet::default();
         Flattener::new(&mut reader, no_custom).flatten(query, 1.0, &mut flat).unwrap();
         let fq = FieldQuery::new(flat, true);

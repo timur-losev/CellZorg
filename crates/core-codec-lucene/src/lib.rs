@@ -46,6 +46,7 @@ pub mod uh_terms;
 pub mod vector_highlight;
 pub mod weight_explain;
 pub mod weight_tree;
+pub mod statistics;
 pub mod memory_index;
 pub mod multi_term;
 pub mod ordinal_map;

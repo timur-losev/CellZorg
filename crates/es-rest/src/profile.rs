@@ -795,12 +795,21 @@ pub(crate) fn dfs_knn_profile(
 }
 
 /// DfsPhase's statistics profile: collecting the term statistics of the
-/// query (createWeight against a statistics-collecting searcher).
-pub(crate) fn dfs_statistics(create_weight: i64, rewrite: i64) -> ProfileResult {
+/// query and the rescore queries (createWeight against a
+/// statistics-collecting searcher, each rescore query rewritten first),
+/// with how often the statistics were asked for (their time is part of
+/// the weights' here).
+pub(crate) fn dfs_statistics(create_weight: i64, rescore_queries: i64, term_calls: i64, field_calls: i64) -> ProfileResult {
     let mut b = Breakdown::new(DFS_TIMINGS);
-    b.add("create_weight", create_weight, 1);
-    if rewrite > 0 {
-        b.add("rewrite", rewrite, 1);
+    b.add("create_weight", create_weight, 1 + rescore_queries);
+    if rescore_queries > 0 {
+        b.add("rewrite", 0, rescore_queries);
+    }
+    if term_calls > 0 {
+        b.add("term_statistics", 0, term_calls);
+    }
+    if field_calls > 0 {
+        b.add("collection_statistics", 0, field_calls);
     }
     ProfileResult {
         ty: "statistics".to_string(),

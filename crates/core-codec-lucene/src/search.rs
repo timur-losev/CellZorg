@@ -827,24 +827,32 @@ fn span_scorer(reader: &mut IndexReader, query: &crate::spans::SpanQuery, boost:
     Ok(phrase_scorer(&dfs, doc_count, sum_ttf, boost))
 }
 
-/// Corpus-wide (docFreq per term, docCount, sumTotalTermFreq) of a field.
+/// Corpus-wide (docFreq per term, docCount, sumTotalTermFreq) of a field,
+/// as the searcher reports them: its collectionStatistics (zero without
+/// documents), and the termStatistics of each term the reader holds
+/// (TermStates.build summed over the leaves; zero for one it does not).
 fn field_term_stats(
     reader: &mut IndexReader,
     field: &str,
     terms: &[Vec<u8>],
 ) -> Result<(Vec<u64>, u64, u64), BoxErr> {
-    let (mut dfs, mut doc_count, mut sum_ttf) = (vec![0u64; terms.len()], 0u64, 0u64);
+    let mut local = vec![(0u64, 0u64); terms.len()];
     for leaf in reader.leaves.iter_mut() {
         if let Some(data) = leaf.seg.field_data(field)? {
-            doc_count += data.doc_count;
-            sum_ttf += data.sum_total_term_freq;
             for (i, t) in terms.iter().enumerate() {
                 if let Some(state) = data.terms.get(t) {
-                    dfs[i] += state.doc_freq as u64;
+                    local[i].0 += state.doc_freq as u64;
+                    local[i].1 += state.total_term_freq.max(0) as u64;
                 }
             }
         }
     }
+    let collection = crate::statistics::collection_statistics(reader, field)?;
+    let mut dfs = Vec::with_capacity(terms.len());
+    for (t, &(df, ttf)) in terms.iter().zip(&local) {
+        dfs.push(if df > 0 { crate::statistics::term_statistics(reader, field, t, df, ttf).doc_freq } else { 0 });
+    }
+    let (doc_count, sum_ttf) = collection.map_or((0, 0), |c| (c.doc_count, c.sum_total_term_freq));
     Ok((dfs, doc_count, sum_ttf))
 }
 
@@ -871,16 +879,19 @@ pub(crate) fn build_scorers(
                 .then(|| Bm25Scorer::new(boost * sim.boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
-        Query::TermWithStates { field, term, doc_freq, .. } => {
+        Query::TermWithStates { field, term, doc_freq, total_term_freq } => {
             let key = term_states_key(field, term, *doc_freq, boost);
             if out.contains_key(&key) {
                 return Ok(());
             }
-            // TermWeight: the field's collection statistics, the given
-            // TermStates' docFreq
+            // TermWeight: the field's collection statistics, the
+            // searcher's term statistics for the given TermStates
             let (_, doc_count, sum_ttf) = field_term_stats(reader, field, &[])?;
-            let scorer = (*doc_freq > 0 && doc_count > 0)
-                .then(|| Bm25Scorer::new(boost * sim.boost, *doc_freq, doc_count, sum_ttf));
+            let df = match *doc_freq {
+                0 => 0,
+                df => crate::statistics::term_statistics(reader, field, term, df, *total_term_freq).doc_freq,
+            };
+            let scorer = (df > 0 && doc_count > 0).then(|| Bm25Scorer::new(boost * sim.boost, df, doc_count, sum_ttf));
             out.insert(key, scorer);
         }
         Query::Phrase { field, terms, .. } => {

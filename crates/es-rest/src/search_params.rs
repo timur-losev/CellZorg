@@ -52,6 +52,9 @@ pub struct SearchParams {
     /// the request has the `search_type` parameter (RestSearchAction's knn
     /// check reads it)
     pub search_type_param: bool,
+    /// search_type=dfs_query_then_fetch: term statistics gathered from
+    /// every shard first
+    pub dfs: bool,
     /// how the index expressions resolve (SearchRequest.indicesOptions;
     /// None: SearchRequest.DEFAULT_INDICES_OPTIONS)
     pub indices_options: Option<IndicesOptions>,
@@ -307,8 +310,8 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
             return Err(EsException::illegal_argument(format!("No search type for [{t}]")));
         }
         p.search_type_param = true;
-        // query_then_fetch is the default; the DFS phase is not run here
-        mark(nv, "search_type", t == "dfs_query_then_fetch");
+        // query_then_fetch is the default
+        p.dfs = t == "dfs_query_then_fetch";
     }
     // parseSearchSource
     p.q = url_query(req)?;
@@ -555,6 +558,8 @@ pub fn group_search_params(outer: &SearchParams, body: Vec<u8>, seq_no_render: b
         total_hits_as_int: outer.total_hits_as_int,
         routing: outer.routing.clone(),
         search_type_param: outer.search_type_param,
+        // ExpandSearchPhase's group searches keep the search type
+        dfs: outer.dfs,
         indices_options: outer.indices_options,
         named_queries_score: outer.named_queries_score,
         seq_no_render: Some(seq_no_render),
@@ -760,9 +765,8 @@ mod tests {
         let r = req("GET", "/i/_search?sort=a&explain=true&track_scores=true&search_type=dfs_query_then_fetch", b"");
         let p = read_search_params(&r).unwrap();
         r.finish_prepare().unwrap();
-        assert_eq!(p.not_yet, ["search_type"]);
+        assert!(p.not_yet.is_empty() && p.dfs);
         assert_eq!((p.sort.as_deref(), p.track_scores, p.explain), (Some("a"), Some(true), Some(true)));
-        assert_eq!(p.check_supported("_search").unwrap_err().error_type, "feature_not_supported");
 
         // with a body, _count does not read q at all
         let r = req("POST", "/i/_count?q=a", br#"{"query":{"match_all":{}}}"#);
