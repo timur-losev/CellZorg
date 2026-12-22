@@ -12,6 +12,8 @@
 //   server/src/main/java/org/elasticsearch/common/compress/DeflateCompressor.java (stream layout)
 //   server/src/main/java/org/elasticsearch/env/NodeMetadata.java (FORMAT, toXContent)
 //   server/src/main/java/org/elasticsearch/common/compress/CompressedXContent.java (getSha256)
+//   server/src/main/java/org/elasticsearch/action/admin/indices/rollover/RolloverInfo.java
+//     (toXContent, PARSER) and the conditions' toXContent
 //
 // The per-index state file `indices/<uuid>/_state/state-N.st`
 // (IndexMetadata.FORMAT, written by IndexService.writeDanglingIndicesInfo)
@@ -25,8 +27,9 @@
 // can differ while the content is identical (DIVERGENCES D-0005). Alias
 // filters are compressed the same way.
 //
-// Aliases are an ImmutableOpenMap in Elasticsearch, written in the order of
-// an HPPC hash map with per-JVM hashing; here they are written by name.
+// Aliases and rollover infos are ImmutableOpenMaps in Elasticsearch,
+// written in the order of an HPPC hash map with per-JVM hashing; here they
+// are written by name.
 
 use std::collections::BTreeMap;
 
@@ -244,6 +247,69 @@ pub struct IndexMetadata {
     pub in_sync_allocations: BTreeMap<i32, Vec<String>>,
     pub mappings_updated_version: i32,
     pub system: bool,
+    /// alias name -> the rollover of this index through it
+    pub rollover_infos: BTreeMap<String, RolloverInfo>,
+}
+
+/// A met condition's value as its toXContent writes it: a time or a byte
+/// size as its string representation, a count as a number.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConditionValue {
+    Text(String),
+    Long(i64),
+}
+
+/// RolloverInfo: the alias an index was rolled over through, the
+/// conditions that were met (in the order the request's conditions held
+/// them) and when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RolloverInfo {
+    pub alias: String,
+    pub met_conditions: Vec<(String, ConditionValue)>,
+    pub time: i64,
+}
+
+impl RolloverInfo {
+    /// RolloverInfo.PARSER for the alias's object.
+    fn from_value(alias: &str, v: &Value) -> Result<RolloverInfo, BoxErr> {
+        let body = v.as_object().ok_or("[rollover_info] entries must be objects")?;
+        let mut met_conditions = Vec::new();
+        let mut time = None;
+        for (k, v) in body {
+            match k.as_str() {
+                "met_conditions" => {
+                    for (name, value) in v.as_object().ok_or("[met_conditions] must be an object")? {
+                        let value = match value {
+                            Value::String(s) => ConditionValue::Text(s.clone()),
+                            other => ConditionValue::Long(other.as_i64().ok_or("a condition value must be a string or a number")?),
+                        };
+                        met_conditions.push((name.clone(), value));
+                    }
+                }
+                "time" => time = Some(v.as_i64().ok_or("[time] must be a number")?),
+                other => return Err(format!("[rollover_info] unknown field [{other}]").into()),
+            }
+        }
+        Ok(RolloverInfo { alias: alias.to_string(), met_conditions, time: time.ok_or("[rollover_info] needs [time]")? })
+    }
+
+    fn to_xcontent(&self, g: &mut SmileGenerator) {
+        g.field_name(&self.alias).start_object();
+        g.field_name("met_conditions").start_object();
+        for (name, value) in &self.met_conditions {
+            match value {
+                ConditionValue::Text(t) => {
+                    g.field_string(name, t);
+                }
+                ConditionValue::Long(l) => {
+                    g.field_long(name, *l);
+                }
+            }
+        }
+        g.end_object();
+        g.field_long("time", self.time);
+        g.end_object();
+    }
 }
 
 impl IndexMetadata {
@@ -363,7 +429,11 @@ impl IndexMetadata {
                 g.end_array();
             }
             g.end_object();
-            g.field_name("rollover_info").start_object().end_object();
+            g.field_name("rollover_info").start_object();
+            for info in self.rollover_infos.values() {
+                info.to_xcontent(g);
+            }
+            g.end_object();
             g.field_name("mappings_updated_version").int(self.mappings_updated_version);
             g.field_bool("system", self.system);
             g.field_name("timestamp_range").start_object();
@@ -419,6 +489,7 @@ impl IndexMetadata {
             in_sync_allocations: BTreeMap::new(),
             mappings_updated_version: INDEX_VERSION_CURRENT,
             system: false,
+            rollover_infos: BTreeMap::new(),
         };
         let long = |k: &str, v: &Value| v.as_i64().ok_or_else(|| format!("[{k}] must be a number"));
         let unsupported = |k: &str| -> BoxErr { format!("index metadata [{name}] has [{k}] content, which is not supported yet").into() };
@@ -481,8 +552,8 @@ impl IndexMetadata {
                 }
                 "aliases" => md.aliases = aliases_from_value(v)?,
                 "rollover_info" => {
-                    if v.as_object().is_some_and(|o| !o.is_empty()) {
-                        return Err(unsupported(k));
+                    for (alias, info) in v.as_object().ok_or("[rollover_info] must be an object")? {
+                        md.rollover_infos.insert(alias.clone(), RolloverInfo::from_value(alias, info)?);
                     }
                 }
                 "primary_terms" => {
@@ -625,6 +696,25 @@ mod tests {
         expected["probe_alias"]["aliases"]["a_filter"]["filter"] = ours["probe_alias"]["aliases"]["a_filter"]["filter"].clone();
         assert_eq!(ours, expected);
         assert_eq!(IndexMetadata::from_document(&ours).unwrap(), md);
+    }
+
+    #[test]
+    fn rollover_info_round_trips() {
+        let es = std::fs::read(format!("{FIXTURES}/index-state-1.st")).unwrap();
+        let mut md = IndexMetadata::from_document(&state_format::decode(&es).unwrap()).unwrap();
+        let info = RolloverInfo {
+            alias: "logs".into(),
+            met_conditions: vec![("max_docs".into(), ConditionValue::Long(1)), ("max_age".into(), ConditionValue::Text("90s".into()))],
+            time: 1_766_400_000_123,
+        };
+        md.rollover_infos.insert("logs".into(), info);
+        let doc = state_format::decode(&md.to_state_bytes()).unwrap();
+        let name = md.name.clone();
+        assert_eq!(
+            doc[&name]["rollover_info"],
+            serde_json::json!({"logs": {"met_conditions": {"max_docs": 1, "max_age": "90s"}, "time": 1_766_400_000_123i64}})
+        );
+        assert_eq!(IndexMetadata::from_document(&doc).unwrap(), md);
     }
 
     #[test]

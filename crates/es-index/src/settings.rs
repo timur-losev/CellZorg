@@ -169,7 +169,7 @@ fn format_decimal(value: f64, fraction_pieces: usize) -> String {
 /// TimeValue.parseTimeValue as its parts: the duration and the
 /// nanoseconds of its unit (-1 and zero without a unit count as
 /// milliseconds).
-fn parse_time_parts(value: &str, setting: &str) -> Result<(i64, i128), EsException> {
+pub(crate) fn parse_time_parts(value: &str, setting: &str) -> Result<(i64, i128), EsException> {
     let normalized = value.to_lowercase();
     let normalized = normalized.trim_matches(|c: char| c <= ' ');
     let unit = |suffix: &str, nanos_per_unit: i128| -> Result<(i64, i128), EsException> {

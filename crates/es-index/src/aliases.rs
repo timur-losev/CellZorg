@@ -470,6 +470,7 @@ mod tests {
             in_sync_allocations: BTreeMap::new(),
             mappings_updated_version: 0,
             system: false,
+            rollover_infos: BTreeMap::new(),
         }
     }
 

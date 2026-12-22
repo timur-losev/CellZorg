@@ -35,6 +35,7 @@ pub mod request_cache;
 pub mod repository_data;
 pub mod snapshot_info;
 pub mod snapshot_metadata;
+pub mod rollover;
 pub mod routing;
 pub mod settings;
 pub mod shard;

@@ -388,7 +388,7 @@ fn content_type_not_supported(r: &RestRequest) -> Response {
 
 /// APIs cz serves at one route at least
 const SERVED_APIS: &[&str] = &[
-    "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.forcemerge", "indices.create",
+    "info", "ping", "cluster.health", "bulk", "indices.refresh", "indices.flush", "indices.forcemerge", "indices.create", "indices.rollover",
     "indices.delete",
     "index", "create", "get", "exists", "delete", "search", "count", "indices.get_mapping", "indices.get_settings",
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
@@ -871,6 +871,15 @@ impl Node {
             }
             // RestCloseIndexAction, RestOpenIndexAction
             ("POST", ["_close"]) => ("indices.close", Box::new(|r| crate::close_open::close_index(self, r))),
+            // RestRolloverIndexAction
+            ("POST", [index, "_rollover"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.rollover", Box::new(|r| crate::rollover::rollover(self, r)))
+            }
+            ("POST", [index, "_rollover", new_index]) => {
+                bind(r, &[("index", index), ("new_index", new_index)]);
+                ("indices.rollover", Box::new(|r| crate::rollover::rollover(self, r)))
+            }
             ("POST", [index, "_close"]) => {
                 bind(r, &[("index", index)]);
                 ("indices.close", Box::new(|r| crate::close_open::close_index(self, r)))

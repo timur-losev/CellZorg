@@ -112,8 +112,10 @@ use crate::settings::{
 };
 
 mod index_blocks;
+mod rollover;
 mod update_settings;
 pub use index_blocks::{AddBlockResult, VERIFIED_READ_ONLY};
+pub use rollover::{RolloverOutcome, RolloverRequest};
 pub use update_settings::SettingsUpdate;
 use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
 use crate::recovery_state::SnapshotSource;
@@ -1321,6 +1323,12 @@ pub struct CreateIndexRequest {
     pub system: bool,
 }
 
+/// A change create_index_locked publishes with the new index: given the
+/// new index's metadata, the metadata of the indices served here and the
+/// data streams, the other indices' new metadata.
+pub(crate) type AlsoChange<'a> =
+    dyn Fn(&mut IndexMetadata, &[IndexMetadata], &DataStreams) -> Result<Vec<IndexMetadata>, EsException> + 'a;
+
 /// AutoCreateAction's decision for an index to create, given the composable
 /// template (name, template) that matches it, if any.
 pub type AutoCreateCheck<'a> = dyn Fn(Option<(&str, &ComposableIndexTemplate)>) -> Result<(), EsException> + 'a;
@@ -1821,18 +1829,42 @@ impl IndicesService {
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
         auto_create: Option<&AutoCreateCheck>,
     ) -> Result<Arc<IndexService>, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
-        validate_index_name(&req.name)?;
-        if let Some(existing) = self.get(&req.name) {
-            return Err(already_exists(&req.name, existing.uuid()));
+        let gateway = self.gateway.lock().unwrap();
+        self.create_index_locked(gateway, req, validate_filter, resolve_alias_name, auto_create, None)
+    }
+
+    /// MetadataCreateIndexService.validateIndexName: a valid name that no
+    /// index or alias has.
+    pub(crate) fn check_new_index_name(&self, name: &str, streams: &DataStreams) -> Result<(), EsException> {
+        validate_index_name(name)?;
+        if let Some(existing) = self.get(name) {
+            return Err(already_exists(name, existing.uuid()));
         }
-        if let Some(f) = self.foreign.get(&req.name) {
-            return Err(already_exists(&req.name, &f.uuid));
+        if let Some(f) = self.foreign.get(name) {
+            return Err(already_exists(name, &f.uuid));
         }
+        if self.has_alias(name, streams) {
+            return Err(invalid_index_name(name, "already exists as alias"));
+        }
+        Ok(())
+    }
+
+    /// create_index_with under the cluster state lock the caller holds.
+    /// `also`, given the new index's metadata (before the reroute assigns
+    /// its primaries) and the metadata of the indices served here, changes
+    /// the new index and returns the other indices it changes, all
+    /// published with the new index (a rollover's alias swap).
+    pub(crate) fn create_index_locked(
+        &self,
+        mut gateway: std::sync::MutexGuard<'_, GatewayState>,
+        req: &CreateIndexRequest,
+        validate_filter: &FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+        auto_create: Option<&AutoCreateCheck>,
+        also: Option<&AlsoChange>,
+    ) -> Result<Arc<IndexService>, EsException> {
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
-        if self.has_alias(&req.name, &streams) {
-            return Err(invalid_index_name(&req.name, "already exists as alias"));
-        }
+        self.check_new_index_name(&req.name, &streams)?;
         let request_settings = crate::settings::normalize_index_prefix(req.settings.clone());
         let mut settings = validate_create_settings(&request_settings)?;
         // findV2Template, else findV1Templates
@@ -2044,6 +2076,7 @@ impl IndicesService {
             in_sync_allocations: (0..number_of_shards as i32).map(|s| (s, Vec::new())).collect(),
             mappings_updated_version: INDEX_VERSION_CURRENT,
             system: req.system,
+            rollover_infos: BTreeMap::new(),
         };
         // the creation's reroute adapts the replicas before it assigns
         // the primaries
@@ -2082,7 +2115,14 @@ impl IndicesService {
         }
         // ProjectMetadata.withAddedIndex
         check_new_index_aliases(&meta, |n| self.get(n).is_some() || self.foreign.contains_key(n), &streams)?;
-        validate_project(&self.alias_holders(&self.owned_metadata(Some(&meta), &[])), &streams)?;
+        let changed = match also {
+            Some(change) => change(&mut meta, &self.owned_metadata(None, &[]), &streams)?,
+            None => Vec::new(),
+        };
+        let changed_names: Vec<&str> = changed.iter().map(|m| m.name.as_str()).collect();
+        let mut first_state = self.owned_metadata(Some(&meta), &changed_names);
+        first_state.extend(changed.iter().cloned());
+        validate_project(&self.alias_holders(&first_state), &streams)?;
         // EnableAllocationDecider: under `none` the new primaries (an empty
         // store each) stay unassigned, which this node does not model
         if self.cluster_settings().allocation_enable() == Allocation::None {
@@ -2094,7 +2134,16 @@ impl IndicesService {
         let path = self.env.index_path(&uuid);
         let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
         // the master publishes the new index (3) before any shard exists
-        gateway.publish(&self.owned_metadata(Some(&meta), &[]), &[]).map_err(publish_failed)?;
+        gateway.publish(&first_state, &[]).map_err(publish_failed)?;
+        // the data node applies the other indices' changes
+        let mut previous: Vec<(Arc<IndexService>, IndexMetadata)> = Vec::new();
+        for m in &changed {
+            let svc = self.get(&m.name).expect("a changed index is served here");
+            previous.push((svc.clone(), svc.metadata()));
+            state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &m.to_state_bytes())
+                .map_err(|e| EsException::internal(format!("failed to apply the metadata of [{}]: {e}", m.name)))?;
+            *svc.metadata.lock().unwrap() = m.clone();
+        }
         let created = (|| -> Result<IndexService, BoxErr> {
             state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
             let mut shards = Vec::with_capacity(number_of_shards as usize);
@@ -2148,7 +2197,12 @@ impl IndicesService {
             }
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&path);
-                // the index leaves the cluster state again
+                // the index leaves the cluster state again, the other
+                // indices' changes undone
+                for (svc, before) in previous {
+                    let _ = state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &before.to_state_bytes());
+                    *svc.metadata.lock().unwrap() = before;
+                }
                 gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
                 Err(EsException::internal(format!("failed to create index [{}]: {e}", req.name)))
             }
@@ -2619,18 +2673,8 @@ impl IndicesService {
     /// MetadataCreateIndexService.validateIndexName for an index about to
     /// be created: a valid name that no index or alias takes.
     pub fn validate_new_index_name(&self, name: &str) -> Result<(), EsException> {
-        validate_index_name(name)?;
-        if let Some(existing) = self.get(name) {
-            return Err(already_exists(name, existing.uuid()));
-        }
-        if let Some(f) = self.foreign.get(name) {
-            return Err(already_exists(name, &f.uuid));
-        }
         let streams = self.gateway.lock().unwrap().data_streams().map_err(|e| EsException::internal(e.to_string()))?;
-        if self.has_alias(name, &streams) {
-            return Err(invalid_index_name(name, "already exists as alias"));
-        }
-        Ok(())
+        self.check_new_index_name(name, &streams)
     }
 
     /// RestoreSnapshotStateTask.execute, the reroute that assigns the
