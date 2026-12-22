@@ -32,7 +32,7 @@
 //   server/src/main/java/org/elasticsearch/ResourceAlreadyExistsException.java,
 //   server/src/main/java/org/elasticsearch/indices/InvalidIndexNameException.java (messages)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateIndexService.java
-//     (resolveAndValidateAliases), IndexMetadata.java (Builder.build: alias self-conflict),
+//     (resolveAndValidateAliases), IndexMetadata.java (Builder.build: alias self-conflict, routing partition size),
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexAliasesService.java
 //     (the cluster state update around applyAliasActions)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexStateService.java
@@ -716,8 +716,9 @@ impl IndexService {
         Ok(())
     }
 
-    /// The shard of a document with this id and routing (IndexRouting).
-    pub fn shard_for(&self, id: &str, routing: Option<&str>) -> u32 {
+    /// The shard of a document with this id and routing (IndexRouting; a
+    /// partitioned index refuses a missing routing).
+    pub fn shard_for(&self, id: &str, routing: Option<&str>) -> Result<u32, EsException> {
         self.routing.shard_id(id, routing)
     }
 
@@ -1940,8 +1941,14 @@ impl IndicesService {
             crate::translog_settings::validate_translog_retention(&|k| given(k).is_some())?;
         }
         let number_of_shards = settings.shards;
-        // buildAndValidateTemporaryIndexMetadata: validateActiveShardCount
-        // (ALL, -1, always validates)
+        // buildAndValidateTemporaryIndexMetadata: IndexMetadata.Builder
+        // .build checks the partition size against the routing shards
+        let routing_num_shards = match settings.routing_shards {
+            Some(explicit) => explicit as i32,
+            None => calculate_num_routing_shards(number_of_shards as i32, INDEX_VERSION_CURRENT),
+        };
+        check_partition_size(&req.name, settings.routing_partition_size(), routing_num_shards)?;
+        // then validateActiveShardCount (ALL, -1, always validates)
         if let Some(wait_for) = req.wait_for_active_shards {
             if wait_for > settings.replicas as i32 + 1 {
                 return Err(EsException::illegal_argument(format!(
@@ -2030,6 +2037,9 @@ impl IndicesService {
         // field is checked, then the sort is built
         crate::index_sort::validate_runtime_shadowing(&settings.index_sort, &mapping)?;
         check_new_mapping(&mode, settings.source.mode, &mapping)?;
+        if mapping_bytes.is_some() {
+            check_partitioned_mapping(&req.name, settings.routing_partition_size(), &mapping)?;
+        }
         if time_series {
             crate::time_series::validate_timestamp_mapping(&mapping)?;
         }
@@ -2104,10 +2114,7 @@ impl IndicesService {
             mapping_version: 1,
             settings_version: 1,
             aliases_version: 1,
-            routing_num_shards: match settings.routing_shards {
-                Some(explicit) => explicit as i32,
-                None => calculate_num_routing_shards(number_of_shards as i32, INDEX_VERSION_CURRENT),
-            },
+            routing_num_shards,
             state: IndexState::Open,
             settings: index_settings,
             mapping: mapping_bytes,
@@ -3048,6 +3055,8 @@ fn check_merged_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), E
     let time_series = crate::settings::settings_index_mode(&get) == crate::settings::IndexMode::TimeSeries;
     check_metadata_field_names(mapping, time_series)?;
     check_field_mappers(mapping)?;
+    let partition = crate::routing::partition_size(meta).map_err(EsException::internal)?;
+    check_partitioned_mapping(&meta.name, partition, mapping)?;
     let index_mode = crate::settings::settings_index_mode(&get);
     if index_mode.is_strict_columnar() {
         check_columnar_mapping(index_mode.name(), mapping)?;
@@ -3058,6 +3067,29 @@ fn check_merged_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), E
     check_runtime_shadowing(mapping)?;
     crate::time_series::validate_mapping(mapping, get(crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD).as_deref())?;
     crate::time_series::validate_routing_paths(mapping, &meta_routing_paths(meta))
+}
+
+/// IndexMetadata.Builder.build: a partition size other than 1 must stay
+/// below the routing shards.
+pub(crate) fn check_partition_size(index: &str, partition: i32, routing_num_shards: i32) -> Result<(), EsException> {
+    if partition != 1 && partition >= routing_num_shards {
+        return Err(EsException::illegal_argument(format!(
+            "routing partition size [{partition}] should be a positive number less than the number of routing shards \
+             [{routing_num_shards}] for [{index}]"
+        )));
+    }
+    Ok(())
+}
+
+/// DocumentMapper.validate: a partitioned index's mapping requires
+/// _routing.
+pub(crate) fn check_partitioned_mapping(index: &str, partition: i32, mapping: &Mapping) -> Result<(), EsException> {
+    if partition != 1 && !mapping.metadata.routing_required() {
+        return Err(EsException::illegal_argument(format!(
+            "mapping type [_doc] must have routing required for partitioned index [{index}]"
+        )));
+    }
+    Ok(())
 }
 
 /// IndexMetadata.getRoutingPaths: index.routing_path as a list.
@@ -3621,7 +3653,7 @@ mod tests {
             assert!(path.join(shard).join("index").is_dir() && path.join(shard).join("translog").is_dir());
         }
         // GET /{index}/_search_shards?routing=v on ES: "1" -> 2, "8" -> 1, "abc" -> 0
-        assert_eq!((idx.shard_for("1", None), idx.shard_for("x", Some("8")), idx.shard_for("abc", None)), (2, 1, 0));
+        assert_eq!((idx.shard_for("1", None).unwrap(), idx.shard_for("x", Some("8")).unwrap(), idx.shard_for("abc", None).unwrap()), (2, 1, 0));
         let op = |id: &'static str| {
             WriteOp::Index(IndexOp {
                 id: Some(id),
@@ -3755,7 +3787,7 @@ mod tests {
             version: crate::version_type::MATCH_ANY,
             version_type: crate::version_type::VersionType::Internal,
         });
-        let shard = idx.shard_for("1", None);
+        let shard = idx.shard_for("1", None).unwrap();
         svc.write(&idx, shard, &[op]).unwrap();
         let path = data.join("indices").join(idx.uuid());
         let (before, _, _, _) = persisted(&data);

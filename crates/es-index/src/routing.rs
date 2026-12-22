@@ -6,7 +6,7 @@
 //   server/src/main/java/org/elasticsearch/cluster/routing/Murmur3HashFunction.java (hash(String))
 //   server/src/main/java/org/elasticsearch/cluster/routing/RoutingFunction.java
 //   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java
-//     (fromIndexMetadata, create, shouldUseShardCountModRouting, Unpartitioned;
+//     (fromIndexMetadata, create, shouldUseShardCountModRouting, Unpartitioned, Partitioned;
 //     ExtractFromSource: getShard, deleteShard, checkNoRouting, idToHash)
 //   server/src/main/java/org/elasticsearch/index/mapper/TsidExtractingIdFieldMapper.java
 //     (extractRoutingHashFromSyntheticId)
@@ -23,9 +23,9 @@
 // document lands on is a disk contract (other nodes look it up there), so
 // both functions are kept exactly, including Math.floorMod's sign rules.
 //
-// Scope: unpartitioned indices. Partitioned routing (an
-// index.routing_partition_size above 1) is refused when the index is
-// opened, never routed approximately. A time_series index routes its
+// A partitioned index (index.routing_partition_size above 1) spreads one
+// routing value over that many consecutive shards: the document's id
+// picks the offset. A time_series index routes its
 // documents by their dimensions (ExtractFromSource): the coordinating
 // node hashes the routing path fields of the source, and an id carries
 // that hash for the operations that name a document by id.
@@ -81,11 +81,14 @@ impl RoutingFunction {
     }
 }
 
-/// IndexRouting.Unpartitioned: routing by _id or _routing only; or
-/// IndexRouting.ExtractFromSource for an index in the time_series mode.
+/// IndexRouting.Unpartitioned or Partitioned: routing by _id or _routing
+/// only; or IndexRouting.ExtractFromSource for an index in the
+/// time_series mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexRouting {
     function: RoutingFunction,
+    /// IndexMetadata.getRoutingPartitionSize (1: unpartitioned)
+    partition_size: i32,
     /// ExtractFromSource: documents route by their dimensions
     extract_from_source: bool,
     /// IndexMetadata.useTimeSeriesSyntheticId: the routing hash ends the id
@@ -96,9 +99,7 @@ impl IndexRouting {
     /// IndexRouting.fromIndexMetadata; the strategies this port does not
     /// implement are an error naming the setting that selects them.
     pub fn from_metadata(meta: &IndexMetadata) -> Result<IndexRouting, String> {
-        if let Some(size) = meta.setting("index.routing_partition_size").filter(|s| *s != "1") {
-            return Err(format!("index setting [index.routing_partition_size] set to [{size}] is not supported yet"));
-        }
+        let partition_size = partition_size(meta)?;
         // a time-series index routes by its dimensions (ExtractFromSource)
         let extract_from_source = meta.setting("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series"));
         if meta.settings.contains_key("index.routing_path") && !extract_from_source {
@@ -114,13 +115,17 @@ impl IndexRouting {
         };
         let synthetic_id = extract_from_source
             && crate::settings::synthetic_id(&|k| meta.setting(k).map(str::to_string)).map_err(|e| e.reason)?.is_some();
-        Ok(IndexRouting { function, extract_from_source, synthetic_id })
+        if extract_from_source && partition_size != 1 {
+            return Err("routing_partition_size is incompatible with routing_path".into());
+        }
+        Ok(IndexRouting { function, partition_size, extract_from_source, synthetic_id })
     }
 
     /// The routing of a new index created by this node (current version).
     pub fn for_new_index(number_of_shards: u32) -> IndexRouting {
         IndexRouting {
             function: RoutingFunction::Modulo { number_of_shards: number_of_shards as i32 },
+            partition_size: 1,
             extract_from_source: false,
             synthetic_id: false,
         }
@@ -132,10 +137,26 @@ impl IndexRouting {
         self.extract_from_source
     }
 
-    /// IdAndRoutingOnly.indexShard / deleteShard / getShard: the shard of a
-    /// document with this id and routing.
-    pub fn shard_id(&self, id: &str, routing: Option<&str>) -> u32 {
-        self.function.shard_num(murmur3_hash(routing.unwrap_or(id)))
+    /// Whether one routing value spreads over several shards
+    /// (IndexMetadata.isRoutingPartitionedIndex).
+    pub fn is_partitioned(&self) -> bool {
+        self.partition_size != 1
+    }
+
+    /// IdAndRoutingOnly.shardId: the shard of a document with this id and
+    /// routing; a partitioned index needs the routing (its offset within
+    /// the routing's shards is the id's hash modulo the partition size).
+    pub fn shard_id(&self, id: &str, routing: Option<&str>) -> Result<u32, crate::errors::EsException> {
+        if !self.is_partitioned() {
+            return Ok(self.function.shard_num(murmur3_hash(routing.unwrap_or(id))));
+        }
+        let Some(routing) = routing else {
+            return Err(crate::errors::EsException::illegal_argument(
+                "A routing value is required for gets from a partitioned index",
+            ));
+        };
+        let offset = murmur3_hash(id).rem_euclid(self.partition_size);
+        Ok(self.function.shard_num(murmur3_hash(routing).wrapping_add(offset)))
     }
 
     /// RoutingFunction.shardNum of a routing hash (ExtractFromSource
@@ -151,7 +172,7 @@ impl IndexRouting {
     /// base64 of at least four bytes names no document.
     pub fn id_shard(&self, index: &str, id: &str, routing: Option<&str>) -> Result<u32, crate::errors::EsException> {
         if !self.extract_from_source {
-            return Ok(self.shard_id(id, routing));
+            return self.shard_id(id, routing);
         }
         if routing.is_some() {
             return Err(crate::time_series::routing_error(index, "specifying routing"));
@@ -173,10 +194,20 @@ impl IndexRouting {
         Ok(self.function.shard_num(hash))
     }
 
-    /// Unpartitioned.collectSearchShards: the shard one search routing
-    /// value selects.
-    pub fn search_shard(&self, routing: &str) -> u32 {
-        self.function.shard_num(murmur3_hash(routing))
+    /// collectSearchShards: the shards one search routing value selects
+    /// (Partitioned: the partition's consecutive hashes, in order).
+    pub fn search_shards(&self, routing: &str) -> Vec<u32> {
+        let hash = murmur3_hash(routing);
+        (0..self.partition_size).map(|i| self.function.shard_num(hash.wrapping_add(i))).collect()
+    }
+}
+
+/// IndexMetadata.INDEX_ROUTING_PARTITION_SIZE_SETTING of an index (an int
+/// of at least 1, validated when the index was created).
+pub fn partition_size(meta: &IndexMetadata) -> Result<i32, String> {
+    match meta.setting("index.routing_partition_size") {
+        None => Ok(1),
+        Some(v) => v.parse::<i32>().ok().filter(|p| *p >= 1).ok_or_else(|| format!("invalid index.routing_partition_size [{v}]")),
     }
 }
 
@@ -209,9 +240,9 @@ mod tests {
         for (shards, values) in cases {
             let r = IndexRouting::for_new_index(*shards);
             for (v, expected) in *values {
-                assert_eq!(r.shard_id("ignored", Some(v)), *expected, "{v} over {shards} shards");
-                assert_eq!(r.shard_id(v, None), *expected, "id {v} over {shards} shards");
-                assert_eq!(r.search_shard(v), *expected);
+                assert_eq!(r.shard_id("ignored", Some(v)).unwrap(), *expected, "{v} over {shards} shards");
+                assert_eq!(r.shard_id(v, None).unwrap(), *expected, "id {v} over {shards} shards");
+                assert_eq!(r.search_shards(v), vec![*expected]);
             }
         }
     }
@@ -225,5 +256,28 @@ mod tests {
         let m = RoutingFunction::Modulo { number_of_shards: 3 };
         assert_eq!(m.shard_num(-1), 2);
         assert_eq!(m.shard_num(i32::MIN), (i32::MIN as i64).rem_euclid(3) as u32);
+    }
+
+    #[test]
+    fn partitioned_documents_route_like_elasticsearch() {
+        // 5 shards, index.routing_partition_size 3: ids 0..40 routed by
+        // a, b, c, x9 in turn land as the shards' doc counts on ES show
+        let r = IndexRouting {
+            function: RoutingFunction::Modulo { number_of_shards: 5 },
+            partition_size: 3,
+            extract_from_source: false,
+            synthetic_id: false,
+        };
+        let mut counts = [0; 5];
+        for i in 0..40 {
+            let routing = ["a", "b", "c", "x9"][i % 4];
+            counts[r.shard_id(&i.to_string(), Some(routing)).unwrap() as usize] += 1;
+        }
+        assert_eq!(counts, [7, 4, 9, 4, 16]);
+        assert_eq!(r.search_shards("a").len(), 3);
+        assert_eq!(
+            r.shard_id("1", None).unwrap_err().reason,
+            "A routing value is required for gets from a partitioned index"
+        );
     }
 }

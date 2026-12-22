@@ -59,8 +59,16 @@ pub fn mapping_source(m: &Mapping) -> Value {
     if m.id_mode() != m.default_id_mode() {
         body.insert("_id".into(), serde_json::json!({"mode": m.id_mode().name()}));
     }
+    // RoutingFieldMapper: its parameters that differ from their defaults
+    let mut routing = Map::new();
     if m.metadata.routing_required() {
-        body.insert("_routing".into(), serde_json::json!({"required": true}));
+        routing.insert("required".into(), Value::Bool(true));
+    }
+    if m.routing_doc_values() != m.default_routing_doc_values() {
+        routing.insert("doc_values".into(), Value::Bool(m.routing_doc_values()));
+    }
+    if !routing.is_empty() {
+        body.insert("_routing".into(), Value::Object(routing));
     }
     // RootObjectMapper.doXContent: the explicit dynamic templates, each a
     // single-key object, then the explicit detection settings

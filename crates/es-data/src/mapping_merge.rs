@@ -707,7 +707,8 @@ impl Mapping {
         // builders are registered (the _source parameters accepted are its
         // defaults, which merge to nothing)
         let default_id_mode = merged.default_id_mode();
-        merge_metadata(&mut merged.metadata, &incoming.metadata, default_id_mode)?;
+        let default_routing_doc_values = merged.default_routing_doc_values();
+        merge_metadata(&mut merged.metadata, &incoming.metadata, default_id_mode, default_routing_doc_values)?;
         if incoming.meta.is_some() {
             merged.meta = incoming.meta.clone();
         }
@@ -747,25 +748,35 @@ impl Mapping {
 }
 
 /// MappingBuilder.mergeWith over the metadata mappers an update configures:
-/// RoutingFieldMapper `required` (not updateable), then
+/// RoutingFieldMapper `required` and `doc_values` (not updateable), then
 /// DataStreamTimestampFieldMapper `enabled` (false may become true), then
 /// ProvidedIdFieldMapper `mode` (not updateable).
 fn merge_metadata(
     existing: &mut crate::mapping::MetadataMappers,
     incoming: &crate::mapping::MetadataMappers,
     default_id_mode: crate::mapping::IdMode,
+    default_routing_doc_values: bool,
 ) -> Result<(), MergeError> {
     let conflict = |mapper: &str, param: &str, from: bool, to: bool| {
         MergeError::IllegalArgument(format!(
             "Mapper for [{mapper}] conflicts with existing mapper:\n\tCannot update parameter [{param}] from [{from}] to [{to}]"
         ))
     };
-    if let Some(required) = incoming.routing_required {
-        let from = existing.routing_required();
-        if from != required {
-            return Err(conflict("_routing", "required", from, required));
+    // an incoming builder with any parameter set merges whole: the
+    // parameters it leaves out take their defaults (isConfigured, then
+    // FieldMapper.Builder.merge)
+    if incoming.routing_required.is_some() || incoming.routing_doc_values.is_some() {
+        let (from, to) = (existing.routing_required(), incoming.routing_required.unwrap_or(false));
+        if from != to {
+            return Err(conflict("_routing", "required", from, to));
         }
-        existing.routing_required = Some(required);
+        existing.routing_required = Some(to);
+        let from = existing.routing_doc_values.unwrap_or(default_routing_doc_values);
+        let to = incoming.routing_doc_values.unwrap_or(default_routing_doc_values);
+        if from != to {
+            return Err(conflict("_routing", "doc_values", from, to));
+        }
+        existing.routing_doc_values = Some(to);
     }
     if let Some(enabled) = incoming.data_stream_timestamp {
         let from = existing.data_stream_timestamp_enabled();

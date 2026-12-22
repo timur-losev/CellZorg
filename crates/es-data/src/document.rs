@@ -1170,12 +1170,21 @@ pub fn parse_request_document(
         ctx.fields.push(provided_id_field(mapping, id));
     }
     if let Some(r) = routing.filter(|_| time_series.is_none()) {
-        // StringField(_routing, routing, Store.YES), then its _field_names entry
         let mut routing_field = DocField::new("_routing");
-        routing_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(r.as_bytes().to_vec())));
-        routing_field.stored = Some(StoredW::Str(r.to_string()));
-        ctx.fields.push(routing_field);
-        ctx.add_to_field_names("_routing");
+        if mapping.routing_doc_values() {
+            // SortedDocValuesField.indexedField: sorted doc values with a
+            // skip index, nothing indexed or stored, no _field_names entry
+            routing_field.doc_value = Some(DocValue::Sorted(r.as_bytes().to_vec()));
+            routing_field.dv_skip_index = true;
+            ctx.fields.push(routing_field);
+        } else {
+            // StringField(_routing, routing, Store.YES), then its
+            // _field_names entry
+            routing_field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(r.as_bytes().to_vec())));
+            routing_field.stored = Some(StoredW::Str(r.to_string()));
+            ctx.fields.push(routing_field);
+            ctx.add_to_field_names("_routing");
+        }
     }
     if ctx.synthetic {
         // SourceFieldMapper.preParse: no _source; with synthetic recovery
@@ -6820,5 +6829,31 @@ mod tests {
             reason(r#"{"a": {"x": 0}}"#),
             "[1:13] failed to parse: featureValue must be a positive normal float, got: 0.0 for feature x on field a which is less than the minimum positive normal float: 1.1754944E-38"
         );
+    }
+    #[test]
+    fn routing_goes_to_sorted_doc_values_when_the_mapping_asks() {
+        let names_routing = |fields: &[DocField]| {
+            fields.iter().any(|f| {
+                f.name == "_field_names" && matches!(&f.invert, Some((_, _, InvertValue::Term(t))) if t == b"_routing")
+            })
+        };
+        // RoutingFieldMapper by default: StringField(Store.YES) and its
+        // _field_names entry
+        let parsed = parse_routed_document(&mapping(json!({})), Some("1"), Some("r"), b"{}", &SEQ).unwrap();
+        let f = parsed.fields.iter().find(|f| f.name == "_routing").unwrap();
+        assert!(f.stored.is_some() && f.invert.is_some() && f.doc_value.is_none());
+        assert!(names_routing(&parsed.fields));
+        // with doc_values: SortedDocValuesField.indexedField only
+        let dv = mapping(json!({"_routing": {"doc_values": true}}));
+        let parsed = parse_routed_document(&dv, Some("1"), Some("r"), b"{}", &SEQ).unwrap();
+        let f = parsed.fields.iter().find(|f| f.name == "_routing").unwrap();
+        assert!(f.stored.is_none() && f.invert.is_none() && f.dv_skip_index);
+        assert!(matches!(&f.doc_value, Some(DocValue::Sorted(v)) if v == b"r"));
+        assert!(!names_routing(&parsed.fields));
+        // the mapping shows the parameter where it differs from its default
+        let source = String::from_utf8(crate::mapping_source::mapping_source_bytes(&dv)).unwrap();
+        assert!(source.contains(r#""_routing":{"doc_values":true}"#), "{source}");
+        let off = mapping(json!({"_routing": {"doc_values": false}}));
+        assert!(!String::from_utf8(crate::mapping_source::mapping_source_bytes(&off)).unwrap().contains("_routing"));
     }
 }

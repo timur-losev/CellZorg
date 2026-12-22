@@ -302,7 +302,7 @@ impl Target<'_> {
             None => Ok((0..self.number_of_shards()).collect()),
             Some(values) => {
                 let routing = self.index_routing()?;
-                let ids: BTreeSet<u32> = values.iter().map(|v| routing.search_shard(v)).collect();
+                let ids: BTreeSet<u32> = values.iter().flat_map(|v| routing.search_shards(v)).collect();
                 Ok(ids.into_iter().collect())
             }
         }
@@ -3027,6 +3027,9 @@ struct LeafFetch {
     /// a time_series index with synthetic ids: the _id of each doc, put
     /// back from its doc values (it stores none)
     synthetic_ids: Option<Vec<Option<String>>>,
+    /// _routing kept in sorted doc values (RoutingFieldMapper with
+    /// doc_values): ordinals per doc and the sorted terms
+    routing_dv: Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>,
 }
 
 /// How the fetch phase reads one index's hits.
@@ -3258,6 +3261,7 @@ fn load_leaf(
         true => es_index::engine::synthesized_ids(&leaf.seg).map_err(internal)?,
         false => es_index::engine::columnar_ids(&leaf.seg).map_err(internal)?,
     };
+    let routing_dv = leaf.seg.ordinal_dv_by_doc("_routing").map_err(internal)?;
     Ok(LeafFetch {
         docs,
         ignored,
@@ -3270,6 +3274,7 @@ fn load_leaf(
         columns,
         doc_columns,
         synthetic_ids,
+        routing_dv,
     })
 }
 
@@ -3457,7 +3462,9 @@ fn fetch_hit(
     let doc = &fetch.docs[local];
     let vectors = es_data::vector_value::doc_vectors(&|f| loader.nested_chain(f), &fetch.vectors, fetch.nested.as_ref(), local);
     let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).unwrap_or_default();
-    let mut routing: Option<String> = None;
+    let mut routing: Option<String> = fetch.routing_dv.as_ref().and_then(|(ords, terms)| {
+        ords[local].first().map(|&o| String::from_utf8_lossy(&terms[o as usize]).into_owned())
+    });
     let mut loaded: Option<Loaded> = None;
     // the fields, the highlighters and the inner hits read the source
     let reads_source =

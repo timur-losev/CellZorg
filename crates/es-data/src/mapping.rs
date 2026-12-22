@@ -1178,6 +1178,8 @@ pub struct TimeSeriesSettings {
 pub struct MetadataMappers {
     /// RoutingFieldMapper `required`
     pub routing_required: Option<bool>,
+    /// RoutingFieldMapper `doc_values`
+    pub routing_doc_values: Option<bool>,
     /// SourceFieldMapper's parameters, when `_source` is given
     pub source: Option<SourceParams>,
     /// DataStreamTimestampFieldMapper `enabled`
@@ -1617,23 +1619,18 @@ fn metadata_string_array(v: &Value) -> Result<Vec<String>, MappingError> {
     }
 }
 
-/// RoutingFieldMapper.Builder's parameters: `required` as given (None:
-/// not set); `doc_values`, which only an index with index.slice.enabled
-/// turns on, is not supported yet unless false.
-fn parse_routing_params(params: &serde_json::Map<String, Value>, pending: &mut Pending) -> Result<Option<bool>, MappingError> {
-    let mut required = None;
+/// RoutingFieldMapper.Builder's parameters `required` and `doc_values`,
+/// as given (None: not set).
+fn parse_routing_params(params: &serde_json::Map<String, Value>) -> Result<(Option<bool>, Option<bool>), MappingError> {
+    let (mut required, mut doc_values) = (None, None);
     for (name, v) in params {
         match name.as_str() {
             "required" => required = Some(metadata_bool(v)?),
-            "doc_values" => {
-                if metadata_bool(v)? {
-                    pending.unsupported("metadata field [_routing] parameter [doc_values] set to [true] is not supported yet");
-                }
-            }
+            "doc_values" => doc_values = Some(metadata_bool(v)?),
             _ => return Err(unknown_metadata_param(name, "_routing")),
         }
     }
-    Ok(required)
+    Ok((required, doc_values))
 }
 
 /// ProvidedIdFieldMapper.Builder's `mode` (restrictedEnumParam: null is
@@ -2323,7 +2320,9 @@ impl Mapping {
                     return Err(iae(format!("[{k}] config must be an object")));
                 };
                 match k.as_str() {
-                    "_routing" => m.metadata.routing_required = parse_routing_params(params, &mut pending)?,
+                    "_routing" => {
+                        (m.metadata.routing_required, m.metadata.routing_doc_values) = parse_routing_params(params)?;
+                    }
                     "_source" => m.metadata.source = Some(parse_source_params(params, &mut pending)?),
                     "_data_stream_timestamp" => {
                         let mut enabled = None;
@@ -2661,6 +2660,20 @@ impl Mapping {
     /// The `_id` mapper's mode: the mapping's, else its default.
     pub fn id_mode(&self) -> IdMode {
         self.metadata.id_mode.unwrap_or(self.default_id_mode())
+    }
+
+    /// RoutingFieldMapper.docValues(): whether `_routing` is kept in
+    /// sorted doc values with a skip index rather than as an indexed,
+    /// stored term (the mapping's, else its default).
+    pub fn routing_doc_values(&self) -> bool {
+        self.metadata.routing_doc_values.unwrap_or(self.default_routing_doc_values())
+    }
+
+    /// RoutingFieldMapper.PARSER's default: doc values in a strictly
+    /// columnar index (index.slice.enabled, which also turns them on, is
+    /// not served).
+    pub fn default_routing_doc_values(&self) -> bool {
+        self.mode.columnar.is_some()
     }
 
     /// ProvidedIdFieldMapper.Builder's default mode

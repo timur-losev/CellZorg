@@ -11,15 +11,17 @@
 // IndexWriter.deleteDocuments; here the segment's documents to delete are
 // computed directly and handed to the writer as hard deletes.
 //
-// The query reads the _id and _routing terms, which nested documents share
+// The query reads the _id and _routing terms (or _routing's sorted doc
+// values, when the mapping keeps it there), which nested documents share
 // with their root; this node's _id postings are in ES87BloomFilter, which
 // its readers do not enumerate, so the roots' stored _id and _routing
 // decide instead, and a deleted root takes its nested documents with it
 // (markChildDocs), the same documents the terms select. A root without an
 // _id (a no-op tombstone) has no term to match and stays.
 //
-// Scope: unpartitioned routing (the only routing this node serves, see
-// routing.rs); a partitioned index's stored-fields visitor is not ported.
+// A partitioned index routes by both, so every root is decided by its
+// _id and _routing together (RoutingPartitionedDocIdSetIterator, whose
+// nested variant decides children by their root, as markChildDocs does).
 
 use core_codec_lucene::reader::SegmentHandle;
 use core_codec_lucene::stored_fields::StoredValue;
@@ -39,8 +41,8 @@ pub struct SplitFilter<'a> {
 }
 
 impl SplitFilter<'_> {
-    fn keeps(&self, id: &str, routing: Option<&str>) -> bool {
-        self.routing.shard_id(id, routing) == self.shard
+    fn keeps(&self, id: &str, routing: Option<&str>) -> Result<bool, BoxErr> {
+        Ok(self.routing.shard_id(id, routing).map_err(|e| e.reason)? == self.shard)
     }
 
     /// The segment's documents to delete, ascending.
@@ -54,13 +56,18 @@ impl SplitFilter<'_> {
             Some(by_doc) => by_doc.iter().map(|v| !v.is_empty()).collect(),
             None => vec![true; max_doc],
         };
+        // _routing in sorted doc values (RoutingFieldMapper with doc
+        // values: the Visitor's RoutingDocValuesReader)
+        let routing_dv = handle.ordinal_dv_by_doc("_routing")?;
         let mut matching = vec![false; max_doc];
         for (doc, fields) in handle.stored_documents()?.into_iter().enumerate() {
             if !parents[doc] {
                 continue;
             }
             let mut id = None;
-            let mut routing = None;
+            let mut routing = routing_dv.as_ref().and_then(|(ords, terms)| {
+                ords[doc].first().map(|&o| String::from_utf8_lossy(&terms[o as usize]).into_owned())
+            });
             for f in fields {
                 match f.value {
                     StoredValue::Binary(b) if Some(f.field_number) == id_no => id = Some(es_codec::uid::decode_id(&b)),
@@ -68,12 +75,16 @@ impl SplitFilter<'_> {
                     _ => {}
                 }
             }
-            // a document with a routing value goes by its routing; one
-            // without, by its id (ShardSplittingQuery, unless the mapping
-            // requires routing: then only nested documents lack one)
+            // a partitioned index's roots go by their id and routing; in
+            // another, a document with a routing value goes by its
+            // routing, one without by its id (ShardSplittingQuery, unless
+            // the mapping requires routing: then only nested documents
+            // lack one)
             let delete = match (&routing, &id) {
-                (Some(r), _) => !self.keeps("", Some(r)),
-                (None, Some(id)) if !self.routing_required || routing_no.is_none() => !self.keeps(id, None),
+                (_, Some(id)) if self.routing.is_partitioned() => !self.keeps(id, routing.as_deref())?,
+                (_, None) if self.routing.is_partitioned() => false,
+                (Some(r), _) => !self.keeps("", Some(r))?,
+                (None, Some(id)) if !self.routing_required || routing_no.is_none() => !self.keeps(id, None)?,
                 _ => false,
             };
             matching[doc] = delete;

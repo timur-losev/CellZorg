@@ -327,6 +327,8 @@ pub struct FieldMap {
     pub time_series: bool,
     /// ProvidedIdFieldMapper Mode.COLUMNAR: _id has binary doc values
     pub columnar_id: bool,
+    /// RoutingFieldMapper with doc values: _routing in sorted doc values
+    pub routing_doc_values: bool,
     /// SearchExecutionContext.defaultFields in a strictly columnar index:
     /// the all-fields wildcard index.query.default_field expanded to the
     /// fields with terms or points
@@ -600,7 +602,7 @@ impl FieldTypes<'_> {
     fn field_exists(&self, field: &str) -> Result<Query, DslError> {
         let FieldTypes::Mapping(m) = self;
         if METADATA_FIELDS.contains(&field) {
-            return metadata_exists(field);
+            return metadata_exists(field, m.routing_doc_values);
         }
         if let Some(keyed) = self.flattened_key(field) {
             return Ok(keyed.exists());
@@ -617,7 +619,7 @@ impl FieldTypes<'_> {
 }
 
 /// The metadata field types' existsQuery.
-fn metadata_exists(field: &str) -> Result<Query, DslError> {
+fn metadata_exists(field: &str, routing_doc_values: bool) -> Result<Query, DslError> {
     match field {
         // IdFieldMapper, IndexFieldMapper: every document has them
         "_id" | "_index" => Ok(Query::MatchAll),
@@ -636,7 +638,9 @@ fn metadata_exists(field: &str) -> Result<Query, DslError> {
         "_field_names" => {
             Err(err("query_shard_exception", "failed to create query: Cannot run exists query on _field_names"))
         }
-        // RoutingFieldMapper: indexed without norms or doc values
+        // RoutingFieldMapper: sorted doc values (FieldExistsQuery), else
+        // indexed without norms or doc values (_field_names)
+        "_routing" if routing_doc_values => Ok(Query::FieldExists { field: field.into() }),
         "_routing" => Ok(Query::Term { field: "_field_names".into(), term: b"_routing".to_vec() }),
         other => Err(unsupported(format!("[exists] on the metadata field [{other}] is not supported yet"))),
     }
@@ -769,6 +773,7 @@ fn mapped_indexed(def: &Value) -> bool {
 pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mapping) {
     fields.time_series = mapping.time_series.is_some();
     fields.columnar_id = mapping.columnar_id();
+    fields.routing_doc_values = mapping.routing_doc_values();
     // SearchExecutionContext.defaultFields: the field mappers (no metadata
     // ones) whose index type has a dense index (terms or points)
     let indexed: Vec<String> = fields

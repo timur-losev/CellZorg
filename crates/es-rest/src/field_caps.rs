@@ -19,7 +19,7 @@
 //   action/fieldcaps/FieldCapabilitiesResponse.java (toXContentChunked)
 //   index/mapper/{MappedFieldType,KeywordFieldMapper,NumberFieldMapper,DateFieldMapper,
 //     BooleanFieldMapper,IpFieldMapper,GeoPointFieldMapper,TextFieldMapper,BinaryFieldMapper,
-//     IndexType,MappingLookup,ConstantFieldType}.java and vectors/DenseVectorFieldMapper.java
+//     IndexType,MappingLookup,ConstantFieldType,RoutingFieldMapper}.java and vectors/DenseVectorFieldMapper.java
 //     (isSearchable, isAggregatable, fieldHasValue, isPassthrough, isMultiField)
 //   index/mapper/{AbstractScriptFieldType,LookupRuntimeFieldType,FieldTypeLookup}.java (the runtime
 //     field types: isSearchable, isAggregatable, fieldHasValue; shadowing the mapped fields)
@@ -333,6 +333,9 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
     let mut out = Vec::new();
     let metadata = METADATA.iter().chain(if time_series { TIME_SERIES_METADATA } else { &[] });
     for &(name, ty, searchable, aggregatable) in metadata {
+        // RoutingFieldType with doc values builds field data
+        // (isAggregatable)
+        let aggregatable = aggregatable || (name == "_routing" && mapping.routing_doc_values());
         out.push(FieldType {
             name: name.to_string(),
             cap: FieldCap {

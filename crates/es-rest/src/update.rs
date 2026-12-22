@@ -476,7 +476,7 @@ pub(crate) enum Prepared {
 /// against a found document): prepareUpsert for a missing document, else
 /// prepareUpdateIndexRequest. `r.routing` is the routing as resolved.
 pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared, EsException> {
-    let shard = svc.shard_for(&r.id, r.routing.as_deref());
+    let shard = svc.shard_for(&r.id, r.routing.as_deref())?;
     let shard_error = |e: EsException| e.with_shard(svc.name(), svc.uuid(), shard);
     let found = shard_get(svc, &r.id, r.routing.as_deref(), true, false, MATCH_ANY, VersionType::Internal, false)?;
     if let Some(g) = &found {

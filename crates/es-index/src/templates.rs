@@ -387,7 +387,8 @@ pub fn validate_template(
     let dummy_settings = validate_create_settings(&dummy)?;
     // withTempIndexService: the throwaway index (named by a random UUID)
     // builds its analyzers
-    let analysis = dummy_settings.analyzers(&random_base64_uuid())?;
+    let temp_name = random_base64_uuid();
+    let analysis = dummy_settings.analyzers(&temp_name)?;
     if let Some(m) = mappings {
         // MapperService.merge(_doc, mappings, INDEX_TEMPLATE) into an empty
         // index: the source read in its own order
@@ -396,6 +397,7 @@ pub fn validate_template(
         // DocumentMapper.validate, in the index mode of the settings
         let mode = crate::indices::ModeContext::of(&dummy_settings);
         crate::indices::check_new_mapping(&mode, dummy_settings.source.mode, &mapping)?;
+        crate::indices::check_partitioned_mapping(&temp_name, dummy_settings.routing_partition_size(), &mapping)?;
         crate::index_sort::validate_sort_mapping(&dummy_settings.index_sort, &mapping)?;
         crate::indices::check_metadata_supported(&mapping)?;
     }

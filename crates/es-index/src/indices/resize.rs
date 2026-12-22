@@ -26,7 +26,7 @@
 // node creates the shards under the cluster state lock and publishes the
 // final metadata only.
 //
-// Not here: the target settings index.routing_partition_size above 1 and
+// Not here: a routing partition size given for the target and
 // time_series splits are refused as Elasticsearch refuses them;
 // searchable snapshot sources do not exist on this node.
 
@@ -242,7 +242,14 @@ impl IndicesService {
         };
         let routing_num_shards =
             resize::routing_shards(target_shards, explicit_routing_shards, source_shards, source_routing_shards);
-        // buildAndValidateTemporaryIndexMetadata: validateActiveShardCount
+        // buildAndValidateTemporaryIndexMetadata: IndexMetadata.Builder
+        // .build (the partition size copied from the source), then
+        // validateActiveShardCount
+        let partition = match index_settings.get(INDEX_ROUTING_PARTITION_SIZE) {
+            Some(SettingValue::Str(v)) => v.parse().unwrap_or(1),
+            _ => 1,
+        };
+        check_partition_size(&req.target, partition, routing_num_shards)?;
         if let Some(wait_for) = req.wait_for_active_shards {
             if wait_for > replicas as i32 + 1 {
                 return Err(EsException::illegal_argument(format!(

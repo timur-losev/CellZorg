@@ -1227,6 +1227,16 @@ impl CreateIndexSettings {
     /// The index.analysis.* settings given, as the index's settings keep
     /// them, and index.max_ngram_diff and index.max_shingle_diff when given
     /// (the n-gram and shingle factories read them from the IndexSettings).
+    /// index.routing_partition_size as given (validated), 1 by default.
+    pub fn routing_partition_size(&self) -> i32 {
+        self.mode_settings
+            .iter()
+            .find(|(k, _)| k == crate::time_series::INDEX_ROUTING_PARTITION_SIZE)
+            .and_then(|(_, raw)| raw.as_text())
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(1)
+    }
+
     pub fn analysis_settings_map(&self) -> BTreeMap<String, SettingValue> {
         let mut map: BTreeMap<String, SettingValue> = self
             .analysis_settings
@@ -1914,13 +1924,6 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             // .ForRoutingPath)
             return Err(EsException::not_supported(format!(
                 "index setting [{INDEX_ROUTING_PATH}] is not supported yet outside the time_series index mode"
-            )));
-        }
-        let partition = read_partition()?;
-        if partition != 1 {
-            return Err(EsException::not_supported(format!(
-                "index setting [{}] set to [{partition}] (partitioned routing) is not supported yet",
-                crate::time_series::INDEX_ROUTING_PARTITION_SIZE
             )));
         }
     }

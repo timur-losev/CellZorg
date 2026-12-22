@@ -780,21 +780,27 @@ pub fn execute_writes(
                     item.id = Some(if svc.uses_time_based_ids() { base64_k_ordered_uuid() } else { base64_uuid() });
                 }
                 // indexShard / updateShard / deleteShard check a required
-                // _routing; BulkOperation names the index as requested
+                // _routing (a partitioned index needs one anyway);
+                // BulkOperation names the index as requested
                 let id = item.id.as_deref().expect("assigned");
-                if let Err(e) = svc.check_routing_required(id, item.routing.as_deref()) {
-                    outcomes[pos] = Some(ItemOutcome {
-                        op: item.op_name(),
-                        index: requested,
-                        id: item.id.clone(),
-                        routing: item.routing.clone(),
-                        result: Err(e),
-                        forced_refresh: false,
-                        get: None,
-                    });
-                    continue;
+                let shard = svc
+                    .check_routing_required(id, item.routing.as_deref())
+                    .and_then(|()| svc.shard_for(id, item.routing.as_deref()));
+                match shard {
+                    Ok(shard) => shard,
+                    Err(e) => {
+                        outcomes[pos] = Some(ItemOutcome {
+                            op: item.op_name(),
+                            index: requested,
+                            id: item.id.clone(),
+                            routing: item.routing.clone(),
+                            result: Err(e),
+                            forced_refresh: false,
+                            get: None,
+                        });
+                        continue;
+                    }
                 }
-                svc.shard_for(id, item.routing.as_deref())
             }
         };
         match groups.iter_mut().find(|(s, id, _)| Arc::ptr_eq(s, &svc) && *id == shard) {

@@ -2028,6 +2028,9 @@ impl Engine {
                 }
             }
         }
+        // a _routing kept in sorted doc values (RoutingFieldMapper with
+        // doc values) is not read here: ShardGetService visits stored
+        // fields only, so a get shows no _routing for it
         docs.ignored = handle
             .ordinal_dv_by_doc("_ignored")
             .map_err(|e| format!("doc values [_ignored] of segment [{}]: {e}", r.name))?
