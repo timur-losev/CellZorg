@@ -471,7 +471,10 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
             LeafKind::FloatingPoint { ty: FloatType::Float, .. } => numeric(NumericType::Float),
             LeafKind::FloatingPoint { ty: FloatType::Double, .. } => numeric(NumericType::Double),
             // a custom comparator source: Lucene has no IndexSorter for it
-            LeafKind::FloatingPoint { ty: FloatType::HalfFloat, .. } => return Err(invalid_sort_field(field)),
+            // (ScaledFloatIndexFieldData.sortRequiresCustomComparator too)
+            LeafKind::FloatingPoint { ty: FloatType::HalfFloat, .. } | LeafKind::ScaledFloat(_) => {
+                return Err(invalid_sort_field(field))
+            }
             LeafKind::GeoPoint { .. } => {
                 return Err(EsException::illegal_argument(
                     "can't sort on geo_point or point field without using specific sorting feature, like geo_distance",

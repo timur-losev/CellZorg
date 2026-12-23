@@ -3352,7 +3352,8 @@ fn path_values(mapping: &Mapping, dynamic: &DynamicMappers, path: &str) -> Resul
     Ok(Some(match &f.kind {
         LeafKind::Keyword { .. } => PathValues::Keyword,
         LeafKind::Text { .. } | LeafKind::MatchOnlyText => PathValues::Text,
-        LeafKind::Number { .. } | LeafKind::Date { .. } => PathValues::Numeric { half_float: false },
+        // a scaled_float adds a long's fields (the scaled value)
+        LeafKind::Number { .. } | LeafKind::Date { .. } | LeafKind::ScaledFloat(_) => PathValues::Numeric { half_float: false },
         LeafKind::FloatingPoint { ty, .. } => {
             PathValues::Numeric { half_float: *ty == crate::mapping::FloatType::HalfFloat }
         }
@@ -4250,6 +4251,7 @@ fn enforce_doc_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<bo
         LeafKind::Keyword { .. }
             | LeafKind::Number { .. }
             | LeafKind::FloatingPoint { .. }
+            | LeafKind::ScaledFloat(_)
             | LeafKind::Date { .. }
             | LeafKind::Boolean { .. }
             | LeafKind::Ip { .. }
@@ -5688,6 +5690,81 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             // NumberType.toSortableLong: the doc value
             ctx.record_offset(f, Some(OffsetKey::Long(sortable)));
+        }
+        // ScaledFloatFieldMapper.parseCreateField
+        LeafKind::ScaledFloat(sf) => {
+            // parser.doubleValue(coerce): every failure an
+            // IllegalArgumentException (XContentParseException is one),
+            // which ignore_malformed ignores
+            let parsed: Result<Option<f64>, DocError> = match &node.val {
+                JVal::Null => Ok(None),
+                JVal::Str(s) if sf.coerce && s.is_empty() => Ok(None),
+                JVal::Str(s) => floating_from_string(s, sf.coerce, FloatType::Double).map(Some),
+                JVal::Num { raw, .. } => Ok(Some(floating_from_number(raw, FloatType::Double))),
+                JVal::Bool(b) => Err(DocError::new(
+                    "x_content_parse_exception",
+                    format!(
+                        "[{}] Current token ({}) not numeric, can not use numeric value accessors",
+                        node.location(),
+                        if *b { "VALUE_TRUE" } else { "VALUE_FALSE" }
+                    ),
+                )),
+                JVal::Obj(_) if sf.ignore_malformed => Err(DocError::new(
+                    "feature_not_supported",
+                    format!("an object value for the [scaled_float] field [{name}] with [ignore_malformed] is not supported yet"),
+                )),
+                JVal::Obj(_) => Err(DocError::new(
+                    "x_content_parse_exception",
+                    format!("[{}] Current token (START_OBJECT) not numeric, can not use numeric value accessors", node.location()),
+                )),
+                JVal::Arr(_) => unreachable!("arrays are flattened"),
+            };
+            let value = match parsed {
+                Ok(v) => v,
+                Err(e) if sf.ignore_malformed && e.error_type != "feature_not_supported" => {
+                    ctx.add_malformed(f, node);
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            let Some(v) = value.or(sf.null_value) else {
+                ctx.record_offset(f, None);
+                return Ok(());
+            };
+            if !v.is_finite() {
+                if sf.ignore_malformed {
+                    ctx.add_malformed(f, node);
+                    return Ok(());
+                }
+                // the value is encoded to a long, which holds no NaN or
+                // infinity
+                return Err(DocError::iae(format!(
+                    "[scaled_float] only supports finite values, but got [{}]",
+                    crate::java_fmt::java_double(v)
+                )));
+            }
+            let scaled = crate::mapping::scaled_float::encode(v, sf.scaling_factor);
+            // NumberType.LONG.addFields with IndexType.points(index,
+            // doc_values): no skip index
+            let mut field = DocField::new(name);
+            if f.index {
+                field.point = Some(long_to_sortable_bytes(scaled));
+            }
+            if f.doc_values {
+                field.doc_value = Some(DocValue::SortedNumeric(scaled));
+            }
+            if field.point.is_some() || field.doc_value.is_some() {
+                ctx.fields.push(field);
+            }
+            if f.store {
+                let mut stored = DocField::new(name);
+                stored.stored = Some(StoredW::Long(scaled));
+                ctx.fields.push(stored);
+            }
+            ctx.record_offset(f, Some(OffsetKey::Long(scaled)));
+            if !f.doc_values && (f.index || f.store) {
+                ctx.add_to_field_names(name);
+            }
         }
         LeafKind::Date { resolution, ignore_malformed, null_value, formatter, .. } => {
             // isEpochMillis: an integer token Jackson types as LONG

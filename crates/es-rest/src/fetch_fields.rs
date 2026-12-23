@@ -6,6 +6,8 @@
 //   index/mapper/AbstractScriptFieldType.java (valueFetcher: the doc
 //     values of the script, docValueFormat)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//     (valueFetcher: adjustSourceValue, null_value)
 //     (valueFetcher: SourceValueFetcher.toString)
 //   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
 //   search/fetch/subphase/{FetchFieldsPhase,FieldFetcher,FieldAndFormat,UnmappedFieldFetcher}.java
@@ -218,6 +220,9 @@ enum SourceParse {
     /// null value)
     Integer { ty: NumberType, coerce: bool, null_value: Option<i64> },
     Floating(FloatType),
+    /// ScaledFloatFieldType.sourceValueFetcher: objectToDouble ("" the
+    /// null value), then adjustSourceValue with the scaling factor
+    Scaled { factor: f64, null_value: Option<f64> },
     /// DateFieldType: parsed with the field's formatter, printed by
     /// `printer` (the field's, or the requested format with its locale)
     Date { field: &'static DateFormatter, printer: Cow<'static, DateFormatter>, resolution: es_data::date::Resolution },
@@ -664,6 +669,10 @@ fn value_fetcher(
             no_format(true)?;
             source(None, SourceParse::Floating(*ft))
         }
+        LeafKind::ScaledFloat(sf) => {
+            no_format(true)?;
+            source(sf.null_value.map(Value::Double), SourceParse::Scaled { factor: sf.scaling_factor, null_value: sf.null_value })
+        }
         LeafKind::Boolean { null_value, .. } => {
             no_format(true)?;
             source(null_value.map(Value::Bool), SourceParse::Boolean)
@@ -1030,6 +1039,16 @@ impl SourceParse {
                     }
                     _ => Fetched::Float(parse_float(v, *ty)?),
                 }
+            }
+            SourceParse::Scaled { factor, null_value } => {
+                let d = match v {
+                    Value::Str(s) if s.is_empty() => match null_value {
+                        None => return Ok(None),
+                        Some(n) => *n,
+                    },
+                    other => object_to_double(other)?,
+                };
+                Fetched::Double(es_data::mapping::scaled_float::adjust_source_value(d, *factor))
             }
             SourceParse::Date { field, printer, resolution } => {
                 // a number is printed by NumberFormat (no grouping, at most

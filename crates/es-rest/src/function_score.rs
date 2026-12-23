@@ -19,6 +19,8 @@
 //   index/fielddata/FieldData.java (toString: a numeric field's values as
 //     sorted strings)
 //   index/mapper/UnsearchableFieldType.java (fielddataBuilder)
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//     (ScaledFloatLeafFieldData: the scaled longs as doubles)
 //
 // The function_score query. The builder parses the query, the functions
 // (each with its filter, weight and name) and the modes; on the shard each
@@ -425,6 +427,9 @@ enum NumericData {
     Double,
     Float,
     HalfFloat,
+    /// a scaled_float field: the scaled long times the inverse of the
+    /// scaling factor (its bits)
+    Scaled(u64),
     /// a date_nanos field: its values in milliseconds
     /// (NanoSecondFieldData.getLongValues)
     NanosAsMillis,
@@ -441,6 +446,7 @@ impl NumericData {
             FieldKind::Number(NumberType::Double) => NumericData::Double,
             FieldKind::Number(NumberType::Float) => NumericData::Float,
             FieldKind::Number(NumberType::HalfFloat) => NumericData::HalfFloat,
+            FieldKind::Number(NumberType::ScaledFloat(bits)) => NumericData::Scaled((1.0 / f64::from_bits(bits)).to_bits()),
             FieldKind::Number(_) | FieldKind::Boolean => NumericData::Long,
             FieldKind::Date(_, es_data::date::Resolution::Milliseconds) => NumericData::Long,
             FieldKind::Date(_, es_data::date::Resolution::Nanoseconds) => NumericData::NanosAsMillis,
@@ -465,6 +471,7 @@ impl NumericData {
             NumericData::Double => sortable_long_to_double(v),
             NumericData::Float => sortable_int_to_float(v as i32) as f64,
             NumericData::HalfFloat => sortable_short_to_half_float(v as i16) as f64,
+            NumericData::Scaled(inverse) => v as f64 * f64::from_bits(inverse),
             NumericData::NanosAsMillis => {
                 es_data::date::nanos_to_millis(v).map_err(|m| Box::new(EsException::illegal_argument(m)) as BoxErr)? as f64
             }

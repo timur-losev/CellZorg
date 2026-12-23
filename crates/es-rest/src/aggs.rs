@@ -41,6 +41,8 @@
 //   support/AbstractXContentParser}.java: field failures, intValue)
 //   (the bucket merge's queue: core_codec_lucene::priority_queue, Lucene's
 //   PriorityQueue, ported in that crate)
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//     (ScaledFloatLeafFieldData: the scaled longs as doubles)
 //
 // Aggregations over the query's live matching docs, from doc values:
 // `terms` on keyword, ip, numeric and date fields (order by _key or
@@ -1689,6 +1691,9 @@ fn decode_floating(t: NumberType, v: i64) -> f64 {
         NumberType::Double => sortable_long_to_double(v),
         NumberType::Float => sortable_int_to_float(v as i32) as f64,
         NumberType::HalfFloat => sortable_short_to_half_float(v as i16) as f64,
+        // ScaledFloatLeafFieldData.getDoubleValues: times the inverse of
+        // the scaling factor
+        NumberType::ScaledFloat(bits) => v as f64 * (1.0 / f64::from_bits(bits)),
         _ => v as f64,
     }
 }

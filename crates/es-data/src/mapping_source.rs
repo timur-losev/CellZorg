@@ -421,6 +421,29 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             meta(e, &mut put);
             time_series(f, &mut put);
         }
+        // ScaledFloatFieldMapper.Builder.getParameters order
+        LeafKind::ScaledFloat(sf) => {
+            put_index(m, f, &mut put);
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            put_dv_attrs(m, f, &mut put);
+            if f.store {
+                put("store", true.into());
+            }
+            if e.explicit_ignore_malformed {
+                put("ignore_malformed", sf.ignore_malformed.into());
+            }
+            meta(e, &mut put);
+            put("scaling_factor", float_value(sf.scaling_factor));
+            if e.explicit_coerce {
+                put("coerce", sf.coerce.into());
+            }
+            if let Some(n) = sf.null_value {
+                put("null_value", float_value(n));
+            }
+            time_series(f, &mut put);
+        }
         LeafKind::Date { resolution, ignore_malformed, format, locale, .. } => {
             put_index(m, f, &mut put);
             if !f.doc_values {

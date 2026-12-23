@@ -100,6 +100,7 @@ pub mod dense_vector;
 pub mod dynamic_template;
 pub mod runtime;
 pub mod rank_feature;
+pub mod scaled_float;
 pub mod sparse_vector;
 
 pub const MAX_TERM_LENGTH: usize = 32766;
@@ -258,6 +259,9 @@ pub enum LeafKind {
     },
     Number { ty: NumberType, coerce: bool, ignore_malformed: bool, null_value: Option<i64> },
     FloatingPoint { ty: FloatType, coerce: bool, ignore_malformed: bool },
+    /// ScaledFloatFieldMapper (mapper-extras): each value indexed, kept in
+    /// doc values and stored as the long Math.round(value * scaling_factor)
+    ScaledFloat(scaled_float::ScaledFloat),
     /// `date` and `date_nanos` (DateFieldMapper with its Resolution):
     /// `format` as given (the resolution's default unless set), `locale`
     /// (DEFAULT_LOCALE, ENGLISH, unless set) and the formatter built from
@@ -392,6 +396,7 @@ impl LeafKind {
             LeafKind::Keyword { .. } => "keyword",
             LeafKind::Number { ty, .. } => ty.name(),
             LeafKind::FloatingPoint { ty, .. } => ty.name(),
+            LeafKind::ScaledFloat(_) => scaled_float::SCALED_FLOAT,
             LeafKind::Date { resolution, .. } => resolution.type_name(),
             LeafKind::Boolean { .. } => "boolean",
             LeafKind::Ip { .. } => "ip",
@@ -495,6 +500,7 @@ impl FieldMapping {
             LeafKind::Keyword { null_value, .. } => null_value.is_some(),
             LeafKind::Number { null_value, .. } | LeafKind::Date { null_value, .. } => null_value.is_some(),
             LeafKind::Boolean { null_value, .. } => null_value.is_some(),
+            LeafKind::ScaledFloat(s) => s.null_value.is_some(),
             LeafKind::Ip { null_value, .. } => null_value.is_some(),
             LeafKind::GeoPoint { null_value, .. } => null_value.is_some(),
             _ => false,
@@ -1828,6 +1834,8 @@ impl Mapping {
                     !(time_series && matches!(f.time_series_metric, Some("counter" | "gauge")))
                 }
             }
+            // ScaledFloatFieldMapper.Builder: no time series skippers
+            LeafKind::ScaledFloat(_) => !disabled && !(time_series && matches!(f.time_series_metric, Some("counter" | "gauge"))),
             LeafKind::GeoPoint { .. } => !(time_series && f.time_series_metric == Some("position")),
             // FlattenedFieldMapper.Builder: indexed unless the index
             // disables it by default
@@ -1936,7 +1944,9 @@ impl Mapping {
             let given = f.echo.explicit_ignore_malformed;
             let coerce_given = f.echo.explicit_coerce;
             match &mut f.kind {
-                LeafKind::Number { ignore_malformed, coerce, .. } | LeafKind::FloatingPoint { ignore_malformed, coerce, .. } => {
+                LeafKind::Number { ignore_malformed, coerce, .. }
+                | LeafKind::FloatingPoint { ignore_malformed, coerce, .. }
+                | LeafKind::ScaledFloat(scaled_float::ScaledFloat { ignore_malformed, coerce, .. }) => {
                     if !given {
                         *ignore_malformed = d.ignore_malformed;
                     }
@@ -3510,7 +3520,7 @@ pub fn float_param_value(f: f32) -> Value {
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "match_only_text", "flattened", "integer_range", "long_range",
-    "float_range", "double_range", "date_range", "ip_range", "completion",
+    "float_range", "double_range", "date_range", "ip_range", "completion", "scaled_float",
 ];
 
 /// The field types a strictly columnar index maps here: those whose
@@ -3829,6 +3839,11 @@ const GEO_POINT_PARAMS: &[&str] = &[
     "doc_values", "index", "store", "ignore_malformed", "ignore_z_value", "null_value", "script", "on_script_error", "meta",
     "time_series_dimension", "time_series_metric",
 ];
+/// ScaledFloatFieldMapper.Builder.getParameters
+const SCALED_FLOAT_PARAMS: &[&str] = &[
+    "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "ignore_malformed", "meta",
+    "scaling_factor", "coerce", "null_value", "time_series_metric",
+];
 /// Parameter.acceptsNull
 const NULLABLE_PARAMS: &[&str] =
     &["null_value", "normalizer", "index_prefixes", "script", "similarity", "time_series_metric", "passthrough"];
@@ -3937,6 +3952,12 @@ fn parse_leaf(
                 coerce: true,
                 ignore_malformed: false,
             },
+            "scaled_float" => LeafKind::ScaledFloat(scaled_float::ScaledFloat {
+                scaling_factor: f64::NAN,
+                null_value: None,
+                coerce: true,
+                ignore_malformed: false,
+            }),
             "date" | "date_nanos" => {
                 let resolution = match ty {
                     "date" => crate::date::Resolution::Milliseconds,
@@ -3987,6 +4008,7 @@ fn parse_leaf(
         "geo_point" => GEO_POINT_PARAMS,
         "match_only_text" => MATCH_ONLY_TEXT_PARAMS,
         "flattened" => FLATTENED_PARAMS,
+        "scaled_float" => SCALED_FLOAT_PARAMS,
         "integer_range" | "long_range" | "float_range" | "double_range" | "date_range" | "ip_range" => RANGE_PARAMS,
         _ => NUMBER_PARAMS,
     };
@@ -4001,6 +4023,8 @@ fn parse_leaf(
     let mut format_supported = true;
     // flattened: passthrough's priority, when given
     let mut passthrough: Option<i32> = None;
+    // scaled_float: scaling_factor, when given
+    let mut scaling_factor: Option<f64> = None;
     for (k, v) in obj {
         if builder_param(k, v, full, name, in_multi_field, &mut f.multi_fields, &mut f.source_keep, &mut f.copy_to, pending)? {
             continue;
@@ -4263,12 +4287,23 @@ fn parse_leaf(
                 }
             }
             // explicit parameters: given = configured
-            ("coerce", LeafKind::Number { coerce, .. } | LeafKind::FloatingPoint { coerce, .. } | LeafKind::Range { coerce, .. }) => {
+            (
+                "coerce",
+                LeafKind::Number { coerce, .. }
+                | LeafKind::FloatingPoint { coerce, .. }
+                | LeafKind::ScaledFloat(scaled_float::ScaledFloat { coerce, .. })
+                | LeafKind::Range { coerce, .. },
+            ) => {
                 *coerce = bool_param(v, k)?;
                 f.echo.explicit_coerce = true;
                 configured.push("coerce");
             }
-            ("ignore_malformed", LeafKind::Number { ignore_malformed, .. } | LeafKind::FloatingPoint { ignore_malformed, .. }) => {
+            (
+                "ignore_malformed",
+                LeafKind::Number { ignore_malformed, .. }
+                | LeafKind::FloatingPoint { ignore_malformed, .. }
+                | LeafKind::ScaledFloat(scaled_float::ScaledFloat { ignore_malformed, .. }),
+            ) => {
                 *ignore_malformed = bool_param(v, k)?;
                 f.echo.explicit_ignore_malformed = true;
                 configured.push("ignore_malformed");
@@ -4291,6 +4326,14 @@ fn parse_leaf(
                     configured.push("null_value");
                 }
             }
+            // XContentMapValues.nodeDoubleValue, a null none
+            ("null_value", LeafKind::ScaledFloat(s)) => {
+                s.null_value = if v.is_null() { None } else { Some(dense_vector::node_double(v)?) };
+                if s.null_value.is_some() {
+                    configured.push("null_value");
+                }
+            }
+            ("scaling_factor", LeafKind::ScaledFloat(_)) => scaling_factor = Some(dense_vector::node_double(v)?),
             ("null_value", LeafKind::FloatingPoint { ty, .. }) => {
                 if !v.is_null() {
                     floating_null_value(v, *ty)?;
@@ -4370,6 +4413,21 @@ fn parse_leaf(
                     }
                 }
             }
+            // the scaling_factor validator
+            "scaling_factor" => match scaling_factor {
+                None => return Err(iae("Field [scaling_factor] is required")),
+                Some(v) if !v.is_finite() || v <= 0.0 => {
+                    return Err(iae(format!(
+                        "[scaling_factor] must be a positive number, got [{}]",
+                        crate::java_fmt::java_double(v)
+                    )))
+                }
+                Some(v) => {
+                    if let LeafKind::ScaledFloat(s) = &mut f.kind {
+                        s.scaling_factor = v;
+                    }
+                }
+            },
             "ignore_above" => {
                 if let Some(n) = ignore_above {
                     if n < 0 {

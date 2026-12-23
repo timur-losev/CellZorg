@@ -31,6 +31,7 @@
 //   org.elasticsearch.script.score.txt (the score context's imports)
 //   org.elasticsearch.script.fields.txt (DocBasedScript.field and the
 //     field classes' get)
+//   script/field/ScaledFloatDocValuesField.java (the scaled_float field class)
 //
 // The script_score query: the wrapped query's matches scored by a
 // Painless score script, whose double result (as a float) must be a
@@ -738,6 +739,7 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "double" => ("org.elasticsearch.script.field.DoubleDocValuesField", Some((Prim::Double, Prim::Double))),
         "float" => ("org.elasticsearch.script.field.FloatDocValuesField", Some((Prim::Float, Prim::Float))),
         "half_float" => ("org.elasticsearch.script.field.HalfFloatDocValuesField", Some((Prim::Double, Prim::Float))),
+        "scaled_float" => ("org.elasticsearch.script.field.ScaledFloatDocValuesField", Some((Prim::Double, Prim::Double))),
         "boolean" => ("org.elasticsearch.script.field.BooleanDocValuesField", Some((Prim::Boolean, Prim::Boolean))),
         "keyword" => ("org.elasticsearch.script.field.KeywordDocValuesField", None),
         _ => return None,
@@ -1025,6 +1027,11 @@ impl Leaf<'_> {
             (FieldKind::Number(NumberType::HalfFloat), _) => Values::Doubles(numeric(|v| {
                 core_codec_lucene::half_float::sortable_short_to_half_float(v as i16) as f64
             })?),
+            // ScaledFloatDocValuesField: the scaled longs as doubles
+            (FieldKind::Number(NumberType::ScaledFloat(bits)), _) => {
+                let inverse = 1.0 / f64::from_bits(*bits);
+                Values::Doubles(longs()?.into_iter().map(|v| v.into_iter().map(|x| x as f64 * inverse).collect()).collect())
+            }
             (FieldKind::Number(_), _) => Values::Longs(longs()?),
             (FieldKind::Boolean, _) => Values::Booleans(longs()?.into_iter().map(|v| v.into_iter().map(|x| x != 0).collect()).collect()),
             (FieldKind::Date(_, es_data::date::Resolution::Milliseconds), _) => Values::Dates(longs()?),

@@ -239,6 +239,19 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             dimension,
             metric,
         ],
+        // ScaledFloatFieldMapper.Builder: the doubles compared with
+        // Double.equals and printed with Objects.toString
+        LeafKind::ScaledFloat(sf) => vec![
+            index,
+            doc_values(false),
+            store,
+            Param::updateable("ignore_malformed"),
+            Param::updateable("meta"),
+            Param::new("scaling_factor", Equal, crate::java_fmt::java_double(sf.scaling_factor)),
+            Param::updateable("coerce"),
+            Param::nullable("null_value", sf.null_value.map(crate::java_fmt::java_double)),
+            metric,
+        ],
         LeafKind::Date { format, locale, .. } => vec![
             index,
             doc_values(false),

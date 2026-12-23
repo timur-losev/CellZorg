@@ -4,6 +4,8 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//     (ScaledFloatIndexFieldData, ScaledFloatLeafFieldData: doubles from the scaled longs)
 //     (fielddataBuilder)
 //   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
 //   search/sort/{SortBuilder,FieldSortBuilder,ScoreSortBuilder,SortOrder,SortMode}.java
@@ -869,6 +871,9 @@ enum NumData {
     Float,
     /// HalfFloatPoint.halfFloatToSortableShort
     HalfFloat,
+    /// ScaledFloatLeafFieldData: the scaled long times the inverse of the
+    /// scaling factor (its bits)
+    Scaled(u64),
 }
 
 impl NumData {
@@ -888,6 +893,7 @@ impl NumData {
             NumData::Double => sortable_long_to_double(v),
             NumData::Float => sortable_int_to_float(v as i32) as f64,
             NumData::HalfFloat => sortable_short_to_half_float(v as i16) as f64,
+            NumData::Scaled(inverse) => v as f64 * f64::from_bits(inverse),
         }
     }
 }
@@ -1026,6 +1032,9 @@ enum Kind {
     Ip,
     Number(NumberType),
     Floating(FloatType),
+    /// ScaledFloatIndexFieldData: doubles from the scaled longs (the
+    /// scaling factor)
+    Scaled(f64),
     Date { formatter: &'static DateFormatter, locale: Locale, resolution: Resolution },
     Boolean,
     Binary,
@@ -1058,6 +1067,7 @@ impl Kind {
             LeafKind::Keyword { .. } => Kind::Keyword,
             LeafKind::Number { ty, .. } => Kind::Number(*ty),
             LeafKind::FloatingPoint { ty, .. } => Kind::Floating(*ty),
+            LeafKind::ScaledFloat(sf) => Kind::Scaled(sf.scaling_factor),
             LeafKind::Date { formatter, locale, resolution, .. } => {
                 Kind::Date { formatter, locale: *locale, resolution: *resolution }
             }
@@ -1080,7 +1090,7 @@ impl Kind {
 
     /// IndexNumericFieldData
     fn is_numeric(&self) -> bool {
-        matches!(self, Kind::Number(_) | Kind::Floating(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo)
+        matches!(self, Kind::Number(_) | Kind::Floating(_) | Kind::Scaled(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo)
     }
 }
 
@@ -1357,8 +1367,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 },
             )
         }
-        Kind::Number(_) | Kind::Floating(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => {
+        Kind::Number(_) | Kind::Floating(_) | Kind::Scaled(_) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => {
             let data = match &resolved.kind {
+                Kind::Scaled(factor) => NumData::Scaled((1.0 / factor).to_bits()),
                 Kind::Floating(FloatType::Double) => NumData::Double,
                 Kind::Floating(FloatType::Float) => NumData::Float,
                 Kind::Floating(FloatType::HalfFloat) => NumData::HalfFloat,
@@ -1371,7 +1382,8 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 None => match &resolved.kind {
                     Kind::Number(NumberType::Long) | Kind::Date { .. } | Kind::Boolean | Kind::SeqNo => SortType::Long,
                     Kind::Number(_) => SortType::Int,
-                    Kind::Floating(FloatType::Double) => SortType::Double,
+                    // ScaledFloatIndexFieldData: NumericType.DOUBLE
+                    Kind::Floating(FloatType::Double) | Kind::Scaled(_) => SortType::Double,
                     _ => SortType::Float,
                 },
             };
@@ -1415,7 +1427,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             })?;
             ValueFormat::Date { field: formatter, custom: Some(custom), resolution: Resolution::Milliseconds }
         }
-        (Kind::Number(_) | Kind::Floating(_), Some(_)) => {
+        (Kind::Number(_) | Kind::Floating(_) | Kind::Scaled(_), Some(_)) => {
             // DocValueFormat.Decimal is not a date_time formatter
             return Err(EsException::illegal_argument("require a date_time formatter; got [decimal]"));
         }

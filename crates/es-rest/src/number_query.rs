@@ -4,11 +4,14 @@
 //     (NumberType: parse, termQuery, termsQuery, rangeQuery, hasDecimalPart, signum, objectToDouble,
 //     objectToLong, doubleRangeQuery, longRangeQuery, isOutOfRange, validateFiniteValue, validateParsed)
 //   server/src/main/java/org/elasticsearch/common/Numbers.java (toLong, newBigDecimal)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//     (ScaledFloatFieldType: termQuery, termsQuery, rangeQuery over the scaled longs)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
 // The term, terms and range queries of the numeric field types (byte,
-// short, integer, long, half_float, float, double) over their 1D points,
+// short, integer, long, half_float, float, double; scaled_float through
+// the long queries of its scaled values) over their 1D points,
 // as NumberFieldMapper.NumberType builds them. The query value is the Java
 // object ES parsed from the body: an Integer, Long or BigInteger for an
 // integral JSON number, a Double for any other number, a BytesRef for a
@@ -42,6 +45,8 @@ use es_data::java_fmt::{
 };
 use serde_json::Value;
 
+use es_data::mapping::scaled_float::java_math_round;
+
 use crate::dsl::DslError;
 
 /// NumberFieldMapper.NumberType
@@ -54,9 +59,17 @@ pub enum NumberType {
     HalfFloat,
     Float,
     Double,
+    /// ScaledFloatFieldType (mapper-extras): the scaled values are longs
+    /// (the bits of the scaling factor)
+    ScaledFloat(u64),
 }
 
 impl NumberType {
+    /// A scaled_float field's type with this scaling factor.
+    pub fn scaled_float(scaling_factor: f64) -> NumberType {
+        NumberType::ScaledFloat(scaling_factor.to_bits())
+    }
+
     /// The type of a mapping `type` name.
     pub fn from_name(name: &str) -> Option<NumberType> {
         Some(match name {
@@ -408,7 +421,18 @@ pub fn term_query(ty: NumberType, field: &str, value: &Value, points: bool) -> R
             }
             Ok(point_range(field, encode_double(d), encode_double(d)))
         }
+        // ScaledFloatFieldType.termQuery: LONG.termQuery of the scaled value
+        NumberType::ScaledFloat(bits) => {
+            let scaled = java_math_round(scale(&v, f64::from_bits(bits))?);
+            term_query(NumberType::Long, field, &Value::from(scaled), points)
+        }
     }
+}
+
+/// ScaledFloatFieldType.scale: the value's double times the scaling factor
+/// as BigDecimals of their printed forms.
+fn scale(v: &JavaObject, factor: f64) -> Result<f64, DslError> {
+    es_data::mapping::scaled_float::scale(v.to_double()?, factor).map_err(number_format)
 }
 
 /// INTEGER.termQuery
@@ -471,6 +495,13 @@ pub fn terms_query(ty: NumberType, field: &str, values: &[Value]) -> Result<Quer
                     )));
                 }
                 points.push(encode_double(d));
+            }
+        }
+        // ScaledFloatFieldType.termsQuery with points: LONG.termsQuery of
+        // the scaled values
+        NumberType::ScaledFloat(bits) => {
+            for v in &objects {
+                points.push(encode_long(java_math_round(scale(v, f64::from_bits(bits))?)));
             }
         }
     }
@@ -567,6 +598,30 @@ pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound, points: 
                 return Ok(dv_range(field, double_to_sortable_long(l), double_to_sortable_long(u)));
             }
             Ok(point_range(field, encode_double(l), encode_double(u)))
+        }
+        // ScaledFloatFieldType.rangeQuery: each bound scaled, an exclusive
+        // one stepped to the neighbouring double, then rounded inwards
+        // (Math.ceil below, Math.floor above) to an inclusive long bound of
+        // LONG.rangeQuery
+        NumberType::ScaledFloat(bits) => {
+            let factor = f64::from_bits(bits);
+            let lo = match &from {
+                Some((v, inclusive)) => {
+                    let d = scale(v, factor)?;
+                    let d = if *inclusive { d } else { double_next_up(d) };
+                    Some(Value::from(java_math_round(d.ceil())))
+                }
+                None => None,
+            };
+            let hi = match &to {
+                Some((v, inclusive)) => {
+                    let d = scale(v, factor)?;
+                    let d = if *inclusive { d } else { double_next_down(d) };
+                    Some(Value::from(java_math_round(d.floor())))
+                }
+                None => None,
+            };
+            range_query(NumberType::Long, field, lo.as_ref().map(|v| (v, true)), hi.as_ref().map(|v| (v, true)), points)
         }
     }
 }

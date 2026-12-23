@@ -225,6 +225,9 @@ enum NumConv {
     Double,
     Float,
     HalfFloat,
+    /// ScaledFloatFieldMapper: the scaled long through
+    /// decodeForSyntheticSource with the scaling factor
+    Scaled(f64),
     Boolean,
     Date(&'static DateFormatter, crate::date::Resolution),
     /// GeoPointFieldMapper's layer: the latitude in the high 32 bits, the
@@ -493,6 +496,7 @@ fn num_text(conv: NumConv, v: i64) -> Result<String, SynthError> {
         NumConv::Double => double_text(sortable_long_to_double(v)),
         NumConv::Float => float_text(sortable_int_to_float(v as i32)),
         NumConv::HalfFloat => float_text(core_codec_lucene::half_float::sortable_short_to_half_float(v as i16)),
+        NumConv::Scaled(factor) => double_text(crate::mapping::scaled_float::decode_for_synthetic_source(v, factor)),
         NumConv::Boolean => (v == 1).to_string(),
         NumConv::GeoPoint => {
             use core_codec_lucene::geo_encoding::{decode_latitude, decode_longitude};
@@ -1375,6 +1379,7 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
             },
             *ignore_malformed,
         ),
+        LeafKind::ScaledFloat(sf) => numeric(NumConv::Scaled(sf.scaling_factor), sf.ignore_malformed),
         LeafKind::Date { resolution, ignore_malformed, formatter, .. } => {
             numeric(NumConv::Date(formatter, *resolution), *ignore_malformed)
         }
@@ -1615,6 +1620,7 @@ pub fn offsets_field(mapping: &Mapping, f: &FieldMapping) -> Option<String> {
             | LeafKind::Ip { .. }
             | LeafKind::Number { .. }
             | LeafKind::FloatingPoint { .. }
+            | LeafKind::ScaledFloat(_)
             | LeafKind::Date { .. }
             | LeafKind::Boolean { .. }
     );
@@ -1661,6 +1667,7 @@ pub(crate) fn offsets_value_text(kind: &LeafKind, value: &OffsetKey) -> Result<S
             },
             *v,
         ),
+        (LeafKind::ScaledFloat(sf), OffsetKey::Long(v)) => num_text(NumConv::Scaled(sf.scaling_factor), *v),
         (LeafKind::Date { resolution, formatter, .. }, OffsetKey::Long(v)) => num_text(NumConv::Date(formatter, *resolution), *v),
         (LeafKind::Boolean { .. }, OffsetKey::Bool(b)) => Ok(b.to_string()),
         (kind, value) => Err(SynthError::Corrupt(format!("an offsets value {value:?} for a [{}] field", kind.type_name()))),

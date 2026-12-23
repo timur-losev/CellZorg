@@ -4,6 +4,8 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//     (valueForDisplay; ScaledFloatLeafFieldData.getDoubleValues)
 //     (fielddataBuilder; docValueFormat)
 //   search/fetch/StoredFieldsContext.java (fromList, fromXContent, fromRestRequest)
 //   index/get/ShardGetService.java (normalizeFetchSourceContent, innerGetFetch: stored fields of a get)
@@ -195,6 +197,9 @@ enum Display {
     /// half_float, float
     Float,
     Double,
+    /// ScaledFloatFieldType.valueForDisplay: the stored long divided by
+    /// the scaling factor
+    Scaled(f64),
     Date(&'static DateFormatter, Resolution),
     /// "T" / "F"
     Boolean,
@@ -216,6 +221,9 @@ enum DocValue {
     Long(String),
     /// SORTED_NUMERIC sortable floats and doubles (RAW, as a double)
     Floating(String, FloatType),
+    /// ScaledFloatLeafFieldData.getDoubleValues: each scaled long times
+    /// the inverse of the scaling factor (RAW, as a double)
+    Scaled(String, f64),
     Boolean(String),
     /// a date: its values in the field's resolution
     /// (NanoSecondFieldData.getFormattedValues: withNanosecondResolution)
@@ -383,7 +391,11 @@ impl DocFieldsPlan {
                     DocValue::Flattened { root, layout, key } => LeafColumn::Terms(
                         crate::flattened_query::ordinals(seg, root, *layout, key.as_deref()).map_err(internal)?,
                     ),
-                    DocValue::Long(field) | DocValue::Floating(field, _) | DocValue::Boolean(field) | DocValue::Date { field, .. } => {
+                    DocValue::Long(field)
+                    | DocValue::Floating(field, _)
+                    | DocValue::Scaled(field, _)
+                    | DocValue::Boolean(field)
+                    | DocValue::Date { field, .. } => {
                         LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
                     }
                     DocValue::Binary(field) | DocValue::Range { field, .. } => {
@@ -475,6 +487,7 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         LeafKind::Number { .. } => Display::Integer,
         LeafKind::FloatingPoint { ty: FloatType::Double, .. } => Display::Double,
         LeafKind::FloatingPoint { .. } => Display::Float,
+        LeafKind::ScaledFloat(sf) => Display::Scaled(sf.scaling_factor),
         LeafKind::Date { formatter, resolution, .. } => Display::Date(formatter, *resolution),
         LeafKind::Boolean { .. } => Display::Boolean,
         LeafKind::Ip { .. } => Display::Ip,
@@ -503,6 +516,7 @@ impl Display {
             (Display::Integer, StoredValue::Long(n)) => Fetched::Long(*n),
             (Display::Float, StoredValue::Float(f)) => Fetched::Float(*f),
             (Display::Double, StoredValue::Double(d)) => Fetched::Double(*d),
+            (Display::Scaled(factor), StoredValue::Long(v)) => Fetched::Double(*v as f64 / factor),
             // DateFieldType.valueForDisplay: Resolution.toInstant, then the
             // field's formatter
             (Display::Date(f, resolution), StoredValue::Long(v)) => {
@@ -614,7 +628,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
                 BuildError::NotSupported(m) => EsException::not_supported(m),
             })?)
         }
-        (LeafKind::Number { .. } | LeafKind::FloatingPoint { .. }, Some(_)) => {
+        (LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } | LeafKind::ScaledFloat(_), Some(_)) => {
             // DocValueFormat.Decimal: a java.text.DecimalFormat pattern
             return Err(EsException::not_supported(format!(
                 "the [format] option of [docvalue_fields] on the numeric field [{name}] is not supported yet"
@@ -671,6 +685,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         LeafKind::Ip { .. } => DocValue::Terms { field, ip: true },
         LeafKind::Number { .. } => DocValue::Long(field),
         LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty),
+        LeafKind::ScaledFloat(sf) => DocValue::Scaled(field, sf.scaling_factor),
         LeafKind::Boolean { .. } => DocValue::Boolean(field),
         LeafKind::Date { resolution, .. } => {
             DocValue::Date { field, printer: date_printer.expect("a date printer"), resolution: *resolution }
@@ -752,6 +767,10 @@ impl DocValue {
                             })
                         })
                         .collect(),
+                    DocValue::Scaled(_, factor) => {
+                        let inverse = 1.0 / factor;
+                        values.iter().map(|&v| Fetched::Double(v as f64 * inverse)).collect()
+                    }
                     DocValue::Boolean(_) => values.iter().map(|&v| Fetched::Bool(v != 0)).collect(),
                     // DocValueFormat.DateTime.format: Long.MIN_VALUE and
                     // Long.MAX_VALUE (the sort's missing values) print null

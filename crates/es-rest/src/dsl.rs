@@ -329,6 +329,7 @@ const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
     "double_range", "date_range", "ip_range", "match_only_text", "sparse_vector", "rank_feature", "rank_features",
+    "scaled_float",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -1068,6 +1069,11 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
         "boolean" => FieldKind::Boolean,
         "date" | "date_nanos" => date_kind(ty, def),
         "ip" => FieldKind::Ip,
+        // ScaledFloatFieldType: its scaling factor, as the source shows it
+        "scaled_float" => match def.get("scaling_factor").and_then(Value::as_f64) {
+            Some(factor) => FieldKind::Number(NumberType::scaled_float(factor)),
+            None => FieldKind::Unsupported,
+        },
         other => match (NumberType::from_name(other), es_data::range::RangeType::from_name(other)) {
             (Some(t), _) => FieldKind::Number(t),
             (_, Some(r)) => range_kind(r, def),
