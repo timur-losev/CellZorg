@@ -329,6 +329,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | rank_feature fields and query, rescorer retriever (6548719) | 2383 (91.8%): no regressions, 5 new passes (four rescorer retriever tests, `_feature` fetched through `fields`) |
 | 2026-12-23 | composite aggregation (a224816) | 2386 (91.9%): no regressions, 3 new passes (composite aggregations on `_tsid` and on a field backed only by a doc values skipper) |
 | 2026-12-23 | pipeline aggregations (2f5a7e8) | 2386 (91.9%): no regressions, no new passes (the pipeline tests are in the aggregations module's suite: 176 to 272 of 641) |
+| 2026-12-23 | filter, filters, global and missing aggregations, aggregation meta (9456fa5) | 2387 (92.0%): no regressions, 1 new pass (a filter aggregation over `_tsid` refused as not searchable); in the aggregations module's suite 272 to 305 of 641 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
