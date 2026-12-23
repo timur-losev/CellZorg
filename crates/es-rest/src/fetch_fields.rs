@@ -20,6 +20,10 @@
 //   search/builder/SearchSourceBuilder.java (the `fields` key)
 //   index/mapper/{ValueFetcher,SourceValueFetcher,DocValueFetcher,StoredValueFetcher}.java
 //   index/mapper/{Keyword,Text,Number,Date,Boolean,Ip,Binary}FieldMapper.java (valueFetcher)
+//   index/mapper/{AbstractGeometryFieldMapper,AbstractPointGeometryFieldMapper,GeoPointFieldMapper}.java
+//     (valueFetcher, Parser.fetchFromSource, PointParser), common/geo/{GeoFormatterFactory,
+//     GeometryFormatterFactory,GeoJson}.java; (from the repository root) libs/geo/src/main/java/
+//     org/elasticsearch/geometry/utils/{WellKnownText,WellKnownBinary}.java (a point's formats)
 //   index/mapper/Mapper.java (IgnoreAbove), common/Numbers.java (toLong), core/Booleans.java
 //   index/mapper/vectors/{DenseVectorFieldMapper,DenseVectorSourceValueFetcher}.java
 //   index/mapper/{Id,Index,Ignored,Version,Source,SeqNo,FieldNames,NestedPath}FieldMapper.java
@@ -276,6 +280,29 @@ enum ValueFetcher {
     /// DocValueFetcher with DocValueFormat.RAW over a mapped field's doc
     /// values (TokenCountFieldType), read for the hit's own doc
     DocValues { field: String },
+    /// AbstractGeometryFieldType's ArraySourceValueFetcher for geo_point:
+    /// each source value read by the field's point parser, formatted
+    GeoPoint { paths: Vec<String>, parser: GeoPointParser, format: GeoFormat },
+}
+
+/// GeoPointFieldMapper.GeoPointParser's settings, as the mapper built it.
+#[derive(Debug, Clone)]
+struct GeoPointParser {
+    /// the mapper's leaf name, which its messages name
+    leaf: String,
+    null_value: Option<es_data::geo::GeoPoint>,
+    ignore_z_value: bool,
+    ignore_malformed: bool,
+    /// a position metric's parser takes one value
+    allow_multiple_values: bool,
+}
+
+/// GeometryFormatterFactory's formats.
+#[derive(Debug, Clone, Copy)]
+enum GeoFormat {
+    GeoJson,
+    Wkt,
+    Wkb,
 }
 
 /// FieldFetcher: the requested fields of one index, with their fetchers.
@@ -750,10 +777,32 @@ fn value_fetcher(
             no_format(true)?;
             ValueFetcher::RawArray { paths }
         }
-        LeafKind::GeoPoint { .. } => {
-            return Err(BuildError::NotSupported(format!(
-                "fetching the geo_point field [{name}] through the [fields] option is not supported yet"
-            )))
+        LeafKind::GeoPoint { ignore_malformed, ignore_z_value, null_value } => {
+            // GeoFormatterFactory.getFormatter: a format with parameters
+            // is an extension's (SimpleVectorTileFormatter's mvt)
+            let format = format.unwrap_or("geojson");
+            let format = match format {
+                "geojson" => GeoFormat::GeoJson,
+                "wkt" => GeoFormat::Wkt,
+                "wkb" => GeoFormat::Wkb,
+                f if f.starts_with("mvt(") => {
+                    return Err(BuildError::NotSupported(format!(
+                        "the [{f}] format of the geo_point field [{name}] (vector tiles) is not supported yet"
+                    )))
+                }
+                f => match f.find('(') {
+                    Some(start) => return Err(BuildError::Invalid(format!("Invalid format: {}", &f[..start]))),
+                    None => return Err(BuildError::Invalid(format!("Unrecognized geometry format [{f}]."))),
+                },
+            };
+            let parser = GeoPointParser {
+                leaf: name.rsplit('.').next().unwrap_or_default().to_string(),
+                null_value: *null_value,
+                ignore_z_value: *ignore_z_value,
+                ignore_malformed: *ignore_malformed,
+                allow_multiple_values: fm.time_series_metric != Some("position"),
+            };
+            ValueFetcher::GeoPoint { paths, parser, format }
         }
         LeafKind::Flattened(fl) => {
             no_format(true)?;
@@ -932,6 +981,19 @@ impl ValueFetcher {
                     Some(one) => vec![Fetched::Source(one)],
                 })
                 .collect()),
+            ValueFetcher::GeoPoint { paths, parser, format } => {
+                let mut values = Vec::new();
+                for path in paths {
+                    // ArraySourceValueFetcher(name, context): no null value
+                    // in place of an explicit null
+                    if let Some(found) = extract_value(path, source, None) {
+                        let mut points = Vec::new();
+                        geo_points_from_source(&found, parser, &mut points)?;
+                        values.extend(points.into_iter().map(|p| format_geo_point(p, *format)));
+                    }
+                }
+                Ok(values)
+            }
             ValueFetcher::Empty => Ok(Vec::new()),
             ValueFetcher::Id => Ok(vec![Fetched::Str(hit.id.to_string())]),
             ValueFetcher::Index(name) => Ok(vec![Fetched::Str(name.clone())]),
@@ -1393,6 +1455,99 @@ fn number_format(d: f64) -> Result<String, Bad> {
     let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
     // DecimalFormat keeps the sign of negative zero
     Ok(if s == "0" && d.is_sign_negative() { "-0".into() } else { s })
+}
+
+/// AbstractGeometryFieldMapper.Parser.fetchFromSource with
+/// GeoPointParser (PointParser.parse over the source value as read): an
+/// array starting with a number is one [lon, lat(, z)] point whose
+/// failures fail the fetch (the parser stops after a z value); any other
+/// array's elements, and a single value, are read by the point's object
+/// parser, whose failures are dropped (NoopMalformedValueHandler); a
+/// null in an array is the null value, if any.
+fn geo_points_from_source(value: &Value, parser: &GeoPointParser, out: &mut Vec<es_data::geo::GeoPoint>) -> Result<(), EsException> {
+    let mut text = String::new();
+    write_value(value, &mut text);
+    let node = es_data::json::parse(text.as_bytes()).map_err(|e| EsException::internal(format!("{e:?}")))?;
+    let failure = |e: es_data::document::DocError| EsException::new(&e.error_type, e.reason, 400);
+    let validate = |p: es_data::geo::GeoPoint| es_data::geo::validate(p, parser.ignore_malformed, &parser.leaf);
+    let from_object = |n: &JNode, out: &mut Vec<es_data::geo::GeoPoint>| {
+        if let Ok(p) = es_data::geo::parse_point(n, parser.ignore_z_value).and_then(validate) {
+            out.push(p);
+        }
+    };
+    match &node.val {
+        JVal::Arr(items) if matches!(items.first().map(|i| &i.val), Some(JVal::Num { .. })) => {
+            let number = |i: usize| match items.get(i).map(|n| &n.val) {
+                Some(JVal::Num { raw, .. }) => raw.parse::<f64>().ok(),
+                // parser.doubleValue() of a string: Double.parseDouble
+                Some(JVal::Str(s)) => es_data::java_fmt::java_parse_double(s).ok(),
+                _ => None,
+            };
+            let (Some(x), Some(y)) = (number(0), number(1)) else {
+                return Err(EsException::not_supported(format!(
+                    "fetching a [geo_point] array whose second value is not a number is not supported yet (field [{}])",
+                    parser.leaf
+                )));
+            };
+            match items.get(2).map(|n| &n.val) {
+                None => {}
+                Some(JVal::Num { raw, .. }) => {
+                    if !parser.ignore_z_value {
+                        let z = raw.parse::<f64>().unwrap_or(f64::NAN);
+                        return Err(failure(es_data::geo::assert_z_value(false, z).unwrap_err()));
+                    }
+                }
+                Some(_) => return Err(EsException::new("parse_exception", "field type does not accept > 3 dimensions", 400)),
+            }
+            out.push(validate(es_data::geo::GeoPoint { lat: y, lon: x }).map_err(failure)?);
+        }
+        JVal::Arr(items) => {
+            for (i, item) in items.iter().enumerate() {
+                if !parser.allow_multiple_values && i > 0 {
+                    return Err(EsException::new(
+                        "parse_exception",
+                        format!("field type for [{}] does not accept more than single value", parser.leaf),
+                        400,
+                    ));
+                }
+                match item.val {
+                    JVal::Null => out.extend(parser.null_value),
+                    _ => from_object(item, out),
+                }
+            }
+        }
+        JVal::Null => out.extend(parser.null_value),
+        _ => from_object(&node, out),
+    }
+    Ok(())
+}
+
+/// GeometryFormatterFactory's formatter of a point (GeoPoint as
+/// Point(lon, lat)): GeoJson.toMap (a HashMap of its type and
+/// coordinates), WellKnownText.toWKT, or WellKnownBinary.toWKB in little
+/// endian order (written as base64).
+fn format_geo_point(p: es_data::geo::GeoPoint, format: GeoFormat) -> Fetched {
+    match format {
+        GeoFormat::GeoJson => Fetched::Source(Value::Map(crate::update::JMap {
+            entries: vec![
+                ("type".to_string(), Value::Str("Point".to_string())),
+                ("coordinates".to_string(), Value::List(vec![Value::Double(p.lon), Value::Double(p.lat)])),
+            ],
+            hashed: true,
+        })),
+        GeoFormat::Wkt => Fetched::Str(format!(
+            "POINT ({} {})",
+            es_data::java_fmt::java_double(p.lon),
+            es_data::java_fmt::java_double(p.lat)
+        )),
+        GeoFormat::Wkb => {
+            let mut wkb = vec![1u8];
+            wkb.extend_from_slice(&1u32.to_le_bytes());
+            wkb.extend_from_slice(&p.lon.to_le_bytes());
+            wkb.extend_from_slice(&p.lat.to_le_bytes());
+            Fetched::Str(base64_encode(&wkb))
+        }
+    }
 }
 
 /// XContentMapValues.extractValue(path, map, nullValue): the value at a
@@ -1917,5 +2072,39 @@ mod tests {
         assert_eq!(bytes("AAB/AA=="), b([0, 0, 127, 0]));
         let binary = vector_values(&Value::Str("AAAAAD+AAAA=".into()), ElementType::Float, 4, true).ok();
         assert_eq!(binary, Some(vec![Fetched::Str("AAAAAAAAAAA/gAAAAAAAAA==".into())]));
+    }
+
+    #[test]
+    fn geo_points_parse_as_the_point_parser_reads_source_values() {
+        let parser = |ignore_malformed: bool| GeoPointParser {
+            leaf: "p".into(),
+            null_value: None,
+            ignore_z_value: true,
+            ignore_malformed,
+            allow_multiple_values: true,
+        };
+        let points = |json: &str, p: &GeoPointParser| {
+            let mut out = Vec::new();
+            geo_points_from_source(&source(json), p, &mut out).map(|_| out.iter().map(|g| (g.lon, g.lat)).collect::<Vec<_>>())
+        };
+        // one [lon, lat(, z)] point; elements after a z value are not read
+        assert_eq!(points("[12, 13, 1, 99]", &parser(false)).unwrap(), [(12.0, 13.0)]);
+        // values one by one, a malformed one dropped
+        assert_eq!(points(r#"[[1.5, 2.5], "3.5,4.5", "bad", {"lat": 6, "lon": 5}]"#, &parser(false)).unwrap(), [
+            (1.5, 2.5),
+            (4.5, 3.5),
+            (5.0, 6.0)
+        ]);
+        // an out of range [lon, lat] fails the fetch unless malformed values are ignored, which normalizes it
+        assert!(points("[200, 100]", &parser(false)).is_err());
+        assert_eq!(points("[200, 100]", &parser(true)).unwrap(), [(20.0, 80.0)]);
+        let single = GeoPointParser { allow_multiple_values: false, ..parser(false) };
+        assert!(points("[[1, 2], [3, 4]]", &single).is_err());
+        let p = es_data::geo::GeoPoint { lat: 41.12, lon: -71.34 };
+        assert_eq!(format_geo_point(p, GeoFormat::Wkt), Fetched::Str("POINT (-71.34 41.12)".into()));
+        assert_eq!(
+            format_geo_point(es_data::geo::GeoPoint { lat: 2.0, lon: 1.0 }, GeoFormat::Wkb),
+            Fetched::Str("AQEAAAAAAAAAAADwPwAAAAAAAABA".into())
+        );
     }
 }
