@@ -526,19 +526,13 @@ impl MatchField for MappedType<'_> {
 
     fn positions_from_values(&self) -> crate::match_query::PositionsFromValues {
         use crate::match_query::PositionsFromValues;
-        use crate::reanalyzing::PhraseValues;
         match self.types.mapped(self.field).filter(|_| self.kind == FieldKind::Text) {
             Some(m) if m.values.is_some() => PositionsFromValues::Scan(m.values.clone().expect("values")),
             Some(m) => match &m.phrase_values {
-                Some(PhraseValues::Read(values)) => PositionsFromValues::Scan(values.clone()),
-                Some(PhraseValues::SourceDisabled) => PositionsFromValues::Fails(err(
-                    "illegal_argument_exception",
-                    format!(
-                        "Field [{}] of type [match_only_text] cannot run positional queries since [_source] is disabled.",
-                        self.field
-                    ),
-                )),
-                Some(PhraseValues::Unsupported(what)) => PositionsFromValues::Fails(unsupported(what.clone())),
+                Some(p) => match p.values(self.field) {
+                    Ok(values) => PositionsFromValues::Scan(values.clone()),
+                    Err(e) => PositionsFromValues::Fails(e),
+                },
                 None if m.positions_from_values => PositionsFromValues::Indexed,
                 None if m.match_only_text && !m.indexed => PositionsFromValues::Refused,
                 None => PositionsFromValues::No,

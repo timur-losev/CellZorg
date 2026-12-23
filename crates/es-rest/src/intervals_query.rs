@@ -392,6 +392,9 @@ struct TextType {
     /// answersFromValues: a strictly columnar index's text field without
     /// positions reads its values for them (ReanalyzingIntervalsSource)
     from_values: bool,
+    /// a match_only_text field indexing terms: the values its intervals
+    /// are read from (MatchOnlyTextFieldType.toIntervalsSource)
+    values: Option<crate::reanalyzing::Values>,
     search_analyzer: Arc<NamedAnalyzer>,
 }
 
@@ -409,6 +412,15 @@ fn to_query(field: &str, rule: &Rule, types: &FieldTypes) -> Result<Query, DslEr
     if masked.iter().any(|f| types.kind(types.resolve(f)) == FieldKind::Unmapped) {
         return Ok(Query::MatchNone);
     }
+    // the fields the rules read, where one of them reads the values of a
+    // match_only_text field: all of them must
+    let reads_values = |f: &str| types.mapped(types.resolve(f)).is_some_and(|m| m.phrase_values.is_some());
+    let read: Vec<&str> = std::iter::once(field).chain(masked.iter().map(String::as_str)).collect();
+    if read.iter().any(|f| reads_values(f)) && !read.iter().all(|f| reads_values(f)) {
+        return Err(unsupported(format!(
+            "[intervals] on field [{field}] reading both a match_only_text field and a field of another type (through [use_field]) is not supported yet"
+        )));
+    }
     let ft = text_type(field, types)?;
     let source = rule.source(&ft, types)?;
     // what a Lucene builder threw while the source was built
@@ -419,7 +431,19 @@ fn to_query(field: &str, rule: &Rule, types: &FieldTypes) -> Result<Query, DslEr
         };
         return Err(err(kind, e.to_string()));
     }
-    Ok(Query::Intervals { field: field.to_string(), source: Arc::new(source) })
+    if ft.values.is_none() {
+        return Ok(Query::Intervals { field: field.to_string(), source: Arc::new(source) });
+    }
+    // each field read once, with the values its type reads
+    let mut fields: Vec<(String, String, crate::reanalyzing::Values)> = Vec::new();
+    for f in read {
+        if fields.iter().any(|(n, _, _)| n == f) {
+            continue;
+        }
+        let values = text_type(f, types)?.values.expect("a match_only_text field reading values");
+        fields.push((f.to_string(), types.resolve(f).to_string(), values));
+    }
+    Ok(crate::reanalyzing::intervals_reading_values(field, Arc::new(source), fields))
 }
 
 /// ExpansionLimitIntervalsSource.translate: a rule that expanded to more
@@ -490,14 +514,23 @@ fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
                     name: types.resolve(given).to_string(),
                     has_positions: m.indexed && m.has_positions,
                     from_values: m.values.is_some() || m.positions_from_values,
+                    values: None,
                     search_analyzer: a.clone(),
                 }),
                 None => Err(unsupported(format!("[intervals] on field [{name}] is not supported yet"))),
             },
-            // ReanalyzingIntervalsSource
-            Some(m) if m.match_only_text => {
-                Err(unsupported(format!("[intervals] on the match_only_text field [{name}] is not supported yet")))
-            }
+            // MatchOnlyTextFieldType: each source reads the values
+            // (ReanalyzingIntervalsSource)
+            Some(m) if m.match_only_text => match (&m.phrase_values, &m.search_named) {
+                (Some(p), Some(a)) => Ok(TextType {
+                    name: types.resolve(given).to_string(),
+                    has_positions: false,
+                    from_values: false,
+                    values: Some(p.values(types.resolve(given))?.clone()),
+                    search_analyzer: a.clone(),
+                }),
+                _ => Err(unsupported(format!("[intervals] on the match_only_text field [{name}] is not supported yet"))),
+            },
             Some(m) if !m.type_name.is_empty() => Err(not_text(m.type_name)),
             _ => Err(unsupported(format!("[intervals] on field [{name}] is not supported yet"))),
         },
@@ -555,7 +588,7 @@ fn check_regex_length(pattern: &str, rule: &str, types: &FieldTypes) -> Result<(
 /// TextFieldType.reanalyzeIntervals: a field without positions answers no
 /// interval (nor from its values: that is the columnar modes')
 fn with_positions(ft: &TextType, source: IntervalsSource) -> Result<IntervalsSource, DslError> {
-    if ft.has_positions {
+    if ft.has_positions || ft.values.is_some() {
         Ok(source)
     } else if ft.from_values {
         Err(unsupported(format!(

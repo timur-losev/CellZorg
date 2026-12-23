@@ -980,7 +980,28 @@ fn mot_phrase_values(
     if !mapping.source_enabled() {
         return PhraseValues::SourceDisabled;
     }
+    // SourceValueFetcher.toString(name()): the source path of a
+    // multi-field is its parent's
+    let source_path = crate::fetch_fields::mapped_fields(mapping)
+        .into_iter()
+        .find(|(fm, _)| fm.full_path == path)
+        .map_or(path, |(_, source_path)| source_path);
     if mapping.source.mode != es_data::mapping::SourceMode::Stored {
+        // isSourceSynthetic: a multi-field reads its parent
+        // (parentFieldFetcher), a keyword parent here
+        let parent = mapping.lookup(source_path).filter(|_| source_path != path && mapping.source.mode == es_data::mapping::SourceMode::Synthetic);
+        if let Some(p) = parent {
+            if let es_data::mapping::LeafKind::Keyword { ignore_above, .. } = &p.kind {
+                if p.store || p.doc_values {
+                    // IgnoreAbove.valuesPotentiallyIgnored (a strictly
+                    // columnar index drops no value)
+                    let fallback = ignore_above
+                        .filter(|_| mapping.mode.columnar.is_none())
+                        .map(|_| (format!("{source_path}{}", es_data::synthetic::FALLBACK_SUFFIX), p.echo.ignored_binary));
+                    return read(ValuesFrom::Parent { field: source_path.to_string(), stored: p.store, fallback });
+                }
+            }
+        }
         return PhraseValues::Unsupported(format!(
             "a positional query on the match_only_text field [{path}] of an index whose source is synthetic is not supported yet"
         ));
@@ -990,12 +1011,6 @@ fn mot_phrase_values(
             "a positional query on the match_only_text field [{path}] inside a nested object is not supported yet"
         ));
     }
-    // SourceValueFetcher.toString(name()): the source path of a
-    // multi-field is its parent's
-    let source_path = crate::fetch_fields::mapped_fields(mapping)
-        .into_iter()
-        .find(|(fm, _)| fm.full_path == path)
-        .map_or(path, |(_, source_path)| source_path);
     read(ValuesFrom::Source(crate::fetch_fields::source_paths(mapping, source_path)))
 }
 

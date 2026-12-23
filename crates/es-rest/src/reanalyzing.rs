@@ -6,6 +6,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/ReanalyzingTextQuery.java
 //     (scansEveryDocument: MATCHED_CLAUSES_SIMILARITY, matchedClausesScorer,
 //      walkablePhrase, walkPhraseFreq; approximate)
+//   server/src/main/java/org/elasticsearch/index/mapper/ReanalyzingIntervalsSource.java
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFamilyFieldType.java
 //     (answersTextQueryFromValues, toReanalyzingQuery, *QueryFromValues)
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java
@@ -43,11 +44,21 @@
 // the field's source paths). A segment that does not index the field
 // matches nothing there. The score being constant, how the Java code
 // weighs the matches it confirms does not show.
+//
+// Its interval queries read the same values: each interval source of the
+// field reads them over a one-document index of a document's tokens
+// (ReanalyzingIntervalsSource), under an approximation that holds every
+// document the source can match there (a term's postings, every document
+// for the other rules). Evaluating the whole source over each document's
+// tokens finds the same intervals, so each document of a segment indexing
+// the field is read, and scored as IntervalQuery scores its intervals.
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
+use core_codec_lucene::intervals::{IntervalsLeaf, IntervalsSource, TermPostings};
 use core_codec_lucene::multi_term::{RewriteMethod, TermSelector};
 use core_codec_lucene::reader::{BoxErr, IndexReader, SegmentHandle};
 use core_codec_lucene::stored_fields::StoredValue;
@@ -64,6 +75,12 @@ pub enum ValuesFrom {
     /// the stored `_source` at these paths, the field's and those copying
     /// to it (sourceFieldFetcher)
     Source(Vec<String>),
+    /// under synthetic source, a multi-field's keyword parent
+    /// (FieldValueFetchers.fromParent): its stored values, else its doc
+    /// values in ordinal order, then the copies of the values its
+    /// ignore_above drops (binary SeparateCount doc values when `true`,
+    /// else a stored field)
+    Parent { field: String, stored: bool, fallback: Option<(String, bool)> },
 }
 
 /// Where a text field reads its values, and how it analyzes them (the
@@ -94,6 +111,20 @@ pub enum PhraseValues {
     Unsupported(String),
 }
 
+impl PhraseValues {
+    /// The values to read, or the failure of a field that cannot read them.
+    pub fn values(&self, field: &str) -> Result<&Values, crate::dsl::DslError> {
+        match self {
+            PhraseValues::Read(values) => Ok(values),
+            PhraseValues::SourceDisabled => Err(crate::dsl::err(
+                "illegal_argument_exception",
+                format!("Field [{field}] of type [match_only_text] cannot run positional queries since [_source] is disabled."),
+            )),
+            PhraseValues::Unsupported(what) => Err(crate::dsl::unsupported(what.clone())),
+        }
+    }
+}
+
 /// ReanalyzingTextQuery: `query` answered over the tokens of each
 /// document's values (every document's with scansEveryDocument).
 #[derive(Debug)]
@@ -105,13 +136,183 @@ pub struct ReanalyzingTextQuery {
 
 /// What a QueryVisitor meets in a custom query of a field's values: the
 /// query a ReanalyzingTextQuery wraps (Ok), the field of a
-/// MultiPhrasePrefixQuery (Err); None for any other.
+/// MultiPhrasePrefixQuery or of an interval query reading values (Err);
+/// None for any other.
 pub fn visited(c: &CustomQuery) -> Option<Result<&Query, &str>> {
     let any = c.0.as_any();
     if let Some(r) = any.downcast_ref::<ReanalyzingTextQuery>() {
         return Some(Ok(&r.query));
     }
+    if let Some(r) = any.downcast_ref::<ReanalyzingIntervalsQuery>() {
+        return Some(Err(&r.field));
+    }
     any.downcast_ref::<MultiPhrasePrefixQuery>().map(|q| Err(q.field()))
+}
+
+/// IntervalQuery(field, source) whose sources read the values of the
+/// fields they name (ReanalyzingIntervalsSource): the query's field and
+/// those of its rules' use_field.
+#[derive(Debug)]
+pub struct ReanalyzingIntervalsQuery {
+    field: String,
+    source: Arc<IntervalsSource>,
+    /// each field read: the name the sources give it, the field indexed
+    /// (an alias resolved) and its values; the query's field first
+    fields: Vec<(String, String, Values)>,
+}
+
+/// The interval query of `source` whose fields' intervals are read from
+/// their values.
+pub fn intervals_reading_values(field: &str, source: Arc<IntervalsSource>, fields: Vec<(String, String, Values)>) -> Query {
+    Query::Custom(CustomQuery(Arc::new(ReanalyzingIntervalsQuery { field: field.to_string(), source, fields })))
+}
+
+/// One document's tokens as the one-document segment a MemoryIndex is,
+/// for each field that holds values in it: the field with positions, its
+/// terms in order.
+struct DocLeaf<'a> {
+    fields: Vec<(&'a str, &'a DocTokens)>,
+}
+
+impl DocLeaf<'_> {
+    fn tokens(&self, field: &str) -> Option<&DocTokens> {
+        self.fields.iter().find(|(f, _)| *f == field).map(|(_, t)| *t)
+    }
+}
+
+impl IntervalsLeaf for DocLeaf<'_> {
+    fn terms(&mut self, field: &str) -> Result<Option<bool>, BoxErr> {
+        Ok(self.tokens(field).map(|_| true))
+    }
+
+    fn accepted_terms(&mut self, field: &str, accept: &dyn Fn(&[u8]) -> bool) -> Result<Vec<Vec<u8>>, BoxErr> {
+        Ok(match self.tokens(field) {
+            Some(tokens) => tokens.sorted_terms().into_iter().filter(|t| accept(t)).map(<[u8]>::to_vec).collect(),
+            None => Vec::new(),
+        })
+    }
+
+    fn postings(&mut self, field: &str, term: &[u8]) -> Result<Option<Rc<TermPostings>>, BoxErr> {
+        Ok(self
+            .tokens(field)
+            .and_then(|tokens| tokens.positions.get(term))
+            .map(|p| Rc::new(TermPostings { docs: vec![0], positions: vec![p.clone()] })))
+    }
+}
+
+impl ReaderRewrite for ReanalyzingIntervalsQuery {
+    /// Each document of each segment indexing one of the fields read, the
+    /// values of each field analyzed, and scored as IntervalScorer scores
+    /// the intervals the source finds in them (the boost applied by the
+    /// query around it).
+    fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        let mut by_segment: BTreeMap<String, Vec<(i32, f32)>> = BTreeMap::new();
+        for leaf in reader.leaves.iter_mut() {
+            // each field's values by document, in the segments indexing it
+            let mut per_field: Vec<(&str, &Values, BTreeMap<i32, Vec<Option<Vec<u8>>>>)> = Vec::new();
+            for (name, field, values) in &self.fields {
+                if leaf.seg.field_data(field)?.is_none() {
+                    continue;
+                }
+                if let Some(per_doc) = read_values(&values.from, &leaf.seg, field, |_| true)? {
+                    let held = per_doc.into_iter().filter(|(_, v)| v.iter().any(Option::is_some)).collect();
+                    per_field.push((name, values, held));
+                }
+            }
+            let docs_read: BTreeSet<i32> = per_field.iter().flat_map(|(_, _, by_doc)| by_doc.keys().copied()).collect();
+            let mut docs = Vec::new();
+            for doc in docs_read {
+                let tokens: Vec<(&str, DocTokens)> = per_field
+                    .iter()
+                    .filter_map(|(field, values, by_doc)| by_doc.get(&doc).map(|v| (*field, DocTokens::of(v, values))))
+                    .collect();
+                let mut one = DocLeaf { fields: tokens.iter().map(|(f, t)| (*f, t)).collect() };
+                if let Some(&s) = core_codec_lucene::intervals::score_leaf(&mut one, &self.field, &self.source, 1.0)?.get(&0) {
+                    docs.push((doc, s));
+                }
+            }
+            if !docs.is_empty() {
+                by_segment.insert(leaf.seg.seg_name.clone(), docs);
+            }
+        }
+        Ok(Query::DocScores(Arc::new(by_segment)))
+    }
+
+    /// IntervalQuery.equals: the field and the source
+    fn equals(&self, other: &dyn ReaderRewrite) -> bool {
+        other.as_any().downcast_ref::<ReanalyzingIntervalsQuery>().is_some_and(|o| o.field == self.field && o.source == self.source)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Each document's values the reader keeps, for the documents `wanted`
+/// takes; None when the segment keeps none (no doc values for the field).
+fn read_values(
+    from: &ValuesFrom,
+    seg: &SegmentHandle,
+    field: &str,
+    wanted: impl Fn(i32) -> bool,
+) -> Result<Option<Vec<(i32, Vec<Option<Vec<u8>>>)>>, BoxErr> {
+    Ok(match from {
+        ValuesFrom::DocValues(split) => split
+            .values_by_doc(seg, field)?
+            .map(|per_doc| per_doc.into_iter().enumerate().map(|(d, v)| (d as i32, v)).filter(|(d, _)| wanted(*d)).collect()),
+        ValuesFrom::Source(paths) => Some(source_values(seg, paths, wanted)?),
+        ValuesFrom::Parent { field: parent, stored, fallback } => {
+            let mut per_doc: Vec<Vec<Option<Vec<u8>>>> = vec![Vec::new(); seg.max_doc.max(0) as usize];
+            let stored_names: Vec<&str> = std::iter::once(parent.as_str())
+                .filter(|_| *stored)
+                .chain(fallback.iter().filter(|(_, binary)| !binary).map(|(name, _)| name.as_str()))
+                .collect();
+            if !stored_names.is_empty() {
+                stored_values(seg, &stored_names, &mut per_doc)?;
+            }
+            if !*stored {
+                // fromFieldData: the sorted, unique values of the document
+                if let Some((ords, terms)) = seg.ordinal_dv_by_doc(parent)? {
+                    for (doc, ords) in ords.into_iter().enumerate() {
+                        let values: Vec<Option<Vec<u8>>> = ords.iter().map(|&o| terms.get(o as usize).cloned()).collect();
+                        // the parent's values come before the fallback's
+                        per_doc[doc].splice(0..0, values);
+                    }
+                }
+            }
+            if let Some((name, true)) = fallback {
+                if let Some(copies) = crate::dsl::separate_count_split().values_by_doc(seg, name)? {
+                    for (doc, values) in copies.into_iter().enumerate() {
+                        per_doc[doc].extend(values);
+                    }
+                }
+            }
+            Some(per_doc.into_iter().enumerate().map(|(d, v)| (d as i32, v)).filter(|(d, _)| wanted(*d)).collect())
+        }
+    })
+}
+
+/// The stored values of the named fields, appended to each document's
+/// values: the fields in the order named (fromStoredFields over one field,
+/// then concat), each field's values in the order stored.
+fn stored_values(seg: &SegmentHandle, names: &[&str], per_doc: &mut [Vec<Option<Vec<u8>>>]) -> Result<(), BoxErr> {
+    let numbers: Vec<Option<i32>> = names.iter().map(|n| seg.fields.iter().find(|f| f.name == *n).map(|f| f.number)).collect();
+    if numbers.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    for (doc, fields) in seg.stored_documents()?.into_iter().enumerate() {
+        for number in numbers.iter().flatten() {
+            for sf in fields.iter().filter(|sf| sf.field_number == *number) {
+                let bytes = match &sf.value {
+                    StoredValue::Str(s) => s.as_bytes().to_vec(),
+                    StoredValue::Binary(b) => b.clone(),
+                    _ => continue,
+                };
+                per_doc[doc].push(Some(bytes));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// TextFamilyFieldType.toReanalyzingQuery: `query`, built as it is over an
@@ -459,12 +660,8 @@ impl ReaderRewrite for ReanalyzingTextQuery {
                 continue;
             }
             let wanted = |doc: i32| candidates.as_ref().is_none_or(|c| c.contains(&doc));
-            let per_doc: Vec<(i32, Vec<Option<Vec<u8>>>)> = match &self.values.from {
-                ValuesFrom::DocValues(split) => match split.values_by_doc(&leaf.seg, &self.field)? {
-                    Some(per_doc) => per_doc.into_iter().enumerate().map(|(d, v)| (d as i32, v)).filter(|(d, _)| wanted(*d)).collect(),
-                    None => continue,
-                },
-                ValuesFrom::Source(paths) => source_values(&leaf.seg, paths, wanted)?,
+            let Some(per_doc) = read_values(&self.values.from, &leaf.seg, &self.field, wanted)? else {
+                continue;
             };
             let mut docs = Vec::new();
             for (doc, values) in per_doc {
@@ -566,5 +763,20 @@ mod tests {
         // the expansions stop at the limit, in term order: "stones" first
         assert_eq!(score(&prefix(&["long", "st"], 1), &doc, 1.0).unwrap(), None);
         assert_eq!(score(&prefix(&["zz"], 50), &doc, 1.0).unwrap(), None);
+    }
+
+    #[test]
+    fn intervals_read_the_document_tokens() {
+        use core_codec_lucene::intervals as iv;
+        let doc = tokens(&["wild animals in the wild"]);
+        let phrase = iv::phrase(vec![iv::term(b"wild"), iv::term(b"animals")]);
+        let mut leaf = DocLeaf { fields: vec![("f", &doc)] };
+        // one interval as long as the phrase: a frequency of one
+        assert_eq!(iv::score_leaf(&mut leaf, "f", &phrase, 1.0).unwrap().into_iter().collect::<Vec<_>>(), vec![(0, 0.5)]);
+        let reversed = iv::phrase(vec![iv::term(b"animals"), iv::term(b"wild")]);
+        assert!(iv::score_leaf(&mut leaf, "f", &reversed, 1.0).unwrap().is_empty());
+        // the leaf holds its own field alone
+        let mut other = DocLeaf { fields: vec![("g", &doc)] };
+        assert!(iv::score_leaf(&mut other, "f", &phrase, 1.0).unwrap().is_empty());
     }
 }

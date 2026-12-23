@@ -33,9 +33,12 @@
 // which decides the first failure, the field the value is analyzed for,
 // and the order of a phrase's clauses.
 //
-// Not ported: a field of a type this node does not serve (match_only_text
-// among them), a metadata field other than `_id`, a text field whose
-// analyzers do not resolve: unsupported_query_exception.
+// A match_only_text field (family type text) is read as a text field
+// without norms or frequencies.
+//
+// Not ported: a field of a type this node does not serve, a metadata field
+// other than `_id`, a text field whose analyzers do not resolve:
+// unsupported_query_exception.
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashSet};
@@ -365,10 +368,6 @@ impl CombinedFields {
 /// TextSearchInfo.searchAnalyzer); any other type is refused.
 fn text_search_analyzer(name: &str, ft: &MappedType, types: &FieldTypes) -> Result<Arc<NamedAnalyzer>, DslError> {
     let search_named = types.mapped(name).and_then(|m| m.search_named.clone());
-    // a match_only_text field indexing terms (no norms, no frequencies)
-    if types.mapped(name).is_some_and(|m| m.phrase_values.is_some()) {
-        return Err(unsupported(format!("[{NAME}] over the match_only_text field [{name}] is not supported yet")));
-    }
     if ft.is_text() || is_unindexed_text(name, types) {
         if let Some(a) = search_named {
             return Ok(a);
