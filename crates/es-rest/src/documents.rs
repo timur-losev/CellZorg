@@ -1247,8 +1247,6 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
 
     let unsupported = if preference.as_deref().is_some_and(|p| p.starts_with('_')) {
         Some("[preference] values starting with '_' are not supported yet")
-    } else if force_synthetic {
-        Some("[force_synthetic_source] is not supported yet")
     } else {
         None
     };
@@ -1258,7 +1256,17 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     let (svc, routing) = resolve_get_target(node, &index, routing)?;
     let index = svc.name().to_string();
     let fetch = crate::fetch_doc_fields::get_fetch_source(fetch.as_ref(), stored_fields.as_deref());
-    let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, version, version_type, stored_fields.is_some())?;
+    let found = shard_get_with_source(
+        &svc,
+        &id,
+        routing.as_deref(),
+        realtime,
+        refresh,
+        version,
+        version_type,
+        stored_fields.is_some(),
+        force_synthetic,
+    )?;
     let fields = match &found {
         Some(g) => Some(crate::fetch_doc_fields::get_fields(
             &svc.mapping(),
@@ -1350,6 +1358,7 @@ pub(crate) fn resolve_get_index(node: &Node, index: &str, routing: Option<String
 /// version map or from the last refreshed searcher (refreshed first when
 /// asked to); a found document of another version than the requested one
 /// is a conflict (InternalEngine.get / Engine.getFromSearcher).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn shard_get(
     svc: &IndexService,
     id: &str,
@@ -1359,6 +1368,23 @@ pub(crate) fn shard_get(
     version: i64,
     version_type: VersionType,
     stored_fields: bool,
+) -> Result<Option<es_index::engine::GetResult>, EsException> {
+    shard_get_with_source(svc, id, routing, realtime, refresh, version, version_type, stored_fields, false)
+}
+
+/// ShardGetService.get, the source rebuilt by the mapping's synthetic
+/// loader when `force_synthetic` (GetRequest.forceSyntheticSource).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shard_get_with_source(
+    svc: &IndexService,
+    id: &str,
+    routing: Option<&str>,
+    realtime: bool,
+    refresh: bool,
+    version: i64,
+    version_type: VersionType,
+    stored_fields: bool,
+    force_synthetic: bool,
 ) -> Result<Option<es_index::engine::GetResult>, EsException> {
     // IndexRouting.getShard: a time_series index's ExtractFromSource takes
     // the routing hash the id carries
@@ -1372,7 +1398,11 @@ pub(crate) fn shard_get(
     let metrics = shard.engine.metrics().clone();
     metrics.get.current.inc(1);
     let started = std::time::Instant::now();
-    let found = if realtime { shard.engine.get_with(id, stored_fields) } else { shard.engine.get_from_searcher(id) };
+    let found = if realtime {
+        shard.engine.get_with_source(id, stored_fields, force_synthetic)
+    } else {
+        shard.engine.get_from_searcher_with_source(id, force_synthetic)
+    };
     drop(shard);
     let mut found = found.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id));
     // Engine.getFromSearcher: no sequence number is loaded where they are

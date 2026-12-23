@@ -115,6 +115,9 @@ pub struct SearchParams {
     /// SearchSourceBuilder.fetchEmbeddingsFields: the field whose dense
     /// vector embeddings a compound retriever's inner search fetches
     pub fetch_embeddings: Option<String>,
+    /// SearchRequest.forceSyntheticSource: the hits' source rebuilt by the
+    /// mapping's synthetic loader, whatever the index's source mode
+    pub force_synthetic_source: bool,
     /// SearchSourceBuilder.skipInnerHits: the query's inner hits are not
     /// built (a compound retriever's inner search)
     pub skip_inner_hits: bool,
@@ -439,15 +442,12 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
             Some(_) => {}
         }
     }
-    let nv = &mut p.not_yet;
     // validateSearchRequest consumes it; SearchHit renders with it
     p.named_queries_score = req.param_as_bool("include_named_queries_score", false)?;
     // SearchParamsParser.parseCcsMinimizeRoundtrips: decides how remote
     // clusters are queried; a local-only search is the same either way.
     req.param_as_bool("ccs_minimize_roundtrips", true)?;
-    let synthetic = req.has_param("force_synthetic_source");
-    req.param_as_bool("force_synthetic_source", false)?;
-    mark(nv, "force_synthetic_source", synthetic);
+    p.force_synthetic_source = req.param_as_bool("force_synthetic_source", false)?;
     // the remaining response parameter, consumed by rendering
     p.typed_keys = req.param("typed_keys");
     Ok(p)
@@ -566,6 +566,7 @@ pub fn group_search_params(outer: &SearchParams, body: Vec<u8>, seq_no_render: b
         request_cache: outer.request_cache,
         pre_filter_shard_size: outer.pre_filter_shard_size,
         allow_partial_search_results: outer.allow_partial_search_results,
+        force_synthetic_source: outer.force_synthetic_source,
         internal: true,
         ..SearchParams::default()
     })

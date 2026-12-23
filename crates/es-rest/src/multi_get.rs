@@ -27,7 +27,7 @@ use es_index::errors::EsException;
 use crate::action::Node;
 use crate::admin::body_parse_error;
 use crate::aliases::{Cursor, Kind};
-use crate::documents::{get_result_xcontent, long_value as long_value_of, parse_routing, read_block, resolve_get_index, shard_get, VersionType};
+use crate::documents::{get_result_xcontent, long_value as long_value_of, parse_routing, read_block, resolve_get_index, VersionType};
 use crate::fetch_doc_fields::GetFields;
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
@@ -388,8 +388,6 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
     }
     let unsupported = if preference.as_deref().is_some_and(|p| p.starts_with('_')) {
         Some("[preference] values starting with '_' are not supported yet")
-    } else if force_synthetic {
-        Some("[force_synthetic_source] is not supported yet")
     } else {
         None
     };
@@ -401,7 +399,7 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
         .map(|item| {
             let index = item.index.as_deref().expect("validated");
             let id = item.id.as_deref().expect("validated");
-            match get_item(node, item, index, id, realtime, refresh) {
+            match get_item(node, item, index, id, realtime, refresh, force_synthetic) {
                 Ok((concrete, found, source, fields)) => {
                     get_result_xcontent(&concrete, id, found.as_ref(), source.as_deref(), fields.as_ref())
                 }
@@ -425,6 +423,7 @@ fn get_item(
     id: &str,
     realtime: bool,
     refresh: bool,
+    force_synthetic: bool,
 ) -> Result<(String, Option<GetResult>, Option<Vec<u8>>, Option<GetFields>), (String, EsException)> {
     let (svc, routing) = resolve_get_index(node, index, item.routing.clone()).map_err(|e| (index.to_string(), e))?;
     // SliceIndexing.validateSliceRoutingRequirement: no index of this node
@@ -443,7 +442,17 @@ fn get_item(
     read_block(&svc).map_err(|e| (concrete.clone(), e))?;
     let shard = || {
         let stored = item.stored_fields.as_deref();
-        let found = shard_get(&svc, id, routing.as_deref(), realtime, refresh, item.version, item.version_type, stored.is_some())?;
+        let found = crate::documents::shard_get_with_source(
+            &svc,
+            id,
+            routing.as_deref(),
+            realtime,
+            refresh,
+            item.version,
+            item.version_type,
+            stored.is_some(),
+            force_synthetic,
+        )?;
         let fetch = crate::fetch_doc_fields::get_fetch_source(item.fetch_source.as_ref(), stored);
         let fields = match &found {
             Some(g) => Some(crate::fetch_doc_fields::get_fields(

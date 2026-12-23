@@ -323,6 +323,8 @@ struct Target<'n> {
     routing: Option<BTreeSet<String>>,
     /// the node's client, for the queries built against the index
     client: crate::node_client::NodeClient,
+    /// SearchRequest.forceSyntheticSource
+    force_synthetic: bool,
 }
 
 impl Target<'_> {
@@ -548,8 +550,9 @@ impl Target<'_> {
             runtime.push((name.to_string(), Arc::new(compiled)));
         }
         // a COLUMNAR_STORED source is read by the synthetic loader too
-        // (MappingLookup.newSourceLoader)
-        let synthetic = match mapping.source.mode.rebuilt() {
+        // (MappingLookup.newSourceLoader), and so is any source a request
+        // forces synthetic (SearchExecutionContext.newSourceLoader)
+        let synthetic = match mapping.source.mode.rebuilt() || self.force_synthetic {
             true => Some(SyntheticSource::new(&mapping).map_err(EsException::not_supported)?),
             false => None,
         };
@@ -1858,6 +1861,7 @@ impl Node {
                         filtering: stored.filtering.clone(),
                         routing: stored.routing.clone(),
                         client: self.this.client(),
+                        force_synthetic: false,
                     });
                     *v.insert(targets.len() - 1)
                 }
@@ -1986,7 +1990,7 @@ impl Node {
                 Entry::Occupied(e) => *e.get(),
                 Entry::Vacant(v) => {
                     let source = self.resolve(&ctx.index).ok_or_else(|| EsException::index_not_found(&ctx.index))?;
-                    targets.push(Target { name: ctx.index.clone(), source, filtering: None, routing: None, client: self.this.client() });
+                    targets.push(Target { name: ctx.index.clone(), source, filtering: None, routing: None, client: self.this.client(), force_synthetic: false });
                     *v.insert(targets.len() - 1)
                 }
             };
@@ -2054,6 +2058,7 @@ impl Node {
             indices_options,
             allow_partial_search_results,
             fetch_embeddings,
+            force_synthetic_source,
             hide_pit_id,
             ..
         } = params;
@@ -2135,6 +2140,7 @@ impl Node {
         ));
         for t in targets.iter_mut() {
             t.client = t.client.for_request(&lookups);
+            t.force_synthetic = force_synthetic_source;
         }
         // TransportSearchAction rewrites the source once the indices are
         // resolved: a retriever extracts itself into it
@@ -3375,7 +3381,7 @@ impl Node {
                     continue;
                 }
                 let routing = routing.map(|r| split_string_by_comma(r).into_iter().collect());
-                targets.push(Target { name, source: Resolved::Static(entry), filtering: None, routing, client: self.this.client() });
+                targets.push(Target { name, source: Resolved::Static(entry), filtering: None, routing, client: self.this.client(), force_synthetic: false });
             }
             return Ok((None, targets));
         }
@@ -3389,7 +3395,7 @@ impl Node {
             let source = self.resolve(&name).ok_or_else(|| EsException::index_not_found(&name))?;
             let filtering = filtering_aliases(&project, &name, &resolved)?.filter(|a| !a.is_empty());
             let routing = routings.as_ref().and_then(|m| m.get(&name).cloned());
-            targets.push(Target { name, source, filtering, routing, client: self.this.client() });
+            targets.push(Target { name, source, filtering, routing, client: self.this.client(), force_synthetic: false });
         }
         Ok((Some(project), targets))
     }
