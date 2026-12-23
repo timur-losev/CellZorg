@@ -325,6 +325,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | dense_vector doc values, lookup query vector builder (9c75b05) | 2367 (91.2%): no regressions, 10 new passes (dense_vector `docvalue_fields` as arrays and base64, the `lookup` query vector builder and its errors) |
 | 2026-12-23 | dynamic runtime fields, _source.mode as a no-op (a5b6908) | 2374 (91.5%): no regressions, 7 new passes (`dynamic: runtime` under synthetic source, `_source.mode` in put mapping) |
 | 2026-12-23 | cardinality aggregation (c3aa7f7) | 2375 (91.5%): no regressions, 1 new pass (cardinality of a time_series counter field) |
+| 2026-12-23 | percentiles, percentile_ranks, median_absolute_deviation (de5c0a9) | 2378 (91.6%): no regressions, 3 new passes (the t-digest aggregations over a time_series counter field) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
