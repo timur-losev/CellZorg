@@ -28,9 +28,9 @@ pub const VERSION_NUMBER: &str = "9.6.0";
 /// IndexVersion.current().luceneVersion()
 pub const LUCENE_VERSION: &str = "10.5.2";
 /// Build.minWireCompatVersion() of 9.6.0
-const MIN_WIRE_COMPAT_VERSION: &str = "8.19.0";
+pub(crate) const MIN_WIRE_COMPAT_VERSION: &str = "8.19.0";
 /// Build.minIndexCompatVersion() of 9.6.0
-const MIN_INDEX_COMPAT_VERSION: &str = "8.0.0";
+pub(crate) const MIN_INDEX_COMPAT_VERSION: &str = "8.0.0";
 /// Build.Type.UNKNOWN
 pub(crate) const BUILD_TYPE: &str = "unknown";
 pub(crate) const BUILD_HASH: &str = env!("CZ_BUILD_HASH");

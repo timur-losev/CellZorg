@@ -16,6 +16,8 @@
 //   server/src/main/java/org/elasticsearch/cluster/routing/allocation/decider/EnableAllocationDecider.java
 //     (CLUSTER_ROUTING_ALLOCATION_ENABLE_SETTING, Allocation)
 //   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java (SETTING_CLUSTER_MAX_SHARDS_PER_NODE)
+//   server/src/main/java/org/elasticsearch/action/admin/cluster/configuration/TransportAddVotingConfigExclusionsAction.java
+//     (MAXIMUM_VOTING_CONFIG_EXCLUSIONS_SETTING)
 //   server/src/main/java/org/elasticsearch/search/SearchService.java (DEFAULT_KEEPALIVE_SETTING,
 //     MAX_KEEPALIVE_SETTING, MAX_OPEN_SCROLL_CONTEXT, validateKeepAlives,
 //     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS, ALLOW_EXPENSIVE_QUERIES)
@@ -60,6 +62,11 @@ pub const ALLOCATION_ENABLE: &str = "cluster.routing.allocation.enable";
 pub const MAX_SHARDS_PER_NODE: &str = "cluster.max_shards_per_node";
 /// its default
 pub const DEFAULT_MAX_SHARDS_PER_NODE: i64 = 1000;
+/// TransportAddVotingConfigExclusionsAction.MAXIMUM_VOTING_CONFIG_EXCLUSIONS_SETTING
+/// (int >= 1, Dynamic, NodeScope)
+pub const MAX_VOTING_CONFIG_EXCLUSIONS: &str = "cluster.max_voting_config_exclusions";
+/// its default
+pub const DEFAULT_MAX_VOTING_CONFIG_EXCLUSIONS: i64 = 10;
 /// SearchService.DEFAULT_KEEPALIVE_SETTING (positive time, Dynamic, NodeScope)
 pub const DEFAULT_KEEPALIVE: &str = "search.default_keep_alive";
 /// SearchService.MAX_KEEPALIVE_SETTING (positive time, Dynamic, NodeScope)
@@ -93,8 +100,9 @@ pub const ALLOW_EXPENSIVE_QUERIES: &str = "search.allow_expensive_queries";
 pub const DEFAULT_REPOSITORY: &str = "repositories.default_repository";
 
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 13] = [
+const MODELLED: [&str; 14] = [
     MAX_SYNONYM_RULES,
+    MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
     ALLOCATION_ENABLE,
     MAX_SHARDS_PER_NODE,
@@ -158,7 +166,9 @@ fn parse_positive_time(text: &str, key: &str) -> Result<i64, EsException> {
 /// Setting.get over a modelled setting's text (Setting.validateWithoutDependencies).
 pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
     match key {
-        MAX_SYNONYM_RULES | MAX_SHARDS_PER_NODE => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
+        MAX_SYNONYM_RULES | MAX_SHARDS_PER_NODE | MAX_VOTING_CONFIG_EXCLUSIONS => {
+            parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ())
+        }
         DESTRUCTIVE_REQUIRES_NAME | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS => parse_bool_setting(text).map(|_| ()),
         ALLOW_EXPENSIVE_QUERIES => match parse_bool_setting(text)? {
             true => Ok(()),
@@ -230,6 +240,10 @@ impl ClusterSettings {
 
     pub fn max_shards_per_node(&self) -> i64 {
         self.int_value(MAX_SHARDS_PER_NODE, DEFAULT_MAX_SHARDS_PER_NODE)
+    }
+
+    pub fn max_voting_config_exclusions(&self) -> i64 {
+        self.int_value(MAX_VOTING_CONFIG_EXCLUSIONS, DEFAULT_MAX_VOTING_CONFIG_EXCLUSIONS)
     }
 
     pub fn allocation_enable(&self) -> Allocation {

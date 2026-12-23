@@ -14,7 +14,8 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/ProjectMetadata.java (toXContentChunked)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexGraveyard.java
 //     (Tombstone toXContent, addTombstone, purge, cluster.indices.tombstones.size)
-//   server/src/main/java/org/elasticsearch/cluster/coordination/CoordinationMetadata.java (toXContent)
+//   server/src/main/java/org/elasticsearch/cluster/coordination/CoordinationMetadata.java
+//     (toXContent, VotingConfigExclusion.toXContent)
 //   server/src/main/java/org/elasticsearch/env/NodeMetadata.java (verifyUpgradeToCurrentVersion)
 //
 // The node's persisted cluster state. At startup the best on-disk state is
@@ -385,6 +386,41 @@ impl GatewayState {
 
     pub fn cluster_uuid(&self) -> &str {
         &self.cluster_uuid
+    }
+
+    /// CoordinationMetadata.getVotingConfigExclusions: the (node_id,
+    /// node_name) pairs, as stored
+    pub fn voting_config_exclusions(&self) -> Vec<(String, String)> {
+        let Some(SmileValue::Array(items)) = self
+            .global
+            .get("meta-data")
+            .and_then(|m| m.get("cluster_coordination"))
+            .and_then(|c| c.get("voting_config_exclusions"))
+        else {
+            return Vec::new();
+        };
+        items
+            .iter()
+            .filter_map(|e| Some((e.get("node_id")?.as_str()?.to_string(), e.get("node_name")?.as_str()?.to_string())))
+            .collect()
+    }
+
+    /// CoordinationMetadata with these exclusions (VotingConfigExclusion
+    /// .toXContent: node_id, then node_name)
+    pub(crate) fn set_voting_config_exclusions(&mut self, exclusions: &[(String, String)]) -> Result<(), BoxErr> {
+        let md = meta_data(&mut self.global)?;
+        let coordination = md.get_mut("cluster_coordination").ok_or("global metadata without [cluster_coordination]")?;
+        let items = exclusions
+            .iter()
+            .map(|(id, name)| {
+                SmileValue::Object(vec![
+                    ("node_id".into(), SmileValue::String(id.clone())),
+                    ("node_name".into(), SmileValue::String(name.clone())),
+                ])
+            })
+            .collect();
+        set_field(coordination, "voting_config_exclusions", SmileValue::Array(items));
+        Ok(())
     }
 
     /// The default project of the global metadata (ProjectMetadata as

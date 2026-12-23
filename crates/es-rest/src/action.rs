@@ -409,6 +409,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
     "nodes.info", "nodes.stats", "cluster.stats", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
+    "cluster.post_voting_config_exclusions", "cluster.delete_voting_config_exclusions",
     "_internal.get_desired_balance", "_internal.delete_desired_balance",
     "field_caps", "cluster.get_settings", "cluster.put_settings", "synonyms.put_synonym", "synonyms.get_synonym",
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
@@ -425,6 +426,7 @@ const SERVED_APIS: &[&str] = &[
     "snapshot.clone",
     "cluster.reroute",
     "indices.resolve_index",
+    "indices.resolve_cluster",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -576,6 +578,14 @@ impl Node {
         type H<'n> = Box<dyn FnOnce(&RestRequest) -> Result<Response, EsException> + 'n>;
         let (api, handler): (&str, H) = match (method.as_str(), s.as_slice()) {
             ("GET" | "HEAD", []) => (if head { "ping" } else { "info" }, Box::new(|r| crate::root::main_action(self, r))),
+            // RestResolveClusterAction
+            ("GET", ["_resolve", "cluster"]) if route.api == "indices.resolve_cluster" => {
+                ("indices.resolve_cluster", Box::new(|r| crate::resolve_index::resolve_cluster(self, r)))
+            }
+            ("GET", ["_resolve", "cluster", name]) if route.api == "indices.resolve_cluster" => {
+                bind(r, &[("name", name)]);
+                ("indices.resolve_cluster", Box::new(|r| crate::resolve_index::resolve_cluster(self, r)))
+            }
             // RestResolveIndexAction
             ("GET", ["_resolve", "index", name]) if route.api == "indices.resolve_index" => {
                 bind(r, &[("name", name)]);
@@ -766,6 +776,13 @@ impl Node {
             }
             ("GET", ["_internal", "desired_nodes", "_latest"]) if route.api == "_internal.get_desired_nodes" => {
                 ("_internal.get_desired_nodes", Box::new(|r| crate::desired_nodes::get_desired_nodes(self, r)))
+            }
+            // RestAddVotingConfigExclusionAction, RestClearVotingConfigExclusionsAction
+            ("POST", ["_cluster", "voting_config_exclusions"]) if route.api == "cluster.post_voting_config_exclusions" => {
+                ("cluster.post_voting_config_exclusions", Box::new(|r| crate::voting_exclusions::add_voting_config_exclusions(self, r)))
+            }
+            ("DELETE", ["_cluster", "voting_config_exclusions"]) if route.api == "cluster.delete_voting_config_exclusions" => {
+                ("cluster.delete_voting_config_exclusions", Box::new(|r| crate::voting_exclusions::clear_voting_config_exclusions(self, r)))
             }
             ("DELETE", ["_internal", "desired_nodes"]) if route.api == "_internal.delete_desired_nodes" => {
                 ("_internal.delete_desired_nodes", Box::new(|r| crate::desired_nodes::delete_desired_nodes(self, r)))

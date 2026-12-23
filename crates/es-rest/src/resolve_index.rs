@@ -11,11 +11,24 @@
 //     resolveIndices, indexModeFilter, enrichIndexAbstraction,
 //     getAliasIndexStream, Attribute)
 //   index/IndexMode.java (fromString, getName)
+//   rest/action/admin/indices/RestResolveClusterAction.java,
+//   action/admin/indices/resolve/ResolveClusterActionRequest.java
+//     (localIndicesPresent), action/admin/indices/resolve/
+//     TransportResolveClusterAction.java (doExecuteForked,
+//     hasMatchingIndices, hasNonClosedMatchingIndex),
+//   action/admin/indices/resolve/ResolveClusterInfo.java,
+//   action/admin/indices/resolve/ResolveClusterActionResponse.java
+//     (toXContent), common/util/set/Sets.java (intersection)
+//   transport/RemoteClusterAware.java (splitIndexName, groupClusterIndices,
+//     ALL_INDICES_EXCLUDED_MESSAGE_PREFIX),
+//   cluster/metadata/ClusterNameExpressionResolver.java (resolveClusterNames),
+//   transport/NoSuchRemoteClusterException.java
 //
 // GET /_resolve/index/{name}: the indices, aliases and data streams the
-// expressions name, each listed once and sorted by name. Remote cluster
-// expressions (cluster:index) are refused: this node has no remote
-// clusters to fan out to.
+// expressions name, each listed once and sorted by name. GET
+// /_resolve/cluster[/{name}]: whether the local cluster has a match for
+// them. Remote cluster expressions (cluster:index) are refused: this node
+// has no remote clusters to fan out to.
 
 use es_index::errors::EsException;
 use es_index::settings::IndexMode;
@@ -233,4 +246,119 @@ mod tests {
              [standard,time_series,logsdb,lookup,columnar,logsdb_columnar,vectordb_document,vectordb_columnar]"
         );
     }
+}
+
+/// RestResolveClusterAction + TransportResolveClusterAction on a cluster
+/// without remote clusters: without an expression, no cluster to list;
+/// with one, whether the local cluster has a non-closed index, an alias or
+/// a data stream it matches, or the missing index it names.
+pub fn resolve_cluster(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let names = req.param("name").map(|n| split_string_by_comma(&n));
+    if names.is_none() {
+        // Sets.intersection(params, INDEX_OPTIONS_PARAMS): the request's
+        // params (a HashMap, the smaller set) iterated into a HashSet
+        const INDEX_OPTIONS_PARAMS: [&str; 4] = ["expand_wildcards", "ignore_unavailable", "allow_no_indices", "ignore_throttled"];
+        let given: Vec<&str> =
+            req.param_order().iter().map(String::as_str).filter(|p| INDEX_OPTIONS_PARAMS.contains(p)).collect();
+        if !given.is_empty() {
+            let order = core_codec_lucene::java_hash::hash_map_order(&given);
+            let listed: Vec<&str> = order.into_iter().map(|i| given[i]).collect();
+            return Err(EsException::illegal_argument(format!(
+                "No index options are allowed on _resolve/cluster when no index expression is specified, but received: [{}]",
+                listed.join(", ")
+            )));
+        }
+    }
+    // ResolveIndexAction.Request.DEFAULT_INDICES_OPTIONS
+    let options = IndicesOptions::from_request(req, IndicesOptions::STRICT_EXPAND_OPEN)?;
+    if let Some(timeout) = req.param("timeout") {
+        es_index::settings::parse_time_value(&timeout, "timeout")?;
+    }
+    req.finish_prepare()?;
+    // clusterInfoOnly on the querying cluster: "*:dummy*" groups to no
+    // remote cluster here, so the response is empty
+    let Some(names) = names else {
+        return Ok(Response::json(200, "{}".to_string()));
+    };
+    let names = local_indices(&names)?;
+    // no local expression: no remote cluster to ask either
+    if names.is_empty() {
+        return Ok(Response::json(200, "{}".to_string()));
+    }
+    let project = Project::from_node(node)?;
+    let info = match resolve_abstractions(&project, options, &names) {
+        Ok(resources) => {
+            // hasNonClosedMatchingIndex: an index without the closed
+            // attribute, or any alias or data stream
+            let matching = resources.iter().any(|(resource, _)| match project.indices.get(resource) {
+                Some(meta) => meta.open,
+                None => project.aliases.contains_key(resource) || project.data_streams.contains_key(resource),
+            });
+            format!(
+                r#","matching_indices":{matching},"version":{{"number":{},"build_flavor":"default","minimum_wire_compatibility_version":{},"minimum_index_compatibility_version":{}}}"#,
+                string(crate::root::VERSION_NUMBER),
+                string(crate::root::MIN_WIRE_COMPAT_VERSION),
+                string(crate::root::MIN_INDEX_COMPAT_VERSION)
+            )
+        }
+        // IndexNotFoundException.getMessage
+        Err(e) if e.error_type == "index_not_found_exception" => format!(r#","error":{}"#, string(&e.reason)),
+        Err(e) => return Err(e),
+    };
+    // SearchResponse.LOCAL_CLUSTER_NAME_REPRESENTATION
+    Ok(Response::json(200, format!(r#"{{"(local)":{{"connected":true,"skip_unavailable":false{info}}}}}"#)))
+}
+
+/// RemoteClusterAware.groupClusterIndices over no remote cluster: the
+/// local expressions. A remote expression names a cluster only by a
+/// pattern, which matches none, or by a name, which does not exist.
+fn local_indices(names: &[String]) -> Result<Vec<String>, EsException> {
+    let mut local = Vec::new();
+    let mut has_exclusions = false;
+    for index in names {
+        // splitIndexName
+        let colon = if index.is_empty() || index.starts_with('<') || index.starts_with("-<") { None } else { index.find(':') };
+        if colon == Some(0) {
+            return Err(EsException::illegal_argument(format!(
+                "index name [{index}] is invalid because the remote part is empty"
+            )));
+        }
+        let Some(i) = colon.filter(|&i| !index[i..].starts_with("::")) else {
+            local.push(index.clone());
+            continue;
+        };
+        let (cluster, expression) = (&index[..i], &index[i + 1..]);
+        let negative = cluster.starts_with('-');
+        let pattern = if negative { &cluster[1..] } else { cluster };
+        // ClusterNameExpressionResolver.resolveClusterNames: a name that is
+        // not a remote cluster and not a pattern
+        if !pattern.contains('*') {
+            return Err(EsException::new("no_such_remote_cluster_exception", format!("no such remote cluster: [{pattern}]"), 404));
+        }
+        if negative {
+            has_exclusions = true;
+            let (part, selector) = match expression.split_once("::") {
+                Some((p, s)) => (p, Some(s)),
+                None => (expression, None),
+            };
+            if part == "*" {
+                if let Some(s) = selector {
+                    return Err(EsException::illegal_argument(format!(
+                        "To exclude a cluster you must not specify a selector, but found selector: [{s}]"
+                    )));
+                }
+            } else if part.starts_with('-') {
+                return Err(EsException::illegal_argument(format!(
+                    "cannot apply exclusion for both the cluster and the index expression, but found: [{cluster}:{part}]"
+                )));
+            }
+        }
+    }
+    if has_exclusions && local.is_empty() {
+        return Err(EsException::illegal_argument(format!(
+            "The '-' exclusions in the index expression list excludes all indexes. Nothing to search. Input: [{}]",
+            names.join(",")
+        )));
+    }
+    Ok(local)
 }

@@ -35,6 +35,7 @@ pub mod cluster_settings;
 pub mod cluster_state;
 pub mod desired_balance;
 pub mod desired_nodes;
+pub mod voting_exclusions;
 pub mod disk_watermarks;
 pub mod documents;
 pub mod explain;

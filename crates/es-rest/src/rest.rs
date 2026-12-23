@@ -81,9 +81,11 @@ pub fn decode_component(s: &str, plus_as_space: bool) -> Result<String, EsExcept
 }
 
 /// RestUtils.decodeQueryString: '&' and ';' separate, a name without '='
-/// has an empty value, the last value of a name wins.
-fn decode_query_string(q: &str) -> Result<BTreeMap<String, String>, EsException> {
+/// has an empty value, the last value of a name wins. The names come back
+/// in the order they were first put.
+fn decode_query_string(q: &str) -> Result<(BTreeMap<String, String>, Vec<String>), EsException> {
     let mut params = BTreeMap::new();
+    let mut order = Vec::new();
     for part in q.split(['&', ';']) {
         if part.is_empty() {
             continue;
@@ -93,9 +95,13 @@ fn decode_query_string(q: &str) -> Result<BTreeMap<String, String>, EsException>
             Some((n, v)) => (n, v),
             None => (part, ""),
         };
-        params.insert(decode_component(name, true)?, decode_component(value, true)?);
+        let name = decode_component(name, true)?;
+        if !params.contains_key(&name) {
+            order.push(name.clone());
+        }
+        params.insert(name, decode_component(value, true)?);
     }
-    Ok(params)
+    Ok((params, order))
 }
 
 /// Strings.truncateForError
@@ -153,6 +159,9 @@ pub struct RestRequest {
     /// decoded path components
     pub segments: Vec<String>,
     params: BTreeMap<String, String>,
+    /// the query parameters' names in the order the request's params map
+    /// (a HashMap) first received them, for the HashMap's bucket order
+    param_order: Vec<String>,
     consumed: RefCell<BTreeSet<String>>,
     /// the headers, less any whose media type failed to parse
     pub headers: Vec<(String, String)>,
@@ -203,8 +212,8 @@ impl RestRequest {
         let (raw_path, query) = req.raw_uri.split_once('?').unwrap_or((req.raw_uri.as_str(), ""));
         let mut headers = req.headers;
         let has_content = !req.body.is_empty();
-        let (params, params_failed) = match decode_query_string(query) {
-            Ok(params) => (params, false),
+        let ((params, param_order), params_failed) = match decode_query_string(query) {
+            Ok(decoded) => (decoded, false),
             // RestRequest.requestWithoutParameters builds the request again
             // without parameters, its header parse outside the retries: a
             // header failure there escapes the HTTP layer
@@ -214,7 +223,7 @@ impl RestRequest {
                 let reason = format!("java.lang.IllegalArgumentException: {}", e.reason);
                 return Err(EsException::java("bad_parameter_exception", reason).with_cause(e));
             }
-            Err(_) => (BTreeMap::new(), true),
+            Err(_) => ((BTreeMap::new(), Vec::new()), true),
         };
         // a path that does not decode fails in routing (router::route),
         // before any handler can see it
@@ -229,6 +238,7 @@ impl RestRequest {
             path,
             segments,
             params,
+            param_order,
             consumed: RefCell::new(BTreeSet::new()),
             headers,
             body: req.body,
@@ -250,6 +260,7 @@ impl RestRequest {
             method: self.method.clone(),
             path: self.path.clone(),
             segments: self.segments.clone(),
+            param_order: params.keys().cloned().collect(),
             params,
             consumed: RefCell::new(BTreeSet::new()),
             headers: Vec::new(),
@@ -316,11 +327,19 @@ impl RestRequest {
     /// A path parameter (the route's {name}), which overrides a query
     /// parameter of the same name.
     pub fn set_path_param(&mut self, name: &str, value: &str) {
+        if !self.params.contains_key(name) {
+            self.param_order.push(name.to_string());
+        }
         self.params.insert(name.to_string(), value.to_string());
     }
 
     /// RestRequest.param: reading a parameter consumes it.
     /// Every parameter, without consuming any.
+    /// The query parameters' names in the order they first came.
+    pub fn param_order(&self) -> &[String] {
+        &self.param_order
+    }
+
     pub fn params(&self) -> &BTreeMap<String, String> {
         &self.params
     }
