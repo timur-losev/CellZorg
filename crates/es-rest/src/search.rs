@@ -1164,7 +1164,7 @@ fn knn_contexts(q: &Query, context: KnnContext, out: &mut [KnnContext]) {
     }
 }
 
-fn substitute_knn(q: &Query, inner: &[Query]) -> Query {
+pub(crate) fn substitute_knn(q: &Query, inner: &[Query]) -> Query {
     let all = |clauses: &[Query]| clauses.iter().map(|c| substitute_knn(c, inner)).collect::<Vec<_>>();
     match q {
         Query::Rewrite(i) => inner[*i].clone(),
@@ -1449,7 +1449,7 @@ impl ShardRequest {
             let filter = alias_filter.as_ref();
             let early = target.hnsw_early_termination();
             let (m, name) = (mapping.as_deref(), &target.name);
-            crate::knn::translate(request, k, num_candidates, m, &types, filter, name, &uuid, false, early)
+            crate::knn::translate(request, k, num_candidates, m, &types, filter, name, &uuid, false, early, parsed.request_size)
         };
         let knn_query = |request: &KnnRequest| -> Result<(KnnPlan, f32), EsException> {
             let (k, num_candidates) = crate::knn::query_k(request, parsed.request_size);
@@ -1503,7 +1503,7 @@ impl ShardRequest {
         // (FilterAggregatorFactory: context.buildQuery; the named queries
         // of a filter are dropped, as the search's were copied before)
         let agg_filters = match body_aggs(&self.body) {
-            Ok(Some(aggs)) => crate::aggs::filter_queries(&aggs.aggs, &mut |v| dsl::parse_alias_filter(v, &types))
+            Ok(Some(aggs)) => crate::aggs::filter_queries(&aggs.aggs, &types, &mut |v, scope| dsl::parse_alias_filter_scoped(v, &types, scope))
                 .map_err(|e| shard_exception_of(dsl_exception(e), target))?,
             _ => Vec::new(),
         };
@@ -1647,7 +1647,7 @@ impl ShardRequest {
             let section = parsed.knn.iter().map(|search| &search.request);
             for request in query_knn.iter().copied().chain(section) {
                 let (m, name) = (mapping.as_deref(), &target.name);
-                let plan = crate::knn::translate(request, 0, 0, m, &types, None, name, &uuid, true, false)?;
+                let plan = crate::knn::translate(request, 0, 0, m, &types, None, name, &uuid, true, false, parsed.request_size)?;
                 knn_exact.push((plan, request.boost));
             }
         }
@@ -5376,7 +5376,7 @@ fn knn_query(node: &JNode) -> Option<&JNode> {
 /// in document order, a nested query's query, a constant_score's filter,
 /// a dis_max's queries; a repeated key where serde_json keeps it (its
 /// first position, its last value).
-fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<(&'a str, &'a JNode)>) {
+pub(crate) fn nested_knn_bodies<'a>(node: &'a JNode, out: &mut Vec<(&'a str, &'a JNode)>) {
     let JVal::Obj(fields) = &node.val else { return };
     let [(name, body)] = fields.as_slice() else { return };
     let JVal::Obj(members) = &body.val else { return };

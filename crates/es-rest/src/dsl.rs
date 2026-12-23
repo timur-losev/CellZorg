@@ -1097,6 +1097,10 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
             if m.index && f.search_named.is_some() {
                 f.kind = FieldKind::Text;
                 f.phrase_values = Some(mot_phrase_values(mapping, path, m));
+                // its doc values, which aggregations read (fielddataBuilder)
+                if m.doc_values {
+                    f.binary_split = Some(if m.columnar_text() { columnar_split(false) } else { separate_count_split() });
+                }
             } else if !m.index && m.doc_values && f.search_named.is_some() {
                 let split = if m.columnar_text() { columnar_split(false) } else { separate_count_split() };
                 f.binary_split = Some(split);
@@ -1608,10 +1612,41 @@ pub fn parse_query_scoped(v: &Value, types: &FieldTypes, scope: &[String]) -> Re
 /// ParsedQuery copied the named queries, so they never reach
 /// matched_queries.
 pub fn parse_alias_filter(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
+    parse_alias_filter_scoped(v, types, &[])
+}
+
+/// A knn query's filter, built in the knn query's nested scope: the knn
+/// queries it holds become `Query::Rewrite(i)` as a search's do, with
+/// their nested scopes (names are refused, as in any knn filter).
+pub fn parse_knn_filter(v: &Value, types: &FieldTypes, scope: &[String]) -> Result<(Query, Vec<Vec<String>>), DslError> {
+    let mut cx = Cx {
+        knn: Some(0),
+        nested_scope: scope.to_vec(),
+        named: None,
+        depth: 0,
+        clauses: 0,
+        inner_hits: Vec::new(),
+        knn_scopes: Vec::new(),
+    };
+    let query = parse_query_in(v, types, &mut cx)?;
+    Ok((query, cx.knn_scopes))
+}
+
+/// parse_alias_filter in a nested scope (an aggregation's filter under
+/// nested and reverse_nested aggregations; an empty level is the root).
+pub fn parse_alias_filter_scoped(v: &Value, types: &FieldTypes, scope: &[String]) -> Result<Query, DslError> {
     parse_query_in(
         v,
         types,
-        &mut Cx { knn: None, nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0, inner_hits: Vec::new(), knn_scopes: Vec::new() },
+        &mut Cx {
+            knn: None,
+            nested_scope: scope.to_vec(),
+            named: Some(Vec::new()),
+            depth: 0,
+            clauses: 0,
+            inner_hits: Vec::new(),
+            knn_scopes: Vec::new(),
+        },
     )
 }
 
@@ -2711,7 +2746,7 @@ fn parse_nested(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, 
         return Err(err("illegal_argument_exception", "[nested] requires 'query' field"));
     };
     // NestedScope.nearestAncestorOf, taken before the path becomes the level
-    let ancestor = cx.nested_scope.iter().rev().find(|level| path.starts_with(&format!("{level}."))).cloned();
+    let ancestor = crate::nested_helper::nearest_ancestor_of(&cx.nested_scope, &path).map(str::to_string);
     // the inner hits under the query: this one's children, or lost when
     // it has none (NestedQueryBuilder.extractInnerHitBuilders)
     let outer_inner_hits = std::mem::take(&mut cx.inner_hits);
@@ -3464,9 +3499,22 @@ mod tests {
         assert_eq!((one.query, one.knn_count), (rw(0), 1));
         let e = parse_search_query(&json!({"knn": 5}), &types).unwrap_err();
         assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "[knn] query malformed, no start_object after query name"));
-        // alias filters and a knn query's own filters
+        // alias filters
         let e = parse_query(&q, &types).unwrap_err();
         assert_eq!((e.kind, e.reason.as_str()), ("unsupported_query_exception", "the [knn] query is not supported yet"));
+        // a knn query's filters: numbered in their own scope, names refused
+        let scope = vec!["a".to_string()];
+        let m = kinds_from_mapping(&json!({"_doc": {"properties": {"a": {"type": "nested", "properties": {
+            "b": {"type": "nested", "properties": {"x": {"type": "keyword"}}}
+        }}}}}));
+        let nested_types = FieldTypes::Mapping(&m);
+        let nested = json!({"nested": {"path": "a.b", "query": knn}});
+        let (q, scopes) = parse_knn_filter(&json!({"bool": {"filter": [knn, nested]}}), &nested_types, &scope).unwrap();
+        assert_eq!(scopes, vec![vec!["a".to_string()], vec!["a".to_string(), "a.b".to_string()]]);
+        assert!(matches!(&q, Query::Bool { filter, .. } if filter[0] == rw(0)));
+        let named = json!({"knn": {"field": "v", "query_vector": [1], "_name": "n"}});
+        let e = parse_knn_filter(&named, &types, &scope).unwrap_err();
+        assert_eq!(e.reason, "[knn] option [_name] is not supported yet");
     }
 
     #[test]

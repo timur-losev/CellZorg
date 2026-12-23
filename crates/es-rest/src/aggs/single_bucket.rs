@@ -11,6 +11,8 @@
 //   missing/{MissingAggregationBuilder,MissingAggregatorFactory,
 //     MissingAggregator,InternalMissing}.java
 //   InternalSingleBucketAggregation.java (doXContentBody, reduce)
+//   nested/{NestedAggregationBuilder,ReverseNestedAggregationBuilder}.java
+//     (doBuild: the nested scope of the sub-aggregations)
 //   and search/aggregations/support/AggregationContext.java (buildQuery: QueryBuilder.toQuery, unwrapped)
 //
 // The bucket aggregations whose buckets a query (or the lack of a value)
@@ -132,27 +134,54 @@ pub(super) fn parse_missing(name: &str, b: &Map<String, Value>) -> Result<(AggKi
 
 /// The queries of the tree's filter and filters aggregations, depth
 /// first in request order (an aggregation's before its
-/// sub-aggregations'), as `translate` builds them. AggregationContext
-/// .buildQuery calls QueryBuilder.toQuery itself: a failure is not
-/// wrapped as SearchExecutionContext.toQuery wraps it.
-pub fn filter_queries<Q>(specs: &[AggSpec], translate: &mut impl FnMut(&Value) -> Result<Q, DslError>) -> Result<Vec<Q>, DslError> {
+/// sub-aggregations'), as `translate` builds them in their nested scope:
+/// a nested aggregation on a nested object makes it the level of its
+/// sub-aggregations, a reverse_nested one its path or the root (an empty
+/// level), as NestedAggregationBuilder and ReverseNestedAggregationBuilder
+/// .doBuild do. AggregationContext.buildQuery calls QueryBuilder.toQuery
+/// itself: a failure is not wrapped as SearchExecutionContext.toQuery
+/// wraps it.
+pub fn filter_queries<Q>(
+    specs: &[AggSpec],
+    types: &FieldTypes,
+    translate: &mut impl FnMut(&Value, &[String]) -> Result<Q, DslError>,
+) -> Result<Vec<Q>, DslError> {
     let mut out = Vec::new();
-    walk(specs, translate, &mut out)?;
+    walk(specs, types, &mut Vec::new(), translate, &mut out)?;
     Ok(out)
 }
 
-fn walk<Q>(specs: &[AggSpec], translate: &mut impl FnMut(&Value) -> Result<Q, DslError>, out: &mut Vec<Q>) -> Result<(), DslError> {
+fn walk<Q>(
+    specs: &[AggSpec],
+    types: &FieldTypes,
+    scope: &mut Vec<String>,
+    translate: &mut impl FnMut(&Value, &[String]) -> Result<Q, DslError>,
+    out: &mut Vec<Q>,
+) -> Result<(), DslError> {
     for spec in specs {
         match &spec.kind {
-            AggKind::Filter(q) => out.push(translate(q).map_err(DslError::without_to_query_wrapping)?),
+            AggKind::Filter(q) => out.push(translate(q, scope).map_err(DslError::without_to_query_wrapping)?),
             AggKind::Filters(f) => {
                 for (_, q) in &f.filters {
-                    out.push(translate(q).map_err(DslError::without_to_query_wrapping)?);
+                    out.push(translate(q, scope).map_err(DslError::without_to_query_wrapping)?);
                 }
             }
             _ => {}
         }
-        walk(&spec.subs, translate, out)?;
+        // the level the sub-aggregations are built at (none for an
+        // unmapped path)
+        let level = match &spec.kind {
+            AggKind::Nested(path) if types.nested(path).is_some() => Some(path.clone()),
+            AggKind::ReverseNested(None) => Some(String::new()),
+            AggKind::ReverseNested(Some(path)) if types.nested(path).is_some() => Some(path.clone()),
+            _ => None,
+        };
+        let pushed = level.map(|l| scope.push(l)).is_some();
+        let walked = walk(&spec.subs, types, scope, translate, out);
+        if pushed {
+            scope.pop();
+        }
+        walked?;
     }
     Ok(())
 }

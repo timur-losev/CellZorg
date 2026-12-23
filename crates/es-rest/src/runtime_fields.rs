@@ -661,6 +661,11 @@ fn java_double_compare(a: f64, b: f64) -> std::cmp::Ordering {
     x.cmp(&y)
 }
 
+/// Whether a custom query is a runtime field's (AbstractScriptFieldQuery).
+pub(crate) fn is_runtime_query(c: &core_codec_lucene::search::CustomQuery) -> bool {
+    c.0.as_any().is::<RuntimeQuery>()
+}
+
 /// A runtime field's query (AbstractScriptFieldQuery) before the reader is
 /// known: rewritten to the two-phase predicate over the reader's live
 /// documents.

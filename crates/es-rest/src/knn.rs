@@ -131,8 +131,8 @@ use core_codec_lucene::knn::{
     next_bulk_batch, LeafResults, LeafSearch, OrdScorer,
 };
 use core_codec_lucene::knn_join::DiversifyingNearestChildrenKnnCollector;
-use core_codec_lucene::reader::IndexReader;
-use core_codec_lucene::search::{matching_docs_with_deleted, scorer_costs, Query};
+use core_codec_lucene::reader::{BoxErr, IndexReader};
+use core_codec_lucene::search::{matching_docs_with_deleted, scorer_costs, CustomQuery, Query, ReaderRewrite};
 use core_codec_lucene::vectors::knn_field_format;
 use es_codec::flat_vectors::{raw_search_vectors, search_vectors, SearchVectors};
 use es_codec::knn_scorer::{similarity_threshold, QuantizedScorer, QueryVector, VectorScorer};
@@ -1087,6 +1087,8 @@ pub(crate) fn nested_path(plan: &KnnPlan) -> Option<&str> {
 /// the index was reached through, added to the knn filters. `exact`: the
 /// query as inner hits rewrite it (ExactKnnQueryBuilder with the filters
 /// joined to the vector's level): every vector scored, no alias filter.
+/// `request_size`: the search's size, the k of a knn query in the filters
+/// that sets none.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn translate(
     request: &KnnRequest,
@@ -1099,6 +1101,7 @@ pub(crate) fn translate(
     index_uuid: &str,
     exact: bool,
     early_termination: bool,
+    request_size: Option<i32>,
 ) -> Result<KnnPlan, EsException> {
     if let Some(options) = request.dense_vector {
         return translate_dense_vector(request, options, mapping, index, index_uuid);
@@ -1124,7 +1127,44 @@ pub(crate) fn translate(
     // doFiltersToQuery: the filters, built in the knn query's nested scope
     let mut initial = Vec::with_capacity(request.filters.len() + 1);
     for f in &request.filters {
-        initial.push(dsl::parse_query_scoped(f, types, &request.nested_scope).map_err(crate::action::dsl_exception)?);
+        let (q, scopes) = dsl::parse_knn_filter(f, types, &request.nested_scope).map_err(crate::action::dsl_exception)?;
+        if scopes.is_empty() {
+            initial.push(q);
+            continue;
+        }
+        // the knn queries of the filter, each planned as a search's knn
+        // query is and run on the shard before the filter
+        // (AbstractKnnVectorQuery.rewrite)
+        let text = serde_json::to_string(f).expect("a JSON value");
+        let node = es_data::json::parse(text.as_bytes()).expect("a JSON value's text");
+        let mut bodies = Vec::with_capacity(scopes.len());
+        crate::search::nested_knn_bodies(&node, &mut bodies);
+        assert_eq!(bodies.len(), scopes.len(), "the knn queries the DSL translator met");
+        let mut inner = Vec::with_capacity(bodies.len());
+        for ((name, body), scope) in bodies.into_iter().zip(scopes) {
+            let mut nested = match name {
+                "dense_vector" => parse_nested_dense_vector(body)?,
+                _ => parse_nested_query(body)?,
+            };
+            nested.nested_scope = scope;
+            let (k, num_candidates) = query_k(&nested, request_size);
+            let plan = translate(
+                &nested,
+                k,
+                num_candidates,
+                Some(mapping),
+                types,
+                alias_filter,
+                index,
+                index_uuid,
+                false,
+                early_termination,
+                request_size,
+            )?;
+            let field = nested.field.clone().unwrap_or_default();
+            inner.push(Query::Custom(CustomQuery(Arc::new(FilterKnnQuery { field, plan: Arc::new(plan), boost: nested.boost }))));
+        }
+        initial.push(crate::search::substitute_knn(&q, &inner));
     }
     let alias_filter = if exact { None } else { alias_filter };
     let vector_path = mapping.nested_parent(&field).map(str::to_string);
@@ -1136,23 +1176,18 @@ pub(crate) fn translate(
         Some(path) => {
             // NestedScope.parentLevel: the nearest ancestor of the nested
             // level the query sits in, or the root
-            let scope = &request.nested_scope;
-            let parent_level = scope
-                .last()
-                .and_then(|current| scope.iter().rev().find(|l| current.starts_with(&format!("{l}."))))
-                .map(String::as_str);
+            let parent_level = crate::nested_helper::parent_level(&request.nested_scope);
             let parent_filter = match parent_level {
                 None => non_nested_filter(),
                 Some(level) => nested_type_filter(level),
             };
             let mut adjusted = Vec::with_capacity(initial.len() + 1);
             for f in initial {
-                adjusted.push(join_to_nested_level(f, path, parent_level, types).map_err(|()| {
-                    EsException::not_supported(format!(
-                        "a knn filter on dense_vector field [{field}] inside nested objects holding a query rewritten against \
-                         the index (query_string, multi_match, combined_fields and the like) is not supported yet"
-                    ))
-                })?);
+                // a filter built only against the reader joins once built
+                adjusted.push(match join_to_nested_level(f.clone(), path, parent_level, types) {
+                    Ok(q) => q,
+                    Err(()) => crate::nested_helper::deferred_join_to_nested_level(f, path, parent_level, types),
+                });
             }
             if let Some(a) = alias_filter {
                 // alias filters match root documents: joined from the root
@@ -2287,6 +2322,40 @@ pub(crate) fn dfs_top_k(plan: &KnnPlan, reader: &mut IndexReader, k: usize) -> R
     hits.sort_by(by_score_then_doc(reader));
     hits.truncate(k);
     Ok((hits, scored))
+}
+
+/// A knn query in a knn query's filter: its hits on the shard, matched
+/// (the filter scores nothing). Its field gives the filter's nested level
+/// (AbstractKnnVectorQuery.visit).
+struct FilterKnnQuery {
+    field: String,
+    plan: Arc<KnnPlan>,
+    boost: f32,
+}
+
+impl std::fmt::Debug for FilterKnnQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FilterKnnQuery({})", self.field)
+    }
+}
+
+impl ReaderRewrite for FilterKnnQuery {
+    fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        shard_query(&self.plan, reader, self.boost, KnnContext::Unscored).map_err(|e| -> BoxErr { Box::new(e) })
+    }
+
+    fn equals(&self, other: &dyn ReaderRewrite) -> bool {
+        other.as_any().downcast_ref::<FilterKnnQuery>().is_some_and(|o| Arc::ptr_eq(&o.plan, &self.plan))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// The field of a knn query in a knn query's filter.
+pub(crate) fn filter_knn_field(c: &CustomQuery) -> Option<&str> {
+    c.0.as_any().downcast_ref::<FilterKnnQuery>().map(|q| q.field.as_str())
 }
 
 /// KnnScoreDocQuery under the BoostQuery AbstractQueryBuilder.toQuery

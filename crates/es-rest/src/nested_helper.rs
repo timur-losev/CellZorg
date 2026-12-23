@@ -10,7 +10,10 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedPathFieldMapper.java (filter)
 //   server/src/main/java/org/elasticsearch/search/DefaultSearchContext.java (buildFilteredQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/ReanalyzingTextQuery.java (visit)
+//   server/src/main/java/org/elasticsearch/index/query/support/NestedScope.java
+//     (nearestAncestorOf, parentLevel)
 //   server/src/main/java/org/elasticsearch/common/lucene/search/MultiPhrasePrefixQuery.java (visit)
+//   server/src/main/java/org/elasticsearch/search/runtime/AbstractScriptFieldQuery.java (visit)
 //
 // Which documents of an index with nested objects a query can reach. The
 // nested objects are Lucene documents of their own, before their root
@@ -35,11 +38,14 @@
 // ToChildBlockJoinQuery from that level, one mixing levels clause by
 // clause, and any other one from the level the search diversifies by.
 
+use std::any::Any;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use core_codec_lucene::search::Query;
+use core_codec_lucene::reader::{BoxErr, IndexReader};
+use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
 
-use crate::dsl::FieldTypes;
+use crate::dsl::{FieldKind, FieldMap, FieldTypes};
 
 /// SeqNoFieldMapper.PRIMARY_TERM_NAME
 const PRIMARY_TERM: &str = "_primary_term";
@@ -224,6 +230,10 @@ fn nested_levels(q: &Query, types: &FieldTypes, levels: &mut BTreeSet<Option<Str
         if field.starts_with('_') || !types.is_field_mapped(field) {
             return;
         }
+        // runtime fields are computed on whichever document the script runs on
+        if matches!(types.kind(field), FieldKind::Runtime(_)) {
+            return;
+        }
         let level = types.nested_parent(field);
         let mut path = level;
         while let Some(p) = path {
@@ -261,6 +271,12 @@ fn nested_levels(q: &Query, types: &FieldTypes, levels: &mut BTreeSet<Option<Str
         }
         // ReanalyzingTextQuery.visit: the query it wraps;
         // MultiPhrasePrefixQuery.visit: its field
+        // AbstractScriptFieldQuery.visit: a runtime field, of no level
+        Query::Custom(c) if crate::runtime_fields::is_runtime_query(c) => {}
+        // AbstractKnnVectorQuery.visit: its field
+        Query::Custom(c) if crate::knn::filter_knn_field(c).is_some() => {
+            add_field(crate::knn::filter_knn_field(c).expect("checked"), levels)
+        }
         Query::Custom(c) => match crate::reanalyzing::visited(c) {
             Some(Ok(inner)) => nested_levels(inner, types, levels)?,
             Some(Err(field)) => add_field(field, levels),
@@ -350,6 +366,73 @@ pub fn join_to_nested_level(
     })
 }
 
+/// NestedScope.nearestAncestorOf over a scope (its levels outermost
+/// first): the innermost level that is an ancestor of `path`, None for the
+/// root; an empty level is the root a reverse_nested aggregation pushed,
+/// which makes the root the current level.
+pub fn nearest_ancestor_of<'a>(scope: &'a [String], path: &str) -> Option<&'a str> {
+    for level in scope.iter().rev() {
+        if level.is_empty() {
+            return None;
+        }
+        if path.starts_with(&format!("{level}.")) {
+            return Some(level);
+        }
+    }
+    None
+}
+
+/// NestedScope.parentLevel: the nearest ancestor of the current level,
+/// None for the root.
+pub fn parent_level(scope: &[String]) -> Option<&str> {
+    match scope.last() {
+        Some(current) if !current.is_empty() => nearest_ancestor_of(scope, current),
+        _ => None,
+    }
+}
+
+/// joinToNestedLevel of a filter holding a query this node builds only
+/// against the shard's reader (query_string, multi_match, combined_fields
+/// and the like), which Elasticsearch has built when it looks at the
+/// filter's levels: applied once the reader has built it.
+#[derive(Debug)]
+struct DeferredNestedJoin {
+    filter: Query,
+    nested_path: String,
+    unknown_level_parent: Option<String>,
+    kinds: Arc<FieldMap>,
+}
+
+/// join_to_nested_level, deferred until the filter is built.
+pub fn deferred_join_to_nested_level(filter: Query, nested_path: &str, unknown_level_parent: Option<&str>, types: &FieldTypes) -> Query {
+    let FieldTypes::Mapping(kinds) = types;
+    Query::Custom(CustomQuery(Arc::new(DeferredNestedJoin {
+        filter,
+        nested_path: nested_path.to_string(),
+        unknown_level_parent: unknown_level_parent.map(str::to_string),
+        kinds: Arc::new((*kinds).clone()),
+    })))
+}
+
+impl ReaderRewrite for DeferredNestedJoin {
+    fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        let built = core_codec_lucene::search::searcher_rewrite(reader, &self.filter)?;
+        let types = FieldTypes::Mapping(&self.kinds);
+        join_to_nested_level(built, &self.nested_path, self.unknown_level_parent.as_deref(), &types)
+            .map_err(|()| -> BoxErr { "a knn filter whose fields are not known once built".into() })
+    }
+
+    fn equals(&self, other: &dyn ReaderRewrite) -> bool {
+        other.as_any().downcast_ref::<DeferredNestedJoin>().is_some_and(|o| {
+            o.filter == self.filter && o.nested_path == self.nested_path && o.unknown_level_parent == self.unknown_level_parent
+        })
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 /// DefaultSearchContext.buildFilteredQuery: the query with, as FILTER
 /// clauses, the non-nested filter (when the index has nested objects and
 /// both the query and the alias filter might match nested documents) and
@@ -385,6 +468,22 @@ mod tests {
     use super::*;
     use crate::dsl::{kinds_from_mapping, FieldTypes};
     use serde_json::json;
+
+    #[test]
+    fn the_nearest_ancestor_level_stops_at_a_reverse_nested_root() {
+        let scope: Vec<String> = ["a", "a.b", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(nearest_ancestor_of(&scope, "a.b.x"), Some("a.b"));
+        assert_eq!(nearest_ancestor_of(&scope, "c.x"), Some("c"));
+        assert_eq!(nearest_ancestor_of(&scope, "d.x"), None);
+        // c's parent level: none of the levels is its ancestor
+        assert_eq!(parent_level(&scope), None);
+        assert_eq!(parent_level(&scope[..2]), Some("a"));
+        // an empty level (reverse_nested to the root) hides the levels under it
+        let reset: Vec<String> = ["a", "", "a.b"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(parent_level(&reset), None);
+        assert_eq!(nearest_ancestor_of(&reset, "a.b.x"), Some("a.b"));
+        assert_eq!(nearest_ancestor_of(&reset, "a.x"), None);
+    }
 
     #[test]
     fn nested_reach_follows_the_fields() {
