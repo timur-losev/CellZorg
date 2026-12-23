@@ -465,7 +465,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             meta(e, &mut put);
             time_series(f, &mut put);
         }
-        LeafKind::GeoPoint { ignore_malformed, ignore_z_value } => {
+        LeafKind::GeoPoint { ignore_malformed, ignore_z_value, null_value } => {
             if !f.doc_values {
                 put("doc_values", false.into());
             }
@@ -479,6 +479,10 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             }
             if e.explicit_ignore_z_value {
                 put("ignore_z_value", (*ignore_z_value).into());
+            }
+            // GeoPoint.toXContent: an object of lat and lon
+            if let Some(p) = null_value {
+                put("null_value", serde_json::json!({"lat": p.lat, "lon": p.lon}));
             }
             meta(e, &mut put);
             time_series(f, &mut put);

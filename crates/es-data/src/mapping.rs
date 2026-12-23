@@ -278,7 +278,7 @@ pub enum LeafKind {
     /// never stored; doc values off by default
     MatchOnlyText,
     /// LatLonPoint: a 2-dimension point and a SORTED_NUMERIC doc value
-    GeoPoint { ignore_malformed: bool, ignore_z_value: bool },
+    GeoPoint { ignore_malformed: bool, ignore_z_value: bool, null_value: Option<crate::geo::GeoPoint> },
     DenseVector(Box<dense_vector::DenseVector>),
     /// SparseVectorFieldMapper: each feature a FeatureField (its weight in
     /// the term frequency), with a term vector when stored
@@ -486,6 +486,7 @@ impl FieldMapping {
             LeafKind::Number { null_value, .. } | LeafKind::Date { null_value, .. } => null_value.is_some(),
             LeafKind::Boolean { null_value, .. } => null_value.is_some(),
             LeafKind::Ip { null_value, .. } => null_value.is_some(),
+            LeafKind::GeoPoint { null_value, .. } => null_value.is_some(),
             _ => false,
         }
     }
@@ -3892,7 +3893,7 @@ fn parse_leaf(
             "ip" => LeafKind::Ip { ignore_malformed: false, null_value: None },
             "binary" => LeafKind::Binary,
             "match_only_text" => LeafKind::MatchOnlyText,
-            "geo_point" => LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: true },
+            "geo_point" => LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: true, null_value: None },
             "flattened" => LeafKind::Flattened(Box::default()),
             "integer_range" | "long_range" | "float_range" | "double_range" | "date_range" | "ip_range" => LeafKind::Range {
                 ty: crate::range::RangeType::from_name(ty).expect("a range type"),
@@ -4004,7 +4005,10 @@ fn parse_leaf(
             }
             ("multi_value" | "nullability" | "on_failure", _) => dv_attr(k, v, &mut f.echo.dv_attrs, pending)?,
             // GeoPointFieldMapper: explicit booleans; null_value is parsed as
-            // a geo point when given (not supported here yet)
+            // a geo point when it is read (parseNullValue). The field's
+            // parameters reach the builder in a java.util.HashMap's
+            // order, where null_value comes before ignore_z_value and
+            // ignore_malformed: it is parsed with their defaults
             ("ignore_malformed", LeafKind::GeoPoint { ignore_malformed, .. }) => {
                 *ignore_malformed = bool_param(v, k)?;
                 f.echo.explicit_ignore_malformed = true;
@@ -4015,10 +4019,11 @@ fn parse_leaf(
                 f.echo.explicit_ignore_z_value = true;
                 configured.push("ignore_z_value");
             }
-            ("null_value", LeafKind::GeoPoint { .. }) => {
+            ("null_value", LeafKind::GeoPoint { null_value, .. }) => {
+                *null_value = None;
                 if !v.is_null() {
                     configured.push("null_value");
-                    pending.unsupported(unsupported(k));
+                    *null_value = Some(geo_null_value(v)?);
                 }
             }
             ("time_series_dimension", LeafKind::GeoPoint { .. }) => {
@@ -4744,6 +4749,50 @@ fn parse_meta(field: &str, v: &Value) -> Result<Option<serde_json::Map<String, V
     Ok(Some(sorted.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect()))
 }
 
+/// GeoPointFieldMapper.Builder.parseNullValue with the default
+/// ignore_z_value (true) and ignore_malformed (false; the index's
+/// index.mapping.ignore_malformed is not consulted, FEATURE_MATRIX note):
+/// GeoUtils.parseGeoPoint of the value, then its range checked. A failure
+/// propagates to MapperService's "Failed to parse mapping: ...".
+fn geo_null_value(v: &Value) -> Result<crate::geo::GeoPoint, MappingError> {
+    let bytes = serde_json::to_vec(v).expect("a JSON value");
+    let node = crate::json::parse(&bytes).expect("serialized JSON");
+    let point = crate::geo::parse_point(&node, true).map_err(|e| {
+        let wrapped = format!("Failed to parse mapping: {}", e.reason);
+        if e.error_type == "illegal_argument_exception" {
+            return MappingError::parse_iae(wrapped);
+        }
+        // the exception's own causes under it
+        let mut nested = Vec::new();
+        let mut cause = e.caused_by.as_deref();
+        while let Some(c) = cause {
+            let ty: &'static str = match c.error_type.as_str() {
+                "illegal_argument_exception" => "illegal_argument_exception",
+                "parse_exception" => "parse_exception",
+                "number_format_exception" => "number_format_exception",
+                _ => "exception",
+            };
+            nested.push((ty, c.reason.clone()));
+            cause = c.caused_by.as_deref();
+        }
+        let cause_type = if e.error_type == "parse_exception" { "parse_exception" } else { "mapper_parsing_exception" };
+        MappingError { cause_type, nested, ..MappingError::parse(wrapped) }
+    })?;
+    if point.lat > 90.0 || point.lat < -90.0 {
+        return Err(MappingError::parse_iae(format!(
+            "Failed to parse mapping: illegal latitude value [{}]",
+            crate::java_fmt::java_double(point.lat)
+        )));
+    }
+    if point.lon > 180.0 || point.lon < -180.0 {
+        return Err(MappingError::parse_iae(format!(
+            "Failed to parse mapping: illegal longitude value [{}]",
+            crate::java_fmt::java_double(point.lon)
+        )));
+    }
+    Ok(point)
+}
+
 /// NumberType.parse(value, coerce=false), an integer type's null_value:
 /// objectToDouble (a number's double value, else Double.parseDouble of its
 /// text), the type's range, no decimal part; a long goes on through
@@ -4874,8 +4923,20 @@ mod tests {
         let geo = |g: serde_json::Value| Mapping::parse(&json!({"properties": {"g": g}}));
         let m = geo(json!({"type": "geo_point", "ignore_z_value": false, "store": true})).unwrap();
         let g = m.lookup("g").unwrap();
-        assert!(matches!(g.kind, LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: false }));
+        assert!(matches!(g.kind, LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: false, null_value: None }));
         assert!(g.store && g.index && g.doc_values && g.echo.explicit_ignore_z_value && !g.echo.explicit_ignore_malformed);
+        let n = geo(json!({"type": "geo_point", "null_value": "1,2"})).unwrap();
+        let g = n.lookup("g").unwrap();
+        assert!(matches!(g.kind, LeafKind::GeoPoint { null_value: Some(crate::geo::GeoPoint { lat: 1.0, lon: 2.0 }), .. }));
+        // the parameters' defaults, whatever is given beside it
+        let n = geo(json!({"type": "geo_point", "ignore_z_value": false, "null_value": [1, 2, 3]})).unwrap();
+        let g = n.lookup("g").unwrap();
+        assert!(matches!(g.kind, LeafKind::GeoPoint { null_value: Some(crate::geo::GeoPoint { lat: 2.0, lon: 1.0 }), .. }));
+        let e = geo(json!({"type": "geo_point", "ignore_malformed": true, "null_value": [200, 10]})).unwrap_err();
+        assert_eq!((e.reason.as_str(), e.cause_type), ("Failed to parse mapping: illegal longitude value [200.0]", "illegal_argument_exception"));
+        let e = geo(json!({"type": "geo_point", "null_value": "zz!"})).unwrap_err();
+        assert_eq!((e.reason.as_str(), e.cause_type), ("Failed to parse mapping: unsupported symbol [!] in geohash [zz!]", "parse_exception"));
+        assert_eq!(e.nested, vec![("illegal_argument_exception", "unsupported symbol [!] in geohash [zz!]".to_string())]);
         for (g, reason) in [
             (json!({"type": "geo_point", "time_series_dimension": true}), "Parameter [time_series_dimension] cannot be set to geo_point"),
             (
@@ -4896,7 +4957,6 @@ mod tests {
             assert_eq!(geo(g).unwrap_err().reason, format!("Failed to parse mapping: {reason}"));
         }
         for g in [
-            json!({"type": "geo_point", "null_value": "1,2"}),
             json!({"type": "geo_point", "fields": {"k": {"type": "keyword"}}}),
             json!({"type": "keyword", "fields": {"g": {"type": "geo_point"}}}),
         ] {

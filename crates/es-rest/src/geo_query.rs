@@ -199,7 +199,7 @@ fn bbox_field(state: &mut BboxFields, k: &str, v: &Value) -> Result<(), DslError
 
 /// BoundingBox.BoundsParser.parseBoundingBox for a GeoBoundingBox: (top,
 /// left, bottom, right), or the failure's message.
-fn parse_bounds(v: &Value) -> Result<(f64, f64, f64, f64), String> {
+pub(crate) fn parse_bounds(v: &Value) -> Result<(f64, f64, f64, f64), String> {
     let Value::Object(o) = v else { unreachable!("an object") };
     let (mut top, mut bottom, mut left, mut right) = (f64::NAN, f64::NAN, f64::NAN, f64::NAN);
     let mut envelope: Option<(f64, f64, f64, f64)> = None;

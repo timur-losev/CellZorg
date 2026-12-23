@@ -8,8 +8,8 @@
 //   search/aggregations/metrics/{GeoCentroidAggregationBuilder,GeoCentroidAggregator,
 //     GeoCentroidAggregatorFactory,InternalGeoCentroid,InternalCentroid,CompensatedSum}.java,
 //     search/aggregations/metrics/SumAggregator.java (computeSum)
-//   search/aggregations/InternalAggregations.java (reduce: a single result is kept as it is,
-//     mustReduceOnSingleInternalAgg)
+//   search/aggregations/{InternalAggregations,AggregatorsReducer}.java (reduce: a single result is
+//     kept as it is, mustReduceOnSingleInternalAgg), search/aggregations/bucket/BucketReducer.java
 //   common/geo/GeoBoundingBox.java (toXContentFragment)
 //   index/mapper/GeoPointFieldMapper.java (fielddataBuilder: the GEOPOINT or POSITION values
 //     source), search/aggregations/support/ValuesSourceConfig.java (getDescription)
@@ -150,9 +150,11 @@ pub(super) fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpe
 }
 
 /// The reduced result's JSON body: InternalGeoBounds' and
-/// InternalGeoCentroid's leader reducers (one shard result is not
-/// reduced), then doXContentBody.
-pub(super) fn reduce(kind: &AggKind, aggs: &[&ShardAgg]) -> String {
+/// InternalGeoCentroid's leader reducers, then doXContentBody. Without
+/// `reduced` the single result stands as it is (InternalAggregations
+/// .reduce of one result list); a bucket's sub-aggregations go through
+/// the reducers even when one bucket holds them (BucketReducer).
+pub(super) fn reduce(kind: &AggKind, aggs: &[&ShardAgg], reduced: bool) -> String {
     match kind {
         AggKind::GeoBounds { wrap_longitude } => {
             let (mut t, mut b, mut pl, mut pr, mut nl, mut nr) =
@@ -196,7 +198,7 @@ pub(super) fn reduce(kind: &AggKind, aggs: &[&ShardAgg]) -> String {
                 ShardAgg::GeoCentroid { centroid, count } => (*centroid, *count),
                 _ => unreachable!("a geo_centroid result"),
             };
-            let (centroid, count) = if aggs.len() == 1 {
+            let (centroid, count) = if !reduced {
                 centroid_of(aggs[0])
             } else {
                 let (mut lat_sum, mut lon_sum, mut total) = (f64::NAN, f64::NAN, 0u64);

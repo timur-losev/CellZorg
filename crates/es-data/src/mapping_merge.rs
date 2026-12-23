@@ -269,12 +269,14 @@ fn params(f: &FieldMapping) -> Vec<Param> {
         LeafKind::Binary => vec![Param::updateable("meta"), store, doc_values(true)],
         LeafKind::MatchOnlyText => vec![Param::updateable("meta"), doc_values(true), index],
         // Parameter.docValuesParam: a plain boolean
-        LeafKind::GeoPoint { .. } => vec![
+        LeafKind::GeoPoint { null_value, .. } => vec![
             Param::flag("doc_values", Equal, f.doc_values),
             index,
             store,
             Param::updateable("ignore_malformed"),
             Param::updateable("ignore_z_value"),
+            // Objects.toString of the GeoPoint
+            Param::nullable("null_value", null_value.map(|p| p.to_java_string())),
             Param::updateable("meta"),
             dimension,
             metric,

@@ -3795,7 +3795,7 @@ fn parse_leaf_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(),
     if let LeafKind::Completion(c) = &f.kind {
         return parse_completion(ctx, f, c, node);
     }
-    if let LeafKind::GeoPoint { ignore_malformed, ignore_z_value } = f.kind {
+    if let LeafKind::GeoPoint { ignore_malformed, ignore_z_value, .. } = f.kind {
         return parse_geo_point(ctx, f, node, ignore_malformed, ignore_z_value);
     }
     if let JVal::Arr(items) = &node.val {
@@ -3874,16 +3874,38 @@ fn parse_geo_point(
             Ok(())
         }
         JVal::Arr(items) => {
-            for item in items {
-                // a null takes null_value (not supported here: there is none)
-                if !matches!(item.val, JVal::Null) {
+            // a position metric's parser does not allow multiple values
+            // (named by the mapper's leaf name)
+            let single = f.time_series_metric == Some("position");
+            for (i, item) in items.iter().enumerate() {
+                if single && i > 0 {
+                    let leaf = f.full_path.rsplit('.').next().unwrap_or_default();
+                    let e = DocError::new(
+                        "parse_exception",
+                        format!("field type for [{leaf}] does not accept more than single value"),
+                    );
+                    return Err(failed_to_parse(&item.location(), e));
+                }
+                // a null takes the null_value, if any
+                if matches!(item.val, JVal::Null) {
+                    geo_null_value(ctx, f, item)?;
+                } else {
                     consume_geo_value(ctx, f, item, ignore_malformed, ignore_z_value)?;
                 }
             }
             Ok(())
         }
-        JVal::Null => Ok(()),
+        JVal::Null => geo_null_value(ctx, f, node),
         _ => consume_geo_value(ctx, f, node, ignore_malformed, ignore_z_value),
+    }
+}
+
+/// PointParser: a null value indexes the mapper's null_value (validated
+/// when the mapping was parsed), if it has one.
+fn geo_null_value(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
+    match f.kind {
+        LeafKind::GeoPoint { null_value: Some(p), .. } => index_geo_point(ctx, f, p).map_err(|e| failed_to_parse(&node.end_location(), e)),
+        _ => Ok(()),
     }
 }
 
@@ -6610,9 +6632,11 @@ mod tests {
             "g": {"type": "geo_point"},
             "g_s": {"type": "geo_point", "store": true, "doc_values": false},
             "g_im": {"type": "geo_point", "ignore_malformed": true},
-            "g_noz": {"type": "geo_point", "ignore_z_value": false}
+            "g_noz": {"type": "geo_point", "ignore_z_value": false},
+            "pos": {"type": "geo_point", "time_series_metric": "position"},
+            "g_null": {"type": "geo_point", "null_value": "7,8"}
         }}));
-        let src = br#"{"g": [1.5, 2.5, 3, "4,5"], "g_s": {"lat": 10, "lon": 20}, "g_im": [[200, 1], "x!"]}"#;
+        let src = br#"{"g": [1.5, 2.5, 3, "4,5"], "g_s": {"lat": 10, "lon": 20}, "g_im": [[200, 1], "x!"], "g_null": [null, "1,2", null]}"#;
         let fields = parse_document(&m, "1", src, &SEQ).unwrap().fields;
         let by = |n: &str| fields.iter().filter(|f| f.name == n).collect::<Vec<_>>();
         // [lon, lat, z] is one point; the value after z is a point of its own
@@ -6637,6 +6661,12 @@ mod tests {
         assert_eq!(by("g_im").len(), 1);
         assert_eq!(by("g_im")[0].point.as_deref(), Some(&p[..]));
         assert!(by("_ignored").iter().any(|f| matches!(f.doc_value, Some(DocValue::SortedSet(ref t)) if t == b"g_im")));
+        // null_value: each null of the field, in an array or alone
+        let points: Vec<_> = by("g_null").iter().map(|f| f.point.clone()).collect();
+        let expected: Vec<_> = [(7.0, 8.0), (1.0, 2.0), (7.0, 8.0)].iter().map(|&(lat, lon)| Some(point(lat, lon).0)).collect();
+        assert_eq!(points, expected);
+        let alone = parse_document(&m, "1", br#"{"g_null": null}"#, &SEQ).unwrap().fields;
+        assert_eq!(alone.iter().filter(|f| f.name == "g_null").count(), 1);
 
         let err = |src: &[u8]| parse_document(&m, "1", src, &SEQ).unwrap_err();
         // the number-array path is not a malformed value
@@ -6650,6 +6680,10 @@ mod tests {
         let e = err(br#"{"g": {"lat": 1}}"#);
         assert_eq!(e.reason, "[1:16] failed to parse field [g] of type [geo_point]");
         assert_eq!(e.caused_by.unwrap().reason, "Required [lon]");
+        // a position metric takes one point
+        assert!(parse_document(&m, "1", br#"{"pos": [{"lat":1,"lon":2}]}"#, &SEQ).is_ok());
+        let e = err(br#"{"pos": [{"lat":1,"lon":2},{"lat":3,"lon":4}]}"#);
+        assert_eq!(e.reason, "[1:28] failed to parse: field type for [pos] does not accept more than single value");
     }
 
     #[test]

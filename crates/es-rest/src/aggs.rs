@@ -51,7 +51,8 @@
 // resolved before a doc is collected, as ES builds the factories. The
 // `histogram` and `date_histogram` bucket aggregations are in
 // aggs/histogram.rs, the geo_bounds and geo_centroid metrics in
-// aggs/geo.rs. Other types are explicit errors.
+// aggs/geo.rs, the geohash_grid and geotile_grid buckets in
+// aggs/geogrid.rs. Other types are explicit errors.
 //
 // Each shard collects its partial result (`collect`); the coordinating
 // node reduces the shard results in shard order (`reduce`) as
@@ -85,6 +86,7 @@ use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
 mod geo;
+mod geogrid;
 mod histogram;
 mod include_exclude;
 mod missing;
@@ -104,6 +106,8 @@ pub enum AggKind {
     GeoBounds { wrap_longitude: bool },
     /// geo_centroid (aggs/geo.rs)
     GeoCentroid,
+    /// geohash_grid and geotile_grid (aggs/geogrid.rs)
+    GeoGrid(Box<geogrid::GeoGridSpec>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -448,13 +452,14 @@ impl AggKind {
             AggKind::Stats => "stats",
             AggKind::GeoBounds { .. } => "geo_bounds",
             AggKind::GeoCentroid => "geo_centroid",
+            AggKind::GeoGrid(g) => g.name(),
         }
     }
 
     /// A bucket aggregation, which takes sub-aggregations (not a
     /// ValuesSourceAggregationBuilder.LeafOnly)
     fn is_bucket(&self) -> bool {
-        matches!(self, AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_))
+        matches!(self, AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::GeoGrid(_))
     }
 }
 
@@ -576,6 +581,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         "histogram" => return histogram::parse_histogram(name, b),
         "date_histogram" => return histogram::parse_date_histogram(name, b),
         "geo_bounds" | "geo_centroid" => return geo::parse(ty, b),
+        "geohash_grid" | "geotile_grid" => return geogrid::parse(name, ty, b),
         _ => {}
     }
     if !matches!(ty, "terms" | "min" | "max" | "sum" | "avg" | "value_count" | "stats") {
@@ -861,6 +867,9 @@ pub enum ShardAgg {
     GeoBounds { top: f64, bottom: f64, pos_left: f64, pos_right: f64, neg_left: f64, neg_right: f64 },
     /// InternalGeoCentroid: the centroid (lat, lon) of `count` values
     GeoCentroid { centroid: Option<(f64, f64)>, count: u64 },
+    /// InternalGeoHashGrid and InternalGeoTileGrid: the shard's top cells
+    /// by cell id
+    GeoGrid { buckets: Vec<Bucket<i64>> },
 }
 
 /// BucketUtils.suggestShardSideQueueSize: the shard_size of a terms
@@ -1135,9 +1144,11 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     }
     // GeoPointFieldType.fielddataBuilder (failIfNoDocValues), then the
     // registry: geo_bounds and geo_centroid take GEOPOINT and POSITION,
-    // value_count GEOPOINT; ValuesSourceConfig.getDescription names a
-    // position's values source type too
-    let geo = matches!(spec.kind, AggKind::GeoBounds { .. } | AggKind::GeoCentroid);
+    // value_count, geohash_grid and geotile_grid GEOPOINT;
+    // ValuesSourceConfig.getDescription names a position's values source
+    // type too
+    let grid = matches!(spec.kind, AggKind::GeoGrid(_));
+    let geo = grid || matches!(spec.kind, AggKind::GeoBounds { .. } | AggKind::GeoCentroid);
     let unregistered = |description: String| DslError {
         kind: "illegal_argument_exception",
         reason: format!("{description} is not supported for aggregation [{}]", spec.kind.name()),
@@ -1158,7 +1169,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
                 exception: None,
             });
         }
-        let supported = geo || (matches!(spec.kind, AggKind::ValueCount) && !m.position_metric);
+        let supported = if grid || matches!(spec.kind, AggKind::ValueCount) { !m.position_metric } else { geo };
         if !supported {
             let source_type = if m.position_metric { "[position]" } else { "" };
             return Err(unregistered(format!("Field [{}] of type [geo_point]{source_type}", spec.field)));
@@ -1461,6 +1472,7 @@ fn collect_level(
             AggKind::GeoBounds { .. } | AggKind::GeoCentroid => {
                 geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint))?
             }
+            AggKind::GeoGrid(_) => geogrid::collect(reader, matching, spec, r, types)?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -2020,7 +2032,8 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool,
             AggKind::Terms { size, order, opts } => reduce_terms(spec, *size, order, opts, &aggs, typed_keys)?,
             AggKind::Histogram(_) => ("histogram", histogram::reduce_histogram(spec, &aggs, typed_keys)?),
             AggKind::DateHistogram(_) => ("date_histogram", histogram::reduce_histogram(spec, &aggs, typed_keys)?),
-            geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => (geo.name(), geo::reduce(geo, &aggs)),
+            geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => (geo.name(), geo::reduce(geo, &aggs, !request_order)),
+            AggKind::GeoGrid(g) => (g.name(), geogrid::reduce(spec, &aggs, typed_keys)?),
             metric => (metric_type(metric), reduce_metric(metric, &aggs)?),
         };
         let key = if typed_keys { format!("{ty}{TYPED_KEYS_DELIMITER}{}", spec.name) } else { spec.name.clone() };
@@ -2220,7 +2233,8 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Histogram(_)
         | AggKind::DateHistogram(_)
         | AggKind::GeoBounds { .. }
-        | AggKind::GeoCentroid => unreachable!("not a numeric metric"),
+        | AggKind::GeoCentroid
+        | AggKind::GeoGrid(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -2336,7 +2350,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
         | AggKind::Histogram(_)
         | AggKind::DateHistogram(_)
         | AggKind::GeoBounds { .. }
-        | AggKind::GeoCentroid => unreachable!(),
+        | AggKind::GeoCentroid
+        | AggKind::GeoGrid(_) => unreachable!(),
     })
 }
 

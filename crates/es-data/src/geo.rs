@@ -14,7 +14,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/GeoPointFieldMapper.java (GeoPointParser.validate)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/Geohash.java (mortonEncode, decode*,
 //     stringEncode, encodeLatLon, encodeLatitude, encodeLongitude, addNeighbors, getNeighbor,
-//     toBoundingBox, longEncode)
+//     toBoundingBox, longEncode, stringEncode(long), latHeightInDegrees, lonWidthInDegrees)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/BitUtil.java (interleave, deinterleave, flipFlop)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/WellKnownText.java (fromWKT parsing)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/{GeographyValidator,GeometryValidator}.java
@@ -398,8 +398,13 @@ pub fn string_encode(lon: f64, lat: f64, level: i32) -> String {
     let shift = (GEOHASH_PRECISION - level) * 5 + (MORTON_OFFSET as i32 - 2);
     interleaved = interleaved.wrapping_shr(shift as u32);
     let geohash = (interleaved << 4) | level as u64;
-    // stringEncode(long): the level's characters, the last from the
-    // lowest bits
+    string_encode_long(geohash as i64)
+}
+
+/// Geohash.stringEncode(long): the level's characters, the last from the
+/// lowest bits.
+pub fn string_encode_long(geohash: i64) -> String {
+    let geohash = geohash as u64;
     let level = (geohash & 15) as usize;
     let mut bits = geohash >> 4;
     let mut chars = vec![b'0'; level];
@@ -408,6 +413,36 @@ pub fn string_encode(lon: f64, lat: f64, level: i32) -> String {
         bits >>= 5;
     }
     String::from_utf8(chars).expect("base 32 characters")
+}
+
+/// Geohash.longEncode(lon, lat, level): the interleaved encoding shifted
+/// to the level, the level in the low four bits.
+pub fn long_encode_point(lon: f64, lat: f64, level: i32) -> i64 {
+    let lat_enc = encode_latitude(lat) ^ i32::MIN;
+    let lon_enc = encode_longitude(lon) ^ i32::MIN;
+    let interleaved = interleave(lat_enc, lon_enc) >> 2;
+    // (short) of the shift, which Java takes modulo 64
+    let msf = (((GEOHASH_PRECISION - level) * 5) + (MORTON_OFFSET as i32 - 2)) as i16;
+    ((interleaved.wrapping_shr(msf as u32) << 4) | level as u64) as i64
+}
+
+/// Geohash.longEncode(String): a geohash of valid characters as a long
+pub fn long_encode_hash(hash: &str) -> i64 {
+    long_encode(hash, hash.chars().count() as i64)
+}
+
+/// Geohash.latHeightInDegrees and lonWidthInDegrees: a cell's height and
+/// width at `precision` (0 to 12), halved from the whole globe by 4 or 8
+/// a level, alternately.
+pub fn geohash_cell_degrees(precision: i32) -> (f64, f64) {
+    let (mut height, mut width) = (180.0, 360.0);
+    let mut even = false;
+    for _ in 0..precision {
+        height /= if even { 8.0 } else { 4.0 };
+        width /= if even { 4.0 } else { 8.0 };
+        even = !even;
+    }
+    (height, width)
 }
 
 /// Geohash.encodeBase32: the character at a grid coordinate
