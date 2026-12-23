@@ -337,6 +337,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | bucket orders on sub-aggregation paths (c3dd1af) | 2388 (92.0%): no regressions, no new passes (their tests are in the aggregations module's suite: 351 to 356 of 641) |
 | 2026-12-23 | terms value_type and metric missing values (cb31d3b) | 2388 (92.0%): no regressions, no new passes (their tests are in the aggregations module's suite: 356 to 378 of 641) |
 | 2026-12-23 | bucket_script and bucket_selector pipeline aggregations, Painless arrays (df42200) | 2388 (92.0%): no regressions, no new passes (their tests are in the aggregations module's suite: 378 to 402 of 641) |
+| 2026-12-23 | moving_fn pipeline aggregation (10ac72e) | 2388 (92.0%): no regressions, no new passes (its tests are in the aggregations module's suite: 402 to 425 of 641) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
