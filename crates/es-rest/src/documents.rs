@@ -1476,7 +1476,9 @@ pub fn get_source(node: &Node, req: &RestRequest, head: bool) -> Result<Response
     if source.is_empty() {
         return Err(EsException::new("resource_not_found_exception", format!("Source not found [{index}]/[{id}]"), 404));
     }
-    Ok(Response::json(200, if head { String::new() } else { String::from_utf8_lossy(&source).into_owned() }))
+    // RestGetSourceAction writes the source with an unfiltered builder
+    let body = if head { String::new() } else { String::from_utf8_lossy(&source).into_owned() };
+    Ok(Response { unfiltered: true, ..Response::json(200, body) })
 }
 
 // -------------------------------------------------------------- bulk API

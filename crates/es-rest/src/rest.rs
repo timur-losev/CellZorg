@@ -442,9 +442,9 @@ impl RestRequest {
         // the response type it picks is checked before dispatch
         // (response_media_type)
         self.param("format");
-        if self.param("filter_path").is_some() {
-            return Err(EsException::not_supported("[filter_path] is not supported yet"));
-        }
+        // `filter_path` is applied to the response as it is sent
+        // (crate::filter_path)
+        self.param("filter_path");
         self.param_as_bool("pretty", false)?;
         // `human` adds human-readable variants of the fields that have one;
         // a handler with such fields reads it through human()
@@ -597,7 +597,7 @@ fn exception_head(e: &EsException, skip_cause: bool) -> String {
 /// exception is rendered through the ElasticsearchException that
 /// guessRootCauses wraps it in, which suppresses nothing.
 pub fn error_response(e: &EsException) -> Response {
-    Response::json(e.status, format!(r#"{{{},"status":{}}}"#, failure_xcontent(e), e.status))
+    Response::error_json(e.status, format!(r#"{{{},"status":{}}}"#, failure_xcontent(e), e.status))
 }
 
 /// ElasticsearchException.generateFailureXContent(detailed): the `error`
@@ -610,7 +610,7 @@ pub fn failure_xcontent(e: &EsException) -> String {
 
 /// RestController.handleBadRequest
 pub fn no_handler(path_and_query: &str, method: &str) -> Response {
-    Response::json(
+    Response::error_json(
         400,
         format!(r#"{{"error":{}}}"#, string(&format!("no handler found for uri [{path_and_query}] and method [{method}]"))),
     )

@@ -393,7 +393,7 @@ fn content_type_not_supported(r: &RestRequest) -> Response {
     let values: Vec<&str> =
         r.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.as_str()).collect();
     let message = format!("Content-Type header [{}] is not supported", values.join(","));
-    Response::json(406, format!(r#"{{"error":{},"status":406}}"#, crate::json::string(&message)))
+    Response::error_json(406, format!(r#"{{"error":{},"status":406}}"#, crate::json::string(&message)))
 }
 
 /// APIs cz serves at one route at least
@@ -518,6 +518,24 @@ impl Node {
         // the text of a cat API) has nothing to lay out
         let text_body =
             resp.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.starts_with("text/plain"));
+        // the XContent builder of a response filters it by the request's
+        // filter_path; an error builder does not
+        if let Some(filter_path) = r.param("filter_path") {
+            if !resp.unfiltered && !resp.close_without_reply && !resp.body.is_empty() && !text_body {
+                match crate::filter_path::ResponseFilter::new(&filter_path) {
+                    Ok(filter) => {
+                        // a handler that lays out its own response (the
+                        // main action) keeps its layout
+                        let laid_out = resp.body.starts_with("{\n") || resp.body.starts_with("[\n");
+                        resp.body = filter.apply(&resp.body);
+                        if laid_out && !r.pretty_requested() {
+                            resp.body = crate::json::pretty(&resp.body);
+                        }
+                    }
+                    Err(e) => resp = error_response(&e),
+                }
+            }
+        }
         if r.pretty_requested() && !resp.close_without_reply && !resp.body.is_empty() && !text_body {
             resp.body = crate::json::pretty(&resp.body);
         }

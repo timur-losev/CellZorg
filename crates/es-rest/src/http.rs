@@ -34,11 +34,21 @@ pub struct Response {
     /// throws (Netty4HttpPipeliningHandler "caught exception while encoding
     /// response chunk, closing connection")
     pub close_without_reply: bool,
+    /// built without the request's `filter_path`: an error body
+    /// (AbstractRestChannel.newErrorBuilder) or a builder the handler
+    /// asked unfiltered
+    pub unfiltered: bool,
 }
 
 impl Response {
     pub fn json(status: u16, body: String) -> Response {
-        Response { status, body, headers: Vec::new(), close_without_reply: false }
+        Response { status, body, headers: Vec::new(), close_without_reply: false, unfiltered: false }
+    }
+
+    /// A body written by AbstractRestChannel.newErrorBuilder: `filter_path`
+    /// does not apply to it.
+    pub fn error_json(status: u16, body: String) -> Response {
+        Response { unfiltered: true, ..Response::json(status, body) }
     }
 
     pub fn close_without_reply() -> Response {

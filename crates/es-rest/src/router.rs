@@ -173,7 +173,7 @@ pub fn bad_path(message: &str, valid: &[&str]) -> Response {
     if !valid.is_empty() {
         msg.push_str(&format!(", allowed: [{}]", valid.join(", ")));
     }
-    let mut r = Response::json(405, format!(r#"{{"error":{},"status":405}}"#, crate::json::string(&msg)));
+    let mut r = Response::error_json(405, format!(r#"{{"error":{},"status":405}}"#, crate::json::string(&msg)));
     if !valid.is_empty() {
         r.headers.push(("Allow".into(), valid.join(",")));
     }
@@ -182,7 +182,7 @@ pub fn bad_path(message: &str, valid: &[&str]) -> Response {
 
 pub fn method_not_allowed(uri: &str, method: &str, valid: &[&str]) -> Response {
     let msg = format!("Incorrect HTTP method for uri [{uri}] and method [{method}], allowed: [{}]", valid.join(", "));
-    let mut r = Response::json(405, format!(r#"{{"error":{},"status":405}}"#, crate::json::string(&msg)));
+    let mut r = Response::error_json(405, format!(r#"{{"error":{},"status":405}}"#, crate::json::string(&msg)));
     r.headers.push(("Allow".into(), valid.join(",")));
     r
 }
