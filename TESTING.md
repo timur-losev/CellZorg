@@ -350,6 +350,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | scaled_float (64562f0) | 2420 (93.3%): no regressions, 2 new passes (indices.create 20_synthetic_source with copy_to, with disabled doc_values) |
 | 2026-12-23 | token_count (bfe64c7) | 2422 (93.3%): no regressions, 2 new passes (search 330_fetch_fields nested field with sibling DocValueFetcher, token_count inside nested field) |
 | 2026-12-23 | inner hits highlighting, stored-field highlighting, completion multi-fields (27fea25) | 2430 (93.6%): no regressions, 8 new passes (search.inner_hits 20_highlighting x3, search.highlight 20_fvh multiple nested documents, suggest 50_completion_with_multi_fields x4) |
+| 2026-12-23 | queries on _index and _index_mode, terms on _ignored (57b7581) | 2434 (93.8%): no regressions, 4 new passes (search 200_ignore_malformed terms on _ignored, 350_point_in_time msearch, 630_ids_query in aggregation filter and highlight_query) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
