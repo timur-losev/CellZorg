@@ -799,6 +799,9 @@ struct Translated {
     slice: Option<(crate::slice::SliceSpec, crate::slice::Hashing, bool)>,
     /// CollapseBuilder.build on the index (CollapseContext)
     collapse: Option<crate::collapse::CollapsePlan>,
+    /// the queries of the filter and filters aggregations
+    /// (aggs::filter_queries' order)
+    agg_filters: Vec<Query>,
     /// the rescorers (RescoreContext), in the request's order
     rescore: Vec<crate::rescore::QueryRescorer>,
     /// ShardSearchRequest.indexBoost (1: none)
@@ -972,6 +975,24 @@ impl Translated {
         let combined = build_deferred(combined, reader).map_err(search_failure(&combined_query))?;
         let filtered = crate::nested_helper::build_filtered_query_sliced(combined, self.alias_filter.clone(), slice, &types);
         Ok((filtered, named))
+    }
+}
+
+impl Translated {
+    /// The queries the shard's aggregations run: the filters' (their
+    /// deferred parts built on the shard) and a global aggregation's,
+    /// match_all filtered as the request's query is
+    /// (DefaultSearchContext.buildFilteredQuery)
+    fn agg_queries(&self, reader: &mut IndexReader, slot: (usize, usize)) -> Result<crate::aggs::AggQueries, EsException> {
+        let filters = self
+            .agg_filters
+            .iter()
+            .map(|q| build_deferred(q.clone(), reader).map_err(search_failure(q)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let types = dsl::FieldTypes::Mapping(&self.kinds);
+        let slice = self.slice.as_ref().map(|(spec, hashing, by_shard)| spec.to_filter(hashing, *by_shard, slot.0, slot.1));
+        let global = crate::nested_helper::build_filtered_query_sliced(Query::MatchAll, self.alias_filter.clone(), slice, &types);
+        Ok(crate::aggs::AggQueries { filters, global })
     }
 }
 
@@ -1410,6 +1431,15 @@ impl ShardRequest {
             Some(values) => Some(ShardSort::after_values(sort.as_ref(), values)?),
             None => None,
         };
+        // SearchService.parseSource: the aggregations' factories, the
+        // filter aggregations' queries built as they are
+        // (FilterAggregatorFactory: context.buildQuery; the named queries
+        // of a filter are dropped, as the search's were copied before)
+        let agg_filters = match body_aggs(&self.body) {
+            Ok(Some(aggs)) => crate::aggs::filter_queries(&aggs.aggs, &mut |v| dsl::parse_alias_filter(v, &types))
+                .map_err(|e| shard_exception_of(dsl_exception(e), target))?,
+            _ => Vec::new(),
+        };
         // SuggestBuilder.build (after the sort and aggregations)
         let suggest = match &parsed.suggest {
             Some(section) => {
@@ -1567,6 +1597,7 @@ impl ShardRequest {
             )));
         }
         Ok(Translated {
+            agg_filters,
             index_boost,
             rank_docs: self.rank_docs.clone(),
             rescore,
@@ -2432,6 +2463,7 @@ impl Node {
                 named = named.into_iter().map(|(n, q)| (n, crate::function_score::salt_for_shard(&q, index, shard_id))).collect();
             }
             let query = &query;
+            let agg_queries = translated.agg_queries(&mut reader, (slots[s], num_shards))?;
             // QueryPhase.execute, with its rescore and suggest phases: the
             // shard result the request cache keeps
             let execute = |reader: &mut IndexReader| -> Result<QueryPhaseResult, EsException> {
@@ -2475,6 +2507,7 @@ impl Node {
                             matches!(query, core_codec_lucene::search::Query::MatchNone),
                             metrics[s].as_ref().map(|m| &m.field_data),
                             &targets[t].name,
+                            &agg_queries,
                         ).map_err(dsl_exception)?)
                     };
                     if is_search && from + size > 0 {
@@ -2521,6 +2554,7 @@ impl Node {
                             matches!(query, core_codec_lucene::search::Query::MatchNone),
                             metrics[s].as_ref().map(|m| &m.field_data),
                             &targets[t].name,
+                            &agg_queries,
                         ).map_err(dsl_exception)?)
                     };
                     if is_search && from + size > 0 {

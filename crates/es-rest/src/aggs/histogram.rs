@@ -946,6 +946,7 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Red
     }
     let (ty, class) = if double { ("histogram", "InternalHistogram") } else { ("date_histogram", "InternalDateHistogram") };
     Ok(Reduced {
+        meta: None,
         name: spec.name.clone(),
         ty,
         body: reduced::Body::Multi(reduced::Multi {

@@ -26,10 +26,10 @@ use crate::json::java_double;
 
 /// The missing setter behind ObjectParser's VALUE check: any value but
 /// null, kept as given.
-pub(super) fn parse(name: &str, v: &Value) -> Result<Value, DslError> {
+pub(super) fn parse(ty: &str, name: &str, v: &Value) -> Result<Value, DslError> {
     match v {
-        Value::Null => Err(setter_failure("terms", "missing", format!("[missing] must not be null: [{name}]"))),
-        Value::Object(_) | Value::Array(_) => Err(type_failure("terms", "missing", v)),
+        Value::Null => Err(setter_failure(ty, "missing", format!("[missing] must not be null: [{name}]"))),
+        Value::Object(_) | Value::Array(_) => Err(type_failure(ty, "missing", v)),
         _ => Ok(v.clone()),
     }
 }
@@ -150,6 +150,6 @@ mod tests {
         assert_eq!(bytes(&json!(1.5), KeyFormat::Raw).unwrap(), b"1.5");
         assert_eq!(bytes(&json!(1e20), KeyFormat::Raw).unwrap(), b"1.0E20");
         assert_eq!(bytes(&json!(true), KeyFormat::Raw).unwrap(), b"true");
-        assert!(parse("a", &json!(null)).is_err());
+        assert!(parse("terms", "a", &json!(null)).is_err());
     }
 }

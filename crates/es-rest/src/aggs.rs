@@ -77,6 +77,7 @@ use std::sync::Arc;
 use core_codec_lucene::java_hash::JavaHashSet;
 use core_codec_lucene::priority_queue::PriorityQueue;
 use core_codec_lucene::reader::{IndexReader, Leaf};
+use core_codec_lucene::search::Query;
 use serde_json::Value;
 
 use core_codec_lucene::half_float::sortable_short_to_half_float;
@@ -98,6 +99,7 @@ mod missing;
 mod percentiles;
 mod pipeline;
 mod reduced;
+mod single_bucket;
 mod weighted_avg;
 
 use reduced::{BucketKey, Prop, Reduced};
@@ -129,6 +131,15 @@ pub enum AggKind {
     GeoGrid(Box<geogrid::GeoGridSpec>),
     /// composite (aggs/composite.rs)
     Composite(Box<composite::CompositeSpec>),
+    /// filter (aggs/single_bucket.rs): its query as given
+    Filter(Box<Value>),
+    /// filters (aggs/single_bucket.rs)
+    Filters(Box<single_bucket::FiltersSpec>),
+    /// global (aggs/single_bucket.rs)
+    Global,
+    /// missing (aggs/single_bucket.rs): the docs without a value, and
+    /// the `missing` value that stands for none
+    Missing(Option<Box<Value>>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -479,6 +490,10 @@ impl AggKind {
             AggKind::GeoCentroid => "geo_centroid",
             AggKind::GeoGrid(g) => g.name(),
             AggKind::Composite(_) => composite::NAME,
+            AggKind::Filter(_) => single_bucket::FILTER,
+            AggKind::Filters(_) => single_bucket::FILTERS,
+            AggKind::Global => single_bucket::GLOBAL,
+            AggKind::Missing(_) => single_bucket::MISSING,
         }
     }
 
@@ -487,7 +502,15 @@ impl AggKind {
     fn is_bucket(&self) -> bool {
         matches!(
             self,
-            AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::GeoGrid(_) | AggKind::Composite(_)
+            AggKind::Terms { .. }
+                | AggKind::Histogram(_)
+                | AggKind::DateHistogram(_)
+                | AggKind::GeoGrid(_)
+                | AggKind::Composite(_)
+                | AggKind::Filter(_)
+                | AggKind::Filters(_)
+                | AggKind::Global
+                | AggKind::Missing(_)
         )
     }
 }
@@ -499,6 +522,8 @@ pub struct AggSpec {
     pub kind: AggKind,
     /// the sub-aggregations (of a bucket aggregation), in request order
     pub subs: Vec<AggSpec>,
+    /// the `meta` object, rendered as its java.util.HashMap writes it
+    pub meta: Option<String>,
     /// the pipeline aggregations beside the sub-aggregations, in request
     /// order
     pub pipes: Vec<pipeline::PipeSpec>,
@@ -587,6 +612,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
         };
         let mut typed: Option<(&str, Typed)> = None;
         let mut subs: Option<(Vec<AggSpec>, Vec<pipeline::PipeSpec>)> = None;
+        let mut meta = None;
         for (key, body) in d {
             let Value::Object(b) = body else {
                 return Err(parsing(format!(
@@ -595,7 +621,8 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
                 )));
             };
             match key.as_str() {
-                "meta" => return Err(unsupported(format!("the [meta] of aggregation [{name}] is not supported yet"))),
+                // parser.map(): a java.util.HashMap of each object
+                "meta" => meta = Some(crate::json::value(&crate::admin::java_hash_map_order(body.clone()))),
                 "aggregations" | "aggs" => {
                     if subs.is_some() {
                         return Err(parsing(format!("Found two sub aggregation definitions under [{name}]")));
@@ -629,7 +656,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
                         ..parsing(format!("Aggregation [{name}] cannot define sub-aggregations"))
                     });
                 }
-                pipes.push(pipe);
+                pipes.push(pipeline::PipeSpec { meta, ..pipe });
                 continue;
             }
         };
@@ -644,7 +671,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
             });
         }
         let (subs, sub_pipes) = subs.unwrap_or_default();
-        out.push(AggSpec { name: name.clone(), field, kind, subs, pipes: sub_pipes });
+        out.push(AggSpec { name: name.clone(), field, kind, subs, pipes: sub_pipes, meta });
     }
     Ok((out, pipes))
 }
@@ -657,6 +684,10 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         "geo_bounds" | "geo_centroid" => return geo::parse(ty, b),
         "geohash_grid" | "geotile_grid" => return geogrid::parse(name, ty, b),
         composite::NAME => return composite::parse(name, b),
+        single_bucket::FILTER => return Ok(single_bucket::parse_filter(b)),
+        single_bucket::FILTERS => return single_bucket::parse_filters(name, b),
+        single_bucket::GLOBAL => return single_bucket::parse_global(name, b),
+        single_bucket::MISSING => return single_bucket::parse_missing(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -739,7 +770,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
                     "execution_hint" => opts.execution_hint = Some(histogram::string_value("terms", k, v)?.to_string()),
                     "include" => opts.include_exclude = Some(include_exclude::set_include(opts.include_exclude.take(), v)?),
                     "exclude" => opts.include_exclude = Some(include_exclude::set_exclude(opts.include_exclude.take(), v)?),
-                    "missing" => opts.missing = Some(missing::parse(name, v)?),
+                    "missing" => opts.missing = Some(missing::parse("terms", name, v)?),
                     // SubAggCollectionMode.parse: either mode collects the
                     // same buckets
                     "collect_mode" => {
@@ -978,6 +1009,11 @@ pub enum ShardAgg {
     GeoGrid { buckets: Vec<Bucket<i64>> },
     /// InternalComposite: the shard's buckets and key formats
     Composite(Box<composite::ShardComposite>),
+    /// InternalFilter, InternalGlobal and InternalMissing: the bucket's doc
+    /// count and sub-aggregations
+    Single { doc_count: u64, aggs: Vec<ShardAgg> },
+    /// InternalFilters: each filter's bucket, then the other bucket's
+    Filters(Vec<(u64, Vec<ShardAgg>)>),
     /// InternalCardinality: the shard's sketch, none when it counted nothing
     Cardinality(Option<Box<cardinality::Hll>>),
     /// InternalTDigestPercentiles, InternalTDigestPercentileRanks and
@@ -1144,27 +1180,65 @@ struct Resolved {
     weighted: Option<weighted_avg::Sources>,
     /// a composite's sources and after key
     composite: Option<Box<composite::Built>>,
+    /// the queries of a filter, filters or global aggregation
+    queries: Vec<Query>,
+    /// each query's matching live docs, per leaf (run before collection)
+    docs: Vec<Vec<Vec<i32>>>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
 /// its source and makes its own checks (innerBuild), then builds its
 /// sub-aggregations' factories (depth first, in request order).
-fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str, parent: Option<&AggKind>) -> Result<Vec<Resolved>, DslError> {
+fn resolve_all(
+    specs: &[AggSpec],
+    types: &FieldTypes,
+    index: &str,
+    parent: Option<&AggKind>,
+    queries: &mut AggQueries,
+) -> Result<Vec<Resolved>, DslError> {
     specs
         .iter()
         .map(|spec| {
+            // FilterAggregatorFactory and FiltersAggregatorFactory: their
+            // queries; GlobalAggregator's: match_all, filtered
+            let own: Vec<Query> = match &spec.kind {
+                AggKind::Global => vec![queries.global.clone()],
+                kind => queries.filters.drain(..single_bucket::query_count(kind)).collect(),
+            };
+            if !own.is_empty() || matches!(spec.kind, AggKind::Global) {
+                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind), queries)?;
+                return Ok(Resolved {
+                    source: Source::Unmapped,
+                    histogram: None,
+                    subs,
+                    text: None,
+                    weighted: None,
+                    composite: None,
+                    queries: own,
+                    docs: Vec::new(),
+                });
+            }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
             // its fields
             if let AggKind::WeightedAvg(w) = &spec.kind {
                 let weighted = Some(weighted_avg::resolve(w, types, index)?);
-                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind))?;
-                return Ok(Resolved { source: Source::Unmapped, histogram: None, subs, text: None, weighted, composite: None });
+                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind), queries)?;
+                return Ok(Resolved {
+                    source: Source::Unmapped,
+                    histogram: None,
+                    subs,
+                    text: None,
+                    weighted,
+                    composite: None,
+                    queries: Vec::new(),
+                    docs: Vec::new(),
+                });
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
             if let AggKind::Composite(c) = &spec.kind {
                 composite::check_parent(spec, parent)?;
                 let built = Some(Box::new(composite::build(c, types, index)?));
-                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind))?;
+                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind), queries)?;
                 return Ok(Resolved {
                     source: Source::Unmapped,
                     histogram: None,
@@ -1172,6 +1246,8 @@ fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str, parent: Optio
                     text: None,
                     weighted: None,
                     composite: built,
+                    queries: Vec::new(),
+                    docs: Vec::new(),
                 });
             }
             let source = resolve(spec, types, index)?;
@@ -1180,8 +1256,17 @@ fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str, parent: Optio
                 cardinality::check_execution_hint(c)?;
             }
             let histogram = histogram::build(spec, source, types)?;
-            let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind))?;
-            Ok(Resolved { source, histogram, subs, text: None, weighted: None, composite: None })
+            let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind), queries)?;
+            Ok(Resolved {
+                source,
+                histogram,
+                subs,
+                text: None,
+                weighted: None,
+                composite: None,
+                queries: Vec::new(),
+                docs: Vec::new(),
+            })
         })
         .collect()
 }
@@ -1322,7 +1407,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             });
         }
         // cardinality takes a GEOPOINT source (not a POSITION one)
-        let counting = matches!(spec.kind, AggKind::ValueCount | AggKind::Cardinality(_));
+        let counting = matches!(spec.kind, AggKind::ValueCount | AggKind::Cardinality(_) | AggKind::Missing(_));
         let supported = if grid || counting { !m.position_metric } else { geo };
         if !supported {
             let source_type = if m.position_metric { "[position]" } else { "" };
@@ -1349,7 +1434,8 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             _ => Err(unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))),
         };
     }
-    let counting = matches!(spec.kind, AggKind::ValueCount);
+    // (MissingAggregator reads any core source's docsWithValue)
+    let counting = matches!(spec.kind, AggKind::ValueCount | AggKind::Missing(_));
     let numeric = |kind: FieldKind| match kind {
         FieldKind::Unmapped => Some(Source::Unmapped),
         // DateFieldType.docValueFormat: milliseconds, whatever the
@@ -1373,7 +1459,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         }
     }
     let boolean_source = match &spec.kind {
-        AggKind::Terms { .. } | AggKind::ValueCount | AggKind::Cardinality(_) => true,
+        AggKind::Terms { .. } | AggKind::ValueCount | AggKind::Cardinality(_) | AggKind::Missing(_) => true,
         // the percentiles aggregations register BOOLEAN too
         AggKind::Percentiles(p) => p.kind != percentiles::Kind::Mad,
         _ => false,
@@ -1469,6 +1555,7 @@ fn double_to_sortable_long(d: f64) -> i64 {
 /// (AggregatorBase.pointReaderIfAvailable); `match_none`: it is a
 /// MatchNoDocsQuery. `field_data`: the shard's field data cache, which
 /// keeps the global ordinals the terms aggregations load.
+#[allow(clippy::too_many_arguments)]
 pub fn collect(
     reader: &mut IndexReader,
     matching: &[Vec<i32>],
@@ -1478,6 +1565,7 @@ pub fn collect(
     match_none: bool,
     field_data: Option<&FieldDataCache>,
     index: &str,
+    queries: &AggQueries,
 ) -> Result<Vec<ShardAgg>, DslError> {
     // ValuesSourceConfig.resolve looks the field up by its name: a
     // pass-through alias reaches its source field, whose values it reads
@@ -1488,14 +1576,45 @@ pub fn collect(
     } else {
         specs
     };
-    let mut resolved = resolve_all(specs, types, index, None)?;
+    let mut queries = queries.clone();
+    let mut resolved = resolve_all(specs, types, index, None, &mut queries)?;
+    single_bucket::check_global(specs, None)?;
     histogram::creation_checks(specs)?;
     create_composites(specs, &mut resolved)?;
     load_text_field_data(reader, specs, &mut resolved, types, field_data)?;
     if let Some(cache) = field_data {
         load_global_ordinals(reader, specs, &resolved, types, cache, match_none)?;
     }
+    run_queries(reader, &mut resolved)?;
     collect_level(reader, matching, specs, &resolved, types, Some(match_all))
+}
+
+/// The queries a shard's aggregations run (aggs/single_bucket.rs): those
+/// of the filter and filters aggregations, depth first in request order
+/// (single_bucket::filter_queries), and a global aggregation's: match_all
+/// inside the alias, nested and slice filters
+/// (AggregationContext.filterQuery).
+#[derive(Clone)]
+pub struct AggQueries {
+    pub filters: Vec<Query>,
+    pub global: Query,
+}
+
+pub use single_bucket::filter_queries;
+
+/// Each aggregation's queries run over the shard: their live matching
+/// docs, per leaf
+fn run_queries(reader: &mut IndexReader, resolved: &mut [Resolved]) -> Result<(), DslError> {
+    for r in resolved {
+        let docs = r
+            .queries
+            .iter()
+            .map(|q| core_codec_lucene::search::matching_docs(reader, q).map_err(internal))
+            .collect::<Result<Vec<_>, _>>()?;
+        r.docs = docs;
+        run_queries(reader, &mut r.subs)?;
+    }
+    Ok(())
 }
 
 /// The aggregator constructors' checks of the composites (after their
@@ -1674,6 +1793,10 @@ fn collect_level(
             AggKind::WeightedAvg(w) => weighted_avg::collect(reader, matching, w, r.weighted.as_ref().expect("resolved sources"))?,
             AggKind::Cardinality(c) => cardinality::collect(reader, matching, spec, c, r, types)?,
             AggKind::Percentiles(p) => percentiles::collect(reader, matching, spec, p, r)?,
+            AggKind::Filter(_) => single_bucket::collect_filter(reader, matching, spec, r, types)?,
+            AggKind::Filters(f) => single_bucket::collect_filters(reader, matching, spec, f, r, types)?,
+            AggKind::Global => single_bucket::collect_global(reader, spec, r, types)?,
+            AggKind::Missing(m) => single_bucket::collect_missing(reader, matching, spec, m.as_deref(), r, types)?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -2249,7 +2372,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
         // the type is the reduced result's writeable name, which
         // InternalAggregation.toXContent shows with typed_keys
         let name = &spec.name;
-        parts.push(match &spec.kind {
+        let mut part = match &spec.kind {
             AggKind::Terms { size, order, opts } => reduce_terms(spec, *size, order, opts, &aggs)?,
             AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::reduce_histogram(spec, &aggs)?,
             geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => {
@@ -2267,11 +2390,15 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
                 Reduced::leaf(name, cardinality::NAME, "InternalCardinality", json, Prop::Single(value))
             }
             AggKind::Percentiles(p) => percentiles::reduce(name, p, &aggs)?,
+            AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) => single_bucket::reduce_single(spec, &aggs)?,
+            AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
             metric => {
                 let (json, prop) = reduce_metric(metric, &aggs)?;
                 Reduced::leaf(name, metric_type(metric), metric_class(metric), json, prop)
             }
-        });
+        };
+        part.meta = spec.meta.clone();
+        parts.push(part);
     }
     Ok(parts)
 }
@@ -2325,6 +2452,7 @@ fn reduce_terms(
         // UnmappedTerms everywhere: the first one is the result; its
         // getType is StringTerms' name (its writeable name is "umterms")
         return Ok(Reduced {
+            meta: None,
             name: name.clone(),
             ty: "sterms",
             body: reduced::Body::Multi(reduced::Multi {
@@ -2462,6 +2590,7 @@ fn reduce_terms(
         shown.push(reduced::Bucket { key_text, key, doc_count: *c, fields, aggs });
     }
     Ok(Reduced {
+        meta: None,
         name: name.clone(),
         ty,
         body: reduced::Body::Multi(reduced::Multi {
@@ -2494,7 +2623,11 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Composite(_)
         | AggKind::WeightedAvg(_)
         | AggKind::Cardinality(_)
-        | AggKind::Percentiles(_) => unreachable!("not a numeric metric"),
+        | AggKind::Percentiles(_)
+        | AggKind::Filter(_)
+        | AggKind::Filters(_)
+        | AggKind::Global
+        | AggKind::Missing(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -2705,7 +2838,11 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Composite(_)
         | AggKind::WeightedAvg(_)
         | AggKind::Cardinality(_)
-        | AggKind::Percentiles(_) => unreachable!(),
+        | AggKind::Percentiles(_)
+        | AggKind::Filter(_)
+        | AggKind::Filters(_)
+        | AggKind::Global
+        | AggKind::Missing(_) => unreachable!(),
     };
     Ok((json, prop))
 }
@@ -2892,7 +3029,7 @@ mod tests {
     }
 
     fn spec(name: &str, kind: AggKind) -> AggSpec {
-        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new(), pipes: Vec::new() }
+        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new(), pipes: Vec::new(), meta: None }
     }
 
     #[test]

@@ -500,6 +500,7 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
         })
         .collect();
     Ok(Reduced {
+        meta: None,
         name: spec.name.clone(),
         ty: g.name(),
         body: reduced::Body::Multi(reduced::Multi {

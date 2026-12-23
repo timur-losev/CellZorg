@@ -583,7 +583,7 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
             bounds: *bounds,
         })),
     };
-    let spec = AggSpec { name: s.name.clone(), field: field.clone(), kind, subs: Vec::new(), pipes: Vec::new() };
+    let spec = AggSpec { name: s.name.clone(), field: field.clone(), kind, subs: Vec::new(), pipes: Vec::new(), meta: None };
     let field_kind = types.kind(&field);
     // the registry: histogram and date_histogram take DATE and NUMERIC
     // (and a histogram COUNTER), not BOOLEAN
@@ -1289,6 +1289,7 @@ pub(super) fn reduce(spec: &AggSpec, c: &CompositeSpec, aggs: &[&ShardAgg]) -> R
         shown.push(reduced::Bucket { key_text: key, key: BucketKey::Other("ArrayMap"), doc_count: count, fields, aggs });
     }
     Ok(Reduced {
+        meta: None,
         name: spec.name.clone(),
         ty: NAME,
         body: reduced::Body::Multi(reduced::Multi { class: "InternalComposite", head, keyed: false, histogram: None, buckets: shown }),

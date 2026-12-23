@@ -159,6 +159,8 @@ pub struct PipeSpec {
     pub paths: Vec<String>,
     pub gap_policy: GapPolicy,
     pub kind: PipeKind,
+    /// the `meta` of the definition, rendered
+    pub meta: Option<String>,
 }
 
 impl PipeSpec {
@@ -284,7 +286,7 @@ fn parse_bucket_metric(name: &str, ty: &str, b: &Map<String, Value>) -> Result<P
             PipeKind::Percentiles { percents, keyed: keyed.unwrap_or(true) }
         }
     };
-    Ok(PipeSpec { name: name.to_string(), ty, paths: vec![first], gap_policy, kind })
+    Ok(PipeSpec { name: name.to_string(), ty, paths: vec![first], gap_policy, kind, meta: None })
 }
 
 /// The hand-written parsers' loop (DerivativePipelineAggregationBuilder
@@ -315,7 +317,7 @@ fn parse_derivative(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, DslE
     let Some(first) = paths.into_iter().next() else {
         return Err(DslError { kind: "array_index_out_of_bounds_exception", ..parsing("Index 0 out of bounds for length 0") });
     };
-    Ok(PipeSpec { name: name.to_string(), ty: DERIVATIVE, paths: vec![first], gap_policy, kind: PipeKind::Derivative { units } })
+    Ok(PipeSpec { name: name.to_string(), ty: DERIVATIVE, paths: vec![first], gap_policy, kind: PipeKind::Derivative { units }, meta: None })
 }
 
 fn parse_serial_diff(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, DslError> {
@@ -353,7 +355,7 @@ fn parse_serial_diff(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, Dsl
     let Some(first) = paths.into_iter().next() else {
         return Err(DslError { kind: "array_index_out_of_bounds_exception", ..parsing("Index 0 out of bounds for length 0") });
     };
-    Ok(PipeSpec { name: name.to_string(), ty: SERIAL_DIFF, paths: vec![first], gap_policy, kind: PipeKind::SerialDiff { lag } })
+    Ok(PipeSpec { name: name.to_string(), ty: SERIAL_DIFF, paths: vec![first], gap_policy, kind: PipeKind::SerialDiff { lag }, meta: None })
 }
 
 /// ObjectParser's message for an unknown field
@@ -385,7 +387,7 @@ fn parse_cumulative_sum(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, 
         }
     }
     let Some(paths) = paths else { return Err(iae(format!("Required [{BUCKETS_PATH}]"))) };
-    Ok(PipeSpec { name: name.to_string(), ty: CUMULATIVE_SUM, paths, gap_policy: GapPolicy::InsertZeros, kind: PipeKind::CumulativeSum })
+    Ok(PipeSpec { name: name.to_string(), ty: CUMULATIVE_SUM, paths, gap_policy: GapPolicy::InsertZeros, kind: PipeKind::CumulativeSum, meta: None })
 }
 
 /// A field of BucketSortPipelineAggregationBuilder.PARSER whose setter
@@ -487,7 +489,7 @@ fn parse_bucket_sort(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, Dsl
         set(q, &mut from, &mut size, &mut gap_policy).map_err(sort_build_failure)?;
     }
     let paths = sorts.iter().map(|(f, _)| f.clone()).collect();
-    Ok(PipeSpec { name: name.to_string(), ty: BUCKET_SORT, paths, gap_policy, kind: PipeKind::BucketSort { sorts, from, size } })
+    Ok(PipeSpec { name: name.to_string(), ty: BUCKET_SORT, paths, gap_policy, kind: PipeKind::BucketSort { sorts, from, size }, meta: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -581,6 +583,7 @@ fn contains_bucket_key(e: &PathElement) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cardinality {
     None,
+    One,
     Many,
 }
 
@@ -589,6 +592,8 @@ fn cardinality(kind: &AggKind) -> Cardinality {
         AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::GeoGrid(_) => Cardinality::Many,
         // CompositeAggregationBuilder: its buckets cannot be used by
         // pipelines
+        AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) => Cardinality::One,
+        AggKind::Filters(_) => Cardinality::Many,
         _ => Cardinality::None,
     }
 }
@@ -617,6 +622,10 @@ fn builder_class(kind: &AggKind) -> &'static str {
         AggKind::Histogram(_) => "org.elasticsearch.search.aggregations.bucket.histogram.HistogramAggregationBuilder",
         AggKind::DateHistogram(_) => "org.elasticsearch.search.aggregations.bucket.histogram.DateHistogramAggregationBuilder",
         AggKind::GeoGrid(_) => "org.elasticsearch.search.aggregations.bucket.geogrid.GeoGridAggregationBuilder",
+        AggKind::Filter(_) => "org.elasticsearch.search.aggregations.bucket.filter.FilterAggregationBuilder",
+        AggKind::Filters(_) => "org.elasticsearch.search.aggregations.bucket.filter.FiltersAggregationBuilder",
+        AggKind::Global => "org.elasticsearch.search.aggregations.bucket.global.GlobalAggregationBuilder",
+        AggKind::Missing(_) => "org.elasticsearch.search.aggregations.bucket.missing.MissingAggregationBuilder",
     }
 }
 
@@ -707,8 +716,15 @@ fn validate(p: &PipeSpec, ctx: Context, siblings: &[AggSpec], errors: &mut Vec<S
             errors.push(format!("{BUCKETS_PATH} aggregation does not exist for aggregation [{name}]: {}", p.paths[0]));
             return;
         }
+        // through single-bucket aggregations with sub-aggregations, and
+        // multi-bucket ones by a bucket key
         while let Some(a) = agg {
-            if !(pos < path.len() && cardinality(&a.kind) == Cardinality::Many && contains_bucket_key(current)) {
+            let through = match cardinality(&a.kind) {
+                Cardinality::Many => contains_bucket_key(current),
+                Cardinality::One => !a.subs.is_empty(),
+                Cardinality::None => false,
+            };
+            if !(pos < path.len() && through) {
                 break;
             }
             current = &path[pos];
@@ -850,7 +866,7 @@ pub(super) fn reduce_top(aggs: &mut Vec<Reduced>, specs: &[AggSpec], pipes: &[Pi
     }
     for i in resolve_order(pipes, specs).map_err(iae)? {
         let result = bucket_metric(&pipes[i], aggs)?;
-        aggs.push(result);
+        aggs.push(with_meta(result, &pipes[i]));
     }
     Ok(())
 }
@@ -858,13 +874,17 @@ pub(super) fn reduce_top(aggs: &mut Vec<Reduced>, specs: &[AggSpec], pipes: &[Pi
 /// InternalAggregation.reducePipelines (InternalMultiBucketAggregation's:
 /// first the pipelines of the aggregations in its buckets)
 fn reduce_pipelines(agg: &mut Reduced, spec: &AggSpec) -> Result<(), DslError> {
-    if let Body::Multi(m) = &mut agg.body {
-        if !spec.subs.is_empty() {
-            for bucket in &mut m.buckets {
-                for sub in &mut bucket.aggs {
-                    if let Some(sub_spec) = spec.subs.iter().find(|s| s.name == sub.name) {
-                        reduce_pipelines(sub, sub_spec)?;
-                    }
+    if !spec.subs.is_empty() {
+        let mut lists: Vec<&mut Vec<Reduced>> = match &mut agg.body {
+            Body::Multi(m) => m.buckets.iter_mut().map(|b| &mut b.aggs).collect(),
+            // InternalSingleBucketAggregation.reducePipelines
+            Body::Single(s) => vec![&mut s.aggs],
+            Body::Leaf { .. } => Vec::new(),
+        };
+        for aggs in lists.iter_mut() {
+            for sub in aggs.iter_mut() {
+                if let Some(sub_spec) = spec.subs.iter().find(|s| s.name == sub.name) {
+                    reduce_pipelines(sub, sub_spec)?;
                 }
             }
         }
@@ -875,10 +895,23 @@ fn reduce_pipelines(agg: &mut Reduced, spec: &AggSpec) -> Result<(), DslError> {
     Ok(())
 }
 
+/// A pipeline's result carries the pipeline's metadata
+fn with_meta(mut result: Reduced, p: &PipeSpec) -> Reduced {
+    result.meta = p.meta.clone();
+    result
+}
+
 /// PipelineAggregator.reduce of one pipeline on its parent's result
 fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
     let name = agg.name.clone();
     let class = agg.class();
+    // SiblingPipelineAggregator.reduce through
+    // InternalSingleBucketAggregation.copyWithRewritenBuckets
+    if let (Body::Single(s), true) = (&mut agg.body, p.is_bucket_metric()) {
+        let result = bucket_metric(p, &s.aggs)?;
+        s.aggs.push(with_meta(result, p));
+        return Ok(());
+    }
     let Body::Multi(m) = &mut agg.body else {
         if p.is_bucket_metric() {
             // InternalAggregation.copyWithRewritenBuckets
@@ -894,7 +927,7 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
         // with the pipeline's result added
         for bucket in &mut m.buckets {
             let result = bucket_metric(p, &bucket.aggs)?;
-            bucket.aggs.push(result);
+            bucket.aggs.push(with_meta(result, p));
         }
         return Ok(());
     }
@@ -920,7 +953,7 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
                 if let (Some(last), Some(this)) = (last_value, this_value) {
                     let gradient = this - last;
                     let x_diff = units.map_or(-1.0, |u| (this_key - last_key) / u);
-                    bucket.aggs.push(derivative(&p.name, gradient, x_diff));
+                    bucket.aggs.push(with_meta(derivative(&p.name, gradient, x_diff), p));
                 }
                 last_key = this_key;
                 last_value = this_value;
@@ -934,7 +967,7 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
                 if let Some(v) = value.filter(|v| v.is_finite()) {
                     sum += v;
                 }
-                bucket.aggs.push(simple_value(&p.name, sum));
+                bucket.aggs.push(with_meta(simple_value(&p.name, sum), p));
             }
         }
         PipeKind::SerialDiff { lag } => {
@@ -949,7 +982,7 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
                 let this = resolve_bucket_value(&name, class, bucket, &path, p.gap_policy)?.unwrap_or(f64::NAN);
                 let lagged = if counter < lag { f64::NAN } else { window.front().copied().unwrap_or(f64::NAN) };
                 if !this.is_nan() && !lagged.is_nan() {
-                    bucket.aggs.push(simple_value(&p.name, this - lagged));
+                    bucket.aggs.push(with_meta(simple_value(&p.name, this - lagged), p));
                 }
                 if window.len() == lag {
                     window.pop_front();
@@ -1049,6 +1082,11 @@ fn bucket_metric(p: &PipeSpec, aggs: &[Reduced]) -> Result<Reduced, DslError> {
                     parsed[at].name
                 )));
             };
+            if let Body::Single(s) = &c.body {
+                at += 1;
+                current = s.aggs.iter().find(|a| a.name == parsed[at].name);
+                continue;
+            }
             if !contains_bucket_key(&parsed[at]) {
                 break;
             }

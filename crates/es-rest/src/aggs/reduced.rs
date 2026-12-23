@@ -152,18 +152,30 @@ pub(crate) struct Histogram {
     pub min_doc_count: u64,
 }
 
+/// An InternalSingleBucketAggregation (filter, global, missing).
+#[derive(Clone)]
+pub(crate) struct Single {
+    /// the class's simple name
+    pub class: &'static str,
+    pub doc_count: u64,
+    pub aggs: Vec<Reduced>,
+}
+
 #[derive(Clone)]
 pub(crate) enum Body {
     /// a metric: its rendered object, what a buckets_path reads and its
     /// class's simple name
     Leaf { json: String, prop: Prop, class: &'static str },
     Multi(Multi),
+    Single(Single),
 }
 
 /// A reduced InternalAggregation.
 #[derive(Clone)]
 pub(crate) struct Reduced {
     pub name: String,
+    /// the aggregation's `meta`, rendered (InternalAggregation.metadata)
+    pub meta: Option<String>,
     /// the writeable name the typed_keys name shows
     pub ty: &'static str,
     pub body: Body,
@@ -171,7 +183,7 @@ pub(crate) struct Reduced {
 
 impl Reduced {
     pub(crate) fn leaf(name: &str, ty: &'static str, class: &'static str, json: String, prop: Prop) -> Reduced {
-        Reduced { name: name.to_string(), ty, body: Body::Leaf { json, prop, class } }
+        Reduced { name: name.to_string(), ty, meta: None, body: Body::Leaf { json, prop, class } }
     }
 
     /// `"name":{...}`, the name prefixed by the type with typed_keys
@@ -179,6 +191,16 @@ impl Reduced {
         let key = if typed_keys { format!("{}{TYPED_KEYS_DELIMITER}{}", self.ty, self.name) } else { self.name.clone() };
         out.push_str(&string(&key));
         out.push(':');
+        // InternalAggregation.toXContent: the metadata before the body
+        let start = out.len();
+        self.render_body(typed_keys, out);
+        if let Some(meta) = &self.meta {
+            let rest = if out.len() - start == 2 { "" } else { "," };
+            out.insert_str(start + 1, &format!(r#""meta":{meta}{rest}"#));
+        }
+    }
+
+    fn render_body(&self, typed_keys: bool, out: &mut String) {
         match &self.body {
             Body::Leaf { json, .. } => out.push_str(json),
             Body::Multi(m) => {
@@ -203,6 +225,15 @@ impl Reduced {
                 }
                 out.push_str(if m.keyed { "}}" } else { "]}" });
             }
+            // InternalSingleBucketAggregation.doXContentBody
+            Body::Single(s) => {
+                out.push_str(&format!(r#"{{"doc_count":{}"#, s.doc_count));
+                for agg in &s.aggs {
+                    out.push(',');
+                    agg.render(typed_keys, out);
+                }
+                out.push('}');
+            }
         }
     }
 
@@ -210,6 +241,7 @@ impl Reduced {
     pub(crate) fn class(&self) -> &'static str {
         match &self.body {
             Body::Multi(m) => m.class,
+            Body::Single(s) => s.class,
             Body::Leaf { class, .. } => class,
         }
     }
@@ -270,6 +302,20 @@ fn agg_property<'a>(agg: &'a Reduced, path: &[String]) -> Result<Property<'a>, P
             }
             Ok(Property::Other("Object[]"))
         }
+        // InternalSingleBucketAggregation.getProperty
+        Body::Single(s) => match path.split_first() {
+            None => Ok(Property::Other(s.class)),
+            Some((first, rest)) if first == "_count" => {
+                if !rest.is_empty() {
+                    return Err(PathError::Failure(iae("_count must be the last element in the path".into())));
+                }
+                Ok(Property::Number(s.doc_count as f64))
+            }
+            Some((first, rest)) => match s.aggs.iter().find(|a| a.name == *first) {
+                Some(sub) => agg_property(sub, rest),
+                None => Err(PathError::Failure(iae(format!("Cannot find an aggregation named [{first}] in [{}]", agg.name)))),
+            },
+        },
         Body::Leaf { prop, class, .. } => match prop {
             Prop::Single(v) => match path {
                 [] => Ok(Property::Single(*v)),
