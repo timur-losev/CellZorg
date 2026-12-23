@@ -281,6 +281,7 @@ pub fn merge_exception(e: MergeError) -> EsException {
         MergeError::Mapper(m) => EsException::new("mapper_exception", m, 500),
         MergeError::MapperParsing(m) => EsException::new("mapper_parsing_exception", m, 400),
         MergeError::Parse(e) => mapping_exception(e),
+        MergeError::NullPointer(m) => EsException::new("null_pointer_exception", m, 500),
     }
 }
 

@@ -28,7 +28,8 @@
 //   (DocumentParserContext.java also: findDynamicTemplate, getDynamicTemplateParams,
 //   createDynamicFieldBudget, fieldBudgetExhausted;
 //   DocumentParser.java: parseArrayDynamic, parseObjectDynamic, parseDynamicValue, failIfMatchesRoutingPath,
-//   getLeafMapper: a runtime field's NoOpFieldMapper)
+//   getLeafMapper: a runtime field's NoOpFieldMapper; DocumentParserContext.addDynamicRuntimeField;
+//   FallbackPostMapper.java: capture and captureScope for Reason.DYNAMIC_RUNTIME)
 //   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java (Limited, Throwing)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (the root's full path)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParserContext.java (checkObjectDepthLimit)
@@ -121,10 +122,12 @@
 // the mapping before indexing the document again. A dynamic template (the
 // one the request names for the path, else the first that matches the
 // value's type, name and path) supplies the mapping instead: for a value,
-// an object, or an array whose template's mapper takes arrays whole. Not
-// ported: runtime fields (dynamic: runtime) and the dense_vector mapping
-// of long float arrays; each fails with feature_not_supported. So does a
-// vector value for an indexed dense_vector field (index: true) whose format
+// an object, or an array whose template's mapper takes arrays whole.
+// Under dynamic runtime a value creates a script-less runtime field of its
+// type instead (the update's runtime fields), kept for synthetic source in
+// _ignored_source; an unmapped object is not mapped. A long float array
+// creates a dense_vector field of its length (not in the vectordb modes,
+// which fail with feature_not_supported). So does a vector value for an indexed dense_vector field (index: true) whose format
 // is not ported (the quantized index types); a `flat` or `hnsw` one indexes
 // it into the field's vectors, an unindexed one stores it as a binary doc
 // value (vector_value).
@@ -437,6 +440,9 @@ struct DynamicMappers {
     limits: crate::mapping::FieldLimits,
     /// DocumentParserContext.fieldsAppliedFromTemplates
     from_template: HashSet<String>,
+    /// DocumentParserContext.dynamicRuntimeFields: the runtime fields
+    /// values under dynamic runtime created, by name in creation order
+    runtime: Vec<crate::mapping::runtime::RuntimeField>,
 }
 
 impl DynamicMappers {
@@ -480,6 +486,26 @@ impl DynamicMappers {
         self.by_path.insert(path.to_string(), self.created.len());
         self.created.push((path.to_string(), mapper.clone()));
         Ok(Some(mapper))
+    }
+
+    /// DocumentParserContext.addDynamicRuntimeField: a new name costs one
+    /// field of the budget. false: the dropping budget had none left.
+    fn add_runtime(&mut self, field: crate::mapping::runtime::RuntimeField, location: &str) -> Result<bool, DocError> {
+        if self.runtime.iter().any(|f| f.name == field.name) {
+            return Ok(true);
+        }
+        if self.budget < 1 {
+            if self.limits.ignore_dynamic_beyond_limit {
+                return Ok(false);
+            }
+            return Err(failed_to_parse(
+                location,
+                DocError::iae(format!("Limit of total fields [{}] has been exceeded", self.limits.total)),
+            ));
+        }
+        self.budget -= 1;
+        self.runtime.push(field);
+        Ok(true)
     }
 
     /// DocumentParserContext.fieldBudgetExhausted: not even one more field
@@ -691,21 +717,90 @@ impl Ctx<'_> {
 
     /// DynamicFieldsBuilder.createDynamicFieldFromValue: the mapper a value
     /// gets, from a template (marked as applied from one) or the Concrete
-    /// strategy (None under dynamic runtime, which this port does not map).
-    fn dynamic_leaf(&mut self, full: &str, name: &str, node: &Node, location: &str, dynamic: Dynamic) -> Result<Option<Mapper>, DocError> {
+    /// strategy. Under dynamic runtime the Runtime strategy creates a
+    /// script-less runtime field instead (None; Some(false) when the
+    /// budget dropped it).
+    fn dynamic_leaf(&mut self, full: &str, name: &str, node: &Node, location: &str, dynamic: Dynamic) -> Result<Result<Mapper, bool>, DocError> {
         let (ty, date) = self.dynamic.value_type(node)?;
         if let Some(m) = self.template_mapper(full, name, ty, date, location)? {
             self.dynamic.from_template.insert(full.to_string());
-            return Ok(Some(m));
+            return Ok(Ok(m));
         }
         if dynamic == Dynamic::Runtime {
-            return Ok(None);
+            return self.dynamic.add_runtime(runtime_source_only(full, ty, date), location).map(Err);
         }
         let def = default_definition(ty, date, self.mapping.dynamic_strings);
         let mapper = crate::mapping::mapper_from_definition(full, &def, &self.mapping.analysis)
             .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
-        Ok(Some(mapper))
+        Ok(Ok(mapper))
     }
+}
+
+/// DynamicFieldsBuilder.Runtime: the script-less runtime field
+/// (sourceOnly, reading _source) a value of a type gets: keyword for a
+/// string, long, double, boolean, and a date with the dynamic formatter
+/// that detected it as its format.
+fn runtime_source_only(full: &str, ty: XContentFieldType, date: Option<usize>) -> crate::mapping::runtime::RuntimeField {
+    use crate::mapping::runtime::{RuntimeField, RuntimeType};
+    let (ty, format) = match ty {
+        XContentFieldType::Long => (RuntimeType::Long, None),
+        XContentFieldType::Double => (RuntimeType::Double, None),
+        XContentFieldType::Boolean => (RuntimeType::Boolean, None),
+        XContentFieldType::Date => {
+            (RuntimeType::Date, Some(crate::date::dynamic_formatters()[date.unwrap_or(0)].pattern().to_string()))
+        }
+        _ => (RuntimeType::Keyword, None),
+    };
+    RuntimeField {
+        name: full.to_string(),
+        ty,
+        meta: None,
+        script: None,
+        on_script_error: None,
+        format,
+        locale: None,
+        fields_source: None,
+        children: Vec::new(),
+        lookup: None,
+    }
+}
+
+/// NoOpFieldMapper.parseCreateField and parseDynamicValue under dynamic
+/// runtime: a value at the path of a runtime field is kept in
+/// _ignored_source (Reason.DYNAMIC_RUNTIME), an array value by value.
+fn capture_runtime_value(ctx: &mut Ctx, full: &str, parent: &str, node: &Node) {
+    match &node.val {
+        JVal::Arr(items) => {
+            for item in items {
+                capture_runtime_value(ctx, full, parent, item);
+            }
+        }
+        // parseArrayElements parses an object element as an object
+        JVal::Obj(_) => {}
+        _ => ctx.add_ignored_source(full, offset_in(parent), xcontent_data::encode_token(node)),
+    }
+}
+
+/// parseObjectDynamic under dynamic runtime (FallbackPostMapper.captureScope):
+/// the unmapped object (a dotted key's made-up one: `rest` below `node`)
+/// kept whole in _ignored_source, then parsed with nothing below it
+/// captured again.
+fn runtime_scope(
+    ctx: &mut Ctx,
+    full: &str,
+    parent: &str,
+    node: &Node,
+    rest: &[&str],
+    parse: impl FnOnce(&mut Ctx) -> Result<(), DocError>,
+) -> Result<(), DocError> {
+    if !ctx.can_add_ignored() {
+        return parse(ctx);
+    }
+    ctx.add_ignored_source(full, offset_in(parent), xcontent_data::encode_token(&collapsed(node, rest)));
+    ctx.recorded = true;
+    let result = parse(ctx);
+    ctx.recorded = false;
+    result
 }
 
 /// DynamicFieldsBuilder: RootObjectMapper.dynamicDateTimeFormatters in
@@ -1127,6 +1222,7 @@ pub fn parse_request_document(
         budget: mapping.field_limits.total - mapping.total_fields_count() as i64,
         limits: mapping.field_limits,
         from_template: HashSet::new(),
+        runtime: Vec::new(),
     };
     let mut ctx = Ctx {
         id,
@@ -1315,11 +1411,12 @@ pub fn parse_request_document(
         version.doc_value = Some(DocValue::Numeric(seq.version));
         doc.push(version);
     }
-    let dynamic_update = (!ctx.dynamic.created.is_empty()).then(|| DynamicUpdate {
+    let dynamic_update = (!ctx.dynamic.created.is_empty() || !ctx.dynamic.runtime.is_empty()).then(|| DynamicUpdate {
         mappers: std::mem::take(&mut ctx.dynamic.created)
             .into_iter()
             .map(|(path, m)| (path, Rc::try_unwrap(m).unwrap_or_else(|shared| (*shared).clone())))
             .collect(),
+        runtime: std::mem::take(&mut ctx.dynamic.runtime),
     });
     Ok(ParsedDocument { fields: ctx.fields, nested, dynamic_update, id: doc_id, description })
 }
@@ -2499,6 +2596,11 @@ fn parse_flat_object(
             Some(Mapper::Object(_)) | None => {}
         }
     }
+    // parseObjectDynamic captures a dynamic runtime object's scope before
+    // it flattens it
+    if dynamic == Dynamic::Runtime {
+        return runtime_scope(ctx, &full, &obj.full_path, node, &[], |ctx| flatten_entries(ctx, obj, name, entries, dynamic));
+    }
     flatten_entries(ctx, obj, name, entries, dynamic)
 }
 
@@ -2526,6 +2628,7 @@ fn parse_unmapped(
     if rest.is_empty() && !matches!(node.val, JVal::Obj(_)) {
         let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
         if ctx.dynamic.get(&full).is_none() && ctx.mapping.is_runtime_field(&full) {
+            capture_runtime_value(ctx, &full, &obj.full_path, node);
             return Ok(());
         }
     }
@@ -2563,9 +2666,13 @@ fn parse_unmapped(
     }
     let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
     if !rest.is_empty() {
+        let runtime = dynamic == Dynamic::Runtime && ctx.dynamic.get(&full).is_none();
         let Some(m) = dynamic_object(ctx, &full, &location, dynamic, obj, node, rest)? else {
             return Ok(());
         };
+        if runtime {
+            return runtime_scope(ctx, &full, &obj.full_path, node, rest, |ctx| parse_mapped(ctx, &m, rest, node, dynamic, false));
+        }
         return parse_mapped(ctx, &m, rest, node, dynamic, false);
     }
     match &node.val {
@@ -2640,29 +2747,39 @@ fn parse_unmapped(
         }
         JVal::Obj(entries) if obj.subobjects_disabled() => parse_flat_object(ctx, obj, name, entries, node, dynamic),
         JVal::Obj(_) => {
+            let runtime = dynamic == Dynamic::Runtime && ctx.dynamic.get(&full).is_none();
             let Some(m) = dynamic_object(ctx, &full, &location, dynamic, obj, node, rest)? else {
                 return Ok(());
             };
+            if runtime {
+                return runtime_scope(ctx, &full, &obj.full_path, node, &[], |ctx| parse_mapped(ctx, &m, &[], node, dynamic, in_array));
+            }
             parse_mapped(ctx, &m, &[], node, dynamic, in_array)
         }
         _ => {
             let m = match ctx.dynamic.get(&full) {
                 Some(m) => m,
-                None => match ctx.dynamic_leaf(&full, name, node, &location, dynamic)? {
-                    Some(mapper) => match ctx.add_dynamic(&full, mapper, &location, &obj.full_path, node, rest)? {
-                        Some(m) => m,
-                        // createDynamicFieldFromValue false
-                        None => return ctx.fail_if_matches_routing_path(&obj.full_path, &full, &location),
-                    },
-                    None => {
-                        return Err(DocError::new(
-                            "feature_not_supported",
-                            format!(
-                                "dynamic mapping of [{full}] as a runtime field ([dynamic: runtime]) is not supported yet; map the field explicitly"
-                            ),
-                        ))
+                None => {
+                    // parseDynamicValue: under dynamic runtime the value is
+                    // kept in _ignored_source (Reason.DYNAMIC_RUNTIME) first
+                    if dynamic == Dynamic::Runtime {
+                        ctx.add_ignored_source(&full, offset_in(&obj.full_path), xcontent_data::encode_token(node));
                     }
-                },
+                    match ctx.dynamic_leaf(&full, name, node, &location, dynamic)? {
+                        Ok(mapper) => match ctx.add_dynamic(&full, mapper, &location, &obj.full_path, node, rest)? {
+                            Some(m) => m,
+                            // createDynamicFieldFromValue false
+                            None => return ctx.fail_if_matches_routing_path(&obj.full_path, &full, &location),
+                        },
+                        // a runtime field: not indexed
+                        Err(true) => return Ok(()),
+                        // addDynamicRuntimeField false: the name is ignored
+                        Err(false) => {
+                            ctx.add_ignored(&full);
+                            return ctx.fail_if_matches_routing_path(&obj.full_path, &full, &location);
+                        }
+                    }
+                }
             };
             parse_mapped(ctx, &m, &[], node, dynamic, in_array)
         }
@@ -6946,7 +7063,24 @@ mod tests {
         assert!(e.reason.ends_with("failed to parse: Limit of total fields [1000] has been exceeded"), "{}", e.reason);
         let runtime = mapping(json!({"dynamic": "runtime"}));
         assert!(parse_document(&runtime, "x", br#"{"o": {"n": null}}"#, &SEQ).unwrap().dynamic_update.is_none());
-        assert_eq!(parse_document(&runtime, "x", br#"{"o": {"n": 1}}"#, &SEQ).unwrap_err().error_type, "feature_not_supported");
+        // dynamic runtime: a value creates a script-less runtime field of
+        // its type, nothing mapped; the same name costs one field
+        let update = parse_document(&runtime, "x", br#"{"o": {"n": [1, 2], "s": "x", "d": 1.5, "b": true, "t": "2020-01-01"}}"#, &SEQ)
+            .unwrap()
+            .dynamic_update
+            .expect("a mapping update");
+        assert!(update.mappers.is_empty());
+        let got: Vec<(String, serde_json::Value)> = update.runtime.iter().map(|f| (f.name.clone(), f.to_xcontent())).collect();
+        assert_eq!(
+            got,
+            [
+                ("o.n".to_string(), json!({"type": "long"})),
+                ("o.s".to_string(), json!({"type": "keyword"})),
+                ("o.d".to_string(), json!({"type": "double"})),
+                ("o.b".to_string(), json!({"type": "boolean"})),
+                ("o.t".to_string(), json!({"type": "date"})),
+            ]
+        );
         // a value at a runtime field's path is neither mapped nor indexed
         // (getLeafMapper's NoOpFieldMapper), under strict mapping too
         let shadowing = mapping(json!({"dynamic": "strict", "runtime": {"plain": {"type": "long"}}}));

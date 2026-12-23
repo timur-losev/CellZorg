@@ -802,6 +802,10 @@ pub enum Mapper {
 #[derive(Clone, Debug, Default)]
 pub struct DynamicUpdate {
     pub mappers: Vec<(String, Mapper)>,
+    /// DocumentParserContext.getDynamicRuntimeFields: the runtime fields
+    /// dynamic runtime created (DocumentParser.createDynamicUpdate adds
+    /// them to the root's runtime section)
+    pub runtime: Vec<runtime::RuntimeField>,
 }
 
 /// SourceFieldMapper.Mode
@@ -1243,15 +1247,19 @@ impl MetadataMappers {
     }
 }
 
-/// SourceFieldMapper.Builder's parameters as a mapping gives them (`mode`,
-/// deprecated and a no-op for indices of this version, is refused while
-/// parsing as not supported yet: its deprecation warning is not sent).
+/// SourceFieldMapper.Builder's parameters as a mapping gives them. `mode`
+/// is a no-op for indices of this version (sourceModeIsNoop: the index
+/// settings resolve the source mode, the mapper never serializes it, and
+/// a merge sees no value on either side): it is validated and dropped.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourceParams {
     /// `enabled` when given (Explicit<Boolean>)
     pub enabled: Option<bool>,
     pub includes: Vec<String>,
     pub excludes: Vec<String>,
+    /// `mode` was given as `stored`, which a merge into an existing
+    /// mapper refuses (see mapping_merge)
+    pub stored_mode: bool,
 }
 
 impl SourceParams {
@@ -1747,17 +1755,15 @@ fn parse_source_params(params: &serde_json::Map<String, Value>, pending: &mut Pe
                     return Err(iae(format!("No enum constant org.elasticsearch.index.mapper.SourceFieldMapper.Mode.{upper}")));
                 }
                 mode = true;
+                p.stored_mode = upper == "STORED";
             }
             "includes" => p.includes = metadata_string_array(v)?,
             "excludes" => p.excludes = metadata_string_array(v)?,
             _ => return Err(unknown_metadata_param(name, "_source")),
         }
     }
-    if mode {
-        if p.enabled.is_some() {
-            pending.build(mpe("Cannot set both [mode] and [enabled] parameters"));
-        }
-        pending.unsupported("metadata field [_source] parameter [mode] is not supported yet");
+    if mode && p.enabled.is_some() {
+        pending.build(mpe("Cannot set both [mode] and [enabled] parameters"));
     }
     Ok(p)
 }
@@ -2913,6 +2919,10 @@ impl Mapping {
                 (Some(Mapper::Object(_)), Mapper::Object(_)) | (Some(Mapper::Leaf(_)), Mapper::Leaf(_)) => {}
                 (Some(_), _) => return Err(conflict(path)),
             }
+        }
+        // RootObjectMapper.Builder.addRuntimeField: by name, replacing
+        for field in &update.runtime {
+            merged.runtime.insert(field.name.clone(), field.clone());
         }
         Ok(merged)
     }
@@ -5238,6 +5248,7 @@ mod tests {
                 leaf("x", json!({"type": "object"})),
                 leaf("x.d", json!({"type": "date", "format": "yyyy/MM/dd HH:mm:ss||yyyy/MM/dd||epoch_millis", "locale": ""})),
             ],
+            ..Default::default()
         };
         let merged = m.merge_dynamic(&update).unwrap();
         assert_eq!(merged.total_fields_count(), 4);
@@ -5250,7 +5261,7 @@ mod tests {
         );
         // a concurrent update that already added the path keeps the existing mapper
         assert!(merged.merge_dynamic(&update).is_ok());
-        let clash = DynamicUpdate { mappers: vec![leaf("o.n.z", json!({"type": "long"}))] };
+        let clash = DynamicUpdate { mappers: vec![leaf("o.n.z", json!({"type": "long"}))], ..Default::default() };
         match merged.merge_dynamic(&clash).unwrap_err() {
             crate::mapping_merge::MergeError::IllegalArgument(m) => {
                 assert_eq!(m, "can't merge a non object mapping [o.n] with an object mapping")
@@ -5259,7 +5270,7 @@ mod tests {
         }
         // the dims a document sets merge into a dense_vector field, once
         let v = Mapping::parse(&json!({"properties": {"v": {"type": "dense_vector", "index": false}}})).unwrap();
-        let dims = |d: i64| DynamicUpdate { mappers: vec![leaf("v", json!({"type": "dense_vector", "index": false, "dims": d}))] };
+        let dims = |d: i64| DynamicUpdate { mappers: vec![leaf("v", json!({"type": "dense_vector", "index": false, "dims": d}))], ..Default::default() };
         let merged = v.merge_dynamic(&dims(3)).unwrap();
         assert_eq!(
             crate::mapping_source::mapping_source(&merged),

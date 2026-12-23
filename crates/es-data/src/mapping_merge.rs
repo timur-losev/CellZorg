@@ -73,6 +73,8 @@ pub enum MergeError {
     /// a parse or build failure, which MapperService wraps as
     /// "Failed to parse mapping: ..."
     Parse(MappingError),
+    /// a NullPointerException the merge throws (500)
+    NullPointer(String),
 }
 
 /// Parameter.mergeValidator
@@ -784,6 +786,15 @@ fn merge_metadata(
     // only (its merge validator), the includes and excludes not at all;
     // every conflict is reported (Conflicts.check); an incoming builder
     // without a configured parameter is not merged
+    // `mode`, a no-op for this version's indices, still meets its merge
+    // validator (previous == current || current != STORED) against the
+    // existing mapper's value, which is null: `stored` is a conflict, whose
+    // conflict serializer (v.toString()) throws on that null
+    if incoming.source.as_ref().is_some_and(|p| p.stored_mode) {
+        return Err(MergeError::NullPointer(
+            "Cannot invoke \"org.elasticsearch.index.mapper.SourceFieldMapper$Mode.toString()\" because \"v\" is null".into(),
+        ));
+    }
     let configured = |p: &crate::mapping::SourceParams| p.enabled.is_some() || !p.includes.is_empty() || !p.excludes.is_empty();
     if let Some(to) = incoming.source.as_ref().filter(|p| configured(p)) {
         let from = existing.source.clone().unwrap_or_default();
