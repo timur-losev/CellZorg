@@ -349,6 +349,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | index setting defaults (78c6846) | 2418 (93.2%): no regressions, 4 new passes (indices.get_settings 30_defaults, tsdb default sort field, logsdb ignore dynamic beyond limit default, indices.create dynamic string defaults) |
 | 2026-12-23 | scaled_float (64562f0) | 2420 (93.3%): no regressions, 2 new passes (indices.create 20_synthetic_source with copy_to, with disabled doc_values) |
 | 2026-12-23 | token_count (bfe64c7) | 2422 (93.3%): no regressions, 2 new passes (search 330_fetch_fields nested field with sibling DocValueFetcher, token_count inside nested field) |
+| 2026-12-23 | inner hits highlighting, stored-field highlighting, completion multi-fields (27fea25) | 2430 (93.6%): no regressions, 8 new passes (search.inner_hits 20_highlighting x3, search.highlight 20_fvh multiple nested documents, suggest 50_completion_with_multi_fields x4) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
