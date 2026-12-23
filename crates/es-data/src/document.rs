@@ -27,7 +27,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/DynamicFieldsBuilder.java
 //   (DocumentParserContext.java also: findDynamicTemplate, getDynamicTemplateParams,
 //   createDynamicFieldBudget, fieldBudgetExhausted;
-//   DocumentParser.java: parseArrayDynamic, parseObjectDynamic, parseDynamicValue, failIfMatchesRoutingPath)
+//   DocumentParser.java: parseArrayDynamic, parseObjectDynamic, parseDynamicValue, failIfMatchesRoutingPath,
+//   getLeafMapper: a runtime field's NoOpFieldMapper)
 //   server/src/main/java/org/elasticsearch/index/mapper/NewFieldsBudget.java (Limited, Throwing)
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (the root's full path)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParserContext.java (checkObjectDepthLimit)
@@ -2517,6 +2518,17 @@ fn parse_unmapped(
 ) -> Result<(), DocError> {
     // the current token: a made-up object of a dotted key, or the value
     let location = if rest.is_empty() { node.location() } else { node.key_location() };
+    // getLeafMapper: a value, an array of them or a null at the path of a
+    // runtime field the mapping defines is not mapped nor indexed (the
+    // NoOpFieldMapper, whose array parseNonDynamicArray hands it value by
+    // value); concrete fields take precedence, as this document's own
+    // dynamic ones do
+    if rest.is_empty() && !matches!(node.val, JVal::Obj(_)) {
+        let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
+        if ctx.dynamic.get(&full).is_none() && ctx.mapping.is_runtime_field(&full) {
+            return Ok(());
+        }
+    }
     // DocumentParserContext.resolveDynamic
     let dynamic = match obj.full_path.as_str() {
         "" => ctx.mapping.resolve_dynamic(name, dynamic),
@@ -6935,6 +6947,11 @@ mod tests {
         let runtime = mapping(json!({"dynamic": "runtime"}));
         assert!(parse_document(&runtime, "x", br#"{"o": {"n": null}}"#, &SEQ).unwrap().dynamic_update.is_none());
         assert_eq!(parse_document(&runtime, "x", br#"{"o": {"n": 1}}"#, &SEQ).unwrap_err().error_type, "feature_not_supported");
+        // a value at a runtime field's path is neither mapped nor indexed
+        // (getLeafMapper's NoOpFieldMapper), under strict mapping too
+        let shadowing = mapping(json!({"dynamic": "strict", "runtime": {"plain": {"type": "long"}}}));
+        let parsed = parse_document(&shadowing, "x", br#"{"plain": ["x", 1, null]}"#, &SEQ).unwrap();
+        assert!(parsed.dynamic_update.is_none());
         // a float array of 128 to 4096 values is mapped as a dense_vector
         // field of its length, with the defaults of that dimension count
         let floats: Vec<String> = (0..128).map(|i| format!("{i}.5")).collect();

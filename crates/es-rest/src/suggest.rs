@@ -121,6 +121,13 @@ impl Suggester {
     }
 }
 
+impl SuggestSection {
+    /// The fields the suggestions read.
+    pub(crate) fn fields(&self) -> Vec<&str> {
+        self.suggestions.iter().map(|(_, s)| s.suggester.common().0).collect()
+    }
+}
+
 /// SuggestBuilder: the global text and the named suggestions, in the
 /// order of its HashMap of them.
 #[derive(Clone, Debug, Default)]

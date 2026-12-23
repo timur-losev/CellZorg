@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   script/{AbstractFieldScript,StringFieldScript,IpFieldScript}.java (emit:
+//     the values and characters limits, an ip's address checked)
 //   index/query/functionscore/ScriptScoreQueryBuilder.java (PARSER,
 //     doToQuery)
 //   common/lucene/search/function/ScriptScoreQuery.java (ScriptScorer: the
@@ -133,12 +135,21 @@ pub(crate) enum ScriptContext {
     Score,
     /// FieldScript: any value (script fields)
     Field,
+    /// a runtime field's script (AbstractFieldScript): nothing returned,
+    /// its values emitted
+    Runtime(es_data::mapping::runtime::RuntimeType),
 }
 
 /// The binding names of a context, by index
 fn binding_name(context: ScriptContext, index: usize) -> &'static str {
-    if context == ScriptContext::Field {
-        return ["field"][index];
+    use es_data::mapping::runtime::RuntimeType;
+    match context {
+        ScriptContext::Field => return ["field"][index],
+        // runtime_scripts::context: emit (the date context's parse), then field
+        ScriptContext::Runtime(RuntimeType::Date) => return ["emit", "parse", "field"][index],
+        ScriptContext::Runtime(RuntimeType::Composite | RuntimeType::Lookup) => return ["emit", "emit", "field"][index],
+        ScriptContext::Runtime(_) => return ["emit", "field"][index],
+        ScriptContext::Score => {}
     }
     [
         "saturation",
@@ -274,6 +285,7 @@ pub(crate) fn compile_for(
     let painless_context = match context {
         ScriptContext::Score => score_context(),
         ScriptContext::Field => field_context(),
+        ScriptContext::Runtime(ty) => crate::runtime_scripts::context(ty),
     };
     let compiled = match painless::compile(&script.id_or_code, painless_context) {
         Ok(c) => c,
@@ -290,6 +302,7 @@ pub(crate) fn compile_for(
         fields: Arc::new(fields),
         index: map.index_name.clone(),
         display: script.to_java_string(),
+        runtime_field: String::new(),
     })
 }
 
@@ -304,6 +317,8 @@ pub(crate) struct ScoreScript {
     index: String,
     /// the Script as Script.toString prints it
     display: String,
+    /// the runtime field a runtime field script computes
+    runtime_field: String,
 }
 
 impl std::fmt::Debug for ScoreScript {
@@ -319,6 +334,17 @@ impl PartialEq for ScoreScript {
 }
 
 impl ScoreScript {
+    /// The runtime field a runtime field script computes
+    /// (AbstractFieldScript.fieldName).
+    pub(crate) fn set_runtime_field(&mut self, name: &str) {
+        self.runtime_field = name.to_string();
+    }
+
+    /// Whether the script may read params._source (LeafScript's).
+    pub(crate) fn reads_source(&self) -> bool {
+        self.script.source().contains("_source")
+    }
+
     /// The Script as Script.toString prints it
     pub(crate) fn display(&self) -> &str {
         &self.display
@@ -375,6 +401,9 @@ impl ScoreScript {
             columns: RefCell::new(Vec::new()),
             vectors: RefCell::new(Vec::new()),
             empties: RefCell::new(Vec::new()),
+            emitted: RefCell::new(Vec::new()),
+            emitted_chars: std::cell::Cell::new(0),
+            runtime_field: self.runtime_field.clone(),
         };
         let doc = PValue::Host(Rc::new(Handle { handle: DOC_HANDLE, class: DOC_CLASS }));
         let mut params: Vec<(PValue, PValue)> = self.params.iter().map(|(k, v)| (PValue::str(k), to_painless(v))).collect();
@@ -402,6 +431,37 @@ impl LeafScript<'_> {
         let globals = [self.params.clone(), PValue::Double(score as f64), self.doc.clone()];
         let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
         Ok(result.as_f64().unwrap_or(0.0))
+    }
+
+    /// A runtime field script's runForDoc: its emitted values (each
+    /// emit's arguments), and the failure that ended it, if one (the
+    /// values emitted before it are kept, as on_script_error continue
+    /// keeps them). `source` is the document's params._source.
+    pub(crate) fn run_emits(&mut self, doc: i32, source: Option<PValue>) -> (Vec<Vec<PValue>>, Option<EsException>) {
+        self.leaf.doc.set(doc);
+        self.leaf.emitted.borrow_mut().clear();
+        self.leaf.emitted_chars.set(0);
+        let params = match source {
+            Some(source) => {
+                let PValue::Map(m) = &self.params else { unreachable!("params are a map") };
+                let mut entries: Vec<(PValue, PValue)> =
+                    m.borrow().iter().filter(|(k, _)| !matches!(k, PValue::Str(s) if &**s == "_source")).cloned().collect();
+                entries.push((PValue::str("_source"), source));
+                PValue::map(entries)
+            }
+            None => self.params.clone(),
+        };
+        let globals = [params, self.doc.clone()];
+        let failure = self.script.execute(&globals, &self.leaf).err().map(script_exception);
+        (std::mem::take(&mut *self.leaf.emitted.borrow_mut()), failure)
+    }
+
+    /// Whether the script may read params._source: its text names it
+    /// (DynamicMap loads the source when the key is read; a script that
+    /// never spells the key cannot read it but through a key it builds at
+    /// run time, which this does not follow)
+    pub(crate) fn reads_source(&self) -> bool {
+        self.script.source().contains("_source")
     }
 
     /// A field script's execute on a document, as ScriptFieldsPhase keeps
@@ -801,6 +861,12 @@ struct Leaf<'a> {
     vectors: RefCell<Vec<(String, Rc<Vec<Option<Vec<u8>>>>)>>,
     /// the names field(name) asked for that the mapping lacks
     empties: RefCell<Vec<String>>,
+    /// a runtime field script's emitted values (each emit's arguments)
+    /// for the document, and the characters a keyword script emitted
+    emitted: RefCell<Vec<Vec<PValue>>>,
+    emitted_chars: std::cell::Cell<i64>,
+    /// the runtime field the script computes (AbstractFieldScript.fieldName)
+    runtime_field: String,
 }
 
 fn illegal(message: impl Into<String>) -> Cause {
@@ -814,6 +880,46 @@ fn not_supported(message: impl Into<String>) -> Cause {
 fn read_failure(e: impl std::fmt::Display) -> Cause {
     Cause::new("exception", e.to_string())
 }
+
+impl Leaf<'_> {
+    /// A runtime field script's emit (the Emit classes of the
+    /// *FieldScript contexts): AbstractFieldScript.checkMaxSize, then a
+    /// keyword's StringFieldScript.checkMaxChars and an ip's address
+    /// parsed (an invalid one fails as the emit does).
+    fn emit(&self, args: &[PValue]) -> Result<PValue, Cause> {
+        use es_data::mapping::runtime::RuntimeType;
+        let field = &self.runtime_field;
+        let size = self.emitted.borrow().len();
+        if size >= MAX_EMITTED_VALUES {
+            return Err(illegal(format!(
+                "Runtime field [{field}] is emitting [{}] values while the maximum number of values allowed is [{MAX_EMITTED_VALUES}]",
+                size + 1
+            )));
+        }
+        match (self.context, args.first()) {
+            (ScriptContext::Runtime(RuntimeType::Keyword), Some(PValue::Str(v))) => {
+                let chars = self.emitted_chars.get() + v.encode_utf16().count() as i64;
+                self.emitted_chars.set(chars);
+                if chars > MAX_EMITTED_CHARS {
+                    return Err(illegal(format!(
+                        "Runtime field [{field}] is emitting [{chars}] characters while the maximum number of values allowed is [{MAX_EMITTED_CHARS}]"
+                    )));
+                }
+            }
+            (ScriptContext::Runtime(RuntimeType::Ip), Some(PValue::Str(v))) => {
+                es_data::inet::for_string(v).map_err(illegal)?;
+            }
+            _ => {}
+        }
+        self.emitted.borrow_mut().push(args.to_vec());
+        Ok(PValue::Null)
+    }
+}
+
+/// AbstractFieldScript.MAX_VALUES
+const MAX_EMITTED_VALUES: usize = 100;
+/// StringFieldScript.MAX_CHARS
+const MAX_EMITTED_CHARS: i64 = 1024 * 1024;
 
 impl Leaf<'_> {
     /// LeafDocLookup.get: the field's doc values, read once per leaf
@@ -927,6 +1033,11 @@ impl Leaf<'_> {
                 }
                 None => vec![Vec::new(); self.seg.max_doc as usize],
             }),
+            // AbstractScriptFieldType's field data: the other field's
+            // script run for the document
+            (FieldKind::Runtime(_), _) => {
+                return Err(not_supported(format!("reading runtime field [{field}] in scripts")));
+            }
             (_, "text") if !f.text_fielddata => {
                 let index = self.index;
                 let mut c = illegal(format!(
@@ -1096,6 +1207,9 @@ impl painless::Bindings for Leaf<'_> {
                 }))
             }
             "l1norm" | "l2norm" | "cosineSimilarity" | "dotProduct" | "hamming" => self.vector_function(name, &args[0], &args[1]),
+            "emit" => self.emit(args),
+            // DateFieldScript.Parse
+            "parse" => Err(not_supported("parse in date runtime field scripts")),
             "field" => match &args[0] {
                 PValue::Str(s) => self.script_field(s),
                 // LeafDocLookup.containsKey(null)

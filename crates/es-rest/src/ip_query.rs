@@ -42,7 +42,7 @@ fn illegal_argument(reason: String) -> DslError {
 }
 
 /// IpFieldType.parse: the 16-byte encoding of a value's address.
-fn parse(v: &Value) -> Result<[u8; 16], DslError> {
+pub(crate) fn parse(v: &Value) -> Result<[u8; 16], DslError> {
     inet::for_string(&object_string(v)?).map(inet::Addr::encode).map_err(illegal_argument)
 }
 
@@ -62,14 +62,19 @@ fn range(field: &str, lower: [u8; 16], upper: [u8; 16], lookup: Lookup) -> Query
 pub(crate) fn term_query(field: &str, value: &Value, lookup: Lookup) -> Result<Query, DslError> {
     let term = object_string(value)?;
     let (lower, upper) = if term.contains('/') {
-        let (first, last) =
-            inet::ip_range_from_cidr(&term).map_err(|(kind, reason)| DslError { kind, reason, to_query_cause: None, caused_by: Vec::new(), exception: None })?;
-        (first.encode(), last.encode())
+        cidr_bounds(&term)?
     } else {
         let address = inet::for_string(&term).map_err(illegal_argument)?.encode();
         (address, address)
     };
     Ok(range(field, lower, upper, lookup))
+}
+
+/// The first and last addresses of a CIDR block, encoded.
+pub(crate) fn cidr_bounds(term: &str) -> Result<([u8; 16], [u8; 16]), DslError> {
+    let (first, last) = inet::ip_range_from_cidr(term)
+        .map_err(|(kind, reason)| DslError { kind, reason, to_query_cause: None, caused_by: Vec::new(), exception: None })?;
+    Ok((first.encode(), last.encode()))
 }
 
 /// IpFieldType.termsQuery: a point set query over the addresses; the
@@ -93,6 +98,15 @@ pub(crate) fn terms_query(field: &str, values: &[Value], lookup: Lookup) -> Resu
 /// IpFieldType.rangeQuery: the bounds parsed lower first, an exclusive one
 /// stepped inwards; an open side is the smallest or largest address.
 pub(crate) fn range_query(field: &str, from: Bound, to: Bound, lookup: Lookup) -> Result<Query, DslError> {
+    Ok(match range_bounds(from, to)? {
+        Some((lower, upper)) => range(field, lower, upper, lookup),
+        None => Query::MatchNone,
+    })
+}
+
+/// IpFieldType.rangeQuery's bounds: None where an exclusive bound leaves
+/// nothing.
+pub(crate) fn range_bounds(from: Bound, to: Bound) -> Result<Option<([u8; 16], [u8; 16])>, DslError> {
     let lower = match from {
         None => [0u8; 16],
         Some((v, inclusive)) => {
@@ -102,7 +116,7 @@ pub(crate) fn range_query(field: &str, from: Bound, to: Bound, lookup: Lookup) -
             } else {
                 match inet_next_up(&lower) {
                     Some(next) => next,
-                    None => return Ok(Query::MatchNone),
+                    None => return Ok(None),
                 }
             }
         }
@@ -116,12 +130,12 @@ pub(crate) fn range_query(field: &str, from: Bound, to: Bound, lookup: Lookup) -
             } else {
                 match inet_next_down(&upper) {
                     Some(next) => next,
-                    None => return Ok(Query::MatchNone),
+                    None => return Ok(None),
                 }
             }
         }
     };
-    Ok(range(field, lower, upper, lookup))
+    Ok(Some((lower, upper)))
 }
 
 #[cfg(test)]

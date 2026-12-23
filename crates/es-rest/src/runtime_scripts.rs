@@ -31,7 +31,7 @@ use painless::{Prim, Sig, Ty};
 
 /// The context of a runtime field type: the base whitelist, its emit
 /// (and the date context's parse), params and doc, returning nothing.
-fn context(ty: RuntimeType) -> &'static painless::Context {
+pub(crate) fn context(ty: RuntimeType) -> &'static painless::Context {
     static CONTEXTS: OnceLock<Vec<painless::Context>> = OnceLock::new();
     let index = match ty {
         RuntimeType::Boolean => 0,

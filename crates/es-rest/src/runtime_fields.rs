@@ -1,0 +1,1139 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/AbstractScriptFieldType.java
+//   server/src/main/java/org/elasticsearch/index/mapper/{Keyword,Long,Double,Date,Ip,
+//     Boolean}ScriptFieldType.java (termQuery, termsQuery, rangeQuery, existsQuery)
+//   server/src/main/java/org/elasticsearch/search/runtime/AbstractScriptFieldQuery.java
+//   server/src/main/java/org/elasticsearch/search/runtime/{String,Long,Double,Boolean,
+//     Ip}ScriptField{Term,Terms,Range,Exists}Query.java (matches, toString)
+//   server/src/main/java/org/elasticsearch/script/AbstractFieldScript.java
+//     (runForDoc, emitFromSource, on_script_error continue)
+//   server/src/main/java/org/elasticsearch/script/{String,AbstractLong,Double,Boolean,
+//     Date,Ip}FieldScript.java (emitFromObject, the values a document keeps)
+//   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java
+//     (extractRawValues)
+//
+// A runtime field's values are computed per document as its query reads
+// them: its script's emits, or, without a script, the values of its name
+// in the document's _source. Its queries are constant-score two-phase
+// queries over all documents (core-codec-lucene's Query::Predicate).
+//
+// JVM artifact: the scripts' value arrays grown and reused per document
+// (AbstractLongFieldScript.values, the BytesRef[] of the ip script) are
+// a fresh vector per document here; the values each document keeps, and
+// their order, are the same.
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use core_codec_lucene::explain::{ExplValue, Explanation};
+use core_codec_lucene::reader::{IndexReader, SegmentHandle};
+use core_codec_lucene::search::{CustomQuery, DocPredicate, LeafPredicate, PredicateQuery, Query, ReaderRewrite};
+use core_codec_lucene::stored_fields::StoredValue;
+use es_data::date::DateFormatter;
+use es_data::mapping::runtime::{OnScriptError, RuntimeField, RuntimeType};
+use es_index::errors::EsException;
+use painless::Value as PValue;
+use serde_json::Value;
+
+use crate::dsl::{err, unsupported, value_to_string, DslError, FieldMap, FieldTypes};
+use crate::script_score::{LeafScript, ScoreScript, ScriptContext};
+use crate::update::Value as SValue;
+
+type BoxErr = Box<dyn std::error::Error + Send + Sync>;
+
+/// A runtime field of the mapping or of the request's runtime_mappings
+/// (AbstractScriptFieldType): its type, its script (none: its values are
+/// read from _source), whether a script failure is ignored, and a date's
+/// formatter.
+#[derive(Debug, Clone)]
+pub struct RuntimeFieldType {
+    pub name: String,
+    pub ty: RuntimeType,
+    pub(crate) script: Option<crate::script::Script>,
+    pub on_error_continue: bool,
+    pub formatter: &'static DateFormatter,
+}
+
+impl PartialEq for RuntimeFieldType {
+    fn eq(&self, o: &Self) -> bool {
+        self.name == o.name
+            && self.ty == o.ty
+            && self.script == o.script
+            && self.on_error_continue == o.on_error_continue
+            && std::ptr::eq(self.formatter, o.formatter)
+    }
+}
+
+impl RuntimeFieldType {
+    /// The field type of a parsed runtime field (createFieldType). The
+    /// kinds this node does not serve in searches yet are refused.
+    pub fn from_definition(f: &RuntimeField) -> Result<RuntimeFieldType, String> {
+        match f.ty {
+            RuntimeType::Composite | RuntimeType::Lookup | RuntimeType::GeoPoint => {
+                return Err(format!("searching runtime fields of type [{}] is not supported yet", f.ty.name()));
+            }
+            _ => {}
+        }
+        let format = f.format.as_deref().unwrap_or(es_data::date::Resolution::Milliseconds.default_format());
+        let locale = f.locale.unwrap_or(es_data::java_time::Locale::English);
+        let formatter = es_data::date::mapped_formatter(format, locale)
+            .map_err(|_| format!("the format [{format}] of runtime field [{}] is not supported yet", f.name))?;
+        let script = match &f.script {
+            None => None,
+            Some(s) => {
+                if !s.options.is_empty() {
+                    return Err("script compile options are not supported yet".into());
+                }
+                Some(crate::script::Script {
+                    script_type: crate::script::ScriptType::Inline,
+                    lang: Some(s.lang.clone()),
+                    id_or_code: s.source.clone(),
+                    params: s.params.clone(),
+                    options: Some(Vec::new()),
+                })
+            }
+        };
+        Ok(RuntimeFieldType {
+            name: f.name.clone(),
+            ty: f.ty,
+            script,
+            on_error_continue: f.on_script_error == Some(OnScriptError::Continue),
+            formatter,
+        })
+    }
+
+    /// MappedFieldType.typeName
+    pub fn type_name(&self) -> &'static str {
+        self.ty.name()
+    }
+}
+
+/// The values a runtime field's script keeps for a document.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Emitted {
+    Strings(Vec<String>),
+    /// long and date (epoch millis)
+    Longs(Vec<i64>),
+    Doubles(Vec<f64>),
+    /// BooleanFieldScript keeps counts
+    Booleans { falses: u32, trues: u32 },
+    /// InetAddressPoint encodings
+    Ips(Vec<[u8; 16]>),
+}
+
+impl Emitted {
+    fn empty(ty: RuntimeType) -> Emitted {
+        match ty {
+            RuntimeType::Long | RuntimeType::Date => Emitted::Longs(Vec::new()),
+            RuntimeType::Double => Emitted::Doubles(Vec::new()),
+            RuntimeType::Boolean => Emitted::Booleans { falses: 0, trues: 0 },
+            RuntimeType::Ip => Emitted::Ips(Vec::new()),
+            _ => Emitted::Strings(Vec::new()),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Emitted::Strings(v) => v.is_empty(),
+            Emitted::Longs(v) => v.is_empty(),
+            Emitted::Doubles(v) => v.is_empty(),
+            Emitted::Booleans { falses, trues } => falses + trues == 0,
+            Emitted::Ips(v) => v.is_empty(),
+        }
+    }
+}
+
+/// A runtime field ready to compute its values on a shard: the field
+/// type and its script compiled (the LeafFactory).
+#[derive(Debug)]
+pub(crate) struct Compiled {
+    pub(crate) field: Arc<RuntimeFieldType>,
+    script: Option<ScoreScript>,
+    source_stored: bool,
+}
+
+impl PartialEq for Compiled {
+    fn eq(&self, o: &Self) -> bool {
+        self.field == o.field
+    }
+}
+
+impl Compiled {
+    pub(crate) fn new(field: Arc<RuntimeFieldType>, map: &FieldMap) -> Result<Compiled, DslError> {
+        let script = match &field.script {
+            None => None,
+            Some(s) => {
+                let mut compiled = crate::script_score::compile_for(ScriptContext::Runtime(field.ty), "runtime field", s, map, |e| {
+                    DslError { exception: Some(Box::new(e)), ..err("script_exception", "compile error") }
+                })?;
+                compiled.set_runtime_field(&field.name);
+                Some(compiled)
+            }
+        };
+        let compiled = Compiled { field, script, source_stored: map.source_stored };
+        if compiled.reads_source() && !compiled.source_stored {
+            return Err(unsupported(format!(
+                "runtime field [{}] reading the _source of an index whose source is not stored is not supported yet",
+                compiled.field.name
+            )));
+        }
+        Ok(compiled)
+    }
+
+    fn reads_source(&self) -> bool {
+        self.script.as_ref().is_none_or(ScoreScript::reads_source)
+    }
+
+    pub(crate) fn leaf<'a>(&'a self, seg: &'a SegmentHandle) -> LeafValues<'a> {
+        LeafValues { compiled: self, seg, script: self.script.as_ref().map(|s| s.leaf(seg)), sources: None }
+    }
+}
+
+/// A runtime field's values over one segment (the script's newInstance
+/// for a leaf).
+pub(crate) struct LeafValues<'a> {
+    compiled: &'a Compiled,
+    seg: &'a SegmentHandle,
+    script: Option<LeafScript<'a>>,
+    /// the segment's stored sources, read on the first document that
+    /// needs one
+    sources: Option<Vec<Option<Vec<u8>>>>,
+}
+
+impl LeafValues<'_> {
+    /// The document's stored _source, parsed.
+    fn source(&mut self, doc: i32) -> Result<Option<SValue>, BoxErr> {
+        if self.sources.is_none() {
+            let number = self.seg.fields.iter().find(|f| f.name == "_source").map(|f| f.number);
+            let docs = self.seg.stored_documents()?;
+            self.sources = Some(
+                docs.into_iter()
+                    .map(|fields| {
+                        fields.into_iter().find_map(|sf| match sf.value {
+                            StoredValue::Binary(b) if Some(sf.field_number) == number => Some(b),
+                            _ => None,
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        let bytes = self.sources.as_ref().and_then(|s| s.get(doc as usize)).and_then(Option::as_ref);
+        Ok(match bytes {
+            Some(b) => Some(crate::update::from_node(&es_data::json::parse(b).map_err(|e| e.message)?, false)),
+            None => None,
+        })
+    }
+
+    /// runForDoc: the document's values, sorted as the doc values a
+    /// script reads them (the order a query does not depend on).
+    pub(crate) fn values(&mut self, doc: i32) -> Result<Emitted, BoxErr> {
+        let source = match self.compiled.reads_source() {
+            true => self.source(doc)?,
+            false => None,
+        };
+        self.values_with_source(doc, source.as_ref())
+    }
+
+    /// The document's values, its _source given (the fetch phase's).
+    pub(crate) fn values_with_source(&mut self, doc: i32, source: Option<&SValue>) -> Result<Emitted, BoxErr> {
+        let field = self.compiled.field.clone();
+        let mut out = Emitted::empty(field.ty);
+        if self.script.is_none() {
+            // emitFromSource: each raw value of the field's path
+            if let Some(source) = source {
+                for v in crate::fetch_fields::extract_raw_values(&field.name, source) {
+                    emit_from_object(&field, &v, &mut out);
+                }
+            }
+            return Ok(out);
+        }
+        let source = match self.script.as_ref().is_some_and(LeafScript::reads_source) {
+            true => Some(source.map(source_to_painless).unwrap_or_else(|| PValue::map(Vec::new()))),
+            false => None,
+        };
+        let script = self.script.as_mut().expect("a script");
+        let (emits, failure) = script.run_emits(doc, source);
+        if let Some(failure) = failure {
+            if !field.on_error_continue {
+                return Err(Box::new(failure));
+            }
+        }
+        for args in emits {
+            emit_value(&field, args.first().unwrap_or(&PValue::Null), &mut out);
+        }
+        Ok(out)
+    }
+}
+
+/// A script's emit of a value of the context's parameter type.
+fn emit_value(field: &RuntimeFieldType, v: &PValue, out: &mut Emitted) {
+    match (out, v) {
+        (Emitted::Strings(o), PValue::Str(s)) => o.push(s.to_string()),
+        (Emitted::Longs(o), v) => {
+            if let Some(n) = painless_long(v) {
+                o.push(n)
+            }
+        }
+        (Emitted::Doubles(o), v) => {
+            if let Some(n) = painless_double(v) {
+                o.push(n)
+            }
+        }
+        (Emitted::Booleans { falses, trues }, PValue::Bool(b)) => {
+            if *b {
+                *trues += 1
+            } else {
+                *falses += 1
+            }
+        }
+        (Emitted::Ips(o), PValue::Str(s)) => {
+            // the emit checked the address
+            if let Ok(a) = es_data::inet::for_string(s) {
+                o.push(a.encode())
+            }
+        }
+        _ => {
+            let _ = field;
+        }
+    }
+}
+
+fn painless_long(v: &PValue) -> Option<i64> {
+    match v {
+        PValue::Long(n) => Some(*n),
+        PValue::Int(n) => Some(*n as i64),
+        _ => None,
+    }
+}
+
+fn painless_double(v: &PValue) -> Option<f64> {
+    match v {
+        PValue::Double(n) => Some(*n),
+        PValue::Float(n) => Some(*n as f64),
+        PValue::Long(n) => Some(*n as f64),
+        PValue::Int(n) => Some(*n as f64),
+        _ => None,
+    }
+}
+
+/// The *FieldScript's emitFromObject of a raw _source value (a value it
+/// cannot read is skipped).
+fn emit_from_object(field: &RuntimeFieldType, v: &SValue, out: &mut Emitted) {
+    match out {
+        // StringFieldScript: v.toString()
+        Emitted::Strings(o) => o.push(crate::fetch_fields::java_to_string(v)),
+        // NumberType.objectToLong(v, true), failures ignored
+        Emitted::Longs(o) if field.ty == RuntimeType::Long => {
+            if let Some(n) = crate::fetch_fields::object_to_long_coerced(v) {
+                o.push(n)
+            }
+        }
+        // DateFieldScript: formatter.parseMillis(v.toString())
+        Emitted::Longs(o) => {
+            if let Ok(n) = field.formatter.parse_millis(&crate::fetch_fields::java_to_string(v)) {
+                o.push(n)
+            }
+        }
+        // DoubleFieldScript: a Number's doubleValue, a String parsed
+        Emitted::Doubles(o) => match v {
+            SValue::Integer(s) => {
+                if let Ok(n) = s.parse::<f64>() {
+                    o.push(n)
+                }
+            }
+            SValue::Double(d) => o.push(*d),
+            SValue::Str(s) => {
+                if let Ok(n) = es_data::document::java_parse_double(s) {
+                    o.push(n)
+                }
+            }
+            _ => {}
+        },
+        // BooleanFieldScript: a Boolean, a String through
+        // Booleans.parseBoolean
+        Emitted::Booleans { falses, trues } => {
+            let b = match v {
+                SValue::Bool(b) => Some(*b),
+                SValue::Str(s) if s == "true" => Some(true),
+                SValue::Str(s) if s == "false" => Some(false),
+                _ => None,
+            };
+            match b {
+                Some(true) => *trues += 1,
+                Some(false) => *falses += 1,
+                None => {}
+            }
+        }
+        // IpFieldScript: a String's address
+        Emitted::Ips(o) => {
+            if let SValue::Str(s) = v {
+                if let Ok(a) = es_data::inet::for_string(s) {
+                    o.push(a.encode())
+                }
+            }
+        }
+    }
+}
+
+/// params._source as the script reads it (SourceLookup's map: whole
+/// numbers as Integer when they fit, else Long; decimals as Double).
+fn source_to_painless(v: &SValue) -> PValue {
+    match v {
+        SValue::Null => PValue::Null,
+        SValue::Bool(b) => PValue::Bool(*b),
+        SValue::Integer(s) => match s.parse::<i64>() {
+            Ok(i) => match i32::try_from(i) {
+                Ok(i) => PValue::Int(i),
+                Err(_) => PValue::Long(i),
+            },
+            Err(_) => PValue::Double(s.parse::<f64>().unwrap_or(0.0)),
+        },
+        SValue::Double(d) => PValue::Double(*d),
+        SValue::Str(s) => PValue::str(s),
+        SValue::List(items) => PValue::list(items.iter().map(source_to_painless).collect()),
+        SValue::Map(m) => PValue::map(m.entries.iter().map(|(k, v)| (PValue::str(k), source_to_painless(v))).collect()),
+        SValue::Raw(r) => match serde_json::from_str::<Value>(r) {
+            Ok(Value::Array(items)) => PValue::list(
+                items.iter().map(|i| i.as_f64().map(PValue::Double).unwrap_or(PValue::Null)).collect(),
+            ),
+            _ => PValue::Null,
+        },
+    }
+}
+
+/// MappingLookup's runtime field types: each runtime field over the
+/// mapped field of its name (a field type this node does not search
+/// refuses the search).
+pub(crate) fn install(kinds: &mut FieldMap, fields: &BTreeMap<String, RuntimeField>) -> Result<(), EsException> {
+    for (name, f) in fields {
+        let mut rt = RuntimeFieldType::from_definition(f).map_err(|reason| EsException::not_supported(format!("{reason} (field [{name}])")))?;
+        rt.name = name.clone();
+        let mut mapped = crate::dsl::MappedField::new(crate::dsl::FieldKind::Runtime(rt.ty), crate::dsl::ExistsVia::FieldExists);
+        mapped.type_name = rt.type_name();
+        mapped.has_positions = false;
+        kinds.insert(name.clone(), mapped);
+        kinds.runtime.insert(name.clone(), Arc::new(rt));
+    }
+    Ok(())
+}
+
+/// IndexService.parseRuntimeMappings: the request's runtime_mappings
+/// parsed (RuntimeField.parseRuntimeFields, removal not supported), none
+/// of them matching the index's routing_path, none shadowing a time
+/// series dimension or metric; then installed over the index's.
+pub(crate) fn apply_request(
+    kinds: &mut FieldMap,
+    mapping: &es_data::mapping::Mapping,
+    node: &serde_json::Map<String, Value>,
+) -> Result<(), EsException> {
+    if node.is_empty() {
+        return Ok(());
+    }
+    let fields = es_data::mapping::parse_runtime_mappings(node, &mapping.analysis).map_err(|e| {
+        // thrown as it is, not wrapped as a mapping update's failure
+        let ex = es_index::indices::mapping_exception(e);
+        match ex.caused_by {
+            Some(cause) if ex.reason.starts_with("Failed to parse mapping: ") => *cause,
+            _ => ex,
+        }
+    })?;
+    let keys: Vec<&str> = node.keys().map(String::as_str).collect();
+    if let Some(ts) = &mapping.time_series {
+        if !ts.routing_paths.is_empty() {
+            for i in core_codec_lucene::java_hash::hash_map_order(&keys) {
+                if ts.routing_paths.iter().any(|p| es_data::glob::glob_match(p, keys[i])) {
+                    return Err(EsException::illegal_argument(format!(
+                        "runtime fields may not match [routing_path] but [{}] matched",
+                        keys[i]
+                    )));
+                }
+            }
+        }
+        // MappingLookup.validateDoesNotShadow
+        let names: Vec<String> = fields.values().flat_map(RuntimeField::field_type_names).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        for i in core_codec_lucene::java_hash::hash_map_order(&refs) {
+            let Some(shadowed) = mapping.lookup(refs[i]) else { continue };
+            let what = if shadowed.time_series_dimension {
+                "time_series_dimension"
+            } else if shadowed.time_series_metric.is_some() {
+                "time_series_metric"
+            } else {
+                continue;
+            };
+            return Err(EsException::new("mapper_parsing_exception", format!("Field [{}] attempted to shadow a {what}", refs[i]), 400));
+        }
+    }
+    install(kinds, &fields)
+}
+
+/// What a runtime field query tests of a document's values.
+#[derive(Debug, Clone, PartialEq)]
+enum Test {
+    StringTerm { term: String, case_insensitive: bool },
+    /// the distinct terms, in the order given
+    StringTerms(Vec<String>),
+    StringRange { lower: Option<String>, upper: Option<String>, include_lower: bool, include_upper: bool },
+    StringPrefix { prefix: String, case_insensitive: bool },
+    /// a value's UTF-8 run through the automaton (the wildcard and regexp
+    /// queries: their class and the text toString prints)
+    StringAutomaton { automaton: Arc<core_codec_lucene::automaton::Automaton>, class: &'static str, display: String },
+    LongTerm(i64),
+    LongTerms(Vec<i64>),
+    LongRange(i64, i64),
+    DoubleTerm(f64),
+    /// Double.doubleToLongBits of each term
+    DoubleTerms(Vec<u64>),
+    DoubleRange(f64, f64),
+    BooleanTerm(bool),
+    IpTerm([u8; 16]),
+    IpTerms(Vec<[u8; 16]>),
+    IpRange([u8; 16], [u8; 16]),
+    Exists,
+}
+
+impl Test {
+    fn matches(&self, values: &Emitted) -> bool {
+        match (self, values) {
+            (Test::Exists, v) => !v.is_empty(),
+            (Test::StringTerm { term, case_insensitive }, Emitted::Strings(v)) => {
+                v.iter().any(|s| if *case_insensitive { core_codec_lucene::java_char::equals_ignore_case(term, s) } else { term == s })
+            }
+            (Test::StringPrefix { prefix, case_insensitive }, Emitted::Strings(v)) => {
+                v.iter().any(|s| core_codec_lucene::java_char::starts_with(s, prefix, *case_insensitive))
+            }
+            (Test::StringAutomaton { automaton, .. }, Emitted::Strings(v)) => v.iter().any(|s| automaton.accepts_term(s.as_bytes(), false)),
+            (Test::StringTerms(terms), Emitted::Strings(v)) => v.iter().any(|s| terms.contains(s)),
+            (Test::StringRange { lower, upper, include_lower, include_upper }, Emitted::Strings(v)) => v.iter().any(|s| {
+                let lower_ok = lower.as_ref().is_none_or(|l| {
+                    let c = java_compare(l, s);
+                    if *include_lower { c.is_le() } else { c.is_lt() }
+                });
+                lower_ok
+                    && upper.as_ref().is_none_or(|u| {
+                        let c = java_compare(u, s);
+                        if *include_upper { c.is_ge() } else { c.is_gt() }
+                    })
+            }),
+            (Test::LongTerm(t), Emitted::Longs(v)) => v.contains(t),
+            (Test::LongTerms(t), Emitted::Longs(v)) => v.iter().any(|x| t.contains(x)),
+            (Test::LongRange(lo, hi), Emitted::Longs(v)) => v.iter().any(|x| lo <= x && x <= hi),
+            (Test::DoubleTerm(t), Emitted::Doubles(v)) => v.iter().any(|x| t == x),
+            (Test::DoubleTerms(bits), Emitted::Doubles(v)) => v.iter().any(|x| bits.contains(&double_to_long_bits(*x))),
+            // Double.compare: NaN above everything, -0.0 below 0.0
+            (Test::DoubleRange(lo, hi), Emitted::Doubles(v)) => {
+                v.iter().any(|x| java_double_compare(*lo, *x).is_le() && java_double_compare(*x, *hi).is_le())
+            }
+            (Test::BooleanTerm(t), Emitted::Booleans { falses, trues }) => {
+                if *t {
+                    *trues > 0
+                } else {
+                    *falses > 0
+                }
+            }
+            (Test::IpTerm(t), Emitted::Ips(v)) => v.contains(t),
+            (Test::IpTerms(t), Emitted::Ips(v)) => v.iter().any(|x| t.contains(x)),
+            (Test::IpRange(lo, hi), Emitted::Ips(v)) => v.iter().any(|x| lo <= x && x <= hi),
+            _ => false,
+        }
+    }
+
+    /// The query's class (getClass().getSimpleName()).
+    fn class_name(&self, ty: RuntimeType) -> &'static str {
+        match (self, ty) {
+            (Test::StringTerm { .. }, _) => "StringScriptFieldTermQuery",
+            (Test::StringTerms(_), _) => "StringScriptFieldTermsQuery",
+            (Test::StringRange { .. }, _) => "StringScriptFieldRangeQuery",
+            (Test::StringPrefix { .. }, _) => "StringScriptFieldPrefixQuery",
+            (Test::StringAutomaton { class, .. }, _) => class,
+            (Test::LongTerm(_), _) => "LongScriptFieldTermQuery",
+            (Test::LongTerms(_), _) => "LongScriptFieldTermsQuery",
+            (Test::LongRange(..), _) => "LongScriptFieldRangeQuery",
+            (Test::DoubleTerm(_), _) => "DoubleScriptFieldTermQuery",
+            (Test::DoubleTerms(_), _) => "DoubleScriptFieldTermsQuery",
+            (Test::DoubleRange(..), _) => "DoubleScriptFieldRangeQuery",
+            (Test::BooleanTerm(_), _) => "BooleanScriptFieldTermQuery",
+            (Test::IpTerm(_), _) => "IpScriptFieldTermQuery",
+            (Test::IpTerms(_), _) => "IpScriptFieldTermsQuery",
+            (Test::IpRange(..), _) => "IpScriptFieldRangeQuery",
+            (Test::Exists, RuntimeType::Long | RuntimeType::Date) => "LongScriptFieldExistsQuery",
+            (Test::Exists, RuntimeType::Double) => "DoubleScriptFieldExistsQuery",
+            (Test::Exists, RuntimeType::Boolean) => "BooleanScriptFieldExistsQuery",
+            (Test::Exists, RuntimeType::Ip) => "IpScriptFieldExistsQuery",
+            (Test::Exists, _) => "StringScriptFieldExistsQuery",
+        }
+    }
+
+    /// Query.toString(field): the field's name and a colon unless it is
+    /// `field`, then the test.
+    fn to_string(&self, ty: RuntimeType, name: &str, field: &str) -> String {
+        let prefix = if name == field { String::new() } else { format!("{name}:") };
+        let ip = |b: &[u8; 16]| es_data::inet::to_addr_string(es_data::inet::Addr::decode(b));
+        let body = match self {
+            Test::StringTerm { term, .. } => term.clone(),
+            // a HashSet's toString
+            Test::StringTerms(terms) => {
+                let keys: Vec<&str> = terms.iter().map(String::as_str).collect();
+                let order = core_codec_lucene::java_hash::hash_map_order(&keys);
+                format!("[{}]", order.iter().map(|&i| keys[i]).collect::<Vec<_>>().join(", "))
+            }
+            Test::StringRange { lower, upper, include_lower, include_upper } => format!(
+                "{}{} TO {}{}",
+                if *include_lower { '[' } else { '{' },
+                lower.as_deref().unwrap_or("*"),
+                upper.as_deref().unwrap_or("*"),
+                if *include_upper { ']' } else { '}' }
+            ),
+            Test::StringPrefix { prefix, .. } => format!("{prefix}*"),
+            Test::StringAutomaton { display, .. } => display.clone(),
+            Test::LongTerm(t) => t.to_string(),
+            // a HashSet<Long>'s toString
+            Test::LongTerms(terms) => {
+                let hashes: Vec<i32> = terms.iter().map(|&v| (v ^ ((v as u64) >> 32) as i64) as i32).collect();
+                let order = core_codec_lucene::java_hash::hash_code_order(&hashes);
+                format!("[{}]", order.iter().map(|&i| terms[i].to_string()).collect::<Vec<_>>().join(", "))
+            }
+            Test::LongRange(lo, hi) => format!("[{lo} TO {hi}]"),
+            Test::DoubleTerm(t) => es_data::java_fmt::java_double(*t),
+            // the terms sorted (Arrays.toString of the sorted array)
+            Test::DoubleTerms(bits) => {
+                let mut terms: Vec<f64> = bits.iter().map(|&b| f64::from_bits(b)).collect();
+                terms.sort_by(|a, b| java_double_compare(*a, *b));
+                format!("[{}]", terms.iter().map(|&d| es_data::java_fmt::java_double(d)).collect::<Vec<_>>().join(", "))
+            }
+            Test::DoubleRange(lo, hi) => {
+                format!("[{} TO {}]", es_data::java_fmt::java_double(*lo), es_data::java_fmt::java_double(*hi))
+            }
+            Test::BooleanTerm(t) => t.to_string(),
+            Test::IpTerm(t) => ip(t),
+            Test::IpTerms(terms) => {
+                // IpScriptFieldTermsQuery prints its prefix itself
+                let mut b = format!("{prefix}[");
+                let mut i = 0;
+                while i < terms.len() && b.len() < 5000 {
+                    if i != 0 {
+                        b.push_str(", ");
+                    }
+                    b.push_str(&ip(&terms[i]));
+                    i += 1;
+                }
+                if i < terms.len() {
+                    b.push_str("...");
+                }
+                b.push(']');
+                return b;
+            }
+            Test::IpRange(lo, hi) => format!("[{} TO {}]", ip(lo), ip(hi)),
+            Test::Exists => self.class_name(ty).to_string(),
+        };
+        format!("{prefix}{body}")
+    }
+}
+
+/// String.compareTo: UTF-16 code units.
+fn java_compare(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
+
+/// Double.doubleToLongBits: every NaN as the canonical one
+fn double_to_long_bits(d: f64) -> u64 {
+    if d.is_nan() {
+        0x7ff8000000000000
+    } else {
+        d.to_bits()
+    }
+}
+
+/// Double.compare
+fn java_double_compare(a: f64, b: f64) -> std::cmp::Ordering {
+    if a < b {
+        return std::cmp::Ordering::Less;
+    }
+    if a > b {
+        return std::cmp::Ordering::Greater;
+    }
+    let (x, y) = (double_to_long_bits(a) as i64, double_to_long_bits(b) as i64);
+    x.cmp(&y)
+}
+
+/// A runtime field's query (AbstractScriptFieldQuery) before the reader is
+/// known: rewritten to the two-phase predicate over the reader's live
+/// documents.
+#[derive(Debug)]
+struct RuntimeQuery {
+    compiled: Arc<Compiled>,
+    test: Test,
+}
+
+impl ReaderRewrite for RuntimeQuery {
+    fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        let live: BTreeMap<String, Vec<bool>> =
+            reader.leaves.iter().filter_map(|l| l.live.as_ref().map(|bits| (l.seg.seg_name.clone(), bits.clone()))).collect();
+        let predicate = ScriptFieldQuery { compiled: self.compiled.clone(), test: self.test.clone() };
+        Ok(Query::Predicate(PredicateQuery { predicate: Arc::new(predicate), live: Arc::new(live) }))
+    }
+
+    fn equals(&self, other: &dyn ReaderRewrite) -> bool {
+        other.as_any().downcast_ref::<RuntimeQuery>().is_some_and(|o| o.compiled == self.compiled && o.test == self.test)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// AbstractScriptFieldQuery: the script run on each document the other
+/// clauses let through, its values tested.
+#[derive(Debug)]
+struct ScriptFieldQuery {
+    compiled: Arc<Compiled>,
+    test: Test,
+}
+
+struct LeafTest<'a> {
+    values: LeafValues<'a>,
+    test: &'a Test,
+}
+
+impl LeafPredicate for LeafTest<'_> {
+    fn matches(&mut self, doc: i32) -> Result<bool, BoxErr> {
+        Ok(self.test.matches(&self.values.values(doc)?))
+    }
+}
+
+impl DocPredicate for ScriptFieldQuery {
+    fn leaf<'a>(&'a self, seg: &'a SegmentHandle) -> Result<Box<dyn LeafPredicate + 'a>, BoxErr> {
+        Ok(Box::new(LeafTest { values: self.compiled.leaf(seg), test: &self.test }))
+    }
+
+    /// explainMatch
+    fn explain_match(&self, boost: f32, description: String) -> Explanation {
+        let b = ExplValue::Float(boost);
+        Explanation::matched(
+            b,
+            description,
+            vec![Explanation::matched(
+                b,
+                "boost * runtime_field_score",
+                vec![Explanation::matched(b, "boost", vec![]), Explanation::matched(ExplValue::Double(1.0), "runtime_field_score is always 1", vec![])],
+            )],
+        )
+    }
+
+    fn class_name(&self) -> &'static str {
+        self.test.class_name(self.compiled.field.ty)
+    }
+
+    fn field(&self) -> Option<&str> {
+        Some(&self.compiled.field.name)
+    }
+
+    fn to_string(&self, field: &str) -> String {
+        self.test.to_string(self.compiled.field.ty, &self.compiled.field.name, field)
+    }
+
+    fn equals(&self, other: &dyn DocPredicate) -> bool {
+        other.as_any().downcast_ref::<ScriptFieldQuery>().is_some_and(|o| o.compiled == self.compiled && o.test == self.test)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The runtime field `field` of the types.
+fn field_type(field: &str, types: &FieldTypes) -> Arc<RuntimeFieldType> {
+    let FieldTypes::Mapping(map) = types;
+    map.runtime.get(field).cloned().expect("a runtime field")
+}
+
+/// The query of `test` over the field (applyScriptContext, then the
+/// query over the field's LeafFactory).
+fn query(field: &str, types: &FieldTypes, test: Test) -> Result<Query, DslError> {
+    let FieldTypes::Mapping(map) = types;
+    let compiled = Compiled::new(field_type(field, types), map)?;
+    Ok(Query::Custom(CustomQuery(Arc::new(RuntimeQuery { compiled: Arc::new(compiled), test }))))
+}
+
+fn illegal(reason: impl Into<String>) -> DslError {
+    err("illegal_argument_exception", reason)
+}
+
+/// termQuery (and KeywordScriptFieldType.termQueryCaseInsensitive).
+pub(crate) fn term_query(field: &str, value: &Value, case_insensitive: bool, types: &FieldTypes) -> Result<Query, DslError> {
+    let rt = field_type(field, types);
+    let test = match rt.ty {
+        RuntimeType::Keyword => Test::StringTerm { term: value_to_string(value)?, case_insensitive },
+        RuntimeType::Long => match crate::number_query::whole_long(value)? {
+            Some(n) => Test::LongTerm(n),
+            None => return Ok(Query::MatchNone),
+        },
+        RuntimeType::Double => Test::DoubleTerm(crate::number_query::object_to_double(value)?),
+        RuntimeType::Date => Test::LongTerm(date_value(&rt, value, false, types)?),
+        RuntimeType::Boolean => Test::BooleanTerm(parse_boolean(value)?),
+        RuntimeType::Ip => {
+            let term = value_to_string(value)?;
+            if term.contains('/') {
+                let (lo, hi) = crate::ip_query::cidr_bounds(&term)?;
+                Test::IpRange(lo, hi)
+            } else {
+                Test::IpTerm(crate::ip_query::parse(value)?)
+            }
+        }
+        _ => unreachable!("a searchable runtime type"),
+    };
+    query(field, types, test)
+}
+
+/// DateFieldType.parseToLong of a value with the field's date math parser.
+fn date_value(rt: &RuntimeFieldType, value: &Value, round_up: bool, types: &FieldTypes) -> Result<i64, DslError> {
+    let parser = crate::dsl::date_math_parser(rt.formatter, None, value.is_number());
+    crate::dsl::date_bound(value, round_up, parser, es_data::date::Resolution::Milliseconds, Some(types))
+}
+
+/// termsQuery
+pub(crate) fn terms_query(field: &str, values: &[Value], types: &FieldTypes) -> Result<Query, DslError> {
+    let rt = field_type(field, types);
+    let test = match rt.ty {
+        RuntimeType::Keyword => {
+            let mut terms: Vec<String> = Vec::new();
+            for v in values {
+                let t = value_to_string(v)?;
+                if !terms.contains(&t) {
+                    terms.push(t);
+                }
+            }
+            Test::StringTerms(terms)
+        }
+        RuntimeType::Long | RuntimeType::Date if values.is_empty() => return Ok(Query::MatchAll),
+        RuntimeType::Long => {
+            let mut terms = Vec::new();
+            for v in values {
+                if let Some(n) = crate::number_query::whole_long(v)? {
+                    if !terms.contains(&n) {
+                        terms.push(n);
+                    }
+                }
+            }
+            if terms.is_empty() {
+                return Ok(Query::MatchNone);
+            }
+            Test::LongTerms(terms)
+        }
+        RuntimeType::Date => {
+            let mut terms = Vec::new();
+            for v in values {
+                let n = date_value(&rt, v, false, types)?;
+                if !terms.contains(&n) {
+                    terms.push(n);
+                }
+            }
+            Test::LongTerms(terms)
+        }
+        RuntimeType::Double if values.is_empty() => return Ok(Query::MatchAll),
+        RuntimeType::Double => {
+            let mut bits = Vec::new();
+            for v in values {
+                let b = double_to_long_bits(crate::number_query::object_to_double(v)?);
+                if !bits.contains(&b) {
+                    bits.push(b);
+                }
+            }
+            Test::DoubleTerms(bits)
+        }
+        RuntimeType::Boolean => {
+            if values.is_empty() {
+                return Ok(Query::MatchNone);
+            }
+            let (mut t, mut f) = (false, false);
+            for v in values {
+                if parse_boolean(v)? {
+                    t = true
+                } else {
+                    f = true
+                }
+            }
+            return boolean_terms(field, t, f, types);
+        }
+        RuntimeType::Ip => {
+            let mut terms = Vec::new();
+            let mut cidrs = Vec::new();
+            for v in values {
+                let term = value_to_string(v)?;
+                if !term.contains('/') {
+                    let a = crate::ip_query::parse(v)?;
+                    if !terms.contains(&a) {
+                        terms.push(a);
+                    }
+                    continue;
+                }
+                let (lo, hi) = crate::ip_query::cidr_bounds(&term)?;
+                cidrs.push(query(field, types, Test::IpRange(lo, hi))?);
+            }
+            let terms = query(field, types, Test::IpTerms(terms))?;
+            if cidrs.is_empty() {
+                return Ok(terms);
+            }
+            let mut should = vec![terms];
+            should.extend(cidrs);
+            return Ok(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![], minimum_should_match: 0 });
+        }
+        _ => unreachable!("a searchable runtime type"),
+    };
+    query(field, types, test)
+}
+
+/// BooleanScriptFieldType.termsQuery(trueAllowed, falseAllowed)
+fn boolean_terms(field: &str, true_allowed: bool, false_allowed: bool, types: &FieldTypes) -> Result<Query, DslError> {
+    match (true_allowed, false_allowed) {
+        (true, true) => query(field, types, Test::Exists),
+        (true, false) => query(field, types, Test::BooleanTerm(true)),
+        (false, true) => query(field, types, Test::BooleanTerm(false)),
+        // NEITHER_TRUE_NOR_FALSE_QUERY
+        (false, false) => Ok(Query::MatchNone),
+    }
+}
+
+/// BooleanScriptFieldType.rangeQuery's truth table: whether true and
+/// whether false lie within the bounds.
+fn boolean_range_allows(lower: bool, include_lower: bool, upper: bool, include_upper: bool) -> (bool, bool) {
+    // gte: true -- true; gt: true -- none; gte: false -- both; gt: false -- true
+    let (mut t, mut f) = match (lower, include_lower) {
+        (true, true) => (true, false),
+        (true, false) => (false, false),
+        (false, true) => (true, true),
+        (false, false) => (true, false),
+    };
+    // lte: true -- both; lt: true -- false; lte: false -- false; lt: false -- none
+    match (upper, include_upper) {
+        (true, true) => {}
+        (true, false) | (false, true) => t = false,
+        (false, false) => (t, f) = (false, false),
+    }
+    (t, f)
+}
+
+/// BooleanScriptFieldType.toBoolean: a boolean, else its text through
+/// Booleans.parseBoolean.
+fn parse_boolean(value: &Value) -> Result<bool, DslError> {
+    let text = match value {
+        Value::Bool(b) => return Ok(*b),
+        other => value_to_string(other)?,
+    };
+    match text.as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(illegal(format!("Failed to parse value [{text}] as only [true] or [false] are allowed."))),
+    }
+}
+
+/// KeywordScriptFieldType.prefixQuery
+pub(crate) fn prefix_query(field: &str, prefix: &str, case_insensitive: bool, types: &FieldTypes) -> Result<Query, DslError> {
+    query(field, types, Test::StringPrefix { prefix: prefix.to_string(), case_insensitive })
+}
+
+/// KeywordScriptFieldType's wildcard and regexp queries over their
+/// automaton.
+pub(crate) fn automaton_query(
+    field: &str,
+    automaton: core_codec_lucene::automaton::Automaton,
+    class: &'static str,
+    display: String,
+    types: &FieldTypes,
+) -> Result<Query, DslError> {
+    query(field, types, Test::StringAutomaton { automaton: Arc::new(automaton), class, display })
+}
+
+/// existsQuery
+pub(crate) fn exists_query(field: &str, types: &FieldTypes) -> Result<Query, DslError> {
+    query(field, types, Test::Exists)
+}
+
+/// A range bound: the value and whether it is inclusive.
+pub(crate) type Bound<'a> = Option<(&'a Value, bool)>;
+
+/// rangeQuery. `forced` is the range's own date format.
+pub(crate) fn range_query(
+    field: &str,
+    from: Bound,
+    to: Bound,
+    forced: Option<&DateFormatter>,
+    types: &FieldTypes,
+) -> Result<Query, DslError> {
+    let rt = field_type(field, types);
+    let test = match rt.ty {
+        RuntimeType::Keyword => {
+            let text = |b: Bound| b.map(|(v, _)| value_to_string(v)).transpose();
+            let (include_lower, include_upper) = (from.is_none_or(|(_, i)| i), to.is_none_or(|(_, i)| i));
+            Test::StringRange { lower: text(from)?, upper: text(to)?, include_lower, include_upper }
+        }
+        RuntimeType::Long => match crate::number_query::long_range_bounds(from, to)? {
+            Some((lo, hi)) => Test::LongRange(lo, hi),
+            None => return Ok(Query::MatchNone),
+        },
+        RuntimeType::Double => {
+            let (lo, hi) = crate::number_query::double_range_bounds(from, to)?;
+            Test::DoubleRange(lo, hi)
+        }
+        RuntimeType::Date => {
+            let has_number = [from, to].iter().flatten().any(|(v, _)| v.is_number());
+            let parser = crate::dsl::date_math_parser(rt.formatter, forced, has_number);
+            let mut lo = i64::MIN;
+            let mut hi = i64::MAX;
+            if let Some((v, inclusive)) = from {
+                lo = crate::dsl::date_bound(v, !inclusive, parser, es_data::date::Resolution::Milliseconds, Some(types))?;
+                if !inclusive {
+                    if lo == i64::MAX {
+                        return Ok(Query::MatchNone);
+                    }
+                    lo += 1;
+                }
+            }
+            if let Some((v, inclusive)) = to {
+                hi = crate::dsl::date_bound(v, inclusive, parser, es_data::date::Resolution::Milliseconds, Some(types))?;
+                if !inclusive {
+                    if hi == i64::MIN {
+                        return Ok(Query::MatchNone);
+                    }
+                    hi -= 1;
+                }
+            }
+            if lo > hi {
+                return Ok(Query::MatchNone);
+            }
+            Test::LongRange(lo, hi)
+        }
+        RuntimeType::Boolean => {
+            // the truth table of BooleanScriptFieldType.rangeQuery (an
+            // open bound reads as false: toBoolean(null))
+            let value = |b: Bound| b.map(|(v, _)| parse_boolean(v)).transpose().map(|b| b.unwrap_or(false));
+            let (lower, upper) = (value(from)?, value(to)?);
+            // RangeQueryBuilder: an open end is inclusive
+            let (include_lower, include_upper) = (from.is_none_or(|(_, i)| i), to.is_none_or(|(_, i)| i));
+            let (t, f) = boolean_range_allows(lower, include_lower, upper, include_upper);
+            return boolean_terms(field, t, f, types);
+        }
+        RuntimeType::Ip => match crate::ip_query::range_bounds(from, to)? {
+            Some((lo, hi)) => Test::IpRange(lo, hi),
+            None => return Ok(Query::MatchNone),
+        },
+        _ => unreachable!("a searchable runtime type"),
+    };
+    query(field, types, test)
+}
+
+/// AbstractScriptFieldType's refusal of a query its type does not serve:
+/// the query's name and the types it serves.
+pub(crate) fn not_on_runtime(query: &str, serving: &str, field: &str, types: &FieldTypes) -> DslError {
+    let rt = field_type(field, types);
+    crate::dsl::to_query_failure(illegal(format!(
+        "Can only use {query} queries on {serving} fields - not on [{field}] which is a runtime field of type [{}]",
+        rt.type_name()
+    )))
+}
+
+/// A use of a runtime field this node does not serve yet.
+pub(crate) fn not_supported(what: &str, field: &str) -> DslError {
+    unsupported(format!("{what} on runtime field [{field}] is not supported yet"))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(v: &[&str]) -> Emitted {
+        Emitted::Strings(v.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn string_tests_follow_java_string_semantics() {
+        let ci = Test::StringTerm { term: "abc".into(), case_insensitive: true };
+        assert!(ci.matches(&strings(&["x", "ABC"])));
+        assert!(!Test::StringTerm { term: "abc".into(), case_insensitive: false }.matches(&strings(&["ABC"])));
+        // String.compareTo: UTF-16 units, a supplementary character below U+FFFF
+        let range = Test::StringRange { lower: Some("\u{ffff}".into()), upper: None, include_lower: true, include_upper: true };
+        assert!(!range.matches(&strings(&["\u{10000}"])));
+        assert!(range.matches(&strings(&["\u{ffff}"])));
+        let exclusive = Test::StringRange { lower: Some("a".into()), upper: Some("c".into()), include_lower: false, include_upper: false };
+        assert!(!exclusive.matches(&strings(&["a", "c"])));
+        assert!(exclusive.matches(&strings(&["b"])));
+        assert!(Test::StringPrefix { prefix: "Ab".into(), case_insensitive: true }.matches(&strings(&["abc"])));
+        assert!(Test::Exists.matches(&strings(&["x"])));
+        assert!(!Test::Exists.matches(&strings(&[])));
+        assert!(!Test::Exists.matches(&Emitted::Booleans { falses: 0, trues: 0 }));
+    }
+
+    #[test]
+    fn numeric_tests_compare_as_java_does() {
+        assert!(Test::LongRange(3, 7).matches(&Emitted::Longs(vec![1, 7])));
+        assert!(!Test::LongTerms(vec![2, 5]).matches(&Emitted::Longs(vec![1, 3])));
+        // Double.compare: NaN above every value, -0.0 below 0.0
+        assert!(Test::DoubleRange(1.0, f64::NAN).matches(&Emitted::Doubles(vec![f64::NAN])));
+        assert!(!Test::DoubleRange(0.0, 1.0).matches(&Emitted::Doubles(vec![-0.0])));
+        assert!(Test::DoubleTerms(vec![double_to_long_bits(f64::NAN)]).matches(&Emitted::Doubles(vec![f64::NAN])));
+        assert!(Test::BooleanTerm(false).matches(&Emitted::Booleans { falses: 1, trues: 0 }));
+        assert!(!Test::BooleanTerm(true).matches(&Emitted::Booleans { falses: 1, trues: 0 }));
+    }
+
+    #[test]
+    fn queries_print_as_their_classes_do() {
+        let t = |test: Test, ty| test.to_string(ty, "f", "");
+        assert_eq!(t(Test::StringTerm { term: "a".into(), case_insensitive: false }, RuntimeType::Keyword), "f:a");
+        assert_eq!(Test::StringTerm { term: "a".into(), case_insensitive: false }.to_string(RuntimeType::Keyword, "f", "f"), "a");
+        let range = Test::StringRange { lower: None, upper: Some("b".into()), include_lower: true, include_upper: false };
+        assert_eq!(t(range, RuntimeType::Keyword), "f:[* TO b}");
+        assert_eq!(t(Test::LongRange(1, 5), RuntimeType::Long), "f:[1 TO 5]");
+        assert_eq!(t(Test::DoubleTerm(1.0), RuntimeType::Double), "f:1.0");
+        let bits = vec![double_to_long_bits(2.5), double_to_long_bits(-1.0)];
+        assert_eq!(t(Test::DoubleTerms(bits), RuntimeType::Double), "f:[-1.0, 2.5]");
+        assert_eq!(t(Test::Exists, RuntimeType::Date), "f:LongScriptFieldExistsQuery");
+        assert_eq!(Test::Exists.class_name(RuntimeType::Boolean), "BooleanScriptFieldExistsQuery");
+        let ip = es_data::inet::for_string("10.0.0.1").unwrap().encode();
+        assert_eq!(t(Test::IpTerms(vec![ip, ip]), RuntimeType::Ip), "f:[10.0.0.1, 10.0.0.1]");
+        assert_eq!(t(Test::StringPrefix { prefix: "ab".into(), case_insensitive: false }, RuntimeType::Keyword), "f:ab*");
+    }
+
+    #[test]
+    fn boolean_ranges_keep_the_truth_table() {
+        // gte: false, lte: true -- both; gt: false -- true only
+        assert_eq!(boolean_range_allows(false, true, true, true), (true, true));
+        assert_eq!(boolean_range_allows(false, false, true, true), (true, false));
+        // lt: true -- false only; lt: false -- none
+        assert_eq!(boolean_range_allows(false, true, true, false), (false, true));
+        assert_eq!(boolean_range_allows(false, true, false, false), (false, false));
+        // an open upper end reads as false, inclusive: true never allowed
+        assert_eq!(boolean_range_allows(true, true, false, true), (false, false));
+    }
+
+    #[test]
+    fn source_values_emit_as_the_field_scripts_do() {
+        let field = |ty| RuntimeFieldType {
+            name: "f".into(),
+            ty,
+            script: None,
+            on_error_continue: false,
+            formatter: es_data::date::mapped_formatter("strict_date_optional_time||epoch_millis", es_data::java_time::Locale::English)
+                .unwrap(),
+        };
+        let emit = |ty, v: SValue| {
+            let mut out = Emitted::empty(ty);
+            emit_from_object(&field(ty), &v, &mut out);
+            out
+        };
+        assert_eq!(emit(RuntimeType::Long, SValue::Str("7".into())), Emitted::Longs(vec![7]));
+        assert_eq!(emit(RuntimeType::Long, SValue::Str("x".into())), Emitted::Longs(vec![]));
+        assert_eq!(emit(RuntimeType::Long, SValue::Double(2.9)), Emitted::Longs(vec![2]));
+        assert_eq!(emit(RuntimeType::Keyword, SValue::Integer("12".into())), strings(&["12"]));
+        assert_eq!(emit(RuntimeType::Double, SValue::Str("1.5".into())), Emitted::Doubles(vec![1.5]));
+        assert_eq!(emit(RuntimeType::Boolean, SValue::Str("TRUE".into())), Emitted::Booleans { falses: 0, trues: 0 });
+        assert_eq!(emit(RuntimeType::Boolean, SValue::Bool(true)), Emitted::Booleans { falses: 0, trues: 1 });
+        assert_eq!(emit(RuntimeType::Date, SValue::Integer("86400000".into())), Emitted::Longs(vec![86_400_000]));
+        assert_eq!(emit(RuntimeType::Ip, SValue::Integer("1".into())), Emitted::Ips(vec![]));
+    }
+}

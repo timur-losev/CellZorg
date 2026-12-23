@@ -2452,6 +2452,12 @@ impl Mapping {
         pending.finish_builders(m)
     }
 
+    /// Whether a runtime field type of the mapping has the name (the
+    /// field types its runtime fields expose).
+    pub fn is_runtime_field(&self, name: &str) -> bool {
+        self.runtime.values().any(|f| f.field_type_names().iter().any(|n| n == name))
+    }
+
     /// MappingLookup.validateDoesNotShadow for a time_series index: the
     /// first runtime field type (in the order the runtime fields' HashMap
     /// holds them) that shadows a dimension or a metric, as the
@@ -3383,6 +3389,25 @@ pub fn mapper_from_definition(full: &str, def: &Value, analysis: &Arc<IndexAnaly
     let mapper = parse_mapper(full, leaf, leaf, &ty, obj, &mut pending)?;
     let mapper = pending.finish(mapper)?;
     Ok(mapper.expect("an unsupported type is a pending failure"))
+}
+
+/// IndexService.parseRuntimeMappings: a search request's runtime_mappings
+/// parsed as the index's mapper service parses runtime fields, then
+/// RuntimeField.collectFieldTypes. A failure is the exception thrown, not
+/// wrapped in MapperService's "Failed to parse mapping: ...": its
+/// cause_type and the reason after that prefix (a script's compile error
+/// in `detail`).
+pub fn parse_runtime_mappings(
+    node: &serde_json::Map<String, Value>,
+    analysis: &Arc<IndexAnalyzers>,
+) -> Result<BTreeMap<String, runtime::RuntimeField>, MappingError> {
+    let mut pending = Pending { analysis: analysis.clone(), ..Pending::default() };
+    let fields = runtime::parse_request_section(node, &mut pending)?;
+    let fields = pending.finish(fields)?;
+    if let Err((ty, message)) = runtime::check_field_types(&fields) {
+        return Err(MappingError::built(ty, message));
+    }
+    Ok(fields)
 }
 
 /// DynamicFieldsBuilder.parseDynamicTemplateMapping: the mapper a dynamic

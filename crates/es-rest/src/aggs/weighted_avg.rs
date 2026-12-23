@@ -167,6 +167,9 @@ fn resolve_side(c: &FieldConfig, types: &FieldTypes, index: &str) -> Result<Side
         return Err(e);
     }
     let kind = types.kind(&c.field);
+    if let FieldKind::Runtime(_) = kind {
+        return Err(crate::runtime_fields::not_supported("an aggregation", &c.field));
+    }
     let mapped = types.mapped(&c.field);
     let values = match kind {
         FieldKind::Unmapped => None,

@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/mapper/AbstractScriptFieldType.java (valueFetcher: the doc
+//     values of the script, docValueFormat)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (valueFetcher: SourceValueFetcher.toString)
 //   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
@@ -195,6 +197,9 @@ pub(crate) struct HitData<'a> {
     /// the _tsid and _ts_routing_hash doc values (sorted doc values)
     pub(crate) tsid: Option<&'a [u8]>,
     pub(crate) routing_hash: Option<&'a [u8]>,
+    /// the values of the runtime fields the fetcher reads, computed for
+    /// the doc
+    pub(crate) runtime: &'a [(String, crate::runtime_fields::Emitted)],
 }
 
 /// How a source value of one field type is parsed.
@@ -238,6 +243,9 @@ enum ValueFetcher {
     RawArray { paths: Vec<String> },
     /// ValueFetcher.EMPTY
     Empty,
+    /// AbstractScriptFieldType.valueFetcher: a DocValueFetcher over the
+    /// script's values (sorted as doc values), a date's in its format
+    Runtime { name: String, date: Option<DateFormatter> },
     /// StoredValueFetcher(_id)
     Id,
     /// IndexFieldType: the index name
@@ -317,8 +325,15 @@ impl FieldFetcher {
     /// _source are left to the hit's metadata; each pattern resolves to
     /// the mapped fields it matches (metadata fields only by their exact
     /// name), sorted by name, each with its type's fetcher.
-    pub(crate) fn create(mapping: &Mapping, index: &str, fields: &[FieldAndFormat]) -> Result<FieldFetcher, EsException> {
-        let mapped = mapped_fields(mapping);
+    pub(crate) fn create(
+        mapping: &Mapping,
+        index: &str,
+        fields: &[FieldAndFormat],
+        runtime: &std::collections::BTreeMap<String, std::sync::Arc<crate::runtime_fields::RuntimeFieldType>>,
+    ) -> Result<FieldFetcher, EsException> {
+        // a runtime field shadows the mapped field of its name
+        let mapped: Vec<(&FieldMapping, &str)> =
+            mapped_fields(mapping).into_iter().filter(|(fm, _)| !runtime.contains_key(&fm.full_path)).collect();
         // FieldTypeLookup's pass-through aliases: fetched as their fields,
         // named as asked
         let aliases: Vec<(String, &FieldMapping, &str)> = mapping
@@ -361,6 +376,13 @@ impl FieldFetcher {
                         resolved.push((alias.clone(), Some(f.field.clone()), f.format.clone(), Resolved::Mapped(fm, source_path)));
                     }
                 }
+                for (name, rt) in runtime {
+                    if all || glob_match(pattern, name) {
+                        resolved.push((name.clone(), Some(f.field.clone()), f.format.clone(), Resolved::Runtime(rt.clone())));
+                    }
+                }
+            } else if let Some(rt) = runtime.get(pattern) {
+                resolved.push((pattern.to_string(), None, f.format.clone(), Resolved::Runtime(rt.clone())));
             } else if let Some(&(fm, source_path)) = mapped.iter().find(|(fm, _)| fm.full_path == pattern) {
                 resolved.push((fm.full_path.clone(), None, f.format.clone(), Resolved::Mapped(fm, source_path)));
             } else if let Some((alias, fm, source_path)) = aliases.iter().find(|(alias, _, _)| alias == pattern) {
@@ -454,6 +476,7 @@ impl FieldFetcher {
                     }
                     None => ValueFetcher::Source { paths: vec![field.clone()], null_value: None, parse: SourceParse::Identity },
                 },
+                Resolved::Runtime(rt) => runtime_fetcher(&rt, pattern.as_deref(), format.as_deref())?,
                 Resolved::Mapped(fm, source_path) => {
                     value_fetcher(fm, mapping, source_path, format.as_deref()).map_err(|e| match e {
                         BuildError::Invalid(message) => fetch_error(&field, pattern.as_deref(), message),
@@ -487,9 +510,29 @@ impl FieldFetcher {
     /// FetchSourcePhase then filters that map (SourceFilter.filterMap,
     /// keys in HashMap order) instead of the bytes.
     pub(crate) fn reads_source(&self) -> bool {
-        self.contexts.iter().any(|(_, f)| matches!(f, ValueFetcher::Source { .. } | ValueFetcher::Vector { .. } | ValueFetcher::RawArray { .. } | ValueFetcher::Nested { .. }))
+        self.contexts.iter().any(|(_, f)| {
+            matches!(
+                f,
+                ValueFetcher::Source { .. }
+                    | ValueFetcher::Vector { .. }
+                    | ValueFetcher::RawArray { .. }
+                    | ValueFetcher::Nested { .. }
+                    | ValueFetcher::Runtime { .. }
+            )
+        })
             || !self.unmapped.wildcards.is_empty()
             || !self.unmapped.concrete.is_empty()
+    }
+
+    /// The runtime fields the fetcher reads (the hit's `runtime` values).
+    pub(crate) fn runtime_fields(&self) -> Vec<&str> {
+        self.contexts
+            .iter()
+            .filter_map(|(_, f)| match f {
+                ValueFetcher::Runtime { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The hit reads its _version doc value.
@@ -527,6 +570,8 @@ impl FieldFetcher {
 enum Resolved<'m> {
     Metadata,
     Mapped(&'m FieldMapping, &'m str),
+    /// a runtime field (AbstractScriptFieldType.valueFetcher)
+    Runtime(std::sync::Arc<crate::runtime_fields::RuntimeFieldType>),
     /// a key of a flattened field (KeyedFlattenedFieldType)
     Keyed,
 }
@@ -677,6 +722,36 @@ fn value_fetcher(
 
 /// DateFormatter.forPattern(format).withLocale(the field's locale): a
 /// requested format, the formatter that prints the values.
+/// AbstractScriptFieldType.valueFetcher: the docValueFormat of the
+/// format asked for (a date's pattern; the numeric types' DecimalFormat
+/// is not served; the other types refuse one).
+fn runtime_fetcher(
+    rt: &crate::runtime_fields::RuntimeFieldType,
+    pattern: Option<&str>,
+    format: Option<&str>,
+) -> Result<ValueFetcher, EsException> {
+    use es_data::mapping::runtime::RuntimeType;
+    let name = rt.name.clone();
+    let date = match (rt.ty, format) {
+        (RuntimeType::Date, None) => Some(rt.formatter.clone()),
+        (RuntimeType::Date, Some(f)) => Some(custom_date_formatter(f, Locale::English).map_err(|e| match e {
+            BuildError::Invalid(m) => fetch_error(&name, pattern, m),
+            BuildError::NotSupported(m) => EsException::not_supported(m),
+        })?),
+        (RuntimeType::Long | RuntimeType::Double, Some(_)) => {
+            return Err(EsException::not_supported(format!(
+                "the [format] option of [fields] on runtime field [{name}] of type [{}] is not supported yet",
+                rt.type_name()
+            )))
+        }
+        (_, Some(_)) => {
+            return Err(fetch_error(&name, pattern, format!("Field [{name}] of type [{}] does not support custom formats", rt.type_name())))
+        }
+        (_, None) => None,
+    };
+    Ok(ValueFetcher::Runtime { name, date })
+}
+
 pub(crate) fn custom_date_formatter(format: &str, locale: Locale) -> Result<DateFormatter, BuildError> {
     DateFormatter::for_pattern_locale(format, locale).map_err(|e| match e {
         FormatError::Invalid(m, _) => BuildError::Invalid(m),
@@ -704,6 +779,37 @@ impl From<es_data::document::DocError> for Bad {
 impl ValueFetcher {
     fn fetch_values(&self, source: &Value, hit: &HitData, ignored: &mut Vec<Value>) -> Result<Vec<Fetched>, EsException> {
         match self {
+            ValueFetcher::Runtime { name, date } => {
+                use crate::runtime_fields::Emitted;
+                let Some((_, values)) = hit.runtime.iter().find(|(n, _)| n == name) else { return Ok(Vec::new()) };
+                Ok(match values.clone() {
+                    Emitted::Strings(mut v) => {
+                        v.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+                        v.into_iter().map(Fetched::Str).collect()
+                    }
+                    Emitted::Longs(mut v) => {
+                        v.sort();
+                        match date {
+                            Some(f) => v
+                                .into_iter()
+                                .map(|m| f.format_millis(m).map(Fetched::Str).map_err(EsException::illegal_argument))
+                                .collect::<Result<_, _>>()?,
+                            None => v.into_iter().map(Fetched::Long).collect(),
+                        }
+                    }
+                    Emitted::Doubles(mut v) => {
+                        v.sort_by(|a, b| a.total_cmp(b));
+                        v.into_iter().map(Fetched::Double).collect()
+                    }
+                    Emitted::Booleans { falses, trues } => std::iter::repeat_n(Fetched::Bool(false), falses as usize)
+                        .chain(std::iter::repeat_n(Fetched::Bool(true), trues as usize))
+                        .collect(),
+                    Emitted::Ips(mut v) => {
+                        v.sort();
+                        v.iter().map(|b| Fetched::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(b)))).collect()
+                    }
+                })
+            }
             ValueFetcher::Source { paths, null_value, parse } => {
                 let mut values = Vec::new();
                 for path in paths {
@@ -1085,6 +1191,11 @@ fn object_to_long(v: &Value, coerce: bool) -> Result<i64, Bad> {
     numbers_to_long(&java_to_string(v), coerce).ok_or(Bad::Ignore)
 }
 
+/// NumberType.objectToLong(v, true), None where it throws.
+pub(crate) fn object_to_long_coerced(v: &Value) -> Option<i64> {
+    object_to_long(v, true).ok()
+}
+
 /// Numbers.toLong(text, coerce): Long.parseLong, else the BigDecimal of
 /// the text, truncated (coerce) or required to be integral, within the
 /// long range; None where it throws.
@@ -1415,7 +1526,7 @@ impl UnmappedFetcher {
 }
 
 /// XContentMapValues.extractRawValues: the scalar values at a dotted path.
-fn extract_raw_values(path: &str, map: &Value) -> Vec<Value> {
+pub(crate) fn extract_raw_values(path: &str, map: &Value) -> Vec<Value> {
     fn from_map(out: &mut Vec<Value>, part: &Value, elements: &[&str], index: usize) {
         let Value::Map(m) = part else { return };
         if index == elements.len() {

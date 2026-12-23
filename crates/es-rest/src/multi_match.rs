@@ -485,7 +485,18 @@ pub(crate) fn resolve_mapping_fields(
         }
     }
     check_for_too_many_fields(resolved.boosts.len(), None)?;
-    Ok(resolved.entries())
+    let entries = resolved.entries();
+    refuse_runtime_fields(query, types, &entries)?;
+    Ok(entries)
+}
+
+/// A runtime field among a query's resolved fields: the multi-field
+/// queries do not serve them yet.
+fn refuse_runtime_fields(query: &str, types: &FieldTypes, fields: &[(String, f32)]) -> Result<(), DslError> {
+    match fields.iter().find(|(f, _)| matches!(types.kind(f), FieldKind::Runtime(_))) {
+        Some((f, _)) => Err(crate::runtime_fields::not_supported(&format!("a [{query}] query"), f)),
+        None => Ok(()),
+    }
 }
 
 /// QueryParserHelper.resolveMappingField of one field or pattern: its
@@ -501,7 +512,9 @@ pub(crate) fn resolve_one_mapping_field(
     suffix: Option<&str>,
     in_index: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<(String, f32)>, DslError> {
-    Ok(resolve_mapping_field(query, types, pattern, weight, accept_all_types, accept_metadata_field, suffix, in_index)?.entries())
+    let entries = resolve_mapping_field(query, types, pattern, weight, accept_all_types, accept_metadata_field, suffix, in_index)?.entries();
+    refuse_runtime_fields(query, types, &entries)?;
+    Ok(entries)
 }
 
 /// QueryParserHelper.resolveMappingField: the fields a name or pattern

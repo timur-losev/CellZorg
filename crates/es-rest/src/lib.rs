@@ -51,6 +51,7 @@ pub(crate) mod blended_term_query;
 pub(crate) mod combined_fields;
 pub(crate) mod query_string;
 pub(crate) mod reanalyzing;
+pub mod runtime_fields;
 pub(crate) mod script_score;
 pub(crate) mod distance_feature;
 pub(crate) mod geo_query;

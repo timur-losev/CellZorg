@@ -29,7 +29,7 @@ pub(crate) enum ScriptType {
 }
 
 /// A parsed script.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Script {
     pub(crate) script_type: ScriptType,
     /// None for a stored script

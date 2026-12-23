@@ -754,6 +754,11 @@ fn fuzzy_field_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTy
         }
         FieldKind::FlattenedKeyed => return Err(crate::flattened_query::unsupported_on_keyed("fuzzy")),
         FieldKind::Unmapped => return Ok(Query::MatchNone),
+        // StringScriptFieldFuzzyQuery; AbstractScriptFieldType's refusal
+        FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) => {
+            return Err(crate::runtime_fields::not_supported("a fuzzy query", field));
+        }
+        FieldKind::Runtime(_) => return Err(crate::runtime_fields::not_on_runtime("fuzzy", "keyword and text", field, types)),
         k => {
             let type_name = match k {
                 FieldKind::Id => "_id",

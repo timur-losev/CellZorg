@@ -512,32 +512,11 @@ pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound, points: 
             }
             Ok(if points { Query::IntRange { field: field.into(), lo: l, hi: u } } else { dv_range(field, l as i64, u as i64) })
         }
-        NumberType::Long => {
-            // longRangeQuery
-            let mut l = i64::MIN;
-            let mut u = i64::MAX;
-            if let Some((v, inclusive)) = from {
-                l = v.to_long()?;
-                let decimal = v.has_decimal_part()?;
-                if (!decimal && !inclusive) || (decimal && v.signum()? > 0.0) {
-                    if l == i64::MAX {
-                        return Ok(Query::MatchNone);
-                    }
-                    l += 1;
-                }
-            }
-            if let Some((v, inclusive)) = to {
-                u = v.to_long()?;
-                let decimal = v.has_decimal_part()?;
-                if (!decimal && !inclusive) || (decimal && v.signum()? < 0.0) {
-                    if u == i64::MIN {
-                        return Ok(Query::MatchNone);
-                    }
-                    u -= 1;
-                }
-            }
-            Ok(if points { Query::LongRange { field: field.into(), lo: l, hi: u } } else { dv_range(field, l, u) })
-        }
+        NumberType::Long => Ok(match long_bounds(from, to)? {
+            None => Query::MatchNone,
+            Some((l, u)) if points => Query::LongRange { field: field.into(), lo: l, hi: u },
+            Some((l, u)) => dv_range(field, l, u),
+        }),
         NumberType::HalfFloat => {
             let mut l = f32::NEG_INFINITY;
             let mut u = f32::INFINITY;
@@ -583,27 +562,90 @@ pub fn range_query(ty: NumberType, field: &str, from: Bound, to: Bound, points: 
             Ok(point_range(field, encode_float(l), encode_float(u)))
         }
         NumberType::Double => {
-            // doubleRangeQuery
-            let mut l = f64::NEG_INFINITY;
-            let mut u = f64::INFINITY;
-            if let Some((v, inclusive)) = from {
-                l = v.to_double()?;
-                if !inclusive {
-                    l = double_next_up(l);
-                }
-            }
-            if let Some((v, inclusive)) = to {
-                u = v.to_double()?;
-                if !inclusive {
-                    u = double_next_down(u);
-                }
-            }
+            let (l, u) = double_bounds(from, to)?;
             if !points {
                 return Ok(dv_range(field, double_to_sortable_long(l), double_to_sortable_long(u)));
             }
             Ok(point_range(field, encode_double(l), encode_double(u)))
         }
     }
+}
+
+/// NumberType.longRangeQuery's bounds: inclusive [l, u], None when the
+/// range is empty (a bound past the type's end).
+fn long_bounds(from: Option<(JavaObject, bool)>, to: Option<(JavaObject, bool)>) -> Result<Option<(i64, i64)>, DslError> {
+    let mut l = i64::MIN;
+    let mut u = i64::MAX;
+    if let Some((v, inclusive)) = from {
+        l = v.to_long()?;
+        let decimal = v.has_decimal_part()?;
+        if (!decimal && !inclusive) || (decimal && v.signum()? > 0.0) {
+            if l == i64::MAX {
+                return Ok(None);
+            }
+            l += 1;
+        }
+    }
+    if let Some((v, inclusive)) = to {
+        u = v.to_long()?;
+        let decimal = v.has_decimal_part()?;
+        if (!decimal && !inclusive) || (decimal && v.signum()? < 0.0) {
+            if u == i64::MIN {
+                return Ok(None);
+            }
+            u -= 1;
+        }
+    }
+    Ok(Some((l, u)))
+}
+
+/// NumberType.doubleRangeQuery's bounds: inclusive [l, u].
+fn double_bounds(from: Option<(JavaObject, bool)>, to: Option<(JavaObject, bool)>) -> Result<(f64, f64), DslError> {
+    let mut l = f64::NEG_INFINITY;
+    let mut u = f64::INFINITY;
+    if let Some((v, inclusive)) = from {
+        l = v.to_double()?;
+        if !inclusive {
+            l = double_next_up(l);
+        }
+    }
+    if let Some((v, inclusive)) = to {
+        u = v.to_double()?;
+        if !inclusive {
+            u = double_next_down(u);
+        }
+    }
+    Ok((l, u))
+}
+
+/// longRangeQuery over request values: inclusive bounds, None for an
+/// empty range.
+pub(crate) fn long_range_bounds(from: Bound, to: Bound) -> Result<Option<(i64, i64)>, DslError> {
+    let from = from.map(|(v, inclusive)| JavaObject::of(v).map(|o| (o, inclusive))).transpose()?;
+    let to = to.map(|(v, inclusive)| JavaObject::of(v).map(|o| (o, inclusive))).transpose()?;
+    long_bounds(from, to)
+}
+
+/// doubleRangeQuery over request values: inclusive bounds.
+pub(crate) fn double_range_bounds(from: Bound, to: Bound) -> Result<(f64, f64), DslError> {
+    let from = from.map(|(v, inclusive)| JavaObject::of(v).map(|o| (o, inclusive))).transpose()?;
+    let to = to.map(|(v, inclusive)| JavaObject::of(v).map(|o| (o, inclusive))).transpose()?;
+    double_bounds(from, to)
+}
+
+/// NumberType.objectToLong(value, true), after hasDecimalPart: None for
+/// a value with a decimal part.
+pub(crate) fn whole_long(v: &Value) -> Result<Option<i64>, DslError> {
+    let o = JavaObject::of(v)?;
+    if o.has_decimal_part()? {
+        return Ok(None);
+    }
+    o.to_long().map(Some)
+}
+
+/// NumberType.objectToDouble
+pub(crate) fn object_to_double(v: &Value) -> Result<f64, DslError> {
+    JavaObject::of(v)?.to_double()
 }
 
 #[cfg(test)]

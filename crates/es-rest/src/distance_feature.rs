@@ -203,6 +203,10 @@ fn to_query(field: &str, origin: &Origin, pivot: &str, types: &FieldTypes) -> Re
                 Ok(script_query(field, Kind::Geo { lat: point.lat, lon: point.lon, pivot }))
             }
         }
+        // DateScriptFieldType.distanceFeatureQuery
+        (FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Date), _) => {
+            Err(crate::runtime_fields::not_supported("a distance_feature query", field))
+        }
         (_, Some(f)) => Err(illegal_type(f.type_name)),
         (FieldKind::Id, None) => Err(illegal_type("_id")),
         (_, None) if types.is_metadata(field) => Err(illegal_type(field)),

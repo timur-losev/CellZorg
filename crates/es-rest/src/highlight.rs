@@ -177,6 +177,17 @@ pub(crate) struct HighlightRequest {
     fields: Vec<FieldRequest>,
 }
 
+impl HighlightRequest {
+    /// The fields and field patterns the section highlights, and their
+    /// matched fields.
+    pub(crate) fn field_patterns(&self) -> Vec<&str> {
+        self.fields
+            .iter()
+            .flat_map(|f| std::iter::once(f.name.as_str()).chain(f.matched_fields.iter().flatten().map(String::as_str)))
+            .collect()
+    }
+}
+
 /// A failure of the parse, where the parser stood.
 struct Fail {
     loc: (usize, usize),

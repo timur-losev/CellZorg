@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/IndexService.java (parseRuntimeMappings: the request's runtime
+//     fields over the index's)
 //   rest/action/search/{RestSearchAction,RestCountAction}.java
 //   action/search/TransportSearchAction.java (executeSearch, buildIndexAliasFilter,
 //     shouldPreFilterSearchShards, buildPerIndexOriginalIndices: READ blocks,
@@ -149,6 +151,7 @@ const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
 
 const SEARCH_BODY_KEYS: &[&str] = &[
     "query",
+    "runtime_mappings",
     "slice",
     "pit",
     "size",
@@ -446,6 +449,7 @@ impl Target<'_> {
         stored_fields: Option<&StoredFieldsContext>,
         docvalue_fields: Option<&[FieldAndFormat]>,
         script_fields: bool,
+        kinds: &Kinds,
     ) -> Result<FetchPlan, EsException> {
         // FetchContext.buildFetchSourceContext: stored fields or script
         // fields asked for leave the source out unless `_source` is given
@@ -498,6 +502,7 @@ impl Target<'_> {
                     source_enabled: true,
                     source_refused: false,
                     fields: None,
+                    runtime: Vec::new(),
                     synthetic: None,
                     doc_fields: None,
                     script_fields: Vec::new(),
@@ -520,9 +525,16 @@ impl Target<'_> {
         });
         let source_phase = SourcePhase::new(adjusted.as_ref().or(fetch));
         let fields = match fields {
-            Some(f) if !f.is_empty() => Some(FieldFetcher::create(&mapping, &self.name, f)?),
+            Some(f) if !f.is_empty() => Some(FieldFetcher::create(&mapping, &self.name, f, &kinds.runtime)?),
             _ => None,
         };
+        // the runtime fields the fields option reads, their scripts
+        // compiled for the shard
+        let mut runtime = Vec::new();
+        for name in fields.as_ref().map(FieldFetcher::runtime_fields).unwrap_or_default() {
+            let compiled = crate::runtime_fields::Compiled::new(kinds.runtime[name].clone(), kinds).map_err(dsl_exception)?;
+            runtime.push((name.to_string(), Arc::new(compiled)));
+        }
         // a COLUMNAR_STORED source is read by the synthetic loader too
         // (MappingLookup.newSourceLoader)
         let synthetic = match mapping.source.mode.rebuilt() {
@@ -541,6 +553,7 @@ impl Target<'_> {
             source_enabled,
             source_refused,
             fields,
+            runtime,
             synthetic,
             doc_fields,
             script_fields: Vec::new(),
@@ -613,7 +626,8 @@ impl Target<'_> {
             let count = crate::fetch_doc_fields::resolve_doc_values(&mapping, fields).len();
             crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
         }
-        let fetch = self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref(), false)?;
+        let fetch =
+            self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref(), false, kinds)?;
         // FetchVersionPhase on the nested docs (their own _version doc values)
         let fetch = FetchPlan { version: o.version, ..fetch };
         let id = *next_id;
@@ -639,19 +653,12 @@ impl Target<'_> {
     fn kinds(&self) -> Result<Kinds, EsException> {
         match &self.source {
             Resolved::Managed(svc) => {
-                // runtime fields are not evaluated yet: a request over an
-                // index that has them is refused, rather than run as if
-                // they were unmapped
-                if !svc.mapping().runtime.is_empty() {
-                    return Err(EsException::not_supported(format!(
-                        "searching index [{}], which has runtime fields in its mapping, is not supported yet",
-                        self.name
-                    )));
-                }
                 let analysis = svc.mapping().analysis.clone();
                 let mut kinds: Kinds =
                     svc.mapping_source().as_ref().map(|m| dsl::kinds_from_mapping_with(m, &analysis)).unwrap_or_default();
                 dsl::index_flags_from(&mut kinds, &svc.mapping());
+                // the mapping's runtime fields over its mapped ones
+                crate::runtime_fields::install(&mut kinds, &svc.mapping().runtime)?;
                 kinds.index_name = self.name.clone();
                 kinds.index_uuid = svc.uuid().to_string();
                 let get = |k: &str| svc.setting_text(k);
@@ -1314,9 +1321,22 @@ impl ShardRequest {
     /// (also a filter of every knn search).
     fn translate(&self, project: Option<&Project>, target: &Target) -> Result<Translated, EsException> {
         let mut kinds = target.kinds()?;
+        // SearchExecutionContext's runtime mappings: the request's
+        if let Some(Value::Object(runtime)) = self.body_json().as_ref().and_then(|b| b.get("runtime_mappings")) {
+            match &target.source {
+                Resolved::Managed(svc) => crate::runtime_fields::apply_request(&mut kinds, &svc.mapping(), runtime)?,
+                Resolved::Static(_) => {
+                    return Err(EsException::not_supported(format!(
+                        "[runtime_mappings] on read-only index [{}] is not supported yet",
+                        target.name
+                    )))
+                }
+            }
+        }
         kinds.now_millis = Some(self.now_millis);
         let types = dsl::FieldTypes::Mapping(&kinds);
         let parsed = self.parse(&types).map_err(|e| shard_exception_of(e, target))?;
+        refuse_runtime_uses(&kinds, &parsed, self.body_json().as_ref())?;
         let alias_filter = match (project, &target.filtering) {
             (Some(project), Some(aliases)) => crate::aliases::alias_filter(project, &target.name, aliases, &types)?,
             _ => None,
@@ -2877,6 +2897,7 @@ impl Node {
                         stored_fields.as_ref(),
                         docvalue_fields.as_deref(),
                         !tr(t).script_fields.is_empty(),
+                        &tr(t).kinds,
                     )
                     .map(|p| {
                         let script_fields = tr(t).script_fields.clone();
@@ -3390,6 +3411,8 @@ struct FetchPlan {
     source_refused: bool,
     /// the `fields` option's fetcher (none when not given or empty)
     fields: Option<FieldFetcher>,
+    /// the runtime fields it reads
+    runtime: Vec<(String, Arc<crate::runtime_fields::Compiled>)>,
     /// the index's synthetic source loader (SourceLoader.Synthetic), when
     /// its source is synthetic
     synthetic: Option<SyntheticSource>,
@@ -3951,6 +3974,69 @@ fn script_object(v: &painless::Value) -> Result<crate::update::Value, EsExceptio
     })
 }
 
+/// The uses of a runtime field this node does not serve yet (sorting,
+/// collapsing, highlighting, suggesting, doc value fields), refused.
+fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> Result<(), EsException> {
+    if kinds.runtime.is_empty() {
+        return Ok(());
+    }
+    let refuse = |what: &str, field: &str| EsException::not_supported(format!("{what} on runtime field [{field}] is not supported yet"));
+    let matching = |pattern: &str| kinds.runtime.keys().find(|n| es_data::glob::glob_match(pattern, n)).cloned();
+    for s in &parsed.sort {
+        if let sort::SortSpec::Field(f) = s {
+            if kinds.runtime.contains_key(&f.field) {
+                return Err(refuse("sorting", &f.field));
+            }
+        }
+    }
+    if let Some(field) = parsed.collapse.as_ref().and_then(|c| c.field.as_ref()) {
+        if kinds.runtime.contains_key(field) {
+            return Err(refuse("collapsing", field));
+        }
+    }
+    if let Some(h) = &parsed.highlight {
+        if let Some(field) = h.field_patterns().into_iter().find_map(matching) {
+            return Err(refuse("highlighting", &field));
+        }
+    }
+    if let Some(s) = &parsed.suggest {
+        if let Some(field) = s.fields().into_iter().find(|f| kinds.runtime.contains_key(*f)) {
+            return Err(refuse("suggesting", field));
+        }
+    }
+    if let Some(Value::Array(items)) = body.and_then(|b| b.get("docvalue_fields")) {
+        for item in items {
+            let pattern = match item {
+                Value::String(s) => Some(s.as_str()),
+                Value::Object(o) => o.get("field").and_then(Value::as_str),
+                _ => None,
+            };
+            if let Some(field) = pattern.and_then(matching) {
+                return Err(refuse("docvalue_fields", &field));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The values of the runtime fields a hit's fields fetch reads.
+fn runtime_values(
+    plan: &FetchPlan,
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    doc: i32,
+    source: &JavaValue,
+) -> Result<Vec<(String, crate::runtime_fields::Emitted)>, EsException> {
+    plan.runtime
+        .iter()
+        .map(|(name, compiled)| {
+            compiled.leaf(seg).values_with_source(doc, Some(source)).map(|v| (name.clone(), v)).map_err(|e| match e.downcast::<EsException>() {
+                Ok(x) => *x,
+                Err(e) => internal(e),
+            })
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fetch_hit(
     reader: &mut IndexReader,
@@ -4069,7 +4155,15 @@ fn fetch_hit(
                     ords[local].first().map(|&o| terms[o as usize].as_slice())
                 })
             };
-            let hit = HitData { id: &id, ignored: &ignored, version, tsid: ts_value(0), routing_hash: ts_value(1) };
+            let runtime = runtime_values(plan, &leaf.seg, local as i32, &map)?;
+            let hit = HitData {
+                id: &id,
+                ignored: &ignored,
+                version,
+                tsid: ts_value(0),
+                routing_hash: ts_value(1),
+                runtime: &runtime,
+            };
             fetcher.fetch(&map, &hit)?
         }
         None => Vec::new(),
@@ -4086,7 +4180,7 @@ fn fetch_hit(
             }
             None => JavaValue::Map(JMap { entries: Vec::new(), hashed: false }),
         };
-        let hit = HitData { id: &id, ignored: &ignored, version: None, tsid: None, routing_hash: None };
+        let hit = HitData { id: &id, ignored: &ignored, version: None, tsid: None, routing_hash: None, runtime: &[] };
         let mut input =
             crate::highlight::HitInput { reader, leaf: leaf_idx, doc: local as i32, source: &map, hit: &hit };
         highlighter.render(&mut input, query, cache, &mut one)?;
@@ -4332,7 +4426,10 @@ fn fetch_nested_hit(
         Some(fetcher) => {
             let map = wrapped.clone().unwrap_or_else(empty);
             let version = fetch.versions.as_ref().and_then(|v| v[doc].first().copied());
-            let hit = HitData { id: parent.id, ignored: &[], version, tsid: None, routing_hash: None };
+            if !plan.fetch.runtime.is_empty() {
+                return Err(EsException::not_supported("fetching runtime fields in nested inner hits is not supported yet"));
+            }
+            let hit = HitData { id: parent.id, ignored: &[], version, tsid: None, routing_hash: None, runtime: &[] };
             fetcher.fetch(&map, &hit)?
         }
         None => Vec::new(),
@@ -4610,6 +4707,10 @@ fn parse_request(
                     crate::pit::parse_pit(node)?;
                     pit_given = true;
                 }
+                // SearchSourceBuilder.runtimeMappings: an object (a value
+                // token is an unknown key, refused above), parsed against
+                // each index's mapping (translate)
+                "runtime_mappings" => {}
                 "size" | "from" => {
                     // XContentParser.intValue of a value token (any other
                     // token is a key the builder does not know for it)

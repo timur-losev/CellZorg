@@ -343,6 +343,22 @@ pub(super) fn parse_section(node: &Map<String, Value>, pending: &mut Pending) ->
     Ok(section)
 }
 
+/// RuntimeField.parseRuntimeFields over a search request's
+/// runtime_mappings (`new HashMap<>(map)`, removal not supported: a null
+/// fails).
+pub(super) fn parse_request_section(
+    node: &Map<String, Value>,
+    pending: &mut Pending,
+) -> Result<BTreeMap<String, RuntimeField>, MappingError> {
+    let mut fields = BTreeMap::new();
+    for (name, value) in copied_order(node) {
+        if let Some(field) = parse_field(name, value, None, pending)? {
+            fields.insert(name.clone(), field);
+        }
+    }
+    Ok(fields)
+}
+
 /// One field of a runtime section; `parent` is the composite field whose
 /// sub-fields are parsed (removal is not supported there). None: a type
 /// this port does not support (recorded).

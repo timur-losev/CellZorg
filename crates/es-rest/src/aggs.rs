@@ -1090,6 +1090,9 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         return Err(e);
     }
     let kind = types.kind(&spec.field);
+    if let FieldKind::Runtime(_) = kind {
+        return Err(crate::runtime_fields::not_supported("an aggregation", &spec.field));
+    }
     // ValuesSourceConfig.resolve: the field type's fielddataBuilder
     // (TsidExtractingIdFieldMapper's in a time_series index, else
     // IdFieldMapper's, behind indices.id_field_data.enabled, which is off)

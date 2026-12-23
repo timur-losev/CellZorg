@@ -195,6 +195,9 @@ pub enum FieldKind {
     /// the range field types (RangeFieldType, range_query.rs) and a
     /// date_range's formatter (the default one for the other types)
     Range(es_data::range::RangeType, &'static es_data::date::DateFormatter),
+    /// a runtime field (AbstractScriptFieldType) of the mapping or the
+    /// request: its values computed per document (runtime_fields.rs)
+    Runtime(es_data::mapping::runtime::RuntimeType),
     Unmapped,
     Unsupported,
 }
@@ -339,6 +342,11 @@ pub struct FieldMap {
     /// IndexSettings.sequenceNumbersDisabled: _seq_no is
     /// SeqNoFieldMapper.UNSEARCHABLE
     pub seq_no_disabled: bool,
+    /// the index's runtime fields, the request's runtime_mappings over
+    /// them (MappingLookup's runtime field types)
+    pub runtime: std::collections::BTreeMap<String, Arc<crate::runtime_fields::RuntimeFieldType>>,
+    /// SourceFieldMapper.isStored: a runtime field reads the stored source
+    pub source_stored: bool,
     /// SearchExecutionContext.defaultFields in a strictly columnar index:
     /// the all-fields wildcard index.query.default_field expanded to the
     /// fields with terms or points
@@ -687,6 +695,9 @@ impl FieldTypes<'_> {
             return Ok(keyed.exists());
         }
         let mapped = m.get(field).expect("a matching field name");
+        if let FieldKind::Runtime(_) = mapped.kind {
+            return crate::runtime_fields::exists_query(field, self);
+        }
         Ok(match mapped.exists {
             ExistsVia::FieldExists => Query::FieldExists { field: field.into() },
             ExistsVia::FieldNames => Query::Term { field: "_field_names".into(), term: field.as_bytes().to_vec() },
@@ -854,6 +865,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
     fields.columnar_id = mapping.columnar_id();
     fields.routing_doc_values = mapping.routing_doc_values();
     fields.seq_no_disabled = mapping.seq_no_disabled;
+    fields.source_stored = mapping.source_stored();
     // SearchExecutionContext.defaultFields: the field mappers (no metadata
     // ones) whose index type has a dense index (terms or points)
     let indexed: Vec<String> = fields
@@ -1868,6 +1880,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                             .map_err(|m| to_query_failure(err("illegal_argument_exception", m)))
                     })?
                 }
+                FieldKind::Runtime(_) => crate::runtime_fields::terms_query(field, arr, types).map_err(to_query_failure)?,
                 k => return Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
             };
             named(cx, "terms", name, Query::boosted(q, boost))
@@ -2040,6 +2053,10 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     return Err(to_query_failure(no_range_queries(field, types).expect("a failure")))
                 }
                 FieldKind::Unsupported if types.seq_no_on_coordinator(field) => Query::MatchNone,
+                FieldKind::Runtime(_) => {
+                    let bounds = range_bounds(o);
+                    crate::runtime_fields::range_query(field, bounds.from, bounds.to, forced.as_ref(), types).map_err(to_query_failure)?
+                }
                 k => return Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
             };
             named(cx, "range", name, Query::boosted(q, boost))
@@ -2666,6 +2683,7 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             let indexed = types.mapped(field).is_some_and(|m| m.indexed);
             crate::range_query::term_query(field, rt, indexed, formatter, value)
         }
+        FieldKind::Runtime(_) => crate::runtime_fields::term_query(field, value, false, types).map_err(to_query_failure),
         FieldKind::Unmapped => Ok(Query::MatchNone),
         FieldKind::Unsupported if types.unsearchable(field).is_some() => {
             Err(to_query_failure(types.unsearchable(field).expect("a failure")))
@@ -2835,7 +2853,7 @@ fn range_format(o: &serde_json::Map<String, Value>) -> Result<Option<es_data::da
 
 /// DateFieldType.resolveDateMathParser: the range's forced parser, else
 /// epoch_millis when a bound is a number, else the field's.
-fn date_math_parser<'f>(
+pub(crate) fn date_math_parser<'f>(
     field: &'f es_data::date::DateFormatter,
     forced: Option<&'f es_data::date::DateFormatter>,
     has_number: bool,
@@ -2850,7 +2868,7 @@ fn date_math_parser<'f>(
 /// DateFieldType.parseToLong of a bound: its text (BytesRefs.toString, a
 /// number in Java's notation) through the date math parser, in the
 /// field's resolution.
-fn date_bound(
+pub(crate) fn date_bound(
     v: &Value,
     round_up: bool,
     parser: &es_data::date::DateFormatter,
@@ -2992,6 +3010,7 @@ pub(crate) fn text_range_query(
         }
         FieldKind::Id => Err(err("illegal_argument_exception", "Field [_id] of type [_id] does not support range queries")),
         FieldKind::Unsupported if no_range_queries(field, types).is_some() => Err(no_range_queries(field, types).expect("a failure")),
+        FieldKind::Runtime(_) => crate::runtime_fields::range_query(field, bounds.from, bounds.to, None, types),
         k => Err(unsupported(format!("[query_string] ranges on {k:?} fields are not supported yet"))),
     }
 }

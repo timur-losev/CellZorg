@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/mapper/{AbstractScriptFieldType,KeywordScriptFieldType}.java
+//     (prefixQuery, wildcardQuery, regexpQuery and their refusals)
 //   index/query/{PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder,RegexpFlag,
 //     TermQueryBuilder}.java (fromXContent, doIndexMetadataRewrite, doToQuery)
 //   index/query/support/QueryParsers.java (parseRewriteMethod)
@@ -349,6 +351,15 @@ fn multi_term_lookup(kind: MultiTerm, field: &str, types: &FieldTypes) -> Result
     let q = kind.name();
     match types.kind(field) {
         FieldKind::Keyword | FieldKind::Text => field_lookup(field, types),
+        // AbstractScriptFieldType's refusal; a keyword runtime field's
+        // queries are built by to_query alone
+        FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) => {
+            Err(crate::runtime_fields::not_supported(&format!("a [{q}] query from this query"), field))
+        }
+        FieldKind::Runtime(_) => Err(match kind {
+            MultiTerm::Regexp => crate::runtime_fields::not_on_runtime("regexp", "keyword and text", field, types),
+            _ => crate::runtime_fields::not_on_runtime(q, "keyword, text and wildcard", field, types),
+        }),
         field_kind => {
             // IdFieldMapper's AbstractIdFieldType keeps MappedFieldType's
             // defaults too
@@ -391,6 +402,9 @@ pub(crate) fn field_prefix_query_with(field: &str, value: &str, method: RewriteM
             return Err(unsupported("a prefix query under a scoring rewrite on a key of a flattened field is not supported yet"));
         }
         return Ok(q);
+    }
+    if types.kind(field) == FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) {
+        return crate::runtime_fields::prefix_query(field, value, false, types);
     }
     let lookup = multi_term_lookup(MultiTerm::Prefix, field, types)?;
     let value = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
@@ -529,6 +543,9 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
         return keyed_query(p, keyed, types);
     }
     let unmapped = types.kind(field) == FieldKind::Unmapped;
+    if let FieldKind::Runtime(ty) = types.kind(field) {
+        return runtime_query(p, field, ty, types);
+    }
     match p.kind {
         MultiTerm::Prefix => {
             if unmapped {
@@ -590,6 +607,51 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
                 None => Query::MatchNone,
                 Some(lookup) => from_values(field, types, automaton_query(field, lookup, automaton, false, method)),
             })
+        }
+    }
+}
+
+/// KeywordScriptFieldType's prefix, wildcard and regexp queries
+/// (StringScriptFieldPrefixQuery, StringScriptFieldWildcardQuery,
+/// StringScriptFieldRegexpQuery); the other runtime types refuse them.
+fn runtime_query(p: &Parsed, field: &str, ty: es_data::mapping::runtime::RuntimeType, types: &FieldTypes) -> Result<Query, DslError> {
+    use crate::runtime_fields::{automaton_query as runtime_automaton, not_on_runtime, prefix_query};
+    if p.kind != MultiTerm::Wildcard {
+        check_length(p.kind, &p.value, types)?;
+    }
+    method_of(p)?;
+    if ty != es_data::mapping::runtime::RuntimeType::Keyword {
+        return Err(match p.kind {
+            MultiTerm::Regexp => not_on_runtime("regexp", "keyword and text", field, types),
+            _ => not_on_runtime(p.kind.name(), "keyword, text and wildcard", field, types),
+        });
+    }
+    match p.kind {
+        MultiTerm::Prefix => prefix_query(field, &p.value, p.case_insensitive, types),
+        MultiTerm::Wildcard => {
+            // AutomatonQueries.toWildcardByteRunAutomaton
+            let automaton = if p.case_insensitive {
+                ops::wildcard_nfa(&p.value, ops::make_case_insensitive_char)
+                    .and_then(|nfa| ops::determinize(nfa, DEFAULT_DETERMINIZE_WORK_LIMIT))
+            } else {
+                ops::wildcard_automaton(&p.value, DEFAULT_DETERMINIZE_WORK_LIMIT)
+            };
+            let automaton = automaton.map_err(automaton_error)?;
+            runtime_automaton(field, automaton, "StringScriptFieldWildcardQuery", p.value.clone(), types)
+        }
+        MultiTerm::Regexp => {
+            if p.case_insensitive {
+                // KeywordScriptFieldType.regexpQuery: matchFlags is
+                // RegExp.ASCII_CASE_INSENSITIVE
+                return Err(crate::dsl::to_query_failure(err(
+                    "illegal_argument_exception",
+                    format!("Match flags not yet implemented [{}]", regexp::CASE_INSENSITIVE),
+                )));
+            }
+            let syntax_flags = p.flags & (regexp::ALL | (p.flags & regexp::DEPRECATED_COMPLEMENT));
+            let automaton = regexp::regexp_automaton(&collapse_consecutive_quantifiers(&p.value), syntax_flags, 0, p.max_determinized_states)
+                .map_err(automaton_error)?;
+            runtime_automaton(field, automaton, "StringScriptFieldRegexpQuery", format!("/{}/", p.value), types)
         }
     }
 }
@@ -748,6 +810,15 @@ pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &Fi
             }
             Ok(case_insensitive_term(field, &text))
         }
+        // KeywordScriptFieldType.termQueryCaseInsensitive; the other
+        // runtime types keep MappedFieldType's refusal
+        FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) => {
+            crate::runtime_fields::term_query(field, value, true, types).map_err(crate::dsl::to_query_failure)
+        }
+        FieldKind::Runtime(ty) => Err(err(
+            "query_shard_exception",
+            format!("[{field}] field which is of type [{}], does not support case insensitive term queries", ty.name()),
+        )),
         _ => {
             let mapped = types.mapped(field);
             match mapped.map(|m| (m.type_name, m.indexed)) {
