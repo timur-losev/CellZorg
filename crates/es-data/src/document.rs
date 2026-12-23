@@ -4030,7 +4030,13 @@ fn parse_geo_point(
                 _ => None,
             };
             let x = number(0).expect("a number first");
-            let Some(y) = number(1) else {
+            // parser.doubleValue() of the next token: a string's text
+            // through Double.parseDouble (the parser's coercion)
+            let coerced = match items.get(1).map(|n| &n.val) {
+                Some(JVal::Str(s)) => java_parse_double(s).ok(),
+                _ => None,
+            };
+            let Some(y) = number(1).or(coerced) else {
                 return Err(DocError::new(
                     "feature_not_supported",
                     format!("a [geo_point] array whose second value is not a number is not supported yet [{}]", node.location()),
@@ -6863,6 +6869,17 @@ mod tests {
             Some((_, _, InvertValue::Failing(e))) if e == "Contexts are mandatory in context enabled completion field [s]")));
         let e = parse_document(&m, "3", br#"{"s": {"input": "x", "contexts": {"x": "a"}}}"#, &SEQ).unwrap_err();
         assert_eq!(e.reason, "[1:35] failed to parse: Unknown context name [x], must be one of [c, t]");
+    }
+
+    #[test]
+    fn geo_point_array_coerces_a_string_latitude() {
+        use core_codec_lucene::geo_encoding as enc;
+        let m = mapping(json!({"properties": {"g": {"type": "geo_point"}}}));
+        let fields = parse_document(&m, "1", br#"{"g": [9.5, "20.25"]}"#, &SEQ).unwrap().fields;
+        let (la, lo) = (enc::encode_latitude(20.25).unwrap(), enc::encode_longitude(9.5).unwrap());
+        let g: Vec<_> = fields.iter().filter(|f| f.name == "g").collect();
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].point.as_deref(), Some(&enc::lat_lon_point(la, lo)[..]));
     }
 
     #[test]
