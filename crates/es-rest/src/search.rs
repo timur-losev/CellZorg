@@ -402,6 +402,24 @@ impl Target<'_> {
                 let mut reader = IndexReader::open(dir, Some("__soft_deletes")).map_err(internal)?;
                 reader.set_postings_resolver(es_codec::synthetic_id::postings_resolver);
                 reader.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
+                // the ReadOnlyEngine's leaf sorter (a time-based index's);
+                // where it is not known, only a reader its sort would leave
+                // in segment order is served
+                let sort = es_index::merge_policy::timeseries_leaf_key;
+                match &e.time_based {
+                    Ok(true) => reader.sort_leaves(sort).map_err(internal)?,
+                    Ok(false) => {}
+                    Err(why) => {
+                        let keys = reader.leaves.iter().map(|l| sort(&l.seg)).collect::<Result<Vec<_>, _>>().map_err(internal)?;
+                        if keys.windows(2).any(|w| w[0] > w[1]) {
+                            return Err(EsException::not_supported(format!(
+                                "searching read-only index [{}], whose segments a time-based index would order by @timestamp, \
+                                 is not supported yet: whether it is time-based is not known ({why})",
+                                self.name
+                            )));
+                        }
+                    }
+                }
                 Ok(reader)
             }
         }

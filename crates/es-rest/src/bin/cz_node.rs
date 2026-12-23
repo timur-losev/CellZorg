@@ -74,6 +74,7 @@ fn main() {
                     routing: Ok(es_index::routing::IndexRouting::for_new_index(1)),
                     uuid: "_na_".to_string(),
                     blocks: Vec::new(),
+                    time_based: Err("it is served from a directory without a mapping".to_string()),
                 },
             );
         }

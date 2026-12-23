@@ -12,6 +12,8 @@
 //   server/src/main/java/org/elasticsearch/index/shard/IndexShard.java
 //     (newEngineConfig: isTimeBasedIndex)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (getTimestampFieldType)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStream.java
+//     (TIMESERIES_LEAF_READERS_SORTER)
 //
 // The merge policy an Elasticsearch shard's IndexWriter runs with:
 // ShuffleForcedMergePolicy(PruningMergePolicy(SoftDeletesRetentionMergePolicy(
@@ -67,10 +69,29 @@ const SHUFFLE_MERGE_KEY: &str = "es.shuffle_merge";
 const ID_FIELD: &str = "_id";
 
 /// IndexShard's isTimeBasedIndex: MappingLookup.getTimestampFieldType is
-/// set, i.e. `@timestamp` is a date field with points (indexed) or a doc
-/// values skipper (which this node's mappings never have).
+/// set, i.e. `@timestamp` is a date field with points or a doc values
+/// skipper.
 pub fn is_time_based(mapping: &Mapping) -> bool {
-    mapping.lookup(TIMESTAMP_FIELD).is_some_and(|f| matches!(f.kind, LeafKind::Date { .. }) && f.index)
+    mapping.lookup(TIMESTAMP_FIELD).is_some_and(|f| {
+        matches!(f.kind, LeafKind::Date { .. }) && (mapping.indexes_terms_or_points(f) || mapping.doc_values_skip_index(f))
+    })
+}
+
+/// DataStream.TIMESERIES_LEAF_READERS_SORTER, the leaf sorter of a
+/// time-based index's readers: a segment's `@timestamp` maximum, from its
+/// doc values skipper (a RANGE skip index) or else its points; a segment
+/// with neither sorts last. The readers sort in descending order of it.
+pub fn timeseries_leaf_key(seg: &core_codec_lucene::reader::SegmentHandle) -> Result<std::cmp::Reverse<i64>, core_codec_lucene::reader::BoxErr> {
+    if seg.field(TIMESTAMP_FIELD).is_some_and(|f| f.doc_values_skip_index == 1) {
+        if let Some(skipper) = seg.dv_skipper(TIMESTAMP_FIELD)? {
+            return Ok(std::cmp::Reverse(skipper.max_value));
+        }
+    }
+    Ok(std::cmp::Reverse(match seg.point_bounds(TIMESTAMP_FIELD)? {
+        // LongPoint.decodeDimension of the max packed value
+        Some((_, max)) => core_codec_lucene::segment_writer::sortable_bytes_to_long(&max),
+        None => i64::MIN,
+    }))
 }
 
 /// The policy MergePolicyConfig picks.

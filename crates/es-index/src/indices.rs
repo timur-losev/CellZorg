@@ -353,6 +353,9 @@ pub struct ForeignIndex {
     /// how its documents are spread over its shards (search routing picks
     /// shards with it); the reason when that routing is not supported
     pub routing: Result<IndexRouting, String>,
+    /// IndexShard's isTimeBasedIndex (the ReadOnlyEngine's leaf sorter);
+    /// the reason when the mapping cannot be read
+    pub time_based: Result<bool, String>,
 }
 
 /// Validates an alias filter against the index it is added to (the query
@@ -1451,6 +1454,11 @@ fn foreign_entry(idx: &LoadedIndex, env: &NodeEnvironment) -> ForeignIndex {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0),
         routing: idx.parse().map_err(|e| e.to_string()).and_then(|meta| IndexRouting::from_metadata(&meta)),
+        time_based: idx
+            .parse()
+            .and_then(|meta| load_mapping(&meta))
+            .map(|mapping| crate::merge_policy::is_time_based(&mapping))
+            .map_err(|e| e.to_string()),
     }
 }
 

@@ -11,6 +11,7 @@
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene90/Lucene90DocValuesProducer.java (getBinary, getSkipper)
 //   lucene/core/src/java/org/apache/lucene/index/CodecReader.java (getDocValuesSkipper)
 //   lucene/core/src/java/org/apache/lucene/index/PointValues.java (getMin/MaxPackedValue of a reader)
+//   lucene/core/src/java/org/apache/lucene/index/BaseCompositeReader.java (the subReadersSorter)
 //   (composition over the ported format readers in this crate)
 //
 // Index reader for the search runtime: opens every segment of the latest
@@ -1274,6 +1275,25 @@ impl IndexReader {
             doc_base += max_doc;
         }
         Ok(IndexReader { leaves, keep_alive: None, statistics: Default::default() })
+    }
+
+    /// BaseCompositeReader's subReadersSorter (a DirectoryReader opened
+    /// with a leaf sorter): the leaves in the order of their keys, a
+    /// stable sort (Arrays.sort) keeping equal ones in segment order, the
+    /// doc bases following the new order.
+    pub fn sort_leaves<K: Ord>(&mut self, mut key: impl FnMut(&SegmentHandle) -> Result<K, BoxErr>) -> Result<(), BoxErr> {
+        let mut keyed = Vec::with_capacity(self.leaves.len());
+        for leaf in self.leaves.drain(..) {
+            keyed.push((key(&leaf.seg)?, leaf));
+        }
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut doc_base = 0i32;
+        for (_, mut leaf) in keyed {
+            leaf.doc_base = doc_base;
+            doc_base += leaf.seg.max_doc;
+            self.leaves.push(leaf);
+        }
+        Ok(())
     }
 
     /// Let every leaf resolve wrapped postings formats with `resolver`.

@@ -55,6 +55,9 @@ pub struct IndexEntry {
     pub uuid: String,
     /// its cluster blocks (from its state and index.blocks.* settings)
     pub blocks: Vec<&'static ClusterBlock>,
+    /// IndexShard's isTimeBasedIndex, the ReadOnlyEngine's leaf sorter;
+    /// the reason when it is not known (no mapping, or one cz cannot read)
+    pub time_based: Result<bool, String>,
 }
 
 pub struct Node {
@@ -342,6 +345,7 @@ impl Node {
                     blocks: es_index::blocks::index_blocks(closed, |k| {
                         f.metadata.get("settings").and_then(|s| s.get(k)).and_then(Value::as_str)
                     }),
+                    time_based: f.time_based.clone(),
                 },
             );
         }

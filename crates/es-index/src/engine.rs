@@ -739,7 +739,8 @@ pub struct Engine {
     /// minimum retaining seq_no over the retention leases (set by the shard)
     min_lease_retaining_seq_no: i64,
     /// IndexShard's isTimeBasedIndex when the engine was configured (from
-    /// the mapping then): picks the merge policy
+    /// the mapping then): picks the merge policy and the readers' leaf
+    /// sorter
     time_based_merges: bool,
     last_flush: Instant,
     seg_cache: HashMap<String, Arc<SegmentDocs>>,
@@ -1261,6 +1262,11 @@ impl Engine {
 
     pub fn open_reader(&self, scope: Scope) -> Result<IndexReader, BoxErr> {
         let mut reader = self.writer.open_reader(self.view(scope))?;
+        // EngineConfig.leafSorter: a time-based index's readers sort their
+        // segments by their latest @timestamp
+        if self.time_based_merges {
+            reader.sort_leaves(crate::merge_policy::timeseries_leaf_key)?;
+        }
         reader.set_postings_resolver(es_codec::synthetic_id::postings_resolver);
         reader.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
         Ok(reader)
@@ -2976,6 +2982,47 @@ mod tests {
         drop(reader);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn time_based_readers_sort_their_segments_by_latest_timestamp() {
+        // DataStream.TIMESERIES_LEAF_READERS_SORTER: newest @timestamp
+        // first, a segment without one last, ties in segment order
+        let leaf_ids = |mapping: serde_json::Value, docs: &[&[u8]]| -> Vec<String> {
+            let shard = temp_shard("leaf_sort");
+            let mut e = Engine::create(&shard, 1, Arc::new(Mapping::parse(&mapping).unwrap()), EngineSettings::default()).unwrap();
+            for (i, d) in docs.iter().enumerate() {
+                e.index(&op(&i.to_string(), d)).unwrap();
+                e.refresh(Scope::External).unwrap();
+            }
+            let r = e.open_reader(Scope::External).unwrap();
+            let ids = r
+                .leaves
+                .iter()
+                .map(|l| {
+                    let stored = l.seg.stored_documents().unwrap();
+                    stored[0]
+                        .iter()
+                        .find_map(|f| match &f.value {
+                            StoredValue::Binary(b) if l.seg.fields[f.field_number as usize].name == "_id" => Some(es_codec::uid::decode_id(b)),
+                            _ => None,
+                        })
+                        .unwrap()
+                })
+                .collect();
+            assert_eq!(r.leaves.iter().map(|l| l.doc_base).collect::<Vec<_>>(), [0, 1, 2, 3]);
+            drop(e);
+            std::fs::remove_dir_all(&shard).unwrap();
+            ids
+        };
+        let docs: &[&[u8]] =
+            &[br#"{"@timestamp": "2021-08-01"}"#, br#"{"@timestamp": "2021-08-03"}"#, br#"{"x": 1}"#, br#"{"@timestamp": "2021-08-02"}"#];
+        let dated = serde_json::json!({"properties": {"@timestamp": {"type": "date"}, "x": {"type": "long"}}});
+        assert_eq!(leaf_ids(dated, docs), ["1", "3", "0", "2"]);
+        // not a date (or not mapped when the engine started): segment order
+        let long = serde_json::json!({"properties": {"@timestamp": {"type": "long"}, "x": {"type": "long"}}});
+        let docs: &[&[u8]] = &[br#"{"@timestamp": 1}"#, br#"{"@timestamp": 3}"#, br#"{"x": 1}"#, br#"{"@timestamp": 2}"#];
+        assert_eq!(leaf_ids(long, docs), ["0", "1", "2", "3"]);
     }
 
     #[test]
