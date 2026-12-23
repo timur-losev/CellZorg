@@ -277,6 +277,11 @@ pub struct MappedField {
     pub position_metric: bool,
     /// a rank_feature field's positive_score_impact
     pub positive_score_impact: bool,
+    /// the analyzer the field indexes its values with (Mapper
+    /// .indexAnalyzers, which MappingLookup.indexAnalyzer reads): a text
+    /// field's analyzer, a keyword field's normalizer or the keyword
+    /// analyzer; None for the field types that index none
+    pub index_analyzer: Option<Analyzer>,
 }
 
 /// The parameters of a dense_vector field a script reads its vectors by.
@@ -314,6 +319,7 @@ impl MappedField {
             dense_vector: None,
             position_metric: false,
             positive_score_impact: true,
+            index_analyzer: None,
         }
     }
 }
@@ -362,6 +368,9 @@ pub struct FieldMap {
     pub columnar_default_fields: Option<Vec<String>>,
     /// the index's analyzers (SearchExecutionContext.getIndexAnalyzers)
     pub analyzers: Arc<IndexAnalyzers>,
+    /// SearchExecutionContext.getClient: the node a query fetches other
+    /// documents from (more_like_this's liked documents)
+    pub client: crate::node_client::NodeClient,
     /// a query is parsed only, not built against an index: every field,
     /// metadata ones included, reads as unmapped, so that only what
     /// QueryBuilder.fromXContent rejects fails (the field caps index
@@ -556,6 +565,18 @@ impl FieldTypes<'_> {
     pub fn limits(&self) -> QueryLimits {
         let FieldTypes::Mapping(m) = self;
         m.limits
+    }
+
+    /// SearchExecutionContext.getClient
+    pub(crate) fn client(&self) -> &crate::node_client::NodeClient {
+        let FieldTypes::Mapping(m) = self;
+        &m.client
+    }
+
+    /// The index's runtime field of a name.
+    pub(crate) fn is_runtime(&self, field: &str) -> bool {
+        let FieldTypes::Mapping(m) = self;
+        m.runtime.contains_key(field)
     }
 
     /// SearchExecutionContext.getIndexAnalyzers
@@ -1111,6 +1132,9 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
             search_quote_analyzer: given("search_quote_analyzer"),
             ..Echo::default()
         };
+        if let Resolved::Found(a) = analysis.get(echo.index_analyzer_name()) {
+            f.index_analyzer = Some(a.analyzer.clone());
+        }
         match (analysis.get(echo.search_analyzer_name(analysis)), analysis.get(echo.search_quote_analyzer_name(analysis))) {
             (Resolved::Found(s), Resolved::Found(q)) => {
                 f.search_analyzer = s.analyzer.clone();
@@ -1127,6 +1151,12 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
         let split = def.get("split_queries_on_whitespace").and_then(Value::as_bool).unwrap_or(false);
         f.keyword_search = analysis.keyword_search_analyzer(normalizer, split);
         f.keyword_quote = analysis.keyword_quote_analyzer(normalizer);
+        // KeywordFieldMapper's index analyzer: Lucene.KEYWORD_ANALYZER
+        // unless a normalizer is named
+        f.index_analyzer = match normalizer {
+            None => Some(Analyzer::Keyword),
+            Some(_) => f.keyword_quote.as_ref().map(|n| n.analyzer.clone()),
+        };
     }
     if ty == "flattened" {
         // TextSearchInfo.SIMPLE_MATCH_ONLY (the keyword analyzer), or
@@ -1944,6 +1974,10 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             let (q, name) = crate::combined_fields::combined_fields_query(body, types)?;
             named(cx, "combined_fields", name, q)
         }
+        "more_like_this" => {
+            let (q, name) = crate::more_like_this::more_like_this_query(body, types)?;
+            named(cx, "more_like_this", name, q)
+        }
         "simple_query_string" => {
             let (q, name) = crate::simple_query_string::simple_query_string_query(body, types)?;
             named(cx, "simple_query_string", name, q)
@@ -2683,7 +2717,7 @@ fn id_terms(values: &[Value]) -> Result<Query, DslError> {
 /// Uid.encodeId of each id. An empty one fails query creation, which
 /// SearchExecutionContext.toQuery wraps (ES reports it as a shard failure;
 /// the bare cause here, DIVERGENCES D-0001).
-fn encoded_ids(ids: &[String]) -> Result<Query, DslError> {
+pub(crate) fn encoded_ids(ids: &[String]) -> Result<Query, DslError> {
     if ids.iter().any(String::is_empty) {
         return Err(err("query_shard_exception", "failed to create query: Ids can't be empty"));
     }

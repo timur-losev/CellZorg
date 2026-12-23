@@ -77,6 +77,9 @@ pub struct Node {
     pub tasks: Arc<crate::tasks::TaskManager>,
     /// the work done under each thread pool's name
     pub thread_pools: Arc<crate::thread_pool::ThreadPools>,
+    /// this node, for the queries that run actions on it
+    /// (`node_client::install`)
+    pub this: crate::node_client::NodeSelf,
 }
 
 /// The node's request cache: 1% of the heap a node of this machine would
@@ -342,7 +345,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), thread_pools: node_thread_pools(), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache() })
+        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), thread_pools: node_thread_pools(), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache(), this: Default::default() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {

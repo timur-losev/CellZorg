@@ -98,5 +98,21 @@ which is licensed under the Apache 2.0 License.
 Licensed under the Apache License, Version 2.0:
 https://www.apache.org/licenses/LICENSE-2.0
 
+## XMoreLikeThis (via Elasticsearch)
+
+`crates/core-codec-lucene/src/more_like_this.rs` is derived from
+Elasticsearch's
+`server/src/main/java/org/elasticsearch/common/lucene/search/XMoreLikeThis.java`
+(elastic/elasticsearch v9.6.0), Elasticsearch's fork of Lucene's
+MoreLikeThis, whose own header carries the Apache License rather than the
+license of the files around it.
+
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements. See the NOTICE file distributed with this
+work for additional information regarding copyright ownership.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+Modifications copyright (C) 2020 Elasticsearch B.V.
+
 (Planned, per FEATURE_MATRIX.yaml: notices for OpenSearch-derived crates will
 be added here when those ports begin — Apache-2.0, © OpenSearch Contributors.)

@@ -50,6 +50,7 @@ pub mod weight_explain;
 pub mod weight_tree;
 pub mod statistics;
 pub mod memory_index;
+pub mod more_like_this;
 pub mod multi_term;
 pub mod ordinal_map;
 pub mod packed_ram;

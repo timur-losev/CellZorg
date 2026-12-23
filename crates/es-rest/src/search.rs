@@ -320,6 +320,8 @@ struct Target<'n> {
     filtering: Option<Vec<String>>,
     /// the routing values that pick its shards; None: all of them
     routing: Option<BTreeSet<String>>,
+    /// the node's client, for the queries built against the index
+    client: crate::node_client::NodeClient,
 }
 
 impl Target<'_> {
@@ -662,6 +664,7 @@ impl Target<'_> {
                 crate::runtime_fields::install(&mut kinds, &svc.mapping().runtime)?;
                 kinds.index_name = self.name.clone();
                 kinds.index_uuid = svc.uuid().to_string();
+                kinds.client = self.client.clone();
                 let get = |k: &str| svc.setting_text(k);
                 kinds.limits = dsl::QueryLimits {
                     max_result_window: search_limit(&get, INDEX_MAX_RESULT_WINDOW) as usize,
@@ -1832,6 +1835,7 @@ impl Node {
                         source,
                         filtering: stored.filtering.clone(),
                         routing: stored.routing.clone(),
+                        client: self.this.client(),
                     });
                     *v.insert(targets.len() - 1)
                 }
@@ -1960,7 +1964,7 @@ impl Node {
                 Entry::Occupied(e) => *e.get(),
                 Entry::Vacant(v) => {
                     let source = self.resolve(&ctx.index).ok_or_else(|| EsException::index_not_found(&ctx.index))?;
-                    targets.push(Target { name: ctx.index.clone(), source, filtering: None, routing: None });
+                    targets.push(Target { name: ctx.index.clone(), source, filtering: None, routing: None, client: self.this.client() });
                     *v.insert(targets.len() - 1)
                 }
             };
@@ -3333,7 +3337,7 @@ impl Node {
                     continue;
                 }
                 let routing = routing.map(|r| split_string_by_comma(r).into_iter().collect());
-                targets.push(Target { name, source: Resolved::Static(entry), filtering: None, routing });
+                targets.push(Target { name, source: Resolved::Static(entry), filtering: None, routing, client: self.this.client() });
             }
             return Ok((None, targets));
         }
@@ -3347,7 +3351,7 @@ impl Node {
             let source = self.resolve(&name).ok_or_else(|| EsException::index_not_found(&name))?;
             let filtering = filtering_aliases(&project, &name, &resolved)?.filter(|a| !a.is_empty());
             let routing = routings.as_ref().and_then(|m| m.get(&name).cloned());
-            targets.push(Target { name, source, filtering, routing });
+            targets.push(Target { name, source, filtering, routing, client: self.this.client() });
         }
         Ok((Some(project), targets))
     }

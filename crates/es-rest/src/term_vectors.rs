@@ -680,13 +680,46 @@ struct Vector {
 /// TermVectorsService.getTermVectors on the shard, as the response's JSON.
 fn shard_term_vectors(svc: &IndexService, shard: u32, request: &TvRequest) -> Result<String, EsException> {
     let start = Instant::now();
+    let found = shard_vectors(svc, shard, request)?;
+    let ShardVectors { r, mut reader, vectors, exists, version } = found;
+    let index = svc.name().to_string();
+    let id = r.id.clone().expect("validated");
+    let mut b = format!(r#"{{"_index":{}"#, string(&index));
+    if r.doc.is_none() {
+        b.push_str(&format!(r#","_id":{}"#, string(&id)));
+    }
+    let body = match (&vectors, exists) {
+        (Some(vectors), true) => Some(write_fields(&mut reader, vectors, &r)?),
+        (None, true) => Some("{}".to_string()),
+        _ => None,
+    };
+    b.push_str(&format!(r#","_version":{version},"found":{exists},"took":{}"#, start.elapsed().as_millis()));
+    if let Some(body) = body {
+        b.push_str(&format!(r#","term_vectors":{body}"#));
+    }
+    b.push('}');
+    Ok(b)
+}
+
+/// What the shard finds for a request: the request with its field
+/// patterns expanded, the reader whose statistics a response reports, and
+/// the document's term vectors (None when it has none, or does not exist).
+struct ShardVectors {
+    r: TvRequest,
+    reader: IndexReader,
+    vectors: Option<BTreeMap<String, Vector>>,
+    exists: bool,
+    version: i64,
+}
+
+/// TermVectorsService.getTermVectors on the shard.
+fn shard_vectors(svc: &IndexService, shard: u32, request: &TvRequest) -> Result<ShardVectors, EsException> {
     let mapping = svc.mapping();
     let mut r = request.clone();
     // handle potential wildcards in fields
     if let Some(selected) = &r.selected_fields {
         r.selected_fields = Some(handle_field_wildcards(&mapping, selected));
     }
-    let index = svc.name().to_string();
     let id = r.id.clone().expect("validated");
     let from_engine = |e: EngineError| EsException::from_engine(e, svc.name(), svc.uuid(), shard);
     // the get, and the reader whose statistics are reported: the one the
@@ -733,21 +766,94 @@ fn shard_term_vectors(svc: &IndexService, shard: u32, request: &TvRequest) -> Re
         exists = false;
         None
     };
-    let mut b = format!(r#"{{"_index":{}"#, string(&index));
-    if r.doc.is_none() {
-        b.push_str(&format!(r#","_id":{}"#, string(&id)));
+    Ok(ShardVectors { r, reader, vectors, exists, version })
+}
+
+/// A more_like_this item as its term vectors request
+/// (MoreLikeThisQueryBuilder.Item.toTermVectorsRequest): no positions,
+/// offsets, payloads or statistics.
+pub(crate) struct MltTermVectorsItem {
+    pub index: String,
+    /// the document's id; for an artificial document, the id its request
+    /// gives it (set by `mlt_term_vectors`)
+    pub id: Option<String>,
+    /// an artificial document, as written in the query
+    pub doc: Option<String>,
+    pub fields: Option<Vec<String>>,
+    pub per_field_analyzer: Option<Vec<(String, String)>>,
+    pub routing: Option<String>,
+    pub version: i64,
+    pub version_type: VersionType,
+}
+
+/// MoreLikeThisQueryBuilder.fetchResponse and getFieldsFor: the term
+/// vectors of each item that exists, per field its terms with their
+/// frequency in the document, the items run as a multi term vectors
+/// request does. A failing item is left out, unless its document needs a
+/// routing it was not given (or a slice): that fails the query.
+pub(crate) fn mlt_term_vectors(
+    node: &Node,
+    items: &mut [MltTermVectorsItem],
+) -> Result<Vec<core_codec_lucene::more_like_this::VectorFields>, EsException> {
+    let mut out = Vec::new();
+    for item in items.iter_mut() {
+        let mut r = TvRequest::new(Some(item.index.clone()), item.id.clone());
+        r.select(item.fields.clone().unwrap_or_default());
+        r.routing = item.routing.clone();
+        r.version = item.version;
+        r.version_type = item.version_type;
+        r.per_field_analyzer = item.per_field_analyzer.clone();
+        r.flags = Flags { positions: false, offsets: false, payloads: false, field_statistics: false, term_statistics: false };
+        if let Some(doc) = &item.doc {
+            // TermVectorsRequest.doc(doc, generateRandomId = true): the
+            // item takes the request's id
+            r.doc = Some(doc.clone());
+            r.id = Some(ARTIFICIAL_IDS.fetch_add(1, Ordering::SeqCst).to_string());
+            item.id = r.id.clone();
+        }
+        let id = r.id.clone().expect("an id or a document");
+        match mlt_item(node, &mut r, &item.index, &id) {
+            Ok(Some(fields)) => out.push(fields),
+            Ok(None) => {}
+            // checkRoutingMissingException
+            Err(e) if matches!(e.error_type.as_str(), "routing_missing_exception" | "slice_missing_exception") => return Err(e),
+            Err(_) => {}
+        }
     }
-    let body = match (&vectors, exists) {
-        (Some(vectors), true) => Some(write_fields(&mut reader, vectors, &r)?),
-        (None, true) => Some("{}".to_string()),
-        _ => None,
-    };
-    b.push_str(&format!(r#","_version":{version},"found":{exists},"took":{}"#, start.elapsed().as_millis()));
-    if let Some(body) = body {
-        b.push_str(&format!(r#","term_vectors":{body}"#));
+    Ok(out)
+}
+
+/// One item of a more_like_this query: `multi_item`'s resolution, then the
+/// shard's term vectors as fields and terms.
+fn mlt_item(
+    node: &Node,
+    r: &mut TvRequest,
+    index: &str,
+    id: &str,
+) -> Result<Option<core_codec_lucene::more_like_this::VectorFields>, EsException> {
+    if let Ok(project) = crate::resolver::Project::from_node(node) {
+        r.routing = crate::resolver::resolve_index_routing(&project, r.routing.clone(), index)?;
     }
-    b.push('}');
-    Ok(b)
+    let (svc, routing) = resolve_get_index(node, index, r.routing.clone())?;
+    r.routing = routing;
+    slice_requirement(r, index, "mtermvectors request")?;
+    svc.check_routing_required(id, r.routing.as_deref())?;
+    let shard = svc.id_shard(id, r.routing.as_deref())?;
+    read_block(&svc)?;
+    let found = shard_vectors(&svc, shard, r)?;
+    if !found.exists {
+        return Ok(None);
+    }
+    let fields = found
+        .vectors
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, v)| {
+            let terms = v.field.terms.iter().map(|t| (String::from_utf8_lossy(&t.term).into_owned(), t.freq as i64)).collect();
+            (name, terms)
+        })
+        .collect();
+    Ok(Some(fields))
 }
 
 /// handleFieldWildcards: each pattern names the field types it matches
