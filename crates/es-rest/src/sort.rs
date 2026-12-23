@@ -25,6 +25,12 @@
 //   index/mapper/flattened/FlattenedFieldMapper.java (RootFlattenedFieldType and KeyedFlattenedFieldType
 //     fielddataBuilder: the field data a flattened root or key sorts on)
 //   index/mapper/vectors/SparseVectorFieldMapper.java (fielddataBuilder: the refusal)
+//   search/sort/GeoDistanceSortBuilder.java, common/geo/GeoDistance.java,
+//     index/query/GeoValidationMethod.java, common/geo/GeoPoint.java (resetFromString),
+//     common/geo/GeoUtils.java (parseGeoPoint, distanceValues, arcDistance, planeDistance,
+//     normalizePoint), common/unit/DistanceUnit.java (convert)
+//   search/searchafter/SearchAfterBuilder.java and common/lucene/Lucene.java (the single-point
+//     distance sort: a DOUBLE)
 //
 // Sorted search. Each shard turns the request's sort into one comparator
 // per sort entry (SortBuilder.buildSort), collects its matching docs in
@@ -52,7 +58,9 @@
 
 use std::cmp::Ordering;
 
+use core_codec_lucene::geo_encoding::{decode_latitude, decode_longitude};
 use core_codec_lucene::half_float::sortable_short_to_half_float;
+use core_codec_lucene::sloppy_math::haversin_meters;
 use core_codec_lucene::reader::{IndexReader, SegmentHandle};
 use core_codec_lucene::search::{BinarySplit, Hit};
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
@@ -172,11 +180,50 @@ impl FieldSort {
     }
 }
 
-/// One sort entry: ScoreSortBuilder or FieldSortBuilder.
+/// GeoValidationMethod
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeoValidation {
+    Coerce,
+    IgnoreMalformed,
+    Strict,
+}
+
+impl GeoValidation {
+    /// GeoValidationMethod.fromString: the name, ignoring case.
+    fn from_text(text: &str) -> Result<GeoValidation, EsException> {
+        match text.to_ascii_uppercase().as_str() {
+            "COERCE" => Ok(GeoValidation::Coerce),
+            "IGNORE_MALFORMED" => Ok(GeoValidation::IgnoreMalformed),
+            "STRICT" => Ok(GeoValidation::Strict),
+            _ => Err(EsException::illegal_argument(format!(
+                "operator needs to be either [COERCE, IGNORE_MALFORMED, STRICT], but not [{text}]"
+            ))),
+        }
+    }
+}
+
+/// GeoDistanceSortBuilder
+#[derive(Clone, Debug, PartialEq)]
+pub struct GeoDistanceSort {
+    pub field: String,
+    pub points: Vec<es_data::geo::GeoPoint>,
+    /// GeoDistance.PLANE (else ARC, the default)
+    pub plane: bool,
+    /// the unit's meters (DistanceUnit.DEFAULT: METERS)
+    pub unit: f64,
+    pub order: Order,
+    pub mode: Option<Mode>,
+    pub validation: Option<GeoValidation>,
+    pub ignore_unmapped: bool,
+}
+
+/// One sort entry: ScoreSortBuilder, FieldSortBuilder or
+/// GeoDistanceSortBuilder.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SortSpec {
     Score(Order),
     Field(FieldSort),
+    GeoDistance(GeoDistanceSort),
 }
 
 /// SortBuilder.fieldOrScoreSort
@@ -192,6 +239,7 @@ fn with_order(spec: SortSpec, order: Order) -> SortSpec {
     match spec {
         SortSpec::Score(_) => SortSpec::Score(order),
         SortSpec::Field(f) => SortSpec::Field(FieldSort { order, ..f }),
+        SortSpec::GeoDistance(g) => SortSpec::GeoDistance(GeoDistanceSort { order, ..g }),
     }
 }
 
@@ -249,8 +297,17 @@ fn parse_compound(node: &JNode, out: &mut Vec<SortSpec>) -> Result<(), EsExcepti
                 let options = object_to_parse("_score", v, next)?;
                 out.push(SortSpec::Score(parse_score_options(options)?));
             }
-            "_script" | "_geo_distance" | "_geoDistance" => {
-                return Err(EsException::not_supported(format!("sorting by [{name}] is not supported yet")))
+            "_script" => return Err(EsException::not_supported(format!("sorting by [{name}] is not supported yet"))),
+            // GeoDistanceSortBuilder.fromXContent reads the tokens from the
+            // value on; only an object's are its own
+            "_geo_distance" | "_geoDistance" if matches!(v.val, JVal::Obj(_)) => {
+                out.push(SortSpec::GeoDistance(parse_geo_distance(v)?));
+            }
+            "_geo_distance" | "_geoDistance" => {
+                return Err(EsException::not_supported(format!(
+                    "a [{name}] sort given as a [{}] is not supported yet",
+                    v.val.token_name()
+                )))
             }
             _ => {
                 let options = object_to_parse("field_sort", v, next)?;
@@ -284,6 +341,161 @@ fn object_to_parse<'a>(parser: &str, v: &'a JNode, next: ((usize, usize), &str))
         },
         _ => Err(expected(next.0, next.1)),
     }
+}
+
+/// GeoDistanceSortBuilder.fromXContent: each array or object (or string)
+/// a field's points, each other value an option.
+fn parse_geo_distance(node: &JNode) -> Result<GeoDistanceSort, EsException> {
+    let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
+    let mut field_name: Option<String> = None;
+    let mut points = Vec::new();
+    let mut g = GeoDistanceSort {
+        field: String::new(),
+        points: Vec::new(),
+        plane: false,
+        unit: es_data::geo::DistanceUnit::METERS.0,
+        order: Order::Asc,
+        mode: None,
+        validation: None,
+        ignore_unmapped: false,
+    };
+    let reset = |field_name: &Option<String>, name: &str, v: &JNode| match field_name {
+        Some(f) if f != name => Err(EsException::parsing(
+            v.line,
+            v.column,
+            format!("Trying to reset fieldName to [{name}], already set to [{f}]."),
+        )),
+        _ => Ok(()),
+    };
+    for (name, v) in fields {
+        match &v.val {
+            JVal::Arr(items) => {
+                parse_geo_points(items, &mut points)?;
+                field_name = Some(name.clone());
+            }
+            JVal::Obj(_) if name == "nested" => {
+                return Err(EsException::not_supported("the [nested] option of a [_geo_distance] sort is not supported yet"))
+            }
+            JVal::Obj(_) => {
+                reset(&field_name, name, v)?;
+                field_name = Some(name.clone());
+                points.push(es_data::geo::parse_point(v, false).map_err(EsException::from)?);
+            }
+            // not a value token: skipped
+            JVal::Null => {}
+            val => {
+                let text = val.text().expect("a value");
+                match name.as_str() {
+                    "order" => g.order = Order::from_text(&text)?,
+                    "unit" => g.unit = es_data::geo::DistanceUnit::from_string(&text).map_err(EsException::from)?.0,
+                    // GeoDistance.fromString
+                    "distance_type" => {
+                        g.plane = match text.to_lowercase().as_str() {
+                            "plane" => true,
+                            "arc" => false,
+                            other => return Err(EsException::illegal_argument(format!("No geo distance for [{other}]"))),
+                        }
+                    }
+                    "validation_method" => g.validation = Some(GeoValidation::from_text(&text)?),
+                    "mode" => g.mode = Some(Mode::from_text(&text)?),
+                    // a deprecated name, whose use ES warns about
+                    "sort_mode" => {
+                        return Err(EsException::not_supported(
+                            "the deprecated [sort_mode] option of a [_geo_distance] sort is not supported yet, use [mode]",
+                        ))
+                    }
+                    // parser.booleanValue()
+                    "ignore_unmapped" => {
+                        g.ignore_unmapped = match val {
+                            JVal::Bool(b) => *b,
+                            JVal::Str(s) if s == "true" => true,
+                            JVal::Str(s) if s == "false" => false,
+                            JVal::Str(s) => {
+                                return Err(EsException::illegal_argument(format!(
+                                    "Failed to parse value [{}] as only [true] or [false] are allowed.",
+                                    es_data::inet::truncate_for_error(s)
+                                )))
+                            }
+                            _ => {
+                                return Err(EsException::not_supported(format!(
+                                    "an [ignore_unmapped] of [{text}] in a [_geo_distance] sort is not supported yet"
+                                )))
+                            }
+                        }
+                    }
+                    // GeoPoint.resetFromString
+                    _ if matches!(val, JVal::Str(_)) => {
+                        reset(&field_name, name, v)?;
+                        points.push(es_data::geo::reset_from_string(&text, false).map_err(EsException::from)?);
+                        field_name = Some(name.clone());
+                    }
+                    _ => match &field_name {
+                        Some(f) if f == name => {
+                            return Err(EsException::parsing(
+                                v.line,
+                                v.column,
+                                format!("Only geohashes of type string supported for field [{name}]"),
+                            ))
+                        }
+                        Some(_) => {
+                            return Err(EsException::parsing(v.line, v.column, format!("[_geo_distance] does not support [{name}]")))
+                        }
+                        // fieldName.equals on a null fieldName
+                        None => {
+                            return Err(EsException {
+                                status: 500,
+                                ..EsException::java(
+                                    "null_pointer_exception",
+                                    "Cannot invoke \"String.equals(Object)\" because \"fieldName\" is null",
+                                )
+                            })
+                        }
+                    },
+                }
+            }
+        }
+    }
+    // the GeoDistanceSortBuilder constructor
+    if points.is_empty() {
+        return Err(EsException::illegal_argument("Geo distance sorting needs at least one point."));
+    }
+    // the sortMode setter
+    if g.mode == Some(Mode::Sum) {
+        return Err(EsException::illegal_argument("sort_mode [sum] isn't supported for sorting by geo distance"));
+    }
+    g.field = field_name.expect("a field with its points");
+    g.points = points;
+    Ok(g)
+}
+
+/// GeoDistanceSortBuilder.parseGeoPoints: a number and the next one are a
+/// point's longitude and latitude, any other element a point.
+fn parse_geo_points(items: &[JNode], points: &mut Vec<es_data::geo::GeoPoint>) -> Result<(), EsException> {
+    let mut i = 0;
+    while i < items.len() {
+        if let JVal::Num { raw, .. } = &items[i].val {
+            let lon = java_parse_double(raw)?;
+            let lat = match items.get(i + 1).map(|n| &n.val) {
+                Some(JVal::Num { raw, .. }) => java_parse_double(raw)?,
+                next => {
+                    return Err(EsException::new(
+                        "parse_exception",
+                        format!(
+                            "geo point parsing: expected second number but got [{}] instead",
+                            next.map_or("END_ARRAY", JVal::token_name)
+                        ),
+                        400,
+                    ))
+                }
+            };
+            points.push(es_data::geo::GeoPoint { lat, lon });
+            i += 2;
+        } else {
+            points.push(es_data::geo::parse_point(&items[i], false).map_err(EsException::from)?);
+            i += 1;
+        }
+    }
+    Ok(())
 }
 
 const SCORE_FIELDS: &[&str] = &["order"];
@@ -597,6 +809,9 @@ pub enum SortType {
     Float,
     Double,
     String,
+    /// LatLonPointSortField (a single point's distance sort): its values
+    /// are doubles, its type one the shards' sorts are not checked against
+    Custom,
 }
 
 impl SortType {
@@ -609,6 +824,15 @@ impl SortType {
             SortType::Float => "FLOAT",
             SortType::Double => "DOUBLE",
             SortType::String => "STRING",
+            SortType::Custom => "CUSTOM",
+        }
+    }
+
+    /// SearchAfterBuilder.extractSortType: a LatLonPointSortField is DOUBLE
+    fn after_type(self) -> SortType {
+        match self {
+            SortType::Custom => SortType::Double,
+            other => other,
         }
     }
 
@@ -726,6 +950,17 @@ enum Source {
         /// a flattened field (its root, or one of its keys): the root's
         /// name and how the index keeps its doc values
         flattened: Option<(String, es_data::mapping::FlattenedLayout)>,
+    },
+    /// GeoDistanceSortBuilder's comparator source: each of a doc's points'
+    /// distances to each of the sort's points, reduced by the mode; a doc
+    /// without a point sorts as +Infinity, whatever the order
+    GeoDistance {
+        /// the geo_point field; None: an unmapped field (ignore_unmapped)
+        field: Option<String>,
+        points: Vec<es_data::geo::GeoPoint>,
+        plane: bool,
+        unit: f64,
+        mode: Mode,
     },
 }
 
@@ -919,6 +1154,7 @@ pub fn build(specs: &[SortSpec], mapping: Option<&Mapping>, index: &str, uuid: &
             // ScoreSortBuilder.build: SORT_SCORE (relevance first), reversed when ascending
             SortSpec::Score(order) => SortField::score(*order == Order::Asc),
             SortSpec::Field(f) => build_field(f, mapping, index, uuid)?,
+            SortSpec::GeoDistance(g) => build_geo_distance(g, mapping, index, uuid)?,
         });
     }
     if fields.len() == 1 && fields[0].ty == SortType::Score && !fields[0].reverse {
@@ -1027,34 +1263,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
     let name = resolved.name.clone();
 
     // getForField(fieldType, SEARCH): the fielddata builder
-    let no_doc_values = || {
-        EsException::illegal_argument(format!(
-            "Can't load fielddata on [{name}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
-            resolved.type_name
-        ))
-    };
-    match &resolved.kind {
-        // TextFieldType.fielddataBuilder: its doc values first
-        Kind::Text { .. } if resolved.doc_values => {}
-        Kind::Text { fielddata: false } => {
-            return Err(EsException::illegal_argument(format!(
-                "Fielddata is disabled on [{name}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{name}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
-            )))
-        }
-        // TextFieldType.fielddataBuilder: PagedBytesIndexFieldData
-        Kind::Text { fielddata: true } => {}
-        // MatchOnlyTextFieldType.fielddataBuilder
-        Kind::MatchOnlyText => return Err(EsException::illegal_argument("match_only_text fields do not support sorting and aggregations")),
-        Kind::Completion => {
-            return Err(EsException::illegal_argument(format!("Fielddata is not supported on field [{name}] of type [completion]")))
-        }
-        Kind::SparseVector => {
-            return Err(EsException::illegal_argument("[sparse_vector] fields do not support sorting, scripting or aggregating"))
-        }
-        Kind::DenseVector | Kind::Index | Kind::SeqNo => {}
-        _ if !resolved.doc_values => return Err(no_doc_values()),
-        _ => {}
-    }
+    check_fielddata(&resolved, index)?;
     let numeric = resolved.kind.is_numeric();
     if !numeric && matches!(f.mode, Some(Mode::Sum | Mode::Avg | Mode::Median)) {
         return Err(shard_exception("we only support AVG, MEDIAN and SUM on number based fields".into()));
@@ -1232,6 +1441,173 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         missing_last: sort_missing_last(f.missing.as_ref()) ^ reverse,
         source,
         format,
+    })
+}
+
+/// getForField(fieldType, SEARCH): the fielddata builder's refusals.
+fn check_fielddata(resolved: &Resolved, index: &str) -> Result<(), EsException> {
+    let name = &resolved.name;
+    let no_doc_values = || {
+        EsException::illegal_argument(format!(
+            "Can't load fielddata on [{name}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
+            resolved.type_name
+        ))
+    };
+    match &resolved.kind {
+        // TextFieldType.fielddataBuilder: its doc values first
+        Kind::Text { .. } if resolved.doc_values => {}
+        Kind::Text { fielddata: false } => {
+            return Err(EsException::illegal_argument(format!(
+                "Fielddata is disabled on [{name}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{name}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
+            )))
+        }
+        // TextFieldType.fielddataBuilder: PagedBytesIndexFieldData
+        Kind::Text { fielddata: true } => {}
+        // MatchOnlyTextFieldType.fielddataBuilder
+        Kind::MatchOnlyText => return Err(EsException::illegal_argument("match_only_text fields do not support sorting and aggregations")),
+        Kind::Completion => {
+            return Err(EsException::illegal_argument(format!("Fielddata is not supported on field [{name}] of type [completion]")))
+        }
+        Kind::SparseVector => {
+            return Err(EsException::illegal_argument("[sparse_vector] fields do not support sorting, scripting or aggregating"))
+        }
+        Kind::DenseVector | Kind::Index | Kind::SeqNo => {}
+        _ if !resolved.doc_values => return Err(no_doc_values()),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// GeoDistanceSortBuilder.build: the points (validated, or coerced), the
+/// field's geo point field data, then the nested check. A single point's
+/// ascending MIN sort in meters is LatLonDocValuesField.newDistanceSort,
+/// which sorts by the same distances.
+fn build_geo_distance(g: &GeoDistanceSort, mapping: Option<&Mapping>, index: &str, uuid: &str) -> Result<SortField, EsException> {
+    let reverse = g.order == Order::Desc;
+    // localPoints
+    let mut points = g.points.clone();
+    if !matches!(g.validation, Some(GeoValidation::IgnoreMalformed | GeoValidation::Coerce)) {
+        for p in &points {
+            for (valid, axis, value) in [
+                (p.lat.is_finite() && (-90.0..=90.0).contains(&p.lat), "latitude", p.lat),
+                (p.lon.is_finite() && (-180.0..=180.0).contains(&p.lon), "longitude", p.lon),
+            ] {
+                if !valid {
+                    return Err(EsException::new(
+                        "parse_exception",
+                        format!(
+                            "illegal {axis} value [{}] for [GeoDistanceSort] for field [{}].",
+                            es_data::java_fmt::java_double(value),
+                            g.field
+                        ),
+                        400,
+                    ));
+                }
+            }
+        }
+    }
+    if g.validation == Some(GeoValidation::Coerce) {
+        for p in &mut points {
+            *p = es_data::geo::normalize_point_with(*p, true, true);
+        }
+    }
+    // localSortMode
+    let mode = g.mode.unwrap_or(if reverse { Mode::Max } else { Mode::Min });
+    // fieldData
+    let Some(mapping) = mapping else {
+        return Err(EsException::not_supported(format!(
+            "sorting read-only index [{index}] by the distance to field [{}] is not supported yet",
+            g.field
+        )));
+    };
+    if METADATA_FIELDS.contains(&g.field.as_str()) {
+        return Err(EsException::not_supported(format!(
+            "a [_geo_distance] sort on the metadata field [{}] is not supported yet",
+            g.field
+        )));
+    }
+    let unable = |type_name: &str| {
+        EsException::illegal_argument(format!(
+            "unable to apply geo distance sort to field [{}] of type [{type_name}]",
+            g.field
+        ))
+    };
+    let aliases = mapping.passthrough_aliases();
+    let data_field = match mapping.lookup(&g.field).or_else(|| aliases.get(&g.field).copied()) {
+        Some(fm) => {
+            let resolved = Resolved {
+                name: fm.full_path.clone(),
+                type_name: fm.kind.type_name().to_string(),
+                kind: Kind::of(&fm.kind, fm),
+                doc_values: fm.doc_values,
+                stored: true,
+            };
+            check_fielddata(&resolved, index)?;
+            if !matches!(resolved.kind, Kind::GeoPoint) {
+                return Err(unable(&resolved.type_name));
+            }
+            Some(fm.full_path.clone())
+        }
+        // KeyedFlattenedFieldType: keyed field data
+        None if mapping.flattened_child(&g.field).is_some() => {
+            let (root, _) = mapping.flattened_child(&g.field).expect("a key");
+            check_fielddata(
+                &Resolved {
+                    name: format!("{}{}", root.full_path, crate::flattened_query::KEYED_FIELD_SUFFIX),
+                    type_name: "flattened".into(),
+                    kind: Kind::Keyword,
+                    doc_values: root.doc_values,
+                    stored: true,
+                },
+                index,
+            )?;
+            return Err(unable("flattened"));
+        }
+        // an unmapped field's LatLonPointIndexFieldData: no values
+        None if g.ignore_unmapped => None,
+        None => {
+            return Err(EsException::illegal_argument(format!(
+                "failed to find mapper for [{}] for geo distance based sort",
+                g.field
+            )))
+        }
+    };
+    // nested: validateMissingNestedPath
+    if let Some(parent) = mapping.lookup(&g.field).and(mapping.nested_parent(&g.field)) {
+        let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
+        if !in_root {
+            return Err(EsException::new(
+                "query_shard_exception",
+                format!("it is mandatory to set the [nested] context on the nested sort field: [{}].", g.field),
+                400,
+            )
+            .with_index(index, uuid));
+        }
+    }
+    let single = mode == Mode::Min && g.unit == es_data::geo::DistanceUnit::METERS.0 && !reverse && points.len() == 1;
+    if single {
+        // the LatLonPointSortField constructor checks the point (Lucene's
+        // GeoUtils, whatever the validation method)
+        core_codec_lucene::geo_encoding::check_latitude(points[0].lat).map_err(EsException::illegal_argument)?;
+        core_codec_lucene::geo_encoding::check_longitude(points[0].lon).map_err(EsException::illegal_argument)?;
+    }
+    Ok(SortField {
+        name: Some(g.field.clone()),
+        ty: if single { SortType::Custom } else { SortType::Double },
+        reverse,
+        missing_last: false,
+        source: Source::GeoDistance {
+            // LatLonPointSortField reads the doc values of the field as the
+            // request names it
+            field: if single { data_field.map(|_| g.field.clone()) } else { data_field },
+            points,
+            // LatLonPointSortField: the haversine distance, whatever the
+            // distance type
+            plane: g.plane && !single,
+            unit: g.unit,
+            mode,
+        },
+        format: ValueFormat::Raw,
     })
 }
 
@@ -1476,7 +1852,7 @@ impl SortField {
                 };
                 LeafData::Uninverted(data.map_err(EsException::from_error)?)
             }
-            Source::Numeric { field: Some(f), .. } => match seg.numeric_dv_by_doc(f).map_err(internal)? {
+            Source::Numeric { field: Some(f), .. } | Source::GeoDistance { field: Some(f), .. } => match seg.numeric_dv_by_doc(f).map_err(internal)? {
                 Some(v) => LeafData::Numeric(v),
                 None => LeafData::Empty,
             },
@@ -1571,8 +1947,46 @@ impl SortField {
                 };
                 SortValue::Bytes(picked.or_else(|| missing.clone()))
             }
+            Source::GeoDistance { points, plane, unit, mode, .. } => {
+                let stored: &[i64] = match data {
+                    LeafData::Numeric(v) => &v[local],
+                    _ => &[],
+                };
+                if stored.is_empty() {
+                    // FieldData.replaceMissing
+                    return Ok(SortValue::Double(f64::INFINITY));
+                }
+                // GeoUtils.distanceValues: GeoDistance.calculate from each
+                // sort point to each of the doc's points, sorted
+                let mut distances = Vec::with_capacity(stored.len() * points.len());
+                for &v in stored {
+                    let lat = decode_latitude((v >> 32) as i32);
+                    let lon = decode_longitude(v as i32);
+                    for from in points {
+                        let meters = if *plane {
+                            plane_distance(from.lat, from.lon, lat, lon)
+                        } else {
+                            haversin_meters(from.lat, from.lon, lat, lon)
+                        };
+                        // DistanceUnit.convert from METERS
+                        distances.push(if *unit == es_data::geo::DistanceUnit::METERS.0 { meters } else { meters * 1.0 / unit });
+                    }
+                }
+                distances.sort_by(|a, b| java_double_cmp(*a, *b));
+                SortValue::Double(pick_double(&distances, *mode))
+            }
         })
     }
+}
+
+/// GeoUtils.EARTH_MEAN_RADIUS (meters, WGS 84)
+const EARTH_MEAN_RADIUS: f64 = 6371008.7714;
+
+/// GeoUtils.planeDistance: on a tangential plane, in meters.
+fn plane_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let x = (lon2 - lon1).to_radians() * ((lat2 + lat1) / 2.0).to_radians().cos();
+    let y = (lat2 - lat1).to_radians();
+    (x * x + y * y).sqrt() * EARTH_MEAN_RADIUS
 }
 
 impl ShardSort {
@@ -1685,7 +2099,7 @@ impl ShardSort {
                     return Err(EsException::illegal_argument(format!(
                         "[search_after] value at position {i} cannot be null for sort field [{}] of type [{}].",
                         f.name_text(),
-                        f.ty.name()
+                        f.ty.after_type().name()
                     )));
                 }
                 out.push(SortValue::Bytes(None));
@@ -1727,7 +2141,7 @@ fn convert_after(f: &SortField, v: &AfterValue) -> Result<SortValue, EsException
             Some(n) => n.float_value(),
             None => java_parse_float(&text)?,
         }),
-        SortType::Double => SortValue::Double(match &number {
+        SortType::Double | SortType::Custom => SortValue::Double(match &number {
             Some(n) => n.double_value(),
             None => java_parse_double(&text)?,
         }),
@@ -1805,16 +2219,29 @@ pub fn merge_all(sorts: &[&ShardSort], mut hits: Vec<Vec<SortedHit>>) -> Result<
         return Ok(Vec::new());
     };
     let mut fields = sorts[first].merge_fields();
-    if hits.len() >= 2 {
+    // SortFieldValidation: a CUSTOM type ends the check, with nothing
+    // rewritten
+    let custom = |s: usize| sorts[s].fields.iter().any(|f| f.ty == SortType::Custom);
+    let first_custom = custom(first);
+    let custom_shard = non_empty[1..].iter().position(|&s| {
+        sorts[s].fields.iter().zip(&sorts[first].fields).any(|(f, a)| f.ty != a.ty && f.ty == SortType::Custom)
+    });
+    if hits.len() >= 2 && !first_custom {
+        let checked = &non_empty[1..custom_shard.map_or(non_empty.len(), |c| c + 1)];
         let first_types: Vec<SortType> = sorts[first].fields.iter().map(|f| f.ty).collect();
         let mut floating: Vec<usize> = (0..first_types.len()).filter(|&i| first_types[i].is_floating()).collect();
         let mut int_and_long: Vec<usize> = Vec::new();
         let mut mixed_numeric: Vec<usize> = Vec::new();
-        for &s in &non_empty[1..] {
+        'shards: for &s in checked {
             for (i, f) in sorts[s].fields.iter().enumerate() {
                 let (a, b) = (first_types[i], f.ty);
                 if a == b {
                     continue;
+                }
+                if b == SortType::Custom {
+                    int_and_long.clear();
+                    mixed_numeric.clear();
+                    break 'shards;
                 }
                 if b.is_floating() && !floating.contains(&i) {
                     floating.push(i);
@@ -2171,5 +2598,49 @@ mod tests {
         assert_eq!(render(&[SortValue::Float(1.1)], &sort).unwrap(), r#""sort":[1.1]"#);
         assert_eq!(render(&[SortValue::Bytes(None)], &sort).unwrap(), r#""sort":[null]"#);
         assert_eq!(render(&[SortValue::Bytes(Some(b"b".to_vec()))], &sort).unwrap(), r#""sort":["b"]"#);
+    }
+
+    #[test]
+    fn parses_geo_distance_sorts() {
+        let geo = |json: &str| match body_sort(json) {
+            Ok(mut specs) => match specs.remove(0) {
+                SortSpec::GeoDistance(g) => Ok(g),
+                other => panic!("{other:?}"),
+            },
+            Err(e) => Err(e.reason),
+        };
+        let g = geo(r#"{"sort":[{"_geo_distance":{"p":[5,52,180,0],"unit":"km","mode":"max","order":"desc"}}]}"#).unwrap();
+        assert_eq!(g.field, "p");
+        assert_eq!(g.points, vec![es_data::geo::GeoPoint { lat: 52.0, lon: 5.0 }, es_data::geo::GeoPoint { lat: 0.0, lon: 180.0 }]);
+        assert_eq!((g.unit, g.mode, g.order), (1000.0, Some(Mode::Max), Order::Desc));
+        let g = geo(r#"{"sort":{"_geoDistance":{"p":"52,5","distance_type":"PLANE"}}}"#).unwrap();
+        assert!(g.plane);
+        assert_eq!(g.points, vec![es_data::geo::GeoPoint { lat: 52.0, lon: 5.0 }]);
+        assert_eq!(geo(r#"{"sort":{"_geo_distance":{"p":[]}}}"#).unwrap_err(), "Geo distance sorting needs at least one point.");
+        assert_eq!(
+            geo(r#"{"sort":{"_geo_distance":{"p":{"lat":1,"lon":2},"mode":"sum"}}}"#).unwrap_err(),
+            "sort_mode [sum] isn't supported for sorting by geo distance"
+        );
+        assert_eq!(
+            geo(r#"{"sort":{"_geo_distance":{"p":"1,2","q":"3,4"}}}"#).unwrap_err(),
+            "Trying to reset fieldName to [q], already set to [p]."
+        );
+        assert_eq!(
+            geo(r#"{"sort":{"_geo_distance":{"p":"1,2","foo":5}}}"#).unwrap_err(),
+            "[_geo_distance] does not support [foo]"
+        );
+        assert_eq!(
+            geo(r#"{"sort":{"_geo_distance":{"p":[5]}}}"#).unwrap_err(),
+            "geo point parsing: expected second number but got [END_ARRAY] instead"
+        );
+        assert_eq!(geo(r#"{"sort":{"_geo_distance":{"p":"1,2","distance_type":"x"}}}"#).unwrap_err(), "No geo distance for [x]");
+    }
+
+    #[test]
+    fn plane_distance_follows_the_tangential_plane() {
+        // one degree of latitude on the mean radius
+        let d = plane_distance(0.0, 0.0, 1.0, 0.0);
+        assert_eq!(d, 0.017453292519943295 * 6371008.7714);
+        assert_eq!(plane_distance(10.0, 20.0, 10.0, 20.0), 0.0);
     }
 }

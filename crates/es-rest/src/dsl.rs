@@ -261,6 +261,9 @@ pub struct MappedField {
     /// a dense_vector field: its element type, dimensions and similarity
     /// (scripts read its vectors)
     pub dense_vector: Option<DenseVectorInfo>,
+    /// a geo_point field that is a time_series index's position metric
+    /// (its values source type is TimeSeriesValuesSourceType.POSITION)
+    pub position_metric: bool,
 }
 
 /// The parameters of a dense_vector field a script reads its vectors by.
@@ -296,6 +299,7 @@ impl MappedField {
             positions_from_values: false,
             match_only_text: false,
             dense_vector: None,
+            position_metric: false,
         }
     }
 }
@@ -898,6 +902,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
             if let Some(m) = mapping.lookup(path).filter(|m| m.full_path == *path) {
                 f.indexed = mapping.indexes_terms_or_points(m);
                 f.doc_values = m.doc_values;
+                f.position_metric = mapping.time_series.is_some() && m.time_series_metric == Some("position");
             }
             continue;
         }

@@ -50,7 +50,8 @@
 // as ES's unmapped values source does. Every level's values source is
 // resolved before a doc is collected, as ES builds the factories. The
 // `histogram` and `date_histogram` bucket aggregations are in
-// aggs/histogram.rs. Other types are explicit errors.
+// aggs/histogram.rs, the geo_bounds and geo_centroid metrics in
+// aggs/geo.rs. Other types are explicit errors.
 //
 // Each shard collects its partial result (`collect`); the coordinating
 // node reduces the shard results in shard order (`reduce`) as
@@ -83,6 +84,7 @@ use es_data::java_fmt::{java_parse_double, JavaNumberError};
 use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
+mod geo;
 mod histogram;
 mod include_exclude;
 mod missing;
@@ -98,6 +100,10 @@ pub enum AggKind {
     Avg,
     ValueCount,
     Stats,
+    /// geo_bounds (aggs/geo.rs)
+    GeoBounds { wrap_longitude: bool },
+    /// geo_centroid (aggs/geo.rs)
+    GeoCentroid,
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -440,6 +446,8 @@ impl AggKind {
             AggKind::Avg => "avg",
             AggKind::ValueCount => "value_count",
             AggKind::Stats => "stats",
+            AggKind::GeoBounds { .. } => "geo_bounds",
+            AggKind::GeoCentroid => "geo_centroid",
         }
     }
 
@@ -567,6 +575,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
     match ty {
         "histogram" => return histogram::parse_histogram(name, b),
         "date_histogram" => return histogram::parse_date_histogram(name, b),
+        "geo_bounds" | "geo_centroid" => return geo::parse(ty, b),
         _ => {}
     }
     if !matches!(ty, "terms" | "min" | "max" | "sum" | "avg" | "value_count" | "stats") {
@@ -848,6 +857,10 @@ pub enum ShardAgg {
         /// the shard's compensated sum
         sum: f64,
     },
+    /// InternalGeoBounds
+    GeoBounds { top: f64, bottom: f64, pos_left: f64, pos_right: f64, neg_left: f64, neg_right: f64 },
+    /// InternalGeoCentroid: the centroid (lat, lon) of `count` values
+    GeoCentroid { centroid: Option<(f64, f64)>, count: u64 },
 }
 
 /// BucketUtils.suggestShardSideQueueSize: the shard_size of a terms
@@ -991,6 +1004,9 @@ enum Source {
     Long { format: Format, nanos: bool },
     /// double, float and half_float fields (NumericDoubleValues)
     Double(NumberType),
+    /// a geo_point field's doc values (CoreValuesSourceType.GEOPOINT, or a
+    /// time_series index's position metric: TimeSeriesValuesSourceType.POSITION)
+    GeoPoint,
 }
 
 /// An aggregation's resolved source and its sub-aggregations'.
@@ -1116,6 +1132,57 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
                 exception: None,
             });
         }
+    }
+    // GeoPointFieldType.fielddataBuilder (failIfNoDocValues), then the
+    // registry: geo_bounds and geo_centroid take GEOPOINT and POSITION,
+    // value_count GEOPOINT; ValuesSourceConfig.getDescription names a
+    // position's values source type too
+    let geo = matches!(spec.kind, AggKind::GeoBounds { .. } | AggKind::GeoCentroid);
+    let unregistered = |description: String| DslError {
+        kind: "illegal_argument_exception",
+        reason: format!("{description} is not supported for aggregation [{}]", spec.kind.name()),
+        to_query_cause: None,
+        caused_by: Vec::new(),
+        exception: None,
+    };
+    if let Some(m) = types.mapped(&spec.field).filter(|m| m.type_name == "geo_point") {
+        if !m.doc_values {
+            return Err(DslError {
+                kind: "illegal_argument_exception",
+                reason: format!(
+                    "Can't load fielddata on [{}] because fielddata is unsupported on fields of type [geo_point]. Use doc values instead.",
+                    spec.field
+                ),
+                to_query_cause: None,
+                caused_by: Vec::new(),
+                exception: None,
+            });
+        }
+        let supported = geo || (matches!(spec.kind, AggKind::ValueCount) && !m.position_metric);
+        if !supported {
+            let source_type = if m.position_metric { "[position]" } else { "" };
+            return Err(unregistered(format!("Field [{}] of type [geo_point]{source_type}", spec.field)));
+        }
+        return Ok(Source::GeoPoint);
+    }
+    if geo {
+        return match kind {
+            FieldKind::Unmapped => Ok(Source::Unmapped),
+            FieldKind::Keyword | FieldKind::Ip | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Text => {
+                let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
+                Err(unregistered(format!("Field [{}] of type [{type_name}]", spec.field)))
+            }
+            // a key's field type is named <root>._keyed
+            FieldKind::FlattenedKeyed => match types.flattened_key(&spec.field) {
+                Some(k) => Err(unregistered(format!(
+                    "Field [{}{}] of type [flattened]",
+                    k.root,
+                    crate::flattened_query::KEYED_FIELD_SUFFIX
+                ))),
+                None => Err(unsupported(format!("[{}] aggregation on [{}] is not supported yet", spec.kind.name(), spec.field))),
+            },
+            _ => Err(unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))),
+        };
     }
     let counting = matches!(spec.kind, AggKind::ValueCount);
     let numeric = |kind: FieldKind| match kind {
@@ -1391,6 +1458,9 @@ fn collect_level(
                 collect_terms(reader, matching, spec, r, types, *size, order, opts, top == Some(true))?
             }
             AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::collect_histogram(reader, matching, spec, r, types)?,
+            AggKind::GeoBounds { .. } | AggKind::GeoCentroid => {
+                geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint))?
+            }
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -1661,6 +1731,7 @@ fn collect_terms(
             let (b, other) = numeric_terms(reader, matching, spec, r, types, &thresholds, size, &key, missing_key, filter)?;
             (TermBuckets::Double(b), other)
         }
+        Source::GeoPoint => unreachable!("resolve refuses terms on a geo_point field"),
     };
     Ok(ShardAgg::Terms { buckets, other, shard_size })
 }
@@ -1784,6 +1855,25 @@ fn collect_metric(
         }
         Source::Long { format, nanos } => (format, nanos, None),
         Source::Double(t) => (Format::Raw, false, Some(t)),
+        // value_count of a geo_point field's values (resolve refuses the
+        // other metrics)
+        Source::GeoPoint => {
+            let mut count = 0u64;
+            for (leaf, docs) in reader.leaves.iter().zip(matching) {
+                let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
+                    continue;
+                };
+                count += docs.iter().map(|d| values[*d as usize].len() as u64).sum::<u64>();
+            }
+            return Ok(ShardAgg::Metric {
+                format: Format::Raw,
+                mapped: true,
+                count,
+                min: f64::INFINITY,
+                max: f64::NEG_INFINITY,
+                sum: 0.0,
+            });
+        }
     };
     let value = |v: i64| -> Result<f64, DslError> {
         Ok(match floating {
@@ -1930,6 +2020,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool,
             AggKind::Terms { size, order, opts } => reduce_terms(spec, *size, order, opts, &aggs, typed_keys)?,
             AggKind::Histogram(_) => ("histogram", histogram::reduce_histogram(spec, &aggs, typed_keys)?),
             AggKind::DateHistogram(_) => ("date_histogram", histogram::reduce_histogram(spec, &aggs, typed_keys)?),
+            geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => (geo.name(), geo::reduce(geo, &aggs)),
             metric => (metric_type(metric), reduce_metric(metric, &aggs)?),
         };
         let key = if typed_keys { format!("{ty}{TYPED_KEYS_DELIMITER}{}", spec.name) } else { spec.name.clone() };
@@ -2125,7 +2216,11 @@ fn metric_type(kind: &AggKind) -> &'static str {
         AggKind::Avg => "avg",
         AggKind::ValueCount => "value_count",
         AggKind::Stats => "stats",
-        AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_) => unreachable!("not a metric"),
+        AggKind::Terms { .. }
+        | AggKind::Histogram(_)
+        | AggKind::DateHistogram(_)
+        | AggKind::GeoBounds { .. }
+        | AggKind::GeoCentroid => unreachable!("not a numeric metric"),
     }
 }
 
@@ -2237,7 +2332,11 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
             s.push('}');
             s
         }
-        AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_) => unreachable!(),
+        AggKind::Terms { .. }
+        | AggKind::Histogram(_)
+        | AggKind::DateHistogram(_)
+        | AggKind::GeoBounds { .. }
+        | AggKind::GeoCentroid => unreachable!(),
     })
 }
 
