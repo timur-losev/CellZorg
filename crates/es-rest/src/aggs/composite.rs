@@ -476,10 +476,12 @@ pub(super) struct Built {
 }
 
 /// The parent factory a composite cannot be under
-/// (CompositeAggregationBuilder.validateParentAggregations): each bucket
-/// aggregation's factory class.
-pub(super) fn check_parent(spec: &AggSpec, parent: Option<&AggKind>) -> Result<(), DslError> {
-    let Some(parent) = parent else { return Ok(()) };
+/// (CompositeAggregationBuilder.validateParentAggregations): the nearest
+/// ancestor that is not a filter or nested aggregation (nor a
+/// random_sampler one, which this port does not have yet), named by its
+/// factory class.
+pub(super) fn check_parent(ancestors: &[&AggKind]) -> Result<(), DslError> {
+    let Some(parent) = ancestors.iter().rev().find(|k| !matches!(k, AggKind::Filter(_) | AggKind::Nested(_))) else { return Ok(()) };
     let class = match parent {
         AggKind::Terms { .. } => "TermsAggregatorFactory",
         AggKind::Histogram(_) => "HistogramAggregatorFactory",
@@ -487,9 +489,17 @@ pub(super) fn check_parent(spec: &AggSpec, parent: Option<&AggKind>) -> Result<(
         AggKind::GeoGrid(g) if g.tile => "GeoTileGridAggregatorFactory",
         AggKind::GeoGrid(_) => "GeoHashGridAggregatorFactory",
         AggKind::Composite(_) => "CompositeAggregationFactory",
+        AggKind::Filters(_) => "FiltersAggregatorFactory",
+        AggKind::Global => "GlobalAggregatorFactory",
+        AggKind::Missing(_) => "MissingAggregatorFactory",
+        AggKind::Range(r) if r.date => "DateRangeAggregatorFactory",
+        AggKind::Range(_) => "RangeAggregatorFactory",
+        AggKind::IpRange(_) => "BinaryRangeAggregatorFactory",
+        AggKind::GeoDistance(_) => "GeoDistanceRangeAggregatorFactory",
+        AggKind::IpPrefix(_) => "IpPrefixAggregatorFactory",
+        AggKind::ReverseNested(_) => "ReverseNestedAggregatorFactory",
         other => unreachable!("[{}] takes no sub-aggregations", other.name()),
     };
-    let _ = spec;
     Err(iae(format!("[{NAME}] aggregation cannot be used with a parent aggregation of type: [{class}]")))
 }
 

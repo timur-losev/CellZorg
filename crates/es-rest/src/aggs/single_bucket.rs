@@ -213,7 +213,7 @@ fn doc_count(reader: &IndexReader, docs: &[Vec<i32>]) -> Result<u64, DslError> {
 }
 
 /// One bucket over its docs: its doc count and its sub-aggregations
-fn bucket(reader: &IndexReader, docs: &[Vec<i32>], spec: &AggSpec, r: &Resolved, types: &FieldTypes) -> Result<ShardAgg, DslError> {
+pub(super) fn bucket(reader: &IndexReader, docs: &[Vec<i32>], spec: &AggSpec, r: &Resolved, types: &FieldTypes) -> Result<ShardAgg, DslError> {
     Ok(ShardAgg::Single {
         doc_count: doc_count(reader, docs)?,
         aggs: collect_level(reader, docs, &spec.subs, &r.subs, types, None)?,
@@ -326,6 +326,8 @@ fn single_class(kind: &AggKind) -> (&'static str, &'static str) {
     match kind {
         AggKind::Filter(_) => ("InternalFilter", FILTER),
         AggKind::Global => ("InternalGlobal", GLOBAL),
+        AggKind::Nested(_) => ("InternalNested", super::nested::NESTED),
+        AggKind::ReverseNested(_) => ("InternalReverseNested", super::nested::REVERSE_NESTED),
         _ => ("InternalMissing", MISSING),
     }
 }

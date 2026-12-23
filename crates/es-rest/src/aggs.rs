@@ -97,6 +97,7 @@ mod geogrid;
 mod histogram;
 mod include_exclude;
 mod missing;
+mod nested;
 mod percentiles;
 mod ip_prefix;
 mod ip_range;
@@ -152,6 +153,10 @@ pub enum AggKind {
     /// missing (aggs/single_bucket.rs): the docs without a value, and
     /// the `missing` value that stands for none
     Missing(Option<Box<Value>>),
+    /// nested (aggs/nested.rs): its path
+    Nested(String),
+    /// reverse_nested (aggs/nested.rs): its path, None for the root
+    ReverseNested(Option<String>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -510,6 +515,8 @@ impl AggKind {
             AggKind::Filters(_) => single_bucket::FILTERS,
             AggKind::Global => single_bucket::GLOBAL,
             AggKind::Missing(_) => single_bucket::MISSING,
+            AggKind::Nested(_) => nested::NESTED,
+            AggKind::ReverseNested(_) => nested::REVERSE_NESTED,
         }
     }
 
@@ -531,6 +538,8 @@ impl AggKind {
                 | AggKind::IpRange(_)
                 | AggKind::GeoDistance(_)
                 | AggKind::IpPrefix(_)
+                | AggKind::Nested(_)
+                | AggKind::ReverseNested(_)
         )
     }
 }
@@ -712,6 +721,8 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         single_bucket::FILTERS => return single_bucket::parse_filters(name, b),
         single_bucket::GLOBAL => return single_bucket::parse_global(name, b),
         single_bucket::MISSING => return single_bucket::parse_missing(name, b),
+        nested::NESTED => return nested::parse_nested(name, b),
+        nested::REVERSE_NESTED => return nested::parse_reverse_nested(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -1223,24 +1234,30 @@ struct Resolved {
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
 /// its source and makes its own checks (innerBuild), then builds its
 /// sub-aggregations' factories (depth first, in request order).
-fn resolve_all(
-    specs: &[AggSpec],
+fn resolve_all<'a>(
+    specs: &'a [AggSpec],
     types: &FieldTypes,
     index: &str,
-    parent: Option<&AggKind>,
+    ancestors: &[&'a AggKind],
     queries: &mut AggQueries,
 ) -> Result<Vec<Resolved>, DslError> {
     specs
         .iter()
         .map(|spec| {
+            // the sub-aggregations' ancestors, the nearest last
+            let below: Vec<&AggKind> = ancestors.iter().copied().chain(std::iter::once(&spec.kind)).collect();
             // FilterAggregatorFactory and FiltersAggregatorFactory: their
             // queries; GlobalAggregator's: match_all, filtered
+            // NestedAggregatorFactory and ReverseNestedAggregatorFactory:
+            // their level filters (none at an unmapped path)
             let own: Vec<Query> = match &spec.kind {
                 AggKind::Global => vec![queries.global.clone()],
+                AggKind::Nested(path) => nested::nested_queries(path, ancestors, types),
+                AggKind::ReverseNested(path) => nested::reverse_nested_queries(&spec.name, path.as_deref(), ancestors, types)?,
                 kind => queries.filters.drain(..single_bucket::query_count(kind)).collect(),
             };
-            if !own.is_empty() || matches!(spec.kind, AggKind::Global) {
-                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind), queries)?;
+            if !own.is_empty() || matches!(spec.kind, AggKind::Global | AggKind::Nested(_) | AggKind::ReverseNested(_)) {
+                let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
                 return Ok(Resolved {
                     source: Source::Unmapped,
                     histogram: None,
@@ -1258,7 +1275,7 @@ fn resolve_all(
             // its fields
             if let AggKind::WeightedAvg(w) = &spec.kind {
                 let weighted = Some(weighted_avg::resolve(w, types, index)?);
-                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind), queries)?;
+                let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
                 return Ok(Resolved {
                     source: Source::Unmapped,
                     histogram: None,
@@ -1274,9 +1291,9 @@ fn resolve_all(
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
             if let AggKind::Composite(c) = &spec.kind {
-                composite::check_parent(spec, parent)?;
+                composite::check_parent(ancestors)?;
                 let built = Some(Box::new(composite::build(c, types, index)?));
-                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind), queries)?;
+                let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
                 return Ok(Resolved {
                     source: Source::Unmapped,
                     histogram: None,
@@ -1305,7 +1322,7 @@ fn resolve_all(
                 AggKind::IpRange(r) => Some(ip_range::build(spec, r)?),
                 _ => None,
             };
-            let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind), queries)?;
+            let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
             Ok(Resolved {
                 source,
                 histogram,
@@ -1645,7 +1662,7 @@ pub fn collect(
         specs
     };
     let mut queries = queries.clone();
-    let mut resolved = resolve_all(specs, types, index, None, &mut queries)?;
+    let mut resolved = resolve_all(specs, types, index, &[], &mut queries)?;
     single_bucket::check_global(specs, None)?;
     histogram::creation_checks(specs)?;
     create_composites(specs, &mut resolved)?;
@@ -1869,6 +1886,8 @@ fn collect_level(
             AggKind::Filters(f) => single_bucket::collect_filters(reader, matching, spec, f, r, types)?,
             AggKind::Global => single_bucket::collect_global(reader, spec, r, types)?,
             AggKind::Missing(m) => single_bucket::collect_missing(reader, matching, spec, m.as_deref(), r, types)?,
+            AggKind::Nested(_) => nested::collect_nested(reader, matching, spec, r, types)?,
+            AggKind::ReverseNested(_) => nested::collect_reverse_nested(reader, matching, spec, r, types)?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -2462,7 +2481,9 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
                 Reduced::leaf(name, cardinality::NAME, "InternalCardinality", json, Prop::Single(value))
             }
             AggKind::Percentiles(p) => percentiles::reduce(name, p, &aggs)?,
-            AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) => single_bucket::reduce_single(spec, &aggs)?,
+            AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) | AggKind::Nested(_) | AggKind::ReverseNested(_) => {
+                single_bucket::reduce_single(spec, &aggs)?
+            }
             AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
             AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
             AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
@@ -2707,7 +2728,9 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Range(_)
         | AggKind::IpRange(_)
         | AggKind::GeoDistance(_)
-        | AggKind::IpPrefix(_) => unreachable!("not a numeric metric"),
+        | AggKind::IpPrefix(_)
+        | AggKind::Nested(_)
+        | AggKind::ReverseNested(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -2926,7 +2949,9 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Range(_)
         | AggKind::IpRange(_)
         | AggKind::GeoDistance(_)
-        | AggKind::IpPrefix(_) => unreachable!(),
+        | AggKind::IpPrefix(_)
+        | AggKind::Nested(_)
+        | AggKind::ReverseNested(_) => unreachable!(),
     };
     Ok((json, prop))
 }
