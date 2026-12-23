@@ -260,12 +260,10 @@ fn sorted_flush_centroid(field: &FlatVectorField, unsorted_ords: Option<&[i32]>)
         .map(|new_to_old| crate::bbq_vectors::insertion_order_centroid(field, new_to_old))
 }
 
-/// The merged segments this codec does not write yet: vector fields of
-/// the quantized HNSW formats, and of bfloat16 vectors, that would need an
-/// HNSW graph (a merge scores their graph with the quantized vectors'
-/// merge scorers, not ported yet; the generic HNSW format's float, byte and
-/// bit vectors get their graph), and a synthetic _id whose bloom filters
-/// cannot be folded.
+/// The merged segments this codec does not write yet: a vector field of an
+/// HNSW format or raw format this codec does not know that would need a
+/// graph (every format it writes gets its graph), and a synthetic _id whose
+/// bloom filters cannot be folded.
 pub fn check_merged_segment(merged: &MergedSegment, options: CodecOptions) -> Result<(), String> {
     // a synthetic _id: its bloom filters merge by folding
     // (ES94BloomFilterDocValuesFormat.Writer.merge, mergeOptimized) when
@@ -288,14 +286,19 @@ pub fn check_merged_segment(merged: &MergedSegment, options: CodecOptions) -> Re
             let t: i32 = t.parse().map_err(|_| format!("graph threshold [{t}] of field [{}]", f.name))?;
             let count = f.vectors.len() as i32;
             let raw = option("raw_format").unwrap_or(flat_vectors::RAW_FLOAT_BYTE_FORMAT);
-            let generic = schema.format == hnsw_vectors::HNSW_FORMAT_NAME
-                && (raw == flat_vectors::RAW_FLOAT_BYTE_FORMAT || raw == flat_vectors::RAW_BIT_FORMAT);
-            if count > 0 && core_codec_lucene::hnsw::should_create_graph(t, count) && !generic {
+            // the graphs merges build: the generic format's float, byte,
+            // bit and bfloat16 vectors, and the quantized formats' (scored
+            // on their quantized vectors, whatever the raw format)
+            let known = (schema.format == hnsw_vectors::HNSW_FORMAT_NAME
+                && [flat_vectors::RAW_FLOAT_BYTE_FORMAT, flat_vectors::RAW_BIT_FORMAT, crate::bfloat16_vectors::RAW_BFLOAT16_FORMAT]
+                    .contains(&raw))
+                || schema.format == quantized_vectors::HNSW_SQ_FORMAT_NAME
+                || schema.format == crate::bbq_vectors::HNSW_BQ_FORMAT_NAME;
+            if count > 0 && core_codec_lucene::hnsw::should_create_graph(t, count) && !known {
                 return Err(format!(
-                    "a merged segment of {count} vectors of dense_vector field [{}] needs an HNSW graph of its {} vectors, \
-                     which is not supported yet",
-                    f.name,
-                    if schema.format == hnsw_vectors::HNSW_FORMAT_NAME { "bfloat16" } else { "quantized" }
+                    "a merged segment of {count} vectors of dense_vector field [{}] needs an HNSW graph of the format \
+                     [{}] over raw vectors [{raw}], which is not supported yet",
+                    f.name, schema.format
                 ));
             }
         }
@@ -632,7 +635,7 @@ fn write_segment(
                     )
                 } else {
                     quantized_vectors::build_hnsw_sq_format_files(
-                        seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, &graph_params(false), max_doc, centroid,
+                        seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, &graph_params(merge.is_some()), max_doc, centroid,
                     )
                 };
                 // the mapping admits only float vectors under the dot
@@ -653,7 +656,7 @@ fn write_segment(
                     )
                 } else {
                     crate::bbq_vectors::build_hnsw_bq_format_files(
-                        seg_id, &suffix, &field, raw, direct_io, on_disk_merge, &graph_params(false), max_doc, centroid,
+                        seg_id, &suffix, &field, raw, direct_io, on_disk_merge, &graph_params(merge.is_some()), max_doc, centroid,
                     )
                 };
                 // the mapping admits only float vectors under the dot

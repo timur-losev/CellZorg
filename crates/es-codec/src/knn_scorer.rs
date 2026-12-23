@@ -13,6 +13,10 @@
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int7uOSQVectorScorer.java
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int4VectorScorer.java
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int4Corrections.java
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int7uOSQVectorScorerSupplier.java
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int4VectorScorerSupplier.java
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es94/ES94ScalarQuantizedVectorsFormat.java
+//     (ESQuantizedFlatVectorsScorer.getRandomVectorScorerSupplier)
 //
 // Scoring a query vector against the raw vectors of a segment, as the
 // generic flat format's scorer does at search time on a node that loaded
@@ -32,7 +36,11 @@
 // centroid (osq_query), compared by exact integer dot products, and the
 // result corrected with both vectors' intervals and correction terms. The
 // one-vector path corrects in Java float arithmetic, the batched path in
-// the native library (simdvec), and they round differently.
+// the native library (simdvec), and they round differently. A merge
+// building the graph of such a field scores one stored vector against the
+// others the same way (the ordinal suppliers): the scoring ordinal's
+// quantized bytes, unpacked high nibbles first for int4, and its stored
+// corrections are the query.
 
 use core_codec_lucene::java_math::max_f32;
 use core_codec_lucene::vectors::{FlatVectors, ENCODING_BYTE, ENCODING_FLOAT32};
@@ -282,6 +290,55 @@ impl<'a> QuantizedScorer<'a> {
         Ok(QuantizedScorer { vectors, encoding, vector_bytes, query: quantized, params })
     }
 
+    /// Int7uOSQVectorScorerSupplier / Int4VectorScorerSupplier's scorer,
+    /// scoring from ordinal 0 until set_query_ordinal moves it.
+    pub fn for_ordinals(vectors: &'a QuantizedVectors, encoding: ScalarEncoding) -> Self {
+        let dims = vectors.dims as usize;
+        let scale = 1f32 / ((1i32 << encoding.bits()) - 1) as f32;
+        let zero = crate::osq_query::QueryCorrections {
+            lower_interval: 0.0,
+            upper_interval: 0.0,
+            additional_correction: 0.0,
+            quantized_component_sum: 0,
+        };
+        let params = CorrectionParams {
+            similarity: vectors.similarity,
+            dims: dims as i32,
+            query: zero,
+            query_bit_scale: scale,
+            index_bit_scale: scale,
+            centroid_dp: vectors.centroid_dp,
+            component_sum_as_int: true,
+        };
+        let vector_bytes = encoding.doc_packed_length(dims);
+        let mut scorer = QuantizedScorer { vectors, encoding, vector_bytes, query: Vec::new(), params };
+        if !vectors.docs.is_empty() {
+            scorer.set_query_ordinal(0);
+        }
+        scorer
+    }
+
+    /// setScoringOrdinal (createQueryContext): the ordinal's quantized
+    /// vector and corrections become the query.
+    pub fn set_query_ordinal(&mut self, ord: usize) {
+        let record = self.vectors.record(self.encoding, ord);
+        let packed = &record[..self.vector_bytes];
+        self.query = match self.encoding {
+            ScalarEncoding::SevenBit => packed.to_vec(),
+            // unpackNibbles: the high nibbles, then the low ones
+            ScalarEncoding::PackedNibble => {
+                packed.iter().map(|&b| b >> 4).chain(packed.iter().map(|&b| b & 0x0F)).collect()
+            }
+        };
+        let c = corrections(record, self.vector_bytes);
+        self.params.query = crate::osq_query::QueryCorrections {
+            lower_interval: c.lower_interval,
+            upper_interval: c.upper_interval,
+            additional_correction: c.additional_correction,
+            quantized_component_sum: c.quantized_component_sum,
+        };
+    }
+
     fn record(&self, ord: usize) -> &[u8] {
         self.vectors.record(self.encoding, ord)
     }
@@ -330,6 +387,34 @@ impl<'a> QuantizedScorer<'a> {
         let mut scores: Vec<f32> = records.iter().map(|r| self.raw(r) as f32).collect();
         simdvec::apply_corrections_bulk(&self.params, &records, self.vector_bytes, &mut scores);
         scores
+    }
+}
+
+/// The ordinal suppliers' scorer as the graph builder drives it.
+pub struct QuantizedGraphScorer<'a>(pub QuantizedScorer<'a>);
+
+impl core_codec_lucene::hnsw_graph::GraphScorer for QuantizedGraphScorer<'_> {
+    fn score(&mut self, node: i32) -> f32 {
+        self.0.score(node as usize)
+    }
+
+    fn bulk_score(&mut self, nodes: &[i32], scores: &mut [f32]) -> f32 {
+        if nodes.is_empty() {
+            return f32::NEG_INFINITY;
+        }
+        let ords: Vec<usize> = nodes.iter().map(|&n| n as usize).collect();
+        let mut max = f32::NEG_INFINITY;
+        for (i, s) in self.0.bulk_score(&ords).into_iter().enumerate() {
+            scores[i] = s;
+            max = core_codec_lucene::hnsw_graph::java_max(max, s);
+        }
+        max
+    }
+}
+
+impl core_codec_lucene::hnsw_graph::HnswScorer for QuantizedGraphScorer<'_> {
+    fn set_scoring_ordinal(&mut self, node: i32) {
+        self.0.set_query_ordinal(node as usize);
     }
 }
 

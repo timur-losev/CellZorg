@@ -18,6 +18,9 @@
 //     (getFloat32VectorScorerSupplier, getInt8VectorScorerSupplier)
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Float32VectorScorerSupplier.java
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int8VectorScorerSupplier.java
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/BFloat16VectorScorerSupplier.java
+//   libs/simdvec/native/src/vec/c/amd64/vec_bf16_1.cpp (bf16_inner, bf16_bulk_inner)
+//   libs/simdvec/native/src/vec/headers/vec_common.h (dot_scalar, sqr_scalar of bfloat16)
 //   server/src/main/java/org/elasticsearch/index/store/FsDirectoryFactory.java (HybridDirectory:
 //     the merged .vec opened through mmap)
 //
@@ -44,6 +47,10 @@
 // its siblings, their own summation), both corrected as the supplier
 // corrects them; cosine over floats scores as the dot product. Byte
 // vectors' integer sums are exact on every path, their cosine is not.
+// bfloat16 vectors take the factory's BFloat16VectorScorerSupplier, whose
+// kernels (vec_dotDbf16Qbf16 and its siblings) widen each value to a float
+// and then do the float kernels' arithmetic in the same order, so the
+// widened vectors score as float vectors.
 // HybridDirectory opens the merged .vec through mmap, whose slices the
 // bulk kernel reads in place (a direct-I/O merge on a host that supports
 // it falls back to one-vector scores; the reference host has none).

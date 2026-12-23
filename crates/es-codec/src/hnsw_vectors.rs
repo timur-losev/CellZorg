@@ -28,9 +28,9 @@
 // (Lucene99HnswVectorsWriter.writeSortingField). A merged segment builds
 // its graph from the merged segments' graphs (Lucene99HnswVectorsWriter
 // mergeOneField, core_codec_lucene::hnsw_merge) with the scores of the
-// merged vectors read back (hnsw_scorer::MergeGraphScorer); the quantized
-// and bfloat16 formats' merges that need a graph are refused before they
-// are written (es_writer).
+// merged vectors read back (hnsw_scorer::MergeGraphScorer; bfloat16
+// vectors read back widened); the quantized formats score their merged
+// graph on their quantized vectors (quantized_vectors, bbq_vectors).
 
 use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::hnsw::{build_hnsw, should_create_graph, GraphlessField, META_EXTENSION, VECTOR_INDEX_EXTENSION};

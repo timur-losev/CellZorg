@@ -13,9 +13,11 @@
 //     FieldWriter.addValue, mergeOneFlatVectorField, writeBinarizedVectorData, getCentroid,
 //     writeSortingField: the centroid of a sorted flush)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es818/ES818BinaryQuantizedVectorsReader.java
-//     (readFields, validateFieldEntry, FieldEntry.create, getCentroid, getOffHeapByteSize)
+//     (readFields, validateFieldEntry, FieldEntry.create, getCentroid, getOffHeapByteSize,
+//     getRandomVectorScorerSupplierForMerge, writeBinarizedQueryData,
+//     OffHeapBinarizedQueryVectorValues)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es818/ES818BinaryFlatVectorsScorer.java
-//     (getRandomVectorScorer for a float query)
+//     (getRandomVectorScorer for a float query, BinarizedRandomVectorScorer)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/BQVectorUtils.java (discretize)
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/ES93BinaryQuantizedVectorScorer.java
 //     (FOUR_BIT_SCALE, BBQ_CORRECTIONS_BYTES, applyCorrections)
@@ -38,7 +40,12 @@
 // metadata and .veb data. ES93HnswBinaryQuantizedVectorsFormat puts
 // Lucene's HNSW index over it; a field below the graph threshold (300 by
 // default) gets no graph, and a flush builds the graph above it over the
-// raw vectors (hnsw_vectors::field_graph).
+// raw vectors (hnsw_vectors::field_graph). A merge builds it from the
+// merged segments' graphs (core_codec_lucene::hnsw_merge) with the
+// binarized scores: the reader of the merged segment quantizes each merged
+// raw vector to a 4-bit query against the merged centroid (a temporary
+// file of query records), and the scorer scores the scoring ordinal's
+// query record against the binarized vectors as a search query is scored.
 //
 // A query is quantized to 4 bits against the same centroid and laid out
 // as four bit planes; a vector's score is the bit planes' popcounts with
@@ -296,7 +303,28 @@ pub fn build_hnsw_bq_format_files(
         count: field.vectors.len() as i32,
         m: params.m,
     };
-    let graph = crate::hnsw_vectors::field_graph(field, raw_format, params);
+    let count = field.vectors.len() as i32;
+    let graph = match params.merge_readers {
+        Some(readers) if count > 0 && hnsw::should_create_graph(params.threshold, count) => {
+            let get = |ext: &str| files.iter().find(|(e, _)| *e == ext).map(|(_, b)| b.as_slice()).expect("just written");
+            let mut fields =
+                read_binarized(get(META_EXTENSION), get(VECTOR_DATA_EXTENSION), seg_id, suffix).map_err(|e| e.to_string())?;
+            let binarized = fields.remove(&field.number).ok_or("the merged binarized field was not written")?;
+            // the merged raw vectors as floats (a bfloat16 raw format's
+            // were read back widened)
+            let raw: Vec<Vec<f32>> = field.vectors.iter().map(|(_, b)| floats(b)).collect();
+            let mut scorer = BinarizedGraphScorer::new(&binarized, &raw)?;
+            let docs: Vec<i32> = field.vectors.iter().map(|(d, _)| *d).collect();
+            Some(core_codec_lucene::hnsw_merge::merge_graph(
+                readers,
+                &docs,
+                params.m as usize,
+                params.beam_width as usize,
+                &mut scorer,
+            ))
+        }
+        _ => crate::hnsw_vectors::field_graph(field, raw_format, params),
+    };
     let (vem, vex) = hnsw::build_hnsw(seg_id, suffix, std::slice::from_ref(&entry), &mut [graph]);
     files.push((hnsw::META_EXTENSION, vem));
     files.push((hnsw::VECTOR_INDEX_EXTENSION, vex));
@@ -431,6 +459,19 @@ pub struct BinarizedScorer<'a> {
     params: CorrectionParams,
 }
 
+/// The query side of a float vector: quantized to 4 bits against the
+/// centroid, strided into bit planes, and its corrections.
+fn binarized_query(vectors: &BinarizedVectors, query: &[f32]) -> (Vec<u8>, crate::osq_query::QueryCorrections) {
+    let dims = vectors.dims as usize;
+    let (quantized, c) = quantize_query(vectors.similarity, query, B_QUERY as u8, &vectors.centroid);
+    let vector_bytes = vectors.vector_bytes();
+    let mut values = vec![0u8; vector_bytes * 8];
+    values[..dims].copy_from_slice(&quantized);
+    let mut planes = vec![0u8; B_QUERY * vector_bytes];
+    stride_4bit(&values, &mut planes);
+    (planes, c)
+}
+
 impl<'a> BinarizedScorer<'a> {
     /// getRandomVectorScorer: the query quantized to 4 bits against the
     /// segment's centroid, strided into bit planes.
@@ -442,12 +483,8 @@ impl<'a> BinarizedScorer<'a> {
         if vectors.similarity == COSINE {
             return Err("scoring binarized vectors under the COSINE similarity function is not supported".into());
         }
-        let (quantized, c) = quantize_query(vectors.similarity, query, B_QUERY as u8, &vectors.centroid);
+        let (planes, c) = binarized_query(vectors, query);
         let vector_bytes = vectors.vector_bytes();
-        let mut values = vec![0u8; vector_bytes * 8];
-        values[..dims].copy_from_slice(&quantized);
-        let mut planes = vec![0u8; B_QUERY * vector_bytes];
-        stride_4bit(&values, &mut planes);
         let params = CorrectionParams {
             similarity: vectors.similarity,
             dims: dims as i32,
@@ -503,6 +540,54 @@ impl<'a> BinarizedScorer<'a> {
         let mut scores: Vec<f32> = records.iter().map(|r| self.raw(r) as f32).collect();
         simdvec::apply_corrections_bulk(&self.params, &records, self.vector_bytes, &mut scores);
         scores
+    }
+}
+
+/// BinarizedRandomVectorScorer over a merged segment: each ordinal's raw
+/// vector quantized as a query (writeBinarizedQueryData; the component sum
+/// round-trips through an unsigned short), the scoring ordinal's query
+/// scored against the binarized vectors.
+pub struct BinarizedGraphScorer<'a> {
+    scorer: BinarizedScorer<'a>,
+    queries: Vec<(Vec<u8>, crate::osq_query::QueryCorrections)>,
+}
+
+impl<'a> BinarizedGraphScorer<'a> {
+    pub fn new(vectors: &'a BinarizedVectors, raw: &[Vec<f32>]) -> Result<Self, String> {
+        if vectors.similarity == COSINE {
+            return Err("scoring binarized vectors under the COSINE similarity function is not supported".into());
+        }
+        let queries: Vec<_> = raw.iter().map(|v| binarized_query(vectors, v)).collect();
+        // the query is replaced by setScoringOrdinal before any score
+        let scorer = BinarizedScorer::new(vectors, &vectors.centroid)?;
+        Ok(BinarizedGraphScorer { scorer, queries })
+    }
+}
+
+impl core_codec_lucene::hnsw_graph::GraphScorer for BinarizedGraphScorer<'_> {
+    fn score(&mut self, node: i32) -> f32 {
+        self.scorer.score(node as usize)
+    }
+
+    fn bulk_score(&mut self, nodes: &[i32], scores: &mut [f32]) -> f32 {
+        if nodes.is_empty() {
+            return f32::NEG_INFINITY;
+        }
+        let ords: Vec<usize> = nodes.iter().map(|&n| n as usize).collect();
+        let mut max = f32::NEG_INFINITY;
+        for (i, s) in self.scorer.bulk_score(&ords).into_iter().enumerate() {
+            scores[i] = s;
+            max = core_codec_lucene::hnsw_graph::java_max(max, s);
+        }
+        max
+    }
+}
+
+impl core_codec_lucene::hnsw_graph::HnswScorer for BinarizedGraphScorer<'_> {
+    fn set_scoring_ordinal(&mut self, node: i32) {
+        let (planes, c) = &self.queries[node as usize];
+        self.scorer.query.clone_from(planes);
+        self.scorer.params.query = *c;
     }
 }
 

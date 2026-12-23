@@ -15,6 +15,11 @@
 // int4_hnsw) puts Lucene's HNSW index over that format; a field below the
 // graph threshold gets no graph, and a flush builds the graph above it over
 // the raw vectors, as for ES93HnswVectorsFormat (hnsw_vectors::field_graph).
+// A merge builds it from the merged segments' graphs with the quantized
+// scores instead (core_codec_lucene::hnsw_merge): the HNSW writer reads the
+// merged quantized vectors back, and both encodings are symmetric, so the
+// format's scorer supplier scores stored vector against stored vector
+// (knn_scorer::QuantizedScorer::for_ordinals).
 
 use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::hnsw::{self, GraphlessField};
@@ -123,7 +128,32 @@ pub fn build_hnsw_sq_format_files(
         count: field.vectors.len() as i32,
         m: params.m,
     };
-    let graph = crate::hnsw_vectors::field_graph(field, raw_format, params);
+    let count = field.vectors.len() as i32;
+    let graph = match params.merge_readers {
+        Some(readers) if count > 0 && hnsw::should_create_graph(params.threshold, count) => {
+            let encoding = encoding_for_bits(bits).ok_or_else(|| format!("{bits}-bit scalar quantization is not supported"))?;
+            let get = |ext: &str| files.iter().find(|(e, _)| *e == ext).map(|(_, b)| b.as_slice()).expect("just written");
+            let mut fields = read_scalar_quantized(
+                get(scalar_quantized::META_EXTENSION),
+                get(scalar_quantized::VECTOR_DATA_EXTENSION),
+                seg_id,
+                suffix,
+            )
+            .map_err(|e| e.to_string())?;
+            let quantized = fields.remove(&field.number).ok_or("the merged quantized field was not written")?;
+            let mut scorer =
+                crate::knn_scorer::QuantizedGraphScorer(crate::knn_scorer::QuantizedScorer::for_ordinals(&quantized, encoding));
+            let docs: Vec<i32> = field.vectors.iter().map(|(d, _)| *d).collect();
+            Some(core_codec_lucene::hnsw_merge::merge_graph(
+                readers,
+                &docs,
+                params.m as usize,
+                params.beam_width as usize,
+                &mut scorer,
+            ))
+        }
+        _ => crate::hnsw_vectors::field_graph(field, raw_format, params),
+    };
     let (vem, vex) = hnsw::build_hnsw(seg_id, suffix, std::slice::from_ref(&entry), &mut [graph]);
     files.push((hnsw::META_EXTENSION, vem));
     files.push((hnsw::VECTOR_INDEX_EXTENSION, vex));

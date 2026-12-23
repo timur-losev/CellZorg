@@ -76,9 +76,27 @@ CASES = {
     "merge-bit": ("bit", 64, "l2_norm", 2200, {"type": "hnsw", "m": 8, "ef_construction": 40}, 2, {}, MERGE),
     # segments too small for a graph: the merged graph is built from scratch
     "merge-small": ("float", 16, "l2_norm", 600, {"type": "hnsw", "m": 8, "ef_construction": 32}, 6, {}, MERGE),
+    "merge-bf16": ("bfloat16", 32, "l2_norm", 2200, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, {}, MERGE),
+    "merge-bf16-dot": ("bfloat16", 24, "dot_product", 2200, {"type": "hnsw", "m": 6, "ef_construction": 24}, 2, {}, MERGE),
     # deletions in a smaller segment: its live vectors are inserted last
     "merge-del-small": ("float", 24, "l2_norm", 2500, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, {},
                         {"merge": True, "delete": [(1, 3)]}),
+    # scalar-quantized merges score on the merged quantized vectors
+    "merge-q8-l2": ("float", 32, "l2_norm", 2400, {"type": "int8_hnsw", "m": 8, "ef_construction": 32}, 2, {}, MERGE),
+    "merge-q8-dot3": ("float", 24, "dot_product", 3000, {"type": "int8_hnsw", "m": 6, "ef_construction": 24}, 3, {}, MERGE),
+    "merge-q8-mip": ("float", 20, "max_inner_product", 2400, {"type": "int8_hnsw", "m": 8, "ef_construction": 30}, 2, {}, MERGE),
+    "merge-q8-default": ("float", 16, "cosine", 2400, None, 2, {}, MERGE),
+    "merge-q4-l2": ("float", 32, "l2_norm", 2400, {"type": "int4_hnsw", "m": 8, "ef_construction": 32}, 2, {}, MERGE),
+    "merge-q4-dot": ("float", 24, "dot_product", 2400, {"type": "int4_hnsw", "m": 6, "ef_construction": 24}, 2, {}, MERGE),
+    "merge-bf16-q8": ("bfloat16", 24, "l2_norm", 2400, {"type": "int8_hnsw", "m": 8, "ef_construction": 30}, 2, {}, MERGE),
+    "merge-q8-del": ("float", 24, "l2_norm", 2500, {"type": "int8_hnsw", "m": 8, "ef_construction": 32}, 2, {},
+                     {"merge": True, "delete": [(1, 3)]}),
+    # binarized merges score each merged vector's 4-bit query
+    "merge-bbq-l2": ("float", 64, "l2_norm", 2600, {"type": "bbq_hnsw", "m": 8, "ef_construction": 32}, 2, {}, MERGE),
+    "merge-bbq-dot3": ("float", 96, "dot_product", 3300, {"type": "bbq_hnsw", "m": 6, "ef_construction": 24}, 3, {}, MERGE),
+    "merge-bbq-mip": ("float", 64, "max_inner_product", 2600, {"type": "bbq_hnsw", "m": 8, "ef_construction": 30}, 2, {}, MERGE),
+    "merge-bbq-default": ("float", 384, "cosine", 1400, None, 2, {}, MERGE),
+    "merge-bf16-bbq": ("bfloat16", 64, "l2_norm", 2600, {"type": "bbq_hnsw", "m": 8, "ef_construction": 32}, 2, {}, MERGE),
     # deletions in the largest segment: its graph is repaired, whose
     # rebalancing draws from an unseeded random in Lucene (D-0079)
     "merge-del-largest": ("float", 24, "l2_norm", 2500, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, {},
