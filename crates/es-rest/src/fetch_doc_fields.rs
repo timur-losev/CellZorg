@@ -24,6 +24,10 @@
 //     (readMapValues), common/util/Maps.java (newMapWithExpectedSize), index/mapper/FieldTypeLookup.java
 //   index/fielddata/SortingArrayOrderBinaryDocValues.java
 //   index/mapper/UnsearchableFieldType.java (fielddataBuilder)
+//   index/mapper/vectors/DenseVectorFieldMapper.java (DenseVectorFieldType.docValueFormat,
+//     parseFormat, VectorFormat; the elements' fielddataBuilder), index/mapper/vectors/
+//     {VectorIndexFieldData,VectorDVLeafFieldData}.java (getFormattedValues: ByteDocValues,
+//     FloatDocValues, BFloat16DocValues)
 //
 // The `stored_fields` and `docvalue_fields` options of a search: stored
 // fields are read from the hit's stored document and shown through their
@@ -31,9 +35,16 @@
 // segment and formatted by their type's DocValueFormat. Both land in the
 // hit's `fields`, before the `fields` option's values.
 //
+// A dense_vector's doc value is its vector, read where it lives (the
+// vector index when the field is indexed, a cosine vector multiplied back
+// by its magnitude; its binary doc values otherwise), as an array of its
+// elements (floats for float and bfloat16 vectors, bytes for byte and bit
+// ones) or, with the `binary` format, base64 of the float elements in big
+// endian order or of the bytes.
+//
 // Not served, each an explicit error: a custom numeric `format` (a
-// java.text.DecimalFormat pattern), doc values of geo_point and
-// dense_vector fields and of metadata fields other than _index, _seq_no,
+// java.text.DecimalFormat pattern), doc values of geo_point fields and
+// of metadata fields other than _index, _seq_no,
 // _version, _ignored and a time_series index's _tsid and _ts_routing_hash,
 // stored geo_point values, and read-only indices served from a directory
 // (they have no mapping). A _tsid renders as its base64 form: the dimension
@@ -231,6 +242,9 @@ enum DocValue {
     /// document's values as its blob reads (a payload's in slot order,
     /// duplicates kept, nulls left out)
     Columnar { field: String, split: core_codec_lucene::search::BinarySplit, ip: bool },
+    /// VectorDVLeafFieldData: a dense_vector's vector, as an array
+    /// (DocValueFormat.DENSE_VECTOR) or base64 (DocValueFormat.BINARY)
+    Vector { field: String, dv: es_data::mapping::dense_vector::DenseVector, base64: bool },
 }
 
 /// One leaf's doc values of a field, by document.
@@ -376,6 +390,12 @@ impl DocFieldsPlan {
                         LeafColumn::Binary(seg.binary_dv_by_doc(field).map_err(internal)?)
                     }
                     DocValue::Columnar { field, split, .. } => LeafColumn::Split(split.values_by_doc(seg, field).map_err(internal)?),
+                    DocValue::Vector { field, dv, .. } => LeafColumn::Binary(
+                        es_data::vector_value::vectors_by_doc(seg, field, dv).map_err(|e| match e {
+                            es_data::vector_value::VectorsError::NotSupported(m) => EsException::not_supported(m),
+                            es_data::vector_value::VectorsError::Read(m) => EsException::internal(m),
+                        })?,
+                    ),
                     DocValue::Index(_) => LeafColumn::Constant,
                 })
             })
@@ -552,8 +572,23 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
     let unsupported = || {
         EsException::not_supported(format!("the doc values of the [{ty}] field [{name}] in [docvalue_fields] are not supported yet"))
     };
-    if matches!(fm.kind, LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_)) {
+    if matches!(fm.kind, LeafKind::GeoPoint { .. }) {
         return Err(unsupported());
+    }
+    // DenseVectorFieldType.docValueFormat (VectorFormat.fromString), then
+    // the element's fielddataBuilder (VectorIndexFieldData, whatever the
+    // doc values: the vector index or the binary doc values)
+    if let LeafKind::DenseVector(dv) = &fm.kind {
+        let base64 = match format {
+            None | Some("array") => false,
+            Some("binary") => true,
+            Some(other) => {
+                return Err(EsException::illegal_argument(format!(
+                    "Field [{name}] of type [{ty}] doesn't support format [{other}]. Supported formats are [array, binary]."
+                )))
+            }
+        };
+        return Ok(DocValue::Vector { field: fm.full_path.clone(), dv: (**dv).clone(), base64 });
     }
     // SparseVectorFieldType.fielddataBuilder
     if matches!(fm.kind, LeafKind::SparseVector(_)) {
@@ -780,6 +815,14 @@ impl DocValue {
                 }
                 None => Vec::new(),
             },
+            (DocValue::Vector { dv, base64, .. }, LeafColumn::Binary(Some(values))) => match &values[doc] {
+                Some(bytes) if *base64 => vec![Fetched::Str(crate::fetch_fields::base64_encode(&vector_binary(dv, bytes)))],
+                Some(bytes) => match es_data::vector_value::doc_value_json(dv, bytes) {
+                    Some(json) => vec![Fetched::Source(crate::update::Value::Raw(json))],
+                    None => Vec::new(),
+                },
+                None => Vec::new(),
+            },
             (DocValue::Binary(_), LeafColumn::Binary(Some(values))) => match &values[doc] {
                 Some(bytes) => binary_values(bytes)?
                     .into_iter()
@@ -790,6 +833,29 @@ impl DocValue {
             // a segment without the field's doc values
             _ => Vec::new(),
         })
+    }
+}
+
+/// The bytes the BINARY format encodes of a vector as vectors_by_doc reads
+/// it: FloatDocValues' float elements (a bfloat16 vector's widened)
+/// written big endian; ByteDocValues' bytes as they are.
+fn vector_binary(dv: &es_data::mapping::dense_vector::DenseVector, bytes: &[u8]) -> Vec<u8> {
+    use es_data::mapping::dense_vector::ElementType;
+    let dims = dv.dims.unwrap_or(0).max(0) as usize;
+    let length = es_data::vector_value::vector_length(dv.element_type, dims);
+    let indexed = dv.similarity.is_some();
+    match dv.element_type {
+        ElementType::Float | ElementType::Bfloat16 if dv.element_type == ElementType::Float || indexed => bytes
+            .chunks_exact(4)
+            .take(length)
+            .flat_map(|p| f32::from_le_bytes([p[0], p[1], p[2], p[3]]).to_be_bytes())
+            .collect(),
+        ElementType::Float | ElementType::Bfloat16 => bytes
+            .chunks_exact(2)
+            .take(length)
+            .flat_map(|p| es_data::vector_value::bfloat16_to_float(u16::from_le_bytes([p[0], p[1]])).to_be_bytes())
+            .collect(),
+        ElementType::Byte | ElementType::Bit => bytes.iter().take(length).copied().collect(),
     }
 }
 

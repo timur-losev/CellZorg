@@ -17,6 +17,9 @@
 //   search/vectors/{PostFilterKnnQuery,PostFilterableKnnQuery,KnnQueryUtils,ESKnnFloatVectorQuery,
 //     ESKnnByteVectorQuery}.java
 //   search/vectors/{RescoreVectorBuilder,RescoreKnnVectorQuery}.java (rescore_vector)
+//   search/vectors/LookupQueryVectorBuilder.java, search/vectors/KnnSearchBuilder.java (rewrite),
+//     search/vectors/KnnVectorQueryBuilder.java (doRewrite), action/search/TransportSearchAction.java
+//     (Rewriteable.rewriteAndFetch before the indices resolve)
 //   search/vectors/{PatienceCollectorManager,AdaptiveHnswQueueSaturationCollector,
 //     SeededRetryCollectorManager}.java, PostFilterKnnQuery.java (nearestSeedsPerLeaf)
 //   index/mapper/vectors/DenseVectorFieldMapper.java (FilterHeuristic, HNSW_EARLY_TERMINATION)
@@ -83,6 +86,12 @@
 // every vector of the parent that passes the filters, each on its own
 // (ExactKnnQueryBuilder), with the similarity threshold and without boost.
 //
+// A lookup query_vector_builder is resolved by the coordinator's rewrite,
+// before the indices resolve: a search of its index for the document's
+// doc value of its path (an ids query, one hit), whose first value is the
+// query vector (a byte or bit vector's bytes widened to floats); the body
+// is rewritten with that query_vector, in the body's order.
+//
 // A quantized field with an oversample (the request's rescore_vector over
 // the mapping's) is rescored: the quantized search's best k * oversample,
 // scored again by the raw vectors, the best k of them (RescoreKnnVectorQuery);
@@ -107,7 +116,8 @@
 // filter holds a query of a kind whose cost estimate is not modelled (the
 // post-filter's selectivity rests on it: terms, exists, boolean and
 // nested queries are) or that needs the exact search of a quantized
-// field's raw vectors, query_vector_builder, a flat knn query on a vector
+// field's raw vectors, a query_vector_builder other than lookup (and a
+// lookup in a knn retriever or outside a search), a flat knn query on a vector
 // outside nested objects under another query, and read-only indices (no
 // mapping).
 
@@ -232,6 +242,19 @@ pub(crate) struct KnnRequest {
     /// a dense_vector query's options (DenseVectorQueryBuilder); None for
     /// a knn query or section entry
     pub dense_vector: Option<DenseVectorOptions>,
+    /// query_vector_builder's lookup builder, until the coordinator's
+    /// rewrite replaces it with the vector it looked up
+    pub vector_builder: Option<LookupBuilder>,
+}
+
+/// LookupQueryVectorBuilder: the query vector is the doc value of `path`
+/// in document `id` of `index` (routed by `routing`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LookupBuilder {
+    pub id: String,
+    pub index: String,
+    pub path: String,
+    pub routing: Option<String>,
 }
 
 /// DenseVectorQueryBuilder's similarity_function and quantized.
@@ -355,6 +378,210 @@ fn vector_value(v: &JNode) -> Result<QueryVectorInput, Fail> {
     }
 }
 
+/// declareNamedObject of a QueryVectorBuilder: the object's one key names
+/// the builder. The lookup builder (LookupQueryVectorBuilder.PARSER, a
+/// ConstructingObjectParser of string fields) is parsed; None for another
+/// builder's name.
+fn vector_builder(v: &JNode) -> Result<Option<LookupBuilder>, Fail> {
+    const NAME: &str = "lookup";
+    const FIELDS: &[&str] = &["id", "index", "path", "routing"];
+    let JVal::Obj(entries) = &v.val else { unreachable!("checked by supports") };
+    let Some((name, body)) = entries.first() else {
+        return Ok(None);
+    };
+    if name != NAME {
+        return Ok(None);
+    }
+    // rethrowFieldParseFailure: the builder's failure, wrapped
+    let wrap = |Fail { loc, e }: Fail| Fail {
+        loc,
+        e: xcp(loc, format!("[query_vector_builder] failed to parse field [{NAME}]")).with_cause(e),
+    };
+    let JVal::Obj(fields) = &body.val else {
+        let e = xcp(at(body), format!("[{NAME}] Expected START_OBJECT but was: {}", body.val.token_name()));
+        return Err(wrap(fail(body, e)));
+    };
+    let mut values: [Option<String>; 4] = Default::default();
+    for (key, f) in fields {
+        let Some(i) = FIELDS.iter().position(|d| d == key) else {
+            let loc = f.key.unwrap_or(at(f));
+            return Err(wrap(fail(f, xcp(loc, unknown_field(NAME, key, FIELDS)))));
+        };
+        // declareString: a string, or a number's text
+        let text = match &f.val {
+            JVal::Str(s) => s.clone(),
+            JVal::Num { raw, .. } => raw.clone(),
+            other => {
+                let e = xcp(at(f), format!("[{NAME}] {key} doesn't support values of type: {}", other.token_name()));
+                return Err(wrap(fail(f, e)));
+            }
+        };
+        values[i] = Some(text);
+    }
+    // ConstructingObjectParser: the required arguments missing, in their
+    // declaration order
+    let missing: Vec<&str> = FIELDS[..3].iter().zip(&values).filter(|(_, v)| v.is_none()).map(|(n, _)| *n).collect();
+    if !missing.is_empty() {
+        let e = EsException::illegal_argument(format!("Required [{}]", missing.join(", ")));
+        return Err(wrap(Fail { loc: body.end, e }));
+    }
+    let [id, index, path, routing] = values;
+    Ok(Some(LookupBuilder {
+        id: id.expect("required"),
+        index: index.expect("required"),
+        path: path.expect("required"),
+        routing,
+    }))
+}
+
+/// The coordinator's rewrite of a search body's lookup query vector
+/// builders (KnnSearchBuilder.rewrite and KnnVectorQueryBuilder.doRewrite
+/// register the lookup as an async action): each knn section entry and
+/// knn query whose query_vector_builder is a lookup gets the vector
+/// `lookup` returns as its query_vector, in the body's order. None when
+/// the body holds no such builder. A builder the parser refuses is left
+/// for it; a knn retriever's is not rewritten here.
+pub(crate) fn rewrite_vector_builders(
+    body: &[u8],
+    lookup: &mut dyn FnMut(&LookupBuilder) -> Result<Vec<f32>, EsException>,
+) -> Result<Option<Vec<u8>>, EsException> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let Ok(mut root) = es_data::json::parse(body) else {
+        return Ok(None);
+    };
+    let mut changed = false;
+    rewrite_knn_objects(&mut root, false, lookup, &mut changed)?;
+    if !changed {
+        return Ok(None);
+    }
+    let mut out = String::new();
+    crate::retriever::write(&root, &mut out);
+    Ok(Some(out.into_bytes()))
+}
+
+fn rewrite_knn_objects(
+    node: &mut JNode,
+    knn: bool,
+    lookup: &mut dyn FnMut(&LookupBuilder) -> Result<Vec<f32>, EsException>,
+    changed: &mut bool,
+) -> Result<(), EsException> {
+    match &mut node.val {
+        JVal::Obj(fields) if knn => {
+            let has_vector = fields.iter().any(|(k, _)| k == "query_vector");
+            let Some(at_builder) = fields.iter().position(|(k, _)| k == "query_vector_builder") else {
+                return Ok(());
+            };
+            let builder = match vector_builder(&fields[at_builder].1) {
+                Ok(Some(b)) if !has_vector => b,
+                _ => return Ok(()),
+            };
+            let vector = lookup(&builder)?;
+            let text = format!(
+                "[{}]",
+                vector.iter().map(|&f| es_data::java_fmt::java_float(f)).collect::<Vec<_>>().join(",")
+            );
+            let value = es_data::json::parse(text.as_bytes()).map_err(|e| EsException::internal(e.message))?;
+            fields[at_builder] = ("query_vector".to_string(), value);
+            *changed = true;
+            Ok(())
+        }
+        JVal::Obj(fields) => {
+            for (k, v) in fields.iter_mut() {
+                // a knn retriever refuses its builder when it parses
+                if k == "retriever" {
+                    continue;
+                }
+                rewrite_knn_objects(v, k == "knn", lookup, changed)?;
+            }
+            Ok(())
+        }
+        // the section's array of entries
+        JVal::Arr(items) => {
+            for item in items.iter_mut() {
+                rewrite_knn_objects(item, knn, lookup, changed)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// LookupQueryVectorBuilder.buildVector's reading of the lookup search's
+/// response: its first hit's first value of `path` as floats (a vector's
+/// elements, bytes widened); a missing document or value is not found,
+/// another value's class unsupported.
+pub(crate) fn looked_up_vector(response: &[u8], l: &LookupBuilder) -> Result<Vec<f32>, EsException> {
+    let root = es_data::json::parse(response).map_err(|e| EsException::internal(e.message))?;
+    let get = |n: &'_ JNode, key: &str| -> Option<JNode> {
+        match &n.val {
+            JVal::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
+            _ => None,
+        }
+    };
+    let first_hit = get(&root, "hits").and_then(|h| get(&h, "hits")).and_then(|h| match h.val {
+        JVal::Arr(items) => items.into_iter().next(),
+        _ => None,
+    });
+    let Some(hit) = first_hit else {
+        return Err(EsException::new(
+            "status_exception",
+            format!("Document with id [{}] not found in index [{}] for lookup query vector builder.", l.id, l.index),
+            404,
+        ));
+    };
+    let value = get(&hit, "fields").and_then(|f| get(&f, &l.path)).and_then(|values| match values.val {
+        JVal::Arr(items) => items.into_iter().next(),
+        _ => None,
+    });
+    let value = match value {
+        Some(v) if !matches!(v.val, JVal::Null) => v,
+        _ => {
+            return Err(EsException::new(
+                "status_exception",
+                format!("Field [{}] not found in document with id [{}] for lookup query vector builder.", l.path, l.id),
+                404,
+            ))
+        }
+    };
+    let unsupported = |class: &str| {
+        EsException::illegal_argument(format!(
+            "Field [{}] in document with id [{}] is of unsupported type [{class}] for lookup query vector builder.",
+            l.path, l.id
+        ))
+    };
+    match &value.val {
+        JVal::Arr(items) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| match &item.val {
+                JVal::Num { raw, .. } => es_data::document::java_parse_float(raw).map_err(|e| EsException::internal(e.reason)),
+                other => Err(EsException::illegal_argument(format!(
+                    "Element at index [{i}] in field [{}] in document with id [{}] is of unsupported type [{}] for lookup query vector builder.",
+                    l.path,
+                    l.id,
+                    java_class(other)
+                ))),
+            })
+            .collect(),
+        other => Err(unsupported(java_class(other))),
+    }
+}
+
+/// The class a doc value of this JSON shape is fetched as.
+fn java_class(v: &JVal) -> &'static str {
+    match v {
+        JVal::Str(_) => "java.lang.String",
+        JVal::Bool(_) => "java.lang.Boolean",
+        JVal::Num { raw, .. } if raw.contains(['.', 'e', 'E']) => "java.lang.Double",
+        JVal::Num { .. } => "java.lang.Long",
+        JVal::Obj(_) => "java.util.HashMap",
+        JVal::Arr(_) => "java.util.ArrayList",
+        JVal::Null => "null",
+    }
+}
+
 /// declareFieldArray of queries: one query object or an array of them.
 fn filter_values(v: &JNode) -> Result<Vec<Value>, Fail> {
     let items: Vec<&JNode> = match &v.val {
@@ -393,6 +620,7 @@ fn parse_fields(node: &JNode, declared: &[&'static str], k_required: bool) -> Re
         nested_scope: Vec::new(),
         inner_hit: None,
         dense_vector: None,
+        vector_builder: None,
     };
     let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
     for (name, v) in fields {
@@ -409,6 +637,14 @@ fn parse_fields(node: &JNode, declared: &[&'static str], k_required: bool) -> Re
                     r.field = Some(s.clone());
                 }
                 "query_vector" => r.vector = Some(vector_value(v)?),
+                // declareNamedObject: the lookup builder; another builder
+                // (an inference plugin's) is not served
+                "query_vector_builder" => match vector_builder(v)? {
+                    Some(lookup) => r.vector_builder = Some(lookup),
+                    None => {
+                        r.unsupported.get_or_insert("query_vector_builder");
+                    }
+                },
                 "k" => r.k = Some(crate::documents::int_value(v).map_err(|e| fail(v, e))?),
                 "num_candidates" => r.num_candidates = Some(crate::documents::int_value(v).map_err(|e| fail(v, e))?),
                 "visit_percentage" => r.visit_percentage = Some(float_value(v)?),
@@ -508,8 +744,12 @@ pub(crate) fn build_section(requests: Vec<KnnRequest>, body_size: i32) -> Result
         if request.visit_percentage.is_some_and(|p| !(0.0..=100.0).contains(&p)) {
             return Err(EsException::illegal_argument("[visit_percentage] must be between 0 and 100"));
         }
-        if request.vector.is_none() && request.unsupported != Some("query_vector_builder") {
+        let builder = request.vector_builder.is_some() || request.unsupported == Some("query_vector_builder");
+        if request.vector.is_none() && !builder {
             return Err(EsException::illegal_argument("either [query_vector_builder] or [query_vector] must be provided"));
+        }
+        if request.vector.is_some() && builder {
+            return Err(EsException::illegal_argument("cannot provide both [query_vector_builder] and [query_vector]"));
         }
         if let Some(p) = request.unsupported {
             return Err(not_served(p));
@@ -552,8 +792,12 @@ pub(crate) fn parse_query(node: &JNode) -> Result<KnnRequest, EsException> {
         if request.visit_percentage.is_some_and(|p| !(0.0..=100.0).contains(&p)) {
             return Err(EsException::illegal_argument("[visit_percentage] must be between 0.0 and 100.0"));
         }
-        if request.vector.is_none() && request.unsupported != Some("query_vector_builder") {
+        let builder = request.vector_builder.is_some() || request.unsupported == Some("query_vector_builder");
+        if request.vector.is_none() && !builder {
             return Err(EsException::illegal_argument("either [query_vector] or [query_vector_builder] must be provided"));
+        }
+        if request.vector.is_some() && builder {
+            return Err(EsException::illegal_argument("only one of [query_vector] and [query_vector_builder] must be provided"));
         }
         Ok(())
     };
@@ -604,6 +848,7 @@ pub(crate) fn parse_dense_vector_query(node: &JNode) -> Result<KnnRequest, EsExc
         nested_scope: Vec::new(),
         inner_hit: None,
         dense_vector: None,
+        vector_builder: None,
     };
     let mut similarity_function: Option<String> = None;
     let mut quantized: Option<bool> = None;
@@ -902,7 +1147,14 @@ pub(crate) fn translate(
     };
     // a bfloat16 field scores the float query against its widened raw vectors
     let element = dv.element_type;
-    let vector = request.vector.as_ref().expect("checked by the parser");
+    // a lookup builder the coordinator did not rewrite (a request that
+    // does not run the search's rewrite)
+    let Some(vector) = request.vector.as_ref() else {
+        return Err(EsException::not_supported(format!(
+            "a [query_vector_builder] on field [{}] outside a search request is not supported yet",
+            request.field.as_deref().unwrap_or_default()
+        )));
+    };
     let resolved = resolve_query_vector(dv, dims, vector).map_err(|e| shard_failure(EsException::illegal_argument(e)))?;
     let query = match resolved {
         ResolvedQueryVector::Floats(v) => QueryVector::Float(v),
@@ -1017,7 +1269,14 @@ fn translate_dense_vector(
         VectorSimilarity::DotProduct => vector_util::DOT_PRODUCT,
         VectorSimilarity::MaxInnerProduct => vector_util::MAXIMUM_INNER_PRODUCT,
     };
-    let vector = request.vector.as_ref().expect("checked by the parser");
+    // a lookup builder the coordinator did not rewrite (a request that
+    // does not run the search's rewrite)
+    let Some(vector) = request.vector.as_ref() else {
+        return Err(EsException::not_supported(format!(
+            "a [query_vector_builder] on field [{}] outside a search request is not supported yet",
+            request.field.as_deref().unwrap_or_default()
+        )));
+    };
     let normalized = mapped.index && es_data::vector_value::is_normalized(dv.similarity);
     let (resolved, denormalize) =
         resolve_query_vector_for(dv, dims, vector, Some(effective), overridden.is_some(), normalized)

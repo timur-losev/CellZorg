@@ -1929,6 +1929,23 @@ impl Node {
         Ok((project, targets, of_context))
     }
 
+    /// LookupQueryVectorBuilder.buildVector: a search of `index` for the
+    /// document's doc value of `path` (an ids query, no source or stored
+    /// fields, one hit, the builder's routing), read as the query vector.
+    fn lookup_query_vector(&self, req: &RestRequest, l: &crate::knn::LookupBuilder) -> Result<Vec<f32>, EsException> {
+        let body = serde_json::json!({
+            "query": { "ids": { "values": [l.id] } },
+            "_source": false,
+            "stored_fields": "_none_",
+            "docvalue_fields": [l.path],
+            "size": 1,
+        });
+        let mut params = crate::search_params::compound_search_params(body.to_string().into_bytes())?;
+        params.routing = l.routing.clone();
+        let response = self.run_search(req, true, Some(l.index.clone()), params, Instant::now(), ScrollPhase::None)?;
+        crate::knn::looked_up_vector(response.body.as_bytes(), l)
+    }
+
     pub(crate) fn run_search(
         &self,
         req: &RestRequest,
@@ -2003,6 +2020,15 @@ impl Node {
         }
         if let Some(e) = unsupported {
             return Err(e);
+        }
+        // TransportSearchAction: Rewriteable.rewriteAndFetch runs the
+        // source's async rewrites (a lookup query vector builder's search)
+        // before the indices are resolved
+        if is_search && !continuing {
+            let mut lookup = |l: &crate::knn::LookupBuilder| self.lookup_query_vector(req, l);
+            if let Some(body) = crate::knn::rewrite_vector_builders(&request.body, &mut lookup)? {
+                request.body = body;
+            }
         }
         // TransportSearchAction.shouldOpenPIT: a compound retriever runs
         // over a point in time, rewriting itself before the search runs
