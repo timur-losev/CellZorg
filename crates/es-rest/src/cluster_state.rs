@@ -388,7 +388,7 @@ fn component_templates_xcontent(svc: &es_index::indices::IndicesService, flat: b
     let mut members = Vec::new();
     for (name, v) in svc.component_templates() {
         let t = es_index::templates::ComponentTemplate::from_gateway(&v).map_err(|u| u.into_exception(&name))?;
-        members.push(format!("{}:{}", string(&name), crate::templates::component_template_xcontent(&t, flat, human)));
+        members.push(format!("{}:{}", string(&name), crate::templates::component_template_xcontent(&t, flat, human, false)));
     }
     Ok(format!(r#""component_template":{{"component_template":{{{}}}}}"#, members.join(",")))
 }
@@ -400,7 +400,7 @@ fn index_templates_xcontent(svc: &es_index::indices::IndicesService, flat: bool,
     for (name, v) in svc.index_templates() {
         let t = es_index::index_templates::ComposableIndexTemplate::from_gateway(&v);
         t.modelled(&name)?;
-        members.push(format!("{}:{}", string(&name), crate::templates::index_template_xcontent(&t, flat, human, false)));
+        members.push(format!("{}:{}", string(&name), crate::templates::index_template_xcontent(&t, flat, human, false, false)));
     }
     Ok(format!(r#""index_template":{{"index_template":{{{}}}}}"#, members.join(",")))
 }

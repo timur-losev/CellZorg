@@ -79,6 +79,7 @@ pub mod index_versions;
 pub mod indices_options;
 pub mod filter_path;
 pub mod indices_segments;
+pub(crate) mod lifecycle_xcontent;
 pub mod indices_stats;
 pub mod json;
 pub mod knn;

@@ -28,6 +28,7 @@ pub mod index_templates;
 pub mod ingest;
 pub mod indices;
 pub mod legacy_templates;
+pub mod lifecycle_template;
 pub mod merge_policy;
 pub mod merge_scheduler;
 pub mod node_stats;

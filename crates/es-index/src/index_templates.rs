@@ -9,7 +9,8 @@
 //   cluster/metadata/ProjectMetadata.java (Builder.put(String, ComposableIndexTemplate),
 //     Builder.removeIndexTemplate)
 //   cluster/metadata/MetadataIndexTemplateService.java (validateV2TemplateRequest,
-//     addIndexTemplateV2, v2TemplateOverlaps, validateIndexTemplateV2,
+//     addIndexTemplateV2, v2TemplateOverlaps, validateIndexTemplateV2, validateLifecycle,
+//     resolveLifecycle,
 //     maybeValidateDataStreamsStillReferenced, validateDataStreamsStillReferenced,
 //     findConflictingV2Templates, innerRemoveIndexTemplateV2,
 //     dataStreamsExclusivelyUsingTemplates, findV1Templates, findV2Template,
@@ -52,6 +53,7 @@
 // lifecycles and options in templates (templates.rs), index setting
 // providers (they add settings for data streams and index modes only).
 
+use crate::lifecycle_template::LifecycleTemplate;
 use std::collections::BTreeMap;
 
 use core_codec_lucene::java_hash::{hash_map_order, JavaHashSet};
@@ -643,10 +645,15 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     with_final.template = Some(to_validate.clone());
     validate(name, &to_validate, &t.index_patterns)?;
     maybe_validate_data_streams_still_referenced(templates, name, &with_final, checks.data_streams)?;
-    // validateLifecycle / validateDataStreamOptions: no lifecycle or
-    // options are modelled (a component template holding one is refused
-    // when its settings are resolved); the deprecation warnings are
-    // DIVERGENCES D-0006
+    // validateLifecycle (data stream templates are refused above);
+    // validateDataStreamOptions: no options are modelled (a component
+    // template holding them is refused when its settings are resolved);
+    // the deprecation warnings are DIVERGENCES D-0006
+    if resolve_lifecycle(t, templates).is_some() {
+        return Err(EsException::illegal_argument(format!(
+            "index template [{name}] specifies lifecycle configuration that can only be used in combination with a data stream"
+        )));
+    }
     validate_composite_template(templates, name, &with_final, checks).map_err(|e| {
         if e.error_type == "feature_not_supported" {
             return e;
@@ -654,6 +661,17 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
         let with = if t.composed_of.is_empty() { String::new() } else { format!("with component templates {} ", list_string(&t.composed_of)) };
         EsException::illegal_argument(format!("composable template [{name}] template after composition {with}is invalid")).with_cause(e)
     })
+}
+
+/// MetadataIndexTemplateService.resolveLifecycle: the lifecycles of the
+/// component templates that exist, then the template's own, composed.
+pub fn resolve_lifecycle(t: &ComposableIndexTemplate, templates: &Templates) -> Option<LifecycleTemplate> {
+    let components = t.composed_of.iter().filter_map(|n| match templates.component(n) {
+        Some(Ok(c)) => c.template.lifecycle.as_ref(),
+        _ => None,
+    });
+    let own = t.template.as_ref().and_then(|x| x.lifecycle.as_ref());
+    crate::lifecycle_template::compose(components.chain(own))
 }
 
 /// MetadataIndexTemplateService.validateCompositeTemplate: the composed

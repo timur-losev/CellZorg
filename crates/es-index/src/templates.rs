@@ -22,8 +22,8 @@
 // entry, and its iteration order is what the gateway document and the GET
 // API print; the order model tracks that history.
 //
-// A template read from disk that holds what this node does not model (a
-// data stream lifecycle or data stream options) is kept as stored and
+// A template read from disk that holds what this node does not model
+// (data stream options) is kept as stored and
 // written back unchanged; the APIs refuse to render or compare it
 // (feature_not_supported) rather than drop those parts.
 
@@ -44,6 +44,7 @@ use crate::errors::EsException;
 use crate::gateway::GatewayState;
 use crate::shard::now_millis;
 use crate::index_templates::{check_global_users_hidden, component_users};
+use crate::lifecycle_template::LifecycleTemplate;
 use crate::indices::{mapping_exception, FilterValidator, IndicesService, INVALID_FILENAME_CHARS};
 use crate::settings::{
     parse_int_setting, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS, MAX_NUMBER_OF_SHARDS,
@@ -59,7 +60,8 @@ pub const INDEX_TEMPLATE_CUSTOM: &str = "index_template";
 /// the setting when templates are composed).
 pub type TemplateSettings = BTreeMap<String, Option<SettingValue>>;
 
-/// Template: the settings, mappings and aliases a template applies.
+/// Template: the settings, mappings, aliases and data stream lifecycle a
+/// template applies.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Template {
     pub settings: Option<TemplateSettings>,
@@ -71,6 +73,7 @@ pub struct Template {
     pub mappings_compressed: Option<Vec<u8>>,
     /// HashMap<String, AliasMetadata>, in iteration order
     pub aliases: Option<Vec<(String, AliasMetadata)>>,
+    pub lifecycle: Option<LifecycleTemplate>,
 }
 
 impl Template {
@@ -83,6 +86,7 @@ impl Template {
                 (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|x| b.contains(x)),
                 _ => false,
             }
+            && self.lifecycle == other.lifecycle
     }
 
     /// The mappings as Template.toXContent prints them outside the
@@ -119,6 +123,9 @@ impl Template {
             }
             g.end_object();
         }
+        if let Some(l) = &self.lifecycle {
+            g.field_name("lifecycle").json(&l.to_json(true, false));
+        }
         g.end_object();
     }
 
@@ -151,6 +158,9 @@ impl Template {
                     let names: Vec<&str> = parsed.iter().map(|(n, _)| n.as_str()).collect();
                     let order = hash_map_order(&names);
                     t.aliases = Some(order.into_iter().map(|i| parsed[i].clone()).collect());
+                }
+                "lifecycle" => {
+                    t.lifecycle = Some(LifecycleTemplate::from_json(&x.to_json()).ok_or_else(|| Unmodelled("lifecycle".into()))?)
                 }
                 other => return Err(Unmodelled(other.to_string())),
             }
@@ -798,6 +808,7 @@ mod tests {
                 mappings: Some(br#"{"_doc":{"properties":{"a":{"type":"keyword"}}}}"#.to_vec()),
                 aliases: Some(vec![("a1".into(), AliasMetadata { filter: Some(br#"{"term":{"x":1}}"#.to_vec()), ..Default::default() })]),
                 mappings_compressed: None,
+                lifecycle: None,
             },
             version: Some(3),
             meta: Some(serde_json::json!({"b": 1, "a": {"z": [1, 2]}})),
@@ -817,9 +828,14 @@ mod tests {
         assert_eq!((empty(b"{}"), empty(br#"{"_doc":{}}"#)), (None, Some(serde_json::json!({}))));
         let mut with_lifecycle = stored.clone();
         if let SmileValue::Object(f) = with_lifecycle.get_mut("template").unwrap() {
-            f.push(("lifecycle".into(), SmileValue::Object(vec![])));
+            f.push(("lifecycle".into(), SmileValue::Object(vec![("enabled".into(), SmileValue::Bool(true))])));
         }
-        assert_eq!(ComponentTemplate::from_gateway(&with_lifecycle), Err(Unmodelled("lifecycle".into())));
+        assert!(ComponentTemplate::from_gateway(&with_lifecycle).unwrap().template.lifecycle.is_some());
+        let mut with_options = stored.clone();
+        if let SmileValue::Object(f) = with_options.get_mut("template").unwrap() {
+            f.push(("data_stream_options".into(), SmileValue::Object(vec![])));
+        }
+        assert_eq!(ComponentTemplate::from_gateway(&with_options), Err(Unmodelled("data_stream_options".into())));
     }
 
     #[test]

@@ -3550,6 +3550,7 @@ mod tests {
                     ("t-alias".into(), AliasMetadata { search_routing: Some("s".into()), ..Default::default() }),
                     ("t-shared".into(), AliasMetadata { index_routing: Some("tpl".into()), ..Default::default() }),
                 ]),
+                lifecycle: None,
             }),
             ..Default::default()
         };

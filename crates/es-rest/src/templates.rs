@@ -360,7 +360,11 @@ fn parse_template(c: &mut Cursor) -> Result<Template, EsException> {
                     repeat_check(&seen, field)?;
                     t.aliases = Some(a);
                 }
-                "lifecycle" => return Err(EsException::not_supported("[lifecycle] in templates is not supported yet")),
+                "lifecycle" => {
+                    let l = crate::lifecycle_xcontent::parse_lifecycle(c)?;
+                    repeat_check(&seen, field)?;
+                    t.lifecycle = Some(l);
+                }
                 "data_stream_options" => {
                     return Err(EsException::not_supported("[data_stream_options] in templates is not supported yet"))
                 }
@@ -668,9 +672,6 @@ pub fn get_index_template(node: &Node, req: &RestRequest, head: bool) -> Result<
     let flat_settings = req.param("flat_settings");
     let _settings_filter = req.param("settings_filter");
     req.finish_prepare()?;
-    // include_defaults adds the default rollover of a lifecycle, which
-    // no template here holds
-    let _ = include_defaults;
 
     let stored = node.indices_service()?.index_templates();
     let implicit_all = name.is_none();
@@ -725,17 +726,26 @@ pub fn get_index_template(node: &Node, req: &RestRequest, head: bool) -> Result<
     let human = req.human();
     let items: Vec<String> = typed
         .iter()
-        .map(|(k, t)| format!(r#"{{"name":{},"index_template":{}}}"#, string(k), index_template_xcontent(t, flat, human, hide)))
+        .map(|(k, t)| {
+            // include_defaults: the default rollover of a lifecycle
+            format!(r#"{{"name":{},"index_template":{}}}"#, string(k), index_template_xcontent(t, flat, human, hide, include_defaults))
+        })
         .collect();
     Ok(Response::json(status, format!(r#"{{"index_templates":[{}]}}"#, items.join(","))))
 }
 
 /// ComposableIndexTemplate.toXContent (API context)
-pub(crate) fn index_template_xcontent(t: &ComposableIndexTemplate, flat: bool, human: bool, hide_registry_installed: bool) -> String {
+pub(crate) fn index_template_xcontent(
+    t: &ComposableIndexTemplate,
+    flat: bool,
+    human: bool,
+    hide_registry_installed: bool,
+    rollover: bool,
+) -> String {
     let list = |v: &[String]| format!("[{}]", v.iter().map(|s| string(s)).collect::<Vec<_>>().join(","));
     let mut fields = vec![format!(r#""index_patterns":{}"#, list(&t.index_patterns))];
     if let Some(tpl) = &t.template {
-        fields.push(format!(r#""template":{}"#, template_xcontent(tpl, flat)));
+        fields.push(format!(r#""template":{}"#, template_xcontent(tpl, flat, rollover)));
     }
     fields.push(format!(r#""composed_of":{}"#, list(&t.composed_of)));
     if let Some(p) = t.priority {
@@ -802,9 +812,6 @@ pub fn get_component_template(node: &Node, req: &RestRequest, head: bool) -> Res
     let flat_settings = req.param("flat_settings");
     let _settings_filter = req.param("settings_filter");
     req.finish_prepare()?;
-    // include_defaults adds the default rollover of a lifecycle, which
-    // no template here holds
-    let _ = include_defaults;
 
     let stored = node.indices_service()?.component_templates();
     let implicit_all = name.is_none();
@@ -850,14 +857,17 @@ pub fn get_component_template(node: &Node, req: &RestRequest, head: bool) -> Res
     let human = req.human();
     let items: Vec<String> = typed
         .iter()
-        .map(|(k, t)| format!(r#"{{"name":{},"component_template":{}}}"#, string(k), component_template_xcontent(t, flat, human)))
+        .map(|(k, t)| {
+            // include_defaults: the default rollover of a lifecycle
+            format!(r#"{{"name":{},"component_template":{}}}"#, string(k), component_template_xcontent(t, flat, human, include_defaults))
+        })
         .collect();
     Ok(Response::json(status, format!(r#"{{"component_templates":[{}]}}"#, items.join(","))))
 }
 
 /// ComponentTemplate.toXContent (API context)
-pub(crate) fn component_template_xcontent(t: &ComponentTemplate, flat: bool, human: bool) -> String {
-    let mut fields = vec![format!(r#""template":{}"#, template_xcontent(&t.template, flat))];
+pub(crate) fn component_template_xcontent(t: &ComponentTemplate, flat: bool, human: bool, rollover: bool) -> String {
+    let mut fields = vec![format!(r#""template":{}"#, template_xcontent(&t.template, flat, rollover))];
     if let Some(v) = t.version {
         fields.push(format!(r#""version":{v}"#));
     }
@@ -881,8 +891,9 @@ pub(crate) fn component_template_xcontent(t: &ComponentTemplate, flat: bool, hum
 }
 
 /// Template.toXContent (API context): mappings reduced, printed when not
-/// empty; aliases with their filters as maps.
-pub fn template_xcontent(t: &Template, flat: bool) -> String {
+/// empty; aliases with their filters as maps; the lifecycle with its
+/// explicit nulls, and with `rollover` the default rollover configuration.
+pub fn template_xcontent(t: &Template, flat: bool, rollover: bool) -> String {
     let mut fields = Vec::new();
     if let Some(s) = &t.settings {
         fields.push(format!(r#""settings":{{{}}}"#, to_xcontent_nullable(s.iter().map(|(k, v)| (k, v.as_ref())), flat)));
@@ -893,6 +904,9 @@ pub fn template_xcontent(t: &Template, flat: bool) -> String {
     if let Some(aliases) = &t.aliases {
         let members: Vec<String> = aliases.iter().map(|(n, a)| alias_xcontent(n, a)).collect();
         fields.push(format!(r#""aliases":{{{}}}"#, members.join(",")));
+    }
+    if let Some(l) = &t.lifecycle {
+        fields.push(format!(r#""lifecycle":{}"#, json_value(&l.to_json(true, rollover))));
     }
     format!("{{{}}}", fields.join(","))
 }
