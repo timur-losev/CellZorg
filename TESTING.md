@@ -309,6 +309,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | the nested and array objects limits, the distance_feature query, `now` in query date math (408e001) | 2290 (88.2%): no regressions, 14 new passes (index/110_array_objects_limit ×6, create/70_nested ×2, search/250_distance_feature ×3, search/390_doc_values_search distance_feature ×2, tsdb/130_position_fields distance_feature) |
 | 2026-12-23 | the indices segments API (1f88554) | 2295 (88.4%): no regressions, 5 new passes (indices.segments/10_basic) |
 | 2026-12-23 | response filtering, `filter_path` (42d0df2) | 2299 (88.6%): no regressions, 4 new passes (search/70_response_filtering ×2, nodes.stats/20_response_filtering, search/650_columnar_flattened_root_values) |
+| 2026-12-23 | data stream lifecycle in templates (681fff9) | 2303 (88.7%): no regressions, 4 new passes (cluster.component_template/10_basic: the three lifecycle tests and the default rollover) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
