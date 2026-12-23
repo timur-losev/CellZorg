@@ -1256,6 +1256,7 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
     let (svc, routing) = resolve_get_target(node, &index, routing)?;
     let index = svc.name().to_string();
     let fetch = crate::fetch_doc_fields::get_fetch_source(fetch.as_ref(), stored_fields.as_deref());
+    let request = crate::synthetic_vectors::source_request(&svc.mapping(), fetch.as_ref(), force_synthetic);
     let found = shard_get_with_source(
         &svc,
         &id,
@@ -1265,7 +1266,7 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
         version,
         version_type,
         stored_fields.is_some(),
-        force_synthetic,
+        &request,
     )?;
     let fields = match &found {
         Some(g) => Some(crate::fetch_doc_fields::get_fields(
@@ -1292,7 +1293,7 @@ pub fn get_document(node: &Node, req: &RestRequest, head: bool) -> Result<Respon
                 );
                 return Err(e);
             }
-            crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, fetch.as_ref())?
+            crate::synthetic_vectors::get_source(&svc.mapping(), g, fetch.as_ref())?
         }
         None => None,
     };
@@ -1369,7 +1370,8 @@ pub(crate) fn shard_get(
     version_type: VersionType,
     stored_fields: bool,
 ) -> Result<Option<es_index::engine::GetResult>, EsException> {
-    shard_get_with_source(svc, id, routing, realtime, refresh, version, version_type, stored_fields, false)
+    let request = es_index::engine::SourceRequest::default();
+    shard_get_with_source(svc, id, routing, realtime, refresh, version, version_type, stored_fields, &request)
 }
 
 /// ShardGetService.get, the source rebuilt by the mapping's synthetic
@@ -1384,7 +1386,7 @@ pub(crate) fn shard_get_with_source(
     version: i64,
     version_type: VersionType,
     stored_fields: bool,
-    force_synthetic: bool,
+    source: &es_index::engine::SourceRequest,
 ) -> Result<Option<es_index::engine::GetResult>, EsException> {
     // IndexRouting.getShard: a time_series index's ExtractFromSource takes
     // the routing hash the id carries
@@ -1399,9 +1401,9 @@ pub(crate) fn shard_get_with_source(
     metrics.get.current.inc(1);
     let started = std::time::Instant::now();
     let found = if realtime {
-        shard.engine.get_with_source(id, stored_fields, force_synthetic)
+        shard.engine.get_with_source(id, stored_fields, source)
     } else {
-        shard.engine.get_from_searcher_with_source(id, force_synthetic)
+        shard.engine.get_from_searcher_with_source(id, source)
     };
     drop(shard);
     let mut found = found.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id));
@@ -1521,9 +1523,11 @@ pub fn get_source(node: &Node, req: &RestRequest, head: bool) -> Result<Response
     }
     let (svc, routing) = resolve_get_target(node, &index, routing)?;
     let index = svc.name().to_string();
-    let found = shard_get(&svc, &id, routing.as_deref(), realtime, refresh, -3, VersionType::Internal, false)?;
+    let request = crate::synthetic_vectors::source_request(&svc.mapping(), fetch.as_ref(), false);
+    let found =
+        shard_get_with_source(&svc, &id, routing.as_deref(), realtime, refresh, -3, VersionType::Internal, false, &request)?;
     let source = match &found {
-        Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, fetch.as_ref())?.unwrap_or_default(),
+        Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), g, fetch.as_ref())?.unwrap_or_default(),
         None => Vec::new(),
     };
     // RestGetSourceResponseListener.checkResource

@@ -128,7 +128,8 @@ impl RequestLookups {
 /// getSourceAsMap), none where the document or its source is missing.
 fn fetch(node: &Node, lookup: &TermsLookup, max_terms_count: usize) -> Result<Vec<Value>, EsException> {
     let (svc, routing) = crate::documents::resolve_get_target(node, &lookup.index, lookup.routing.clone())?;
-    let found = crate::documents::shard_get(
+    let request = crate::synthetic_vectors::source_request(&svc.mapping(), None, false);
+    let found = crate::documents::shard_get_with_source(
         &svc,
         &lookup.id,
         routing.as_deref(),
@@ -137,9 +138,10 @@ fn fetch(node: &Node, lookup: &TermsLookup, max_terms_count: usize) -> Result<Ve
         crate::documents::MATCH_ANY,
         crate::documents::VersionType::Internal,
         false,
+        &request,
     )?;
     let Some(g) = found else { return Ok(Vec::new()) };
-    let source = crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, None)?;
+    let source = crate::synthetic_vectors::get_source(&svc.mapping(), &g, None)?;
     // GetResponse.isSourceEmpty
     let Some(source) = source.filter(|s| !s.is_empty()) else { return Ok(Vec::new()) };
     if !crate::source_filter::detected_as_json(&source) {

@@ -530,7 +530,13 @@ impl Target<'_> {
         };
         let mapping = svc.mapping();
         let patterns: Option<Vec<String>> = fields.map(|f| f.iter().map(|f| f.field.clone()).collect());
-        let (loader, late) = VectorSource::for_fetch(&mapping, fetch, patterns.as_deref());
+        // a source the synthetic loader rebuilds (MappingLookup.newSourceLoader
+        // or a forced one: SearchExecutionContext.newSourceLoader) under the
+        // filter of the vector fields left out
+        let synthesized = mapping.source.mode == es_data::mapping::SourceMode::Synthetic
+            || (self.force_synthetic && !mapping.source.mode.rebuilt());
+        let (loader, late, synthetic_excludes) =
+            VectorSource::for_fetch(&mapping, fetch, patterns.as_deref(), synthesized);
         // the vector fields the fields option reads are excluded from the
         // rendered _source, before the request's own excludes
         let adjusted = (!late.is_empty()).then(|| match fetch {
@@ -553,7 +559,7 @@ impl Target<'_> {
         // (MappingLookup.newSourceLoader), and so is any source a request
         // forces synthetic (SearchExecutionContext.newSourceLoader)
         let synthetic = match mapping.source.mode.rebuilt() || self.force_synthetic {
-            true => Some(SyntheticSource::new(&mapping).map_err(EsException::not_supported)?),
+            true => Some(SyntheticSource::new(&mapping).map_err(EsException::not_supported)?.without(&synthetic_excludes)),
             false => None,
         };
         let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default())?;
@@ -3480,7 +3486,9 @@ impl Node {
         // the document's GetResult, with the stored fields or the source
         // asked for
         if stored_fields.is_some() || fetch.as_ref().is_some_and(|f| f.fetch) {
-            let found = crate::documents::shard_get(
+            let fetch = crate::fetch_doc_fields::get_fetch_source(fetch.as_ref(), stored_fields.as_deref());
+            let request = crate::synthetic_vectors::source_request(&svc.mapping(), fetch.as_ref(), false);
+            let found = crate::documents::shard_get_with_source(
                 &svc,
                 &id,
                 routing.as_deref(),
@@ -3489,9 +3497,9 @@ impl Node {
                 crate::documents::MATCH_ANY,
                 crate::documents::VersionType::Internal,
                 stored_fields.is_some(),
+                &request,
             )?;
             if let Some(g) = found {
-                let fetch = crate::fetch_doc_fields::get_fetch_source(fetch.as_ref(), stored_fields.as_deref());
                 let fields = crate::fetch_doc_fields::get_fields(
                     &svc.mapping(),
                     stored_fields.as_deref(),
@@ -3500,7 +3508,7 @@ impl Node {
                     g.routing.as_deref(),
                     &g.ignored,
                 )?;
-                let source = crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, fetch.as_ref())?;
+                let source = crate::synthetic_vectors::get_source(&svc.mapping(), &g, fetch.as_ref())?;
                 out.push_str(r#","get":"#);
                 out.push_str(&crate::documents::get_result_embedded(&g, source.as_deref(), Some(&fields)));
             }

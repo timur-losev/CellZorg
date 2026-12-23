@@ -39,13 +39,14 @@
 // readers; the document's vector doc values come with the get result.
 
 use es_data::json::parse;
-use es_data::mapping::{LeafKind, Mapping};
+use es_data::mapping::{LeafKind, Mapping, SourceMode};
 use es_data::vector_value::{vector_json, VectorValue};
 
 /// A document's vectors, by field and nested object (GetResult.vectors):
 /// the bytes, or why the segment's vectors of that field cannot be read
 /// yet.
 pub(crate) type DocVectors = [VectorValue];
+use es_index::engine::{GetResult, SourceRequest};
 use es_index::errors::EsException;
 
 use crate::source_filter::{detected_as_json, fetched_source, undetected_source, FetchSourceContext, SourceFilter};
@@ -99,25 +100,29 @@ impl VectorSource {
     }
 
     pub(crate) fn new(mapping: &Mapping, fetch: Option<&FetchSourceContext>) -> VectorSource {
-        Self::for_fetch(mapping, fetch, None).0
+        Self::for_fetch(mapping, fetch, None, false).0
     }
 
     /// The loader of a search's fetch, given the patterns of its `fields`
     /// option, with the vector fields to exclude from the rendered _source
     /// once the fields are fetched (maybeExcludeVectorFields' late
-    /// excludes).
+    /// excludes) and those the synthetic loader leaves out. A source the
+    /// synthetic loader rebuilds (`synthesized`) holds its vectors already:
+    /// the excluded ones are the synthetic loader's filter
+    /// (MappingLookup.newSourceLoader), nothing is put back.
     pub(crate) fn for_fetch(
         mapping: &Mapping,
         fetch: Option<&FetchSourceContext>,
         fields_patterns: Option<&[String]>,
-    ) -> (VectorSource, Vec<String>) {
+        synthesized: bool,
+    ) -> (VectorSource, Vec<String>, Vec<String>) {
         // maybeExcludeVectorFields: the vector embedding fields are left
         // out; those the index left out of the stored source are put back
         let fields = mapping.vector_embedding_fields();
         let synthetic = mapping.synthetic_vector_field_list();
         let mut late: Vec<String> = Vec::new();
         if fields.is_empty() {
-            return (VectorSource::none(), late);
+            return (VectorSource::none(), late, Vec::new());
         }
         // shouldExcludeVectorsFromSource: the request's choice, else the
         // index setting
@@ -145,6 +150,9 @@ impl VectorSource {
         } else {
             None
         };
+        if synthesized {
+            return (VectorSource::none(), late, filter.unwrap_or_default());
+        }
         let patch: Vec<(String, LeafKind, Vec<String>)> = synthetic
             .iter()
             .filter(|f| !filter.as_ref().is_some_and(|ex| ex.contains(f)))
@@ -166,7 +174,7 @@ impl VectorSource {
             None => Vec::new(),
         };
         let stored = (!excludes.is_empty()).then(|| SourceFilter::new(&[], &excludes));
-        (VectorSource { patch, stored }, late)
+        (VectorSource { patch, stored }, late, Vec::new())
     }
 
     /// The vector fields whose vectors the loader reads, with their mappers.
@@ -245,21 +253,40 @@ impl VectorSource {
     }
 }
 
+/// How a get loads the source of a document of `mapping` for `fetch`
+/// (ShardGetService.innerGetFetch): the source forced synthetic when
+/// `force_synthetic`; a source the synthetic loader rebuilds under the
+/// filter excluding the vector fields the get leaves out
+/// (maybeExcludeVectorFields).
+pub(crate) fn source_request(mapping: &Mapping, fetch: Option<&FetchSourceContext>, force_synthetic: bool) -> SourceRequest {
+    let synthesized =
+        mapping.source.mode == SourceMode::Synthetic || (force_synthetic && !mapping.source.mode.rebuilt());
+    let synthetic_excludes = match synthesized {
+        true => VectorSource::for_fetch(mapping, fetch, None, true).2,
+        false => Vec::new(),
+    };
+    SourceRequest { force_synthetic, synthetic_excludes }
+}
+
 /// The _source a get returns (ShardGetService.innerGetFetch): None when it
 /// is not fetched; else the document's source as its loader gives it,
-/// through the fetch's filter.
+/// through the fetch's filter. A source the synthetic loader rebuilt was
+/// loaded for `fetch` (source_request).
 pub(crate) fn get_source(
     mapping: &Mapping,
-    stored: &[u8],
-    vectors: &DocVectors,
+    get: &GetResult,
     fetch: Option<&FetchSourceContext>,
 ) -> Result<Option<Vec<u8>>, EsException> {
+    let (stored, vectors) = (&get.source, &get.vectors);
     // ShardGetService.innerGetFetch: no source when the mapping disables
     // it (or the document has none stored)
     if !mapping.source_enabled() || stored.is_empty() {
         return Ok(None);
     }
-    let loader = VectorSource::new(mapping, fetch);
+    let loader = match get.synthesized {
+        true => VectorSource::none(),
+        false => VectorSource::new(mapping, fetch),
+    };
     if loader.is_plain() {
         return fetched_source(stored, fetch);
     }

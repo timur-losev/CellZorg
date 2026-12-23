@@ -96,7 +96,7 @@ use es_data::document::{
     delete_tombstone_in, es_norm, noop_tombstone, parse_request_document, parse_routed_document, DocError, RequestTemplates,
     SeqNos,
 };
-use es_data::mapping::{DynamicUpdate, LeafKind, Mapping};
+use es_data::mapping::{DynamicUpdate, LeafKind, Mapping, SourceMode};
 use es_data::synthetic::{DocView, SegmentColumns, SynthError, SyntheticSource};
 use es_data::vector_value::{NestedDocs, VectorValue, VectorsError};
 
@@ -391,6 +391,21 @@ pub struct GetResult {
     pub stored: Vec<(String, StoredValue)>,
     /// the document's _ignored doc values, in term order
     pub ignored: Vec<String>,
+    /// the source was rebuilt by the mapping's synthetic loader (a
+    /// synthetic source index, or a forced synthetic source) under the
+    /// request's filter: its vectors are neither put back nor filtered out
+    pub synthesized: bool,
+}
+
+/// How a get loads the source (ShardGetService.innerGetFetch): rebuilt by
+/// the mapping's synthetic loader whatever the index's source mode when
+/// `force_synthetic` (GetRequest.forceSyntheticSource), the synthetic
+/// loader built under a filter excluding `synthetic_excludes` (the vector
+/// fields the get leaves out: maybeExcludeVectorFields).
+#[derive(Debug, Clone, Default)]
+pub struct SourceRequest {
+    pub force_synthetic: bool,
+    pub synthetic_excludes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -2127,13 +2142,11 @@ impl Engine {
     /// again in memory when fields other than _id, _routing and _source
     /// are asked for).
     pub fn get_with(&mut self, id: &str, stored: bool) -> Result<Option<GetResult>, EngineError> {
-        self.get_with_source(id, stored, false)
+        self.get_with_source(id, stored, &SourceRequest::default())
     }
 
-    /// A realtime get whose source the mapping's synthetic loader rebuilds
-    /// when `force_synthetic` (GetRequest.forceSyntheticSource), whatever
-    /// the index's source mode.
-    pub fn get_with_source(&mut self, id: &str, stored: bool, force_synthetic: bool) -> Result<Option<GetResult>, EngineError> {
+    /// A realtime get whose source is loaded as `request` asks.
+    pub fn get_with_source(&mut self, id: &str, stored: bool, request: &SourceRequest) -> Result<Option<GetResult>, EngineError> {
         if self.vm.is_unsafe() {
             self.refresh(Scope::Internal)?; // "realtime_get"
             self.vm.enforce();
@@ -2157,7 +2170,7 @@ impl Engine {
                         // them out or puts the doc values back over them),
                         // the doc values from the operation parsed again; a
                         // synthetic source rebuilt from the operation parsed
-                        let source = match self.source_loader(force_synthetic)? {
+                        let source = match self.source_loader(request)? {
                             Some(loader) => self.translog_synthetic_source(&loader, id, routing.as_deref(), &source)?,
                             None => self.translog_stored_source(source)?,
                         };
@@ -2166,7 +2179,18 @@ impl Engine {
                             true => self.translog_stored(id, routing.as_deref(), &source)?,
                             false => (Vec::new(), Vec::new()),
                         };
-                        return Ok(Some(GetResult { version, seq_no, primary_term, routing, source, vectors, stored, ignored }));
+                        let synthesized = self.synthesizes(request);
+                        return Ok(Some(GetResult {
+                            version,
+                            seq_no,
+                            primary_term,
+                            routing,
+                            source,
+                            vectors,
+                            stored,
+                            ignored,
+                            synthesized,
+                        }));
                     }
                 }
                 None => self.track_translog_location = true,
@@ -2182,8 +2206,8 @@ impl Engine {
             .ok_or_else(|| EngineError::Internal(format!("document [{id}] is not in a segment after refresh")))?;
         let docs = self.segment_docs(&r)?;
         let d = &docs.stored[loc.doc as usize];
-        let source = match self.forcing(force_synthetic) {
-            true => self.forced_synthetic_source(&r, loc.doc as usize)?,
+        let source = match self.rebuilds(request) {
+            true => self.requested_synthetic_source(&r, loc.doc as usize, request)?,
             false => d.source()?,
         };
         Ok(Some(GetResult {
@@ -2195,6 +2219,7 @@ impl Engine {
             vectors: docs.vectors_of(&self.mapping, loc.doc as usize),
             stored: d.others.clone(),
             ignored: docs.ignored_of(loc.doc as usize),
+            synthesized: self.synthesizes(request),
         }))
     }
 
@@ -2203,22 +2228,43 @@ impl Engine {
         force_synthetic && !self.mapping.source.mode.rebuilt()
     }
 
-    /// The loader a get reads the source with: the mapping's synthetic one
-    /// when forced (SourceLoader.Synthetic over the mapping), else the
-    /// index's own.
-    fn source_loader(&self, force_synthetic: bool) -> Result<Option<SyntheticSource>, EngineError> {
-        if self.forcing(force_synthetic) {
-            return SyntheticSource::new(&self.mapping).map(Some).map_err(EngineError::NotSupported);
-        }
-        self.synthetic_source()
+    /// Whether a get's source comes from the synthetic loader under the
+    /// request's filter (MappingLookup.newSourceLoader of a synthetic
+    /// source, or a forced one); a COLUMNAR_STORED source is its stored
+    /// entry with the vectors put back.
+    fn synthesizes(&self, request: &SourceRequest) -> bool {
+        self.mapping.source.mode == SourceMode::Synthetic || self.forcing(request.force_synthetic)
     }
 
-    /// The forced synthetic source of a segment's document (its block's
-    /// nested documents included), rebuilt from the segment's doc values
-    /// and stored fields; the segment's cached documents keep the stored
-    /// source.
-    fn forced_synthetic_source(&self, r: &SegmentRef, doc: usize) -> Result<Vec<u8>, EngineError> {
-        let loader = SyntheticSource::new(&self.mapping).map_err(EngineError::NotSupported)?;
+    /// Whether a segment document's source is rebuilt for the request
+    /// rather than read from the segment's cached documents (which hold
+    /// the index's own source, unfiltered).
+    fn rebuilds(&self, request: &SourceRequest) -> bool {
+        self.forcing(request.force_synthetic) || (self.synthesizes(request) && !request.synthetic_excludes.is_empty())
+    }
+
+    /// The loader a get reads the source with: the mapping's synthetic one
+    /// when forced (SourceLoader.Synthetic over the mapping), else the
+    /// index's own; a synthetic one under the request's filter.
+    fn source_loader(&self, request: &SourceRequest) -> Result<Option<SyntheticSource>, EngineError> {
+        let loader = match self.forcing(request.force_synthetic) {
+            true => Some(SyntheticSource::new(&self.mapping).map_err(EngineError::NotSupported)?),
+            false => self.synthetic_source()?,
+        };
+        Ok(match self.synthesizes(request) {
+            true => loader.map(|l| l.without(&request.synthetic_excludes)),
+            false => loader,
+        })
+    }
+
+    /// The synthetic source of a segment's document (its block's nested
+    /// documents included) as the request loads it, rebuilt from the
+    /// segment's doc values and stored fields; the segment's cached
+    /// documents keep the index's own source.
+    fn requested_synthetic_source(&self, r: &SegmentRef, doc: usize, request: &SourceRequest) -> Result<Vec<u8>, EngineError> {
+        let Some(loader) = self.source_loader(request)? else {
+            return Err(EngineError::Internal("no synthetic source loader".into()));
+        };
         let mut handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)
             .map_err(|e| EngineError::Internal(format!("segment [{}]: {e}", r.name)))?;
         let stored = handle
@@ -2398,15 +2444,15 @@ impl Engine {
     /// document carrying the _id; version, seq_no and term from its doc
     /// values.
     pub fn get_from_searcher(&mut self, id: &str) -> Result<Option<GetResult>, EngineError> {
-        self.get_from_searcher_with_source(id, false)
+        self.get_from_searcher_with_source(id, &SourceRequest::default())
     }
 
-    /// getFromSearcher, the source rebuilt by the mapping's synthetic
-    /// loader when `force_synthetic`.
-    pub fn get_from_searcher_with_source(&mut self, id: &str, force_synthetic: bool) -> Result<Option<GetResult>, EngineError> {
+    /// getFromSearcher, the source loaded as `request` asks.
+    pub fn get_from_searcher_with_source(&mut self, id: &str, request: &SourceRequest) -> Result<Option<GetResult>, EngineError> {
         let Some(found) = self.lookup(Scope::External, id)? else { return Ok(None) };
         let mut get = found.get;
-        if self.forcing(force_synthetic) {
+        get.synthesized = self.synthesizes(request);
+        if self.rebuilds(request) {
             let r = self
                 .view(found.scope)
                 .segments
@@ -2414,7 +2460,7 @@ impl Engine {
                 .find(|r| r.name == found.segment)
                 .cloned()
                 .ok_or_else(|| EngineError::Internal(format!("segment [{}] left the reader", found.segment)))?;
-            get.source = self.forced_synthetic_source(&r, found.doc as usize)?;
+            get.source = self.requested_synthetic_source(&r, found.doc as usize, request)?;
         }
         Ok(Some(get))
     }
@@ -2440,6 +2486,7 @@ impl Engine {
                     vectors: docs.vectors_of(&self.mapping, d),
                     stored: docs.stored[d].others.clone(),
                     ignored: docs.ignored_of(d),
+                    synthesized: self.mapping.source.mode == SourceMode::Synthetic,
                 };
                 return Ok(Some(FoundDoc { scope, segment: r.name.clone(), doc, get }));
             }
@@ -2648,13 +2695,14 @@ mod tests {
         let shard = temp_shard("force-synthetic");
         let mut e = Engine::create(&shard, 1, mapping(), EngineSettings::default()).unwrap();
         e.index(&op("1", br#"{"t":"a","n":[3,1]}"#)).unwrap();
+        let forced = SourceRequest { force_synthetic: true, ..SourceRequest::default() };
         // from the translog: the operation parsed again
-        assert_eq!(e.get_with_source("1", false, true).unwrap().unwrap().source, br#"{"n":[1,3],"t":"a"}"#);
+        assert_eq!(e.get_with_source("1", false, &forced).unwrap().unwrap().source, br#"{"n":[1,3],"t":"a"}"#);
         assert_eq!(e.get("1").unwrap().unwrap().source, br#"{"t":"a","n":[3,1]}"#);
         assert!(e.refresh(Scope::External).unwrap());
         // from the segment's doc values; the cached stored source is kept
-        assert_eq!(e.get_with_source("1", false, true).unwrap().unwrap().source, br#"{"n":[1,3],"t":"a"}"#);
-        assert_eq!(e.get_from_searcher_with_source("1", true).unwrap().unwrap().source, br#"{"n":[1,3],"t":"a"}"#);
+        assert_eq!(e.get_with_source("1", false, &forced).unwrap().unwrap().source, br#"{"n":[1,3],"t":"a"}"#);
+        assert_eq!(e.get_from_searcher_with_source("1", &forced).unwrap().unwrap().source, br#"{"n":[1,3],"t":"a"}"#);
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"t":"a","n":[3,1]}"#);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();

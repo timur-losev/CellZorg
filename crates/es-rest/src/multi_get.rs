@@ -442,6 +442,8 @@ fn get_item(
     read_block(&svc).map_err(|e| (concrete.clone(), e))?;
     let shard = || {
         let stored = item.stored_fields.as_deref();
+        let fetch = crate::fetch_doc_fields::get_fetch_source(item.fetch_source.as_ref(), stored);
+        let request = crate::synthetic_vectors::source_request(&svc.mapping(), fetch.as_ref(), force_synthetic);
         let found = crate::documents::shard_get_with_source(
             &svc,
             id,
@@ -451,9 +453,8 @@ fn get_item(
             item.version,
             item.version_type,
             stored.is_some(),
-            force_synthetic,
+            &request,
         )?;
-        let fetch = crate::fetch_doc_fields::get_fetch_source(item.fetch_source.as_ref(), stored);
         let fields = match &found {
             Some(g) => Some(crate::fetch_doc_fields::get_fields(
                 &svc.mapping(),
@@ -466,7 +467,7 @@ fn get_item(
             None => None,
         };
         let source = match &found {
-            Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), &g.source, &g.vectors, fetch.as_ref())?,
+            Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), g, fetch.as_ref())?,
             None => None,
         };
         Ok((found, source, fields))

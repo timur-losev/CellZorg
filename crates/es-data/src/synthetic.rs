@@ -101,6 +101,9 @@ pub struct DocView {
     /// each stored sparse_vector's value as its term vectors give it, a
     /// JSON object (an empty one when _field_names alone names the field)
     pub sparse: HashMap<String, String>,
+    /// each indexed dense_vector's value as the vector index gives it
+    /// (floats multiplied back by a cosine field's magnitude)
+    pub dense: HashMap<String, Vec<u8>>,
     /// the nested documents of the root's block in shard index order (each
     /// before its parent), with their nested paths; empty for a nested
     /// document itself
@@ -132,6 +135,9 @@ impl DocView {
         let mut v = DocView::default();
         let mut features: HashMap<String, Vec<(Vec<u8>, u32)>> = HashMap::new();
         for f in fields {
+            if let Some(knn) = &f.vector {
+                v.dense.insert(f.name.clone(), knn.data.clone());
+            }
             match &f.invert {
                 Some((_, _, core_codec_lucene::indexing_chain::InvertValue::Feature { term, freq })) => {
                     features.entry(f.name.clone()).or_default().push((term.clone(), *freq));
@@ -167,6 +173,19 @@ impl DocView {
         for values in v.sorted_set.values_mut() {
             values.sort();
             values.dedup();
+        }
+        // IndexedSyntheticFieldLoader: a normalized float vector times the
+        // magnitude its field keeps (only a cosine float or bfloat16
+        // vector has one)
+        for (name, bytes) in v.dense.iter_mut() {
+            let magnitude = format!("{name}{}", crate::vector_value::COSINE_MAGNITUDE_FIELD_SUFFIX);
+            if let Some(&bits) = v.numeric.get(&magnitude).and_then(|m| m.first()) {
+                let magnitude = f32::from_bits(bits as i32 as u32);
+                *bytes = bytes
+                    .chunks_exact(4)
+                    .flat_map(|p| (f32::from_le_bytes([p[0], p[1], p[2], p[3]]) * magnitude).to_le_bytes())
+                    .collect();
+            }
         }
         // the term vector's order: the features by term
         for (name, mut terms) in features {
@@ -543,6 +562,10 @@ enum FieldLoader {
     /// SparseVectorSyntheticFieldLoader: a stored sparse_vector's features
     /// from its term vectors, each weight decoded from its frequency
     SparseVector { leaf: String, full: String },
+    /// DenseVectorFieldMapper's IndexedSyntheticFieldLoader (the vector
+    /// index) or DocValuesSyntheticFieldLoader (the binary doc value of a
+    /// field not indexed): the vector as an array
+    DenseVector { leaf: String, full: String, dv: crate::mapping::dense_vector::DenseVector },
     /// FlattenedDocValuesSyntheticFieldLoader over the field's keyed
     /// sorted-set doc values (`key\0value`), with the stored copies of
     /// the values ignore_above left out when it may leave any out, and
@@ -572,6 +595,7 @@ impl FieldLoader {
             FieldLoader::Composite { full, .. }
             | FieldLoader::CustomBinary { full, .. }
             | FieldLoader::SparseVector { full, .. }
+            | FieldLoader::DenseVector { full, .. }
             | FieldLoader::Flattened { full, .. }
             | FieldLoader::Range { full, .. } => full,
         }
@@ -584,6 +608,7 @@ impl FieldLoader {
             FieldLoader::Composite { leaf, .. }
             | FieldLoader::CustomBinary { leaf, .. }
             | FieldLoader::SparseVector { leaf, .. }
+            | FieldLoader::DenseVector { leaf, .. }
             | FieldLoader::Flattened { leaf, .. }
             | FieldLoader::Range { leaf, .. } => *leaf = name.to_string(),
         }
@@ -595,8 +620,9 @@ impl FieldLoader {
     fn doc_values_fields(&self, out: &mut (Vec<String>, Vec<String>, Vec<String>)) {
         match self {
             FieldLoader::CustomBinary { full, .. } | FieldLoader::Range { full, .. } => out.2.push(full.clone()),
-            // read from the term vectors (sparse_fields)
-            FieldLoader::SparseVector { .. } => {}
+            // read from the term vectors (sparse_fields) and the vector
+            // index or binary doc values (dense_fields)
+            FieldLoader::SparseVector { .. } | FieldLoader::DenseVector { .. } => {}
             FieldLoader::Flattened { full, subs, layout, ignored, .. } => {
                 let keyed = format!("{full}{}", crate::document::FLATTENED_KEYED_SUFFIX);
                 match layout {
@@ -665,6 +691,15 @@ impl FieldLoader {
             }
             FieldLoader::SparseVector { leaf, full } => match doc.sparse.get(full) {
                 Some(json) => (leaf, vec![json.clone()], 1),
+                None => return Ok(None),
+            },
+            // the vector index's value, else (a field not indexed) the
+            // binary doc value, each element written as Element writes it
+            FieldLoader::DenseVector { leaf, full, dv } => match doc.dense.get(full).or_else(|| doc.binary.get(full)) {
+                Some(bytes) => match crate::vector_value::doc_value_json(dv, bytes) {
+                    Some(json) => (leaf, vec![json], 1),
+                    None => return Err(SynthError::Corrupt(format!("the vector of [{full}] does not hold its dimensions"))),
+                },
                 None => return Ok(None),
             },
             FieldLoader::CustomBinary { leaf, full } => {
@@ -1013,6 +1048,9 @@ struct Block<'a> {
     at: usize,
     path: Option<&'a str>,
     format: ignored_source::Format,
+    /// the paths the loader's filter excludes (their _ignored_source
+    /// entries are not loaded)
+    excluded: &'a [String],
 }
 
 /// NestedObjectMapper.NestedSyntheticFieldLoader: each document of the
@@ -1036,7 +1074,7 @@ impl NestedLoader {
             if doc_path != path {
                 continue;
             }
-            let mut ignored = load_ignored(block.format, doc)?;
+            let mut ignored = load_ignored(block.format, doc, block.excluded)?;
             let inner = Block { at: i, path: Some(path), ..block };
             written.push(self.object.render(doc, &mut ignored, inner)?.unwrap_or_else(|| "{}".to_string()));
         }
@@ -1049,12 +1087,25 @@ impl NestedLoader {
     }
 }
 
+/// SourceFilter.isPathFiltered of a filter that only excludes exact paths:
+/// the path or one of the objects above it is excluded.
+fn excluded_path(excluded: &[String], path: &str) -> bool {
+    excluded.iter().any(|e| path.strip_prefix(e.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+}
+
 /// IgnoredSourceFormat.loadIgnoredFields: a document's entries by parent
-/// object.
-fn load_ignored(format: ignored_source::Format, doc: &DocView) -> Result<HashMap<String, Vec<NameValue>>, SynthError> {
+/// object, without those the loader's filter excludes.
+fn load_ignored(
+    format: ignored_source::Format,
+    doc: &DocView,
+    excluded: &[String],
+) -> Result<HashMap<String, Vec<NameValue>>, SynthError> {
     let mut ignored: HashMap<String, Vec<NameValue>> = HashMap::new();
     let mut add = |bytes: &[u8]| -> Result<(), SynthError> {
         for nv in format.read(bytes).map_err(SynthError::Corrupt)? {
+            if excluded_path(excluded, &nv.name) {
+                continue;
+            }
             ignored.entry(nv.parent_field_name()).or_default().push(nv);
         }
         Ok(())
@@ -1190,6 +1241,22 @@ impl ObjectLoader {
             }
         }
     }
+
+    /// ObjectMapper.innerSyntheticFieldLoader under a filter: the loader of
+    /// a field or object the filter excludes is SyntheticFieldLoader.NOTHING.
+    fn prune(&mut self, excluded: &[String]) {
+        self.children.retain_mut(|child| {
+            if excluded_path(excluded, child.full()) {
+                return false;
+            }
+            match child {
+                Child::Object(o) => o.prune(excluded),
+                Child::Nested(n) => n.object.prune(excluded),
+                Child::Field(_) => {}
+            }
+            true
+        });
+    }
 }
 
 /// The synthetic source loader of a mapping (Mapping.syntheticFieldLoader).
@@ -1201,6 +1268,9 @@ pub struct SyntheticSource {
     /// COLUMNAR_STORED (syntheticFieldLoader with columnarStored): the
     /// source is the root's one _ignored_source entry, written whole
     stored_whole: bool,
+    /// the paths the loader's filter excludes (SourceLoader.Synthetic's
+    /// filter: the vector fields a fetch leaves out)
+    excluded: Vec<String>,
 }
 
 /// IgnoredSourceFieldMapper.ignoredSourceFormat of an index served under
@@ -1345,7 +1415,9 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
             layers.extend(malformed(*ignore_malformed));
             composite(layers)
         }
-        LeafKind::DenseVector(_) => Err(format!("synthetic _source of [dense_vector] field [{full}] is not supported yet")),
+        // DenseVectorFieldMapper.syntheticSourceSupport: native, from the
+        // vector index or the binary doc values
+        LeafKind::DenseVector(dv) => Ok(Support::Native(FieldLoader::DenseVector { leaf, full, dv: (**dv).clone() })),
         // SparseVectorFieldMapper.syntheticSourceSupport: a stored field's
         // term vectors, else the value kept as ignored source
         LeafKind::SparseVector(_) if f.store => Ok(Support::Native(FieldLoader::SparseVector { leaf, full })),
@@ -1689,12 +1761,27 @@ impl SyntheticSource {
             root: object_loader(mapping, &mapping.root, true)?,
             format: ignored_source_format(mapping),
             stored_whole: false,
+            excluded: Vec::new(),
         })
+    }
+
+    /// The loader under a filter excluding `excluded` (exact paths): their
+    /// loaders and _ignored_source entries are left out, so an object left
+    /// without values is not written and a nested document is written as
+    /// `{}` (Mapping.syntheticFieldLoader(filter)). A COLUMNAR_STORED
+    /// source's whole entry is not filtered.
+    pub fn without(mut self, excluded: &[String]) -> SyntheticSource {
+        if excluded.is_empty() || self.stored_whole {
+            return self;
+        }
+        self.root.prune(excluded);
+        self.excluded.extend(excluded.iter().cloned());
+        self
     }
 
     /// SyntheticLeaf.write: the document's source as JSON.
     pub fn synthesize(&self, doc: &DocView) -> Result<Vec<u8>, SynthError> {
-        let ignored = load_ignored(self.format, doc)?;
+        let ignored = load_ignored(self.format, doc, &self.excluded)?;
         if self.stored_whole {
             // the root object's loader writes its one entry as it is
             // (decodeAndWriteXContent)
@@ -1705,7 +1792,7 @@ impl SyntheticSource {
             return Ok(if out.is_empty() { b"{}".to_vec() } else { out.into_bytes() });
         }
         let mut ignored = ignored;
-        let block = Block { docs: &doc.nested, at: doc.nested.len(), path: None, format: self.format };
+        let block = Block { docs: &doc.nested, at: doc.nested.len(), path: None, format: self.format, excluded: &self.excluded };
         Ok(match self.root.render(doc, &mut ignored, block)? {
             Some(text) => text.into_bytes(),
             None => b"{}".to_vec(),
@@ -1732,6 +1819,26 @@ impl SyntheticSource {
                     Child::Object(child) => walk(child, out),
                     Child::Nested(n) => walk(&n.object, out),
                     Child::Field(FieldLoader::SparseVector { full, .. }) => out.push(full.clone()),
+                    Child::Field(_) => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if !self.stored_whole {
+            walk(&self.root, &mut out);
+        }
+        out
+    }
+
+    /// The dense_vector fields the loader reads from the vector index or
+    /// their binary doc values.
+    pub fn dense_fields(&self) -> Vec<(String, crate::mapping::dense_vector::DenseVector)> {
+        fn walk(o: &ObjectLoader, out: &mut Vec<(String, crate::mapping::dense_vector::DenseVector)>) {
+            for c in &o.children {
+                match c {
+                    Child::Object(child) => walk(child, out),
+                    Child::Nested(n) => walk(&n.object, out),
+                    Child::Field(FieldLoader::DenseVector { full, dv, .. }) => out.push((full.clone(), dv.clone())),
                     Child::Field(_) => {}
                 }
             }
@@ -1775,6 +1882,8 @@ pub struct SegmentColumns {
     binary: Vec<(String, Vec<Option<Vec<u8>>>)>,
     /// stored sparse_vector values (JSON objects) from the term vectors
     sparse: Vec<(String, Vec<Option<Vec<u8>>>)>,
+    /// dense_vector values (vectors_by_doc)
+    dense: Vec<(String, Vec<Option<Vec<u8>>>)>,
     /// each document's nested path (NestedPathFieldMapper's term; None: a
     /// root), empty when the segment holds no nested documents
     paths: Vec<Option<String>>,
@@ -1817,6 +1926,13 @@ impl SegmentColumns {
                 Ok(Some(col)) => out.sparse.push((name, col)),
                 Ok(None) => {}
                 Err(e) => return Err(format!("term vectors of [{name}]: {e:?}").into()),
+            }
+        }
+        for (name, dv) in loader.dense_fields() {
+            match crate::vector_value::vectors_by_doc(seg, &name, &dv) {
+                Ok(Some(col)) => out.dense.push((name, col)),
+                Ok(None) => {}
+                Err(e) => return Err(format!("vectors of [{name}]: {e}").into()),
             }
         }
         Ok(out)
@@ -1887,6 +2003,11 @@ impl SegmentColumns {
         for (name, col) in &self.sparse {
             if let Some(Some(b)) = col.get(doc) {
                 v.sparse.insert(name.clone(), String::from_utf8_lossy(b).into_owned());
+            }
+        }
+        for (name, col) in &self.dense {
+            if let Some(Some(b)) = col.get(doc) {
+                v.dense.insert(name.clone(), b.clone());
             }
         }
         v
@@ -2335,6 +2456,53 @@ mod tests {
         );
         assert_eq!(round_trip(&m, r#"{"a": {"x": 2.4097164}}"#), r#"{"a":{"x":2.40625}}"#);
         assert_eq!(round_trip(&m, r#"{"a": {}}"#), r#"{"a":{}}"#);
+    }
+
+    #[test]
+    fn dense_vectors_from_the_vector_index_or_doc_values() {
+        // DenseVectorFieldMapper's loaders: an indexed vector as the vector
+        // index keeps it (a cosine float one times its magnitude), a field
+        // not indexed from its binary doc value
+        let m = synthetic(serde_json::json!({"properties": {
+            "c": {"type": "dense_vector", "dims": 2, "similarity": "cosine"},
+            "b": {"type": "dense_vector", "dims": 2, "element_type": "byte", "similarity": "l2_norm"},
+            "n": {"type": "dense_vector", "dims": 2, "index": false},
+            "k": {"type": "keyword"}
+        }}));
+        assert_eq!(unsupported_reason(&m), None);
+        assert_eq!(
+            round_trip(&m, r#"{"c": [3, 4], "b": [-1, 7], "n": [0.5, -2.25], "k": "x"}"#),
+            r#"{"b":[-1,7],"c":[3.0,4.0],"k":"x","n":[0.5,-2.25]}"#
+        );
+        assert_eq!(round_trip(&m, r#"{"k": "y"}"#), r#"{"k":"y"}"#);
+    }
+
+    #[test]
+    fn a_filtered_loader_leaves_out_the_excluded_fields() {
+        // Mapping.syntheticFieldLoader(filter): an excluded field has no
+        // loader, an object left without values is not written, a nested
+        // document left without values is written as {}
+        let m = synthetic(serde_json::json!({"properties": {
+            "n": {"type": "nested", "properties": {
+                "v": {"type": "dense_vector", "dims": 2, "similarity": "l2_norm"},
+                "k": {"type": "keyword"}
+            }},
+            "o": {"properties": {"v": {"type": "dense_vector", "dims": 2, "index": false}}},
+            "z": {"type": "long"}
+        }}));
+        let seq = SeqNos { version: 1, seq_no: 0, primary_term: 1 };
+        let doc = r#"{"n": [{"v": [1, 2]}, {"v": [3, 4], "k": "a"}], "o": {"v": [5, 6]}, "z": 1}"#;
+        let parsed = parse_document(&m, "1", doc.as_bytes(), &seq).unwrap();
+        let view = DocView::from_block(&parsed.fields, &parsed.nested);
+        let all = SyntheticSource::new(&m).unwrap();
+        assert_eq!(
+            String::from_utf8(all.synthesize(&view).unwrap()).unwrap(),
+            r#"{"n":[{"v":[1.0,2.0]},{"k":"a","v":[3.0,4.0]}],"o":{"v":[5.0,6.0]},"z":1}"#
+        );
+        let pruned = SyntheticSource::new(&m).unwrap().without(&["n.v".to_string(), "o.v".to_string()]);
+        assert_eq!(String::from_utf8(pruned.synthesize(&view).unwrap()).unwrap(), r#"{"n":[{},{"k":"a"}],"z":1}"#);
+        let whole = SyntheticSource::new(&m).unwrap().without(&["n".to_string(), "z".to_string(), "o".to_string()]);
+        assert_eq!(String::from_utf8(whole.synthesize(&view).unwrap()).unwrap(), "{}");
     }
 
     #[test]
