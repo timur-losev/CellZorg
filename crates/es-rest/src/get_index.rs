@@ -26,8 +26,10 @@
 // depends on per-JVM hashes in Elasticsearch (the same request can come back
 // in different orders), so names come in resolution order here.
 //
-// `include_defaults=true` needs the full registry of index settings with
-// their defaults, which includes plugin settings: feature_not_supported.
+// `include_defaults=true` adds the registered settings an index does not
+// hold with their defaults (IndexScopedSettings.diff over the index's
+// settings: es_index::setting_defaults); x-pack plugins' settings are not
+// registered here (DIVERGENCES).
 
 use core_codec_lucene::java_hash::JavaHashSet;
 use es_index::blocks::BlockLevel;
@@ -118,8 +120,11 @@ fn utf16_sort(names: &mut [String]) {
     names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 }
 
-fn include_defaults_not_supported() -> EsException {
-    EsException::not_supported("[include_defaults=true] is not supported yet (the index setting registry with defaults is not ported)")
+/// IndexScopedSettings.diff(index settings, Settings.EMPTY) through the
+/// SettingsFilter: the registered settings the index does not hold.
+fn default_settings(settings: &Settings) -> Settings {
+    let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+    es_index::setting_defaults::index_defaults(settings, processors)
 }
 
 /// RestGetIndicesAction (GET and HEAD /{index}).
@@ -136,9 +141,6 @@ pub fn get_index(node: &Node, req: &RestRequest) -> Result<Response, EsException
     let flat_settings = req.param("flat_settings");
     let settings_filter = req.param("settings_filter");
     req.finish_prepare()?;
-    if include_defaults {
-        return Err(include_defaults_not_supported());
-    }
 
     let project = Project::from_node(node)?;
     let mut names = concrete_index_names(&project, options, true, &expressions)?;
@@ -184,12 +186,22 @@ pub fn get_index(node: &Node, req: &RestRequest) -> Result<Response, EsException
             if human {
                 s = add_human_readable(&s);
             }
+            // TransportGetIndexAction: the defaults of the settings returned
+            // (the filtered and human readable ones included)
+            let mut defaults = if include_defaults { default_settings(&s) } else { Settings::new() };
             if !filter_patterns.is_empty() {
                 s = remove_filtered(&s, &filter_patterns);
+                defaults = remove_filtered(&defaults, &filter_patterns);
             }
             body.push_str(&to_xcontent(&s, flat));
+            body.push('}');
+            // GetIndexResponse: a defaults object when it holds any
+            if !defaults.is_empty() {
+                body.push_str(&format!(r#","defaults":{{{}}}"#, to_xcontent(&defaults, flat)));
+            }
+        } else {
+            body.push('}');
         }
-        body.push('}');
         if let Some(ds) = data_stream_of(&project, name) {
             body.push_str(&format!(r#","data_stream":{}"#, string(ds)));
         }
@@ -242,9 +254,6 @@ pub fn get_settings(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let human = req.has_param("human");
     consume_deprecated_local(req)?;
     req.finish_prepare()?;
-    if include_defaults {
-        return Err(include_defaults_not_supported());
-    }
 
     let project = Project::from_node(node)?;
     let names = concrete_index_names(&project, options, true, &expressions)?;
@@ -255,23 +264,41 @@ pub fn get_settings(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let capacity = if expected < 2 { expected + 1 } else { (expected as f64 / 0.75 + 1.0) as usize };
     let mut order = JavaHashSet::with_capacity(capacity);
     let mut by_name = std::collections::HashMap::new();
+    let mut defaults_by_name = std::collections::HashMap::new();
     for name in &names {
-        let mut s = returned_settings(&project.indices[name]);
+        let meta = &project.indices[name];
+        let mut s = returned_settings(meta);
         if human {
             s = add_human_readable(&s);
         }
         if !names_filter.is_empty() {
             s = retain_matching(&s, &names_filter);
         }
+        // the defaults over the index's own settings (not the filtered or
+        // human readable ones), then filtered by name
+        if include_defaults {
+            let mut d = default_settings(&meta.settings);
+            if !names_filter.is_empty() {
+                d = retain_matching(&d, &names_filter);
+            }
+            defaults_by_name.insert(name.clone(), d);
+        }
         order.insert(name);
         by_name.insert(name.clone(), s);
     }
     // without defaults, indices whose (filtered) settings are empty are
-    // left out
+    // left out; with them, every index has both objects
     let out: Vec<String> = order
         .iter()
-        .filter(|n| !by_name[*n].is_empty())
-        .map(|n| format!(r#"{}:{{"settings":{{{}}}}}"#, string(n), to_xcontent(&by_name[n], flat)))
+        .filter(|n| include_defaults || !by_name[*n].is_empty())
+        .map(|n| {
+            let mut body = format!(r#"{}:{{"settings":{{{}}}"#, string(n), to_xcontent(&by_name[n], flat));
+            if let Some(d) = defaults_by_name.get(&n.to_string()) {
+                body.push_str(&format!(r#","defaults":{{{}}}"#, to_xcontent(d, flat)));
+            }
+            body.push('}');
+            body
+        })
         .collect();
     Ok(Response::json(200, format!("{{{}}}", out.join(","))))
 }
