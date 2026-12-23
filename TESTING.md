@@ -307,6 +307,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-22 | repositories.default_repository, the resolve index API (31cb007) | 2271 (87.5%): no regressions, 5 new passes (indices.resolve_index). The nine repositories/10_default_repository tests now pass their bodies and fail only in their teardown, whose `catch: missing` on deleting a repository that still exists gets 200 |
 | 2026-12-23 | stored `_source` enabled, includes and excludes, the recovery source (d99df56) | 2276 (87.7%): no regressions, 5 new passes (get_source/85_source_missing, logsdb/20_source_mapping include/exclude, search.inner_hits with a disabled `_source`, cluster.stats/40_source_modes) |
 | 2026-12-23 | the nested and array objects limits, the distance_feature query, `now` in query date math (408e001) | 2290 (88.2%): no regressions, 14 new passes (index/110_array_objects_limit ×6, create/70_nested ×2, search/250_distance_feature ×3, search/390_doc_values_search distance_feature ×2, tsdb/130_position_fields distance_feature) |
+| 2026-12-23 | the indices segments API (1f88554) | 2295 (88.4%): no regressions, 5 new passes (indices.segments/10_basic) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
