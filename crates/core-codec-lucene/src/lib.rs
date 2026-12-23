@@ -84,6 +84,7 @@ pub mod string_helper;
 pub mod segment_infos;
 pub mod segment_writer;
 pub mod sorter;
+pub mod tdigest;
 pub mod terms;
 pub mod terms_writer;
 pub mod term_vectors;

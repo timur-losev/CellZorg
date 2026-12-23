@@ -94,6 +94,7 @@ mod geogrid;
 mod histogram;
 mod include_exclude;
 mod missing;
+mod percentiles;
 mod weighted_avg;
 
 #[derive(Clone)]
@@ -112,6 +113,9 @@ pub enum AggKind {
     /// weighted_avg (aggs/weighted_avg.rs): its sources are its own
     WeightedAvg(Box<weighted_avg::WeightedAvgSpec>),
     Cardinality(Box<cardinality::CardinalitySpec>),
+    /// percentiles, percentile_ranks and median_absolute_deviation
+    /// (aggs/percentiles.rs)
+    Percentiles(Box<percentiles::PercentilesSpec>),
     /// geo_bounds (aggs/geo.rs)
     GeoBounds { wrap_longitude: bool },
     /// geo_centroid (aggs/geo.rs)
@@ -463,6 +467,7 @@ impl AggKind {
             AggKind::ExtendedStats { .. } => "extended_stats",
             AggKind::WeightedAvg(_) => weighted_avg::NAME,
             AggKind::Cardinality(_) => cardinality::NAME,
+            AggKind::Percentiles(p) => p.name(),
             AggKind::GeoBounds { .. } => "geo_bounds",
             AggKind::GeoCentroid => "geo_centroid",
             AggKind::GeoGrid(g) => g.name(),
@@ -599,6 +604,10 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
             return Ok((AggKind::Cardinality(Box::new(spec)), field));
+        }
+        percentiles::PERCENTILES | percentiles::RANKS | percentiles::MAD => {
+            let (spec, field) = percentiles::parse(name, ty, b)?;
+            return Ok((AggKind::Percentiles(Box::new(spec)), field));
         }
         _ => {}
     }
@@ -912,6 +921,10 @@ pub enum ShardAgg {
     GeoGrid { buckets: Vec<Bucket<i64>> },
     /// InternalCardinality: the shard's sketch, none when it counted nothing
     Cardinality(Option<Box<cardinality::Hll>>),
+    /// InternalTDigestPercentiles, InternalTDigestPercentileRanks and
+    /// InternalMedianAbsoluteDeviation: the shard's digest (none when no
+    /// value reached it) and the field's format
+    Digest { format: Format, digest: Option<Box<core_codec_lucene::tdigest::TDigest>> },
 }
 
 /// BucketUtils.suggestShardSideQueueSize: the shard_size of a terms
@@ -1275,7 +1288,20 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     // CoreValuesSourceType.BOOLEAN: terms read its 0 and 1 through the
     // numeric supplier, value_count counts them (the other boolean metrics
     // and the histograms are not served)
-    if kind == FieldKind::Boolean && matches!(spec.kind, AggKind::Terms { .. } | AggKind::ValueCount | AggKind::Cardinality(_)) {
+    // median_absolute_deviation takes NUMERIC and COUNTER sources alone
+    if let (AggKind::Percentiles(p), FieldKind::Date(..) | FieldKind::Boolean) = (&spec.kind, kind) {
+        if p.kind == percentiles::Kind::Mad {
+            let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
+            return Err(unregistered(format!("Field [{}] of type [{type_name}]", spec.field)));
+        }
+    }
+    let boolean_source = match &spec.kind {
+        AggKind::Terms { .. } | AggKind::ValueCount | AggKind::Cardinality(_) => true,
+        // the percentiles aggregations register BOOLEAN too
+        AggKind::Percentiles(p) => p.kind != percentiles::Kind::Mad,
+        _ => false,
+    };
+    if kind == FieldKind::Boolean && boolean_source {
         return Ok(Source::Long { format: Format::Boolean, nanos: false });
     }
     match (&spec.kind, bytes_source) {
@@ -1540,6 +1566,7 @@ fn collect_level(
             AggKind::GeoGrid(_) => geogrid::collect(reader, matching, spec, r, types)?,
             AggKind::WeightedAvg(w) => weighted_avg::collect(reader, matching, w, r.weighted.as_ref().expect("resolved sources"))?,
             AggKind::Cardinality(c) => cardinality::collect(reader, matching, spec, c, r, types)?,
+            AggKind::Percentiles(p) => percentiles::collect(reader, matching, spec, p, r)?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -2108,6 +2135,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool,
             AggKind::GeoGrid(g) => (g.name(), geogrid::reduce(spec, &aggs, typed_keys)?),
             AggKind::WeightedAvg(_) => (weighted_avg::NAME, weighted_avg::reduce(&aggs)),
             AggKind::Cardinality(_) => (cardinality::NAME, cardinality::reduce(&aggs)),
+            AggKind::Percentiles(p) => percentiles::reduce(p, &aggs)?,
             metric => (metric_type(metric), reduce_metric(metric, &aggs)?),
         };
         let key = if typed_keys { format!("{ty}{TYPED_KEYS_DELIMITER}{}", spec.name) } else { spec.name.clone() };
@@ -2311,7 +2339,8 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)
         | AggKind::WeightedAvg(_)
-        | AggKind::Cardinality(_) => unreachable!("not a numeric metric"),
+        | AggKind::Cardinality(_)
+        | AggKind::Percentiles(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -2519,7 +2548,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)
         | AggKind::WeightedAvg(_)
-        | AggKind::Cardinality(_) => unreachable!(),
+        | AggKind::Cardinality(_)
+        | AggKind::Percentiles(_) => unreachable!(),
     })
 }
 

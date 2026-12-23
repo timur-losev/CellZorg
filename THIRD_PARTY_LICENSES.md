@@ -85,5 +85,18 @@ https://www.apache.org/licenses/LICENSE-2.0
     software is freely granted, provided that this notice
     is preserved.
 
+## t-digest (via Elasticsearch)
+
+`crates/core-codec-lucene/src/tdigest.rs` is derived from Elasticsearch's
+`libs/tdigest/` (elastic/elasticsearch v9.6.0), whose files carry the Apache
+License: Elasticsearch's modification of Ted Dunning's t-digest.
+
+Elastic-t-digest
+Copyright 2023 Elasticsearch B.V.
+This project is based on a modification of https://github.com/tdunning/t-digest
+which is licensed under the Apache 2.0 License.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
 (Planned, per FEATURE_MATRIX.yaml: notices for OpenSearch-derived crates will
 be added here when those ports begin — Apache-2.0, © OpenSearch Contributors.)

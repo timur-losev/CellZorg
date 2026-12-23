@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/search/aggregations/metrics/:
+//   AbstractPercentilesAggregationBuilder.java (createParser, the constructor)
+//   PercentilesAggregationBuilder.java (DEFAULT_PERCENTS, validatePercentiles)
+//   PercentileRanksAggregationBuilder.java
+//   PercentilesMethod.java (TDIGEST_PARSER, HDR_PARSER)
+//   PercentilesConfig.java (TDigest: setCompression, parseExecutionHint)
+//   TDigestExecutionHint.java (parse)
+//   PercentilesAggregatorFactory.java, PercentileRanksAggregatorFactory.java
+//     (registerAggregators: NUMERIC, DATE, BOOLEAN, COUNTER)
+//   AbstractTDigestPercentilesAggregator.java (getLeafCollector, buildAggregation)
+//   HistogramUnionState.java (create, add, compress; its t-digest half)
+//   TDigestState.java (create: HYBRID, or AVL_TREE for high_accuracy)
+//   AbstractInternalTDigestPercentiles.java (the constructor's compress,
+//     getLeaderReducer, doXContentBody)
+//   InternalTDigestPercentiles.java, InternalTDigestPercentileRanks.java
+//     (percentile, percentileRank)
+//   MedianAbsoluteDeviationAggregationBuilder.java, MedianAbsoluteDeviationAggregator.java,
+//   MedianAbsoluteDeviationAggregatorFactory.java (NUMERIC, COUNTER),
+//   InternalMedianAbsoluteDeviation.java (computeMedianAbsoluteDeviation,
+//     getLeaderReducer, doXContentBody)
+//
+// The percentiles, percentile_ranks and median_absolute_deviation
+// aggregations over Elasticsearch's t-digest (core_codec_lucene::tdigest).
+// Each shard feeds its digest the values of its matching docs as the
+// collectors do (leaf by leaf, doc by doc, a doc's values in their sorted
+// order), the shard result compresses it, and the reduction adds each
+// shard's centroids, in shard order, to a fresh digest of the same kind.
+// The `hdr` method (HdrHistogram's DoubleHistogram, a library outside the
+// Elasticsearch sources), `missing`, `script`, `format` and `value_type`
+// are explicit errors. The `search.aggs.tdigest_execution_hint` cluster
+// setting is not registered, so the default hint is always `default`.
+
+use serde_json::{Map, Value};
+
+use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::tdigest::TDigest;
+
+use super::histogram::{bool_value, double_value, setter_failure, string_value, type_failure};
+use super::{date_value_string, decode_floating, field_failure, internal, nanos_to_millis, unsupported, AggSpec, Format, Resolved, ShardAgg, Source};
+use crate::dsl::DslError;
+use crate::json::{java_double, string};
+
+pub const PERCENTILES: &str = "percentiles";
+pub const RANKS: &str = "percentile_ranks";
+pub const MAD: &str = "median_absolute_deviation";
+
+/// PercentilesAggregationBuilder.DEFAULT_PERCENTS
+const DEFAULT_PERCENTS: [f64; 7] = [1.0, 5.0, 25.0, 50.0, 75.0, 95.0, 99.0];
+/// PercentilesConfig.TDigest.DEFAULT_COMPRESSION
+const DEFAULT_COMPRESSION: f64 = 100.0;
+/// MedianAbsoluteDeviationAggregationBuilder's compression default
+const MAD_COMPRESSION: f64 = 1000.0;
+
+/// TDigestExecutionHint
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hint {
+    Default,
+    HighAccuracy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Percentiles,
+    Ranks,
+    Mad,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PercentilesSpec {
+    pub kind: Kind,
+    /// the percents or the rank values, sorted (none for MAD)
+    pub keys: Vec<f64>,
+    pub keyed: bool,
+    pub compression: f64,
+    pub hint: Hint,
+}
+
+impl PercentilesSpec {
+    pub fn name(&self) -> &'static str {
+        match self.kind {
+            Kind::Percentiles => PERCENTILES,
+            Kind::Ranks => RANKS,
+            Kind::Mad => MAD,
+        }
+    }
+
+    /// TDigestState.create(compression, hint): the hybrid digest, or the
+    /// AVL tree digest for high_accuracy
+    fn new_digest(&self) -> TDigest {
+        match self.hint {
+            Hint::Default => TDigest::hybrid(self.compression),
+            Hint::HighAccuracy => TDigest::avl_tree(self.compression),
+        }
+    }
+}
+
+fn iae(reason: String) -> DslError {
+    DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new(), exception: None }
+}
+
+fn parse_failure(reason: String) -> DslError {
+    DslError { kind: "x_content_parse_exception", reason, to_query_cause: None, caused_by: Vec::new(), exception: None }
+}
+
+/// An inner ObjectParser's failure under the outer parser's field
+/// (ObjectParser.parseValue wrapping it); an explicit refusal stays as is.
+fn nested(ty: &str, field: &str, inner: DslError) -> DslError {
+    if inner.kind == "unsupported_query_exception" {
+        return inner;
+    }
+    let mut causes = vec![(inner.kind, inner.reason)];
+    causes.extend(inner.caused_by);
+    field_failure(ty, field, causes)
+}
+
+/// TDigestExecutionHint.parse
+fn parse_hint(value: &str) -> Result<Hint, DslError> {
+    match value {
+        "high_accuracy" | "HIGH_ACCURACY" => Ok(Hint::HighAccuracy),
+        "default" | "" | "DEFAULT" => Ok(Hint::Default),
+        _ => Err(iae(format!("Invalid execution_hint [{value}], valid values are [default, high_accuracy]"))),
+    }
+}
+
+/// PercentilesMethod.TDIGEST_PARSER: the compression and the hint.
+fn parse_tdigest(fields: &Map<String, Value>) -> Result<(f64, Option<Hint>), DslError> {
+    const TY: &str = "tdigest";
+    let (mut compression, mut hint) = (DEFAULT_COMPRESSION, None);
+    for (k, v) in fields {
+        match k.as_str() {
+            "compression" => {
+                let c = double_value(TY, k, v)?;
+                if c < 0.0 {
+                    return Err(setter_failure(
+                        TY,
+                        k,
+                        format!("[compression] must be greater than or equal to 0. Found [{}]", java_double(c)),
+                    ));
+                }
+                compression = c;
+            }
+            "execution_hint" => {
+                let text = string_value(TY, k, v)?;
+                hint = Some(parse_hint(text).map_err(|e| setter_failure(TY, k, e.reason))?);
+            }
+            _ => return Err(parse_failure(crate::aliases::unknown_field(TY, k, &["compression", "execution_hint"]))),
+        }
+    }
+    Ok((compression, hint))
+}
+
+/// declareDoubleArray: an array of numbers (or numeric strings), or one value.
+fn double_array(ty: &str, field: &str, v: &Value) -> Result<Vec<f64>, DslError> {
+    let items: Vec<&Value> = match v {
+        Value::Array(items) => items.iter().collect(),
+        Value::Number(_) | Value::String(_) => vec![v],
+        other => return Err(type_failure(ty, field, other)),
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            Value::Number(_) | Value::String(_) => double_value(ty, field, item),
+            other => Err(unsupported(format!("[{ty}] [{field}] holding a {} is not supported yet", super::token_name(other)))),
+        })
+        .collect()
+}
+
+/// "Failed to build [ty] after last required field arrived": the
+/// constructor's failure, as ConstructingObjectParser.buildTarget wraps it.
+fn build_failure(ty: &str, e: DslError) -> DslError {
+    DslError {
+        kind: "x_content_parse_exception",
+        reason: format!("Failed to build [{ty}] after last required field arrived"),
+        to_query_cause: None,
+        caused_by: vec![(e.kind, e.reason)],
+        exception: None,
+    }
+}
+
+/// AbstractPercentilesAggregationBuilder.createParser's parser over the
+/// body: the field, the keys, keyed, and one method; then the
+/// constructor's checks (the keys sorted, the percents validated).
+pub fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<(PercentilesSpec, String), DslError> {
+    if ty == MAD {
+        return parse_mad(name, b);
+    }
+    let kind = if ty == PERCENTILES { Kind::Percentiles } else { Kind::Ranks };
+    let keys_field = if kind == Kind::Percentiles { "percents" } else { "values" };
+    let (mut field, mut keys, mut keyed) = (None, None, true);
+    let (mut tdigest, mut hdr) = (None, false);
+    // the constructor runs as soon as its three arguments have arrived
+    let mut args = 0;
+    let mut built = None;
+    for (k, v) in b {
+        match k.as_str() {
+            "field" => field = Some(string_value(ty, k, v)?.to_string()),
+            "keyed" => keyed = bool_value(ty, k, v)?,
+            "missing" | "script" | "format" | "value_type" => {
+                return Err(unsupported(format!("[{ty}] option [{k}] is not supported yet")))
+            }
+            f if f == keys_field => {
+                keys = Some(double_array(ty, k, v)?);
+                args += 1;
+            }
+            // ParseField("tdigest", "TDigest", "TDIGEST")
+            "tdigest" | "TDigest" | "TDIGEST" => {
+                let Value::Object(m) = v else {
+                    return Err(type_failure(ty, k, v));
+                };
+                tdigest = Some(parse_tdigest(m).map_err(|e| nested(ty, k, e))?);
+                args += 1;
+            }
+            "hdr" | "HDR" => {
+                if !v.is_object() {
+                    return Err(type_failure(ty, k, v));
+                }
+                hdr = true;
+                args += 1;
+            }
+            _ => {
+                return Err(parse_failure(crate::aliases::unknown_field(
+                    ty,
+                    k,
+                    &["field", "missing", "value_type", "format", "script", keys_field, "keyed", "tdigest", "hdr"],
+                )))
+            }
+        }
+        if args == 3 && built.is_none() {
+            built = Some(construct(name, ty, kind, keys.clone(), tdigest, hdr).map_err(|e| build_failure(ty, e))?);
+        }
+    }
+    let spec = match built {
+        Some(spec) => spec,
+        None => construct(name, ty, kind, keys, tdigest, hdr).map_err(|e| build_failure(ty, e))?,
+    };
+    let Some(field) = field else {
+        return Err(iae("Required one of fields [field, script], but none were specified.".into()));
+    };
+    Ok((PercentilesSpec { keyed, ..spec }, field))
+}
+
+/// The parser's constructor: one method at most, the default keys of
+/// percentiles, the percents' range and uniqueness, the keys sorted.
+fn construct(
+    name: &str,
+    ty: &str,
+    kind: Kind,
+    keys: Option<Vec<f64>>,
+    tdigest: Option<(f64, Option<Hint>)>,
+    hdr: bool,
+) -> Result<PercentilesSpec, DslError> {
+    if tdigest.is_some() && hdr {
+        return Err(iae("Only one percentiles method should be declared.".into()));
+    }
+    if hdr {
+        return Err(unsupported(format!("the [hdr] method of [{ty}] is not supported yet")));
+    }
+    let keys_field = if kind == Kind::Percentiles { "percents" } else { "values" };
+    let keys = match (kind, keys) {
+        (Kind::Percentiles, None) => DEFAULT_PERCENTS.to_vec(),
+        (Kind::Percentiles, Some(p)) => validate_percents(p, name)?,
+        (_, None) => return Err(iae(format!("[{keys_field}] must not be null: [{name}]"))),
+        (_, Some(v)) => v,
+    };
+    if keys.is_empty() {
+        return Err(iae(format!("[{keys_field}] must not be an empty array: [{name}]")));
+    }
+    let mut keys = keys;
+    keys.sort_by(|a, b| a.total_cmp(b));
+    let (compression, hint) = tdigest.unwrap_or((DEFAULT_COMPRESSION, None));
+    Ok(PercentilesSpec { kind, keys, keyed: true, compression, hint: hint.unwrap_or(Hint::Default) })
+}
+
+/// PercentilesAggregationBuilder.validatePercentiles
+fn validate_percents(mut percents: Vec<f64>, name: &str) -> Result<Vec<f64>, DslError> {
+    if percents.is_empty() {
+        return Err(iae(format!("[percents] must not be empty: [{name}]")));
+    }
+    percents.sort_by(|a, b| a.total_cmp(b));
+    let mut previous = -1.0;
+    for &p in &percents {
+        if !(0.0..=100.0).contains(&p) && !p.is_nan() {
+            return Err(iae(format!("percent must be in [0,100], got [{}]: [{name}]", java_double(p))));
+        }
+        if p == previous {
+            return Err(iae(format!("percent [{}] has been specified twice: [{name}]", java_double(p))));
+        }
+        previous = p;
+    }
+    Ok(percents)
+}
+
+/// MedianAbsoluteDeviationAggregationBuilder.PARSER
+fn parse_mad(name: &str, b: &Map<String, Value>) -> Result<(PercentilesSpec, String), DslError> {
+    let (mut field, mut compression, mut hint) = (None, MAD_COMPRESSION, Hint::Default);
+    for (k, v) in b {
+        match k.as_str() {
+            "field" => field = Some(string_value(MAD, k, v)?.to_string()),
+            "compression" => {
+                let c = double_value(MAD, k, v)?;
+                if c <= 0.0 {
+                    return Err(setter_failure(
+                        MAD,
+                        k,
+                        format!("[compression] must be greater than 0. Found [{}] in [{name}]", java_double(c)),
+                    ));
+                }
+                compression = c;
+            }
+            "execution_hint" => {
+                let text = string_value(MAD, k, v)?;
+                hint = parse_hint(text).map_err(|e| setter_failure(MAD, k, e.reason))?;
+            }
+            "missing" | "script" | "format" | "value_type" => {
+                return Err(unsupported(format!("[{MAD}] option [{k}] is not supported yet")))
+            }
+            _ => {
+                return Err(parse_failure(crate::aliases::unknown_field(
+                    MAD,
+                    k,
+                    &["field", "missing", "value_type", "format", "script", "compression", "execution_hint"],
+                )))
+            }
+        }
+    }
+    let Some(field) = field else {
+        return Err(iae("Required one of fields [field, script], but none were specified.".into()));
+    };
+    Ok((PercentilesSpec { kind: Kind::Mad, keys: Vec::new(), keyed: true, compression, hint }, field))
+}
+
+/// The aggregator on one shard: its digest fed every value of the
+/// matching docs, none when no doc held a value (the empty result).
+pub fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpec, p: &PercentilesSpec, r: &Resolved) -> Result<ShardAgg, DslError> {
+    let (format, nanos, floating) = match r.source {
+        Source::Unmapped => return Ok(ShardAgg::Digest { format: Format::Raw, digest: None }),
+        Source::Long { format, nanos } => (format, nanos, None),
+        Source::Double(t) => (Format::Raw, false, Some(t)),
+        Source::Bytes(_) | Source::GeoPoint => unreachable!("resolve refuses a non-numeric source for {}", p.name()),
+    };
+    let mut digest: Option<TDigest> = None;
+    for (leaf, docs) in reader.leaves.iter().zip(matching) {
+        let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
+            continue;
+        };
+        for d in docs {
+            let doc_values = &values[*d as usize];
+            if doc_values.is_empty() {
+                continue;
+            }
+            let state = digest.get_or_insert_with(|| p.new_digest());
+            for &v in doc_values {
+                let x = match floating {
+                    Some(t) => decode_floating(t, v),
+                    None if nanos => nanos_to_millis(v)? as f64,
+                    None => v as f64,
+                };
+                state.add(x, 1).map_err(iae)?;
+            }
+        }
+    }
+    if p.kind != Kind::Mad {
+        // the shard result's constructor compresses its state
+        if let Some(d) = &mut digest {
+            d.compress().map_err(iae)?;
+        }
+    } else if let Some(d) = &mut digest {
+        // InternalMedianAbsoluteDeviation's constructor computes the
+        // deviation, which merges the sketch's buffered values
+        mad_of(d)?;
+    }
+    Ok(ShardAgg::Digest { format, digest: digest.map(Box::new) })
+}
+
+/// InternalMedianAbsoluteDeviation.computeMedianAbsoluteDeviation: the
+/// median of the centroids' distances from the median.
+fn mad_of(sketch: &mut TDigest) -> Result<Option<f64>, DslError> {
+    if sketch.size() == 0 {
+        return Ok(None);
+    }
+    let median = sketch.quantile(0.5).map_err(iae)?;
+    let mut deviations = fresh_like(sketch);
+    for c in sketch.centroids() {
+        deviations.add((median - c.mean).abs(), c.count).map_err(iae)?;
+    }
+    Ok(Some(deviations.quantile(0.5).map_err(iae)?))
+}
+
+/// TDigestState.createUsingParamsFrom: an empty digest of the same kind.
+fn fresh_like(d: &TDigest) -> TDigest {
+    match d {
+        TDigest::Hybrid(h) => TDigest::hybrid(h.compression()),
+        TDigest::AvlTree(a) => TDigest::avl_tree(a.compression()),
+        TDigest::Merging(m) => TDigest::merging(m.public_compression()),
+        TDigest::Sorting(_) => TDigest::sorting(),
+    }
+}
+
+/// The reductions and their rendering: the shards' digests added, in
+/// order, to a fresh digest of the first one's kind, compressed.
+pub fn reduce(p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Result<(&'static str, String), DslError> {
+    let mut merged: Option<TDigest> = None;
+    let mut format = Format::Raw;
+    for a in aggs {
+        let ShardAgg::Digest { format: f, digest } = a else {
+            unreachable!("a percentiles aggregation's shard results are digests")
+        };
+        if !matches!(f, Format::Raw) {
+            format = *f;
+        }
+        if let Some(d) = digest {
+            let mut shard = (**d).clone();
+            let target = merged.get_or_insert_with(|| fresh_like(&shard));
+            target.add_digest(&mut shard).map_err(iae)?;
+        }
+    }
+    if p.kind == Kind::Mad {
+        let value = match &mut merged {
+            Some(d) => mad_of(d)?,
+            None => None,
+        };
+        return Ok((MAD, format!(r#"{{"value":{}}}"#, value.map_or("null".to_string(), crate::sort::json_double))));
+    }
+    if let Some(d) = &mut merged {
+        d.compress().map_err(iae)?;
+    }
+    let size = merged.as_ref().map_or(0, TDigest::size);
+    let as_string = |x: f64| -> Result<Option<String>, DslError> {
+        Ok(match format {
+            Format::Raw => None,
+            // DocValueFormat.BOOLEAN.format(double)
+            Format::Boolean => Some(string(if x != 0.0 { "true" } else { "false" })),
+            // DocValueFormat.DateTime.format(double): the value cast to a long
+            Format::Date(f) => Some(match x as i64 {
+                i64::MIN | i64::MAX => "null".to_string(),
+                v => string(&date_value_string(f, v)?),
+            }),
+        })
+    };
+    let mut parts = Vec::with_capacity(p.keys.len());
+    for &key in &p.keys {
+        let value = match (&mut merged, size) {
+            (Some(d), 1..) => Some(match p.kind {
+                Kind::Percentiles => d.quantile(key / 100.0).map_err(iae)?,
+                // InternalTDigestPercentileRanks.percentileRank: the cdf
+                // clamped to [0, 1], as a percentage
+                _ => d.cdf(key).map_err(iae)?.clamp(0.0, 1.0) * 100.0,
+            }),
+            _ => None,
+        };
+        let shown = value.map_or("null".to_string(), crate::sort::json_double);
+        let text = match value {
+            Some(v) => as_string(v)?,
+            None => None,
+        };
+        parts.push(if p.keyed {
+            let k = java_double(key);
+            match text {
+                Some(t) => format!(r#"{}:{shown},{}:{t}"#, string(&k), string(&format!("{k}_as_string"))),
+                None => format!(r#"{}:{shown}"#, string(&k)),
+            }
+        } else {
+            match text {
+                Some(t) => format!(r#"{{"key":{},"value":{shown},"value_as_string":{t}}}"#, java_double(key)),
+                None => format!(r#"{{"key":{},"value":{shown}}}"#, java_double(key)),
+            }
+        });
+    }
+    let body = if p.keyed { format!(r#"{{"values":{{{}}}}}"#, parts.join(",")) } else { format!(r#"{{"values":[{}]}}"#, parts.join(",")) };
+    let ty = if p.kind == Kind::Percentiles { "tdigest_percentiles" } else { "tdigest_percentile_ranks" };
+    Ok((ty, body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_json(ty: &str, s: &str) -> Result<(PercentilesSpec, String), DslError> {
+        let v: Value = serde_json::from_str(s).unwrap();
+        parse("p", ty, v.as_object().unwrap())
+    }
+
+    #[test]
+    fn parses_like_the_constructing_parser() {
+        let (spec, field) = parse_json(PERCENTILES, r#"{"field":"f","percents":[99,1],"keyed":false}"#).unwrap();
+        assert_eq!(field, "f");
+        assert_eq!(spec.keys, vec![1.0, 99.0]);
+        assert!(!spec.keyed);
+        let (spec, _) = parse_json(PERCENTILES, r#"{"field":"f"}"#).unwrap();
+        assert_eq!(spec.keys, DEFAULT_PERCENTS.to_vec());
+        assert_eq!(spec.compression, 100.0);
+
+        let e = parse_json(PERCENTILES, r#"{"field":"f","percents":[1,1]}"#).unwrap_err();
+        assert_eq!(e.reason, "Failed to build [percentiles] after last required field arrived");
+        assert_eq!(e.caused_by[0].1, "percent [1.0] has been specified twice: [p]");
+        let e = parse_json(PERCENTILES, r#"{"field":"f","percents":[101]}"#).unwrap_err();
+        assert_eq!(e.caused_by[0].1, "percent must be in [0,100], got [101.0]: [p]");
+        let e = parse_json(RANKS, r#"{"field":"f"}"#).unwrap_err();
+        assert_eq!(e.caused_by[0].1, "[values] must not be null: [p]");
+        let e = parse_json(PERCENTILES, r#"{"field":"f","tdigest":{"compression":-1}}"#).unwrap_err();
+        assert_eq!(e.reason, "[percentiles] failed to parse field [tdigest]");
+        assert_eq!(e.caused_by[0].1, "[tdigest] failed to parse field [compression]");
+        assert_eq!(e.caused_by[1].1, "[compression] must be greater than or equal to 0. Found [-1.0]");
+        let e = parse_json(PERCENTILES, r#"{"field":"f","tdigest":{"execution_hint":"x"}}"#).unwrap_err();
+        assert_eq!(e.caused_by[1].1, "Invalid execution_hint [x], valid values are [default, high_accuracy]");
+        let e = parse_json(MAD, r#"{"field":"f","compression":0}"#).unwrap_err();
+        assert_eq!(e.caused_by[0].1, "[compression] must be greater than 0. Found [0.0] in [p]");
+    }
+
+    #[test]
+    fn renders_the_counter_test_percentiles() {
+        let spec = parse_json(PERCENTILES, r#"{"field":"f","keyed":false}"#).unwrap().0;
+        let mut d = TDigest::hybrid(100.0);
+        for v in [10.0, 20.0, 22.0, 28.0] {
+            d.add(v, 1).unwrap();
+        }
+        d.compress().unwrap();
+        let shards = [ShardAgg::Digest { format: Format::Raw, digest: Some(Box::new(d)) }, ShardAgg::Digest { format: Format::Raw, digest: None }];
+        let refs: Vec<&ShardAgg> = shards.iter().collect();
+        let (ty, body) = reduce(&spec, &refs).unwrap();
+        assert_eq!(ty, "tdigest_percentiles");
+        assert!(body.starts_with(r#"{"values":[{"key":1.0,"value":10.3},{"key":5.0,"value":11.5}"#), "{body}");
+        let spec = parse_json(PERCENTILES, r#"{"field":"f","percents":[50]}"#).unwrap().0;
+        let (_, body) = reduce(&spec, &[&ShardAgg::Digest { format: Format::Raw, digest: None }]).unwrap();
+        assert_eq!(body, r#"{"values":{"50.0":null}}"#);
+    }
+
+    #[test]
+    fn computes_the_median_absolute_deviation() {
+        let mut d = TDigest::hybrid(1000.0);
+        for v in [10.0, 20.0, 22.0, 28.0] {
+            d.add(v, 1).unwrap();
+        }
+        // median 21, deviations 11, 1, 1, 7: their median 4
+        assert_eq!(mad_of(&mut d).unwrap(), Some(4.0));
+    }
+}
