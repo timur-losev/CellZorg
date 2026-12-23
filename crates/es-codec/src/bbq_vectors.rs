@@ -10,9 +10,10 @@
 //     (codec names, extensions, versions)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es818/ES818BinaryQuantizedVectorsWriter.java
 //     (constructor, flush, writeField, writeBinarizedVectors, writeMeta, finish,
-//     FieldWriter.addValue, mergeOneFlatVectorField, writeBinarizedVectorData, getCentroid)
+//     FieldWriter.addValue, mergeOneFlatVectorField, writeBinarizedVectorData, getCentroid,
+//     writeSortingField: the centroid of a sorted flush)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es818/ES818BinaryQuantizedVectorsReader.java
-//     (readFields, validateFieldEntry, FieldEntry.create, getCentroid)
+//     (readFields, validateFieldEntry, FieldEntry.create, getCentroid, getOffHeapByteSize)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es818/ES818BinaryFlatVectorsScorer.java
 //     (getRandomVectorScorer for a float query)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/BQVectorUtils.java (discretize)
@@ -36,8 +37,8 @@
 // (three floats) and the sum of its bits (an unsigned short): .vemb
 // metadata and .veb data. ES93HnswBinaryQuantizedVectorsFormat puts
 // Lucene's HNSW index over it; a field below the graph threshold (300 by
-// default) gets no graph, and the engine refuses the vector that would
-// need one, as for the other quantized formats.
+// default) gets no graph, and a flush builds the graph above it over the
+// raw vectors (hnsw_vectors::flush_graph).
 //
 // A query is quantized to 4 bits against the same centroid and laid out
 // as four bit planes; a vector's score is the bit planes' popcounts with
@@ -57,11 +58,13 @@ use std::collections::HashMap;
 
 use core_codec_lucene::codec_util::{self, ID_LENGTH};
 use core_codec_lucene::field_infos::FieldInfo;
-use core_codec_lucene::hnsw::{self, build_graphless_hnsw, GraphlessField};
+use core_codec_lucene::hnsw::{self, GraphlessField};
 use core_codec_lucene::input::ByteSliceInput;
 use core_codec_lucene::output::Output;
 use core_codec_lucene::reader::{BoxErr, SegmentHandle};
-use core_codec_lucene::vectors::{align, knn_field_format, read_stored_meta, write_stored_meta, FlatVectorField};
+use core_codec_lucene::vectors::{
+    align, knn_field_format, merge_off_heap_sizes, read_stored_meta, write_stored_meta, FlatVectorField, OffHeapSizes,
+};
 use core_codec_lucene::CorruptIndex;
 
 use crate::flat_vectors::build_flat_format_files;
@@ -140,6 +143,27 @@ fn ip_byte_bin_byte(query: &[u8], vector: &[u8]) -> i64 {
         total += stripe << s;
     }
     total
+}
+
+/// The centroid a flush with an index sort quantizes against: flush
+/// divides the dimension sums FieldWriter.addValue accumulated in the order
+/// the vectors were added (writeSortingField then writes them sorted).
+/// Lucene104ScalarQuantizedVectorsWriter sums and divides the same way.
+/// `new_to_old`: each sorted ordinal's original one.
+pub fn insertion_order_centroid(field: &FlatVectorField, new_to_old: &[i32]) -> Vec<f32> {
+    let dims = field.dims as usize;
+    let mut old_to_new = vec![0usize; new_to_old.len()];
+    for (new, &o) in new_to_old.iter().enumerate() {
+        old_to_new[o as usize] = new;
+    }
+    let mut sums = vec![0f32; dims];
+    for &new in &old_to_new {
+        for (s, x) in sums.iter_mut().zip(floats(&field.vectors[new].1)) {
+            *s += x;
+        }
+    }
+    let count = new_to_old.len() as f32;
+    sums.iter().map(|s| s / count).collect()
 }
 
 fn floats(bytes: &[u8]) -> Vec<f32> {
@@ -248,9 +272,9 @@ pub fn build_bq_format_files(
 }
 
 /// One field's files as ES93HnswBinaryQuantizedVectorsFormat writes them
-/// for a segment without a graph: the binarized format's files (the HNSW
-/// writer is handed its writer), then .vem and .vex. `use_direct_io` is
-/// the field's on_disk_rescore.
+/// for a flushed segment, or a merged one without a graph: the binarized
+/// format's files (the HNSW writer is handed its writer), then .vem and
+/// .vex. `use_direct_io` is the field's on_disk_rescore.
 #[allow(clippy::too_many_arguments)]
 pub fn build_hnsw_bq_format_files(
     seg_id: &[u8; ID_LENGTH],
@@ -259,7 +283,7 @@ pub fn build_hnsw_bq_format_files(
     raw_format: &str,
     use_direct_io: bool,
     on_disk_merge: bool,
-    m: i32,
+    params: &crate::hnsw_vectors::HnswGraphParams,
     max_doc: i32,
     centroid: Option<&[f32]>,
 ) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
@@ -270,9 +294,10 @@ pub fn build_hnsw_bq_format_files(
         similarity: field.similarity,
         dims: field.dims,
         count: field.vectors.len() as i32,
-        m,
+        m: params.m,
     };
-    let (vem, vex) = build_graphless_hnsw(seg_id, suffix, std::slice::from_ref(&entry));
+    let graph = crate::hnsw_vectors::flush_graph(field, raw_format, params);
+    let (vem, vex) = hnsw::build_hnsw(seg_id, suffix, std::slice::from_ref(&entry), &mut [graph]);
     files.push((hnsw::META_EXTENSION, vem));
     files.push((hnsw::VECTOR_INDEX_EXTENSION, vex));
     Ok(files)
@@ -294,6 +319,12 @@ pub struct BinarizedVectors {
 }
 
 impl BinarizedVectors {
+    /// ES818BinaryQuantizedVectorsReader.getOffHeapByteSize: the raw
+    /// format's sizes and the binarized vectorDataLength in the .veb
+    pub fn off_heap_byte_size(&self, raw: OffHeapSizes) -> OffHeapSizes {
+        merge_off_heap_sizes(raw, OffHeapSizes::from([("veb".to_string(), self.data.len() as i64)]))
+    }
+
     /// The bytes of one vector's bits.
     pub fn vector_bytes(&self) -> usize {
         binary_bytes(self.dims as usize)
@@ -500,6 +531,16 @@ mod tests {
 
     fn le(v: &[f32]) -> Vec<u8> {
         v.iter().flat_map(|f| f.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn a_sorted_flush_sums_in_insertion_order() {
+        // added as 1e8, 1, -1e8 (1e8 + 1 rounds back to 1e8: the sum is
+        // 0); sorted as -1e8, 1e8, 1, whose sum would be 1
+        let vectors = vec![(0, le(&[-1e8])), (1, le(&[1e8])), (2, le(&[1.0]))];
+        let field = FlatVectorField { number: 1, encoding: ENCODING_FLOAT32, similarity: 0, dims: 1, vectors: &vectors };
+        assert_eq!(insertion_order_centroid(&field, &[2, 0, 1]), vec![0.0]);
+        assert_eq!(insertion_order_centroid(&field, &[0, 1, 2]), vec![1.0 / 3.0]);
     }
 
     #[test]

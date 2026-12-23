@@ -8,7 +8,7 @@
 //     (constructor, flush, writeField, writeBFloat16Vectors, alignVectorData, writeMeta, finish,
 //     mergeOneFlatVectorField)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93BFloat16FlatVectorsReader.java
-//     (readFields, FieldEntry.create, validateFieldEntry)
+//     (readFields, FieldEntry.create, validateFieldEntry, getOffHeapByteSize)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/BFloat16.java
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/BFloat16Support.java
 //
@@ -113,6 +113,13 @@ pub fn build_bfloat16_vectors(
 
 /// ES93BFloat16FlatVectorsReader: every field of the .vemf / .vec pair, by
 /// field number, each value widened to a little-endian float.
+/// ES93BFloat16FlatVectorsReader.getOffHeapByteSize of a field read by
+/// read_bfloat16_vectors: its vectorDataLength in the .vec, two bytes per
+/// value (the field's vectors come back widened to floats).
+pub fn bfloat16_off_heap_byte_size(vectors: &FlatVectors) -> core_codec_lucene::vectors::OffHeapSizes {
+    core_codec_lucene::vectors::OffHeapSizes::from([("vec".to_string(), (vectors.data.len() / 4 * BYTES) as i64)])
+}
+
 pub fn read_bfloat16_vectors(
     vemf: &[u8],
     vec: &[u8],

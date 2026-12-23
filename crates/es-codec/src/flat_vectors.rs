@@ -7,10 +7,16 @@
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsFormat.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsWriter.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorsReader.java
+//     (getOffHeapByteSize: the field's raw format reader's)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/DirectIOCapableLucene99FlatVectorsFormat.java
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93HnswVectorsFormat.java (fieldsReader)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es94/ES94ScalarQuantizedVectorsFormat.java (fieldsReader)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es94/ES94HnswScalarQuantizedVectorsFormat.java (fieldsReader)
+//
+// The off-heap sizes of a segment's field (the node and index statistics'
+// dense_vector.off_heap) are its format's readers' sizes, composed as the
+// formats compose their readers (the Lucene readers' parts in
+// core-codec-lucene).
 //
 // The `flat` index type of a dense_vector field: ES93FlatVectorFormat over
 // ES93GenericFlatVectorsFormat, which records per field the raw format it
@@ -19,10 +25,10 @@
 // bit vectors. The format searches by scoring every vector. A search
 // reads a field's raw vectors and the raw format they were written with
 // (whose scorer it takes) from the flat format, or from the HNSW format
-// together with the field's graph when the segment holds one (float and
-// byte vectors); from the scalar-quantized formats (int8 and int4, flat or
-// HNSW without a graph) it reads the quantized vectors, which those
-// formats score.
+// together with the field's graph when the segment holds one; from the
+// scalar-quantized and binarized formats (flat, or HNSW with the field's
+// graph when the segment holds one) it reads the quantized vectors, which
+// those formats score.
 
 use std::collections::HashMap;
 
@@ -32,7 +38,7 @@ use core_codec_lucene::hnsw::ReadHnswGraph;
 use core_codec_lucene::input::ByteSliceInput;
 use core_codec_lucene::output::Output;
 use core_codec_lucene::reader::{BoxErr, SegmentHandle};
-use core_codec_lucene::vectors::{build_flat_vectors, knn_field_format, read_flat_vectors, FlatVectorField, FlatVectors};
+use core_codec_lucene::vectors::{build_flat_vectors, knn_field_format, read_flat_vectors, FlatVectorField, FlatVectors, OffHeapSizes};
 use core_codec_lucene::scalar_quantized::{self, read_scalar_quantized, QuantizedVectors, ScalarEncoding};
 
 use crate::bfloat16_vectors::{build_bfloat16_vectors, read_bfloat16_vectors, RAW_BFLOAT16_FORMAT};
@@ -155,21 +161,68 @@ pub fn knn_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<Flat
     Ok(Some(fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?))
 }
 
+/// KnnVectorsReader.getOffHeapByteSize of a segment's field, through the
+/// per-field format: the raw vectors' sizes (ES93GenericFlatVectorsReader
+/// delegates to the raw format's reader), with the quantized or binarized
+/// vectors' and the graph's when the format has them.
+pub fn off_heap_byte_size(seg: &SegmentHandle, info: &FieldInfo) -> Result<OffHeapSizes, BoxErr> {
+    let Some((format, suffix)) = knn_field_format(info) else {
+        return Err(format!("field [{}] of segment [{}] indexes no vectors", info.name, seg.seg_name).into());
+    };
+    let quantized = format == SQ_FORMAT_NAME || format == HNSW_SQ_FORMAT_NAME;
+    let binarized = format == BQ_FORMAT_NAME || format == HNSW_BQ_FORMAT_NAME;
+    let hnsw = format == crate::hnsw_vectors::HNSW_FORMAT_NAME || format == HNSW_SQ_FORMAT_NAME || format == HNSW_BQ_FORMAT_NAME;
+    if format != FLAT_FORMAT_NAME && !hnsw && !quantized && !binarized {
+        return Err(format!("the off-heap sizes of vectors of the format [{format}] are not supported yet").into());
+    }
+    let load = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).ok();
+    let get = |ext: &str| load(ext).ok_or_else(|| format!("missing .{ext} of vector format {suffix}"));
+    let missing = || format!("field {} not in vector format {suffix}", info.name);
+    let raw = read_vector_format_info(&get(VECTOR_FORMAT_INFO_EXTENSION)?, &seg.seg_id, &suffix)?;
+    let raw_format = raw.get(&info.number).cloned().ok_or_else(missing)?;
+    let mut sizes = if raw_format == RAW_BFLOAT16_FORMAT {
+        let fields = read_bfloat16_vectors(&get("vemf")?, &get("vec")?, &seg.seg_id, &suffix)?;
+        crate::bfloat16_vectors::bfloat16_off_heap_byte_size(fields.get(&info.number).ok_or_else(missing)?)
+    } else if raw_format == RAW_FLOAT_BYTE_FORMAT || raw_format == RAW_BIT_FORMAT {
+        read_flat_vectors(&get("vemf")?, &get("vec")?, &seg.seg_id, &suffix)?.get(&info.number).ok_or_else(missing)?.off_heap_byte_size()
+    } else {
+        return Err(format!("the off-heap sizes of vectors of the raw format [{raw_format}] are not supported yet").into());
+    };
+    if quantized {
+        let fields =
+            read_scalar_quantized(&get(scalar_quantized::META_EXTENSION)?, &get(scalar_quantized::VECTOR_DATA_EXTENSION)?, &seg.seg_id, &suffix)?;
+        // a field without an entry (byte vectors) has its raw sizes only
+        if let Some(q) = fields.get(&info.number) {
+            sizes = q.off_heap_byte_size(sizes);
+        }
+    }
+    if binarized {
+        sizes = crate::bbq_vectors::field_binarized(seg, info, &suffix)?.off_heap_byte_size(sizes);
+    }
+    if hnsw {
+        let fields = core_codec_lucene::hnsw::read_hnsw(&get("vem")?, &get("vex")?, &seg.seg_id, &suffix)?;
+        sizes = fields.get(&info.number).ok_or_else(missing)?.0.off_heap_byte_size(sizes);
+    }
+    Ok(sizes)
+}
+
 /// A field's vectors as a knn search of one segment reads them.
 pub enum SearchVectors {
     /// the raw format named in the .vfi, the raw vectors, and the field's
     /// HNSW graph when the segment holds one
     Raw { raw_format: String, vectors: FlatVectors, graph: Option<ReadHnswGraph> },
-    /// the scalar-quantized vectors of an int8 or int4 field
-    Quantized { encoding: ScalarEncoding, vectors: QuantizedVectors },
-    /// the binarized vectors of a bbq_flat or bbq_hnsw field
-    Binarized(BinarizedVectors),
+    /// the scalar-quantized vectors of an int8 or int4 field, and its HNSW
+    /// graph when the segment holds one
+    Quantized { encoding: ScalarEncoding, vectors: QuantizedVectors, graph: Option<ReadHnswGraph> },
+    /// the binarized vectors of a bbq_flat or bbq_hnsw field, and its HNSW
+    /// graph when the segment holds one
+    Binarized { vectors: BinarizedVectors, graph: Option<ReadHnswGraph> },
     /// a format or segment shape the search does not read (the reason)
     NotSupported(String),
 }
 
-/// The vectors a search scores for a field of a segment without an HNSW
-/// graph for it: the raw vectors of the flat and HNSW formats
+/// The vectors a search scores for a field of a segment, with the field's
+/// HNSW graph when the segment holds one: the raw vectors of the flat and HNSW formats
 /// (ES93FlatVectorFormat and ES93HnswVectorsFormat fieldsReader, through
 /// ES93GenericFlatVectorsReader), the quantized vectors of the
 /// scalar-quantized ones (ES94ScalarQuantizedVectorsFormat and
@@ -206,16 +259,10 @@ fn field_search_vectors(seg: &SegmentHandle, info: &FieldInfo, raw_only: bool) -
         let mut fields = core_codec_lucene::hnsw::read_hnsw(&get("vem")?, &get("vex")?, &seg.seg_id, &suffix)?;
         let (_, field_graph) =
             fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
-        if field_graph.is_some() && (format == HNSW_SQ_FORMAT_NAME || format == HNSW_BQ_FORMAT_NAME) {
-            return Ok(SearchVectors::NotSupported(format!(
-                "a segment holding an HNSW graph for quantized field [{}]",
-                info.name
-            )));
-        }
         graph = field_graph;
     }
     if binarized && !raw_only {
-        return Ok(SearchVectors::Binarized(crate::bbq_vectors::field_binarized(seg, info, &suffix)?));
+        return Ok(SearchVectors::Binarized { vectors: crate::bbq_vectors::field_binarized(seg, info, &suffix)?, graph });
     }
     if quantized && !raw_only {
         let mut fields =
@@ -223,10 +270,10 @@ fn field_search_vectors(seg: &SegmentHandle, info: &FieldInfo, raw_only: bool) -
         let vectors = fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
         let wire = vectors.wire_number;
         return Ok(match wire.map(ScalarEncoding::from_wire_number) {
-            Some(Some(encoding)) => SearchVectors::Quantized { encoding, vectors },
+            Some(Some(encoding)) => SearchVectors::Quantized { encoding, vectors, graph },
             Some(None) => SearchVectors::NotSupported(format!("quantized vectors of the scalar encoding [{}]", wire.unwrap_or(0))),
             // no vector in this segment: nothing to score
-            None => SearchVectors::Quantized { encoding: ScalarEncoding::SevenBit, vectors },
+            None => SearchVectors::Quantized { encoding: ScalarEncoding::SevenBit, vectors, graph },
         });
     }
     let raw = read_vector_format_info(&get(VECTOR_FORMAT_INFO_EXTENSION)?, &seg.seg_id, &suffix)?;
@@ -242,12 +289,6 @@ fn field_search_vectors(seg: &SegmentHandle, info: &FieldInfo, raw_only: bool) -
         read_flat_vectors(&get("vemf")?, &get("vec")?, &seg.seg_id, &suffix)?
     };
     let vectors = fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
-    if graph.is_some() && raw_format != RAW_FLOAT_BYTE_FORMAT {
-        return Ok(SearchVectors::NotSupported(format!(
-            "a segment holding an HNSW graph for field [{}] of the raw format [{raw_format}]",
-            info.name
-        )));
-    }
     Ok(SearchVectors::Raw { raw_format, vectors, graph })
 }
 

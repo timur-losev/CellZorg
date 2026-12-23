@@ -2058,9 +2058,6 @@ impl IndicesService {
         crate::index_sort::validate_sort_mapping(&settings.index_sort, &mapping)?;
         check_synthetic_mapping(&mapping)?;
         let index_sort = crate::index_sort::build_index_sort(&settings.index_sort, &mapping, &req.name)?;
-        if !index_sort.is_empty() {
-            crate::index_sort::validate_sorted_vectors(&mapping)?;
-        }
         let mut engine_settings = sorted_engine_settings(index_sort);
         // the codec reads the mode too (the time series doc values format,
         // the synthetic _id's bloom filter)
@@ -3260,15 +3257,10 @@ fn index_engine_settings(meta: &IndexMetadata, mapping: &Mapping) -> Result<Engi
     Ok(settings)
 }
 
-/// DocumentMapper.validate of a merged mapping against the index's sort
-/// (and the vectors a sorted index cannot write here).
+/// DocumentMapper.validate of a merged mapping against the index's sort.
 fn check_sort_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), EsException> {
     let specs = index_sort_specs(meta)?;
-    crate::index_sort::validate_sort_mapping(&specs, mapping)?;
-    if !specs.is_empty() {
-        crate::index_sort::validate_sorted_vectors(mapping)?;
-    }
-    Ok(())
+    crate::index_sort::validate_sort_mapping(&specs, mapping)
 }
 
 /// The mapping an index was created with (empty when it has none).

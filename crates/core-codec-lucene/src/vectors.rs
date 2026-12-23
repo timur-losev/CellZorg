@@ -7,7 +7,8 @@
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99FlatVectorsWriter.java
 //     (flush, writeField, writeMeta, finish)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99FlatVectorsReader.java
-//     (readFields, readField: the metadata and the raw vectors)
+//     (readFields, readField: the metadata and the raw vectors; getOffHeapByteSize)
+//   lucene/core/src/java/org/apache/lucene/codecs/KnnVectorsReader.java (mergeOffHeapByteSizeMaps)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene95/OrdToDocDISIReaderConfiguration.java
 //     (writeStoredMeta, fromStoredMeta)
 //   lucene/core/src/java/org/apache/lucene/store/IndexOutput.java (alignFilePointer)
@@ -160,6 +161,19 @@ pub fn write_stored_meta(meta: &mut Output, data: &mut Output, docs: Vec<i32>, m
     meta.write_le_i64((data.len() - start) as i64);
 }
 
+/// A field's off-heap bytes by file extension, as
+/// KnnVectorsReader.getOffHeapByteSize reports them.
+pub type OffHeapSizes = std::collections::BTreeMap<String, i64>;
+
+/// KnnVectorsReader.mergeOffHeapByteSizeMaps: the sizes of both maps, those
+/// of one extension summed.
+pub fn merge_off_heap_sizes(mut a: OffHeapSizes, b: OffHeapSizes) -> OffHeapSizes {
+    for (extension, bytes) in b {
+        *a.entry(extension).or_insert(0) += bytes;
+    }
+    a
+}
+
 /// A field's raw vectors as Lucene99FlatVectorsReader reads them.
 #[derive(Debug, Clone)]
 pub struct FlatVectors {
@@ -173,6 +187,12 @@ pub struct FlatVectors {
 }
 
 impl FlatVectors {
+    /// Lucene99FlatVectorsReader.getOffHeapByteSize: the field's
+    /// vectorDataLength in the .vec
+    pub fn off_heap_byte_size(&self) -> OffHeapSizes {
+        OffHeapSizes::from([("vec".to_string(), self.data.len() as i64)])
+    }
+
     /// The bytes of one vector.
     pub fn vector_bytes(&self) -> usize {
         self.dims as usize * if self.encoding == ENCODING_BYTE { 1 } else { 4 }

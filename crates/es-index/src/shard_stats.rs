@@ -15,6 +15,7 @@
 //   index/warmer/ShardIndexWarmerService.java (stats)
 //   index/engine/Engine.java (docsStats, segmentsStats, fillSegmentStats, getSegmentFileSizes,
 //     writerSegmentStats, denseVectorStats, getDenseVectorValueCount, sparseVectorStats)
+//   index/engine/DenseVectorStatsCache.java (get, offHeapByteSize)
 //   index/engine/InternalEngine.java (segmentsStats), index/engine/NoOpEngine.java (the
 //     constructor's figures, segmentsStats, docStats), index/engine/ReadOnlyEngine.java
 //     (translogStats, seqNoStats, getMergeStats)
@@ -301,15 +302,39 @@ fn commit_stats(c: &CommitSegments) -> CommitStats {
 }
 
 /// Engine.denseVectorStats over the internal reader: the vectors each
-/// segment holds for the mapping's dense_vector fields. The off-heap
-/// sizes per field and file kind are not computed (DIVERGENCES D-0040).
+/// segment holds for the mapping's dense_vector fields, and
+/// (DenseVectorStatsCache.get) each segment's off-heap sizes of every
+/// such field it indexes, summed per field and file extension. A segment
+/// whose sizes cannot be read adds none of them, as Elasticsearch only
+/// logs the IOException.
 fn dense_vector_stats(engine: &Engine) -> Result<DenseVectorStats, EsException> {
     let fields = engine.mapping().vector_fields(false);
     if fields.is_empty() {
         return Ok(DenseVectorStats::default());
     }
     let reader = engine.open_reader(Scope::Internal).map_err(|e| EsException::internal(e.to_string()))?;
-    Ok(DenseVectorStats { value_count: dense_vector_value_count(&reader, &fields), off_heap_stats: None, calibration_stats: None })
+    let mut stats = DenseVectorStats::default();
+    for leaf in &reader.leaves {
+        let mut off_heap = std::collections::BTreeMap::new();
+        let mut readable = true;
+        for field in &fields {
+            let Some(info) = leaf.seg.fields.iter().find(|f| &f.name == field) else { continue };
+            if info.vector_dimension <= 0 {
+                continue;
+            }
+            match es_codec::flat_vectors::off_heap_byte_size(&leaf.seg, info) {
+                Ok(sizes) => {
+                    off_heap.insert(field.clone(), sizes);
+                }
+                Err(_) => readable = false,
+            }
+        }
+        if readable {
+            stats.add(&DenseVectorStats { value_count: 0, off_heap_stats: Some(off_heap), calibration_stats: None });
+        }
+    }
+    stats.value_count = dense_vector_value_count(&reader, &fields);
+    Ok(stats)
 }
 
 /// Engine.sparseVectorStats over the internal reader: per segment and

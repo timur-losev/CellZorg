@@ -13,11 +13,11 @@
 // the raw vectors; 7 bits map to the SEVEN_BIT encoding, 4 bits to
 // PACKED_NIBBLE. ES94HnswScalarQuantizedVectorsFormat (int8_hnsw,
 // int4_hnsw) puts Lucene's HNSW index over that format; a field below the
-// graph threshold gets no graph (the engine refuses the vector that would
-// need one, as for ES93HnswVectorsFormat).
+// graph threshold gets no graph, and a flush builds the graph above it over
+// the raw vectors, as for ES93HnswVectorsFormat (hnsw_vectors::flush_graph).
 
 use core_codec_lucene::codec_util::ID_LENGTH;
-use core_codec_lucene::hnsw::{self, build_graphless_hnsw, GraphlessField};
+use core_codec_lucene::hnsw::{self, GraphlessField};
 use core_codec_lucene::field_infos::FieldInfo;
 use core_codec_lucene::reader::{BoxErr, SegmentHandle};
 use core_codec_lucene::scalar_quantized::{self, build_scalar_quantized, read_scalar_quantized, QuantizedField, ScalarEncoding};
@@ -96,8 +96,9 @@ pub fn build_sq_format_files(
 }
 
 /// One field's files as ES94HnswScalarQuantizedVectorsFormat writes them
-/// for a flushed segment without a graph: the scalar-quantized format's
-/// files (the HNSW writer is handed its writer), then .vem and .vex.
+/// for a flushed segment, or a merged one without a graph: the
+/// scalar-quantized format's files (the HNSW writer is handed its
+/// writer), then .vem and .vex.
 /// `use_direct_io` is the field's on_disk_rescore.
 #[allow(clippy::too_many_arguments)]
 pub fn build_hnsw_sq_format_files(
@@ -108,7 +109,7 @@ pub fn build_hnsw_sq_format_files(
     bits: u8,
     use_direct_io: bool,
     on_disk_merge: bool,
-    m: i32,
+    params: &crate::hnsw_vectors::HnswGraphParams,
     max_doc: i32,
     centroid: Option<&[f32]>,
 ) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
@@ -120,9 +121,10 @@ pub fn build_hnsw_sq_format_files(
         similarity: field.similarity,
         dims: field.dims,
         count: field.vectors.len() as i32,
-        m,
+        m: params.m,
     };
-    let (vem, vex) = build_graphless_hnsw(seg_id, suffix, std::slice::from_ref(&entry));
+    let graph = crate::hnsw_vectors::flush_graph(field, raw_format, params);
+    let (vem, vex) = hnsw::build_hnsw(seg_id, suffix, std::slice::from_ref(&entry), &mut [graph]);
     files.push((hnsw::META_EXTENSION, vem));
     files.push((hnsw::VECTOR_INDEX_EXTENSION, vex));
     Ok(files)
@@ -142,7 +144,8 @@ mod tests {
         let vectors = vec![(0, le(&[0.5, -1.0, 2.0, 0.0])), (1, le(&[1.5, 0.25, -0.5, 3.0]))];
         let field = FlatVectorField { number: 4, encoding: ENCODING_FLOAT32, similarity: 3, dims: 4, vectors: &vectors };
         let suffix = "ES94HnswScalarQuantizedVectorsFormat_0";
-        let files = build_hnsw_sq_format_files(&id, suffix, &field, RAW_FLOAT_BYTE_FORMAT, 4, true, false, 16, 2, None).unwrap();
+        let params = crate::hnsw_vectors::HnswGraphParams { m: 16, beam_width: 100, threshold: 150, unsorted_ords: None };
+        let files = build_hnsw_sq_format_files(&id, suffix, &field, RAW_FLOAT_BYTE_FORMAT, 4, true, false, &params, 2, None).unwrap();
         let names: Vec<&str> = files.iter().map(|(e, _)| *e).collect();
         assert_eq!(names, ["vemf", "vec", "vfi", "vemq", "veq", "vem", "vex"]);
         let by_ext: HashMap<&str, Vec<u8>> = files.into_iter().collect();

@@ -7,7 +7,8 @@
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99HnswVectorsWriter.java
 //     (constructor, flush, writeField, writeMeta, finish, shouldCreateGraph)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99HnswVectorsReader.java
-//     (readFields, FieldEntry: the metadata; OffHeapHnswGraph: the graph)
+//     (readFields, FieldEntry: the metadata; OffHeapHnswGraph: the graph;
+//     getOffHeapByteSize)
 //   lucene/core/src/java/org/apache/lucene/util/hnsw/HnswGraphSearcher.java
 //     (expectedVisitedNodes)
 //
@@ -123,6 +124,18 @@ pub struct HnswFieldEntry {
     pub count: i32,
     pub m: i32,
     pub num_levels: u32,
+    /// vectorIndexLength: the bytes of the field's graph in the .vex
+    pub index_length: u64,
+}
+
+impl HnswFieldEntry {
+    /// Lucene99HnswVectorsReader.getOffHeapByteSize: the flat format's
+    /// sizes and the graph's vectorIndexLength in the .vex (0 without a
+    /// graph)
+    pub fn off_heap_byte_size(&self, flat: crate::vectors::OffHeapSizes) -> crate::vectors::OffHeapSizes {
+        let graph = crate::vectors::OffHeapSizes::from([("vex".to_string(), self.index_length as i64)]);
+        crate::vectors::merge_off_heap_sizes(flat, graph)
+    }
 }
 
 /// Lucene99HnswVectorsReader.readFields over a .vem whose fields have no
@@ -273,7 +286,7 @@ pub fn read_hnsw(
         } else {
             None
         };
-        out.insert(number, (HnswFieldEntry { encoding, similarity, dims, count, m, num_levels }, graph));
+        out.insert(number, (HnswFieldEntry { encoding, similarity, dims, count, m, num_levels, index_length: length as u64 }, graph));
     }
     Ok(out)
 }
@@ -333,11 +346,59 @@ mod tests {
     }
 
     #[test]
+    fn renumbered_graph_round_trip() {
+        use crate::hnsw_graph::{GraphScorer, HnswGraphBuilder, HnswScorer, DEFAULT_RAND_SEED};
+        struct Line(usize);
+        impl GraphScorer for Line {
+            fn score(&mut self, node: i32) -> f32 {
+                1.0 / (1.0 + (self.0 as f32 - node as f32).abs())
+            }
+        }
+        impl HnswScorer for Line {
+            fn set_scoring_ordinal(&mut self, node: i32) {
+                self.0 = node as usize;
+            }
+        }
+        let mut b = HnswGraphBuilder::new(4, 10, DEFAULT_RAND_SEED);
+        for n in 0..120 {
+            b.add_graph_node(n, &mut Line(0));
+        }
+        let graph = b.into_graph();
+        // a sort that reverses the ordinals
+        let old_to_new: Vec<i32> = (0..120).rev().collect();
+        let renumbered = graph.renumbered(&old_to_new);
+        let id = [7u8; ID_LENGTH];
+        let fields = [GraphlessField { number: 1, encoding: 1, similarity: 0, dims: 1, count: 120, m: 4 }];
+        let (vem, vex) = build_hnsw(&id, "s", &fields, &mut [Some(renumbered)]);
+        let read = read_hnsw(&vem, &vex, &id, "s").unwrap();
+        let (entry, read_graph) = &read[&1];
+        let read_graph = read_graph.as_ref().unwrap();
+        for level in 0..graph.num_levels() {
+            for old in graph.nodes_on_level(level) {
+                let mut want: Vec<i32> =
+                    graph.neighbors(level, old).nodes().iter().map(|&n| old_to_new[n as usize]).collect();
+                want.sort_unstable();
+                want.dedup();
+                assert_eq!(read_graph.neighbors_of(level, old_to_new[old as usize]), want.as_slice());
+            }
+        }
+        // the reader enters at the first node of the top level
+        let top = graph.nodes_on_level(graph.num_levels() - 1);
+        assert_eq!(read_graph.entry_node(), top.iter().map(|&o| old_to_new[o as usize]).min().unwrap());
+        // getOffHeapByteSize: the flat sizes and the graph's bytes
+        assert!(entry.index_length > 0);
+        let flat = crate::vectors::OffHeapSizes::from([("vec".to_string(), 480)]);
+        let sizes = entry.off_heap_byte_size(flat);
+        assert_eq!(sizes["vec"], 480);
+        assert_eq!(sizes["vex"], entry.index_length as i64);
+    }
+
+    #[test]
     fn graphless_round_trip() {
         let id = [7u8; ID_LENGTH];
         let fields = [GraphlessField { number: 4, encoding: 1, similarity: 2, dims: 3, count: 9, m: 16 }];
         let (vem, vex) = build_graphless_hnsw(&id, "ES93HnswVectorsFormat_0", &fields);
         let read = read_graphless_hnsw(&vem, &vex, &id, "ES93HnswVectorsFormat_0").unwrap();
-        assert_eq!(read[&4], HnswFieldEntry { encoding: 1, similarity: 2, dims: 3, count: 9, m: 16, num_levels: 0 });
+        assert_eq!(read[&4], HnswFieldEntry { encoding: 1, similarity: 2, dims: 3, count: 9, m: 16, num_levels: 0, index_length: 0 });
     }
 }

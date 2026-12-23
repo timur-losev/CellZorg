@@ -14,7 +14,8 @@
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene104/OffHeapScalarQuantizedVectorValues.java
 //     (packNibbles; the per-vector record the reader views)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene104/Lucene104ScalarQuantizedVectorsReader.java
-//     (constructor, readFields, readField, FieldEntry.create, validateFieldEntry)
+//     (constructor, readFields, readField, FieldEntry.create, validateFieldEntry,
+//     getOffHeapByteSize)
 //
 // Scalar-quantized float vectors of a segment: .vemq metadata and .veq data
 // beside the raw vectors the format delegates to. Each field's vectors are
@@ -466,6 +467,13 @@ pub struct Corrections {
 }
 
 impl QuantizedVectors {
+    /// Lucene104ScalarQuantizedVectorsReader.getOffHeapByteSize: the raw
+    /// format's sizes and the quantized vectorDataLength in the .veq
+    pub fn off_heap_byte_size(&self, raw: crate::vectors::OffHeapSizes) -> crate::vectors::OffHeapSizes {
+        let quantized = crate::vectors::OffHeapSizes::from([("veq".to_string(), self.data.len() as i64)]);
+        crate::vectors::merge_off_heap_sizes(raw, quantized)
+    }
+
     /// The bytes of one record: the quantized vector and its corrections.
     pub fn record_len(&self, encoding: ScalarEncoding) -> usize {
         encoding.doc_packed_length(self.dims as usize) + CORRECTIONS_BYTES

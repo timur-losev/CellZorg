@@ -25,6 +25,8 @@
 //   common/lucene/search/function/MinScoreScorer.java
 //   index/codec/vectors/{QuantizedAndRawFloatVectorValues,es94/ES94ScalarQuantizedVectorsFormat}.java
 //     (the exact search's scorer of a scalar-quantized field)
+//   index/codec/vectors/{VectorScoringUtils (scoreAndCollectAll),es93/ES93FlatVectorFormat}.java
+//     (a flat format reader's search)
 //
 // k-nearest-neighbour search: the `knn` section of a search (one object or
 // an array of them) and the `knn` query. A section entry runs on every
@@ -93,18 +95,20 @@
 // the post-filter's retry seeded with earlier results, and the adaptive
 // early termination of indices created by 9.x (PatienceCollectorManager).
 //
-// Not served, each an explicit error: bfloat16 vectors (they score other
-// vectors), a rescored search whose filter is
+// A segment's graph is walked with the scorer of the vectors the search
+// reads (raw, scalar-quantized or binarized); a segment written while the
+// field had a flat index type is searched by scoring every accepted
+// vector, as the flat readers' search does.
+//
+// Not served, each an explicit error: a rescored search whose filter is
 // applied after the search (PostFilterKnnQuery), a graph search of a
-// vector inside nested objects, graphs of quantized fields, an
-// approximate search over a segment written with a flat index type, a
-// filtered search on an hnsw field whose filter holds a query of a kind
-// whose cost estimate is not modelled (the post-filter's selectivity
-// rests on it: terms, exists, boolean and nested queries are) or that
-// needs the exact search of a quantized field's raw vectors,
-// query_vector_builder, a flat knn
-// query on a vector outside nested objects under another query, and
-// read-only indices (no mapping).
+// vector inside nested objects, a filtered search on an hnsw field whose
+// filter holds a query of a kind whose cost estimate is not modelled (the
+// post-filter's selectivity rests on it: terms, exists, boolean and
+// nested queries are) or that needs the exact search of a quantized
+// field's raw vectors, query_vector_builder, a flat knn query on a vector
+// outside nested objects under another query, and read-only indices (no
+// mapping).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -118,10 +122,9 @@ use core_codec_lucene::knn::{
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{matching_docs_with_deleted, scorer_costs, Query};
 use core_codec_lucene::vectors::knn_field_format;
-use es_codec::flat_vectors::{raw_search_vectors, search_vectors, SearchVectors, FLAT_FORMAT_NAME};
+use es_codec::flat_vectors::{raw_search_vectors, search_vectors, SearchVectors};
 use es_codec::knn_scorer::{similarity_threshold, QuantizedScorer, QueryVector, VectorScorer};
-use es_codec::bbq_vectors::{BinarizedScorer, BQ_FORMAT_NAME};
-use es_codec::quantized_vectors::SQ_FORMAT_NAME;
+use es_codec::bbq_vectors::BinarizedScorer;
 use es_data::json::{JVal, Node as JNode};
 use core_codec_lucene::vector_util::{self, Reduction};
 use core_codec_lucene::vectors::FlatVectors;
@@ -1207,12 +1210,12 @@ fn read_error(e: impl std::fmt::Display) -> EsException {
 /// None: the leaf holds no vectors of the field.
 fn leaf_vectors(plan: &FieldPlan, leaf: &core_codec_lucene::reader::Leaf) -> Result<Option<SearchVectors>, EsException> {
     let Some(info) = leaf.seg.field(&plan.field) else { return Ok(None) };
-    let Some((format, _)) = knn_field_format(info) else { return Ok(None) };
-    if plan.hnsw && (format == FLAT_FORMAT_NAME || format == SQ_FORMAT_NAME || format == BQ_FORMAT_NAME) {
-        return Err(EsException::not_supported(format!(
-            "an approximate knn search of field [{}] over a segment written with a flat index type is not supported yet",
-            plan.field
-        )));
+    // a segment written while the field had a flat index type: its
+    // reader's search scores every accepted vector (VectorScoringUtils.
+    // scoreAndCollectAll; Lucene104ScalarQuantizedVectorsReader.search),
+    // the best k of them, as a segment without a graph does
+    if knn_field_format(info).is_none() {
+        return Ok(None);
     }
     let read = match plan.scoring {
         Scoring::Rescore | Scoring::Compare { .. } => raw_search_vectors(&leaf.seg, info),
@@ -1223,7 +1226,7 @@ fn leaf_vectors(plan: &FieldPlan, leaf: &core_codec_lucene::reader::Leaf) -> Res
             Err(EsException::not_supported(format!("a knn search over {what} is not supported yet")))
         }
         SearchVectors::Quantized { vectors, .. } if vectors.docs.is_empty() => Ok(None),
-        SearchVectors::Binarized(vectors) if vectors.docs.is_empty() => Ok(None),
+        SearchVectors::Binarized { vectors, .. } if vectors.docs.is_empty() => Ok(None),
         search => Ok(Some(search)),
     }
 }
@@ -1265,13 +1268,13 @@ fn leaf_scorer<'a>(
         SearchVectors::Raw { raw_format, vectors, .. } => {
             (Box::new(VectorScorer::new(vectors, raw_format, plan.query.clone()).map_err(read_error)?), &vectors.docs)
         }
-        SearchVectors::Quantized { encoding, vectors } => {
+        SearchVectors::Quantized { encoding, vectors, .. } => {
             let QueryVector::Float(query) = &plan.query else {
                 return Err(EsException::internal(format!("field [{}] holds quantized vectors of a byte field", plan.field)));
             };
             (Box::new(QuantizedScorer::new(vectors, *encoding, query).map_err(read_error)?), &vectors.docs)
         }
-        SearchVectors::Binarized(vectors) => {
+        SearchVectors::Binarized { vectors, .. } => {
             let QueryVector::Float(query) = &plan.query else {
                 return Err(EsException::internal(format!("field [{}] holds binarized vectors of a byte field", plan.field)));
             };
@@ -1615,7 +1618,9 @@ fn search_leaf(
 ) -> Result<LeafResults, EsException> {
     let (scorer, vector_docs) = leaf_scorer(plan, search, None)?;
     let graph = match search {
-        SearchVectors::Raw { graph: Some(g), .. } => Some(g),
+        SearchVectors::Raw { graph: Some(g), .. }
+        | SearchVectors::Quantized { graph: Some(g), .. }
+        | SearchVectors::Binarized { graph: Some(g), .. } => Some(g),
         _ => None,
     };
     if graph.is_some() && parents.is_some() && matches!(mode, LeafSearch::Approximate(_)) {
@@ -1827,7 +1832,7 @@ fn hnsw_matches(plan: &FieldPlan, reader: &mut IndexReader) -> Result<Vec<LeafHi
     let total_vectors: usize = vectors.iter().flatten().map(|v| match v {
         SearchVectors::Raw { vectors, .. } => vectors.docs.len(),
         SearchVectors::Quantized { vectors, .. } => vectors.docs.len(),
-        SearchVectors::Binarized(vectors) => vectors.docs.len(),
+        SearchVectors::Binarized { vectors, .. } => vectors.docs.len(),
         SearchVectors::NotSupported(_) => 0,
     }).sum();
     let filter_cost: u64 = filter_costs.iter().sum();
@@ -1914,7 +1919,7 @@ fn hnsw_matches(plan: &FieldPlan, reader: &mut IndexReader) -> Result<Vec<LeafHi
                     let docs: &[i32] = match v {
                         Some(SearchVectors::Raw { vectors, .. }) => &vectors.docs,
                         Some(SearchVectors::Quantized { vectors, .. }) => &vectors.docs,
-                        Some(SearchVectors::Binarized(vectors)) => &vectors.docs,
+                        Some(SearchVectors::Binarized { vectors, .. }) => &vectors.docs,
                         _ => &[],
                     };
                     docs.iter().copied().filter(|d| excluded[li].binary_search(d).is_err()).collect()

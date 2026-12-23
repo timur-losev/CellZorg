@@ -312,6 +312,11 @@ pub struct FieldData {
     pub vector: Option<VectorSchema>,
     /// (doc, vector bytes) in docID order
     pub vectors: Vec<(i32, Vec<u8>)>,
+    /// a flush with an index sort: each vector's ordinal before the sort,
+    /// by its ordinal after it (KnnVectorsWriter.mapOldOrdToNewOrd's
+    /// new2OldOrd; the HNSW writer builds a graph in the order vectors were
+    /// added, then renumbers it)
+    pub vector_unsorted_ords: Option<Vec<i32>>,
     /// a merged float vector field: what the inputs' readers tell of their
     /// vectors (a scalar-quantized writer derives its centroid from it)
     pub centroid_merge: Option<crate::scalar_quantized::CentroidMergeState>,
@@ -346,6 +351,7 @@ impl FieldData {
             points: Vec::new(),
             vector: None,
             vectors: Vec::new(),
+            vector_unsorted_ords: None,
             centroid_merge: None,
             dv_merge_states: None,
         }
@@ -485,6 +491,11 @@ impl InvertedSegment {
             }
             for v in &mut f.vectors {
                 v.0 = map(v.0);
+            }
+            if !f.vectors.is_empty() {
+                let mut new_to_old: Vec<i32> = (0..f.vectors.len() as i32).collect();
+                new_to_old.sort_by_key(|&o| f.vectors[o as usize].0);
+                f.vector_unsorted_ords = Some(new_to_old);
             }
             f.vectors.sort_by_key(|v| v.0);
         }

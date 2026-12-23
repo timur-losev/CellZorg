@@ -525,17 +525,6 @@ fn metadata_field_failure(field: &str) -> EsException {
     }
 }
 
-/// The dense_vector fields a sorted index cannot write here (a sorted
-/// flush of vectors is not ported).
-pub fn validate_sorted_vectors(mapping: &Mapping) -> Result<(), EsException> {
-    match mapping.vector_fields(false).first() {
-        Some(f) => Err(EsException::not_supported(format!(
-            "the dense_vector field [{f}] in an index with an index sort is not supported yet"
-        ))),
-        None => Ok(()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

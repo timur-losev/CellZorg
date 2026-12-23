@@ -251,6 +251,15 @@ pub fn write_es96_merged_segment(
     write_segment(&merged.segment, Some(merged), seg, seg_id, compound, options, field_context, merge_diagnostics(details))
 }
 
+/// The centroid of a quantized field's sorted flush (see
+/// bbq_vectors::insertion_order_centroid); None for any other write and
+/// for a field without vectors.
+fn sorted_flush_centroid(field: &FlatVectorField, unsorted_ords: Option<&[i32]>) -> Option<Vec<f32>> {
+    unsorted_ords
+        .filter(|ords| !ords.is_empty())
+        .map(|new_to_old| crate::bbq_vectors::insertion_order_centroid(field, new_to_old))
+}
+
 /// The merged segments this codec does not write yet: vector fields that
 /// would need an HNSW graph (no graph is built here), and scalar-quantized
 /// fields (their merge may carry the inputs' quantiles over instead of
@@ -581,35 +590,40 @@ fn write_segment(
         };
         let raw = option("raw_format").unwrap_or(flat_vectors::RAW_FLOAT_BYTE_FORMAT);
         let on_disk_merge = option("on_disk_merge") == Some("true");
+        // the HNSW formats' parameters (a merged segment needing a graph
+        // was refused by check_merged_segment)
+        let graph_params = || hnsw_vectors::HnswGraphParams {
+            m: option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn"),
+            beam_width: option("beam_width").and_then(|v| v.parse().ok()).expect("an HNSW field carries its beam width"),
+            threshold: option("graph_threshold")
+                .and_then(|v| v.parse().ok())
+                .expect("an HNSW field carries its graph threshold"),
+            unsorted_ords: f.vector_unsorted_ords.as_deref(),
+        };
         let format_files = match schema.format.as_str() {
             flat_vectors::FLAT_FORMAT_NAME => {
                 flat_vectors::build_flat_format_files(seg_id, &suffix, &field, raw, false, on_disk_merge, max_doc)
             }
             hnsw_vectors::HNSW_FORMAT_NAME => {
-                let m = option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn");
-                let beam_width =
-                    option("beam_width").and_then(|v| v.parse().ok()).expect("an HNSW field carries its beam width");
-                let threshold =
-                    option("graph_threshold").and_then(|v| v.parse().ok()).expect("an HNSW field carries its graph threshold");
-                hnsw_vectors::build_hnsw_format_files(
-                    seg_id, &suffix, &field, raw, on_disk_merge, m, beam_width, threshold, max_doc,
-                )
+                hnsw_vectors::build_hnsw_format_files(seg_id, &suffix, &field, raw, on_disk_merge, &graph_params(), max_doc)
             }
             quantized_vectors::SQ_FORMAT_NAME | quantized_vectors::HNSW_SQ_FORMAT_NAME => {
                 let bits = option("bits").and_then(|v| v.parse().ok()).expect("a quantized field carries its bit count");
                 let direct_io = option("direct_io") == Some("true");
-                // a merge quantizes against mergeAndRecalculateCentroids' centroid
+                // a merge quantizes against mergeAndRecalculateCentroids'
+                // centroid, a sorted flush against the mean of the vectors
+                // in the order they were added
                 let merged_centroid =
                     f.centroid_merge.as_ref().map(|st| scalar_quantized::merged_centroid(st, schema.dims as usize));
-                let centroid = merged_centroid.as_deref();
+                let sorted_centroid = sorted_flush_centroid(&field, f.vector_unsorted_ords.as_deref());
+                let centroid = merged_centroid.as_deref().or(sorted_centroid.as_deref());
                 let built = if schema.format == quantized_vectors::SQ_FORMAT_NAME {
                     quantized_vectors::build_sq_format_files(
                         seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, max_doc, centroid,
                     )
                 } else {
-                    let m = option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn");
                     quantized_vectors::build_hnsw_sq_format_files(
-                        seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, m, max_doc, centroid,
+                        seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, &graph_params(), max_doc, centroid,
                     )
                 };
                 // the mapping admits only float vectors under the dot
@@ -618,18 +632,19 @@ fn write_segment(
             }
             crate::bbq_vectors::BQ_FORMAT_NAME | crate::bbq_vectors::HNSW_BQ_FORMAT_NAME => {
                 let direct_io = option("direct_io") == Some("true");
-                // a merge binarizes against mergeAndRecalculateCentroids' centroid
+                // a merge binarizes against mergeAndRecalculateCentroids'
+                // centroid, a sorted flush as the scalar-quantized formats
                 let merged_centroid =
                     f.centroid_merge.as_ref().map(|st| scalar_quantized::merged_centroid(st, schema.dims as usize));
-                let centroid = merged_centroid.as_deref();
+                let sorted_centroid = sorted_flush_centroid(&field, f.vector_unsorted_ords.as_deref());
+                let centroid = merged_centroid.as_deref().or(sorted_centroid.as_deref());
                 let built = if schema.format == crate::bbq_vectors::BQ_FORMAT_NAME {
                     crate::bbq_vectors::build_bq_format_files(
                         seg_id, &suffix, &field, raw, direct_io, on_disk_merge, max_doc, centroid,
                     )
                 } else {
-                    let m = option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn");
                     crate::bbq_vectors::build_hnsw_bq_format_files(
-                        seg_id, &suffix, &field, raw, direct_io, on_disk_merge, m, max_doc, centroid,
+                        seg_id, &suffix, &field, raw, direct_io, on_disk_merge, &graph_params(), max_doc, centroid,
                     )
                 };
                 // the mapping admits only float vectors under the dot

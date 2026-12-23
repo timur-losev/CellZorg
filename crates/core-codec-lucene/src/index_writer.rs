@@ -1049,12 +1049,6 @@ impl IndexWriter {
                 o
             }
         };
-        // a sorted flush of vectors (writeSortingField) is not ported
-        if !self.config.index_sort.is_empty() {
-            if let Some(f) = doc.iter().find(|f| f.vector.is_some()) {
-                return Err(format!("indexing the vectors of field [{}] into a sorted index is not supported yet", f.name));
-            }
-        }
         let docid = self.buffer.max_doc();
         self.buffer.add_document_in_block(doc, norm, last)?;
         Ok(DocAddress { segment: ord, doc: docid })

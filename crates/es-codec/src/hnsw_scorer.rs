@@ -11,6 +11,9 @@
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/Native22VectorScorerFactory.java
 //     (newFlatVectorsScorer)
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93GenericFlatVectorScorer.java
+//   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93FlatBitVectorScorer.java
+//     (HammingScorerSupplier)
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/ESVectorUtil.java (hammingScore)
 //
 // The scores an HNSW graph is built with when a segment is flushed. The
 // flat vectors writer hands the graph builder its buffered vectors, which
@@ -24,7 +27,8 @@
 // one, then corrects each score into the similarity. Cosine over floats is
 // Lucene's default scorer (VectorSimilarityFunction.compare, scored one by
 // one). Byte vectors compare by exact integer sums, so every path gives
-// Lucene's byte similarities.
+// Lucene's byte similarities. Bit vectors (the bit flat format) score by
+// their Hamming similarity, one by one.
 //
 // The graph's shape follows every score's last bit. The vector API's
 // reduction is the compiled one: a node whose JIT has not yet compiled the
@@ -49,6 +53,7 @@ const LANES: usize = 8;
 enum Vectors {
     Floats(Vec<Vec<f32>>),
     Bytes(Vec<Vec<i8>>),
+    Bits(Vec<Vec<u8>>),
 }
 
 /// FloatScoringSupplier / ByteScoringSupplier's updateable scorer: the
@@ -76,6 +81,16 @@ impl FlushGraphScorer {
         FlushGraphScorer { function, vectors, target: 0 }
     }
 
+    /// ES93FlatBitVectorScorer's supplier over a bit field's buffered
+    /// vectors (packed bits, in ordinal order)
+    pub fn hamming(vectors: &[(i32, Vec<u8>)]) -> Self {
+        FlushGraphScorer {
+            function: EUCLIDEAN,
+            vectors: Vectors::Bits(vectors.iter().map(|(_, b)| b.clone()).collect()),
+            target: 0,
+        }
+    }
+
     /// correction: the raw comparison as the similarity
     fn correction(&self, raw: f32) -> f32 {
         match self.function {
@@ -94,6 +109,14 @@ impl FlushGraphScorer {
             dot_f32(a, b)
         }
     }
+}
+
+/// ESVectorUtil.hammingScore: the share of equal bits (exact integers
+/// divided as floats)
+fn hamming_score(a: &[u8], b: &[u8]) -> f32 {
+    let bits = (a.len() * 8) as i32;
+    let xor: i32 = a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones() as i32).sum();
+    (bits - xor) as f32 / bits as f32
 }
 
 /// PanamaESVectorUtilSupport.dotProductBulk / squareDistanceBulk for one
@@ -130,6 +153,7 @@ impl GraphScorer for FlushGraphScorer {
     fn score(&mut self, node: i32) -> f32 {
         match &self.vectors {
             Vectors::Bytes(v) => compare_bytes(self.function, &v[self.target], &v[node as usize]),
+            Vectors::Bits(v) => hamming_score(&v[node as usize], &v[self.target]),
             Vectors::Floats(v) => {
                 if self.function == COSINE {
                     return compare_floats(COSINE, &v[self.target], &v[node as usize], Reduction::Compiled);
@@ -186,6 +210,19 @@ impl HnswScorer for FlushGraphScorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hamming_scores_the_share_of_equal_bits() {
+        let vectors = vec![(0, vec![0xffu8, 0x00]), (1, vec![0x0fu8, 0x00]), (2, vec![0x00u8, 0xff])];
+        let mut s = FlushGraphScorer::hamming(&vectors);
+        s.set_scoring_ordinal(0);
+        assert_eq!(s.score(0), 1.0);
+        assert_eq!(s.score(1), 0.75);
+        assert_eq!(s.score(2), 0.0);
+        let mut scores = [0f32; 2];
+        assert_eq!(s.bulk_score(&[1, 2], &mut scores), 0.75);
+        assert_eq!(scores, [0.75, 0.0]);
+    }
 
     #[test]
     fn bulk_and_single_agree_on_exact_values() {

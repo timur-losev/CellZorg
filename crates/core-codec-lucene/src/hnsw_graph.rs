@@ -22,7 +22,8 @@
 //   lucene/core/src/java/org/apache/lucene/search/AbstractKnnCollector.java
 //   lucene/core/src/java/org/apache/lucene/util/hnsw/RandomVectorScorer.java (bulkScore)
 //   lucene/core/src/java/org/apache/lucene/codecs/lucene99/Lucene99HnswVectorsWriter.java
-//     (writeGraph, writeMeta: the graph part)
+//     (writeGraph, writeMeta: the graph part; reconstructAndWriteGraph: a
+//     sorted flush's renumbering)
 //
 // The HNSW graph of a flushed segment and the search of a graph, built as Lucene99HnswVectorsWriter
 // builds it while documents are added (one builder per field, nodes added
@@ -625,6 +626,40 @@ impl OnHeapHnswGraph {
             return true;
         }
         false
+    }
+
+    /// Lucene99HnswVectorsWriter.reconstructAndWriteGraph's renumbering,
+    /// for a flush with an index sort: the graph built in the order the
+    /// vectors were added, each node and neighbor taking its ordinal in the
+    /// sorted segment (`old_to_new`). Writing it sorts each node's
+    /// neighbors and each upper level's nodes, as the reconstruction does;
+    /// the neighbors keep their scores, which no writer reads.
+    pub fn renumbered(&self, old_to_new: &[i32]) -> OnHeapHnswGraph {
+        let mut graph: Vec<Option<Vec<NeighborArray>>> = vec![None; self.graph.len()];
+        for (old, levels) in self.graph.iter().enumerate() {
+            let Some(levels) = levels else { continue };
+            let levels = levels
+                .iter()
+                .map(|a| {
+                    let mut a = a.clone();
+                    for n in a.nodes.iter_mut() {
+                        *n = old_to_new[*n as usize];
+                    }
+                    a
+                })
+                .collect();
+            graph[old_to_new[old] as usize] = Some(levels);
+        }
+        OnHeapHnswGraph {
+            graph,
+            entry_node: if self.entry_node < 0 { self.entry_node } else { old_to_new[self.entry_node as usize] },
+            entry_level: self.entry_level,
+            size: self.size,
+            // a permutation of the ordinals
+            max_node_id: self.max_node_id,
+            nsize: self.nsize,
+            nsize0: self.nsize0,
+        }
     }
 
     /// getNodesOnLevel (and getSortedNodes): every node on level 0, the
