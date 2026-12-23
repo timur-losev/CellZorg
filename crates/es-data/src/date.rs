@@ -7,6 +7,7 @@
 //   server/src/main/java/org/elasticsearch/common/time/DateUtils.java (toLongMillis, toLong, toInstant,
 //     toMilliSeconds, toNanoSeconds), and index/mapper/DateFieldMapper.java (Resolution)
 //   server/src/main/java/org/elasticsearch/common/time/JavaDateMathParser.java (parse, parseMath)
+//   server/src/main/java/org/elasticsearch/common/util/LocaleUtils.java (parse)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
