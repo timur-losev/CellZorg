@@ -2105,6 +2105,7 @@ impl Node {
             docvalue_fields,
             named_queries_score,
             pre_filter_shard_size,
+            batched_reduce_size,
             indices_options,
             allow_partial_search_results,
             fetch_embeddings,
@@ -2867,6 +2868,8 @@ impl Node {
         );
         // TopDocsStats: the shard counts add up; a shard terminated early
         // makes the search terminated early
+        // the shard results the query phase's consumer takes
+        let executed_shards = results.len();
         let total: usize = results.iter().map(|r| r.total).sum();
         let terminated: Option<bool> = results.iter().filter_map(|r| r.terminated_early).reduce(|a, b| a || b);
         if !is_search {
@@ -3344,11 +3347,24 @@ impl Node {
             let shard_aggs: Vec<Vec<ShardAgg>> = results.into_iter().map(|r| r.aggs.expect("collected")).collect();
             Some(crate::aggs::reduce(specs, &agg_tree.pipes, &shard_aggs, typed_keys).map_err(dsl_exception)?)
         };
+        // QueryPhaseResultConsumer: the partial reduces of an opening
+        // search's shard results, plus the final one (a scroll round
+        // reduces once); SearchResponse renders a count other than 1
+        let num_reduce_phases = match (&phase, is_search) {
+            (ScrollPhase::Round(_), _) | (_, false) => 1,
+            _ => {
+                let batched = batched_reduce_size.unwrap_or(DEFAULT_BATCHED_REDUCE_SIZE) as usize;
+                let batch = if aggs_requested || size != 0 { batched.min(total_shards) } else { total_shards };
+                reduce_phases(executed_shards, batch)
+            }
+        };
+        let num_reduce_phases =
+            if num_reduce_phases == 1 { String::new() } else { format!(r#""num_reduce_phases":{num_reduce_phases},"#) };
         let took = started.elapsed().as_millis();
         Ok(Response::json(
             200,
             format!(
-                r#"{{{scroll_json}"took":{took},"timed_out":false,{terminated_early}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}{profile_json}}}"#,
+                r#"{{{scroll_json}"took":{took},"timed_out":false,{terminated_early}{num_reduce_phases}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}{profile_json}}}"#,
                 max_score.map(java_float).unwrap_or_else(|| "null".into()),
                 hit_json.join(","),
                 aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default(),
@@ -5436,6 +5452,29 @@ fn body_stats_groups(body: &[u8]) -> Vec<String> {
 
 /// The body has a knn section.
 /// How a search takes part in a scroll.
+/// SearchRequest.DEFAULT_BATCHED_REDUCE_SIZE
+const DEFAULT_BATCHED_REDUCE_SIZE: i32 = 512;
+
+/// QueryPhaseResultConsumer.consume over `results` shard results arriving
+/// one after another: a result that finds the buffer (with the pending
+/// partial reduce counted) at `batch` results turns it into a partial
+/// reduce and starts the next buffer; the final reduce makes one more.
+/// (Elasticsearch's shards answer concurrently, and a shard that answers
+/// after another and matches nothing gives an empty result that no
+/// buffer holds: the count is that of the shards answering in order.)
+fn reduce_phases(results: usize, batch: usize) -> usize {
+    let (mut buffered, mut partial, mut merges) = (0, false, 0);
+    for _ in 0..results {
+        if buffered + usize::from(partial) >= batch {
+            partial = true;
+            merges += 1;
+            buffered = 0;
+        }
+        buffered += 1;
+    }
+    merges + 1
+}
+
 pub(crate) enum ScrollPhase<'a> {
     None,
     /// the search opens a scroll, its contexts kept this long (ms)
@@ -5765,6 +5804,18 @@ mod validate_query;
 
 #[cfg(test)]
 mod tests {
+
+    /// QueryPhaseResultConsumer: a partial reduce each time a result finds
+    /// the buffer full, the final reduce besides
+    #[test]
+    fn reduce_phases_count_the_partial_reduces() {
+        assert_eq!(reduce_phases(0, 512), 1);
+        assert_eq!(reduce_phases(5, 5), 1);
+        assert_eq!(reduce_phases(5, 2), 4);
+        assert_eq!(reduce_phases(3, 2), 2);
+        assert_eq!(reduce_phases(10, 3), 5);
+        assert_eq!(reduce_phases(1, 1), 1);
+    }
     #[test]
     fn profile_sources_print_as_the_builder_does() {
         let body = br#"{"rescore":{"window_size":2,"query":{"rescore_query":{"term":{"k":"a"}}}},"profile":true,

@@ -106,6 +106,9 @@ pub struct SearchParams {
     pub request_cache: Option<bool>,
     /// SearchRequest.preFilterShardSize, when the URL sets it
     pub pre_filter_shard_size: Option<i32>,
+    /// SearchRequest.batchedReduceSize, when the URL sets it (512
+    /// otherwise)
+    pub batched_reduce_size: Option<i32>,
     /// SearchRequest.allowPartialSearchResults, when the URL sets it (the
     /// cluster's default, true, otherwise)
     pub allow_partial_search_results: Option<bool>,
@@ -283,9 +286,14 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     let keys = body_source_and_fields(&p.body)?;
     (p.fetch_source, p.fetch_fields, p.track_total_hits_up_to) = (keys.source, keys.fields, keys.track_total_hits);
     (p.stored_fields, p.docvalue_fields) = (keys.stored_fields, keys.docvalue_fields);
-    let nv = &mut p.not_yet;
     req.param("index");
-    mark(nv, "batched_reduce_size", req.param_as_int("batched_reduce_size")?.is_some());
+    // setBatchedReduceSize(paramAsInt("batched_reduce_size", 512))
+    if let Some(size) = req.param_as_int("batched_reduce_size")? {
+        if size <= 1 {
+            return Err(EsException::illegal_argument("batchedReduceSize must be >= 2"));
+        }
+        p.batched_reduce_size = Some(size);
+    }
     if req.has_param("pre_filter_shard_size") {
         // SearchRequest.setPreFilterShardSize
         let size = req.param_as_int("pre_filter_shard_size")?.unwrap_or(DEFAULT_PRE_FILTER_SHARD_SIZE);
