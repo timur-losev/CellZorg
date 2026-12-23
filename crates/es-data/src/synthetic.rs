@@ -1341,7 +1341,7 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
     match &f.kind {
         // FieldMapper.syntheticSourceSupport's default: the value kept as
         // ignored source
-        LeafKind::Completion(_) => Ok(Support::Fallback),
+        LeafKind::Completion(_) | LeafKind::TokenCount(_) => Ok(Support::Fallback),
         LeafKind::Keyword { .. } => match keyword_layers(f, offsets) {
             // KeywordFieldMapper.syntheticFieldLoader: the failure column
             // last

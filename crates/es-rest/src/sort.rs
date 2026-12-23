@@ -4,9 +4,11 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (fielddataBuilder)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
 //     (ScaledFloatIndexFieldData, ScaledFloatLeafFieldData: doubles from the scaled longs)
-//     (fielddataBuilder)
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
+//     (TokenCountFieldType: NumberFieldType of INTEGER)
 //   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
 //   search/sort/{SortBuilder,FieldSortBuilder,ScoreSortBuilder,SortOrder,SortMode}.java
 //   search/sort/{SortFieldValidation,ShardDocSortField}.java
@@ -1066,6 +1068,8 @@ impl Kind {
             LeafKind::Text { .. } => Kind::Text { fielddata: fm.echo.fielddata },
             LeafKind::Keyword { .. } => Kind::Keyword,
             LeafKind::Number { ty, .. } => Kind::Number(*ty),
+            // TokenCountFieldType: NumberFieldType's INTEGER
+            LeafKind::TokenCount(_) => Kind::Number(es_data::mapping::NumberType::Integer),
             LeafKind::FloatingPoint { ty, .. } => Kind::Floating(*ty),
             LeafKind::ScaledFloat(sf) => Kind::Scaled(sf.scaling_factor),
             LeafKind::Date { formatter, locale, resolution, .. } => {
@@ -1273,7 +1277,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             }
             Some(fm) => Resolved {
                 name: fm.full_path.clone(),
-                type_name: fm.kind.type_name().to_string(),
+                type_name: fm.kind.field_type_name().to_string(),
                 kind: Kind::of(&fm.kind, fm),
                 doc_values: fm.doc_values,
                 stored: true,
@@ -1567,7 +1571,7 @@ fn build_geo_distance(g: &GeoDistanceSort, mapping: Option<&Mapping>, index: &st
         Some(fm) => {
             let resolved = Resolved {
                 name: fm.full_path.clone(),
-                type_name: fm.kind.type_name().to_string(),
+                type_name: fm.kind.field_type_name().to_string(),
                 kind: Kind::of(&fm.kind, fm),
                 doc_values: fm.doc_values,
                 stored: true,

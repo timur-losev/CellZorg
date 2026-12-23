@@ -7,6 +7,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (checkForDuplicatePriorities)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (its parameters: meta updateable, index not)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (merge, mergeBuilders, getBudget)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingBuilder.java (mergeWith: root, metadata, _meta)
 //   server/src/main/java/org/elasticsearch/index/mapper/RoutingFieldMapper.java,
@@ -251,6 +253,17 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("coerce"),
             Param::nullable("null_value", sf.null_value.map(crate::java_fmt::java_double)),
             metric,
+        ],
+        // TokenCountFieldMapper.Builder: the analyzer updateable,
+        // null_value printed with Objects.toString
+        LeafKind::TokenCount(tc) => vec![
+            index,
+            doc_values(false),
+            store,
+            Param::updateable("analyzer"),
+            Param::nullable("null_value", tc.null_value.map(|n| n.to_string())),
+            Param::flag("enable_position_increments", Equal, tc.enable_position_increments),
+            Param::updateable("meta"),
         ],
         LeafKind::Date { format, locale, .. } => vec![
             index,

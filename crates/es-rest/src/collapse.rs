@@ -209,12 +209,13 @@ pub(crate) fn build(spec: &CollapseSpec, mapping: Option<&Mapping>, index: &str)
             CollapseType::Columnar(crate::dsl::columnar_split(fm.columnar_string().expect("a column")))
         }
         LeafKind::Keyword { .. } => CollapseType::Keyword,
-        LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } => CollapseType::Numeric,
+        // TokenCountFieldType: NumberFieldType's NUMERIC collapse
+        LeafKind::Number { .. } | LeafKind::TokenCount(_) | LeafKind::FloatingPoint { .. } => CollapseType::Numeric,
         other => {
             return Err(EsException::illegal_argument(format!(
                 "collapse is not supported for the field [{}] of the type [{}]",
                 fm.full_path,
-                other.type_name()
+                other.field_type_name()
             )))
         }
     };

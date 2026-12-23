@@ -6,6 +6,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (toXContent); ObjectMapper.java (subobjects)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (getParameters order)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java,
 //   RoutingFieldMapper.java, SourceFieldMapper.java (the metadata mappers' parameters)
@@ -443,6 +445,28 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("null_value", float_value(n));
             }
             time_series(f, &mut put);
+        }
+        // TokenCountFieldMapper.Builder.getParameters order; the analyzer
+        // by name (required, so always set)
+        LeafKind::TokenCount(tc) => {
+            put_index(m, f, &mut put);
+            if !f.doc_values {
+                put("doc_values", false.into());
+            }
+            put_dv_attrs(m, f, &mut put);
+            if f.store {
+                put("store", true.into());
+            }
+            if let Some(a) = &e.analyzer {
+                put("analyzer", a.clone().into());
+            }
+            if let Some(n) = tc.null_value {
+                put("null_value", n.into());
+            }
+            if !tc.enable_position_increments {
+                put("enable_position_increments", false.into());
+            }
+            meta(e, &mut put);
         }
         LeafKind::Date { resolution, ignore_malformed, format, locale, .. } => {
             put_index(m, f, &mut put);

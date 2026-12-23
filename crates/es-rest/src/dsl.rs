@@ -43,6 +43,7 @@
 //     BooleanFieldType.termsQuery; KeywordFieldType.indexedValueForSearch)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (MatchOnlyTextFieldType: the queries of a field that indexes no terms, answersTextQueryFromValues)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
 //   server/src/main/java/org/elasticsearch/index/search/MatchQueryParser.java (getAnalyzer, parse:
 //     the keyword analyzer's single term, the term queries of other analyzers' tokens)
 //   server/src/main/java/org/elasticsearch/index/mapper/SimpleMappedFieldType.java
@@ -1122,6 +1123,8 @@ fn date_kind(ty: &str, def: &Value) -> FieldKind {
 /// the defaults of TextParams.Analyzers (the source names every analyzer
 /// that differs from them); one cz does not port makes it unqueryable.
 fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField {
+    // TokenCountFieldType: a NumberFieldType of INTEGER, the type it names
+    let ty = if ty == es_data::mapping::token_count::TOKEN_COUNT { "integer" } else { ty };
     let mut f = MappedField::new(mapped_kind(ty, def), mapped_exists(ty, def));
     f.indexed = ty != "binary" && mapped_indexed(def);
     f.doc_values = def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text"));

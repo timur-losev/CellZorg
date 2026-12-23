@@ -3555,6 +3555,8 @@ struct LeafFetch {
     columns: Option<SegmentColumns>,
     /// the docvalue_fields' columns
     doc_columns: Vec<LeafColumn>,
+    /// the columns of the fields option's DocValueFetchers
+    field_columns: Vec<LeafColumn>,
     /// a time_series index with synthetic ids: the _id of each doc, put
     /// back from its doc values (it stores none)
     synthetic_ids: Option<Vec<Option<String>>>,
@@ -3918,6 +3920,10 @@ fn load_leaf(
         Some(p) => p.load_columns(&mut reader.leaves[leaf_idx].seg, field_data)?,
         None => Vec::new(),
     };
+    let field_columns = match fields.and_then(|f| f.doc_values()) {
+        Some(p) => p.load_columns(&mut reader.leaves[leaf_idx].seg, field_data)?,
+        None => Vec::new(),
+    };
     let columns = match &plan.synthetic {
         Some(synthetic) if plan.reads_source() => {
             Some(SegmentColumns::load(synthetic, &mut reader.leaves[leaf_idx].seg).map_err(internal)?)
@@ -3975,6 +3981,7 @@ fn load_leaf(
         time_series,
         columns,
         doc_columns,
+        field_columns,
         synthetic_ids,
         routing_dv,
     })
@@ -4320,6 +4327,10 @@ fn fetch_hit(
                 })
             };
             let runtime = runtime_values(plan, &leaf.seg, local as i32, &map)?;
+            let doc_values = match fetcher.doc_values() {
+                Some(p) => p.fetch(&[], &fetch.field_columns, local)?,
+                None => Vec::new(),
+            };
             let hit = HitData {
                 id: &id,
                 ignored: &ignored,
@@ -4327,6 +4338,7 @@ fn fetch_hit(
                 tsid: ts_value(0),
                 routing_hash: ts_value(1),
                 runtime: &runtime,
+                doc_values: &doc_values,
             };
             fetcher.fetch(&map, &hit)?
         }
@@ -4344,7 +4356,8 @@ fn fetch_hit(
             }
             None => JavaValue::Map(JMap { entries: Vec::new(), hashed: false }),
         };
-        let hit = HitData { id: &id, ignored: &ignored, version: None, tsid: None, routing_hash: None, runtime: &[] };
+        let hit =
+            HitData { id: &id, ignored: &ignored, version: None, tsid: None, routing_hash: None, runtime: &[], doc_values: &[] };
         let mut input =
             crate::highlight::HitInput { reader, leaf: leaf_idx, doc: local as i32, source: &map, hit: &hit };
         highlighter.render(&mut input, query, cache, &mut one)?;
@@ -4593,7 +4606,20 @@ fn fetch_nested_hit(
             if !plan.fetch.runtime.is_empty() {
                 return Err(EsException::not_supported("fetching runtime fields in nested inner hits is not supported yet"));
             }
-            let hit = HitData { id: parent.id, ignored: &[], version, tsid: None, routing_hash: None, runtime: &[] };
+            // DocValueFetcher: the nested doc's own doc values
+            let doc_values = match fetcher.doc_values() {
+                Some(p) => p.fetch(&[], &fetch.field_columns, doc)?,
+                None => Vec::new(),
+            };
+            let hit = HitData {
+                id: parent.id,
+                ignored: &[],
+                version,
+                tsid: None,
+                routing_hash: None,
+                runtime: &[],
+                doc_values: &doc_values,
+            };
             fetcher.fetch(&map, &hit)?
         }
         None => Vec::new(),

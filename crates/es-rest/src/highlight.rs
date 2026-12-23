@@ -700,7 +700,7 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                     )))
                 }
             };
-            let type_name = fm.kind.type_name();
+            let type_name = fm.kind.field_type_name();
             let term_vector_offsets = matches!(&fm.kind, LeafKind::Text { term_vector, .. } if term_vector.contains("offsets"));
             if wildcard && !matches!(type_name, "text" | "keyword" | "match_only_text" | "pattern_text") {
                 continue;

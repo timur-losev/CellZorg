@@ -4,9 +4,11 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (fielddataBuilder; docValueFormat)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
 //     (valueForDisplay; ScaledFloatLeafFieldData.getDoubleValues)
-//     (fielddataBuilder; docValueFormat)
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
+//     (TokenCountFieldType: NumberFieldType of INTEGER)
 //   search/fetch/StoredFieldsContext.java (fromList, fromXContent, fromRestRequest)
 //   index/get/ShardGetService.java (normalizeFetchSourceContent, innerGetFetch: stored fields of a get)
 //   index/get/GetResult.java (toXContentEmbedded), index/fieldvisitor/{FieldsVisitor,CustomFieldsVisitor}.java
@@ -366,6 +368,16 @@ impl DocFieldsPlan {
         Ok((!plan.stored.is_empty() || !plan.doc_values.is_empty()).then_some(plan))
     }
 
+    /// The doc values the fields option's DocValueFetchers read (no
+    /// format: DocValueFormat.RAW), named by field.
+    pub(crate) fn for_fields(mapping: &Mapping, index: &str, fields: &[String]) -> Result<Option<DocFieldsPlan>, EsException> {
+        let mut plan = DocFieldsPlan { stored: Vec::new(), doc_values: Vec::new() };
+        for f in fields {
+            plan.doc_values.push((f.clone(), doc_value_fetcher(mapping, index, f, None)?));
+        }
+        Ok((!plan.doc_values.is_empty()).then_some(plan))
+    }
+
     /// The leaf columns the doc-value fields read; a text field's field
     /// data through the shard's field data cache when there is one.
     pub(crate) fn load_columns(
@@ -484,7 +496,7 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         | LeafKind::MatchOnlyText
         | LeafKind::Flattened(_)
         | LeafKind::Range { .. } => Display::Text,
-        LeafKind::Number { .. } => Display::Integer,
+        LeafKind::Number { .. } | LeafKind::TokenCount(_) => Display::Integer,
         LeafKind::FloatingPoint { ty: FloatType::Double, .. } => Display::Double,
         LeafKind::FloatingPoint { .. } => Display::Float,
         LeafKind::ScaledFloat(sf) => Display::Scaled(sf.scaling_factor),
@@ -582,7 +594,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         };
     }
     let fm = mapping.lookup(name).ok_or_else(|| EsException::internal(format!("no mapping for [{name}]")))?;
-    let ty = fm.kind.type_name();
+    let ty = fm.kind.field_type_name();
     let unsupported = || {
         EsException::not_supported(format!("the doc values of the [{ty}] field [{name}] in [docvalue_fields] are not supported yet"))
     };
@@ -628,7 +640,10 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
                 BuildError::NotSupported(m) => EsException::not_supported(m),
             })?)
         }
-        (LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } | LeafKind::ScaledFloat(_), Some(_)) => {
+        (
+            LeafKind::Number { .. } | LeafKind::TokenCount(_) | LeafKind::FloatingPoint { .. } | LeafKind::ScaledFloat(_),
+            Some(_),
+        ) => {
             // DocValueFormat.Decimal: a java.text.DecimalFormat pattern
             return Err(EsException::not_supported(format!(
                 "the [format] option of [docvalue_fields] on the numeric field [{name}] is not supported yet"
@@ -683,7 +698,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         LeafKind::Ip { .. } if fm.binary_ip().is_some() => DocValue::Columnar { field, split: crate::dsl::ip_split(), ip: true },
         LeafKind::Keyword { .. } => DocValue::Terms { field, ip: false },
         LeafKind::Ip { .. } => DocValue::Terms { field, ip: true },
-        LeafKind::Number { .. } => DocValue::Long(field),
+        LeafKind::Number { .. } | LeafKind::TokenCount(_) => DocValue::Long(field),
         LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty),
         LeafKind::ScaledFloat(sf) => DocValue::Scaled(field, sf.scaling_factor),
         LeafKind::Boolean { .. } => DocValue::Boolean(field),

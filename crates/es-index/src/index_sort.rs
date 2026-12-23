@@ -454,7 +454,8 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
             // integer sorts are INT for indices created on or after
             // INDEX_INT_SORT_INT_TYPE
             LeafKind::Number { ty: NumberType::Long, .. } => numeric(NumericType::Long),
-            LeafKind::Number { .. } => numeric(NumericType::Int),
+            // TokenCountFieldType: NumberFieldType's INTEGER field data
+            LeafKind::Number { .. } | LeafKind::TokenCount(_) => numeric(NumericType::Int),
             // LongValuesComparatorSource.missingObject: a date_nanos sort
             // puts missing values at 0 or DateUtils.MAX_NANOSECOND (which
             // is Long.MAX_VALUE), never before the epoch

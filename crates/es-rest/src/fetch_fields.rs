@@ -6,9 +6,11 @@
 //   index/mapper/AbstractScriptFieldType.java (valueFetcher: the doc
 //     values of the script, docValueFormat)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (valueFetcher: SourceValueFetcher.toString)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
 //     (valueFetcher: adjustSourceValue, null_value)
-//     (valueFetcher: SourceValueFetcher.toString)
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
+//     (valueFetcher: a DocValueFetcher)
 //   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
 //   search/fetch/subphase/{FetchFieldsPhase,FieldFetcher,FieldAndFormat,UnmappedFieldFetcher}.java
 // and modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/
@@ -204,6 +206,9 @@ pub(crate) struct HitData<'a> {
     /// the values of the runtime fields the fetcher reads, computed for
     /// the doc
     pub(crate) runtime: &'a [(String, crate::runtime_fields::Emitted)],
+    /// the doc values of the fields the fetcher reads through a
+    /// DocValueFetcher (FieldFetcher::doc_values), by field name
+    pub(crate) doc_values: &'a [DocumentField],
 }
 
 /// How a source value of one field type is parsed.
@@ -268,6 +273,9 @@ enum ValueFetcher {
     /// NestedValueFetcher: the fields of a nested object's scope, read
     /// from each of its objects in the source
     Nested { path: String, fetcher: Box<FieldFetcher> },
+    /// DocValueFetcher with DocValueFormat.RAW over a mapped field's doc
+    /// values (TokenCountFieldType), read for the hit's own doc
+    DocValues { field: String },
 }
 
 /// FieldFetcher: the requested fields of one index, with their fetchers.
@@ -277,6 +285,9 @@ pub(crate) struct FieldFetcher {
     /// first place and its last fetcher, as LinkedHashMap.put does)
     contexts: Vec<(String, ValueFetcher)>,
     unmapped: UnmappedFetcher,
+    /// the doc-value fields the DocValues fetchers read, nested scopes'
+    /// included (on the top-level fetcher only)
+    doc_values: Option<crate::fetch_doc_fields::DocFieldsPlan>,
 }
 
 /// A failure building a fetcher: IllegalArgumentException("error fetching
@@ -408,7 +419,16 @@ impl FieldFetcher {
         resolved.sort_by(|a, b| a.0.cmp(&b.0));
         let contexts = Self::contexts(mapping, index, "", resolved)?;
         let mapped_names: Vec<String> = contexts.iter().map(|(n, _)| n.clone()).collect();
-        Ok(FieldFetcher { contexts, unmapped: UnmappedFetcher::new(mapped_names, &unmapped_patterns) })
+        let mut dv_fields: Vec<String> = Vec::new();
+        doc_value_fields(&contexts, &mut dv_fields);
+        let doc_values = crate::fetch_doc_fields::DocFieldsPlan::for_fields(mapping, index, &dv_fields)?;
+        Ok(FieldFetcher { contexts, unmapped: UnmappedFetcher::new(mapped_names, &unmapped_patterns), doc_values })
+    }
+
+    /// The doc-value fields the fetcher reads for each hit (their columns
+    /// loaded per leaf, their values passed in HitData::doc_values).
+    pub(crate) fn doc_values(&self) -> Option<&crate::fetch_doc_fields::DocFieldsPlan> {
+        self.doc_values.as_ref()
     }
 
     /// buildFieldContexts: the fetchers of the resolved fields (sorted by
@@ -450,7 +470,7 @@ impl FieldFetcher {
             } else if !fields.is_empty() {
                 let nested = Self::contexts(mapping, index, &group_scope, fields)?;
                 let names: Vec<String> = nested.iter().map(|(n, _)| n.clone()).collect();
-                let fetcher = FieldFetcher { contexts: nested, unmapped: UnmappedFetcher::new(names, &[]) };
+                let fetcher = FieldFetcher { contexts: nested, unmapped: UnmappedFetcher::new(names, &[]), doc_values: None };
                 contexts.push((group_scope.clone(), ValueFetcher::Nested { path: group_scope, fetcher: Box::new(fetcher) }));
             }
         }
@@ -508,7 +528,13 @@ impl FieldFetcher {
             BuildError::Invalid(message) => fetch_error(&fm.full_path, None, message),
             BuildError::NotSupported(reason) => EsException::not_supported(reason),
         })?;
-        Ok(FieldFetcher { contexts: vec![(fm.full_path.clone(), fetcher)], unmapped: UnmappedFetcher::new(vec![fm.full_path.clone()], &[]) })
+        // a DocValues fetcher reads nothing here (the highlighter passes no
+        // doc values)
+        Ok(FieldFetcher {
+            contexts: vec![(fm.full_path.clone(), fetcher)],
+            unmapped: UnmappedFetcher::new(vec![fm.full_path.clone()], &[]),
+            doc_values: None,
+        })
     }
 
     /// The fetch reads the hit's source as a map (Source.source()): a
@@ -627,7 +653,7 @@ fn value_fetcher(
     let analysis = &*mapping.analysis;
     let paths = source_paths(mapping, source_path);
     let name = fm.full_path.as_str();
-    let ty = fm.kind.type_name();
+    let ty = fm.kind.field_type_name();
     let no_format = |with_type: bool| -> Result<(), BuildError> {
         match format {
             None => Ok(()),
@@ -669,6 +695,18 @@ fn value_fetcher(
             no_format(true)?;
             source(None, SourceParse::Floating(*ft))
         }
+        // TokenCountFieldType.valueFetcher: nothing without doc values,
+        // else a DocValueFetcher in docValueFormat(format)
+        LeafKind::TokenCount(_) if !fm.doc_values => ValueFetcher::Empty,
+        LeafKind::TokenCount(_) => match format {
+            None => ValueFetcher::DocValues { field: name.to_string() },
+            // DocValueFormat.Decimal: a java.text.DecimalFormat pattern
+            Some(_) => {
+                return Err(BuildError::NotSupported(format!(
+                    "the [format] option of [fields] on the token_count field [{name}] is not supported yet"
+                )))
+            }
+        },
         LeafKind::ScaledFloat(sf) => {
             no_format(true)?;
             source(sf.null_value.map(Value::Double), SourceParse::Scaled { factor: sf.scaling_factor, null_value: sf.null_value })
@@ -794,9 +832,23 @@ impl From<es_data::document::DocError> for Bad {
     }
 }
 
+/// The fields DocValues fetchers read, nested scopes' included, each once.
+fn doc_value_fields(contexts: &[(String, ValueFetcher)], out: &mut Vec<String>) {
+    for (_, f) in contexts {
+        match f {
+            ValueFetcher::DocValues { field } if !out.contains(field) => out.push(field.clone()),
+            ValueFetcher::Nested { fetcher, .. } => doc_value_fields(&fetcher.contexts, out),
+            _ => {}
+        }
+    }
+}
+
 impl ValueFetcher {
     fn fetch_values(&self, source: &Value, hit: &HitData, ignored: &mut Vec<Value>) -> Result<Vec<Fetched>, EsException> {
         match self {
+            ValueFetcher::DocValues { field } => {
+                Ok(hit.doc_values.iter().find(|f| f.name == *field).map(|f| f.values.clone()).unwrap_or_default())
+            }
             ValueFetcher::Runtime { name, date } => {
                 use crate::runtime_fields::Emitted;
                 let Some((_, values)) = hit.runtime.iter().find(|(n, _)| n == name) else { return Ok(Vec::new()) };

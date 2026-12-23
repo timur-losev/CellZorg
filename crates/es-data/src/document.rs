@@ -10,6 +10,8 @@
 //     RankFeaturesFieldMapper}.java (parseCreateField, parse)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (parseCreateField: DOCS-only tokens without norms, _field_names)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (postParse,
 //     addSyntheticIdFieldsToNestedDocs)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesRoutingHashFieldMapper.java (postParse)
@@ -3353,7 +3355,9 @@ fn path_values(mapping: &Mapping, dynamic: &DynamicMappers, path: &str) -> Resul
         LeafKind::Keyword { .. } => PathValues::Keyword,
         LeafKind::Text { .. } | LeafKind::MatchOnlyText => PathValues::Text,
         // a scaled_float adds a long's fields (the scaled value)
-        LeafKind::Number { .. } | LeafKind::Date { .. } | LeafKind::ScaledFloat(_) => PathValues::Numeric { half_float: false },
+        LeafKind::Number { .. } | LeafKind::Date { .. } | LeafKind::ScaledFloat(_) | LeafKind::TokenCount(_) => {
+            PathValues::Numeric { half_float: false }
+        }
         LeafKind::FloatingPoint { ty, .. } => {
             PathValues::Numeric { half_float: *ty == crate::mapping::FloatType::HalfFloat }
         }
@@ -4230,7 +4234,8 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
             format!(
                 "failed to parse field [{}] of type [{}] in {}. Preview of field's value: '{shown}'",
                 f.full_path,
-                f.kind.type_name(),
+                // fieldType().typeName()
+                f.kind.field_type_name(),
                 ctx.document_description(),
             ),
         );
@@ -4252,6 +4257,7 @@ fn enforce_doc_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<bo
             | LeafKind::Number { .. }
             | LeafKind::FloatingPoint { .. }
             | LeafKind::ScaledFloat(_)
+            | LeafKind::TokenCount(_)
             | LeafKind::Date { .. }
             | LeafKind::Boolean { .. }
             | LeafKind::Ip { .. }
@@ -5614,6 +5620,40 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             // NumberType.toSortableLong
             ctx.record_offset(f, Some(OffsetKey::Long(v)));
         }
+        // TokenCountFieldMapper.parseCreateField: textOrNull, a null the
+        // null_value (none: nothing indexed), else the positions the
+        // field's analyzer gives the text; NumberType.INTEGER.addFields
+        // with IndexType.points (no skipper)
+        LeafKind::TokenCount(tc) => {
+            let count = match &node.val {
+                JVal::Null => match tc.null_value {
+                    Some(n) => n,
+                    None => return Ok(()),
+                },
+                _ => {
+                    let value = text_of(node)?;
+                    let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
+                    crate::mapping::token_count::count_positions(&analyzer.analyze(&value), tc.enable_position_increments)
+                }
+            };
+            let mut field = DocField::new(name);
+            if f.index {
+                field.point = Some(((count as u32) ^ 0x8000_0000).to_be_bytes().to_vec());
+            }
+            if f.doc_values {
+                field.doc_value = Some(DocValue::SortedNumeric(count as i64));
+            }
+            if field.point.is_some() || field.doc_value.is_some() {
+                ctx.fields.push(field);
+            }
+            if f.store {
+                let mut stored = DocField::new(name);
+                stored.stored = Some(StoredW::Int(count));
+                ctx.fields.push(stored);
+            }
+            // NumberFieldMapper.indexValue's _field_names entry is not
+            // reached: the mapper adds the fields itself
+        }
         LeafKind::FloatingPoint { ty, coerce, ignore_malformed } => {
             let parsed: Result<Option<f64>, DocError> = match &node.val {
                 JVal::Null => Ok(None),
@@ -6889,6 +6929,45 @@ mod tests {
             String::from_utf8(crate::mapping_source::mapping_source_bytes(&m)).unwrap(),
             r#"{"_doc":{"properties":{"t":{"type":"match_only_text"},"u":{"type":"match_only_text","index":false}}}}"#
         );
+    }
+
+    #[test]
+    fn token_count_indexes_the_positions_as_an_integer() {
+        let m = mapping(json!({"properties": {
+            "t": {"type": "token_count", "analyzer": "standard", "null_value": 0, "store": true},
+            "u": {"type": "token_count", "analyzer": "standard", "doc_values": false}
+        }}));
+        let src = br#"{"t": ["Anna Ott", null, 42, ""], "u": "a b c"}"#;
+        let fields = parse_document(&m, "1", src, &SEQ).unwrap().fields;
+        let counts = |n: &str| -> Vec<i64> {
+            fields
+                .iter()
+                .filter(|f| f.name == n)
+                .filter_map(|f| match f.doc_value {
+                    Some(DocValue::SortedNumeric(v)) => Some(v),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(counts("t"), vec![2, 0, 1, 0]);
+        let stored: Vec<i32> = fields
+            .iter()
+            .filter(|f| f.name == "t")
+            .filter_map(|f| match f.stored {
+                Some(StoredW::Int(v)) => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stored, vec![2, 0, 1, 0]);
+        // points only, and no _field_names entry (the mapper adds its
+        // fields itself)
+        let u: Vec<_> = fields.iter().filter(|f| f.name == "u").collect();
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].point.as_deref(), Some(&(3u32 ^ 0x8000_0000).to_be_bytes()[..]));
+        assert!(!fields.iter().any(|f| f.name == "_field_names"));
+        // the analyzer is required
+        let err = Mapping::parse(&json!({"properties": {"t": {"type": "token_count"}}})).unwrap_err();
+        assert_eq!(err.reason, "Failed to parse mapping: Analyzer must be set for field [t] but wasn't.");
     }
 
     #[test]

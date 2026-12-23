@@ -12,6 +12,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (addDynamicMapper below subobjects false)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (Builder.getParameters, the doc_values default)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParser.java
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (TypeParser, dotted names,
 //     the fields each property claims: MappingParserContext.tryAddFields)
@@ -102,6 +104,7 @@ pub mod runtime;
 pub mod rank_feature;
 pub mod scaled_float;
 pub mod sparse_vector;
+pub mod token_count;
 
 pub const MAX_TERM_LENGTH: usize = 32766;
 /// TextFieldMapper.Defaults.POSITION_INCREMENT_GAP
@@ -262,6 +265,10 @@ pub enum LeafKind {
     /// ScaledFloatFieldMapper (mapper-extras): each value indexed, kept in
     /// doc values and stored as the long Math.round(value * scaling_factor)
     ScaledFloat(scaled_float::ScaledFloat),
+    /// TokenCountFieldMapper (mapper-extras): a string analyzed with the
+    /// field's analyzer (`echo.analyzer`), the number of positions it
+    /// takes indexed as an integer
+    TokenCount(token_count::TokenCount),
     /// `date` and `date_nanos` (DateFieldMapper with its Resolution):
     /// `format` as given (the resolution's default unless set), `locale`
     /// (DEFAULT_LOCALE, ENGLISH, unless set) and the formatter built from
@@ -397,6 +404,7 @@ impl LeafKind {
             LeafKind::Number { ty, .. } => ty.name(),
             LeafKind::FloatingPoint { ty, .. } => ty.name(),
             LeafKind::ScaledFloat(_) => scaled_float::SCALED_FLOAT,
+            LeafKind::TokenCount(_) => token_count::TOKEN_COUNT,
             LeafKind::Date { resolution, .. } => resolution.type_name(),
             LeafKind::Boolean { .. } => "boolean",
             LeafKind::Ip { .. } => "ip",
@@ -413,12 +421,21 @@ impl LeafKind {
         }
     }
 
+    /// MappedFieldType.typeName: the mapper's type, but for a token_count
+    /// field, whose field type is NumberFieldType's INTEGER
+    pub fn field_type_name(&self) -> &'static str {
+        match self {
+            LeafKind::TokenCount(_) => "integer",
+            _ => self.type_name(),
+        }
+    }
+
     /// MappedFieldType.familyTypeName: the type field capabilities report
     /// (a match_only_text field is of the text family).
     pub fn family_type_name(&self) -> &'static str {
         match self {
             LeafKind::MatchOnlyText => "text",
-            _ => self.type_name(),
+            _ => self.field_type_name(),
         }
     }
 }
@@ -501,6 +518,7 @@ impl FieldMapping {
             LeafKind::Number { null_value, .. } | LeafKind::Date { null_value, .. } => null_value.is_some(),
             LeafKind::Boolean { null_value, .. } => null_value.is_some(),
             LeafKind::ScaledFloat(s) => s.null_value.is_some(),
+            LeafKind::TokenCount(t) => t.null_value.is_some(),
             LeafKind::Ip { null_value, .. } => null_value.is_some(),
             LeafKind::GeoPoint { null_value, .. } => null_value.is_some(),
             _ => false,
@@ -3520,7 +3538,7 @@ pub fn float_param_value(f: f32) -> Value {
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "match_only_text", "flattened", "integer_range", "long_range",
-    "float_range", "double_range", "date_range", "ip_range", "completion", "scaled_float",
+    "float_range", "double_range", "date_range", "ip_range", "completion", "scaled_float", "token_count",
 ];
 
 /// The field types a strictly columnar index maps here: those whose
@@ -3844,6 +3862,11 @@ const SCALED_FLOAT_PARAMS: &[&str] = &[
     "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "ignore_malformed", "meta",
     "scaling_factor", "coerce", "null_value", "time_series_metric",
 ];
+/// TokenCountFieldMapper.Builder.getParameters
+const TOKEN_COUNT_PARAMS: &[&str] = &[
+    "index", "doc_values", "multi_value", "nullability", "on_failure", "store", "analyzer", "null_value",
+    "enable_position_increments", "meta",
+];
 /// Parameter.acceptsNull
 const NULLABLE_PARAMS: &[&str] =
     &["null_value", "normalizer", "index_prefixes", "script", "similarity", "time_series_metric", "passthrough"];
@@ -3958,6 +3981,7 @@ fn parse_leaf(
                 coerce: true,
                 ignore_malformed: false,
             }),
+            "token_count" => LeafKind::TokenCount(token_count::TokenCount::default()),
             "date" | "date_nanos" => {
                 let resolution = match ty {
                     "date" => crate::date::Resolution::Milliseconds,
@@ -4009,6 +4033,7 @@ fn parse_leaf(
         "match_only_text" => MATCH_ONLY_TEXT_PARAMS,
         "flattened" => FLATTENED_PARAMS,
         "scaled_float" => SCALED_FLOAT_PARAMS,
+        "token_count" => TOKEN_COUNT_PARAMS,
         "integer_range" | "long_range" | "float_range" | "double_range" | "date_range" | "ip_range" => RANGE_PARAMS,
         _ => NUMBER_PARAMS,
     };
@@ -4334,6 +4359,16 @@ fn parse_leaf(
                 }
             }
             ("scaling_factor", LeafKind::ScaledFloat(_)) => scaling_factor = Some(dense_vector::node_double(v)?),
+            // XContentMapValues.nodeIntegerValue, a null none
+            ("null_value", LeafKind::TokenCount(t)) => {
+                t.null_value = if v.is_null() { None } else { Some(int_param(v)?) };
+                if t.null_value.is_some() {
+                    configured.push("null_value");
+                }
+            }
+            ("enable_position_increments", LeafKind::TokenCount(t)) => {
+                t.enable_position_increments = bool_param(v, k)?;
+            }
             ("null_value", LeafKind::FloatingPoint { ty, .. }) => {
                 if !v.is_null() {
                     floating_null_value(v, *ty)?;
@@ -4511,6 +4546,10 @@ fn parse_leaf(
     if let LeafKind::Text { .. } = f.kind {
         let a = &mut f.echo.dv_attrs;
         (a.multi_value, a.nullability, a.on_failure) = (None, None, None);
+    }
+    // TokenCountFieldMapper.Builder.build
+    if matches!(f.kind, LeafKind::TokenCount(_)) && f.echo.analyzer.is_none() {
+        pending.build(mpe(format!("Analyzer must be set for field [{name}] but wasn't.")));
     }
     if let (Some(n), LeafKind::Keyword { ignore_above: slot, .. }) = (ignore_above, &mut f.kind) {
         *slot = Some(n as usize);
@@ -5145,7 +5184,7 @@ mod tests {
         // a trailing dot is dropped by Java's split; an empty array is an empty map
         let m = Mapping::parse(&json!({"properties": {"a.": {"type": "keyword"}, "e": []}})).unwrap();
         assert!(m.lookup("a").is_some() && m.lookup("e").is_none());
-        assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "token_count"}}})).unwrap_err().error_type, "feature_not_supported");
+        assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "search_as_you_type"}}})).unwrap_err().error_type, "feature_not_supported");
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "de"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "french"}}})).is_err());
