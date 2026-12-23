@@ -331,6 +331,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | pipeline aggregations (2f5a7e8) | 2386 (91.9%): no regressions, no new passes (the pipeline tests are in the aggregations module's suite: 176 to 272 of 641) |
 | 2026-12-23 | filter, filters, global and missing aggregations, aggregation meta (9456fa5) | 2387 (92.0%): no regressions, 1 new pass (a filter aggregation over `_tsid` refused as not searchable); in the aggregations module's suite 272 to 305 of 641 |
 | 2026-12-23 | range, date_range and ip_range aggregations (c46f1cc) | 2388 (92.0%): no regressions, 1 new pass (multisearch with typed_keys, which uses a range aggregation); in the aggregations module's suite 305 to 322 of 641 |
+| 2026-12-23 | geo_distance aggregation (ccc5d34) | 2388 (92.0%): no regressions, no new passes (its tests are in the aggregations module's suite: 322 to 324 of 641) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
