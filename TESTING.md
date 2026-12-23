@@ -357,6 +357,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | keyword ignore_above copies in binary doc values (41b247c) | 2443 (94.1%): no regressions, 2 new passes (mget 90_synthetic_source keyword with built-in normalizer, keyword with normalizer and skip store original value) |
 | 2026-12-23 | date math in index names (80ce313) | 2446 (94.3%): no regressions, 3 new passes (indices.create 10_basic Create with alias containing date math, indices.update_aliases 10_basic Aliases with date math, search 80_indices_options Missing index date math with catch) |
 | 2026-12-23 | date locales (d54b8e3) | 2447 (94.3%): no regressions, 1 new pass (search 180_locale_dependent_mapping Test Index and Search locale dependent mappings / dates) |
+| 2026-12-23 | batched_reduce_size (c5de8e7) | 2449 (94.4%): no regressions, 2 new passes (search 120_batch_reduce_size batched_reduce_size 2 with 5 shards, batched_reduce_size lower limit) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
