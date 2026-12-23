@@ -73,6 +73,7 @@ pub mod rewrite;
 pub mod search;
 pub mod sloppy_phrase;
 pub mod sloppy_math;
+pub mod fast_math;
 pub mod spans;
 pub mod spell;
 pub mod segment_info;

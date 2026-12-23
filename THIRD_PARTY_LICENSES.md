@@ -67,5 +67,23 @@ Modifications copyright (C) 2022, 2025 Elasticsearch B.V.
 Licensed under the Apache License, Version 2.0:
 https://www.apache.org/licenses/LICENSE-2.0
 
+## FastMath (via Elasticsearch)
+
+`crates/core-codec-lucene/src/fast_math.rs` is derived from Elasticsearch's
+`libs/core/src/main/java/org/elasticsearch/core/FastMath.java`
+(elastic/elasticsearch v9.6.0), a file sourced from jmathplot's FastMath
+whose own header carries the Apache License, with code derived from fdlibm.
+
+Copyright 2012 Jeff Hain.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+    Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+    Developed at SunSoft, a Sun Microsystems, Inc. business.
+    Permission to use, copy, modify, and distribute this
+    software is freely granted, provided that this notice
+    is preserved.
+
 (Planned, per FEATURE_MATRIX.yaml: notices for OpenSearch-derived crates will
 be added here when those ports begin — Apache-2.0, © OpenSearch Contributors.)
