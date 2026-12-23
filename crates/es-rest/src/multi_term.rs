@@ -8,6 +8,7 @@
 //   index/query/{PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder,RegexpFlag,
 //     TermQueryBuilder}.java (fromXContent, doIndexMetadataRewrite, doToQuery)
 //   index/query/support/QueryParsers.java (parseRewriteMethod)
+//   index/mapper/ConstantFieldType.java (prefixQuery, wildcardQuery, termQueryCaseInsensitive)
 //   common/lucene/search/{AutomatonQueries,CaseInsensitivePrefixQuery,CaseInsensitiveWildcardQuery,
 //     CaseInsensitiveTermQuery}.java
 //   index/mapper/{StringFieldType,TermBasedFieldType,KeywordFieldMapper,TextFieldMapper,
@@ -365,6 +366,8 @@ fn multi_term_lookup(kind: MultiTerm, field: &str, types: &FieldTypes) -> Result
             // defaults too
             let type_name = match field_kind {
                 FieldKind::Id => Some("_id"),
+                // ConstantFieldType keeps MappedFieldType's regexpQuery
+                _ if types.is_constant(field) => Some(field),
                 _ => types.mapped(field).map(|m| m.type_name).filter(|t| NON_STRING_TYPES.contains(t)),
             };
             let Some(t) = type_name else {
@@ -406,6 +409,10 @@ pub(crate) fn field_prefix_query_with(field: &str, value: &str, method: RewriteM
     if types.kind(field) == FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) {
         return crate::runtime_fields::prefix_query(field, value, false, types);
     }
+    // ConstantFieldType.prefixQuery: the prefix and a wildcard
+    if types.is_constant(field) {
+        return types.constant_query(field, &format!("{value}*"), false);
+    }
     let lookup = multi_term_lookup(MultiTerm::Prefix, field, types)?;
     let value = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
     Ok(from_values(field, types, automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method)))
@@ -421,6 +428,10 @@ pub(crate) fn field_prefix_query_with(field: &str, value: &str, method: RewriteM
 pub(crate) fn normalized_wildcard_query(field: &str, value: &str, method: RewriteMethod, types: &FieldTypes) -> Result<Query, DslError> {
     if types.flattened_key(field).is_some() {
         return Err(crate::flattened_query::unsupported_on_keyed("wildcard"));
+    }
+    // ConstantFieldType.normalizedWildcardQuery: no normalization
+    if types.is_constant(field) {
+        return types.constant_query(field, value, false);
     }
     let lookup = multi_term_lookup(MultiTerm::Wildcard, field, types)?;
     let normalizer = match types.kind(field) {
@@ -545,6 +556,16 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
     let unmapped = types.kind(field) == FieldKind::Unmapped;
     if let FieldKind::Runtime(ty) = types.kind(field) {
         return runtime_query(p, field, ty, types);
+    }
+    // PrefixQueryBuilder and WildcardQueryBuilder rewrite a constant
+    // field's query (maybeRewriteBasedOnConstantFields) to match_all or
+    // match_none, before any of the queries' own checks
+    if types.is_constant(field) {
+        match p.kind {
+            MultiTerm::Prefix => return types.constant_query(field, &format!("{}*", p.value), p.case_insensitive),
+            MultiTerm::Wildcard => return types.constant_query(field, &p.value, p.case_insensitive),
+            MultiTerm::Regexp => {}
+        }
     }
     match p.kind {
         MultiTerm::Prefix => {
@@ -810,6 +831,8 @@ pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &Fi
             }
             Ok(case_insensitive_term(field, &text))
         }
+        // ConstantFieldType.termQueryCaseInsensitive
+        FieldKind::Unsupported if types.is_constant(field) => types.constant_query(field, &value_to_string(value)?, true),
         // KeywordScriptFieldType.termQueryCaseInsensitive; the other
         // runtime types keep MappedFieldType's refusal
         FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) => {

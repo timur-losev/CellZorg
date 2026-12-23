@@ -762,6 +762,8 @@ fn fuzzy_field_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTy
         k => {
             let type_name = match k {
                 FieldKind::Id => "_id",
+                // ConstantFieldType keeps MappedFieldType's fuzzyQuery
+                _ if types.is_constant(field) => field,
                 _ => types.mapped(field).map_or("", |m| m.type_name),
             };
             if type_name.is_empty() {

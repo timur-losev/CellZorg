@@ -470,7 +470,12 @@ pub(crate) struct HighlightContext {
 pub(crate) fn build(req: &HighlightRequest, types: &dsl::FieldTypes, limits: &dsl::QueryLimits) -> Result<HighlightContext, EsException> {
     let query = |q: &Option<Json>| -> Result<Option<Query>, EsException> {
         match q {
-            Some(v) => dsl::parse_query(v, types).map(Some).map_err(crate::action::dsl_exception),
+            // HighlightBuilder.build calls QueryBuilder.toQuery itself: a
+            // failure is not wrapped as SearchExecutionContext.toQuery
+            // wraps it
+            Some(v) => {
+                dsl::parse_query(v, types).map(Some).map_err(|e| crate::action::dsl_exception(e.without_to_query_wrapping()))
+            }
             None => Ok(None),
         }
     };

@@ -11,6 +11,7 @@
 //   missing/{MissingAggregationBuilder,MissingAggregatorFactory,
 //     MissingAggregator,InternalMissing}.java
 //   InternalSingleBucketAggregation.java (doXContentBody, reduce)
+//   and search/aggregations/support/AggregationContext.java (buildQuery: QueryBuilder.toQuery, unwrapped)
 //
 // The bucket aggregations whose buckets a query (or the lack of a value)
 // defines: `filter` (one bucket, the docs its query matches), `filters`
@@ -131,7 +132,9 @@ pub(super) fn parse_missing(name: &str, b: &Map<String, Value>) -> Result<(AggKi
 
 /// The queries of the tree's filter and filters aggregations, depth
 /// first in request order (an aggregation's before its
-/// sub-aggregations'), as `translate` builds them.
+/// sub-aggregations'), as `translate` builds them. AggregationContext
+/// .buildQuery calls QueryBuilder.toQuery itself: a failure is not
+/// wrapped as SearchExecutionContext.toQuery wraps it.
 pub fn filter_queries<Q>(specs: &[AggSpec], translate: &mut impl FnMut(&Value) -> Result<Q, DslError>) -> Result<Vec<Q>, DslError> {
     let mut out = Vec::new();
     walk(specs, translate, &mut out)?;
@@ -141,10 +144,10 @@ pub fn filter_queries<Q>(specs: &[AggSpec], translate: &mut impl FnMut(&Value) -
 fn walk<Q>(specs: &[AggSpec], translate: &mut impl FnMut(&Value) -> Result<Q, DslError>, out: &mut Vec<Q>) -> Result<(), DslError> {
     for spec in specs {
         match &spec.kind {
-            AggKind::Filter(q) => out.push(translate(q)?),
+            AggKind::Filter(q) => out.push(translate(q).map_err(DslError::without_to_query_wrapping)?),
             AggKind::Filters(f) => {
                 for (_, q) in &f.filters {
-                    out.push(translate(q)?);
+                    out.push(translate(q).map_err(DslError::without_to_query_wrapping)?);
                 }
             }
             _ => {}

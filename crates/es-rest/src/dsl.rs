@@ -29,6 +29,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/{SourceFieldMapper,FieldNamesFieldMapper,IndexFieldMapper,
 //   RoutingFieldMapper,SeqNoFieldMapper,VersionFieldMapper,IgnoredFieldMapper}.java
 //     (the metadata field types' existsQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/{ConstantFieldType,IndexFieldMapper,
+//     IndexModeFieldMapper}.java, index/query/{QueryRewriteContext,SearchIndexNameMatcher}.java
+//     (the constant field types' queries, indexMatches)
 //   server/src/main/java/org/elasticsearch/common/lucene/search/Queries.java
 //   server/src/main/java/org/elasticsearch/search/DefaultSearchContext.java
 //     (preProcess: the alias filter built after the named queries are copied)
@@ -394,6 +397,9 @@ pub struct FieldMap {
     /// the index's uuid (with its name, Index.toString's `[name/uuid]`),
     /// empty when not known
     pub index_uuid: String,
+    /// IndexMode.getName of the index's mode (the `_index_mode` field
+    /// type's constant), empty when not known
+    pub index_mode: &'static str,
     /// SearchExecutionContext.nowInMillis: the current time the request
     /// fixed when it started, which "now" in date math reads; None where
     /// a query is built outside a request that fixes one (date math with
@@ -622,6 +628,49 @@ impl FieldTypes<'_> {
             && METADATA_FIELDS.contains(&field)
             && (self.time_series()
                 || (field != es_data::document::TSID_FIELD && field != es_data::document::TS_ROUTING_HASH_FIELD))
+    }
+
+    /// A constant field type of this index (ConstantFieldType): `_index`
+    /// and `_index_mode`.
+    pub(crate) fn is_constant(&self, field: &str) -> bool {
+        matches!(field, "_index" | "_index_mode") && self.is_metadata(field)
+    }
+
+    /// ConstantFieldType.matches: IndexFieldType lower-cases a
+    /// case-insensitive pattern and resolves it as an index expression
+    /// over the cluster state, matching when it reaches this index
+    /// (QueryRewriteContext.indexMatches: SearchIndexNameMatcher);
+    /// IndexModeFieldType simple-matches the mode's name.
+    pub(crate) fn constant_matches(&self, field: &str, pattern: &str, case_insensitive: bool) -> Result<bool, DslError> {
+        let FieldTypes::Mapping(m) = self;
+        // a query parsed on the coordinator, before any index: the shards
+        // build it against their index
+        if m.coordinator {
+            return Ok(false);
+        }
+        if field == "_index_mode" {
+            if m.index_mode.is_empty() {
+                return Err(unsupported("a query on the [_index_mode] field of this index is not supported yet"));
+            }
+            return Ok(match case_insensitive {
+                true => crate::glob::glob_match(&pattern.to_lowercase(), &m.index_mode.to_lowercase()),
+                false => crate::glob::glob_match(pattern, m.index_mode),
+            });
+        }
+        let node = m.client.node().filter(|_| !m.index_name.is_empty());
+        let Some(node) = node else {
+            return Err(unsupported("a query on the [_index] field of an index given by its directory is not supported yet"));
+        };
+        let whole = |e: es_index::errors::EsException| DslError { exception: Some(Box::new(e)), ..err("exception", "") };
+        let project = crate::resolver::Project::from_node(&node).map_err(whole)?;
+        let pattern = if case_insensitive { pattern.to_ascii_lowercase() } else { pattern.to_string() };
+        crate::can_match::index_expression_matches(&project, &m.index_name, &pattern).map_err(whole)
+    }
+
+    /// ConstantFieldType's queries: match_all when the constant matches
+    /// the pattern, else match_none.
+    pub(crate) fn constant_query(&self, field: &str, pattern: &str, case_insensitive: bool) -> Result<Query, DslError> {
+        Ok(if self.constant_matches(field, pattern, case_insensitive)? { Query::MatchAll } else { Query::MatchNone })
     }
 
     pub(crate) fn mapped(&self, field: &str) -> Option<&MappedField> {
@@ -1963,6 +2012,23 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     return Err(to_query_failure(types.unsearchable(field).expect("a failure")))
                 }
                 FieldKind::Unsupported if types.seq_no_on_coordinator(field) => Query::MatchNone,
+                // IgnoredFieldType (a StringFieldType indexed with terms):
+                // TermBasedFieldType.termsQuery, a TermInSetQuery
+                FieldKind::Unsupported if field == "_ignored" => Query::TermSet {
+                    field: field.into(),
+                    terms: arr.iter().map(|v| value_to_string(v).map(String::into_bytes)).collect::<Result<_, _>>()?,
+                },
+                // ConstantFieldType.termsQuery: one matching value is enough
+                FieldKind::Unsupported if types.is_constant(field) => {
+                    let mut q = Query::MatchNone;
+                    for v in arr {
+                        if types.constant_matches(field, &value_to_string(v)?, false)? {
+                            q = Query::MatchAll;
+                            break;
+                        }
+                    }
+                    q
+                }
                 // MappedFieldType.termsQuery: the termQuery of each value,
                 // which these two refuse
                 FieldKind::Unsupported
@@ -2209,13 +2275,14 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             if ids.is_empty() {
                 return named(cx, "ids", name, Query::MatchNone);
             }
-            // doToQuery, wrapped by SearchExecutionContext.toQuery
+            // doToQuery's IllegalArgumentException, wrapped by
+            // SearchExecutionContext.toQuery
             let max = types.limits().max_result_window;
             if ids.len() > max {
-                return Err(err(
-                    "query_shard_exception",
-                    format!("failed to create query: Too many ids specified, allowed max result window is [{max}]"),
-                ));
+                return Err(to_query_failure(err(
+                    "illegal_argument_exception",
+                    format!("Too many ids specified, allowed max result window is [{max}]"),
+                )));
             }
             named(cx, "ids", name, Query::boosted(encoded_ids(&ids)?, boost))
         }
@@ -2795,6 +2862,8 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             Err(to_query_failure(types.unsearchable(field).expect("a failure")))
         }
         FieldKind::Unsupported if types.seq_no_on_coordinator(field) => Ok(Query::MatchNone),
+        // ConstantFieldType.termQuery
+        FieldKind::Unsupported if types.is_constant(field) => types.constant_query(field, &value_to_string(value)?, false),
         // IgnoredFieldType (a StringFieldType indexed with terms):
         // TermBasedFieldType.termQuery
         FieldKind::Unsupported if field == "_ignored" => {
@@ -3145,6 +3214,10 @@ fn no_range_queries(field: &str, types: &FieldTypes) -> Option<DslError> {
     if let Some(e) = types.unsearchable(field) {
         return Some(e);
     }
+    // ConstantFieldType keeps MappedFieldType's default
+    if types.is_constant(field) {
+        return Some(err("illegal_argument_exception", format!("Field [{field}] of type [{field}] does not support range queries")));
+    }
     let ty = types
         .mapped(field)
         .map(|m| m.type_name)
@@ -3385,6 +3458,29 @@ mod tests {
             let e = failure(q);
             assert_eq!((e.kind, e.reason.as_str()), ("query_shard_exception", reason));
         }
+    }
+
+    #[test]
+    fn constant_field_queries_match_all_or_none() {
+        let m = FieldMap { index_mode: "logsdb", ..FieldMap::new() };
+        let q = |v: Value| parse_query(&v, &FieldTypes::Mapping(&m));
+        assert!(matches!(q(json!({"term": {"_index_mode": "logsdb"}})), Ok(Query::MatchAll)));
+        assert!(matches!(q(json!({"term": {"_index_mode": {"value": "LOGSDB", "case_insensitive": true}}})), Ok(Query::MatchAll)));
+        assert!(matches!(q(json!({"term": {"_index_mode": "standard"}})), Ok(Query::MatchNone)));
+        assert!(matches!(q(json!({"terms": {"_index_mode": ["x", "logs*"]}})), Ok(Query::MatchAll)));
+        assert!(matches!(q(json!({"prefix": {"_index_mode": "log"}})), Ok(Query::MatchAll)));
+        assert!(matches!(q(json!({"wildcard": {"_index_mode": "*db"}})), Ok(Query::MatchAll)));
+        assert!(matches!(q(json!({"wildcard": {"_index_mode": "time*"}})), Ok(Query::MatchNone)));
+        let e = q(json!({"range": {"_index_mode": {"gte": "a"}}})).unwrap_err();
+        assert_eq!(e.reason, "failed to create query: Field [_index_mode] of type [_index_mode] does not support range queries");
+        let e = q(json!({"regexp": {"_index_mode": "l.*"}})).unwrap_err();
+        assert_eq!(
+            (e.kind, e.reason.as_str()),
+            ("query_shard_exception", "Can only use regexp queries on keyword and text fields - not on [_index_mode] which is of type [_index_mode]")
+        );
+        // the coordinator leaves them to the shards
+        let c = FieldMap::coordinator();
+        assert!(parse_query(&json!({"term": {"_index": "i"}}), &FieldTypes::Mapping(&c)).is_ok());
     }
 
     #[test]

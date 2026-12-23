@@ -312,17 +312,25 @@ fn constant_matches(field: &str, pattern: &str, case_insensitive: bool, ctx: &Co
 /// a `::` selector, outside date math) matches no local index; the others
 /// resolve with lenientExpandOpen, and match when they reach this index.
 fn index_name_matches(c: &Constants, pattern: &str) -> Result<bool, Failed> {
+    index_expression_matches(c.project, c.index, pattern).map_err(|_| Failed)
+}
+
+/// SearchIndexNameMatcher.test for the local index `index`, its failures
+/// as thrown (RemoteClusterAware.splitIndexName's, the resolver's).
+pub(crate) fn index_expression_matches(project: &Project, index: &str, pattern: &str) -> Result<bool, es_index::errors::EsException> {
     if !(pattern.is_empty() || pattern.starts_with('<') || pattern.starts_with("-<")) {
         match pattern.find(':') {
-            // "the remote part is empty"
-            Some(0) => return Err(Failed),
+            Some(0) => {
+                return Err(es_index::errors::EsException::illegal_argument(format!(
+                    "index name [{pattern}] is invalid because the remote part is empty"
+                )))
+            }
             Some(i) if !pattern[i..].starts_with("::") => return Ok(false),
             _ => {}
         }
     }
-    let names = concrete_index_names(c.project, IndicesOptions::LENIENT_EXPAND_OPEN, true, &[pattern.to_string()])
-        .map_err(|_| Failed)?;
-    Ok(names.iter().any(|n| glob_match(n, c.index)))
+    let names = concrete_index_names(project, IndicesOptions::LENIENT_EXPAND_OPEN, true, &[pattern.to_string()])?;
+    Ok(names.iter().any(|n| glob_match(n, index)))
 }
 
 /// TermQueryBuilder / TermsQueryBuilder.doIndexMetadataRewrite: a field the

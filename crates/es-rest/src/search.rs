@@ -704,6 +704,7 @@ impl Target<'_> {
                 crate::runtime_fields::install(&mut kinds, &svc.mapping().runtime)?;
                 kinds.index_name = self.name.clone();
                 kinds.index_uuid = svc.uuid().to_string();
+                kinds.index_mode = can_match::index_mode_name(svc.setting_text("index.mode"));
                 kinds.client = self.client.clone();
                 let get = |k: &str| svc.setting_text(k);
                 kinds.limits = dsl::QueryLimits {
