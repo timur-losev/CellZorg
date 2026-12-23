@@ -38,9 +38,11 @@ use serde_json::{Map, Value};
 
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::tdigest::TDigest;
+use es_data::java_fmt::java_parse_double;
 
 use super::histogram::{bool_value, double_value, setter_failure, string_value, type_failure};
 use super::{date_value_string, decode_floating, field_failure, internal, nanos_to_millis, unsupported, AggSpec, Format, Resolved, ShardAgg, Source};
+use super::reduced::{Prop, Reduced, ValueError};
 use crate::dsl::DslError;
 use crate::json::{java_double, string};
 
@@ -402,7 +404,7 @@ fn fresh_like(d: &TDigest) -> TDigest {
 
 /// The reductions and their rendering: the shards' digests added, in
 /// order, to a fresh digest of the first one's kind, compressed.
-pub fn reduce(p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Result<(&'static str, String), DslError> {
+pub(super) fn reduce(name: &str, p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
     let mut merged: Option<TDigest> = None;
     let mut format = Format::Raw;
     for a in aggs {
@@ -423,7 +425,8 @@ pub fn reduce(p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Result<(&'static str, 
             Some(d) => mad_of(d)?,
             None => None,
         };
-        return Ok((MAD, format!(r#"{{"value":{}}}"#, value.map_or("null".to_string(), crate::sort::json_double))));
+        let json = format!(r#"{{"value":{}}}"#, value.map_or("null".to_string(), crate::sort::json_double));
+        return Ok(Reduced::leaf(name, MAD, "InternalMedianAbsoluteDeviation", json, Prop::Single(value.unwrap_or(f64::NAN))));
     }
     if let Some(d) = &mut merged {
         d.compress().map_err(iae)?;
@@ -471,8 +474,34 @@ pub fn reduce(p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Result<(&'static str, 
         });
     }
     let body = if p.keyed { format!(r#"{{"values":{{{}}}}}"#, parts.join(",")) } else { format!(r#"{{"values":[{}]}}"#, parts.join(",")) };
-    let ty = if p.kind == Kind::Percentiles { "tdigest_percentiles" } else { "tdigest_percentile_ranks" };
-    Ok((ty, body))
+    let (ty, class) = if p.kind == Kind::Percentiles {
+        ("tdigest_percentiles", "InternalTDigestPercentiles")
+    } else {
+        ("tdigest_percentile_ranks", "InternalTDigestPercentileRanks")
+    };
+    Ok(Reduced::leaf(name, ty, class, body, Prop::Multi(value_of(name, p, merged))))
+}
+
+/// AbstractInternalTDigestPercentiles.value(String): the only key's value
+/// under the aggregation's own name, else the value of the key the name
+/// parses to (Double.parseDouble), as percentile or percent compute it
+/// from the digest (NaN without values).
+fn value_of(name: &str, p: &PercentilesSpec, digest: Option<TDigest>) -> super::reduced::ValueOf {
+    let (name, keys, ranks) = (name.to_string(), p.keys.clone(), p.kind != Kind::Percentiles);
+    let digest = std::sync::Mutex::new(digest);
+    std::sync::Arc::new(move |asked: &str| {
+        let key = if keys.len() == 1 && asked == name {
+            keys[0]
+        } else {
+            java_parse_double(asked).map_err(|_| ValueError::NumberFormat)?
+        };
+        let mut guard = digest.lock().expect("not poisoned");
+        let Some(d) = guard.as_mut().filter(|d| d.size() > 0) else {
+            return Ok(f64::NAN);
+        };
+        let value = if ranks { d.cdf(key).map(|r| r.clamp(0.0, 1.0) * 100.0) } else { d.quantile(key / 100.0) };
+        value.map_err(|e| ValueError::Other(iae(e)))
+    })
 }
 
 #[cfg(test)]
@@ -511,6 +540,13 @@ mod tests {
         assert_eq!(e.caused_by[0].1, "[compression] must be greater than 0. Found [0.0] in [p]");
     }
 
+    fn leaf_json(r: &Reduced) -> String {
+        match &r.body {
+            super::super::reduced::Body::Leaf { json, .. } => json.clone(),
+            _ => panic!("a leaf"),
+        }
+    }
+
     #[test]
     fn renders_the_counter_test_percentiles() {
         let spec = parse_json(PERCENTILES, r#"{"field":"f","keyed":false}"#).unwrap().0;
@@ -521,11 +557,12 @@ mod tests {
         d.compress().unwrap();
         let shards = [ShardAgg::Digest { format: Format::Raw, digest: Some(Box::new(d)) }, ShardAgg::Digest { format: Format::Raw, digest: None }];
         let refs: Vec<&ShardAgg> = shards.iter().collect();
-        let (ty, body) = reduce(&spec, &refs).unwrap();
+        let r = reduce("p", &spec, &refs).unwrap();
+        let (ty, body) = (r.ty, leaf_json(&r));
         assert_eq!(ty, "tdigest_percentiles");
         assert!(body.starts_with(r#"{"values":[{"key":1.0,"value":10.3},{"key":5.0,"value":11.5}"#), "{body}");
         let spec = parse_json(PERCENTILES, r#"{"field":"f","percents":[50]}"#).unwrap().0;
-        let (_, body) = reduce(&spec, &[&ShardAgg::Digest { format: Format::Raw, digest: None }]).unwrap();
+        let body = leaf_json(&reduce("p", &spec, &[&ShardAgg::Digest { format: Format::Raw, digest: None }]).unwrap());
         assert_eq!(body, r#"{"values":{"50.0":null}}"#);
     }
 

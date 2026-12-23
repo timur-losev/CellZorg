@@ -43,6 +43,7 @@ use super::{
     field_failure, int_value, internal, reduce_aggs_hashed, suggest_shard_side_queue_size, terms_buckets, unsupported,
     AggKind, AggSpec, OrderBy, Resolved, ShardAgg, Source, TermsOrder, Thresholds,
 };
+use super::reduced::{self, BucketKey, Reduced};
 use crate::dsl::{DslError, FieldTypes};
 use crate::json::string;
 
@@ -466,7 +467,7 @@ pub(super) fn collect(
 /// id (each cell's buckets through a BucketReducer), the best `size` by
 /// doc count, then cell id, descending; rendered as InternalGeoGrid
 /// .doXContentBody.
-pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: bool) -> Result<String, DslError> {
+pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
     let AggKind::GeoGrid(g) = &spec.kind else { unreachable!("a geo grid") };
     let mut merged: HashMap<i64, (u64, Vec<&[ShardAgg]>)> = HashMap::new();
     for agg in aggs {
@@ -477,9 +478,9 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: bool) -> Re
             entry.1.push(b.subs.as_slice());
         }
     }
-    let mut cells: Vec<(i64, u64, Vec<String>)> = Vec::with_capacity(merged.len());
+    let mut cells: Vec<(i64, u64, Vec<Reduced>)> = Vec::with_capacity(merged.len());
     for (key, (count, lists)) in merged {
-        cells.push((key, count, reduce_aggs_hashed(&spec.subs, &lists, typed_keys)?));
+        cells.push((key, count, reduce_aggs_hashed(&spec.subs, &lists)?));
     }
     cells.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
     cells.truncate(g.size as usize);
@@ -490,20 +491,25 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: bool) -> Re
             spec.name
         )));
     }
-    let shown: Vec<String> = cells
-        .iter()
-        .map(|(key, count, subs)| {
-            let key_text = if g.tile { tile_key(*key) } else { es_data::geo::string_encode_long(*key) };
-            let mut s = format!(r#"{{"key":{},"doc_count":{count}"#, string(&key_text));
-            for part in subs {
-                s.push(',');
-                s.push_str(part);
-            }
-            s.push('}');
-            s
+    let shown: Vec<reduced::Bucket> = cells
+        .into_iter()
+        .map(|(key, count, aggs)| {
+            let key_text = if g.tile { tile_key(key) } else { es_data::geo::string_encode_long(key) };
+            let fields = format!(r#""key":{},"doc_count":{count}"#, string(&key_text));
+            reduced::Bucket { key: BucketKey::Text(key_text.clone()), key_text, doc_count: count, fields, aggs }
         })
         .collect();
-    Ok(format!(r#"{{"buckets":[{}]}}"#, shown.join(",")))
+    Ok(Reduced {
+        name: spec.name.clone(),
+        ty: g.name(),
+        body: reduced::Body::Multi(reduced::Multi {
+            class: if g.tile { "InternalGeoTileGrid" } else { "InternalGeoHashGrid" },
+            head: String::new(),
+            keyed: false,
+            histogram: None,
+            buckets: shown,
+        }),
+    })
 }
 
 #[cfg(test)]

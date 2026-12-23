@@ -47,6 +47,7 @@ use super::{
     token_name, unsupported, AggKind, AggSpec, Bucket, DocCounts, Format, KeyFormat, Resolved, ShardAgg, Source,
     TermsOpts, TermsOrder,
 };
+use super::reduced::{self, BucketKey, Reduced};
 use crate::dsl::{DslError, FieldKind, FieldTypes};
 use crate::json::string;
 
@@ -582,7 +583,7 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
             bounds: *bounds,
         })),
     };
-    let spec = AggSpec { name: s.name.clone(), field: field.clone(), kind, subs: Vec::new() };
+    let spec = AggSpec { name: s.name.clone(), field: field.clone(), kind, subs: Vec::new(), pipes: Vec::new() };
     let field_kind = types.kind(&field);
     // the registry: histogram and date_histogram take DATE and NUMERIC
     // (and a histogram COUNTER), not BOOLEAN
@@ -1210,7 +1211,7 @@ fn key_json(key: &[Part], formats: &[PartFormat], sources: &[SourceSpec]) -> Res
 /// A failure of the reduce, which runs as the fetch phase starts: a
 /// SearchPhaseExecutionException without shard failures over it
 /// (AbstractSearchAsyncAction.onPhaseFailure), its status the cause's.
-fn reduce_failure(e: DslError) -> DslError {
+pub(super) fn reduce_failure(e: DslError) -> DslError {
     let cause = crate::action::dsl_exception(e);
     let mut out = EsException::new("search_phase_execution_exception", "", cause.status);
     out.own_xcontent = Some(r#""phase":"fetch","grouped":true,"failed_shards":[]"#.into());
@@ -1229,7 +1230,7 @@ fn reduce_failure(e: DslError) -> DslError {
 /// by key (each key's buckets through a BucketReducer, the first one's
 /// formats kept), the `size` smallest kept; the last key, checked to
 /// parse back, is the after_key.
-pub(super) fn reduce(spec: &AggSpec, c: &CompositeSpec, aggs: &[&ShardAgg], typed_keys: bool) -> Result<String, DslError> {
+pub(super) fn reduce(spec: &AggSpec, c: &CompositeSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
     let shards: Vec<&ShardComposite> = aggs
         .iter()
         .map(|a| match a {
@@ -1261,7 +1262,7 @@ pub(super) fn reduce(spec: &AggSpec, c: &CompositeSpec, aggs: &[&ShardAgg], type
         shards.iter().flat_map(|s| s.buckets.iter().map(move |b| (b, s.formats.as_slice()))).collect();
     // a stable sort: equal keys in shard order
     all.sort_by(|a, b| compare_key(&a.0.key, &b.0.key, &c.sources));
-    let mut out: Vec<(&[Part], &[PartFormat], u64, Vec<String>)> = Vec::new();
+    let mut out: Vec<(&[Part], &[PartFormat], u64, Vec<Reduced>)> = Vec::new();
     let mut i = 0;
     while i < all.len() && out.len() < c.size as usize {
         let mut j = i + 1;
@@ -1271,28 +1272,27 @@ pub(super) fn reduce(spec: &AggSpec, c: &CompositeSpec, aggs: &[&ShardAgg], type
         let group = &all[i..j];
         let count = group.iter().map(|(b, _)| b.count).sum();
         let lists: Vec<&[ShardAgg]> = group.iter().map(|(b, _)| b.subs.as_slice()).collect();
-        let subs = reduce_aggs_hashed(&spec.subs, &lists, typed_keys)?;
+        let subs = reduce_aggs_hashed(&spec.subs, &lists)?;
         out.push((&group[0].0.key, group[0].1, count, subs));
         i = j;
     }
-    let mut s = String::from("{");
+    let mut head = String::new();
     if let Some((key, formats, ..)) = out.last() {
         // validateAfterKey, then the after key's map
-        s.push_str(&format!(r#""after_key":{},"#, key_json(key, formats, &c.sources).map_err(reduce_failure)?));
+        head.push_str(&format!(r#""after_key":{},"#, key_json(key, formats, &c.sources).map_err(reduce_failure)?));
     }
     let mut shown = Vec::with_capacity(out.len());
-    for (key, formats, count, subs) in &out {
+    for (key, formats, count, aggs) in out {
         let key = key_json(key, formats, &c.sources).map_err(reduce_failure)?;
-        let mut b = format!(r#"{{"key":{key},"doc_count":{count}"#);
-        for part in subs {
-            b.push(',');
-            b.push_str(part);
-        }
-        b.push('}');
-        shown.push(b);
+        let fields = format!(r#""key":{key},"doc_count":{count}"#);
+        // getKey: the key's map
+        shown.push(reduced::Bucket { key_text: key, key: BucketKey::Other("ArrayMap"), doc_count: count, fields, aggs });
     }
-    s.push_str(&format!(r#""buckets":[{}]}}"#, shown.join(",")));
-    Ok(s)
+    Ok(Reduced {
+        name: spec.name.clone(),
+        ty: NAME,
+        body: reduced::Body::Multi(reduced::Multi { class: "InternalComposite", head, keyed: false, histogram: None, buckets: shown }),
+    })
 }
 
 #[cfg(test)]

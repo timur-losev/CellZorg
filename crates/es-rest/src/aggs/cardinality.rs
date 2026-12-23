@@ -443,7 +443,8 @@ pub fn collect(
 
 /// InternalCardinality's reducer: the shards' sketches merged into one of
 /// the first's precision; and doXContentBody: its estimate, 0 without one.
-pub fn reduce(aggs: &[&ShardAgg]) -> String {
+/// Also the value a buckets_path reads.
+pub fn reduce(aggs: &[&ShardAgg]) -> (String, f64) {
     let mut reduced: Option<Hll> = None;
     for a in aggs {
         let ShardAgg::Cardinality(counts) = a else {
@@ -453,7 +454,8 @@ pub fn reduce(aggs: &[&ShardAgg]) -> String {
             reduced.get_or_insert_with(|| Hll::new(c.p)).merge(c);
         }
     }
-    format!(r#"{{"value":{}}}"#, reduced.map_or(0, |h| h.cardinality()))
+    let value = reduced.map_or(0, |h| h.cardinality());
+    (format!(r#"{{"value":{value}}}"#), value as f64)
 }
 
 /// AbstractHyperLogLog.RAW_ESTIMATE_DATA, per precision 4 to 18 (from the

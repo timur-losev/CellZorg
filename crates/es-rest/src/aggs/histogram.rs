@@ -46,6 +46,7 @@ use super::{
     parse_order, reduce_aggs, reduce_aggs_hashed, terms_buckets, token_name, unsupported, AggKind, AggSpec, Bucket, Format,
     Key, OrderBy, Resolved, ShardAgg, Source, TermsOrder,
 };
+use super::reduced::{self, BucketKey, Reduced};
 use crate::dsl::{DslError, FieldTypes};
 use crate::json::{java_double, string};
 
@@ -846,7 +847,7 @@ pub(super) fn long_of(source: Source, v: i64) -> Result<i64, DslError> {
 // --------------------------------------------------------------- reduce
 
 /// InternalHistogram and InternalDateHistogram's leader reducer, final.
-pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: bool) -> Result<String, DslError> {
+pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
     type Parts<'a> = (HistFormat, &'a [Bucket<i64>], Option<&'a [ShardAgg]>, Option<(Option<i64>, Option<i64>)>);
     fn parts(a: &ShardAgg) -> Parts<'_> {
         match a {
@@ -868,12 +869,12 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: b
         .collect();
     // reduceBuckets: the merge by key, each key's buckets through a
     // BucketReducer, kept when they reach min_doc_count
-    let mut buckets: Vec<(i64, u64, Vec<String>)> = Vec::new();
+    let mut buckets: Vec<(i64, u64, Vec<Reduced>)> = Vec::new();
     for (k, held) in merge_sorted(&lists, false) {
         let Key::Long(key) = k else { unreachable!("long keys") };
         let count: u64 = held.iter().map(|(c, _)| c).sum();
         let sub_lists: Vec<&[ShardAgg]> = held.into_iter().map(|(_, subs)| subs).collect();
-        let subs = reduce_aggs_hashed(&spec.subs, &sub_lists, typed_keys)?;
+        let subs = reduce_aggs_hashed(&spec.subs, &sub_lists)?;
         if count >= min_doc_count as u64 {
             buckets.push((key, count, subs));
         }
@@ -883,7 +884,7 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: b
     }
     if min_doc_count == 0 {
         let empty_subs = match empty {
-            Some(list) => reduce_aggs(&spec.subs, &[list], typed_keys)?,
+            Some(list) => reduce_aggs(&spec.subs, &[list])?,
             None => Vec::new(),
         };
         let keys: Vec<i64> = buckets.iter().map(|b| b.0).collect();
@@ -918,9 +919,9 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: b
         buckets.sort_by(|a, b| order.compare((&a.0, a.1), (&b.0, b.1)));
     }
     let mut shown = Vec::with_capacity(buckets.len());
-    for (key, count, subs) in &buckets {
+    for (key, count, subs) in buckets {
         let (key_json, key_text) = if double {
-            let k = sortable_long_to_double(*key);
+            let k = sortable_long_to_double(key);
             let text = match format {
                 HistFormat::Raw => java_double(k),
                 // DocValueFormat.DateTime.format(double): the value cast to a long
@@ -930,26 +931,30 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: b
         } else {
             let text = match format {
                 HistFormat::Raw => key.to_string(),
-                HistFormat::Date(f, zone) => date_text(f, *key, zone)?,
+                HistFormat::Date(f, zone) => date_text(f, key, zone)?,
             };
             (key.to_string(), text)
         };
-        let mut s = if keyed { format!("{}:{{", string(&key_text)) } else { "{".to_string() };
+        let mut fields = String::new();
         if format != HistFormat::Raw {
-            s.push_str(&format!(r#""key_as_string":{},"#, string(&key_text)));
+            fields.push_str(&format!(r#""key_as_string":{},"#, string(&key_text)));
         }
-        s.push_str(&format!(r#""key":{key_json},"doc_count":{count}"#));
-        for part in subs {
-            s.push(',');
-            s.push_str(part);
-        }
-        s.push('}');
-        shown.push(s);
+        fields.push_str(&format!(r#""key":{key_json},"doc_count":{count}"#));
+        // getKey: a Double, or a ZonedDateTime
+        let bucket_key = if double { BucketKey::Double(sortable_long_to_double(key)) } else { BucketKey::Date(key) };
+        shown.push(reduced::Bucket { key_text, key: bucket_key, doc_count: count, fields, aggs: subs });
     }
-    Ok(if keyed {
-        format!(r#"{{"buckets":{{{}}}}}"#, shown.join(","))
-    } else {
-        format!(r#"{{"buckets":[{}]}}"#, shown.join(","))
+    let (ty, class) = if double { ("histogram", "InternalHistogram") } else { ("date_histogram", "InternalDateHistogram") };
+    Ok(Reduced {
+        name: spec.name.clone(),
+        ty,
+        body: reduced::Body::Multi(reduced::Multi {
+            class,
+            head: String::new(),
+            keyed,
+            histogram: Some(reduced::Histogram { min_doc_count: min_doc_count as u64 }),
+            buckets: shown,
+        }),
     })
 }
 
@@ -1106,7 +1111,7 @@ mod tests {
     }
 
     fn parse_aggs_of(v: Value) -> Vec<AggSpec> {
-        super::super::parse_aggs(&v).expect("parses")
+        super::super::parse_aggs(&v).expect("parses").aggs
     }
 
     #[test]

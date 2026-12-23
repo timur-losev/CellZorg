@@ -119,7 +119,7 @@ use es_data::synthetic::{SegmentColumns, SynthError, SyntheticSource};
 use serde_json::Value;
 
 use crate::action::{dsl_exception, Node, Resolved};
-use crate::aggs::{AggSpec, ShardAgg};
+use crate::aggs::{AggRequest, AggSpec, ShardAgg};
 use crate::can_match::{self, Constants, Context, IndexContext, SourceQuery};
 use crate::dsl::{self, DslError};
 use crate::fetch_fields::{FieldAndFormat, FieldFetcher, HitData};
@@ -1309,6 +1309,13 @@ impl ShardRequest {
             errors.push("[from] parameter must be set to 0 when [search_after] is used".to_string());
         }
         errors.extend(extra.iter().cloned());
+        // AggregatorFactories.Builder.validate (a body that does not parse
+        // fails on its own)
+        if self.is_search {
+            if let Ok(Some(aggs)) = body_aggs(&self.body) {
+                errors.extend(aggs.validation_errors());
+            }
+        }
         // SearchRequest.validate, after the source's
         if self.scroll && self.request_cache == Some(true) {
             errors.push("[request_cache] cannot be used in a scroll context".to_string());
@@ -2252,7 +2259,8 @@ impl Node {
         // a round reduces no aggregations (SearchScrollAsyncAction.reducedScrollQueryPhase)
         let agg_request = if is_search && !continuing { body_aggs(&request.body).map_err(dsl_exception)? } else { None };
         let aggs_requested = agg_request.is_some();
-        let specs: Vec<AggSpec> = agg_request.unwrap_or_default();
+        let agg_tree: AggRequest = agg_request.unwrap_or_default();
+        let specs: &[AggSpec] = &agg_tree.aggs;
 
         // each shard's searcher: the DFS and query phases read the same
         // point in time
@@ -2461,7 +2469,7 @@ impl Node {
                         Some(crate::aggs::collect(
                             &mut *reader,
                             &matching,
-                            &specs,
+                            specs,
                             &types,
                             query.rewrites_to_match_all(),
                             matches!(query, core_codec_lucene::search::Query::MatchNone),
@@ -2507,7 +2515,7 @@ impl Node {
                         Some(crate::aggs::collect(
                             &mut *reader,
                             &matching,
-                            &specs,
+                            specs,
                             &types,
                             query.rewrites_to_match_all(),
                             matches!(query, core_codec_lucene::search::Query::MatchNone),
@@ -3202,7 +3210,7 @@ impl Node {
             None
         } else {
             let shard_aggs: Vec<Vec<ShardAgg>> = results.into_iter().map(|r| r.aggs.expect("collected")).collect();
-            Some(crate::aggs::reduce(&specs, &shard_aggs, typed_keys).map_err(dsl_exception)?)
+            Some(crate::aggs::reduce(specs, &agg_tree.pipes, &shard_aggs, typed_keys).map_err(dsl_exception)?)
         };
         let took = started.elapsed().as_millis();
         Ok(Response::json(
@@ -5499,7 +5507,7 @@ fn body_value(body: &[u8]) -> Result<Value, DslError> {
 }
 
 /// The body's aggregations; None when it has no aggs / aggregations key.
-fn body_aggs(body: &[u8]) -> Result<Option<Vec<AggSpec>>, DslError> {
+fn body_aggs(body: &[u8]) -> Result<Option<AggRequest>, DslError> {
     if body.is_empty() {
         return Ok(None);
     }

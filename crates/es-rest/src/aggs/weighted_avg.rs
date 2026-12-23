@@ -327,8 +327,8 @@ pub fn collect(
 }
 
 /// InternalWeightedAvg's reducer and doXContentBody (the RAW format: no
-/// value_as_string).
-pub fn reduce(aggs: &[&ShardAgg]) -> String {
+/// value_as_string), with value(): the sums' quotient.
+pub fn reduce(aggs: &[&ShardAgg]) -> (String, f64) {
     let (mut sum, mut weight) = (Kahan::new(), Kahan::new());
     for a in aggs {
         let ShardAgg::WeightedAvg { sum: s, weight: w } = a else {
@@ -337,10 +337,11 @@ pub fn reduce(aggs: &[&ShardAgg]) -> String {
         weight.add(*w);
         sum.add(*s);
     }
+    let value = sum.value / weight.value;
     if weight.value != 0.0 {
-        format!(r#"{{"value":{}}}"#, crate::sort::json_double(sum.value / weight.value))
+        (format!(r#"{{"value":{}}}"#, crate::sort::json_double(value)), value)
     } else {
-        r#"{"value":null}"#.to_string()
+        (r#"{"value":null}"#.to_string(), value)
     }
 }
 
@@ -378,7 +379,7 @@ mod tests {
         // the shards' sums of value times weight and of the weights
         let shards = [ShardAgg::WeightedAvg { sum: 20.0 + 44.0, weight: 4.0 }, ShardAgg::WeightedAvg { sum: 20.0 + 28.0, weight: 2.0 }];
         let refs: Vec<&ShardAgg> = shards.iter().collect();
-        assert_eq!(reduce(&refs), r#"{"value":18.666666666666668}"#);
-        assert_eq!(reduce(&[&ShardAgg::WeightedAvg { sum: 0.0, weight: 0.0 }]), r#"{"value":null}"#);
+        assert_eq!(reduce(&refs).0, r#"{"value":18.666666666666668}"#);
+        assert_eq!(reduce(&[&ShardAgg::WeightedAvg { sum: 0.0, weight: 0.0 }]).0, r#"{"value":null}"#);
     }
 }

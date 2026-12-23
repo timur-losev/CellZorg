@@ -96,7 +96,11 @@ mod histogram;
 mod include_exclude;
 mod missing;
 mod percentiles;
+mod pipeline;
+mod reduced;
 mod weighted_avg;
+
+use reduced::{BucketKey, Prop, Reduced};
 
 #[derive(Clone)]
 pub enum AggKind {
@@ -495,6 +499,24 @@ pub struct AggSpec {
     pub kind: AggKind,
     /// the sub-aggregations (of a bucket aggregation), in request order
     pub subs: Vec<AggSpec>,
+    /// the pipeline aggregations beside the sub-aggregations, in request
+    /// order
+    pub pipes: Vec<pipeline::PipeSpec>,
+}
+
+/// A request's aggregations: AggregatorFactories.Builder's aggregation
+/// and pipeline aggregation builders at the top level.
+#[derive(Clone, Default)]
+pub struct AggRequest {
+    pub aggs: Vec<AggSpec>,
+    pub pipes: Vec<pipeline::PipeSpec>,
+}
+
+impl AggRequest {
+    /// AggregatorFactories.Builder.validate's messages
+    pub fn validation_errors(&self) -> Vec<String> {
+        pipeline::validation_errors(&self.aggs, &self.pipes)
+    }
 }
 
 /// search.aggs.max_nested_depth's default (AggregatorFactories)
@@ -525,9 +547,16 @@ pub fn coerce_int(v: &Value) -> Option<i32> {
 }
 
 /// The `aggs` of a search body: AggregatorFactories.parseAggregators.
-pub fn parse_aggs(v: &Value) -> Result<Vec<AggSpec>, DslError> {
+pub fn parse_aggs(v: &Value) -> Result<AggRequest, DslError> {
     let obj = v.as_object().ok_or_else(|| unsupported("aggregations must be an object"))?;
-    parse_level(obj, 0)
+    let (aggs, pipes) = parse_level(obj, 0)?;
+    Ok(AggRequest { aggs, pipes })
+}
+
+/// What a definition's type parsed to
+enum Typed {
+    Agg(AggKind, String),
+    Pipe(pipeline::PipeSpec),
 }
 
 /// parseAggregators at one nesting level: each aggregation's definition
@@ -535,8 +564,8 @@ pub fn parse_aggs(v: &Value) -> Result<Vec<AggSpec>, DslError> {
 /// an object, checked in the definition's order. The sub-aggregations are
 /// handed to the builder after its definition: a metric (LeafOnly) one
 /// refuses them.
-fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<Vec<AggSpec>, DslError> {
-    let mut out = Vec::new();
+fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Vec<AggSpec>, Vec<pipeline::PipeSpec>), DslError> {
+    let (mut out, mut pipes) = (Vec::new(), Vec::new());
     for (name, def) in obj {
         // VALID_AGG_NAME: [^\[\]>]+
         if name.is_empty() || name.contains(['[', ']', '>']) {
@@ -556,8 +585,8 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<Vec
                 token_name(def)
             )));
         };
-        let mut typed: Option<(&str, AggKind, String)> = None;
-        let mut subs: Option<Vec<AggSpec>> = None;
+        let mut typed: Option<(&str, Typed)> = None;
+        let mut subs: Option<(Vec<AggSpec>, Vec<pipeline::PipeSpec>)> = None;
         for (key, body) in d {
             let Value::Object(b) = body else {
                 return Err(parsing(format!(
@@ -577,13 +606,32 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<Vec
                     if let Some((first, ..)) = &typed {
                         return Err(parsing(format!("Found two aggregation type definitions in [{name}]: [{first}] and [{ty}]")));
                     }
-                    let (kind, field) = parse_typed(name, ty, b)?;
-                    typed = Some((ty, kind, field));
+                    let parsed = if pipeline::is_pipeline(ty) {
+                        Typed::Pipe(pipeline::parse(name, ty, b)?)
+                    } else {
+                        let (kind, field) = parse_typed(name, ty, b)?;
+                        Typed::Agg(kind, field)
+                    };
+                    typed = Some((ty, parsed));
                 }
             }
         }
-        let Some((ty, kind, field)) = typed else {
+        let Some((ty, parsed)) = typed else {
             return Err(parsing(format!("Missing definition for aggregation [{name}]")));
+        };
+        let (kind, field) = match parsed {
+            Typed::Agg(kind, field) => (kind, field),
+            Typed::Pipe(pipe) => {
+                // PipelineAggregationBuilder.subAggregations
+                if subs.is_some() {
+                    return Err(DslError {
+                        kind: "illegal_argument_exception",
+                        ..parsing(format!("Aggregation [{name}] cannot define sub-aggregations"))
+                    });
+                }
+                pipes.push(pipe);
+                continue;
+            }
         };
         // ValuesSourceAggregationBuilder.LeafOnly.subAggregations
         if subs.is_some() && !kind.is_bucket() {
@@ -595,9 +643,10 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<Vec
                 exception: None,
             });
         }
-        out.push(AggSpec { name: name.clone(), field, kind, subs: subs.unwrap_or_default() });
+        let (subs, sub_pipes) = subs.unwrap_or_default();
+        out.push(AggSpec { name: name.clone(), field, kind, subs, pipes: sub_pipes });
     }
-    Ok(out)
+    Ok((out, pipes))
 }
 
 /// The builder of aggregation type `ty` from its body: its kind and field.
@@ -2138,13 +2187,28 @@ fn java_max(a: f64, b: f64) -> f64 {
 /// The final reduce of the shard results (in shard order, one entry per
 /// shard, each in request order): the JSON object of "aggregations",
 /// each aggregation's name prefixed with its type with `typed_keys`.
-pub fn reduce(specs: &[AggSpec], shards: &[Vec<ShardAgg>], typed_keys: bool) -> Result<String, DslError> {
+pub fn reduce(
+    specs: &[AggSpec],
+    pipes: &[pipeline::PipeSpec],
+    shards: &[Vec<ShardAgg>],
+    typed_keys: bool,
+) -> Result<String, DslError> {
     let lists: Vec<&[ShardAgg]> = shards.iter().map(Vec::as_slice).collect();
-    Ok(format!("{{{}}}", reduce_aggs(specs, &lists, typed_keys)?.join(",")))
+    let mut reduced = reduce_aggs(specs, &lists)?;
+    // the final reduce's pipelines
+    if pipeline::any(specs, pipes) {
+        pipeline::reduce_top(&mut reduced, specs, pipes).map_err(pipeline::reduce_failure)?;
+    }
+    let mut out = String::from("{");
+    for (i, agg) in reduced.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        agg.render(typed_keys, &mut out);
+    }
+    out.push('}');
+    Ok(out)
 }
-
-/// Aggregation.TYPED_KEYS_DELIMITER
-const TYPED_KEYS_DELIMITER: &str = "#";
 
 /// InternalAggregations.reduce(List) over results that each hold the
 /// aggregations of `specs` in request order (the shard results at the top
@@ -2152,19 +2216,18 @@ const TYPED_KEYS_DELIMITER: &str = "#";
 /// several go through AggregatorsReducer's HashMap, sized by the first
 /// result's aggregation count and filled by computeIfAbsent for every
 /// aggregation of every result, and so come out in its iteration order.
-/// Each reduced aggregation rendered as `"name":{...}`.
-fn reduce_aggs(specs: &[AggSpec], lists: &[&[ShardAgg]], typed_keys: bool) -> Result<Vec<String>, DslError> {
-    reduce_aggs_in(specs, lists, lists.len() == 1, typed_keys)
+fn reduce_aggs(specs: &[AggSpec], lists: &[&[ShardAgg]]) -> Result<Vec<Reduced>, DslError> {
+    reduce_aggs_in(specs, lists, lists.len() == 1)
 }
 
 /// AggregatorsReducer over the results of one key's buckets, as a
 /// BucketReducer uses it: its HashMap's order even for one bucket.
-fn reduce_aggs_hashed(specs: &[AggSpec], lists: &[&[ShardAgg]], typed_keys: bool) -> Result<Vec<String>, DslError> {
-    reduce_aggs_in(specs, lists, false, typed_keys)
+fn reduce_aggs_hashed(specs: &[AggSpec], lists: &[&[ShardAgg]]) -> Result<Vec<Reduced>, DslError> {
+    reduce_aggs_in(specs, lists, false)
 }
 
 /// reduce_aggs, in request order or in the HashMap's.
-fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool, typed_keys: bool) -> Result<Vec<String>, DslError> {
+fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool) -> Result<Vec<Reduced>, DslError> {
     if specs.is_empty() {
         return Ok(Vec::new());
     }
@@ -2183,22 +2246,32 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool,
     for i in order {
         let spec = &specs[i];
         let aggs: Vec<&ShardAgg> = lists.iter().map(|l| &l[i]).collect();
-        // InternalAggregation.toXContent: `type#name` with typed_keys, the
-        // type being the reduced result's writeable name
-        let (ty, body) = match &spec.kind {
-            AggKind::Terms { size, order, opts } => reduce_terms(spec, *size, order, opts, &aggs, typed_keys)?,
-            AggKind::Histogram(_) => ("histogram", histogram::reduce_histogram(spec, &aggs, typed_keys)?),
-            AggKind::DateHistogram(_) => ("date_histogram", histogram::reduce_histogram(spec, &aggs, typed_keys)?),
-            geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => (geo.name(), geo::reduce(geo, &aggs, !request_order)),
-            AggKind::GeoGrid(g) => (g.name(), geogrid::reduce(spec, &aggs, typed_keys)?),
-            AggKind::Composite(c) => (composite::NAME, composite::reduce(spec, c, &aggs, typed_keys)?),
-            AggKind::WeightedAvg(_) => (weighted_avg::NAME, weighted_avg::reduce(&aggs)),
-            AggKind::Cardinality(_) => (cardinality::NAME, cardinality::reduce(&aggs)),
-            AggKind::Percentiles(p) => percentiles::reduce(p, &aggs)?,
-            metric => (metric_type(metric), reduce_metric(metric, &aggs)?),
-        };
-        let key = if typed_keys { format!("{ty}{TYPED_KEYS_DELIMITER}{}", spec.name) } else { spec.name.clone() };
-        parts.push(format!("{}:{}", string(&key), body));
+        // the type is the reduced result's writeable name, which
+        // InternalAggregation.toXContent shows with typed_keys
+        let name = &spec.name;
+        parts.push(match &spec.kind {
+            AggKind::Terms { size, order, opts } => reduce_terms(spec, *size, order, opts, &aggs)?,
+            AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::reduce_histogram(spec, &aggs)?,
+            geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => {
+                let class = if matches!(geo, AggKind::GeoCentroid) { "InternalGeoCentroid" } else { "InternalGeoBounds" };
+                Reduced::leaf(name, geo.name(), class, geo::reduce(geo, &aggs, !request_order), Prop::Other)
+            }
+            AggKind::GeoGrid(_) => geogrid::reduce(spec, &aggs)?,
+            AggKind::Composite(c) => composite::reduce(spec, c, &aggs)?,
+            AggKind::WeightedAvg(_) => {
+                let (json, value) = weighted_avg::reduce(&aggs);
+                Reduced::leaf(name, weighted_avg::NAME, "InternalWeightedAvg", json, Prop::Single(value))
+            }
+            AggKind::Cardinality(_) => {
+                let (json, value) = cardinality::reduce(&aggs);
+                Reduced::leaf(name, cardinality::NAME, "InternalCardinality", json, Prop::Single(value))
+            }
+            AggKind::Percentiles(p) => percentiles::reduce(name, p, &aggs)?,
+            metric => {
+                let (json, prop) = reduce_metric(metric, &aggs)?;
+                Reduced::leaf(name, metric_type(metric), metric_class(metric), json, prop)
+            }
+        });
     }
     Ok(parts)
 }
@@ -2231,8 +2304,7 @@ fn reduce_terms(
     order: &TermsOrder,
     opts: &TermsOpts,
     aggs: &[&ShardAgg],
-    typed_keys: bool,
-) -> Result<(&'static str, String), DslError> {
+) -> Result<Reduced, DslError> {
     fn terms(a: &ShardAgg) -> (&TermBuckets, u64, usize) {
         match a {
             ShardAgg::Terms { buckets, other, shard_size } => (buckets, *other, *shard_size),
@@ -2252,14 +2324,24 @@ fn reduce_terms(
     let Some(leader) = aggs.iter().position(|a| key_type(terms(a).0).is_some()) else {
         // UnmappedTerms everywhere: the first one is the result; its
         // getType is StringTerms' name (its writeable name is "umterms")
-        return Ok(("sterms", r#"{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[]}"#.into()));
+        return Ok(Reduced {
+            name: name.clone(),
+            ty: "sterms",
+            body: reduced::Body::Multi(reduced::Multi {
+                class: "UnmappedTerms",
+                head: r#""doc_count_error_upper_bound":0,"sum_other_doc_count":0,"#.into(),
+                keyed: false,
+                histogram: None,
+                buckets: Vec::new(),
+            }),
+        });
     };
     let lead = key_type(terms(aggs[leader]).0).expect("mapped");
     // the leader's type: StringTerms, LongTerms or DoubleTerms
-    let ty = match lead {
-        KeyType::Bytes(_) => "sterms",
-        KeyType::Long(_) => "lterms",
-        KeyType::Double => "dterms",
+    let (ty, class) = match lead {
+        KeyType::Bytes(_) => ("sterms", "StringTerms"),
+        KeyType::Long(_) => ("lterms", "LongTerms"),
+        KeyType::Double => ("dterms", "DoubleTerms"),
     };
     // the bucket lists of the shard results that lead or follow the
     // leader, each in key order: (key, doc count, sub-aggregations)
@@ -2349,35 +2431,47 @@ fn reduce_terms(
     let mut shown = Vec::with_capacity(buckets.len());
     for (k, (c, lists, bucket_error)) in &buckets {
         // the bucket's key, doc_count, then its aggregations
-        let mut s = match (k, lead) {
-            (Key::Bytes(b), KeyType::Bytes(f)) => format!(r#"{{"key":{},"doc_count":{c}"#, string(&f.format(b)?)),
-            (Key::Long(v), KeyType::Long(Format::Date(f))) => {
-                format!(r#"{{"key":{v},"key_as_string":{},"doc_count":{c}"#, string(&date_value_string(f, *v)?))
+        let (key_text, key, mut fields) = match (k, lead) {
+            (Key::Bytes(b), KeyType::Bytes(f)) => {
+                let text = f.format(b)?;
+                let fields = format!(r#""key":{},"doc_count":{c}"#, string(&text));
+                (text.clone(), BucketKey::Text(text), fields)
             }
-            (Key::Long(v), KeyType::Long(Format::Raw)) => format!(r#"{{"key":{v},"doc_count":{c}"#),
+            (Key::Long(v), KeyType::Long(Format::Date(f))) => {
+                let text = date_value_string(f, *v)?;
+                let fields = format!(r#""key":{v},"key_as_string":{},"doc_count":{c}"#, string(&text));
+                (text, BucketKey::Long(*v), fields)
+            }
+            (Key::Long(v), KeyType::Long(Format::Raw)) => (v.to_string(), BucketKey::Long(*v), format!(r#""key":{v},"doc_count":{c}"#)),
             (Key::Long(v), KeyType::Long(Format::Boolean)) => {
-                format!(r#"{{"key":{v},"key_as_string":"{}","doc_count":{c}"#, *v != 0)
+                let text = (*v != 0).to_string();
+                let fields = format!(r#""key":{v},"key_as_string":"{text}","doc_count":{c}"#);
+                (text, BucketKey::Long(*v), fields)
             }
             (Key::Long(bits), KeyType::Double) => {
-                format!(r#"{{"key":{},"doc_count":{c}"#, java_double(sortable_long_to_double(*bits)))
+                let v = sortable_long_to_double(*bits);
+                (java_double(v), BucketKey::Double(v), format!(r#""key":{},"doc_count":{c}"#, java_double(v)))
             }
             _ => unreachable!("keys of the leader's type"),
         };
         if opts.show_error {
             let e = if sum_error == -1 { -1 } else { bucket_error + sum_error };
-            s.push_str(&format!(r#","doc_count_error_upper_bound":{e}"#));
+            fields.push_str(&format!(r#","doc_count_error_upper_bound":{e}"#));
         }
-        for part in reduce_aggs(&spec.subs, lists, typed_keys)? {
-            s.push(',');
-            s.push_str(&part);
-        }
-        s.push('}');
-        shown.push(s);
+        let aggs = reduce_aggs(&spec.subs, lists)?;
+        shown.push(reduced::Bucket { key_text, key, doc_count: *c, fields, aggs });
     }
-    Ok((
+    Ok(Reduced {
+        name: name.clone(),
         ty,
-        format!(r#"{{"doc_count_error_upper_bound":{error},"sum_other_doc_count":{other},"buckets":[{}]}}"#, shown.join(",")),
-    ))
+        body: reduced::Body::Multi(reduced::Multi {
+            class,
+            head: format!(r#""doc_count_error_upper_bound":{error},"sum_other_doc_count":{other},"#),
+            keyed: false,
+            histogram: None,
+            buckets: shown,
+        }),
+    })
 }
 
 /// The writeable name of a metric aggregation's result (InternalMin and
@@ -2517,7 +2611,7 @@ fn extended_stats(
 
 /// The metric reducers (Min, Max, Sum, InternalAvg, InternalValueCount,
 /// InternalStats) and their rendering.
-fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError> {
+fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), DslError> {
     let metric = |a: &ShardAgg| match a {
         ShardAgg::Metric { format, mapped, count, min, max, sum, sum_of_squares } => {
             (*format, *mapped, *count, *min, *max, *sum, *sum_of_squares)
@@ -2562,7 +2656,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
         })
         .transpose()
     };
-    Ok(match kind {
+    let prop = metric_prop(kind, count, min, max, sum.value, sum_of_squares.value);
+    let json = match kind {
         AggKind::Min | AggKind::Max => {
             let v = some(if matches!(kind, AggKind::Min) { min } else { max });
             match v.map(as_string).transpose()?.flatten() {
@@ -2611,6 +2706,82 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
         | AggKind::WeightedAvg(_)
         | AggKind::Cardinality(_)
         | AggKind::Percentiles(_) => unreachable!(),
+    };
+    Ok((json, prop))
+}
+
+/// The class of a metric's result (for errors that name it)
+fn metric_class(kind: &AggKind) -> &'static str {
+    match kind {
+        AggKind::Min => "Min",
+        AggKind::Max => "Max",
+        AggKind::Sum => "Sum",
+        AggKind::Avg => "InternalAvg",
+        AggKind::ValueCount => "InternalValueCount",
+        AggKind::Stats => "InternalStats",
+        _ => "InternalExtendedStats",
+    }
+}
+
+/// What a buckets_path reads from a metric's result: value() of the
+/// single value ones (Min, Max, Sum, InternalAvg, InternalValueCount);
+/// value(String) of InternalStats and InternalExtendedStats.
+fn metric_prop(kind: &AggKind, count: u64, min: f64, max: f64, sum: f64, sum_of_squares: f64) -> Prop {
+    match kind {
+        AggKind::Min => Prop::Single(min),
+        AggKind::Max => Prop::Single(max),
+        AggKind::Sum => Prop::Single(sum),
+        AggKind::Avg => Prop::Single(sum / count as f64),
+        AggKind::ValueCount => Prop::Single(count as f64),
+        AggKind::Stats => Prop::Multi(stats_value_of(count, min, max, sum)),
+        AggKind::ExtendedStats { sigma } => Prop::Multi(extended_stats_value_of(count, min, max, sum, sum_of_squares, *sigma)),
+        _ => Prop::Other,
+    }
+}
+
+/// InternalStats.value(String): Metrics.valueOf, which fails on any
+/// other name
+pub(crate) fn stats_value_of(count: u64, min: f64, max: f64, sum: f64) -> reduced::ValueOf {
+    Arc::new(move |name: &str| stats_value(count, min, max, sum, name))
+}
+
+fn stats_value(count: u64, min: f64, max: f64, sum: f64, name: &str) -> Result<f64, reduced::ValueError> {
+    Ok(match name {
+        "count" => count as f64,
+        "sum" => sum,
+        "min" => min,
+        "max" => max,
+        "avg" => sum / count as f64,
+        _ => {
+            return Err(reduced::ValueError::Other(DslError {
+                kind: "illegal_argument_exception",
+                ..parsing(format!("No enum constant org.elasticsearch.search.aggregations.metrics.InternalStats.Metrics.{name}"))
+            }))
+        }
+    })
+}
+
+/// InternalExtendedStats.value(String): its own names, then
+/// InternalStats'
+pub(crate) fn extended_stats_value_of(count: u64, min: f64, max: f64, sum: f64, sum_of_squares: f64, sigma: f64) -> reduced::ValueOf {
+    Arc::new(move |name: &str| {
+        let n = count as f64;
+        let floor = |v: f64| if v < 0.0 { 0.0 } else { v };
+        let population = floor((sum_of_squares - ((sum * sum) / n)) / n);
+        let sampling = floor((sum_of_squares - ((sum * sum) / n)) / (n - 1.0));
+        let avg = sum / n;
+        Ok(match name {
+            "sum_of_squares" => sum_of_squares,
+            "variance" | "variance_population" => population,
+            "variance_sampling" => sampling,
+            "std_deviation" | "std_deviation_population" => population.sqrt(),
+            "std_deviation_sampling" => sampling.sqrt(),
+            "std_upper" | "std_upper_population" => avg + population.sqrt() * sigma,
+            "std_lower" | "std_lower_population" => avg - population.sqrt() * sigma,
+            "std_upper_sampling" => avg + sampling.sqrt() * sigma,
+            "std_lower_sampling" => avg - sampling.sqrt() * sigma,
+            _ => return stats_value(count, min, max, sum, name),
+        })
     })
 }
 
@@ -2721,7 +2892,7 @@ mod tests {
     }
 
     fn spec(name: &str, kind: AggKind) -> AggSpec {
-        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new() }
+        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new(), pipes: Vec::new() }
     }
 
     #[test]
@@ -2759,7 +2930,7 @@ mod tests {
         let specs = [spec("t", AggKind::Terms { size: 2, order: TermsOrder::default(), opts: TermsOpts::default() })];
         let shard = vec![long_terms(&[(7, 2), (3, 5), (9, 5), (1, 1)], 2)];
         assert_eq!(
-            reduce(&specs, &[shard], false).unwrap(),
+            reduce(&specs, &[], &[shard], false).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":3,"buckets":[{"key":3,"doc_count":5},{"key":9,"doc_count":5}]}}"#
         );
     }
@@ -2812,7 +2983,7 @@ mod tests {
         let key_desc = TermsOrder(vec![(OrderBy::Key, false)]);
         let specs = [spec("t", AggKind::Terms { size: 2, order: key_desc.clone(), opts: TermsOpts::default() })];
         assert_eq!(
-            reduce(&specs, &[vec![terms(&data, &key_desc, 2)], vec![terms(&[(9, 1), (7, 4)], &key_desc, 2)]], false).unwrap(),
+            reduce(&specs, &[], &[vec![terms(&data, &key_desc, 2)], vec![terms(&[(9, 1), (7, 4)], &key_desc, 2)]], false).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":5,"buckets":[{"key":9,"doc_count":3},{"key":7,"doc_count":4}]}}"#
         );
         // by count ascending a full shard queue leaves the error unbounded
@@ -2820,7 +2991,7 @@ mod tests {
         let specs = [spec("t", AggKind::Terms { size: 1, order: count_asc.clone(), opts: TermsOpts::default() })];
         let many: Vec<(i64, u64)> = (0..12).map(|i| (i, 1 + i as u64 % 3)).collect();
         assert_eq!(
-            reduce(&specs, &[vec![terms(&many, &count_asc, 1)]], false).unwrap(),
+            reduce(&specs, &[], &[vec![terms(&many, &count_asc, 1)]], false).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":-1,"sum_other_doc_count":23,"buckets":[{"key":0,"doc_count":1}]}}"#
         );
     }
@@ -2833,7 +3004,7 @@ mod tests {
         let buckets = vec![(vec![0xF0, 0, 0, 0], 2), (vec![0x10, 0, 0, 0], 2)];
         let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::RoutingHash, plain(buckets)), other: 0, shard_size: 25 }];
         assert_eq!(
-            reduce(&specs, &[shard], false).unwrap(),
+            reduce(&specs, &[], &[shard], false).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"EAAAAA","doc_count":2},{"key":"8AAAAA","doc_count":2}]}}"#
         );
         // a _tsid whose first byte is 0 reads as an empty dimension map
@@ -2851,7 +3022,7 @@ mod tests {
         // its other (2), and its error is its smallest kept count, 2; the
         // merged top is key 0, and other = 2 + 10 * 2 (keys 1..=10) + 4 + 1
         assert_eq!(
-            reduce(&specs, &shards, false).unwrap(),
+            reduce(&specs, &[], &shards, false).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":2,"sum_other_doc_count":27,"buckets":[{"key":0,"doc_count":9}]}}"#
         );
         // an unmapped first shard does not lead; a mapped one later does
@@ -2860,12 +3031,12 @@ mod tests {
             vec![long_terms(&[(5, 4)], 1)],
         ];
         assert_eq!(
-            reduce(&specs, &shards, false).unwrap(),
+            reduce(&specs, &[], &shards, false).unwrap(),
             r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":5,"doc_count":4}]}}"#
         );
         let bytes = ShardAgg::Terms { buckets: TermBuckets::Bytes(KeyFormat::Raw, plain(vec![(b"a".to_vec(), 1)])), other: 0, shard_size: 11 };
         let shards = vec![vec![bytes], vec![long_terms(&[(5, 4)], 1)]];
-        assert_eq!(reduce(&specs, &shards, false).unwrap_err().kind, "unsupported_query_exception");
+        assert_eq!(reduce(&specs, &[], &shards, false).unwrap_err().kind, "unsupported_query_exception");
     }
 
     #[test]
@@ -2873,13 +3044,13 @@ mod tests {
         let specs = [spec("m", AggKind::Min)];
         // an unmapped min cannot lead: the mapped date result gives the format
         let shards = vec![vec![metric(Format::Raw, false, &[])], vec![metric(Format::Date(es_data::date::default_formatter()), true, &[0.0])]];
-        assert_eq!(reduce(&specs, &shards, false).unwrap(), r#"{"m":{"value":0.0,"value_as_string":"1970-01-01T00:00:00.000Z"}}"#);
+        assert_eq!(reduce(&specs, &[], &shards, false).unwrap(), r#"{"m":{"value":0.0,"value_as_string":"1970-01-01T00:00:00.000Z"}}"#);
         // a sum is led by the first result, whatever its mapping
         let specs = [spec("s", AggKind::Sum)];
-        assert_eq!(reduce(&specs, &shards, false).unwrap(), r#"{"s":{"value":0.0}}"#);
+        assert_eq!(reduce(&specs, &[], &shards, false).unwrap(), r#"{"s":{"value":0.0}}"#);
         let specs = [spec("a", AggKind::Avg)];
         let shards = vec![vec![metric(Format::Raw, true, &[1.0, 2.0])], vec![metric(Format::Raw, true, &[6.0])]];
-        assert_eq!(reduce(&specs, &shards, false).unwrap(), r#"{"a":{"value":3.0}}"#);
+        assert_eq!(reduce(&specs, &[], &shards, false).unwrap(), r#"{"a":{"value":3.0}}"#);
     }
 
     #[test]
@@ -2887,11 +3058,11 @@ mod tests {
         let specs = [spec("zz", AggKind::ValueCount), spec("a", AggKind::ValueCount), spec("m", AggKind::ValueCount)];
         let one = || vec![metric(Format::Raw, true, &[1.0]), metric(Format::Raw, true, &[1.0]), metric(Format::Raw, true, &[1.0])];
         // a single result keeps the request order
-        assert_eq!(reduce(&specs, &[one()], false).unwrap(), r#"{"zz":{"value":1},"a":{"value":1},"m":{"value":1}}"#);
+        assert_eq!(reduce(&specs, &[], &[one()], false).unwrap(), r#"{"zz":{"value":1},"a":{"value":1},"m":{"value":1}}"#);
         // HashMap(3): 4 buckets; "zz" (3904) in 0, "a" (97) and "m" (109)
         // in 1, the later one first (computeIfAbsent prepends)
         assert_eq!(
-            reduce(&specs, &[one(), one()], false).unwrap(),
+            reduce(&specs, &[], &[one(), one()], false).unwrap(),
             r#"{"zz":{"value":2},"m":{"value":2},"a":{"value":2}}"#
         );
         // HashMap(7): 8 buckets hold a,q,i,y in 1 and e,u,m in 5; the second
@@ -2899,7 +3070,7 @@ mod tests {
         let names = ["a", "q", "i", "y", "e", "u", "m"];
         let specs: Vec<AggSpec> = names.iter().map(|n| spec(n, AggKind::ValueCount)).collect();
         let seven = || names.iter().map(|_| metric(Format::Raw, true, &[1.0])).collect::<Vec<_>>();
-        let keys: Vec<String> = serde_json::from_str::<serde_json::Map<String, Value>>(&reduce(&specs, &[seven(), seven()], false).unwrap())
+        let keys: Vec<String> = serde_json::from_str::<serde_json::Map<String, Value>>(&reduce(&specs, &[], &[seven(), seven()], false).unwrap())
             .unwrap()
             .keys()
             .cloned()
@@ -2909,7 +3080,7 @@ mod tests {
         let two = || vec![metric(Format::Raw, true, &[1.0]), metric(Format::Raw, true, &[1.0])];
         // HashMap(2): 2 buckets, grown to 4 by the second result's first
         // call (size 2 exceeds the threshold 1): "m" (109) in 1, "b" (98) in 2
-        assert_eq!(reduce(&specs, &[two(), two()], false).unwrap(), r#"{"m":{"value":2},"b":{"value":2}}"#);
+        assert_eq!(reduce(&specs, &[], &[two(), two()], false).unwrap(), r#"{"m":{"value":2},"b":{"value":2}}"#);
     }
 
     #[test]
@@ -2919,7 +3090,7 @@ mod tests {
             let e = parse_aggs(&v).err().expect("an error");
             (e.kind, e.reason)
         };
-        let specs = parse_aggs(&json!({"t": {"terms": {"field": "k"}, "aggs": {"m": {"max": {"field": "n"}}}}})).unwrap();
+        let specs = parse_aggs(&json!({"t": {"terms": {"field": "k"}, "aggs": {"m": {"max": {"field": "n"}}}}})).unwrap().aggs;
         assert_eq!((specs[0].subs.len(), specs[0].subs[0].name.as_str()), (1, "m"));
         let p = "parsing_exception";
         assert_eq!(reason(json!({"t": {"terms": {"field": "k"}, "aggs": {}, "aggregations": {}}})), (p, "Found two sub aggregation definitions under [t]".into()));
@@ -2960,7 +3131,7 @@ mod tests {
         // (zz in bucket 0 of 2, then a); key 2 on one shard keeps its order
         let shards = [shard(vec![bucket(1, 1, &[3.0]), bucket(2, 1, &[-0.0])]), shard(vec![bucket(1, 2, &[5.0, 1.0])])];
         assert_eq!(
-            reduce(std::slice::from_ref(&terms), &shards, false).unwrap(),
+            reduce(std::slice::from_ref(&terms), &[], &shards, false).unwrap(),
             concat!(
                 r#"{"t":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":["#,
                 r#"{"key":1,"doc_count":3,"zz":{"value":5.0},"a":{"value":9.0}},"#,
@@ -2973,7 +3144,7 @@ mod tests {
         let keys = plain(vec![(double_to_sortable_long(-1.5), 1), (double_to_sortable_long(0.25), 2)]);
         let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Double(keys), other: 0, shard_size: 10 }];
         assert_eq!(
-            reduce(&[t2], &[shard], false).unwrap(),
+            reduce(&[t2], &[], &[shard], false).unwrap(),
             r#"{"d":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":-1.5,"doc_count":1},{"key":0.25,"doc_count":2}]}}"#
         );
         assert!(double_to_sortable_long(-0.0) < double_to_sortable_long(0.0));
