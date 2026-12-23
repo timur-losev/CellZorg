@@ -133,6 +133,10 @@ pub type KnnResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<crate::ve
 /// field's format reads through a Lucene104ScalarQuantizedVectorsReader and
 /// the segment holds a vector of it.
 pub type CentroidResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<Vec<f32>>, BoxErr>;
+/// The HNSW graph a field's vectors reader hands a merge
+/// (HnswGraphProvider.getGraph): None when the field's format is not an
+/// HNSW one or the segment holds no graph of it.
+pub type GraphResolver = fn(&SegmentHandle, &FieldInfo) -> Result<Option<crate::hnsw::ReadHnswGraph>, BoxErr>;
 
 /// A field's doc values as read by a doc-values format other than Lucene90,
 /// one entry per document of the segment.
@@ -214,6 +218,7 @@ pub struct SegmentHandle {
     postings_resolver: Option<PostingsResolver>,
     knn_resolver: Option<KnnResolver>,
     centroid_resolver: Option<CentroidResolver>,
+    graph_resolver: Option<GraphResolver>,
     dv_resolver: Option<DocValuesResolver>,
 }
 
@@ -270,6 +275,7 @@ impl SegmentHandle {
             postings_resolver: None,
             knn_resolver: None,
             centroid_resolver: None,
+            graph_resolver: None,
             dv_resolver: DV_RESOLVER.get().copied(),
         })
     }
@@ -549,6 +555,10 @@ impl SegmentHandle {
         self.centroid_resolver = Some(resolver);
     }
 
+    pub fn set_graph_resolver(&mut self, resolver: GraphResolver) {
+        self.graph_resolver = Some(resolver);
+    }
+
     pub fn set_dv_resolver(&mut self, resolver: DocValuesResolver) {
         self.dv_resolver = Some(resolver);
     }
@@ -586,6 +596,12 @@ impl SegmentHandle {
     /// CentroidResolver); None without a resolver.
     pub fn merge_centroid(&self, info: &FieldInfo) -> Result<Option<Vec<f32>>, BoxErr> {
         Ok(self.centroid_resolver.map(|r| r(self, info)).transpose()?.flatten())
+    }
+
+    /// The HNSW graph of a vector field (see GraphResolver); None without
+    /// a resolver.
+    pub fn knn_graph(&self, info: &FieldInfo) -> Result<Option<crate::hnsw::ReadHnswGraph>, BoxErr> {
+        Ok(self.graph_resolver.map(|r| r(self, info)).transpose()?.flatten())
     }
 
     /// The raw vectors of a field that indexes vectors, read by its format.

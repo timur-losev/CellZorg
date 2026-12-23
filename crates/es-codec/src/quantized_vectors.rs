@@ -14,7 +14,7 @@
 // PACKED_NIBBLE. ES94HnswScalarQuantizedVectorsFormat (int8_hnsw,
 // int4_hnsw) puts Lucene's HNSW index over that format; a field below the
 // graph threshold gets no graph, and a flush builds the graph above it over
-// the raw vectors, as for ES93HnswVectorsFormat (hnsw_vectors::flush_graph).
+// the raw vectors, as for ES93HnswVectorsFormat (hnsw_vectors::field_graph).
 
 use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::hnsw::{self, GraphlessField};
@@ -123,7 +123,7 @@ pub fn build_hnsw_sq_format_files(
         count: field.vectors.len() as i32,
         m: params.m,
     };
-    let graph = crate::hnsw_vectors::flush_graph(field, raw_format, params);
+    let graph = crate::hnsw_vectors::field_graph(field, raw_format, params);
     let (vem, vex) = hnsw::build_hnsw(seg_id, suffix, std::slice::from_ref(&entry), &mut [graph]);
     files.push((hnsw::META_EXTENSION, vem));
     files.push((hnsw::VECTOR_INDEX_EXTENSION, vex));
@@ -144,7 +144,7 @@ mod tests {
         let vectors = vec![(0, le(&[0.5, -1.0, 2.0, 0.0])), (1, le(&[1.5, 0.25, -0.5, 3.0]))];
         let field = FlatVectorField { number: 4, encoding: ENCODING_FLOAT32, similarity: 3, dims: 4, vectors: &vectors };
         let suffix = "ES94HnswScalarQuantizedVectorsFormat_0";
-        let params = crate::hnsw_vectors::HnswGraphParams { m: 16, beam_width: 100, threshold: 150, unsorted_ords: None };
+        let params = crate::hnsw_vectors::HnswGraphParams { m: 16, beam_width: 100, threshold: 150, unsorted_ords: None, merge_readers: None };
         let files = build_hnsw_sq_format_files(&id, suffix, &field, RAW_FLOAT_BYTE_FORMAT, 4, true, false, &params, 2, None).unwrap();
         let names: Vec<&str> = files.iter().map(|(e, _)| *e).collect();
         assert_eq!(names, ["vemf", "vec", "vfi", "vemq", "veq", "vem", "vex"]);

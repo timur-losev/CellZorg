@@ -2,11 +2,12 @@
 # Method: original (test oracle)
 #
 # HNSW graph oracle: indexes the same dense vectors into a reference node and
-# a target node, then
-#   1. compares the vector files each flush wrote (the graph's .vem and .vex,
-#      the flat, quantized and binarized files under them, also inside
-#      compound files) byte for byte, after zeroing the segment id of the
-#      index header and dropping the footer checksum;
+# a target node (optionally deleting some and force-merging the segments into
+# one), then
+#   1. compares the vector files of the shard's live segments (the graph's
+#      .vem and .vex, the flat, quantized and binarized files under them,
+#      also inside compound files) byte for byte, after zeroing the segment
+#      id of the index header and dropping the footer checksum;
 #   2. compares 96 knn searches per case (6 query vectors, 4 k/num_candidates
 #      pairs, 4 filters) hit for hit, ids and scores, and counts how many of
 #      the reference's unfiltered results differ from the exact top k (so a
@@ -33,8 +34,11 @@ import urllib.error
 import urllib.request
 
 # name: (element_type, dims, similarity, documents, index_options, segments[,
-# index settings])
+# index settings[, after]]); after: {"delete": [(segment, modulo), ...]} deletes
+# the documents of a segment whose number is a multiple of modulo, "merge":
+# force-merges the shard into one segment
 SORTED = {"index.sort.field": "rank", "index.sort.order": "desc"}
+MERGE = {"merge": True}
 CASES = {
     "f37-l2": ("float", 37, "l2_norm", 1100, {"type": "hnsw", "m": 16, "ef_construction": 100}, 1),
     "f64-dot": ("float", 64, "dot_product", 1100, {"type": "hnsw", "m": 8, "ef_construction": 50}, 1),
@@ -61,6 +65,24 @@ CASES = {
     "sorted-f": ("float", 24, "l2_norm", 1100, {"type": "hnsw", "m": 8, "ef_construction": 32}, 1, SORTED),
     "sorted-b-twoseg": ("byte", 16, "cosine", 2400, {"type": "hnsw", "m": 6, "ef_construction": 20}, 2, SORTED),
     "sorted-q4": ("float", 32, "l2_norm", 1100, {"type": "int4_hnsw", "m": 8, "ef_construction": 40}, 1, SORTED),
+    # merges: the largest graph copied, the others joined
+    "merge-f3": ("float", 24, "l2_norm", 3000, {"type": "hnsw", "m": 8, "ef_construction": 32}, 3, {}, MERGE),
+    "merge-fdot2": ("float", 32, "dot_product", 2200, {"type": "hnsw", "m": 6, "ef_construction": 24}, 2, {}, MERGE),
+    "merge-fmip3": ("float", 13, "max_inner_product", 2700, {"type": "hnsw", "m": 10, "ef_construction": 40}, 3, {}, MERGE),
+    "merge-fcos2": ("float", 20, "cosine", 2200, {"type": "hnsw", "m": 8, "ef_construction": 30}, 2, {}, MERGE),
+    "merge-b3": ("byte", 20, "cosine", 3000, {"type": "hnsw", "m": 8, "ef_construction": 30}, 3, {}, MERGE),
+    "merge-bl2": ("byte", 33, "l2_norm", 2200, {"type": "hnsw", "m": 6, "ef_construction": 20}, 2, {}, MERGE),
+    "merge-bdot": ("byte", 16, "dot_product", 2200, None, 2, {}, MERGE),
+    "merge-bit": ("bit", 64, "l2_norm", 2200, {"type": "hnsw", "m": 8, "ef_construction": 40}, 2, {}, MERGE),
+    # segments too small for a graph: the merged graph is built from scratch
+    "merge-small": ("float", 16, "l2_norm", 600, {"type": "hnsw", "m": 8, "ef_construction": 32}, 6, {}, MERGE),
+    # deletions in a smaller segment: its live vectors are inserted last
+    "merge-del-small": ("float", 24, "l2_norm", 2500, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, {},
+                        {"merge": True, "delete": [(1, 3)]}),
+    # deletions in the largest segment: its graph is repaired, whose
+    # rebalancing draws from an unseeded random in Lucene (D-0079)
+    "merge-del-largest": ("float", 24, "l2_norm", 2500, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, {},
+                          {"merge": True, "delete": [(0, 4)]}),
 }
 
 
@@ -127,14 +149,17 @@ VECTOR_FILES = (".vem", ".vex", ".vemf", ".vec", ".vfi", ".vemq", ".veq", ".vemb
 def graph_files(base, data_path, index):
     _, settings = req(base, "GET", "/" + index + "/_settings")
     uuid = settings[index]["settings"]["index"]["uuid"]
+    _, segments = req(base, "GET", "/" + index + "/_segments")
+    live = set(segments["indices"][index]["shards"]["0"][0]["segments"])
     d = data_path + "/indices/" + uuid + "/0/index"
     files = {}
     for cfe in glob.glob(d + "/*.cfe"):
         seg = os.path.basename(cfe)[:-4]
-        for name, data in compound_entries(cfe, cfe[:-4] + ".cfs").items():
-            files[seg + name] = data
+        if seg in live:
+            for name, data in compound_entries(cfe, cfe[:-4] + ".cfs").items():
+                files[seg + name] = data
     for f in os.listdir(d):
-        if f.endswith(VECTOR_FILES):
+        if f.endswith(VECTOR_FILES) and f.split(".")[0].split("_")[1] in {s[1:] for s in live}:
             files[f] = open(d + "/" + f, "rb").read()
     return {k: v for k, v in files.items() if k.endswith(VECTOR_FILES)}
 
@@ -175,10 +200,28 @@ def setup(base, index, case):
         assert st == 200 and not r["errors"], (base, str(r)[:500])
         st, r = req(base, "POST", "/" + index + "/_flush")
         assert st == 200, (base, r)
+    after = CASES[case][7] if len(CASES[case]) > 7 else {}
+    deleted = 0
+    if after.get("delete"):
+        lines = []
+        for part, modulo in after["delete"]:
+            for i in range(part * per, min(n, (part + 1) * per)):
+                if i % modulo == 0:
+                    lines.append(json.dumps({"delete": {"_id": str(i)}}))
+                    deleted += 1
+        st, r = req(base, "POST", "/" + index + "/_bulk", "\n".join(lines) + "\n", ndjson=True)
+        assert st == 200 and not r["errors"], (base, str(r)[:500])
+        st, r = req(base, "POST", "/" + index + "/_flush")
+        assert st == 200, (base, r)
+    if after.get("merge"):
+        st, r = req(base, "POST", "/" + index + "/_forcemerge?max_num_segments=1")
+        assert st == 200, (base, r)
+        st, r = req(base, "POST", "/" + index + "/_flush")
+        assert st == 200, (base, r)
     st, r = req(base, "POST", "/" + index + "/_refresh")
     assert st == 200, (base, r)
     _, r = req(base, "GET", "/" + index + "/_count")
-    assert r["count"] == n, (base, r)
+    assert r["count"] == n - deleted, (base, r)
 
 
 def compare_files(ref, ref_data, target, target_data, index):

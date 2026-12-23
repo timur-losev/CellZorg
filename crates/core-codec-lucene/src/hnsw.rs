@@ -167,6 +167,35 @@ pub struct ReadHnswGraph {
 }
 
 impl ReadHnswGraph {
+    /// The graph a segment would hold for `graph` (its neighbors sorted).
+    #[cfg(test)]
+    pub(crate) fn from_graph(graph: &crate::hnsw_graph::OnHeapHnswGraph) -> Self {
+        let num_levels = graph.num_levels();
+        let nodes_by_level: Vec<Vec<i32>> = (0..num_levels).map(|l| graph.nodes_on_level(l)).collect();
+        let neighbors = nodes_by_level
+            .iter()
+            .enumerate()
+            .map(|(level, nodes)| {
+                nodes
+                    .iter()
+                    .map(|&n| {
+                        let mut ns = graph.neighbors(level, n).nodes().to_vec();
+                        ns.sort_unstable();
+                        ns.dedup();
+                        ns
+                    })
+                    .collect()
+            })
+            .collect();
+        ReadHnswGraph {
+            size: graph.size(),
+            m: graph.max_conn(),
+            entry_node: graph.entry_node(),
+            nodes_by_level: nodes_by_level.into_iter().enumerate().map(|(l, n)| if l == 0 { Vec::new() } else { n }).collect(),
+            neighbors,
+        }
+    }
+
     /// getNodesOnLevel
     pub fn nodes_on_level(&self, level: usize) -> Vec<i32> {
         if level == 0 {

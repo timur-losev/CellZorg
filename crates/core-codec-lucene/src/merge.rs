@@ -792,6 +792,12 @@ fn merge_field(
                         fd.vectors.push((map[*d as usize], vectors.data[ord * width..(ord + 1) * width].to_vec()));
                     }
                 }
+                // Lucene99HnswVectorsWriter.buildAndWriteGraph: every reader
+                // with vectors of the field is offered to the graph merger
+                fd.graph_merge.get_or_insert_with(Vec::new).push(crate::hnsw_merge::GraphMergeReader {
+                    graph: input.seg.knn_graph(&info)?,
+                    new_docs: vectors.docs.iter().map(|&d| map[d as usize]).collect(),
+                });
             }
         }
     }

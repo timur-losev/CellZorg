@@ -38,7 +38,7 @@
 // metadata and .veb data. ES93HnswBinaryQuantizedVectorsFormat puts
 // Lucene's HNSW index over it; a field below the graph threshold (300 by
 // default) gets no graph, and a flush builds the graph above it over the
-// raw vectors (hnsw_vectors::flush_graph).
+// raw vectors (hnsw_vectors::field_graph).
 //
 // A query is quantized to 4 bits against the same centroid and laid out
 // as four bit planes; a vector's score is the bit planes' popcounts with
@@ -296,7 +296,7 @@ pub fn build_hnsw_bq_format_files(
         count: field.vectors.len() as i32,
         m: params.m,
     };
-    let graph = crate::hnsw_vectors::flush_graph(field, raw_format, params);
+    let graph = crate::hnsw_vectors::field_graph(field, raw_format, params);
     let (vem, vex) = hnsw::build_hnsw(seg_id, suffix, std::slice::from_ref(&entry), &mut [graph]);
     files.push((hnsw::META_EXTENSION, vem));
     files.push((hnsw::VECTOR_INDEX_EXTENSION, vex));

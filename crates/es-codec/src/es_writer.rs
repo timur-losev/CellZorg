@@ -260,10 +260,12 @@ fn sorted_flush_centroid(field: &FlatVectorField, unsorted_ords: Option<&[i32]>)
         .map(|new_to_old| crate::bbq_vectors::insertion_order_centroid(field, new_to_old))
 }
 
-/// The merged segments this codec does not write yet: vector fields that
-/// would need an HNSW graph (no graph is built here), and scalar-quantized
-/// fields (their merge may carry the inputs' quantiles over instead of
-/// computing them anew; not ported yet).
+/// The merged segments this codec does not write yet: vector fields of
+/// the quantized HNSW formats, and of bfloat16 vectors, that would need an
+/// HNSW graph (a merge scores their graph with the quantized vectors'
+/// merge scorers, not ported yet; the generic HNSW format's float, byte and
+/// bit vectors get their graph), and a synthetic _id whose bloom filters
+/// cannot be folded.
 pub fn check_merged_segment(merged: &MergedSegment, options: CodecOptions) -> Result<(), String> {
     // a synthetic _id: its bloom filters merge by folding
     // (ES94BloomFilterDocValuesFormat.Writer.merge, mergeOptimized) when
@@ -281,14 +283,19 @@ pub fn check_merged_segment(merged: &MergedSegment, options: CodecOptions) -> Re
     }
     for f in &merged.segment.fields {
         let Some(schema) = &f.vector else { continue };
-        let threshold = schema.format_options.iter().find(|(k, _)| k == "graph_threshold");
-        if let Some((_, t)) = threshold {
+        let option = |key: &str| schema.format_options.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        if let Some(t) = option("graph_threshold") {
             let t: i32 = t.parse().map_err(|_| format!("graph threshold [{t}] of field [{}]", f.name))?;
             let count = f.vectors.len() as i32;
-            if core_codec_lucene::hnsw::should_create_graph(t, count) {
+            let raw = option("raw_format").unwrap_or(flat_vectors::RAW_FLOAT_BYTE_FORMAT);
+            let generic = schema.format == hnsw_vectors::HNSW_FORMAT_NAME
+                && (raw == flat_vectors::RAW_FLOAT_BYTE_FORMAT || raw == flat_vectors::RAW_BIT_FORMAT);
+            if count > 0 && core_codec_lucene::hnsw::should_create_graph(t, count) && !generic {
                 return Err(format!(
-                    "a merged segment of {count} vectors of dense_vector field [{}] needs an HNSW graph, which is not supported yet",
-                    f.name
+                    "a merged segment of {count} vectors of dense_vector field [{}] needs an HNSW graph of its {} vectors, \
+                     which is not supported yet",
+                    f.name,
+                    if schema.format == hnsw_vectors::HNSW_FORMAT_NAME { "bfloat16" } else { "quantized" }
                 ));
             }
         }
@@ -590,22 +597,24 @@ fn write_segment(
         };
         let raw = option("raw_format").unwrap_or(flat_vectors::RAW_FLOAT_BYTE_FORMAT);
         let on_disk_merge = option("on_disk_merge") == Some("true");
-        // the HNSW formats' parameters (a merged segment needing a graph
-        // was refused by check_merged_segment)
-        let graph_params = || hnsw_vectors::HnswGraphParams {
+        // the HNSW formats' parameters; `merging`: a merge that builds its
+        // graph from the merged segments' graphs (the quantized formats'
+        // merges needing a graph were refused by check_merged_segment)
+        let graph_params = |merging: bool| hnsw_vectors::HnswGraphParams {
             m: option("m").and_then(|v| v.parse().ok()).expect("an HNSW field carries its maxConn"),
             beam_width: option("beam_width").and_then(|v| v.parse().ok()).expect("an HNSW field carries its beam width"),
             threshold: option("graph_threshold")
                 .and_then(|v| v.parse().ok())
                 .expect("an HNSW field carries its graph threshold"),
             unsorted_ords: f.vector_unsorted_ords.as_deref(),
+            merge_readers: merging.then(|| f.graph_merge.as_deref().unwrap_or(&[])),
         };
         let format_files = match schema.format.as_str() {
             flat_vectors::FLAT_FORMAT_NAME => {
                 flat_vectors::build_flat_format_files(seg_id, &suffix, &field, raw, false, on_disk_merge, max_doc)
             }
             hnsw_vectors::HNSW_FORMAT_NAME => {
-                hnsw_vectors::build_hnsw_format_files(seg_id, &suffix, &field, raw, on_disk_merge, &graph_params(), max_doc)
+                hnsw_vectors::build_hnsw_format_files(seg_id, &suffix, &field, raw, on_disk_merge, &graph_params(merge.is_some()), max_doc)
             }
             quantized_vectors::SQ_FORMAT_NAME | quantized_vectors::HNSW_SQ_FORMAT_NAME => {
                 let bits = option("bits").and_then(|v| v.parse().ok()).expect("a quantized field carries its bit count");
@@ -623,7 +632,7 @@ fn write_segment(
                     )
                 } else {
                     quantized_vectors::build_hnsw_sq_format_files(
-                        seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, &graph_params(), max_doc, centroid,
+                        seg_id, &suffix, &field, raw, bits, direct_io, on_disk_merge, &graph_params(false), max_doc, centroid,
                     )
                 };
                 // the mapping admits only float vectors under the dot
@@ -644,7 +653,7 @@ fn write_segment(
                     )
                 } else {
                     crate::bbq_vectors::build_hnsw_bq_format_files(
-                        seg_id, &suffix, &field, raw, direct_io, on_disk_merge, &graph_params(), max_doc, centroid,
+                        seg_id, &suffix, &field, raw, direct_io, on_disk_merge, &graph_params(false), max_doc, centroid,
                     )
                 };
                 // the mapping admits only float vectors under the dot

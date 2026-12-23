@@ -90,6 +90,7 @@ pub mod unicode_util;
 pub mod vectors;
 pub mod hnsw;
 pub mod hnsw_graph;
+pub mod hnsw_merge;
 pub mod java_math;
 pub mod knn;
 pub mod lat_lon_query;

@@ -25,16 +25,21 @@
 // ES93HnswBinaryQuantizedVectorsFormat); bit vectors score by Hamming
 // similarity. A flush with an index sort builds the graph in the order the
 // vectors were added and renumbers it into the sorted ordinals
-// (Lucene99HnswVectorsWriter.writeSortingField). A merged segment that
-// needs a graph is refused before it is written (es_writer).
+// (Lucene99HnswVectorsWriter.writeSortingField). A merged segment builds
+// its graph from the merged segments' graphs (Lucene99HnswVectorsWriter
+// mergeOneField, core_codec_lucene::hnsw_merge) with the scores of the
+// merged vectors read back (hnsw_scorer::MergeGraphScorer); the quantized
+// and bfloat16 formats' merges that need a graph are refused before they
+// are written (es_writer).
 
 use core_codec_lucene::codec_util::ID_LENGTH;
 use core_codec_lucene::hnsw::{build_hnsw, should_create_graph, GraphlessField, META_EXTENSION, VECTOR_INDEX_EXTENSION};
 use core_codec_lucene::hnsw_graph::{HnswGraphBuilder, OnHeapHnswGraph, DEFAULT_RAND_SEED};
+use core_codec_lucene::hnsw_merge::{merge_graph, GraphMergeReader};
 use core_codec_lucene::vectors::FlatVectorField;
 
 use crate::flat_vectors::{build_flat_format_files, RAW_BIT_FORMAT};
-use crate::hnsw_scorer::FlushGraphScorer;
+use crate::hnsw_scorer::{FlushGraphScorer, MergeGraphScorer};
 
 /// ES93HnswVectorsFormat.NAME: the PerFieldKnnVectorsFormat name.
 pub const HNSW_FORMAT_NAME: &str = "ES93HnswVectorsFormat";
@@ -55,19 +60,45 @@ pub fn resolve_threshold(threshold: i32, default_threshold: i32) -> i32 {
 
 /// A field's HNSW parameters as its format holds them, and, for a flush
 /// with an index sort, its vectors' ordinals before the sort by their
-/// ordinals after it.
+/// ordinals after it; for a merge, the merged segments holding its
+/// vectors.
 pub struct HnswGraphParams<'a> {
     pub m: i32,
     pub beam_width: i32,
     pub threshold: i32,
     pub unsorted_ords: Option<&'a [i32]>,
+    pub merge_readers: Option<&'a [GraphMergeReader]>,
 }
 
-/// Lucene99HnswVectorsWriter.FieldWriter.getGraph for a flushed segment:
-/// none below the graph threshold.
-pub fn flush_graph(field: &FlatVectorField, raw_format: &str, params: &HnswGraphParams) -> Option<OnHeapHnswGraph> {
-    should_create_graph(params.threshold, field.vectors.len() as i32)
+/// The field's graph in the segment being written, none below the graph
+/// threshold: Lucene99HnswVectorsWriter.FieldWriter.getGraph for a flush,
+/// mergeOneField's buildAndWriteGraph for a merge.
+pub fn field_graph(field: &FlatVectorField, raw_format: &str, params: &HnswGraphParams) -> Option<OnHeapHnswGraph> {
+    let count = field.vectors.len() as i32;
+    if let Some(readers) = params.merge_readers {
+        return (count > 0 && should_create_graph(params.threshold, count))
+            .then(|| build_merge_graph(field, raw_format, readers, params.m, params.beam_width));
+    }
+    should_create_graph(params.threshold, count)
         .then(|| build_flush_graph(field, raw_format, params.unsorted_ords, params.m, params.beam_width))
+}
+
+/// The graph a merge builds over a field's merged vectors (in merged
+/// ordinal order) from the merged segments' graphs (IncrementalHnswGraphMerger).
+pub fn build_merge_graph(
+    field: &FlatVectorField,
+    raw_format: &str,
+    readers: &[GraphMergeReader],
+    m: i32,
+    beam_width: i32,
+) -> OnHeapHnswGraph {
+    let mut scorer = if raw_format == RAW_BIT_FORMAT {
+        MergeGraphScorer::hamming(field.vectors)
+    } else {
+        MergeGraphScorer::new(field.encoding, field.similarity, field.dims as usize, field.vectors)
+    };
+    let docs: Vec<i32> = field.vectors.iter().map(|(d, _)| *d).collect();
+    merge_graph(readers, &docs, m as usize, beam_width as usize, &mut scorer)
 }
 
 /// One field's files as ES93HnswVectorsFormat writes them for a flushed
@@ -86,7 +117,7 @@ pub fn build_hnsw_format_files(
     max_doc: i32,
 ) -> Vec<(&'static str, Vec<u8>)> {
     let mut files = build_flat_format_files(seg_id, suffix, field, raw_format, false, on_disk_merge, max_doc);
-    let graph = flush_graph(field, raw_format, params);
+    let graph = field_graph(field, raw_format, params);
     let entry = GraphlessField {
         number: field.number,
         encoding: field.encoding,
@@ -162,7 +193,7 @@ mod tests {
         // a threshold of 0 always builds the graph; a sorted flush builds it
         // in the order the vectors were added, then renumbers it
         for unsorted_ords in [None, Some(&[5, 4, 3, 2, 1, 0][..])] {
-            let params = HnswGraphParams { m: 4, beam_width: 8, threshold: 0, unsorted_ords };
+            let params = HnswGraphParams { m: 4, beam_width: 8, threshold: 0, unsorted_ords, merge_readers: None };
             let files = build_hnsw_format_files(&id, "ES93HnswVectorsFormat_0", &field, RAW_FLOAT_BYTE_FORMAT, false, &params, 6);
             let by_ext: HashMap<&str, Vec<u8>> = files.into_iter().collect();
             let read =
@@ -177,7 +208,7 @@ mod tests {
         let id = [5u8; ID_LENGTH];
         let vectors = vec![(0, vec![1u8, 2, 3]), (2, vec![4u8, 5, 6])];
         let field = FlatVectorField { number: 3, encoding: 0, similarity: 0, dims: 3, vectors: &vectors };
-        let params = HnswGraphParams { m: 16, beam_width: 100, threshold: 150, unsorted_ords: None };
+        let params = HnswGraphParams { m: 16, beam_width: 100, threshold: 150, unsorted_ords: None, merge_readers: None };
         let files =
             build_hnsw_format_files(&id, "ES93HnswVectorsFormat_0", &field, RAW_FLOAT_BYTE_FORMAT, false, &params, 3);
         let names: Vec<&str> = files.iter().map(|(e, _)| *e).collect();

@@ -14,6 +14,12 @@
 //   server/src/main/java/org/elasticsearch/index/codec/vectors/es93/ES93FlatBitVectorScorer.java
 //     (HammingScorerSupplier)
 //   libs/simdvec/src/main/java/org/elasticsearch/simdvec/ESVectorUtil.java (hammingScore)
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/Native22VectorScorerFactory.java
+//     (getFloat32VectorScorerSupplier, getInt8VectorScorerSupplier)
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Float32VectorScorerSupplier.java
+//   libs/simdvec/src/main/java/org/elasticsearch/simdvec/internal/Int8VectorScorerSupplier.java
+//   server/src/main/java/org/elasticsearch/index/store/FsDirectoryFactory.java (HybridDirectory:
+//     the merged .vec opened through mmap)
 //
 // The scores an HNSW graph is built with when a segment is flushed. The
 // flat vectors writer hands the graph builder its buffered vectors, which
@@ -30,6 +36,18 @@
 // Lucene's byte similarities. Bit vectors (the bit flat format) score by
 // their Hamming similarity, one by one.
 //
+// A merge builds its graph over the vectors the merge has just written,
+// which the HNSW writer reads back: an index slice, so
+// ES93GenericFlatVectorScorer takes the native factory's ordinal
+// suppliers. A single comparison is the native one-vector kernel, a bulk
+// comparison the native sparse bulk kernel (vec_dotf32_bulk_sparse and
+// its siblings, their own summation), both corrected as the supplier
+// corrects them; cosine over floats scores as the dot product. Byte
+// vectors' integer sums are exact on every path, their cosine is not.
+// HybridDirectory opens the merged .vec through mmap, whose slices the
+// bulk kernel reads in place (a direct-I/O merge on a host that supports
+// it falls back to one-vector scores; the reference host has none).
+//
 // The graph's shape follows every score's last bit. The vector API's
 // reduction is the compiled one: a node whose JIT has not yet compiled the
 // bulk kernel adds the lanes in order, so the first graphs a freshly
@@ -42,7 +60,8 @@ use core_codec_lucene::vector_util::{
 };
 use core_codec_lucene::vectors::ENCODING_FLOAT32;
 
-use crate::simdvec::{dot_f32, reduce_lanes, sqr_f32};
+use crate::simdvec::{cos_i8, cos_i8_bulk, dot_f32, dot_f32_bulk, dot_i8, reduce_lanes, sqr_f32, sqr_f32_bulk, sqr_i8};
+use core_codec_lucene::vector_util::MAXIMUM_INNER_PRODUCT;
 
 /// PanamaFlatVectorScorer.BULK_SIZE
 const BULK_SIZE: usize = 4;
@@ -202,6 +221,114 @@ impl GraphScorer for FlushGraphScorer {
 }
 
 impl HnswScorer for FlushGraphScorer {
+    fn set_scoring_ordinal(&mut self, node: i32) {
+        self.target = node as usize;
+    }
+}
+
+/// The scorer a merge hands the graph builder over the merged segment's
+/// vectors of the generic flat format (Float32VectorScorerSupplier and
+/// Int8VectorScorerSupplier of the native factory; bit vectors:
+/// ES93FlatBitVectorScorer's HammingScorerSupplier).
+pub struct MergeGraphScorer {
+    function: u8,
+    dims: usize,
+    vectors: Vectors,
+    target: usize,
+}
+
+impl MergeGraphScorer {
+    /// The scorer over a merged field's vectors (their on-disk bytes, in
+    /// ordinal order) of the given encoding and similarity ordinal.
+    pub fn new(encoding: u8, function: u8, dims: usize, vectors: &[(i32, Vec<u8>)]) -> Self {
+        let FlushGraphScorer { vectors, .. } = FlushGraphScorer::new(encoding, function, vectors);
+        MergeGraphScorer { function, dims, vectors, target: 0 }
+    }
+
+    /// HammingScorerSupplier over a merged bit field's vectors
+    pub fn hamming(vectors: &[(i32, Vec<u8>)]) -> Self {
+        let FlushGraphScorer { vectors, .. } = FlushGraphScorer::hamming(vectors);
+        MergeGraphScorer { function: EUCLIDEAN, dims: 0, vectors, target: 0 }
+    }
+
+    /// The float suppliers' corrections (EuclideanSupplier,
+    /// DotProductSupplier for the dot product and cosine,
+    /// MaxInnerProductSupplier)
+    fn float_score(&self, raw: f32) -> f32 {
+        match self.function {
+            EUCLIDEAN => 1.0 / (1.0 + raw),
+            MAXIMUM_INNER_PRODUCT => scale_max_inner_product_score(raw),
+            _ => normalize_to_unit_interval(raw),
+        }
+    }
+
+    /// The byte suppliers' corrections (CosineSupplier: unclamped;
+    /// DotProductSupplier: scaled by dims * 2^15)
+    fn byte_score(&self, raw: f32) -> f32 {
+        match self.function {
+            EUCLIDEAN => 1.0 / (1.0 + raw),
+            MAXIMUM_INNER_PRODUCT => scale_max_inner_product_score(raw),
+            COSINE => (1.0 + raw) / 2.0,
+            _ => 0.5 + raw / (self.dims as i32 * (1 << 15)) as f32,
+        }
+    }
+
+    fn byte_single(&self, a: &[i8], b: &[i8]) -> f32 {
+        match self.function {
+            EUCLIDEAN => sqr_i8(a, b),
+            COSINE => cos_i8(a, b),
+            _ => dot_i8(a, b),
+        }
+    }
+}
+
+impl GraphScorer for MergeGraphScorer {
+    /// scoreFromOrds: the native one-vector kernel
+    fn score(&mut self, node: i32) -> f32 {
+        match &self.vectors {
+            Vectors::Floats(v) => {
+                let (a, b) = (&v[self.target], &v[node as usize]);
+                let raw = if self.function == EUCLIDEAN { sqr_f32(a, b) } else { dot_f32(a, b) };
+                self.float_score(raw)
+            }
+            Vectors::Bytes(v) => self.byte_score(self.byte_single(&v[self.target], &v[node as usize])),
+            Vectors::Bits(v) => hamming_score(&v[node as usize], &v[self.target]),
+        }
+    }
+
+    /// bulkScoreFromOrds: the native sparse bulk kernel, each result
+    /// corrected; the best of them (bit vectors: one by one)
+    fn bulk_score(&mut self, nodes: &[i32], scores: &mut [f32]) -> f32 {
+        if nodes.is_empty() {
+            return f32::NEG_INFINITY;
+        }
+        let raw: Vec<f32> = match &self.vectors {
+            Vectors::Floats(v) => {
+                let refs: Vec<&[f32]> = nodes.iter().map(|&n| v[n as usize].as_slice()).collect();
+                let query = &v[self.target];
+                let raw = if self.function == EUCLIDEAN { sqr_f32_bulk(&refs, query) } else { dot_f32_bulk(&refs, query) };
+                raw.into_iter().map(|r| self.float_score(r)).collect()
+            }
+            Vectors::Bytes(v) if self.function == COSINE => {
+                let refs: Vec<&[i8]> = nodes.iter().map(|&n| v[n as usize].as_slice()).collect();
+                cos_i8_bulk(&refs, &v[self.target]).into_iter().map(|r| self.byte_score(r)).collect()
+            }
+            // exact integer sums: the bulk kernels' values are the single ones'
+            Vectors::Bytes(v) => {
+                nodes.iter().map(|&n| self.byte_score(self.byte_single(&v[n as usize], &v[self.target]))).collect()
+            }
+            Vectors::Bits(_) => nodes.iter().map(|&n| self.score(n)).collect(),
+        };
+        let mut max = f32::NEG_INFINITY;
+        for (i, r) in raw.into_iter().enumerate() {
+            scores[i] = r;
+            max = java_max(max, r);
+        }
+        max
+    }
+}
+
+impl HnswScorer for MergeGraphScorer {
     fn set_scoring_ordinal(&mut self, node: i32) {
         self.target = node as usize;
     }

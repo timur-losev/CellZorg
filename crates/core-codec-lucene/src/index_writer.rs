@@ -105,6 +105,10 @@ pub trait SegmentCodec: Send + Sync {
     fn centroid_resolver(&self) -> Option<CentroidResolver> {
         None
     }
+    /// Which of this codec's vectors readers hand a merge an HNSW graph.
+    fn graph_resolver(&self) -> Option<crate::reader::GraphResolver> {
+        None
+    }
     /// The stored-fields mode this codec writes (a merge copies chunks only
     /// from segments written with the same).
     fn stored_fields_mode(&self) -> crate::stored_fields::StoredFieldsMode {
@@ -1764,6 +1768,9 @@ impl IndexWriter {
             }
             if let Some(r) = self.codec.centroid_resolver() {
                 h.set_centroid_resolver(r);
+            }
+            if let Some(r) = self.codec.graph_resolver() {
+                h.set_graph_resolver(r);
             }
             handles.push(h);
         }

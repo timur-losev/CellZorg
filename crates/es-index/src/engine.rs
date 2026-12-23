@@ -525,6 +525,9 @@ impl SegmentCodec for Es96Codec {
     fn centroid_resolver(&self) -> Option<core_codec_lucene::reader::CentroidResolver> {
         Some(es_codec::quantized_vectors::centroid_resolver)
     }
+    fn graph_resolver(&self) -> Option<core_codec_lucene::reader::GraphResolver> {
+        Some(es_codec::flat_vectors::graph_resolver)
+    }
 
     fn stored_fields_mode(&self) -> core_codec_lucene::stored_fields::StoredFieldsMode {
         self.options.stored_fields_mode()

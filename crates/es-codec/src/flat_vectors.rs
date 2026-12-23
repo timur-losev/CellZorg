@@ -161,6 +161,24 @@ pub fn knn_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<Flat
     Ok(Some(fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?))
 }
 
+/// HnswGraphProvider.getGraph of a segment's field for a merge (see
+/// core_codec_lucene::reader::GraphResolver): the graph the field's HNSW
+/// format holds (Lucene99HnswVectorsReader under ES93HnswVectorsFormat and
+/// the quantized HNSW formats); None for the flat formats, and for a
+/// segment that wrote no graph of the field.
+pub fn graph_resolver(seg: &SegmentHandle, info: &FieldInfo) -> Result<Option<ReadHnswGraph>, BoxErr> {
+    let Some((format, suffix)) = knn_field_format(info) else {
+        return Ok(None);
+    };
+    if format != crate::hnsw_vectors::HNSW_FORMAT_NAME && format != HNSW_SQ_FORMAT_NAME && format != HNSW_BQ_FORMAT_NAME {
+        return Ok(None);
+    }
+    let get = |ext: &str| seg.load(&format!("_{suffix}.{ext}")).map_err(|_| format!("missing .{ext} of vector format {suffix}"));
+    let mut fields = core_codec_lucene::hnsw::read_hnsw(&get("vem")?, &get("vex")?, &seg.seg_id, &suffix)?;
+    let (_, graph) = fields.remove(&info.number).ok_or_else(|| format!("field {} not in vector format {suffix}", info.name))?;
+    Ok(graph)
+}
+
 /// KnnVectorsReader.getOffHeapByteSize of a segment's field, through the
 /// per-field format: the raw vectors' sizes (ES93GenericFlatVectorsReader
 /// delegates to the raw format's reader), with the quantized or binarized

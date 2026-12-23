@@ -601,6 +601,11 @@ impl OnHeapHnswGraph {
         self.entry_level + 1
     }
 
+    /// nodeExistAtLevel
+    pub fn node_exists_at_level(&self, level: usize, node: i32) -> bool {
+        self.graph.get(node as usize).and_then(Option::as_ref).is_some_and(|l| l.len() > level)
+    }
+
     pub fn entry_node(&self) -> i32 {
         self.entry_node
     }
@@ -703,7 +708,7 @@ impl HnswGraphView for OnHeapHnswGraph {
 /// HnswGraphBuilder.GraphBuilderKnnCollector: the best `k` nodes found.
 pub struct GraphBuilderKnnCollector {
     queue: NeighborQueue,
-    k: usize,
+    pub(crate) k: usize,
     visited: i64,
 }
 
@@ -1181,17 +1186,24 @@ pub fn search_graph(
 
 /// HnswGraphBuilder for a flush: nodes added one by one in ordinal order.
 pub struct HnswGraphBuilder {
-    m: usize,
+    pub(crate) m: usize,
     ml: f64,
     random: SplittableRandom,
-    graph_searcher: HnswGraphSearcher,
+    pub(crate) graph_searcher: HnswGraphSearcher,
     entry_candidates: GraphBuilderKnnCollector,
-    beam_candidates: GraphBuilderKnnCollector,
-    hnsw: OnHeapHnswGraph,
+    pub(crate) beam_candidates: GraphBuilderKnnCollector,
+    /// the level-0 search from given entry points (min(beamWidth / 2, M * 3))
+    beam_candidates0: GraphBuilderKnnCollector,
+    pub(crate) hnsw: OnHeapHnswGraph,
 }
 
 impl HnswGraphBuilder {
     pub fn new(m: usize, beam_width: usize, seed: i64) -> Self {
+        Self::with_graph(m, beam_width, seed, OnHeapHnswGraph::new(m))
+    }
+
+    /// A builder that adds nodes to a graph built (or initialized) before.
+    pub fn with_graph(m: usize, beam_width: usize, seed: i64, hnsw: OnHeapHnswGraph) -> Self {
         assert!(m > 0, "M (max connections) must be positive");
         assert!(beam_width > 0, "beamWidth must be positive");
         HnswGraphBuilder {
@@ -1201,7 +1213,8 @@ impl HnswGraphBuilder {
             graph_searcher: HnswGraphSearcher::new(beam_width),
             entry_candidates: GraphBuilderKnnCollector::new(1),
             beam_candidates: GraphBuilderKnnCollector::new(beam_width),
-            hnsw: OnHeapHnswGraph::new(m),
+            beam_candidates0: GraphBuilderKnnCollector::new((beam_width / 2).min(m * 3)),
+            hnsw,
         }
     }
 
@@ -1227,6 +1240,18 @@ impl HnswGraphBuilder {
     /// addGraphNode
     pub fn add_graph_node(&mut self, node: i32, scorer: &mut dyn HnswScorer) {
         scorer.set_scoring_ordinal(node);
+        self.add_graph_node_internal(node, scorer, None);
+    }
+
+    /// addGraphNode(node, eps0): level 0 searched from the given entry
+    /// points (in any order: the search's queues order nodes by score,
+    /// then node) with the smaller beam
+    pub fn add_graph_node_with_eps(&mut self, node: i32, eps0: &[i32], scorer: &mut dyn HnswScorer) {
+        scorer.set_scoring_ordinal(node);
+        self.add_graph_node_internal(node, scorer, Some(eps0));
+    }
+
+    fn add_graph_node_internal(&mut self, node: i32, scorer: &mut dyn HnswScorer, eps0: Option<&[i32]>) {
         let node_level = self.random_graph_level();
         for level in (0..=node_level).rev() {
             self.hnsw.add_node(level, node);
@@ -1250,16 +1275,25 @@ impl HnswGraphBuilder {
             for i in (0..n).rev() {
                 let level = i + lowest_unset_level;
                 self.beam_candidates.clear();
-                self.graph_searcher.search_level(&mut self.beam_candidates, scorer, level, &eps, &self.hnsw, None);
-                eps = self.beam_candidates.pop_until_nearest_k_nodes();
-                let mut s = NeighborArray::new(self.beam_candidates.k.max(self.m + 1), false);
-                pop_to_scratch(&mut self.beam_candidates, &mut s);
+                // the beam collector is cleared; the level-0 one is left
+                // empty by its last popToScratch
+                let candidates = match eps0 {
+                    Some(e) if level == 0 && !e.is_empty() => {
+                        eps = e.to_vec();
+                        &mut self.beam_candidates0
+                    }
+                    _ => &mut self.beam_candidates,
+                };
+                self.graph_searcher.search_level(candidates, scorer, level, &eps, &self.hnsw, None);
+                eps = candidates.pop_until_nearest_k_nodes();
+                let mut s = NeighborArray::new(candidates.k.max(self.m + 1), false);
+                pop_to_scratch(candidates, &mut s);
                 scratch.push(s);
             }
             // filled from the top level down
             scratch.reverse();
             for (i, s) in scratch.iter().enumerate() {
-                self.add_diverse_neighbors(i + lowest_unset_level, node, s, scorer);
+                self.add_diverse_neighbors(i + lowest_unset_level, node, s, scorer, false);
             }
             lowest_unset_level += n;
             if lowest_unset_level == node_level + 1 {
@@ -1272,15 +1306,30 @@ impl HnswGraphBuilder {
         }
     }
 
-    fn add_diverse_neighbors(&mut self, level: usize, node: i32, candidates: &NeighborArray, scorer: &mut dyn HnswScorer) {
+    /// addDiverseNeighbors; `is_link_repair`: the node keeps the neighbors
+    /// it has, new ones are added out of order, and a neighbor that links
+    /// to the node already is not linked again (InitializedHnswGraphBuilder)
+    pub(crate) fn add_diverse_neighbors(
+        &mut self,
+        level: usize,
+        node: i32,
+        candidates: &NeighborArray,
+        scorer: &mut dyn HnswScorer,
+        is_link_repair: bool,
+    ) {
         let max_conn_on_level = if level == 0 { self.m * 2 } else { self.m };
-        let mask = self.select_and_link_diverse(level, node, candidates, max_conn_on_level, scorer);
+        let mask = self.select_and_link_diverse(level, node, candidates, max_conn_on_level, scorer, is_link_repair);
         for i in 0..candidates.size() {
             if !mask[i] {
                 continue;
             }
             let nbr = candidates.nodes()[i];
-            self.hnsw.neighbors_mut(level, nbr).add_and_ensure_diversity(node, candidates.score(i), nbr, scorer);
+            let nbrs_of_nbr = self.hnsw.neighbors_mut(level, nbr);
+            // updateNeighbor
+            if is_link_repair && nbrs_of_nbr.nodes().contains(&node) {
+                continue;
+            }
+            nbrs_of_nbr.add_and_ensure_diversity(node, candidates.score(i), nbr, scorer);
         }
     }
 
@@ -1291,6 +1340,7 @@ impl HnswGraphBuilder {
         candidates: &NeighborArray,
         max_conn_on_level: usize,
         scorer: &mut dyn HnswScorer,
+        is_link_repair: bool,
     ) -> Vec<bool> {
         let mut mask = vec![false; candidates.size()];
         let mut neighbors = std::mem::replace(self.hnsw.neighbors_mut(level, node), NeighborArray::new(0, true));
@@ -1302,7 +1352,11 @@ impl HnswGraphBuilder {
                 scorer.set_scoring_ordinal(c_node);
                 if diversity_check(c_score, &neighbors, scorer) {
                     mask[i as usize] = true;
-                    neighbors.add_in_order(c_node, c_score);
+                    if is_link_repair {
+                        neighbors.add_out_of_order(c_node, c_score);
+                    } else {
+                        neighbors.add_in_order(c_node, c_score);
+                    }
                 }
             }
             i -= 1;
@@ -1313,7 +1367,7 @@ impl HnswGraphBuilder {
 }
 
 /// popToScratch: the collector's nodes, worst first
-fn pop_to_scratch(candidates: &mut GraphBuilderKnnCollector, scratch: &mut NeighborArray) {
+pub(crate) fn pop_to_scratch(candidates: &mut GraphBuilderKnnCollector, scratch: &mut NeighborArray) {
     scratch.clear();
     let count = candidates.size();
     for _ in 0..count {
