@@ -24,6 +24,9 @@
 //   SortedNumericDocValuesRangeQuery}.java (newSlowRangeQuery, newSlowExactQuery)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ScoreMode}.java
 //   lucene/join/src/java/org/apache/lucene/search/join/ToChildBlockJoinQuery.java
+//   lucene/core/src/java/org/apache/lucene/search/{TwoPhaseIterator,ConjunctionDISI,
+//     ReqExclScorer,ConstantScoreWeight,DefaultBulkScorer}.java (two-phase checks after
+//     the approximations agree, on accepted documents only)
 //   lucene/core/src/java/org/apache/lucene/search/{BooleanScorerSupplier (computeCost),
 //     ScorerUtil (costWithMinShouldMatch),AbstractMultiTermQueryConstantScoreWrapper
 //     (collectTerms, estimateCost),PointRangeQuery (scorerSupplier)}.java, and the
@@ -378,6 +381,15 @@ pub enum Query {
     /// above (`ReaderRewrite`). Like a `Query::MultiTerm`, the search entry
     /// points rewrite it before a weight is built.
     Custom(CustomQuery),
+    /// A query decided one document at a time, with no index structure to
+    /// read (a ConstantScoreWeight whose scorer is a TwoPhaseIterator over
+    /// an approximation of every document): constant score, and the test
+    /// only made for live documents, after the other required clauses of
+    /// a conjunction agree (ConjunctionDISI runs two-phase checks last;
+    /// a bulk scorer checks acceptDocs before matches) and, as a
+    /// prohibited clause, only for the documents the required part
+    /// matches (ReqExclScorer).
+    Predicate(PredicateQuery),
     /// A query class defined outside Lucene that wraps a query and scores
     /// its matches anew (a Weight whose scorer is a FilterScorer over the
     /// wrapped query's, as Lucene's queries module builds
@@ -410,6 +422,83 @@ pub trait ReaderRewrite: std::fmt::Debug + Send + Sync {
 /// The query of a `Query::Custom`.
 #[derive(Debug, Clone)]
 pub struct CustomQuery(pub Arc<dyn ReaderRewrite>);
+
+/// The test of a `Query::Predicate`.
+pub trait DocPredicate: std::fmt::Debug + Send + Sync {
+    /// The test over one segment (Weight.scorerSupplier: one per leaf).
+    fn leaf<'a>(&'a self, seg: &'a crate::reader::SegmentHandle) -> Result<Box<dyn LeafPredicate + 'a>, BoxErr>;
+
+    /// Weight.explain of a matching document, scoring `boost`, from
+    /// ConstantScoreWeight's description of it.
+    fn explain_match(&self, boost: f32, description: String) -> crate::explain::Explanation;
+
+    /// The query's class, as a profile names it.
+    fn class_name(&self) -> &'static str;
+
+    /// The field the query reads (QueryVisitor.acceptField), if one.
+    fn field(&self) -> Option<&str>;
+
+    /// Query.toString(field)
+    fn to_string(&self, field: &str) -> String;
+
+    /// Query.equals: the same class (`as_any` downcasts the other) and
+    /// the same parameters.
+    fn equals(&self, other: &dyn DocPredicate) -> bool;
+
+    fn as_any(&self) -> &dyn std::any::Any;
+}
+
+/// TwoPhaseIterator.matches on one segment, documents in increasing order.
+pub trait LeafPredicate {
+    fn matches(&mut self, doc: i32) -> Result<bool, BoxErr>;
+}
+
+/// The query of a `Query::Predicate`: the test, and the live documents of
+/// the reader's segments that have deletions (by segment name), as the
+/// rewrite that built it saw them.
+#[derive(Debug, Clone)]
+pub struct PredicateQuery {
+    pub predicate: Arc<dyn DocPredicate>,
+    pub live: Arc<BTreeMap<String, Vec<bool>>>,
+}
+
+impl PartialEq for PredicateQuery {
+    fn eq(&self, other: &Self) -> bool {
+        self.predicate.equals(&*other.predicate)
+    }
+}
+
+impl PredicateQuery {
+    /// The live documents of a segment, in order, among `docs`.
+    fn live_docs<'a>(&'a self, seg: &crate::reader::SegmentHandle, docs: impl Iterator<Item = i32> + 'a) -> impl Iterator<Item = i32> + 'a {
+        let live = self.live.get(&seg.seg_name);
+        docs.filter(move |d| live.is_none_or(|bits| bits[*d as usize]))
+    }
+
+    /// The live documents of the segment `docs` holds that pass the test.
+    fn filter(&self, seg: &crate::reader::SegmentHandle, docs: impl Iterator<Item = i32>) -> Result<Vec<i32>, BoxErr> {
+        let mut leaf = self.predicate.leaf(seg)?;
+        let mut out = Vec::new();
+        for doc in self.live_docs(seg, docs) {
+            if leaf.matches(doc)? {
+                out.push(doc);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// A predicate clause of a conjunction: its query and the score it adds
+/// (a Boost over it scales its constant score; a ConstantScore over it
+/// keeps it).
+fn as_predicate(q: &Query, boost: f32) -> Option<(&PredicateQuery, f32)> {
+    match q {
+        Query::Predicate(p) => Some((p, boost)),
+        Query::Boost { query, boost: b } => as_predicate(query, b * boost),
+        Query::ConstantScore(inner) => as_predicate(inner, 1.0).map(|(p, _)| (p, boost)),
+        _ => None,
+    }
+}
 
 impl PartialEq for CustomQuery {
     fn eq(&self, other: &Self) -> bool {
@@ -989,6 +1078,7 @@ pub(crate) fn build_scorers(
         | Query::LongDistanceFeature { .. }
         | Query::LatLonDistanceFeature { .. }
         | Query::LatLon(_)
+        | Query::Predicate(_)
         | Query::Intervals { .. } => {}
         Query::Span { query } => {
             let key = span_key(query, boost);
@@ -1423,6 +1513,8 @@ pub(crate) fn eval_leaf(
             Ok(eval_leaf(seg, inner, scorers, 1.0)?.into_keys().map(|d| (d, boost)).collect())
         }
         Query::MatchNone => Ok(Matches::new()),
+        // a ConstantScoreWeight over a TwoPhaseIterator of every document
+        Query::Predicate(p) => Ok(p.filter(seg, 0..seg.max_doc)?.into_iter().map(|d| (d, boost)).collect()),
         // KnnScoreDocQuery / DocAndScoreQuery: score times the boost
         Query::DocScores(by_segment) => Ok(by_segment
             .get(&seg.seg_name)
@@ -1672,18 +1764,29 @@ pub(crate) fn eval_leaf(
                     optional.push(m);
                 }
             }
+            // two-phase clauses (predicates) are checked after the others
+            // agree, MUST ones scoring their constant
             let mut required = Vec::with_capacity(must.len() + filter.len());
+            let mut required_predicates: Vec<(&PredicateQuery, Option<f32>)> = Vec::new();
             for sub in must {
-                required.push((eval_leaf(seg, sub, scorers, boost)?, true));
+                match as_predicate(sub, boost) {
+                    Some((p, score)) => required_predicates.push((p, Some(score))),
+                    None => required.push((eval_leaf(seg, sub, scorers, boost)?, true)),
+                }
             }
             if optional.len() as i64 == msm as i64 {
                 required.extend(optional.drain(..).map(|m| (m, true)));
                 msm = 0;
             }
             for sub in filter {
-                required.push((eval_leaf(seg, sub, scorers, boost)?, false));
+                match as_predicate(sub, boost) {
+                    Some((p, _)) => required_predicates.push((p, None)),
+                    None => required.push((eval_leaf(seg, sub, scorers, boost)?, false)),
+                }
             }
-            if (required.is_empty() && optional.is_empty()) || (optional.len() as i64) < msm as i64 {
+            if (required.is_empty() && required_predicates.is_empty() && optional.is_empty())
+                || (optional.len() as i64) < msm as i64
+            {
                 return Ok(Matches::new());
             }
             if msm < 0 {
@@ -1717,6 +1820,44 @@ pub(crate) fn eval_leaf(
             if msm > 0 {
                 opt.retain(|_, (_, n)| *n >= msm);
             }
+            if let Some(&(first, _)) = required_predicates.first() {
+                // the approximation: the other required clauses' matches,
+                // else every document (and, with a minimum, the optional
+                // part's); then each check in turn on the live ones
+                let mut candidates: Vec<i32> = match &req {
+                    Some(r) => r.keys().copied().collect(),
+                    None => (0..seg.max_doc).collect(),
+                };
+                if msm > 0 {
+                    candidates.retain(|d| opt.contains_key(d));
+                }
+                let mut candidates: Vec<i32> = first.live_docs(seg, candidates.into_iter()).collect();
+                let mut added: BTreeMap<i32, f64> = BTreeMap::new();
+                {
+                    let seg: &crate::reader::SegmentHandle = seg;
+                    let mut leaves = Vec::with_capacity(required_predicates.len());
+                    for (p, _) in &required_predicates {
+                        leaves.push(p.predicate.leaf(seg)?);
+                    }
+                    let mut kept = Vec::with_capacity(candidates.len());
+                    'docs: for d in candidates {
+                        let mut sum = 0.0f64;
+                        for (leaf, (_, score)) in leaves.iter_mut().zip(&required_predicates) {
+                            if !leaf.matches(d)? {
+                                continue 'docs;
+                            }
+                            sum += score.unwrap_or(0.0) as f64;
+                        }
+                        kept.push(d);
+                        added.insert(d, sum);
+                    }
+                    candidates = kept;
+                }
+                req = Some(match req {
+                    Some(prev) => candidates.iter().map(|d| (*d, prev[d] + added[d])).collect(),
+                    None => candidates.iter().map(|d| (*d, added[d])).collect(),
+                });
+            }
             let mut result: Matches = match req {
                 Some(req) => req
                     .into_iter()
@@ -1734,9 +1875,21 @@ pub(crate) fn eval_leaf(
                     .collect(),
                 None => opt.into_iter().map(|(d, (s, _))| (d, s as f32)).collect(),
             };
+            let mut prohibited_predicates = Vec::new();
             for sub in must_not {
-                for d in eval_leaf(seg, sub, scorers, boost)?.keys() {
-                    result.remove(d);
+                match as_predicate(sub, boost) {
+                    Some((p, _)) => prohibited_predicates.push(p),
+                    None => {
+                        for d in eval_leaf(seg, sub, scorers, boost)?.keys() {
+                            result.remove(d);
+                        }
+                    }
+                }
+            }
+            // ReqExclScorer: an exclusion's check only once the rest matches
+            for p in prohibited_predicates {
+                for d in p.filter(seg, result.keys().copied().collect::<Vec<_>>().into_iter())? {
+                    result.remove(&d);
                 }
             }
             Ok(result)
@@ -2007,6 +2160,8 @@ fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result
         | Query::LongDistanceFeature { .. }
         | Query::LatLonDistanceFeature { .. } => return Ok(Err("doc values")),
         Query::LatLon(_) => return Ok(Err("geo")),
+        // ConstantScoreWeight over an approximation of every document
+        Query::Predicate(_) => Some(seg.max_doc as u64),
         Query::DisMax { .. } => return Ok(Err("dis_max")),
         Query::Intervals { .. } => return Ok(Err("intervals")),
         Query::Span { .. } => return Ok(Err("span")),
@@ -2422,5 +2577,97 @@ mod min_should_match_tests {
             }
         }
         assert!(matching > 300, "{matching}");
+    }
+}
+
+/// Query::Predicate: a two-phase check, made only for the live documents
+/// the rest of a conjunction (or the required part, for a prohibited
+/// clause) lets through.
+#[cfg(test)]
+mod predicate_tests {
+    use super::*;
+    use crate::sloppy_phrase::tests::{index, keyword};
+    use std::sync::Mutex;
+
+    /// Even documents match; every document checked is recorded.
+    #[derive(Debug)]
+    struct Even(Arc<Mutex<Vec<i32>>>);
+
+    struct EvenLeaf<'a>(&'a Even);
+
+    impl LeafPredicate for EvenLeaf<'_> {
+        fn matches(&mut self, doc: i32) -> Result<bool, BoxErr> {
+            self.0 .0.lock().unwrap().push(doc);
+            Ok(doc % 2 == 0)
+        }
+    }
+
+    impl DocPredicate for Even {
+        fn leaf<'a>(&'a self, _seg: &'a crate::reader::SegmentHandle) -> Result<Box<dyn LeafPredicate + 'a>, BoxErr> {
+            Ok(Box::new(EvenLeaf(self)))
+        }
+        fn explain_match(&self, boost: f32, description: String) -> crate::explain::Explanation {
+            crate::explain::Explanation::float(boost, description, vec![])
+        }
+        fn class_name(&self) -> &'static str {
+            "EvenQuery"
+        }
+        fn field(&self) -> Option<&str> {
+            None
+        }
+        fn to_string(&self, _field: &str) -> String {
+            "even".into()
+        }
+        fn equals(&self, other: &dyn DocPredicate) -> bool {
+            other.as_any().is::<Even>()
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn predicates_check_only_what_the_other_clauses_let_through() {
+        let docs = ["a", "b", "c", "d", "e"].iter().map(|v| vec![keyword("k", v)]).collect();
+        let mut ix = index("predicate-two-phase", vec![docs], 0);
+        let seg_name = ix.reader().leaves[0].seg.seg_name.clone();
+        let checked = Arc::new(Mutex::new(Vec::new()));
+        let pred = |live: BTreeMap<String, Vec<bool>>| {
+            Query::Predicate(PredicateQuery { predicate: Arc::new(Even(checked.clone())), live: Arc::new(live) })
+        };
+        let set = |terms: &[&str]| Query::TermSet { field: "k".into(), terms: terms.iter().map(|t| t.as_bytes().to_vec()).collect() };
+        let bool_of = |must: Vec<Query>, must_not: Vec<Query>, filter: Vec<Query>| Query::Bool {
+            must,
+            should: vec![],
+            must_not,
+            filter,
+            minimum_should_match: 0,
+        };
+        let mut run = |q: &Query| {
+            checked.lock().unwrap().clear();
+            let mut hits = ix.hits(q);
+            hits.sort_by_key(|h| h.0);
+            (hits, std::mem::take(&mut *checked.lock().unwrap()))
+        };
+
+        // alone: every document, constant score
+        let (hits, seen) = run(&Query::Boost { query: Box::new(pred(BTreeMap::new())), boost: 2.0 });
+        assert_eq!(hits, [(0, 2.0), (2, 2.0), (4, 2.0)]);
+        assert_eq!(seen, [0, 1, 2, 3, 4]);
+        // deleted documents are never checked
+        let (hits, seen) = run(&pred(BTreeMap::from([(seg_name, vec![true, true, false, true, true])])));
+        assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), [0, 4]);
+        assert_eq!(seen, [0, 1, 3, 4]);
+        // a filter: only the documents of the other required clauses
+        let (hits, seen) = run(&bool_of(vec![set(&["b", "c", "d"])], vec![], vec![pred(BTreeMap::new())]));
+        assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), [2]);
+        assert_eq!(seen, [1, 2, 3]);
+        // a scoring clause adds its constant
+        let (hits, _) = run(&bool_of(vec![Query::ConstantScore(Box::new(set(&["c"]))), pred(BTreeMap::new())], vec![], vec![]));
+        assert_eq!(hits, [(2, 2.0)]);
+        // prohibited: checked once the required part matches
+        let (hits, seen) = run(&bool_of(vec![set(&["a", "b", "d"])], vec![pred(BTreeMap::new())], vec![]));
+        assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(seen, [0, 1, 3]);
     }
 }

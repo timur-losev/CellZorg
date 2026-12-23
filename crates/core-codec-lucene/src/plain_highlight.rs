@@ -324,6 +324,7 @@ impl Extractor<'_> {
             | Query::PointSet { .. }
             | Query::FieldExists { .. }
             | Query::DocScores(_)
+            | Query::Predicate(_)
             | Query::ToChildBlockJoin { .. }
             | Query::DocValues { .. }
             | Query::BinaryDocValues { .. }

@@ -57,6 +57,7 @@ pub fn class_name(q: &Query) -> Option<&'static str> {
         Query::FieldExists { .. } => "FieldExistsQuery",
         Query::ConstantScore(_) => "ConstantScoreQuery",
         Query::DocScores(_) => "DocAndScoreQuery",
+        Query::Predicate(p) => p.predicate.class_name(),
         Query::ToParentBlockJoin { .. } => "ToParentBlockJoinQuery",
         Query::ToChildBlockJoin { .. } => "ToChildBlockJoinQuery",
         Query::Boost { .. } => "BoostQuery",

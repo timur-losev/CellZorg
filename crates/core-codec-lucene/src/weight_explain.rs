@@ -296,6 +296,12 @@ fn explain_in(
         | Query::PointSet { .. }
         | Query::LatLon(_)
         | Query::ConstantScore(_) => constant_score(seg, q, scorers, boost, at, cx),
+        // a ConstantScoreWeight's explanation, which the query refines
+        // when the document matches
+        Query::Predicate(p) => {
+            let e = constant_score(seg, q, scorers, boost, at, cx)?;
+            Ok(if e.matched { p.predicate.explain_match(boost, e.description) } else { e })
+        }
         // DocAndScoreQuery's weight
         Query::DocScores(by_segment) => {
             let total: usize = by_segment.values().map(Vec::len).sum();
@@ -777,6 +783,7 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
             format!("{}DocValuesQuery", prefix(f, field))
         }
         Query::DocScores(_) => "DocAndScoreQuery".to_string(),
+        Query::Predicate(p) => p.predicate.to_string(field),
         Query::Intervals { field: f, source } => format!("{}{source}", prefix(f, field)),
         // SpanQuery.toString (the field is always the default "" here)
         Query::Span { query } => query.to_string(),
