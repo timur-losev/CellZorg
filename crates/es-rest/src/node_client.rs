@@ -30,7 +30,7 @@ impl std::fmt::Debug for NodeSelf {
 impl NodeSelf {
     /// The client of this node, for the field types of its indices.
     pub fn client(&self) -> NodeClient {
-        NodeClient(self.0.get().cloned())
+        NodeClient { node: self.0.get().cloned(), lookups: Default::default() }
     }
 }
 
@@ -41,20 +41,42 @@ pub fn install(node: &Arc<Node>) {
 }
 
 /// SearchExecutionContext.getClient: None where queries are built outside
-/// a node's search (a query parsed to validate an alias filter).
+/// a node's search (a query parsed to validate an alias filter). It
+/// carries the terms lookups of the request the query belongs to, which
+/// the request fetches once (QueryRewriteContext's unique async actions).
 #[derive(Clone, Default)]
-pub struct NodeClient(Option<Weak<Node>>);
+pub struct NodeClient {
+    node: Option<Weak<Node>>,
+    lookups: Arc<crate::terms_lookup::RequestLookups>,
+}
 
 impl NodeClient {
     /// The node, while it runs.
     pub fn node(&self) -> Option<Arc<Node>> {
-        self.0.as_ref().and_then(Weak::upgrade)
+        self.node.as_ref().and_then(Weak::upgrade)
+    }
+
+    /// This client for one request, whose lookups it shares.
+    pub(crate) fn for_request(&self, lookups: &Arc<crate::terms_lookup::RequestLookups>) -> NodeClient {
+        NodeClient { node: self.node.clone(), lookups: lookups.clone() }
+    }
+
+    /// The terms lookup's values: the request's fetch of the document.
+    pub(crate) fn terms_lookup(
+        &self,
+        lookup: &crate::terms_lookup::TermsLookup,
+        index_max_terms_count: usize,
+    ) -> Result<Vec<serde_json::Value>, es_index::errors::EsException> {
+        let node = self.node().ok_or_else(|| {
+            es_index::errors::EsException::not_supported("a [terms] lookup where no node runs the query is not supported yet")
+        })?;
+        self.lookups.values(&node, lookup, index_max_terms_count)
     }
 }
 
 impl std::fmt::Debug for NodeClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() { "NodeClient" } else { "NodeClient(none)" })
+        f.write_str(if self.node.is_some() { "NodeClient" } else { "NodeClient(none)" })
     }
 }
 

@@ -325,6 +325,14 @@ struct Target<'n> {
 }
 
 impl Target<'_> {
+    /// IndexSettings.MAX_TERMS_COUNT_SETTING of the index's metadata.
+    fn max_terms_count(&self) -> usize {
+        match &self.source {
+            Resolved::Managed(svc) => search_limit(&|k: &str| svc.setting_text(k), INDEX_MAX_TERMS_COUNT) as usize,
+            Resolved::Static(_) => search_limit(&|_: &str| None, INDEX_MAX_TERMS_COUNT) as usize,
+        }
+    }
+
     fn number_of_shards(&self) -> u32 {
         match &self.source {
             Resolved::Managed(svc) => svc.number_of_shards(),
@@ -2088,7 +2096,7 @@ impl Node {
             false => None,
         };
         // a round reads the indices and shards of its contexts
-        let (project, targets, round_targets) = match (&phase, &pit_run) {
+        let (project, mut targets, round_targets) = match (&phase, &pit_run) {
             (ScrollPhase::Round(round), _) => {
                 let (project, targets, of_context) = self.scroll_targets(round, req.origin.is_some())?;
                 (project, targets, Some(of_context))
@@ -2104,6 +2112,16 @@ impl Node {
                 (project, targets, None)
             }
         };
+        // TransportSearchAction: Rewriteable.rewriteAndFetch with the
+        // resolved indices fetches the terms lookups once for the request,
+        // bounded by the largest index.max_terms_count among the indices
+        // (TermsQueryBuilder.resolveMaxTermsCount)
+        let lookups = std::sync::Arc::new(crate::terms_lookup::RequestLookups::with_max_terms_count(
+            targets.iter().map(Target::max_terms_count).max().unwrap_or(usize::MAX),
+        ));
+        for t in targets.iter_mut() {
+            t.client = t.client.for_request(&lookups);
+        }
         // TransportSearchAction rewrites the source once the indices are
         // resolved: a retriever extracts itself into it
         if is_search {

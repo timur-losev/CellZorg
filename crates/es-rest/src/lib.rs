@@ -139,6 +139,7 @@ pub mod settings_xcontent;
 mod search_shards;
 pub mod node_client;
 pub mod more_like_this;
+mod terms_lookup;
 mod prevalidate_node_removal;
 mod shard_stores;
 pub mod simulate_templates;

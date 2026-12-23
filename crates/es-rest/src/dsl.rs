@@ -1837,24 +1837,52 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         "dis_max" => parse_dis_max(body, types, cx),
         "terms" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[terms] query malformed"))?;
-            // TermsQueryBuilder.fromXContent: the field's array (or lookup
-            // object), and the standard fields as values
+            // TermsQueryBuilder.fromXContent: the field's array or lookup
+            // object, and the standard fields as values
             let mut field_spec: Option<(&str, &Value)> = None;
             for (k, v) in o {
-                if matches!(k.as_str(), "boost" | "_name") && !v.is_array() && !v.is_object() {
-                    continue;
-                }
-                if field_spec.is_some() {
-                    return Err(err("parsing_exception", "[terms] query does not support multiple fields"));
+                match v {
+                    Value::Array(_) => {
+                        if field_spec.is_some() {
+                            return Err(err("parsing_exception", "[terms] query does not support multiple fields"));
+                        }
+                    }
+                    Value::Object(_) => {
+                        if let Some((got, _)) = field_spec {
+                            return Err(err(
+                                "parsing_exception",
+                                format!("[terms] query does not support more than one field. Already got: [{got}] but also found [{k}]"),
+                            ));
+                        }
+                    }
+                    _ if matches!(k.as_str(), "boost" | "_name") => continue,
+                    _ => return Err(err("parsing_exception", format!("[terms] query does not support [{k}]"))),
                 }
                 field_spec = Some((k.as_str(), v));
             }
             let Some((field, spec)) = field_spec else {
-                return Err(err("parsing_exception", "[terms] query requires a field"));
+                return Err(err(
+                    "parsing_exception",
+                    "[terms] query requires a field name, followed by array of terms or a document lookup specification",
+                ));
             };
-            let arr = spec
-                .as_array()
-                .ok_or_else(|| unsupported("[terms] lookup form is not supported yet"))?;
+            let looked_up: Vec<Value>;
+            let arr = match spec {
+                Value::Object(lookup) => {
+                    let lookup = crate::terms_lookup::TermsLookup::parse(lookup)?;
+                    let FieldTypes::Mapping(m) = types;
+                    // doRewrite: the coordinator fetches the document once
+                    // the indices are resolved; a query only parsed, or
+                    // parsed before then, has no values yet
+                    looked_up = if m.parse_only || m.coordinator {
+                        Vec::new()
+                    } else {
+                        types.client().terms_lookup(&lookup, types.limits().max_terms_count).map_err(|e| DslError { exception: Some(Box::new(e)), ..err("exception", "") })?
+                    };
+                    &looked_up
+                }
+                _ => spec.as_array().expect("an array or an object"),
+            };
             let (boost, name) = standard_fields("terms", o, body)?;
             let field = types.resolve(field);
             let kind = types.kind(field);
