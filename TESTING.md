@@ -341,6 +341,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | validate query API (5b8887e) | 2391 (92.1%): no regressions, 3 new passes (indices.validate_query) |
 | 2026-12-23 | kNN search API and shard stores API (cda0ff5) | 2396 (92.3%): no regressions, 5 new passes (indices.shard_stores, search.vectors 40_knn_search) |
 | 2026-12-23 | search shards API and node removal prevalidation (cc6575b) | 2402 (92.6%): no regressions, 6 new passes (search_shards, cluster.prevalidate_node_removal) |
+| 2026-12-23 | more_like_this query (f68856e) | 2406 (92.7%): no regressions, 4 new passes (mlt) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
