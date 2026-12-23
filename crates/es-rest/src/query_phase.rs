@@ -3,8 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/search/query/:
-//   QueryPhaseCollector.java (min_score, terminate_after: TopDocsLeafCollector,
-//     CompositeLeafCollector, GlobalTerminateAfterChecker)
+//   QueryPhaseCollector.java (post_filter, min_score, terminate_after:
+//     TopDocsLeafCollector, CompositeLeafCollector, GlobalTerminateAfterChecker)
 //   QueryPhaseCollectorManager.java (createQueryPhaseCollectorManager, EmptyHits,
 //     WithHits, shortcutTotalHitCount, hasInfMaxScore)
 //   PartialHitCountCollector.java
@@ -12,11 +12,14 @@
 //
 // A shard's query phase hands the matches of each leaf, leaf after leaf
 // and in docID order, to one collector (QueryPhaseCollector), which feeds
-// the top-docs collector and the aggregations. Without min_score and
-// terminate_after it only passes the documents on (search.rs runs that
-// path directly). min_score drops the documents scoring below it, from the
-// hits, the total and the aggregations alike. terminate_after counts the
-// documents collected (those min_score keeps) and stops the shard's
+// the top-docs collector and the aggregations. Without post_filter,
+// min_score and terminate_after it only passes the documents on (search.rs
+// runs that path directly). post_filter keeps from the hits and the total
+// only the documents it matches; the aggregations see every match.
+// min_score drops the documents scoring below it, from the hits, the total
+// and the aggregations alike. terminate_after counts the documents
+// collected for the hits (those post_filter and min_score keep), and stops
+// the shard's
 // collection at the first document beyond the limit, or at the start of
 // the next leaf once the limit is reached: either marks the shard
 // terminated early (`terminated_early`), and its hits, total and
@@ -32,17 +35,17 @@
 // score mode (hasInfMaxScore); else 1 when total hits are not tracked, or
 // when the total comes from the shortcut (shortcutTotalHitCount: a
 // match_all, or a term query on a shard without deletions, unless
-// min_score filters); else the request's track_total_hits. A
+// post_filter or min_score filters); else the request's track_total_hits. A
 // terminate_after above the threshold is refused as not supported, and so
 // is an exists query on a shard without deletions (whether its shortcut
 // applies depends on the field's index structures).
 //
 // A search of size 0 (and _count) counts with a PartialHitCountCollector:
-// without min_score it takes a leaf's count from the query's Weight.count
-// when the weight has one, skipping the leaf's documents, which
-// terminate_after then does not count. Weight.count is not modeled, so
-// terminate_after on a search of size 0 without min_score is refused. With
-// min_score the count stops at track_total_hits (none collected when hits
+// without post_filter and min_score it takes a leaf's count from the
+// query's Weight.count when the weight has one, skipping the leaf's
+// documents, which terminate_after then does not count. Weight.count is
+// not modeled, so terminate_after on a search of size 0 without either is
+// refused. With one of them the count stops at track_total_hits (none collected when hits
 // are not tracked), unless aggregations keep collecting.
 //
 // Elasticsearch collects a shard's slices concurrently, sharing the
@@ -92,8 +95,12 @@ pub(crate) struct Shape {
 
 /// A shard's collection.
 pub(crate) struct Collected {
-    /// per leaf, the documents collected (local docIDs) with their scores
+    /// per leaf, the documents collected for the hits (local docIDs) with
+    /// their scores
     pub leaves: Vec<Vec<(i32, f32)>>,
+    /// per leaf, the documents the aggregations collected, where a
+    /// post_filter makes them differ from the hits'
+    pub agg_leaves: Option<Vec<Vec<(i32, f32)>>>,
     /// the total hit count the shortcut gives in place of the documents
     /// collected
     pub shortcut_total: Option<usize>,
@@ -104,6 +111,11 @@ pub(crate) struct Collected {
 impl Collected {
     pub fn total(&self) -> usize {
         self.shortcut_total.unwrap_or_else(|| self.leaves.iter().map(Vec::len).sum())
+    }
+
+    /// The documents the aggregations collected, per leaf.
+    pub fn agg_docs(&self) -> &[Vec<(i32, f32)>] {
+        self.agg_leaves.as_deref().unwrap_or(&self.leaves)
     }
 }
 
@@ -151,15 +163,20 @@ fn has_inf_max_score(query: &Query) -> bool {
 }
 
 /// createQueryPhaseCollectorManager, then IndexSearcher.search over the
-/// leaves with the QueryPhaseCollector of the limits.
+/// leaves with the QueryPhaseCollector of the limits and the post filter
+/// (built for the shard).
 pub(crate) fn collect(
     reader: &mut IndexReader,
     query: &Query,
     sim: Similarity,
     limits: Limits,
+    post_filter: Option<&Query>,
     shape: Shape,
 ) -> Result<Collected, EsException> {
     let n = limits.terminate_after;
+    // hasFilterCollector: no count shortcut (Weight.count) where documents
+    // are filtered
+    let filtering = limits.min_score.is_some() || post_filter.is_some();
     if n < 0 {
         // QueryPhaseCollector.resolveTerminateAfterChecker (the builder
         // refuses a negative value before any shard)
@@ -168,9 +185,10 @@ pub(crate) fn collect(
     let mut shortcut = false;
     if n > 0 {
         if shape.size_zero {
-            if limits.min_score.is_none() {
+            if !filtering {
                 return Err(not_served(
-                    "[terminate_after] on a search of size 0 (or a count) without [min_score] is not supported yet".into(),
+                    "[terminate_after] on a search of size 0 (or a count) without [min_score] or [post_filter] is not supported yet"
+                        .into(),
                 ));
             }
             // PartialHitCountCollector's threshold
@@ -180,7 +198,7 @@ pub(crate) fn collect(
                     // the count ends before the first leaf: nothing is
                     // collected, nothing counted
                     let leaves = vec![Vec::new(); reader.leaves.len()];
-                    return Ok(Collected { leaves, shortcut_total: None, terminated_early: Some(false) });
+                    return Ok(Collected { leaves, agg_leaves: None, shortcut_total: None, terminated_early: Some(false) });
                 }
                 if threshold != TRACK_TOTAL_HITS_ACCURATE && n > threshold {
                     return Err(not_served(format!(
@@ -196,7 +214,7 @@ pub(crate) fn collect(
                 TRACK_TOTAL_HITS_ACCURATE
             } else if shape.up_to == TRACK_TOTAL_HITS_DISABLED {
                 1
-            } else if limits.min_score.is_some() {
+            } else if filtering {
                 shape.up_to
             } else {
                 match shortcut_applies(&rewritten, reader) {
@@ -225,35 +243,81 @@ pub(crate) fn collect(
             .unwrap_or_else(|| EsException::new("exception", e.to_string(), 500))
     })?;
     let shortcut_total = shortcut.then(|| matches.iter().map(Vec::len).sum());
+    // getPostFilterBits: the post filter's matches of each leaf (its
+    // weight scores nothing: COMPLETE_NO_SCORES)
+    let post_bits: Option<Vec<std::collections::HashSet<i32>>> = match post_filter {
+        Some(filter) => Some(
+            live_matches_by_leaf(reader, filter, sim)
+                .map_err(|e| {
+                    crate::search::runtime_failure(e.as_ref(), filter)
+                        .unwrap_or_else(|| EsException::new("exception", e.to_string(), 500))
+                })?
+                .into_iter()
+                .map(|leaf| leaf.into_iter().map(|(doc, _)| doc).collect())
+                .collect(),
+        ),
+        None => None,
+    };
+    let (leaves, agg_leaves, terminated) = collect_leaves(matches, post_bits.as_deref(), limits.min_score, n);
+    Ok(Collected { leaves, agg_leaves, shortcut_total, terminated_early: (n > 0).then_some(terminated) })
+}
+
+/// QueryPhaseCollector's leaf collectors over each leaf's matches (docID
+/// order, with scores): the documents collected for the hits, those the
+/// aggregations collected where a post filter (each leaf's matches) makes
+/// them differ, and whether terminate_after (`n`, 0: none) ended the
+/// collection.
+#[allow(clippy::type_complexity)]
+fn collect_leaves(
+    matches: Vec<Vec<(i32, f32)>>,
+    post_bits: Option<&[std::collections::HashSet<i32>]>,
+    min_score: Option<f32>,
+    n: i32,
+) -> (Vec<Vec<(i32, f32)>>, Option<Vec<Vec<(i32, f32)>>>, bool) {
     let mut leaves = Vec::with_capacity(matches.len());
+    let mut agg_leaves = post_bits.as_ref().map(|_| Vec::with_capacity(matches.len()));
     let mut collected: i64 = 0;
     let mut terminated = false;
-    for leaf in matches {
+    for (ord, leaf) in matches.into_iter().enumerate() {
         let mut kept = Vec::new();
+        let mut aggregated = Vec::new();
         // getLeafCollector: the limit reached ends the collection here
         if n > 0 && collected >= n as i64 {
             terminated = true;
             leaves.push(kept);
+            if let Some(a) = agg_leaves.as_mut() {
+                a.push(aggregated);
+            }
             continue;
         }
+        let bits = post_bits.map(|b| &b[ord]);
         for (doc, score) in leaf {
             // isDocWithinMinScore
-            if limits.min_score.is_some_and(|min| !(score >= min)) {
-                continue;
-            }
-            if n > 0 {
-                // incrementHitCountAndCheckThreshold
-                collected += 1;
-                if collected > n as i64 {
-                    terminated = true;
-                    break;
+            let within_min_score = min_score.is_none_or(|min| score >= min);
+            // shouldCollectTopDocs
+            if within_min_score && bits.is_none_or(|b| b.contains(&doc)) {
+                if n > 0 {
+                    // incrementHitCountAndCheckThreshold
+                    collected += 1;
+                    if collected > n as i64 {
+                        terminated = true;
+                        break;
+                    }
                 }
+                kept.push((doc, score));
             }
-            kept.push((doc, score));
+            // the aggregations collect what min_score keeps, the post
+            // filter aside
+            if within_min_score && bits.is_some() {
+                aggregated.push((doc, score));
+            }
         }
         leaves.push(kept);
+        if let Some(a) = agg_leaves.as_mut() {
+            a.push(aggregated);
+        }
     }
-    Ok(Collected { leaves, shortcut_total, terminated_early: (n > 0).then_some(terminated) })
+    (leaves, agg_leaves, terminated)
 }
 
 #[cfg(test)]
@@ -274,5 +338,21 @@ mod tests {
         let must = Query::Bool { must: vec![nested(ScoreMode::Max)], should: vec![], must_not: vec![], filter: vec![], minimum_should_match: 0 };
         assert!(has_inf_max_score(&must));
         assert!(!has_inf_max_score(&Query::ConstantScore(Box::new(must))));
+    }
+
+    #[test]
+    fn post_filter_keeps_hits_not_aggregations() {
+        let leaf = vec![(0, 1.0), (1, 0.2), (2, 3.0), (3, 2.0)];
+        let bits = vec![[0, 2, 3].into_iter().collect::<std::collections::HashSet<i32>>()];
+        let (hits, aggs, terminated) = collect_leaves(vec![leaf.clone()], Some(&bits), None, 0);
+        assert_eq!(hits, vec![vec![(0, 1.0), (2, 3.0), (3, 2.0)]]);
+        assert_eq!(aggs, Some(vec![leaf.clone()]));
+        assert!(!terminated);
+        // min_score drops from both; terminate_after counts filtered hits
+        // only, and ends the aggregations' collection with them
+        let (hits, aggs, terminated) = collect_leaves(vec![leaf], Some(&bits), Some(0.5), 2);
+        assert_eq!(hits, vec![vec![(0, 1.0), (2, 3.0)]]);
+        assert_eq!(aggs, Some(vec![vec![(0, 1.0), (2, 3.0)]]));
+        assert!(terminated);
     }
 }

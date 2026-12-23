@@ -152,6 +152,7 @@ const DEFAULT_PRE_FILTER_SHARD_SIZE: usize = 128;
 
 const SEARCH_BODY_KEYS: &[&str] = &[
     "query",
+    "post_filter",
     "runtime_mappings",
     "slice",
     "pit",
@@ -786,6 +787,8 @@ struct Translated {
     named: Vec<(String, Named)>,
     /// min_score and terminate_after
     limits: Limits,
+    /// the post_filter (SearchContext.parsedPostFilter)
+    post_filter: Option<Query>,
     /// SearchHighlightContext (the highlight section built on the index)
     highlight: Option<crate::highlight::HighlightContext>,
     /// ScriptFieldsContext: the script fields compiled for the index
@@ -1558,6 +1561,16 @@ impl ShardRequest {
                 });
             }
         }
+        // SearchService.parseSource: the post filter's inner hits after the
+        // query's; MatchedQueriesPhase: its named queries over the query's
+        // of the same name
+        if let Some((_, names, post_defs)) = &parsed.post_filter {
+            defs.extend(post_defs.iter().cloned());
+            for (n, q) in names {
+                named.retain(|(m, _)| m != n);
+                named.push((n.clone(), Named::Query(q.clone())));
+            }
+        }
         // SearchService.parseSource extracts none when the source skips them
         if self.skip_inner_hits {
             defs.clear();
@@ -1629,6 +1642,7 @@ impl ShardRequest {
             seq_no: parsed.seq_no,
             named,
             limits: parsed.limits,
+            post_filter: parsed.post_filter.as_ref().map(|(q, _, _)| q.clone()),
             highlight,
             script_fields,
             suggest,
@@ -2486,6 +2500,11 @@ impl Node {
             }
             let query = &query;
             let agg_queries = translated.agg_queries(&mut reader, (slots[s], num_shards))?;
+            // QueryPhase: the post filter's weight, over the shard's reader
+            let post_filter = match &translated.post_filter {
+                Some(q) => Some(build_deferred(q.clone(), &mut reader).map_err(search_failure(q))?),
+                None => None,
+            };
             // QueryPhase.execute, with its rescore and suggest phases: the
             // shard result the request cache keeps
             let execute = |reader: &mut IndexReader| -> Result<QueryPhaseResult, EsException> {
@@ -2498,7 +2517,7 @@ impl Node {
                 if translated.suggest_only {
                     total = 0;
                     aggs = None;
-                } else if !translated.limits.none() {
+                } else if !translated.limits.none() || post_filter.is_some() {
                     // QueryPhaseCollector: the documents min_score keeps, up to
                     // terminate_after
                     let collapsing = is_search && size > 0 && translated.collapse.is_some();
@@ -2511,14 +2530,14 @@ impl Node {
                         complete: collapsing,
                     };
                     let collected =
-                        crate::query_phase::collect(&mut *reader, query, ES_DEFAULT_SIMILARITY, translated.limits, shape)?;
+                        crate::query_phase::collect(&mut *reader, query, ES_DEFAULT_SIMILARITY, translated.limits, post_filter.as_ref(), shape)?;
                     total = collected.total();
                     terminated_early = collected.terminated_early;
                     aggs = if specs.is_empty() {
                         None
                     } else {
                         let matching: Vec<Vec<i32>> =
-                            collected.leaves.iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
+                            collected.agg_docs().iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
                         let types = dsl::FieldTypes::Mapping(kinds);
                         Some(crate::aggs::collect(
                             &mut *reader,
@@ -3094,6 +3113,7 @@ impl Node {
                 ));
             }
             let query = original_query(&request)?;
+            let post_filter = body_member(&request, "post_filter")?;
             for hit in hit_json.iter_mut() {
                 // SearchHit.field(collapse field).getValue()
                 let value = serde_json::from_str::<Value>(hit)
@@ -3101,7 +3121,7 @@ impl Node {
                     .and_then(|h| h.get("fields")?.get(&plan.field)?.get(0).cloned());
                 let mut by_name: JavaHashMap<String> = JavaHashMap::with_expected_size(plan.inner_hits.len());
                 for o in &plan.inner_hits {
-                    let body = crate::collapse::group_body(&plan.field, value.as_ref(), query.as_deref(), o);
+                    let body = crate::collapse::group_body(&plan.field, value.as_ref(), query.as_deref(), post_filter.as_deref(), o);
                     let params = crate::search_params::group_search_params(&outer_params, body.into_bytes(), seq_no_render)?;
                     let group = self.run_search(req, true, index.clone(), params, Instant::now(), ScrollPhase::None)?;
                     let hits = crate::collapse::members(&group.body)
@@ -4662,6 +4682,9 @@ enum MainQuery {
 /// The request as parsed against one index's field types.
 struct Parsed {
     main: MainQuery,
+    /// the post_filter (SearchSourceBuilder.postFilter): its query, named
+    /// queries and inner hits
+    post_filter: Option<(Query, Vec<(String, Query)>, Vec<crate::inner_hits::InnerHitDef>)>,
     /// a query was given (SearchSourceBuilder's sub-searches)
     has_query: bool,
     /// SearchSourceBuilder.isSuggestOnly: a suggest section without a
@@ -4742,6 +4765,7 @@ fn parse_request(
     let mut body_size: Option<i32> = None;
     let mut body_from: Option<i32> = None;
     let mut main: Option<MainQuery> = None;
+    let mut post_filter = None;
     let mut knn_section: Vec<KnnRequest> = Vec::new();
     let mut retriever = false;
     let mut sort_given = false;
@@ -4788,6 +4812,18 @@ fn parse_request(
                 "query" => {
                     let (parsed, names) = dsl::collecting_query_usage(|| main_query(node, types));
                     main = Some(parsed?);
+                    if let Some(u) = usage.as_deref_mut() {
+                        names.iter().for_each(|n| u.track_query_usage(n));
+                    }
+                }
+                // SearchSourceBuilder.parseXContent: parseTopLevelQuery, its
+                // query names tracked as the query's are
+                "post_filter" => {
+                    let (parsed, names) = dsl::collecting_query_usage(|| main_query(node, types));
+                    post_filter = Some(match parsed? {
+                        MainQuery::Dsl(q, knn, named, defs) if knn.is_empty() => (q, named, defs),
+                        _ => return Err(EsException::not_supported("a [knn] query in a [post_filter] is not supported yet")),
+                    });
                     if let Some(u) = usage.as_deref_mut() {
                         names.iter().for_each(|n| u.track_query_usage(n));
                     }
@@ -4956,9 +4992,14 @@ fn parse_request(
     if let Some(m) = url.min_score {
         limits.min_score = Some(m);
     }
+    // the profiler records the post filter's weight beside the query's
+    if profile && post_filter.is_some() {
+        return Err(EsException::not_supported("[profile] of a search with a [post_filter] is not supported yet"));
+    }
     let request_size = size_param.or(body_size);
     Ok(Parsed {
         main: main.unwrap_or(MainQuery::Dsl(Query::MatchAll, Vec::new(), Vec::new(), Vec::new())),
+        post_filter,
         has_query,
         suggest_only: suggest.is_some() && knn.is_empty() && !has_aggs && !has_query,
         size: request_size.map_or(10, |n| n as usize),
@@ -5023,9 +5064,17 @@ fn original_query(request: &ShardRequest) -> Result<Option<String>, EsException>
     if request.body.is_empty() {
         return Ok(None);
     }
+    body_member(request, "query")
+}
+
+/// The body's member of the key, as JSON.
+fn body_member(request: &ShardRequest, key: &str) -> Result<Option<String>, EsException> {
+    if request.body.is_empty() {
+        return Ok(None);
+    }
     let root = body_node(&request.body).map_err(dsl_exception)?;
     let JVal::Obj(fields) = &root.val else { return Ok(None) };
-    Ok(fields.iter().find(|(k, _)| k == "query").map(|(_, node)| {
+    Ok(fields.iter().find(|(k, _)| k == key).map(|(_, node)| {
         let mut out = String::new();
         crate::retriever::write(node, &mut out);
         out
@@ -5135,7 +5184,7 @@ fn track_section_usage(key: &str, node: &JNode, usage: &mut SearchUsage) {
                 usage.track_section_usage_with(key, sort_builder_name(name));
             }
         }
-        ("query" | "retriever" | "search_after" | "knn", _) => usage.track_section_usage(key),
+        ("query" | "post_filter" | "retriever" | "search_after" | "knn", _) => usage.track_section_usage(key),
         // a collapse with its field
         ("collapse", JVal::Obj(fields)) => {
             if fields.iter().any(|(k, _)| k == "field") {

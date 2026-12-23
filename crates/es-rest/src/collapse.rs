@@ -431,8 +431,14 @@ pub(crate) fn dedup_window<T>(merged: Vec<(usize, T)>, key: impl Fn(usize, &T) -
 /// group's query): the definition's window and fetch options, its inner
 /// collapse, and a bool query of the request's query (`query`, as JSON)
 /// and the group's value (`value`: the hit's first value of the collapse
-/// field).
-pub(crate) fn group_body(field: &str, value: Option<&Value>, query: Option<&str>, o: &InnerHitOptions) -> String {
+/// field); the request's post filter (`post_filter`, as JSON) is kept.
+pub(crate) fn group_body(
+    field: &str,
+    value: Option<&Value>,
+    query: Option<&str>,
+    post_filter: Option<&str>,
+    o: &InnerHitOptions,
+) -> String {
     let json = |v: &Value| serde_json::to_string(v).expect("JSON");
     let mut members: Vec<String> = vec![format!(r#""from":{}"#, o.from), format!(r#""size":{}"#, o.size)];
     if let Some(sort) = &o.sort {
@@ -480,6 +486,9 @@ pub(crate) fn group_body(field: &str, value: Option<&Value>, query: Option<&str>
         None => format!(r#"{{"bool":{{{group}}}}}"#),
     };
     members.push(format!(r#""query":{bool_query}"#));
+    if let Some(filter) = post_filter {
+        members.push(format!(r#""post_filter":{filter}"#));
+    }
     format!("{{{}}}", members.join(","))
 }
 
@@ -635,9 +644,9 @@ mod tests {
     fn the_group_body_bools_the_query_and_the_value() {
         let o = InnerHitOptions { name: Some("n".into()), size: 2, ..InnerHitOptions::default() };
         assert_eq!(
-            group_body("f", Some(&serde_json::json!(3)), Some(r#"{"match_all":{}}"#), &o),
+            group_body("f", Some(&serde_json::json!(3)), Some(r#"{"match_all":{}}"#), None, &o),
             r#"{"from":0,"size":2,"query":{"bool":{"must":[{"match_all":{}}],"filter":[{"match":{"f":{"query":3}}}]}}}"#
         );
-        assert_eq!(group_body("f", None, None, &o), r#"{"from":0,"size":2,"query":{"bool":{"must_not":[{"exists":{"field":"f"}}]}}}"#);
+        assert_eq!(group_body("f", None, None, None, &o), r#"{"from":0,"size":2,"query":{"bool":{"must_not":[{"exists":{"field":"f"}}]}}}"#);
     }
 }
