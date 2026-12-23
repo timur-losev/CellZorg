@@ -665,6 +665,11 @@ pub struct Echo {
     pub doc_values_given: bool,
     /// the doc_values sub-parameters given (a strictly columnar index)
     pub dv_attrs: DocValuesAttrs,
+    /// KeywordFieldMapper.Builder.storeIgnoredFieldsInBinaryDocValues: the
+    /// index uses the time series doc values format (set with the index's
+    /// defaults), so a keyword keeps the values ignore_above drops in
+    /// binary doc values rather than a stored field
+    pub ignored_binary: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1966,6 +1971,9 @@ impl Mapping {
         fn apply(m: &Mapping, f: &mut FieldMapping) {
             if f.echo.index_given.is_none() && !matches!(f.kind, LeafKind::DenseVector(_)) {
                 f.index = m.default_index(f);
+            }
+            if matches!(f.kind, LeafKind::Keyword { .. }) {
+                f.echo.ignored_binary = m.mode.ts_doc_values_format;
             }
             // DocValuesParameter.defaultValues: the index's settings
             let a = &mut f.echo.dv_attrs;

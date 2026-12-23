@@ -5414,12 +5414,19 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                     if let Some(offsets) = ctx.offsets_target(f) {
                         ctx.offsets_of(offsets, &f.kind).record_ignored(xcontent_data::encode_string(value.as_bytes()));
                     }
-                    // storeIgnoredValuesForSyntheticSource: a stored copy
-                    // (standard indices keep it in a stored field)
+                    // storeIgnoredValuesForSyntheticSource: a copy, in
+                    // SeparateCount binary doc values (sorted, duplicates
+                    // kept: keepDuplicatesInBinaryDocValues) under the time
+                    // series doc values format, else in a stored field
                     if ctx.synthetic && !ctx.in_multi_field {
-                        let mut copy = DocField::new(format!("{name}{}", crate::synthetic::FALLBACK_SUFFIX));
-                        copy.stored = Some(StoredW::Bin(value.into_bytes()));
-                        ctx.fields.push(copy);
+                        let copy_name = format!("{name}{}", crate::synthetic::FALLBACK_SUFFIX);
+                        if f.echo.ignored_binary {
+                            ctx.add_separate_count_value_ordered(&copy_name, value.into_bytes(), ValueOrdering::Sorted);
+                        } else {
+                            let mut copy = DocField::new(copy_name);
+                            copy.stored = Some(StoredW::Bin(value.into_bytes()));
+                            ctx.fields.push(copy);
+                        }
                     }
                     return Ok(());
                 }
@@ -7556,5 +7563,24 @@ mod tests {
         assert_eq!(reason(r#"{"t": "x"}"#), "[1:7] Cannot copy to a field alias [a].");
         // an empty array has no element to parse
         assert!(parse_document(&m, "1", br#"{"a": []}"#, &SEQ).is_ok());
+    }
+
+    #[test]
+    fn keyword_ignore_above_copies_in_binary_doc_values() {
+        let mut m = mapping(json!({"properties": {"k": {"type": "keyword", "ignore_above": 5}}}));
+        m.mode.ts_doc_values_format = true;
+        m.source.mode = crate::mapping::SourceMode::Synthetic;
+        m.apply_index_defaults();
+        let parsed = parse_document(&m, "1", br#"{"k": ["longer2", "ok", "longer1", "longer2"]}"#, &SEQ).unwrap();
+        let doc_value = |name: &str| parsed.fields.iter().find(|f| f.name == name).and_then(|f| f.doc_value.clone());
+        // SeparateCount values, sorted, duplicates kept; no stored copy
+        assert!(matches!(doc_value("k._original"), Some(DocValue::Binary(b)) if b == b"\x07longer1\x07longer2\x07longer2"));
+        assert!(matches!(doc_value("k._original.counts"), Some(DocValue::Numeric(3))));
+        assert!(parsed.fields.iter().all(|f| f.name != "k._original" || f.stored.is_none()));
+        let source = crate::synthetic::SyntheticSource::new(&m)
+            .unwrap()
+            .synthesize(&crate::synthetic::DocView::from_fields(&parsed.fields))
+            .unwrap();
+        assert_eq!(String::from_utf8(source).unwrap(), r#"{"k":["ok","longer1","longer2","longer2"]}"#);
     }
 }

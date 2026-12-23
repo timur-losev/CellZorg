@@ -1492,7 +1492,13 @@ fn keyword_layers(f: &FieldMapping, offsets: OffsetsOf) -> Option<Vec<Layer>> {
     // a stored copy
     // (inert in a strictly columnar index: IgnoreAbove.isNoOp)
     if ignore_above.is_some_and(|n| n != i32::MAX as usize) && f.echo.dv_attrs.effective.is_none() {
-        layers.push(Layer::Stored { field: format!("{full}{FALLBACK_SUFFIX}"), conv: StoredConv::Utf8Bytes });
+        let field = format!("{full}{FALLBACK_SUFFIX}");
+        // in binary doc values under the time series doc values format
+        // (BinaryDocValuesSyntheticFieldLoaderLayer)
+        layers.push(match f.echo.ignored_binary {
+            true => Layer::Binary { field, conv: BinConv::Utf8 },
+            false => Layer::Stored { field, conv: StoredConv::Utf8Bytes },
+        });
     }
     Some(layers)
 }
