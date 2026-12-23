@@ -194,7 +194,7 @@ pub(super) fn string_value<'v>(ty: &str, field: &str, v: &'v Value) -> Result<&'
 
 /// declareDouble: XContentParser.doubleValue (a string through
 /// Double.parseDouble)
-fn double_value(ty: &str, field: &str, v: &Value) -> Result<f64, DslError> {
+pub(super) fn double_value(ty: &str, field: &str, v: &Value) -> Result<f64, DslError> {
     match v {
         Value::Number(n) => Ok(n.as_f64().expect("a JSON number")),
         Value::String(text) => {

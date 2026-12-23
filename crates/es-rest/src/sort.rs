@@ -2311,7 +2311,9 @@ fn json_float(f: f32) -> String {
     }
 }
 
-fn json_double(d: f64) -> String {
+/// A double in a JSON response: non-finite values as strings (Jackson's
+/// WRITE_NAN_AS_STRINGS).
+pub(crate) fn json_double(d: f64) -> String {
     if d.is_finite() {
         java_double(d)
     } else {

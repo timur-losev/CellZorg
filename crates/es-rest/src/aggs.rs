@@ -22,6 +22,8 @@
 //     TopBucketBuilder}.java
 //   aggregations/metrics/{Min,Max,Sum,InternalAvg,InternalValueCount,
 //     InternalStats,MinAggregator,CompensatedSum}.java
+//   aggregations/metrics/{ExtendedStatsAggregationBuilder,ExtendedStatsAggregator,
+//     InternalExtendedStats}.java (weighted_avg: aggs/weighted_avg.rs)
 //   DocValueFormat.java
 //   aggregations/bucket/DocCountProvider.java
 //   aggregations/support/ValuesSourceConfig.java (resolve: the fielddata builder)
@@ -90,6 +92,7 @@ mod geogrid;
 mod histogram;
 mod include_exclude;
 mod missing;
+mod weighted_avg;
 
 #[derive(Clone)]
 pub enum AggKind {
@@ -102,6 +105,10 @@ pub enum AggKind {
     Avg,
     ValueCount,
     Stats,
+    /// extended_stats, with the sigma of its deviation bounds
+    ExtendedStats { sigma: f64 },
+    /// weighted_avg (aggs/weighted_avg.rs): its sources are its own
+    WeightedAvg(Box<weighted_avg::WeightedAvgSpec>),
     /// geo_bounds (aggs/geo.rs)
     GeoBounds { wrap_longitude: bool },
     /// geo_centroid (aggs/geo.rs)
@@ -450,6 +457,8 @@ impl AggKind {
             AggKind::Avg => "avg",
             AggKind::ValueCount => "value_count",
             AggKind::Stats => "stats",
+            AggKind::ExtendedStats { .. } => "extended_stats",
+            AggKind::WeightedAvg(_) => weighted_avg::NAME,
             AggKind::GeoBounds { .. } => "geo_bounds",
             AggKind::GeoCentroid => "geo_centroid",
             AggKind::GeoGrid(g) => g.name(),
@@ -582,9 +591,10 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         "date_histogram" => return histogram::parse_date_histogram(name, b),
         "geo_bounds" | "geo_centroid" => return geo::parse(ty, b),
         "geohash_grid" | "geotile_grid" => return geogrid::parse(name, ty, b),
+        weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         _ => {}
     }
-    if !matches!(ty, "terms" | "min" | "max" | "sum" | "avg" | "value_count" | "stats") {
+    if !matches!(ty, "terms" | "min" | "max" | "sum" | "avg" | "value_count" | "stats" | "extended_stats") {
         return Err(unsupported(format!("aggregation type [{ty}] is not supported yet")));
     }
     let allowed: &[&str] = if ty == "terms" {
@@ -602,6 +612,8 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
             "exclude",
             "missing",
         ]
+    } else if ty == "extended_stats" {
+        &["field", "sigma"]
     } else {
         &["field"]
     };
@@ -687,6 +699,21 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         "sum" => AggKind::Sum,
         "avg" => AggKind::Avg,
         "value_count" => AggKind::ValueCount,
+        "extended_stats" => {
+            // ExtendedStatsAggregationBuilder.sigma, 2.0 by default
+            let mut sigma = 2.0;
+            if let Some(v) = b.get("sigma") {
+                sigma = histogram::double_value("extended_stats", "sigma", v)?;
+                if sigma < 0.0 {
+                    return Err(histogram::setter_failure(
+                        "extended_stats",
+                        "sigma",
+                        format!("[sigma] must be greater than or equal to 0. Found [{}] in [{name}]", java_double(sigma)),
+                    ));
+                }
+            }
+            AggKind::ExtendedStats { sigma }
+        }
         _ => AggKind::Stats,
     };
     Ok((kind, field))
@@ -862,7 +889,12 @@ pub enum ShardAgg {
         max: f64,
         /// the shard's compensated sum
         sum: f64,
+        /// the shard's compensated sum of the values' squares
+        /// (ExtendedStatsAggregator)
+        sum_of_squares: f64,
     },
+    /// InternalWeightedAvg: the sums of the weighted values and the weights
+    WeightedAvg { sum: f64, weight: f64 },
     /// InternalGeoBounds
     GeoBounds { top: f64, bottom: f64, pos_left: f64, pos_right: f64, neg_left: f64, neg_right: f64 },
     /// InternalGeoCentroid: the centroid (lat, lon) of `count` values
@@ -1026,6 +1058,8 @@ struct Resolved {
     subs: Vec<Resolved>,
     /// a text field's field data, per leaf (loaded before collection)
     text: Option<Vec<Arc<LeafOrdinals>>>,
+    /// a weighted_avg's value and weight sources
+    weighted: Option<weighted_avg::Sources>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
@@ -1035,9 +1069,16 @@ fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str) -> Result<Vec
     specs
         .iter()
         .map(|spec| {
+            // MultiValuesSourceAggregationBuilder.doBuild resolves each of
+            // its fields
+            if let AggKind::WeightedAvg(w) = &spec.kind {
+                let weighted = Some(weighted_avg::resolve(w, types, index)?);
+                let subs = resolve_all(&spec.subs, types, index)?;
+                return Ok(Resolved { source: Source::Unmapped, histogram: None, subs, text: None, weighted });
+            }
             let source = resolve(spec, types, index)?;
             let histogram = histogram::build(spec, source, types)?;
-            Ok(Resolved { source, histogram, subs: resolve_all(&spec.subs, types, index)?, text: None })
+            Ok(Resolved { source, histogram, subs: resolve_all(&spec.subs, types, index)?, text: None, weighted: None })
         })
         .collect()
 }
@@ -1473,6 +1514,7 @@ fn collect_level(
                 geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint))?
             }
             AggKind::GeoGrid(_) => geogrid::collect(reader, matching, spec, r, types)?,
+            AggKind::WeightedAvg(w) => weighted_avg::collect(reader, matching, w, r.weighted.as_ref().expect("resolved sources"))?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -1845,6 +1887,7 @@ fn collect_metric(
                 min: f64::INFINITY,
                 max: f64::NEG_INFINITY,
                 sum: 0.0,
+                sum_of_squares: 0.0,
             })
         }
         // value_count over ordinals (resolve refuses the other metrics)
@@ -1863,6 +1906,7 @@ fn collect_metric(
                 min: f64::INFINITY,
                 max: f64::NEG_INFINITY,
                 sum: 0.0,
+                sum_of_squares: 0.0,
             });
         }
         Source::Long { format, nanos } => (format, nanos, None),
@@ -1884,6 +1928,7 @@ fn collect_metric(
                 min: f64::INFINITY,
                 max: f64::NEG_INFINITY,
                 sum: 0.0,
+                sum_of_squares: 0.0,
             });
         }
     };
@@ -1904,6 +1949,7 @@ fn collect_metric(
         && matches!(spec.kind, AggKind::Min | AggKind::Max)
         && types.mapped(&spec.field).is_some_and(|m| m.indexed);
     let (mut count, mut min, mut max, mut sum) = (0u64, f64::INFINITY, f64::NEG_INFINITY, Kahan::new());
+    let mut sum_of_squares = Kahan::new();
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
         let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
             continue;
@@ -1925,10 +1971,11 @@ fn collect_metric(
                 min = java_min(min, x);
                 max = java_max(max, x);
                 sum.add(x);
+                sum_of_squares.add(x * x);
             }
         }
     }
-    Ok(ShardAgg::Metric { format, mapped: true, count, min, max, sum: sum.value })
+    Ok(ShardAgg::Metric { format, mapped: true, count, min, max, sum: sum.value, sum_of_squares: sum_of_squares.value })
 }
 
 /// MinAggregator.findLeafMinValue / MaxAggregator.findLeafMaxValue over
@@ -2034,6 +2081,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool,
             AggKind::DateHistogram(_) => ("date_histogram", histogram::reduce_histogram(spec, &aggs, typed_keys)?),
             geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => (geo.name(), geo::reduce(geo, &aggs, !request_order)),
             AggKind::GeoGrid(g) => (g.name(), geogrid::reduce(spec, &aggs, typed_keys)?),
+            AggKind::WeightedAvg(_) => (weighted_avg::NAME, weighted_avg::reduce(&aggs)),
             metric => (metric_type(metric), reduce_metric(metric, &aggs)?),
         };
         let key = if typed_keys { format!("{ty}{TYPED_KEYS_DELIMITER}{}", spec.name) } else { spec.name.clone() };
@@ -2229,12 +2277,14 @@ fn metric_type(kind: &AggKind) -> &'static str {
         AggKind::Avg => "avg",
         AggKind::ValueCount => "value_count",
         AggKind::Stats => "stats",
+        AggKind::ExtendedStats { .. } => "extended_stats",
         AggKind::Terms { .. }
         | AggKind::Histogram(_)
         | AggKind::DateHistogram(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
-        | AggKind::GeoGrid(_) => unreachable!("not a numeric metric"),
+        | AggKind::GeoGrid(_)
+        | AggKind::WeightedAvg(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -2272,11 +2322,90 @@ fn merge_sorted<T: Copy>(lists: &[Vec<(Key, T)>], desc: bool) -> Vec<(Key, Vec<T
     out
 }
 
+/// InternalExtendedStats.doXContentBody: InternalStats' fields, then the
+/// variances, deviations and bounds (non-finite values as strings),
+/// formatted after them under a date format; nulls when nothing counted.
+fn extended_stats(
+    count: u64,
+    min: f64,
+    max: f64,
+    sum: f64,
+    sum_of_squares: f64,
+    sigma: f64,
+    as_string: &dyn Fn(f64) -> Result<Option<String>, DslError>,
+) -> Result<String, DslError> {
+    const BOUNDS: [&str; 6] = ["upper", "lower", "upper_population", "lower_population", "upper_sampling", "lower_sampling"];
+    const VALUES: [&str; 7] = [
+        "sum_of_squares",
+        "variance",
+        "variance_population",
+        "variance_sampling",
+        "std_deviation",
+        "std_deviation_population",
+        "std_deviation_sampling",
+    ];
+    if count == 0 {
+        let nulls: Vec<String> = VALUES.iter().map(|k| format!(r#""{k}":null"#)).collect();
+        let bounds: Vec<String> = BOUNDS.iter().map(|k| format!(r#""{k}":null"#)).collect();
+        return Ok(format!(
+            r#"{{"count":0,"min":null,"max":null,"avg":null,"sum":0.0,{},"std_deviation_bounds":{{{}}}}}"#,
+            nulls.join(","),
+            bounds.join(",")
+        ));
+    }
+    let n = count as f64;
+    let avg = sum / n;
+    let floor = |v: f64| if v < 0.0 { 0.0 } else { v };
+    let population = floor((sum_of_squares - ((sum * sum) / n)) / n);
+    let sampling = floor((sum_of_squares - ((sum * sum) / n)) / (n - 1.0));
+    let (std_population, std_sampling) = (population.sqrt(), sampling.sqrt());
+    let values = [sum_of_squares, population, population, sampling, std_population, std_population, std_sampling];
+    let upper = avg + std_population * sigma;
+    let lower = avg - std_population * sigma;
+    let bounds = [upper, lower, upper, lower, avg + std_sampling * sigma, avg - std_sampling * sigma];
+    let mut out = format!(
+        r#"{{"count":{count},"min":{},"max":{},"avg":{},"sum":{}"#,
+        crate::sort::json_double(min),
+        crate::sort::json_double(max),
+        crate::sort::json_double(avg),
+        crate::sort::json_double(sum)
+    );
+    let text = |x: f64| as_string(x).map(|t| t.expect("a formatted value"));
+    let formatted = as_string(min)?.is_some();
+    if formatted {
+        out.push_str(&format!(
+            r#","min_as_string":{},"max_as_string":{},"avg_as_string":{},"sum_as_string":{}"#,
+            text(min)?,
+            text(max)?,
+            text(avg)?,
+            text(sum)?
+        ));
+    }
+    for (k, v) in VALUES.iter().zip(values) {
+        out.push_str(&format!(r#","{k}":{}"#, crate::sort::json_double(v)));
+    }
+    let bound_fields: Vec<String> =
+        BOUNDS.iter().zip(bounds).map(|(k, v)| format!(r#""{k}":{}"#, crate::sort::json_double(v))).collect();
+    out.push_str(&format!(r#","std_deviation_bounds":{{{}}}"#, bound_fields.join(",")));
+    if formatted {
+        for (k, v) in VALUES.iter().zip(values) {
+            out.push_str(&format!(r#","{k}_as_string":{}"#, text(v)?));
+        }
+        let bound_texts: Vec<String> =
+            BOUNDS.iter().zip(bounds).map(|(k, v)| text(v).map(|t| format!(r#""{k}":{t}"#))).collect::<Result<_, _>>()?;
+        out.push_str(&format!(r#","std_deviation_bounds_as_string":{{{}}}"#, bound_texts.join(",")));
+    }
+    out.push('}');
+    Ok(out)
+}
+
 /// The metric reducers (Min, Max, Sum, InternalAvg, InternalValueCount,
 /// InternalStats) and their rendering.
 fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError> {
     let metric = |a: &ShardAgg| match a {
-        ShardAgg::Metric { format, mapped, count, min, max, sum } => (*format, *mapped, *count, *min, *max, *sum),
+        ShardAgg::Metric { format, mapped, count, min, max, sum, sum_of_squares } => {
+            (*format, *mapped, *count, *min, *max, *sum, *sum_of_squares)
+        }
         _ => unreachable!("a metric aggregation's shard results are metrics"),
     };
     // Min and Max: only a non-empty (mapped) result leads; with none the
@@ -2290,12 +2419,15 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
         None => (metric(aggs[0]).0, aggs.len()),
     };
     let (mut count, mut min, mut max, mut sum) = (0u64, f64::INFINITY, f64::NEG_INFINITY, Kahan::new());
+    // InternalExtendedStats' reducer: the squares' compensated sum
+    let mut sum_of_squares = Kahan::new();
     for a in &aggs[from..] {
-        let (_, _, c, lo, hi, s) = metric(a);
+        let (_, _, c, lo, hi, s, sq) = metric(a);
         count += c;
         min = java_min(min, lo);
         max = java_max(max, hi);
         sum.add(s);
+        sum_of_squares.add(sq);
     }
     let date = match format {
         Format::Date(f) => Some(f),
@@ -2305,8 +2437,14 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
     let avg = (count > 0).then(|| sum.value / count as f64);
     let some = |x: f64| x.is_finite().then_some(x);
     // DocValueFormat.format(double): the value cast to a long
+    // DocValueFormat.DateTime.format(long): null for Long.MIN_VALUE and
+    // Long.MAX_VALUE, where a saturated cast lands
     let as_string = |x: f64| -> Result<Option<String>, DslError> {
-        date.map(|f| date_value_string(f, x as i64).map(|s| string(&s))).transpose()
+        date.map(|f| match x as i64 {
+            i64::MIN | i64::MAX => Ok("null".to_string()),
+            v => date_value_string(f, v).map(|s| string(&s)),
+        })
+        .transpose()
     };
     Ok(match kind {
         AggKind::Min | AggKind::Max => {
@@ -2346,12 +2484,14 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
             s.push('}');
             s
         }
+        AggKind::ExtendedStats { sigma } => extended_stats(count, min, max, sum.value, sum_of_squares.value, *sigma, &as_string)?,
         AggKind::Terms { .. }
         | AggKind::Histogram(_)
         | AggKind::DateHistogram(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
-        | AggKind::GeoGrid(_) => unreachable!(),
+        | AggKind::GeoGrid(_)
+        | AggKind::WeightedAvg(_) => unreachable!(),
     })
 }
 
@@ -2445,6 +2585,7 @@ mod tests {
             min: values.iter().copied().fold(f64::INFINITY, f64::min),
             max: values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
             sum: sum.value,
+            sum_of_squares: values.iter().map(|v| v * v).sum(),
         }
     }
 
@@ -2462,6 +2603,28 @@ mod tests {
 
     fn spec(name: &str, kind: AggKind) -> AggSpec {
         AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new() }
+    }
+
+    #[test]
+    fn extended_stats_render_like_es() {
+        // tsdb/120_counter_fields: 10, 20, 22 and 28
+        let none = |_: f64| -> Result<Option<String>, DslError> { Ok(None) };
+        let out = extended_stats(4, 10.0, 28.0, 80.0, 1768.0, 2.0, &none).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["count"], 4);
+        assert_eq!(v["sum_of_squares"], 1768.0);
+        assert_eq!(v["variance"], 42.0);
+        assert_eq!(v["variance_sampling"], 56.0);
+        assert!((v["std_deviation"].as_f64().unwrap() - 6.4807).abs() < 1e-3);
+        assert!((v["std_deviation_bounds"]["upper"].as_f64().unwrap() - 32.961).abs() < 1e-3);
+        assert!((v["std_deviation_bounds"]["lower"].as_f64().unwrap() - 7.0385).abs() < 1e-3);
+        // one value: the sampling variance divides by zero
+        let one: Value = serde_json::from_str(&extended_stats(1, 5.0, 5.0, 5.0, 25.0, 2.0, &none).unwrap()).unwrap();
+        assert_eq!(one["variance_sampling"], "NaN");
+        assert_eq!(one["std_deviation_bounds"]["upper_sampling"], "NaN");
+        let empty: Value = serde_json::from_str(&extended_stats(0, f64::INFINITY, f64::NEG_INFINITY, 0.0, 0.0, 2.0, &none).unwrap()).unwrap();
+        assert_eq!(empty["sum"], 0.0);
+        assert!(empty["variance"].is_null() && empty["std_deviation_bounds"]["lower_sampling"].is_null());
     }
 
     #[test]
