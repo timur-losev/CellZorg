@@ -499,6 +499,11 @@ impl Node {
         let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match bad_request {
             Some(bad) => error_response(&bad),
             None => match crate::router::route(&method, raw_path) {
+                // RestKnnSearchAction's routes exist for REST API version 8
+                // only: another version finds no handler
+                Routed::Api(route) if route.api == "knn_search" && r.media.rest_api_version != Some(8) => {
+                    no_handler(&raw_uri, &method)
+                }
                 Routed::Api(route) => {
                     self.dispatch(&mut r, route, &mut route_start).unwrap_or_else(|e| error_response(&e))
                 }
@@ -1126,6 +1131,15 @@ impl Node {
                 bind(r, &[("index", index)]);
                 ("indices.validate_query", Box::new(|r| self.validate_query(r)))
             }
+            ("GET" | "POST", [index, "_knn_search"]) => {
+                bind(r, &[("index", index)]);
+                ("knn_search", Box::new(|r| self.knn_search(r)))
+            }
+            ("GET", ["_shard_stores"]) => ("indices.shard_stores", Box::new(|r| crate::shard_stores::shard_stores(self, r))),
+            ("GET", [index, "_shard_stores"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.shard_stores", Box::new(|r| crate::shard_stores::shard_stores(self, r)))
+            }
             ("GET" | "POST", ["_count"]) => ("count", Box::new(|r| self.search_or_count(r, false))),
             ("GET" | "POST", [index, "_count"]) => {
                 bind(r, &[("index", index)]);
@@ -1339,7 +1353,9 @@ impl Node {
                 return Err(EsException::not_supported(format!("{} request bodies are not supported yet", t.name())));
             }
         }
-        if r.media.rest_api_version.is_some_and(|v| v < crate::media_type::CURRENT_REST_API_VERSION) {
+        // a route kept for version 8 only (RestKnnSearchAction) is served to
+        // requests compatible with it
+        if r.media.rest_api_version.is_some_and(|v| v < crate::media_type::CURRENT_REST_API_VERSION) && api != "knn_search" {
             return Err(EsException::not_supported("REST API compatibility with version 8 is not supported yet"));
         }
         // RestController.dispatchRequest: the body is reserved on the

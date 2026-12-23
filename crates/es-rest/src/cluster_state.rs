@@ -522,12 +522,12 @@ fn index_metadata_api(body: &Value, mapping: Option<&Value>, flat: bool) -> Stri
 
 /// An index of the routing table: its primaries, started here, and its
 /// unassigned replicas.
-struct IndexRouting {
-    name: String,
+pub(crate) struct IndexRouting {
+    pub(crate) name: String,
     node_id: String,
     /// the in-sync allocation id of each shard's primary
-    primaries: Vec<String>,
-    replicas: Vec<UnassignedReplica>,
+    pub(crate) primaries: Vec<String>,
+    pub(crate) replicas: Vec<UnassignedReplica>,
 }
 
 impl IndexRouting {
@@ -575,7 +575,7 @@ impl IndexRouting {
 
 /// The routing table's indices (all, or those the request names), in name
 /// order.
-fn routing_entries(node: &Node, project: &Project, filtered: Option<&[String]>) -> Result<Vec<IndexRouting>, EsException> {
+pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&[String]>) -> Result<Vec<IndexRouting>, EsException> {
     let svc = node.indices_service()?;
     let mut names: Vec<String> = match filtered {
         Some(f) => f.iter().filter(|n| project.indices.contains_key(*n)).cloned().collect(),

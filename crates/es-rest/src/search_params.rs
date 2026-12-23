@@ -589,6 +589,21 @@ pub fn compound_search_params(body: Vec<u8>) -> Result<SearchParams, EsException
     })
 }
 
+/// The search KnnSearchRequestParser.toSearchRequest builds: a new
+/// SearchRequest of the source (its options all defaults).
+pub fn knn_search_params(body: Vec<u8>) -> Result<SearchParams, EsException> {
+    let keys = body_source_and_fields(&body)?;
+    Ok(SearchParams {
+        body,
+        fetch_source: keys.source,
+        fetch_fields: keys.fields,
+        track_total_hits_up_to: keys.track_total_hits,
+        stored_fields: keys.stored_fields,
+        docvalue_fields: keys.docvalue_fields,
+        ..SearchParams::default()
+    })
+}
+
 pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException> {
     let mut p = SearchParams::default();
     req.param("index");
