@@ -333,6 +333,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | range, date_range and ip_range aggregations (c46f1cc) | 2388 (92.0%): no regressions, 1 new pass (multisearch with typed_keys, which uses a range aggregation); in the aggregations module's suite 305 to 322 of 641 |
 | 2026-12-23 | geo_distance aggregation (ccc5d34) | 2388 (92.0%): no regressions, no new passes (its tests are in the aggregations module's suite: 322 to 324 of 641) |
 | 2026-12-23 | ip_prefix aggregation (2e27d39) | 2388 (92.0%): no regressions, no new passes (its tests are in the aggregations module's suite: 324 to 338 of 641) |
+| 2026-12-23 | nested and reverse_nested aggregations, composite under filter and nested (61fee35) | 2388 (92.0%): no regressions, no new passes (their tests are in the aggregations module's suite: 338 to 351 of 641) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
