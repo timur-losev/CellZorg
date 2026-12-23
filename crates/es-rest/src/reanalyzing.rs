@@ -12,7 +12,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java
 //     (TextFieldType.answersFromValues, scansEveryDocument, readingValues)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldValueFetchers.java
-//     (fromBinaryDocValues)
+//     (fromBinaryDocValues, fromParent, fromStoredFields, concat)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (MatchOnlyTextFieldType.toQuery, readingValues, getValueFetcherProvider,
 //      sourceFieldFetcher)
