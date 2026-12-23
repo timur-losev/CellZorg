@@ -317,6 +317,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | resolve_cluster and voting config exclusions (49ad46b) | 2335 (90.0%): no regressions, 13 new passes (indices.resolve_cluster/10_basic_resolve_cluster: aliases, closed and missing indices, no expression and the optional params; cluster.voting_config_exclusions/10_basic: exclusions of unknown node ids and names, their errors and the cluster state without exclusions) |
 | 2026-12-23 | extended_stats and weighted_avg aggregations (f8ead8f) | 2337 (90.1%): no regressions, 2 new passes (tsdb/120_counter_fields: extended stats and weighted avg over counter fields) |
 | 2026-12-23 | index.disable_sequence_numbers (8717a6a) | 2343 (90.3%): no regressions, 6 new passes (search/310_sequence_numbers_disabled: bulk responses, term and range queries, sort and seq_no_primary_term; update/110_seq_no_disabled) |
+| 2026-12-23 | runtime fields in search (5ce2b9d) | 2348 (90.5%): no regressions, 5 new passes (tsdb/05_dimension_and_metric_in_non_tsdb_index: runtime fields shadowing dimensions and metrics; tsdb/150_runtime_fields: shadowing refused in time-series indices; tsdb/20_mapping: runtime fields matching routing_path) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
