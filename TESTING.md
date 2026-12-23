@@ -314,6 +314,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | _geo_distance sort, geo_bounds and geo_centroid (e281cbc) | 2311 (89.1%): no regressions, 4 new passes (tsdb/130_position_fields: geo_bounds and geo_centroid on a position field, geo_distance sort, avg on a position field unsupported) |
 | 2026-12-23 | geohash_grid and geotile_grid, geo_point null_value (49adf0a) | 2314 (89.2%): no regressions, 3 new passes (index/90_geo_point: a single null value and a null value in an array; tsdb/130_position_fields: multi-valued position fields unsupported) |
 | 2026-12-23 | simulate.ingest (90bb952) | 2322 (89.5%): no regressions, 8 new passes (simulate.ingest/10_basic: pipelines, the index in the path, pipeline substitutions, templates and mapping validation) |
+| 2026-12-23 | resolve_cluster and voting config exclusions (49ad46b) | 2335 (90.0%): no regressions, 13 new passes (indices.resolve_cluster/10_basic_resolve_cluster: aliases, closed and missing indices, no expression and the optional params; cluster.voting_config_exclusions/10_basic: exclusions of unknown node ids and names, their errors and the cluster state without exclusions) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
