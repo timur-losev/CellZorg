@@ -345,6 +345,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | terms lookup (800886f) | 2409 (92.8%): no regressions, 3 new passes (search 150_rewrite_on_coordinator, 170_terms_query) |
 | 2026-12-23 | post_filter (fe967db) | 2409 (92.8%): no regressions, no new passes (no YAML test uses post_filter; probed against 9.6.0) |
 | 2026-12-23 | force_synthetic_source (ceeb92f) | 2412 (92.9%): no regressions, 3 new passes (get, mget and search force_synthetic_source_ok) |
+| 2026-12-23 | dense_vector synthetic source (8dee74d) | 2414 (93.0%): no regressions, 2 new passes (get 100_synthetic_source indexed and non-indexed dense vectors) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
