@@ -227,7 +227,7 @@ impl<'p> Interp<'p> {
     fn iterate(&mut self, v: &Value) -> R<Vec<Value>> {
         match v {
             Value::Null => Err(npe("Iterable.iterator()", "value")),
-            Value::List(l) => Ok(l.borrow().clone()),
+            Value::List(l) | Value::PrimArray(_, l) => Ok(l.borrow().clone()),
             Value::Host(h) if h.is_list() => {
                 let size = self.invoke(v, "size", &[])?.as_i32().unwrap_or(0);
                 (0..size).map(|i| self.invoke(v, "get", &[Value::Int(i)])).collect()
@@ -463,6 +463,13 @@ impl Interp<'_> {
         if r.is_null() {
             return Err(null_def(name));
         }
+        // an array's length field
+        if let Value::PrimArray(_, items) = r {
+            if name == "length" {
+                return Ok(Value::Int(items.borrow().len() as i32));
+            }
+            return Err(illegal(format!("dynamic getter [{}, {name}] not found", r.class_name())));
+        }
         let cap = capitalize(name);
         for g in [format!("get{cap}"), format!("is{cap}")] {
             if let Some(result) = self.method(r, &g, &[]) {
@@ -519,9 +526,30 @@ impl Interp<'_> {
         Ok(Value::Int(i + size))
     }
 
+    /// An array's element index: an int, a negative one counting from the
+    /// end (Def.normalizeIndex), within bounds
+    fn array_index(&self, len: usize, index: &Value) -> R<usize> {
+        let i = match index {
+            Value::Byte(_) | Value::Short(_) | Value::Char(_) | Value::Int(_) => index.as_i32().unwrap_or(0),
+            other => {
+                return Err(value::class_cast(format!("class {} cannot be cast to class java.lang.Number", other.class_name())))
+            }
+        };
+        let normalized = if i < 0 { i as i64 + len as i64 } else { i as i64 };
+        if normalized < 0 || normalized >= len as i64 {
+            return Err(Cause::new("array_index_out_of_bounds_exception", format!("Index {normalized} out of bounds for length {len}")));
+        }
+        Ok(normalized as usize)
+    }
+
     fn brace_load(&self, r: &Value, index: &Value) -> R<Value> {
         if r.is_null() {
             return Err(npe("Object.get(Object)", "value"));
+        }
+        if let Value::PrimArray(_, items) = r {
+            let items = items.borrow();
+            let i = self.array_index(items.len(), index)?;
+            return Ok(items[i].clone());
         }
         if r.is_map() {
             return self.invoke(r, "get", std::slice::from_ref(index));
@@ -541,6 +569,14 @@ impl Interp<'_> {
     fn brace_store(&self, r: &Value, index: &Value, v: Value) -> R<()> {
         if r.is_null() {
             return Err(npe("Object.put(Object, Object)", "value"));
+        }
+        if let Value::PrimArray(p, items) = r {
+            let len = items.borrow().len();
+            let i = self.array_index(len, index)?;
+            // (the compiler cast a typed store; a def one converts here)
+            let v = value::cast(v, &Ty::Prim(*p), false)?;
+            items.borrow_mut()[i] = v;
+            return Ok(());
         }
         if r.is_map() {
             return self.invoke(r, "put", &[index.clone(), v]).map(|_| ());

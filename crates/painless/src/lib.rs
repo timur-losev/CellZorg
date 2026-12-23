@@ -120,6 +120,47 @@ mod tests {
         assert_eq!(double("if (params.m < 0) { return 1 }"), 0.0);
     }
 
+    /// A context with a double[] global and a class-qualified binding
+    struct SumBinding;
+
+    impl Bindings for SumBinding {
+        fn call(&self, _: usize, args: &[Value]) -> Result<Value, Cause> {
+            let Value::PrimArray(_, items) = &args[0] else { panic!("an array") };
+            Ok(Value::Double(items.borrow().iter().filter_map(Value::as_f64).sum()))
+        }
+
+        fn host_call(&self, _: u64, _: &str, _: &[Value]) -> Option<Result<Value, Cause>> {
+            None
+        }
+    }
+
+    #[test]
+    fn arrays_index_iterate_and_bind() {
+        let ctx = Context {
+            return_type: Some(Ty::Prim(Prim::Double)),
+            globals: vec![("values".into(), Ty::class("double[]"))],
+            bindings: vec![("Fns.sum".into(), Sig { params: vec![Ty::class("double[]")], ret: Ty::Prim(Prim::Double) })],
+        };
+        let eval = |source: &str| {
+            let script = compile(source, &ctx).unwrap_or_else(|e| panic!("{source}: {}", e.reason));
+            match script.execute(&[Value::double_array(&[1.0, 2.0, 4.0])], &SumBinding) {
+                Ok(v) => v.as_f64().unwrap(),
+                Err(e) => panic!("{source}: {}", e.reason),
+            }
+        };
+        assert_eq!(eval("values.length"), 3.0);
+        assert_eq!(eval("values[1] + values[-1]"), 6.0);
+        assert_eq!(eval("double t = 0; for (double v : values) { t += v } t"), 7.0);
+        assert_eq!(eval("values[0] = 10; values[0]"), 10.0);
+        assert_eq!(eval("Fns.sum(values)"), 7.0);
+        assert_eq!(eval("if (values.length > 2) { Fns.sum(values) } else { 0 }"), 7.0);
+        assert_eq!(eval("def d = values; d.length + d[0]"), 4.0);
+        let script = compile("values[3]", &ctx).unwrap();
+        let e = script.execute(&[Value::double_array(&[1.0])], &SumBinding).err().unwrap();
+        assert_eq!(e.cause.kind, "array_index_out_of_bounds_exception");
+        assert!(compile("values.size", &ctx).is_err());
+    }
+
     #[test]
     fn literal_conditions_are_extraneous() {
         let iae = |s| compile_error(s).2;

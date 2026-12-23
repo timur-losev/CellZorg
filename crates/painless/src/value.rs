@@ -69,6 +69,9 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     /// java.util.HashMap
     Map(Rc<RefCell<JMap>>),
+    /// an array of a primitive (double[] and the like), its elements of
+    /// that primitive
+    PrimArray(Prim, Rc<RefCell<Vec<Value>>>),
     Host(Rc<dyn HostObject>),
 }
 
@@ -101,6 +104,11 @@ impl Value {
         Value::Map(Rc::new(RefCell::new(entries)))
     }
 
+    /// a double[]
+    pub fn double_array(values: &[f64]) -> Value {
+        Value::PrimArray(Prim::Double, Rc::new(RefCell::new(values.iter().map(|v| Value::Double(*v)).collect())))
+    }
+
     pub fn is_null(&self) -> bool {
         matches!(self, Value::Null)
     }
@@ -120,6 +128,7 @@ impl Value {
             Value::Str(_) => types::STRING.into(),
             Value::List(_) => types::ARRAY_LIST.into(),
             Value::Map(_) => types::HASH_MAP.into(),
+            Value::PrimArray(p, _) => format!("{}[]", p.name()),
             Value::Host(h) => h.class_name(),
         }
     }
@@ -165,6 +174,7 @@ impl Value {
         match self {
             Value::Null => false,
             Value::Host(h) => class == types::OBJECT || h.class_name() == class || h.supertypes().iter().any(|s| s == class),
+            Value::PrimArray(..) => class == types::OBJECT || self.class_name() == class,
             v => types::supertypes(&v.class_name()).contains(&class),
         }
     }
@@ -234,6 +244,21 @@ impl Value {
                 "{{{}}}",
                 m.borrow().iter().map(|(k, v)| format!("{}={}", k.to_java_string(), v.to_java_string())).collect::<Vec<_>>().join(", ")
             ),
+            // Object.toString: the JVM descriptor and an identity hash,
+            // here the address (no identity hash to match)
+            Value::PrimArray(p, items) => {
+                let descriptor = match p {
+                    Prim::Boolean => 'Z',
+                    Prim::Byte => 'B',
+                    Prim::Short => 'S',
+                    Prim::Char => 'C',
+                    Prim::Int => 'I',
+                    Prim::Long => 'J',
+                    Prim::Float => 'F',
+                    Prim::Double => 'D',
+                };
+                format!("[{descriptor}@{:x}", Rc::as_ptr(items) as usize as u32)
+            }
             Value::Host(h) => h.to_java_string(),
         }
     }
@@ -266,6 +291,8 @@ impl Value {
                 }
             }
             (Value::Host(a), Value::Host(b)) => Rc::ptr_eq(a, b),
+            // an array's equals is identity
+            (Value::PrimArray(_, a), Value::PrimArray(_, b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -275,6 +302,7 @@ impl Value {
         match (self, other) {
             (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b),
             (Value::Map(a), Value::Map(b)) => Rc::ptr_eq(a, b),
+            (Value::PrimArray(_, a), Value::PrimArray(_, b)) => Rc::ptr_eq(a, b),
             (Value::Host(a), Value::Host(b)) => Rc::ptr_eq(a, b),
             (Value::Str(a), Value::Str(b)) => Arc::ptr_eq(a, b) || a == b,
             (Value::Null, Value::Null) => true,
@@ -344,13 +372,13 @@ pub fn cast(v: Value, to: &Ty, explicit: bool) -> Result<Value, Cause> {
                     }
                     return Ok(Value::Char(units[0]));
                 }
-                return Err(class_cast(format!("cannot {}cast def [{}] to {}", if explicit { "explicitly " } else { "implicitly " }, v.unboxed_name(), p.name())));
+                return Err(def_cast_failure(&v.unboxed_name(), *p, explicit));
             };
             if from == *p {
                 return Ok(v);
             }
             if from == Prim::Boolean || *p == Prim::Boolean {
-                return Err(class_cast(format!("cannot {}cast def [{}] to {}", if explicit { "explicitly " } else { "implicitly " }, from.name(), p.name())));
+                return Err(def_cast_failure(from.name(), *p, explicit));
             }
             // implicitly only widening (char widens to int and above)
             let widening = rank(*p) > rank(from) && !(*p == Prim::Char) && !(from == Prim::Char && *p == Prim::Short);
@@ -408,6 +436,17 @@ fn promote(a: &Value, b: &Value, decimal: bool) -> Option<Prim> {
     } else {
         Prim::Int
     })
+}
+
+/// Def.defTo<prim>(Implicit|Explicit)'s failure; defToboolean has no
+/// implicit and explicit forms
+fn def_cast_failure(from: &str, to: Prim, explicit: bool) -> Cause {
+    let how = match (to, explicit) {
+        (Prim::Boolean, _) => "",
+        (_, true) => "explicitly ",
+        (_, false) => "implicitly ",
+    };
+    class_cast(format!("cannot {how}cast def [{from}] to {}", to.name()))
 }
 
 /// a binary operator's failure on def operands
@@ -553,6 +592,9 @@ pub fn compare(op: Op, a: &Value, b: &Value, promoted: Option<Prim>) -> Result<b
         Some(p) => p,
         None => match promote(a, b, true) {
             Some(p) => p,
+            // DefMath's message reads left.getClass(), then right's
+            None if a.is_null() => return Err(npe("Object.getClass()", "left")),
+            None if b.is_null() => return Err(npe("Object.getClass()", "right")),
             None => return Err(cannot_apply(op, a, b)),
         },
     };

@@ -166,6 +166,11 @@ pub fn supertypes(class: &str) -> &'static [&'static str] {
     }
 }
 
+/// The primitive component of an array class (`double[]` and the like)
+pub fn array_component(class: &str) -> Option<Prim> {
+    class.strip_suffix("[]").and_then(Prim::from_name)
+}
+
 /// Class.isAssignableFrom between class names (host classes are assumed
 /// to extend only their declared supertypes and Object)
 pub fn assignable(to: &str, from: &str, host_supers: &dyn Fn(&str) -> Vec<String>) -> bool {

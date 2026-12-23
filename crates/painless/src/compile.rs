@@ -584,6 +584,7 @@ impl Cx<'_> {
         match &it_ty {
             Ty::Def => {}
             Ty::Class(c) if types::assignable(types::ITERABLE, c, &no_host) => {}
+            Ty::Class(c) if types::array_component(c).is_some() => {}
             other => {
                 return Err(CompileError::iae(at, format!("invalid foreach loop: cannot iterate over type [{}].", other.canonical())));
             }
@@ -949,6 +950,18 @@ impl Cx<'_> {
     }
 
     fn call(&mut self, at: usize, prefix: &Expr, name: &str, args: &[Expr], null_safe: bool) -> R<(E, Ty)> {
+        // a static method of a class the context whitelists, bound as
+        // `Class.method`
+        if let Expr::Symbol { name: class, .. } = prefix {
+            if !self.vars.iter().any(|v| &v.name == class) && !self.ctx.globals.iter().any(|(g, _)| g == class) {
+                let qualified = format!("{class}.{name}");
+                if let Some(index) = self.ctx.bindings.iter().position(|(n, s)| *n == qualified && s.params.len() == args.len()) {
+                    let sig = self.ctx.bindings[index].1.clone();
+                    let args = self.args(args, &sig.params)?;
+                    return Ok((E::Binding { at, index, args }, sig.ret));
+                }
+            }
+        }
         if let Some(class) = self.static_prefix(prefix) {
             let Some(sig) = lookup::static_method(&class, name, args.len()) else {
                 return Err(CompileError::unsupported(at, &format!("static method [{class}, {name}/{}]", args.len())));
@@ -992,6 +1005,13 @@ impl Cx<'_> {
         let (recv, rt) = self.expr(prefix, true)?;
         match &rt {
             Ty::Def => Ok((E::DotDef { at, recv: Box::new(recv), name: name.to_string(), null_safe }, Ty::Def)),
+            // an array's length field
+            Ty::Class(c) if types::array_component(c).is_some() => {
+                if name != "length" {
+                    return Err(CompileError::iae(at, format!("Field [{name}] does not exist for type [{c}].")));
+                }
+                Ok((E::DotDef { at, recv: Box::new(recv), name: name.to_string(), null_safe }, Ty::Prim(Prim::Int)))
+            }
             Ty::Class(c) => {
                 // a getter (getX / isX), else the map or list shortcut
                 let cap = capitalize(name);
@@ -1025,6 +1045,11 @@ impl Cx<'_> {
             Ty::Class(c) if types::assignable(types::LIST, c, &no_host) => {
                 let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
                 Ok((E::Brace { at, recv: Box::new(recv), index: Box::new(idx) }, Ty::Def))
+            }
+            Ty::Class(c) if types::array_component(c).is_some() => {
+                let component = Ty::Prim(types::array_component(c).expect("an array"));
+                let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
+                Ok((E::Brace { at, recv: Box::new(recv), index: Box::new(idx) }, component))
             }
             other => Err(CompileError::iae(at, format!("Illegal array access on type [{}].", other.canonical()))),
         }
@@ -1070,6 +1095,11 @@ impl Cx<'_> {
                     Ty::Class(c) if types::assignable(types::LIST, c, &no_host) => {
                         let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
                         (Target::Brace(Box::new(recv), Box::new(idx)), Ty::Def)
+                    }
+                    Ty::Class(c) if types::array_component(c).is_some() => {
+                        let component = Ty::Prim(types::array_component(c).expect("an array"));
+                        let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
+                        (Target::Brace(Box::new(recv), Box::new(idx)), component)
                     }
                     other => return Err(CompileError::iae(*bat, format!("Illegal array access on type [{}].", other.canonical()))),
                 }
