@@ -310,6 +310,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | the indices segments API (1f88554) | 2295 (88.4%): no regressions, 5 new passes (indices.segments/10_basic) |
 | 2026-12-23 | response filtering, `filter_path` (42d0df2) | 2299 (88.6%): no regressions, 4 new passes (search/70_response_filtering ×2, nodes.stats/20_response_filtering, search/650_columnar_flattened_root_values) |
 | 2026-12-23 | data stream lifecycle in templates (681fff9) | 2303 (88.7%): no regressions, 4 new passes (cluster.component_template/10_basic: the three lifecycle tests and the default rollover) |
+| 2026-12-23 | geo_bounding_box and geo_distance queries (913ad26) | 2307 (88.9%): no regressions, 4 new passes (tsdb/130_position_fields: geo bounding box query, geo distance query; bulk/11_dynamic_templates ×2) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
