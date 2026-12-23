@@ -49,8 +49,8 @@
 // against the aggregations) and run on the final reduce's tree
 // (aggs/reduced.rs): each aggregation's own pipelines after those of its
 // buckets' aggregations, then the top level's. A `format` (DocValueFormat
-// .Decimal, a java.text.DecimalFormat pattern) and the scripted pipelines
-// (bucket_script, bucket_selector, moving_fn) are explicit errors.
+// .Decimal, a java.text.DecimalFormat pattern) and moving_fn are explicit
+// errors; bucket_script and bucket_selector run in aggs/bucket_script.rs.
 
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
@@ -79,7 +79,7 @@ pub const CUMULATIVE_SUM: &str = "cumulative_sum";
 pub const SERIAL_DIFF: &str = "serial_diff";
 pub const BUCKET_SORT: &str = "bucket_sort";
 
-const BUCKETS_PATH: &str = "buckets_path";
+pub(super) const BUCKETS_PATH: &str = "buckets_path";
 
 /// The pipeline aggregation types this node runs
 pub(super) fn is_pipeline(ty: &str) -> bool {
@@ -96,6 +96,8 @@ pub(super) fn is_pipeline(ty: &str) -> bool {
             | CUMULATIVE_SUM
             | SERIAL_DIFF
             | BUCKET_SORT
+            | super::bucket_script::BUCKET_SCRIPT
+            | super::bucket_script::BUCKET_SELECTOR
     )
 }
 
@@ -109,7 +111,7 @@ pub enum GapPolicy {
 
 impl GapPolicy {
     /// GapPolicy.parse: the name the text matches
-    fn parse(text: &str) -> Result<GapPolicy, DslError> {
+    pub(super) fn parse(text: &str) -> Result<GapPolicy, DslError> {
         match text {
             "insert_zeros" => Ok(GapPolicy::InsertZeros),
             "skip" => Ok(GapPolicy::Skip),
@@ -118,7 +120,7 @@ impl GapPolicy {
         }
     }
 
-    fn is_skippable(self) -> bool {
+    pub(super) fn is_skippable(self) -> bool {
         self != GapPolicy::InsertZeros
     }
 
@@ -149,6 +151,9 @@ pub enum PipeKind {
     CumulativeSum,
     SerialDiff { lag: usize },
     BucketSort { sorts: Vec<(String, Order)>, from: usize, size: Option<usize> },
+    /// the variables (name, buckets path) in request order, and the script
+    BucketScript { vars: Vec<(String, String)>, script: Box<crate::script::Script> },
+    BucketSelector { vars: Vec<(String, String)>, script: Box<crate::script::Script> },
 }
 
 /// A PipelineAggregationBuilder.
@@ -204,6 +209,8 @@ pub(super) fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<Pipe
         SERIAL_DIFF => parse_serial_diff(name, b),
         CUMULATIVE_SUM => parse_cumulative_sum(name, b),
         BUCKET_SORT => parse_bucket_sort(name, b),
+        super::bucket_script::BUCKET_SCRIPT => super::bucket_script::parse_bucket_script(name, b),
+        super::bucket_script::BUCKET_SELECTOR => super::bucket_script::parse_bucket_selector(name, b),
         _ => parse_bucket_metric(name, ty, b),
     }
 }
@@ -783,6 +790,7 @@ fn validate(p: &PipeSpec, ctx: Context, siblings: &[AggSpec], errors: &mut Vec<S
                 errors.push(format!("[{name}] is configured to perform nothing. Please set either of [sort, size, from] to use {BUCKET_SORT}"));
             }
         }
+        PipeKind::BucketScript { .. } | PipeKind::BucketSelector { .. } => ctx.validate_has_parent(p.ty, name, errors),
         _ => unreachable!("a bucket metric"),
     }
 }
@@ -947,6 +955,9 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
         BucketKey::Date(ms) => ms as f64,
         _ => f64::NAN,
     };
+    if let PipeKind::BucketScript { .. } | PipeKind::BucketSelector { .. } = p.kind {
+        return super::bucket_script::reduce(p, &name, class, &mut m.buckets, |r| with_meta(r, p));
+    }
     if m.histogram.is_none() && !matches!(p.kind, PipeKind::BucketSort { .. }) {
         return Err(DslError {
             kind: "class_cast_exception",
@@ -1028,14 +1039,14 @@ fn x_axis_units(units: &str) -> Result<f64, DslError> {
 }
 
 /// AggregationPath.parse(path).getPathElementsAsStringList()
-fn path_list(path: &str) -> Result<Vec<String>, DslError> {
+pub(super) fn path_list(path: &str) -> Result<Vec<String>, DslError> {
     parse_path(path).map(|e| as_string_list(&e)).map_err(iae)
 }
 
 /// BucketHelpers.resolveBucketValue: the value at `path` in a bucket of
 /// the aggregation `name` under the gap policy (none when the path does
 /// not lead to an aggregation; NaN for a skipped gap).
-fn resolve_bucket_value(name: &str, class: &'static str, bucket: &Bucket, path: &[String], gap: GapPolicy) -> Result<Option<f64>, DslError> {
+pub(super) fn resolve_bucket_value(name: &str, class: &'static str, bucket: &Bucket, path: &[String], gap: GapPolicy) -> Result<Option<f64>, DslError> {
     let value = match bucket_property(bucket, path) {
         Err(PathError::InvalidPath) => return Ok(None),
         Err(PathError::Failure(e)) => return Err(e),
@@ -1213,7 +1224,7 @@ fn build_bucket_metric(p: &PipeSpec, values: &[(String, f64)]) -> Reduced {
 }
 
 /// InternalSimpleValue
-fn simple_value(name: &str, value: f64) -> Reduced {
+pub(super) fn simple_value(name: &str, value: f64) -> Reduced {
     let json = format!(r#"{{"value":{}}}"#, finite_or_null(value));
     Reduced::leaf(name, "simple_value", "InternalSimpleValue", json, Prop::Single(value))
 }

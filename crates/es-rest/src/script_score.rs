@@ -656,7 +656,7 @@ fn def_argument(v: &PValue, param: &Ty) -> Result<PValue, Cause> {
 
 /// A params value as XContentParser.map reads it: whole numbers as
 /// Integer when they fit, else Long; decimals as Double.
-fn to_painless(v: &Value) -> PValue {
+pub(crate) fn to_painless(v: &Value) -> PValue {
     match v {
         Value::Null => PValue::Null,
         Value::Bool(b) => PValue::Bool(*b),

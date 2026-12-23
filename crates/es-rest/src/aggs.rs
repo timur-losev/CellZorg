@@ -89,6 +89,7 @@ use es_data::java_fmt::{java_parse_double, JavaNumberError};
 use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
+mod bucket_script;
 mod cardinality;
 mod composite;
 mod geo;
@@ -105,8 +106,8 @@ mod ip_range;
 mod pipeline;
 mod range;
 mod reduced;
-mod value_type;
 mod single_bucket;
+mod value_type;
 mod weighted_avg;
 
 use reduced::{BucketKey, Prop, Reduced};
