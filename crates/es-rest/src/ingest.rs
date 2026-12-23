@@ -289,11 +289,17 @@ pub(crate) struct IngestPhase {
 /// the templates a new index would take.
 fn target_pipelines(node: &Node, index: &str, create: bool) -> Result<ingest::Pipelines, EsException> {
     use crate::action::Resolved;
-    if crate::documents::is_date_math(index) {
-        // refused once the item reaches its index
-        return Ok(ingest::Pipelines::none());
-    }
     let of = |svc: &es_index::indices::IndexService| ingest::Pipelines::from_settings(|k| svc.setting_text(k));
+    if crate::documents::is_date_math(index) {
+        // resolvePipelinesFromMetadata: the concrete index the date math
+        // resolves to (an invalid expression fails the request); aliases
+        // and templates by the name as requested, which no alias has
+        return match node.resolve(&crate::resolver::resolve_date_math(index)?) {
+            Some(Resolved::Managed(svc)) => Ok(of(&svc)),
+            Some(Resolved::Static(_)) => Ok(ingest::Pipelines::none()),
+            None => node.indices_service()?.template_pipelines(index),
+        };
+    }
     match node.resolve(index) {
         Some(Resolved::Managed(svc)) => return Ok(of(&svc)),
         // refused once the item reaches its index

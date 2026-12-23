@@ -50,7 +50,7 @@ use crate::action::{Node, Resolved};
 use crate::admin::body_parse_error;
 use crate::aliases::{expect_start_object, unknown_field, xcp, Cursor, Kind};
 use crate::documents::{
-    check_if_primary_term, check_if_seq_no, execute_writes, index_not_found_because, index_request_string, is_date_math, long_value,
+    check_if_primary_term, check_if_seq_no, execute_writes, index_not_found_because, index_request_string, long_value,
     parse_refresh, parse_routing, parse_version, request_timeout, shard_get, url_encode, ActiveShardWait, ItemOutcome, RefreshPolicy,
     VersionType, WriteItem, MATCH_ANY, UNASSIGNED_PRIMARY_TERM,
 };
@@ -392,10 +392,13 @@ fn execute(node: &Node, mut r: UpdateRequest, refresh: RefreshPolicy, wait: &Act
 /// AutoCreateIndex.shouldAutoCreate, then a create index request (cause
 /// "auto(update api)"); an index created meanwhile is fine.
 fn auto_create(node: &Node, index: &str) -> Result<(), EsException> {
-    if node.resolve(index).is_some() || is_date_math(index) {
+    // hasIndexAbstraction resolves the name's date math; the create index
+    // request creates the index it resolves to
+    let resolved = crate::resolver::resolve_date_math(index)?;
+    if node.resolve(&resolved).is_some() {
         return Ok(());
     }
-    if Project::from_node(node).is_ok_and(|p| p.has_abstraction(index)) {
+    if Project::from_node(node).is_ok_and(|p| p.has_abstraction(&resolved)) {
         return Ok(());
     }
     // without --data the missing target is refused when it is resolved
@@ -412,8 +415,17 @@ fn auto_create(node: &Node, index: &str) -> Result<(), EsException> {
             None => node.settings.auto_create_index.check(index),
         }
     };
-    let request = CreateIndexRequest { name: index.to_string(), ..Default::default() };
-    match indices.auto_create_index(&request, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math, &check) {
+    let request = CreateIndexRequest { name: resolved.clone(), ..Default::default() };
+    let created = if resolved == index {
+        indices.auto_create_index(&request, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math, &check)
+    } else {
+        // shouldAutoCreate matches the templates against the name as
+        // requested; the create index request then resolves it
+        indices.check_auto_create(index, &check).and_then(|()| {
+            indices.create_index(&request, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)
+        })
+    };
+    match created {
         Ok(_) => Ok(()),
         Err(e) if e.error_type == "resource_already_exists_exception" => Ok(()),
         Err(e) => Err(e),
@@ -426,9 +438,11 @@ fn auto_create(node: &Node, index: &str) -> Result<(), EsException> {
 fn resolve_target(node: &Node, index: &str, routing: Option<String>) -> Result<(Arc<IndexService>, Option<String>), EsException> {
     let read_only =
         |name: &str| EsException::not_supported(format!("updating a document of index [{name}], which this node serves read-only, is not supported yet"));
-    if is_date_math(index) {
-        return Err(EsException::not_supported(format!("date math index name [{index}] in an update request is not supported yet")));
-    }
+    // concreteWriteIndex resolves the name's date math; resolveRequest
+    // the routing of the name as requested
+    let requested = index;
+    let resolved = crate::resolver::resolve_date_math(index)?;
+    let index = resolved.as_str();
     match node.resolve(index) {
         Some(Resolved::Managed(svc)) => return Ok((svc, routing)),
         Some(Resolved::Static(_)) => return Err(read_only(index)),
@@ -442,7 +456,7 @@ fn resolve_target(node: &Node, index: &str, routing: Option<String>) -> Result<(
                 e
             }
         })?;
-        let routing = resolve_write_index_routing(&p, routing, index)?;
+        let routing = resolve_write_index_routing(&p, routing, requested)?;
         return match node.resolve(&write_index) {
             Some(Resolved::Managed(svc)) => Ok((svc, routing)),
             Some(Resolved::Static(_)) => Err(read_only(&write_index)),

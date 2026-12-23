@@ -7,7 +7,7 @@
 //     resolveExpressionsToResources, validateResourceExpression,
 //     checkForRemoteIndexExpression, notFoundException, shouldTrackConcreteIndex,
 //     addIndex, ensureAliasOrIndexExists, resolveIndicesForDataStreamRelatedAbstraction,
-//     WildcardExpressionResolver, DateMathExpressionResolver (scanner),
+//     WildcardExpressionResolver, DateMathExpressionResolver (resolveExpression),
 //     SelectorResolver, combineSelector, isNoneExpression, concreteIndices,
 //     resolvesToMoreThanOneIndex, resolveWriteIndexAbstraction,
 //     resolveExpressions, indexAliases / filteringAliases, isAllIndices,
@@ -868,10 +868,21 @@ fn expand_to_open_closed(ctx: &Context, a: Abstraction, selector: Option<Selecto
     Ok(out)
 }
 
-/// DateMathExpressionResolver.resolveExpression: `<static\{text\}>` names
-/// resolve here; placeholders (`{now/d}` and the like) are not supported
-/// yet.
+/// DateMathExpressionResolver.resolveExpression: a name between `<` and
+/// `>` resolves its `{math{format|zone}}` placeholders at the current time
+/// (the format uuuu.MM.dd and UTC when not given); escaped braces are
+/// text.
 pub(crate) fn resolve_date_math(expression: &str) -> Result<String, EsException> {
+    resolve_date_math_at(expression, now_millis())
+}
+
+/// The current time in epoch milliseconds (System.currentTimeMillis).
+pub(crate) fn now_millis() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// resolveExpression with the current time given (epoch milliseconds).
+pub(crate) fn resolve_date_math_at(expression: &str, now: i64) -> Result<String, EsException> {
     if !(expression.starts_with('<') && expression.ends_with('>')) || expression.len() < 2 {
         return Ok(expression.to_string());
     }
@@ -881,7 +892,10 @@ pub(crate) fn resolve_date_math(expression: &str) -> Result<String, EsException>
     let inner: String = text[1..].iter().collect();
     let parse_error = |msg: String| EsException::new("parse_exception", msg, 400);
     let mut escape = false;
+    let mut in_format = false;
+    let mut in_placeholder = false;
     let mut before = String::new();
+    let mut placeholder = String::new();
     for (offset, &c) in text[1..text.len() - 1].iter().enumerate() {
         let i = offset + 1;
         let escaped = escape;
@@ -894,13 +908,35 @@ pub(crate) fn resolve_date_math(expression: &str) -> Result<String, EsException>
             }
             continue;
         }
+        if in_placeholder {
+            match c {
+                '{' if in_format && escaped => placeholder.push(c),
+                '{' if !in_format => {
+                    in_format = true;
+                    placeholder.push(c);
+                }
+                '{' => {
+                    return Err(parse_error(format!(
+                        "invalid dynamic name expression [{inner}]. invalid character in placeholder at position [{i}]"
+                    )))
+                }
+                '}' if in_format && escaped => placeholder.push(c),
+                '}' if in_format => {
+                    in_format = false;
+                    placeholder.push(c);
+                }
+                '}' => {
+                    before.push_str(&resolve_placeholder(&placeholder, now)?);
+                    placeholder.clear();
+                    in_placeholder = false;
+                }
+                _ => placeholder.push(c),
+            }
+            continue;
+        }
         match c {
             '{' if escaped => before.push(c),
-            '{' => {
-                return Err(EsException::not_supported(format!(
-                    "date math in index name [{inner}] is not supported yet"
-                )))
-            }
+            '{' => in_placeholder = true,
             '}' if !escaped => {
                 return Err(parse_error(format!(
                     "invalid dynamic name expression [{inner}]. invalid character at position [{i}]. `{{` and `}}` are reserved characters and should be escaped when used as part of the index name using `\\` (e.g. `\\{{text\\}}`)"
@@ -909,10 +945,64 @@ pub(crate) fn resolve_date_math(expression: &str) -> Result<String, EsException>
             _ => before.push(c),
         }
     }
+    if in_placeholder {
+        return Err(parse_error(format!("invalid dynamic name expression [{inner}]. date math placeholder is open ended")));
+    }
     if before.is_empty() {
         return Err(parse_error("nothing captured".into()));
     }
     Ok(before)
+}
+
+/// One placeholder's text (between its braces): the date math, then an
+/// optional `{format}` or `{format|time zone}`; the instant it resolves
+/// to at that zone, formatted with that format at that zone.
+fn resolve_placeholder(placeholder: &str, now: i64) -> Result<String, EsException> {
+    use es_data::date::{DateFormatter, DateMathError, FormatError, Now, Resolution};
+    let parse_error = |msg: String| EsException::new("parse_exception", msg, 400);
+    let (math, pattern, zone) = match placeholder.find('{') {
+        None => (placeholder, "uuuu.MM.dd", None),
+        Some(left) => {
+            if placeholder.rfind('}') != Some(placeholder.len() - 1) {
+                return Err(parse_error(format!(
+                    "invalid dynamic name expression [{placeholder}]. missing closing `}}` for date math format"
+                )));
+            }
+            if left + 2 == placeholder.len() {
+                return Err(parse_error(format!("invalid dynamic name expression [{placeholder}]. missing date format")));
+            }
+            let pattern_and_zone = &placeholder[left + 1..placeholder.len() - 1];
+            match pattern_and_zone.find('|') {
+                Some(bar) => (&placeholder[..left], &pattern_and_zone[..bar], Some(&pattern_and_zone[bar + 1..])),
+                None => (&placeholder[..left], pattern_and_zone, None),
+            }
+        }
+    };
+    // DateUtils.of: the zone ids this port resolves are offsets and the
+    // fixed-offset ids
+    let offset = match zone {
+        None => 0,
+        Some(id) => match es_data::java_time::zone_id_of(id) {
+            Ok(Some(z)) => z.offset,
+            _ => {
+                return Err(EsException::not_supported(format!(
+                    "the time zone [{id}] of a date math index name is not supported yet"
+                )))
+            }
+        },
+    };
+    let formatter = DateFormatter::for_pattern(pattern).map_err(|e| match e {
+        FormatError::Invalid(m, _) => EsException::illegal_argument(m),
+        FormatError::Unsupported(m) => EsException::not_supported(m),
+    })?;
+    let millis = formatter
+        .parse_date_math_now(math, Now::At(now), false, Resolution::Milliseconds, offset)
+        .map_err(|e| match e {
+            DateMathError::Parse(reason, _) => parse_error(reason),
+            DateMathError::Convert(e) => EsException::illegal_argument(e.message()),
+            DateMathError::Unsupported(m) => EsException::not_supported(m),
+        })?;
+    formatter.format_millis_at(millis, offset).map_err(EsException::illegal_argument)
 }
 
 /// IndexNameExpressionResolver.resolveExpressions(project, lenientExpandOpen,
@@ -1197,6 +1287,51 @@ pub fn data_stream_of<'p>(project: &'p Project, index: &str) -> Option<&'p str> 
 
 #[cfg(test)]
 mod tests {
+
+    /// DateMathExpressionResolverTests: placeholders, formats, time zones,
+    /// escapes and the parse errors
+    #[test]
+    fn date_math_index_names_resolve_their_placeholders() {
+        // 2026-12-23T23:30:00Z
+        let now = 1_798_068_600_000;
+        let r = |e: &str| resolve_date_math_at(e, now);
+        assert_eq!(r("index-name").unwrap(), "index-name");
+        assert_eq!(r("<.marvel-{now}>").unwrap(), ".marvel-2026.12.23");
+        assert_eq!(r("<wild*card-{now}*>").unwrap(), "wild*card-2026.12.23*");
+        assert_eq!(r("<.marvel-test>").unwrap(), ".marvel-test");
+        assert_eq!(r("<.text1-{now/d}-text2-{now/M}>").unwrap(), ".text1-2026.12.23-text2-2026.12.01");
+        assert_eq!(r("<.marvel-{now/d{yyyy.MM.dd}}>").unwrap(), ".marvel-2026.12.23");
+        assert_eq!(r("<.mar\\{v\\}el-{now/d}>").unwrap(), ".mar{v}el-2026.12.23");
+        assert_eq!(r("<.marvel-{now/d{'\\{year\\}'yyyy}}>").unwrap(), ".marvel-{year}2026");
+        assert_eq!(r("<zz-{now-1d/d}>").unwrap(), "zz-2026.12.22");
+        // rounded at the zone, printed at the zone
+        assert_eq!(r("<.marvel-{now/d{yyyy.MM.dd|+01:00}}>").unwrap(), ".marvel-2026.12.24");
+        assert_eq!(r("<.marvel-{now/d{yyyy.MM.dd|-12:00}}>").unwrap(), ".marvel-2026.12.23");
+        assert_eq!(r("<.marvel-{now{yyyy.MM.dd'T'HH|UTC+02:30}}>").unwrap(), ".marvel-2026.12.24T02");
+        let message = |e: &str| {
+            let e = r(e).unwrap_err();
+            assert_eq!(e.error_type, "parse_exception");
+            e.reason
+        };
+        assert_eq!(
+            message("<.mar}vel-{now/d}>"),
+            "invalid dynamic name expression [.mar}vel-{now/d}>]. invalid character at position [5]. `{` and `}` are reserved characters and should be escaped when used as part of the index name using `\\` (e.g. `\\{text\\}`)"
+        );
+        assert_eq!(message("<.marvel-{now/d{}>"), "invalid dynamic name expression [.marvel-{now/d{}>]. date math placeholder is open ended");
+        assert_eq!(message("<.marvel-{now/d{}}>"), "invalid dynamic name expression [now/d{}]. missing date format");
+        assert_eq!(message("<.marvel-{now/d>"), "invalid dynamic name expression [.marvel-{now/d>]. date math placeholder is open ended");
+        assert_eq!(
+            message("<.marvel-{now/d{yyyy}x}>"),
+            "invalid dynamic name expression [now/d{yyyy}x]. missing closing `}` for date math format"
+        );
+        assert_eq!(
+            message("<.marvel-{now/d{yy{yy}}>"),
+            "invalid dynamic name expression [.marvel-{now/d{yy{yy}}>]. invalid character in placeholder at position [18]"
+        );
+        assert_eq!(r("<{now}>").unwrap(), "2026.12.23");
+        assert_eq!(message("<>"), "nothing captured");
+    }
+
     use super::*;
 
     fn meta(name: &str, hidden: bool) -> IndexMeta {

@@ -523,7 +523,7 @@ pub(crate) fn is_date_math(index: &str) -> bool {
 /// result holds the failed creations; each fails all items of its index.
 /// Items this node refuses anyway trigger no creation (an ingest pipeline,
 /// for one, may send its document elsewhere first).
-fn auto_create_missing(node: &Node, items: &[WriteItem], ingest_failed: &[bool]) -> Vec<(String, EsException)> {
+fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ingest_failed: &[bool]) -> Vec<(String, EsException)> {
     let Some(indices) = node.indices.as_ref() else {
         return Vec::new();
     };
@@ -537,12 +537,14 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], ingest_failed: &[bool])
         }
         project.as_ref().is_some_and(|p| p.has_abstraction(name))
     };
-    // (index, requireDataStream)
-    let mut to_create: Vec<(String, bool)> = Vec::new();
+    // (index as requested, requireDataStream, the name its date math
+    // resolves to)
+    let mut to_create: Vec<(String, bool, String)> = Vec::new();
     let mut require_alias: Vec<String> = Vec::new();
-    for (item, _) in items.iter().zip(ingest_failed).filter(|(_, failed)| !**failed) {
-        // deletes never create their index (external versioning would)
-        if item.delete || is_date_math(&item.index) || exists(&item.index) {
+    for ((item, target), _) in items.iter().zip(targets).zip(ingest_failed).filter(|(_, failed)| !**failed) {
+        // deletes never create their index (external versioning would);
+        // hasIndexAbstraction resolves the name's date math
+        if item.delete || exists(target) {
             continue;
         }
         if unsupported_reason(item).is_some() && !item.require_data_stream {
@@ -551,22 +553,23 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], ingest_failed: &[bool])
         if item.require_alias {
             if !require_alias.contains(&item.index) {
                 require_alias.push(item.index.clone());
-                to_create.retain(|(n, _)| n != &item.index);
+                to_create.retain(|(n, _, _)| n != &item.index);
             }
         } else if !require_alias.contains(&item.index) {
-            match to_create.iter_mut().find(|(n, _)| n == &item.index) {
+            match to_create.iter_mut().find(|(n, _, _)| n == &item.index) {
                 Some(entry) => entry.1 |= item.require_data_stream,
-                None => to_create.push((item.index.clone(), item.require_data_stream)),
+                None => to_create.push((item.index.clone(), item.require_data_stream, target.clone())),
             }
         }
     }
-    let names: Vec<&str> = to_create.iter().map(|(n, _)| n.as_str()).collect();
+    let names: Vec<&str> = to_create.iter().map(|(n, _, _)| n.as_str()).collect();
     let mut failures = Vec::new();
     for i in hash_map_order(&names) {
-        let (name, require_data_stream) = &to_create[i];
+        // AutoCreateAction creates the index its date math resolves to
+        let (requested, require_data_stream, name) = &to_create[i];
         // AutoCreateAction builds a system index from its descriptor
         if crate::features::is_system_name(name) {
-            failures.push((name.clone(), crate::features::system_index_creation_unsupported(name)));
+            failures.push((requested.clone(), crate::features::system_index_creation_unsupported(name)));
             continue;
         }
         // AutoCreateAction, against the composable template that matches
@@ -606,7 +609,7 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], ingest_failed: &[bool])
                 r => r.map(|_| ()),
             };
         if let Err(e) = created {
-            failures.push((name.clone(), e));
+            failures.push((requested.clone(), e));
         }
     }
     failures
@@ -661,7 +664,14 @@ pub fn execute_writes_with_ingest(
     let ingest = crate::ingest::run_pipelines(node, &mut items)?;
     let mut ingest_failures = ingest.failures;
     let ingest_failed: Vec<bool> = ingest_failures.iter().map(Option::is_some).collect();
-    let creation_failures = auto_create_missing(node, &items, &ingest_failed);
+    // TransportBulkAction.preprocessBulkRequest: the date math of every
+    // item's index resolves (an invalid expression fails the request)
+    let now = crate::resolver::now_millis();
+    let mut targets = Vec::with_capacity(items.len());
+    for (item, failed) in items.iter().zip(&ingest_failed) {
+        targets.push(if *failed { item.index.clone() } else { crate::resolver::resolve_date_math_at(&item.index, now)? });
+    }
+    let creation_failures = auto_create_missing(node, &items, &targets, &ingest_failed);
     // the cluster state the items resolve against, once created indices
     // are in it (read when an item needs aliases or data streams)
     let mut project: Option<Option<Project>> = None;
@@ -670,7 +680,7 @@ pub fn execute_writes_with_ingest(
     // shard requests: (service, shard id, [(item position, item, generated
     // timestamp, the index as requested)])
     let mut groups: Vec<(Arc<IndexService>, u32, Vec<(usize, WriteItem, i64, String)>)> = Vec::new();
-    for (i, mut item) in items.into_iter().enumerate() {
+    for (i, (mut item, target_name)) in items.into_iter().zip(targets).enumerate() {
         // IndexRequest, DeleteRequest and UpdateRequest.routing: an empty
         // routing is none
         item.routing = item.routing.filter(|r| !r.is_empty());
@@ -702,21 +712,17 @@ pub fn execute_writes_with_ingest(
                     &format!("[require_alias] request flag is [true] and [{}] is not an alias", item.index),
                 ));
             }
-            if is_date_math(&item.index) {
-                return Err(EsException::not_supported(format!(
-                    "date math index name [{}] in a write request is not supported yet",
-                    item.index
-                )));
-            }
-            match node.resolve(&item.index) {
+            // resolveWriteIndexAbstraction resolves the name's date math
+            match node.resolve(&target_name) {
                 Some(Resolved::Managed(svc)) => return Ok((svc, item.routing.clone())),
-                Some(Resolved::Static(_)) => return Err(read_only(&item.index)),
+                Some(Resolved::Static(_)) => return Err(read_only(&target_name)),
                 None => {}
             }
             // an alias or a data stream: ConcreteIndices.resolveIfAbsent,
-            // resolveWriteIndexRouting, getConcreteWriteIndex
-            if let Some(p) = project().filter(|p| p.has_abstraction(&item.index)) {
-                let write_index = resolve_write_index(&p, &item.index, item.create).map_err(|e| {
+            // resolveWriteIndexRouting (of the name as requested, so not of
+            // a date math alias), getConcreteWriteIndex
+            if let Some(p) = project().filter(|p| p.has_abstraction(&target_name)) {
+                let write_index = resolve_write_index(&p, &target_name, item.create).map_err(|e| {
                     if e.metadata.iter().any(|(k, _)| k == "excluded_ds") {
                         EsException::illegal_argument("only write ops with an op_type of create are allowed in data streams").with_cause(e)
                     } else {
@@ -732,7 +738,7 @@ pub fn execute_writes_with_ingest(
             }
             // deletes never auto-create their index
             if item.delete {
-                return Err(EsException::index_not_found(&item.index));
+                return Err(EsException::index_not_found(&target_name));
             }
             match creation_failures.iter().find(|(n, _)| n == &item.index) {
                 Some((_, e)) => Err(e.clone()),

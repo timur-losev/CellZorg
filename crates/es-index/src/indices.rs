@@ -15,6 +15,7 @@
 //   server/src/main/java/org/elasticsearch/indices/PostRecoveryMerger.java (index version gate)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (validateDoesNotShadow)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldAliasMapper.java (validate)
+//   server/src/main/java/org/elasticsearch/action/support/AutoCreateIndex.java (shouldAutoCreate: the template step)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (reloadSearchAnalyzers),
 //     index/analysis/AnalysisRegistry.java (reloadAnalyzerInPlace), and the load of search analyzers
 //     before a shard recovers (IndicesService's beforeIndexShardRecovery listener)
@@ -1880,6 +1881,15 @@ impl IndicesService {
         check: &AutoCreateCheck,
     ) -> Result<Arc<IndexService>, EsException> {
         self.create_index_with(req, validate_filter, resolve_alias_name, Some(check))
+    }
+
+    /// AutoCreateIndex.shouldAutoCreate's template step on its own: `check`
+    /// against the composable template that `name` matches (the update
+    /// API matches the name as requested, date math and all, before its
+    /// create index request resolves it).
+    pub fn check_auto_create(&self, name: &str, check: &AutoCreateCheck) -> Result<(), EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        check(crate::index_templates::creation_templates(&gateway, name)?.composable())
     }
 
     fn create_index_with(
