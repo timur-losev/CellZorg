@@ -109,7 +109,7 @@ fn check_geohash_precision(precision: i32) -> Result<i32, String> {
 }
 
 /// GeoTileUtils.checkPrecisionRange
-fn check_tile_precision(precision: i32) -> Result<i32, String> {
+pub(super) fn check_tile_precision(precision: i32) -> Result<i32, String> {
     if !(0..=MAX_ZOOM).contains(&precision) {
         return Err(format!("Invalid geotile_grid precision of {precision}. Must be between 0 and {MAX_ZOOM}."));
     }
@@ -236,7 +236,7 @@ fn long_encode_tiles(precision: i32, x: i64, y: i64) -> i64 {
 }
 
 /// GeoTileUtils.stringEncode: "zoom/x/y"
-fn tile_key(hash: i64) -> String {
+pub(super) fn tile_key(hash: i64) -> String {
     let mask = (1i64 << MAX_ZOOM) - 1;
     format!("{}/{}/{}", (hash as u64) >> (MAX_ZOOM * 2), (hash >> MAX_ZOOM) & mask, hash & mask)
 }
@@ -280,7 +280,7 @@ fn tile_box(x: i64, y: i64, tiles: i64) -> (f64, f64, f64, f64) {
 }
 
 /// GeoTileBoundedPredicate: the tiles sharing an interior point with the box
-struct TilePredicate {
+pub(super) struct TilePredicate {
     crosses_dateline: bool,
     left_x: i64,
     right_x: i64,
@@ -376,13 +376,13 @@ fn point_in_bounds((top, left, bottom, right): (f64, f64, f64, f64), lon: f64, l
 
 /// The cell of a point, if the bounds keep it (GeoHashCellIdSource and
 /// GeoTileCellIdSource).
-enum Cells {
+pub(super) enum Cells {
     Hash { precision: i32, bounds: Option<(f64, f64, f64, f64)> },
     Tile { precision: i32, tiles: i64, predicate: Option<TilePredicate> },
 }
 
 impl Cells {
-    fn cell(&self, lat: f64, lon: f64) -> Option<i64> {
+    pub(super) fn cell(&self, lat: f64, lon: f64) -> Option<i64> {
         match self {
             Cells::Hash { precision, bounds: None } => Some(es_data::geo::long_encode_point(lon, lat, *precision)),
             Cells::Hash { precision, bounds: Some(b) } => {
@@ -395,6 +395,15 @@ impl Cells {
             }
         }
     }
+}
+
+/// GeoTileCellIdSource's cells at `precision`, within `bounds` when they
+/// are bounded (the predicate is built for a shard with leaves).
+pub(super) fn tile_cells(precision: i32, bounds: (f64, f64, f64, f64), leaves: bool) -> Result<Cells, DslError> {
+    let (t, l, b, r) = bounds;
+    let bounded = !(t.is_nan() || l.is_nan() || b.is_nan() || r.is_nan());
+    let predicate = if bounded && leaves { Some(TilePredicate::new(precision, bounds)?) } else { None };
+    Ok(Cells::Tile { precision, tiles: 1i64 << precision, predicate })
 }
 
 /// A grid's shard result: its top shard_size cells (by key ascending),

@@ -153,6 +153,18 @@ pub struct Built {
     hard: Option<(Option<i64>, Option<i64>)>,
 }
 
+impl Built {
+    /// the key format
+    pub(super) fn format(&self) -> HistFormat {
+        self.format
+    }
+
+    /// a date histogram's rounding
+    pub(super) fn rounding(&self) -> Option<Rounding> {
+        self.rounding
+    }
+}
+
 // ------------------------------------------------------------- parsing
 
 /// ObjectParser's failure for a value of a token the field's ValueType
@@ -421,6 +433,28 @@ pub(super) fn parse_date_histogram(name: &str, b: &Map<String, Value>) -> Result
         hard: None,
     };
     let mut field = None;
+    for (k, v) in b {
+        if date_option(ty, k, v, &mut spec)? {
+            continue;
+        }
+        match k.as_str() {
+            "field" => field = Some(string_value(ty, k, v)?.to_string()),
+            "keyed" => spec.keyed = bool_value(ty, k, v)?,
+            "min_doc_count" => spec.min_doc_count = min_doc_count(ty, name, v)?,
+            "extended_bounds" => spec.extended = Some(long_bounds(ty, k, v)?),
+            "hard_bounds" => spec.hard = Some(long_bounds(ty, k, v)?),
+            "order" => spec.order = parse_order(ty, v)?,
+            other => return Err(other_option(ty, other)),
+        }
+    }
+    Ok((AggKind::DateHistogram(Box::new(spec)), required_field(field)?))
+}
+
+/// The fields DateHistogramAggregationBuilder and the composite's
+/// DateHistogramValuesSourceBuilder declare alike: format, the
+/// DateIntervalWrapper's calendar_interval and fixed_interval, offset and
+/// time_zone. Ok(false): `k` is none of them.
+pub(super) fn date_option(ty: &str, k: &str, v: &Value, spec: &mut DateHistogramSpec) -> Result<bool, DslError> {
     // DateIntervalWrapper.setIntervalType
     let set_type = |current: DateInterval, calendar: bool, field: &str| -> Result<(), DslError> {
         match (current, calendar) {
@@ -433,72 +467,64 @@ pub(super) fn parse_date_histogram(name: &str, b: &Map<String, Value>) -> Result
             _ => Ok(()),
         }
     };
-    for (k, v) in b {
-        match k.as_str() {
-            "field" => field = Some(string_value(ty, k, v)?.to_string()),
-            "format" => spec.format = Some(string_value(ty, k, v)?.to_string()),
-            "calendar_interval" => {
-                let text = string_value(ty, k, v)?;
-                if text.is_empty() {
-                    return Err(setter_failure(ty, k, "[interval] must not be null: [date_histogram]"));
-                }
-                let unit = DateTimeUnit::of_calendar_interval(text).ok_or_else(|| {
-                    setter_failure(ty, k, format!("The supplied interval [{text}] could not be parsed as a calendar interval."))
-                })?;
-                set_type(spec.interval, true, k)?;
-                spec.interval = DateInterval::Calendar(unit);
+    match k {
+        "format" => spec.format = Some(string_value(ty, k, v)?.to_string()),
+        "calendar_interval" => {
+            let text = string_value(ty, k, v)?;
+            if text.is_empty() {
+                return Err(setter_failure(ty, k, "[interval] must not be null: [date_histogram]"));
             }
-            "fixed_interval" => {
-                let text = string_value(ty, k, v)?;
-                if text.is_empty() {
-                    return Err(setter_failure(ty, k, "[interval] must not be null: [date_histogram]"));
-                }
-                set_type(spec.interval, false, k)?;
-                let millis = es_index::settings::parse_time_value(text, "date_histogram.fixedInterval")
-                    .map_err(|e| field_failure(ty, k, vec![(es_kind(&e.error_type), e.reason)]))?;
-                spec.interval = DateInterval::Fixed(millis);
-            }
-            "offset" => {
-                spec.offset = match v {
-                    Value::Number(_) => long_value(ty, k, v)?,
-                    Value::String(text) => parse_string_offset(text).map_err(|(kind, m)| field_failure(ty, k, vec![(kind, m)]))?,
-                    other => return Err(type_failure(ty, k, other)),
-                }
-            }
-            "time_zone" => {
-                spec.zone = Some(match v {
-                    Value::String(text) => match es_data::java_time::zone_id_of(text) {
-                        Ok(Some(zone)) => zone.offset,
-                        Ok(None) => return Err(unsupported(format!("[{ty}] the invalid [time_zone] [{text}] is not supported yet"))),
-                        Err(m) => return Err(unsupported(format!("[{ty}] the [time_zone] [{text}]: {m}"))),
-                    },
-                    Value::Number(_) => {
-                        // ZoneOffset.ofHours(intValue)
-                        let hours = int_value(ty, k, v)?;
-                        if !(-18..=18).contains(&hours) {
-                            return Err(field_failure(
-                                ty,
-                                k,
-                                vec![(
-                                    "date_time_exception",
-                                    format!("Zone offset hours not in valid range: value {hours} is not in the range -18 to 18"),
-                                )],
-                            ));
-                        }
-                        hours * 3600
-                    }
-                    other => return Err(type_failure(ty, k, other)),
-                })
-            }
-            "keyed" => spec.keyed = bool_value(ty, k, v)?,
-            "min_doc_count" => spec.min_doc_count = min_doc_count(ty, name, v)?,
-            "extended_bounds" => spec.extended = Some(long_bounds(ty, k, v)?),
-            "hard_bounds" => spec.hard = Some(long_bounds(ty, k, v)?),
-            "order" => spec.order = parse_order(ty, v)?,
-            other => return Err(other_option(ty, other)),
+            let unit = DateTimeUnit::of_calendar_interval(text).ok_or_else(|| {
+                setter_failure(ty, k, format!("The supplied interval [{text}] could not be parsed as a calendar interval."))
+            })?;
+            set_type(spec.interval, true, k)?;
+            spec.interval = DateInterval::Calendar(unit);
         }
+        "fixed_interval" => {
+            let text = string_value(ty, k, v)?;
+            if text.is_empty() {
+                return Err(setter_failure(ty, k, "[interval] must not be null: [date_histogram]"));
+            }
+            set_type(spec.interval, false, k)?;
+            let millis = es_index::settings::parse_time_value(text, "date_histogram.fixedInterval")
+                .map_err(|e| field_failure(ty, k, vec![(es_kind(&e.error_type), e.reason)]))?;
+            spec.interval = DateInterval::Fixed(millis);
+        }
+        "offset" => {
+            spec.offset = match v {
+                Value::Number(_) => long_value(ty, k, v)?,
+                Value::String(text) => parse_string_offset(text).map_err(|(kind, m)| field_failure(ty, k, vec![(kind, m)]))?,
+                other => return Err(type_failure(ty, k, other)),
+            }
+        }
+        "time_zone" => {
+            spec.zone = Some(match v {
+                Value::String(text) => match es_data::java_time::zone_id_of(text) {
+                    Ok(Some(zone)) => zone.offset,
+                    Ok(None) => return Err(unsupported(format!("[{ty}] the invalid [time_zone] [{text}] is not supported yet"))),
+                    Err(m) => return Err(unsupported(format!("[{ty}] the [time_zone] [{text}]: {m}"))),
+                },
+                Value::Number(_) => {
+                    // ZoneOffset.ofHours(intValue)
+                    let hours = int_value(ty, k, v)?;
+                    if !(-18..=18).contains(&hours) {
+                        return Err(field_failure(
+                            ty,
+                            k,
+                            vec![(
+                                "date_time_exception",
+                                format!("Zone offset hours not in valid range: value {hours} is not in the range -18 to 18"),
+                            )],
+                        ));
+                    }
+                    hours * 3600
+                }
+                other => return Err(type_failure(ty, k, other)),
+            })
+        }
+        _ => return Ok(false),
     }
-    Ok((AggKind::DateHistogram(Box::new(spec)), required_field(field)?))
+    Ok(true)
 }
 
 /// An EsException's type as the static name a DslError cause carries.
@@ -654,7 +680,7 @@ fn numeric_format(
 /// DocValueFormat.parseLong (roundUp false) of a bound given as text: a
 /// date through the format's parser at its time zone; RAW through
 /// Long.parseLong, else Double.parseDouble floored and rounded.
-fn parse_long(format: HistFormat, text: &str) -> Result<i64, DslError> {
+pub(super) fn parse_long(format: HistFormat, text: &str) -> Result<i64, DslError> {
     match format {
         HistFormat::Date(f, zone) => {
             if text.starts_with("now") || text.contains("||") {
@@ -797,7 +823,7 @@ pub(super) fn collect_histogram(
 
 /// A value of a numeric values source as a double
 /// (SortedNumericDoubleValues): a date_nanos value in milliseconds.
-fn double_of(source: Source, v: i64) -> Result<f64, DslError> {
+pub(super) fn double_of(source: Source, v: i64) -> Result<f64, DslError> {
     Ok(match source {
         Source::Long { nanos: true, .. } => nanos_to_millis(v)? as f64,
         Source::Long { .. } => v as f64,
@@ -808,7 +834,7 @@ fn double_of(source: Source, v: i64) -> Result<f64, DslError> {
 
 /// A value of a numeric values source as a long (SortedNumericLongValues):
 /// a floating point value cast as Java's (long) does.
-fn long_of(source: Source, v: i64) -> Result<i64, DslError> {
+pub(super) fn long_of(source: Source, v: i64) -> Result<i64, DslError> {
     Ok(match source {
         Source::Long { nanos: true, .. } => nanos_to_millis(v)?,
         Source::Long { .. } => v,
@@ -929,7 +955,7 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg], typed_keys: b
 
 /// DocValueFormat.DateTime.format(long): the instant at the zone,
 /// printed.
-fn date_text(f: &DateFormatter, millis: i64, zone: i32) -> Result<String, DslError> {
+pub(super) fn date_text(f: &DateFormatter, millis: i64, zone: i32) -> Result<String, DslError> {
     f.format_millis_at(millis, zone)
         .map_err(|_| iae(format!("Failed formatting value [{millis}] as date with pattern [{}]", f.pattern())))
 }

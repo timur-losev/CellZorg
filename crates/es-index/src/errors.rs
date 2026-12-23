@@ -45,6 +45,9 @@ pub struct EsException {
     pub null_reason: bool,
     /// Throwable.getSuppressed: rendered after the cause
     pub suppressed: Vec<EsException>,
+    /// guessRootCauses gives none: a SearchPhaseExecutionException without
+    /// shard failures (a failure of the coordinating node's reduce)
+    pub no_root_cause: bool,
 }
 
 impl std::fmt::Display for EsException {
@@ -68,6 +71,7 @@ impl EsException {
             parse_location: None,
             null_reason: false,
             suppressed: Vec::new(),
+            no_root_cause: false,
         }
     }
 

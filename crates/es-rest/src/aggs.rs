@@ -89,6 +89,7 @@ use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
 mod cardinality;
+mod composite;
 mod geo;
 mod geogrid;
 mod histogram;
@@ -122,6 +123,8 @@ pub enum AggKind {
     GeoCentroid,
     /// geohash_grid and geotile_grid (aggs/geogrid.rs)
     GeoGrid(Box<geogrid::GeoGridSpec>),
+    /// composite (aggs/composite.rs)
+    Composite(Box<composite::CompositeSpec>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -471,13 +474,17 @@ impl AggKind {
             AggKind::GeoBounds { .. } => "geo_bounds",
             AggKind::GeoCentroid => "geo_centroid",
             AggKind::GeoGrid(g) => g.name(),
+            AggKind::Composite(_) => composite::NAME,
         }
     }
 
     /// A bucket aggregation, which takes sub-aggregations (not a
     /// ValuesSourceAggregationBuilder.LeafOnly)
     fn is_bucket(&self) -> bool {
-        matches!(self, AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::GeoGrid(_))
+        matches!(
+            self,
+            AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::GeoGrid(_) | AggKind::Composite(_)
+        )
     }
 }
 
@@ -600,6 +607,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         "date_histogram" => return histogram::parse_date_histogram(name, b),
         "geo_bounds" | "geo_centroid" => return geo::parse(ty, b),
         "geohash_grid" | "geotile_grid" => return geogrid::parse(name, ty, b),
+        composite::NAME => return composite::parse(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -919,6 +927,8 @@ pub enum ShardAgg {
     /// InternalGeoHashGrid and InternalGeoTileGrid: the shard's top cells
     /// by cell id
     GeoGrid { buckets: Vec<Bucket<i64>> },
+    /// InternalComposite: the shard's buckets and key formats
+    Composite(Box<composite::ShardComposite>),
     /// InternalCardinality: the shard's sketch, none when it counted nothing
     Cardinality(Option<Box<cardinality::Hll>>),
     /// InternalTDigestPercentiles, InternalTDigestPercentileRanks and
@@ -1083,12 +1093,14 @@ struct Resolved {
     text: Option<Vec<Arc<LeafOrdinals>>>,
     /// a weighted_avg's value and weight sources
     weighted: Option<weighted_avg::Sources>,
+    /// a composite's sources and after key
+    composite: Option<Box<composite::Built>>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
 /// its source and makes its own checks (innerBuild), then builds its
 /// sub-aggregations' factories (depth first, in request order).
-fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str) -> Result<Vec<Resolved>, DslError> {
+fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str, parent: Option<&AggKind>) -> Result<Vec<Resolved>, DslError> {
     specs
         .iter()
         .map(|spec| {
@@ -1096,8 +1108,22 @@ fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str) -> Result<Vec
             // its fields
             if let AggKind::WeightedAvg(w) = &spec.kind {
                 let weighted = Some(weighted_avg::resolve(w, types, index)?);
-                let subs = resolve_all(&spec.subs, types, index)?;
-                return Ok(Resolved { source: Source::Unmapped, histogram: None, subs, text: None, weighted });
+                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind))?;
+                return Ok(Resolved { source: Source::Unmapped, histogram: None, subs, text: None, weighted, composite: None });
+            }
+            // CompositeAggregationBuilder.doBuild: its parent, its sources
+            if let AggKind::Composite(c) = &spec.kind {
+                composite::check_parent(spec, parent)?;
+                let built = Some(Box::new(composite::build(c, types, index)?));
+                let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind))?;
+                return Ok(Resolved {
+                    source: Source::Unmapped,
+                    histogram: None,
+                    subs,
+                    text: None,
+                    weighted: None,
+                    composite: built,
+                });
             }
             let source = resolve(spec, types, index)?;
             // CardinalityAggregatorFactory's constructor
@@ -1105,7 +1131,8 @@ fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str) -> Result<Vec
                 cardinality::check_execution_hint(c)?;
             }
             let histogram = histogram::build(spec, source, types)?;
-            Ok(Resolved { source, histogram, subs: resolve_all(&spec.subs, types, index)?, text: None, weighted: None })
+            let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind))?;
+            Ok(Resolved { source, histogram, subs, text: None, weighted: None, composite: None })
         })
         .collect()
 }
@@ -1412,8 +1439,9 @@ pub fn collect(
     } else {
         specs
     };
-    let mut resolved = resolve_all(specs, types, index)?;
+    let mut resolved = resolve_all(specs, types, index, None)?;
     histogram::creation_checks(specs)?;
+    create_composites(specs, &mut resolved)?;
     load_text_field_data(reader, specs, &mut resolved, types, field_data)?;
     if let Some(cache) = field_data {
         load_global_ordinals(reader, specs, &resolved, types, cache, match_none)?;
@@ -1421,9 +1449,27 @@ pub fn collect(
     collect_level(reader, matching, specs, &resolved, types, Some(match_all))
 }
 
+/// The aggregator constructors' checks of the composites (after their
+/// sub-aggregators are created): the bucket limit and the after key.
+fn create_composites(specs: &[AggSpec], resolved: &mut [Resolved]) -> Result<(), DslError> {
+    for (spec, r) in specs.iter().zip(resolved.iter_mut()) {
+        create_composites(&spec.subs, &mut r.subs)?;
+        if let (AggKind::Composite(c), Some(built)) = (&spec.kind, r.composite.as_mut()) {
+            composite::create(&spec.name, c, built)?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether an aggregation of the tree names a pass-through alias.
 fn specs_name_an_alias(specs: &[AggSpec], types: &FieldTypes) -> bool {
-    specs.iter().any(|s| types.resolve(&s.field) != s.field || specs_name_an_alias(&s.subs, types))
+    specs.iter().any(|s| {
+        let composite_alias = match &s.kind {
+            AggKind::Composite(c) => c.sources.iter().filter_map(|x| x.field.as_deref()).any(|f| types.resolve(f) != f),
+            _ => false,
+        };
+        types.resolve(&s.field) != s.field || composite_alias || specs_name_an_alias(&s.subs, types)
+    })
 }
 
 /// The aggregation tree with each pass-through alias replaced by the
@@ -1434,6 +1480,16 @@ fn with_aliases_resolved(specs: &[AggSpec], types: &FieldTypes) -> Vec<AggSpec> 
         .map(|s| AggSpec {
             field: types.resolve(&s.field).to_string(),
             subs: with_aliases_resolved(&s.subs, types),
+            kind: match &s.kind {
+                AggKind::Composite(c) => {
+                    let mut c = c.clone();
+                    for x in &mut c.sources {
+                        x.field = x.field.as_deref().map(|f| types.resolve(f).to_string());
+                    }
+                    AggKind::Composite(c)
+                }
+                other => other.clone(),
+            },
             ..s.clone()
         })
         .collect()
@@ -1565,6 +1621,7 @@ fn collect_level(
                 geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint))?
             }
             AggKind::GeoGrid(_) => geogrid::collect(reader, matching, spec, r, types)?,
+            AggKind::Composite(c) => composite::collect(reader, matching, spec, c, r, types)?,
             AggKind::WeightedAvg(w) => weighted_avg::collect(reader, matching, w, r.weighted.as_ref().expect("resolved sources"))?,
             AggKind::Cardinality(c) => cardinality::collect(reader, matching, spec, c, r, types)?,
             AggKind::Percentiles(p) => percentiles::collect(reader, matching, spec, p, r)?,
@@ -2134,6 +2191,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool,
             AggKind::DateHistogram(_) => ("date_histogram", histogram::reduce_histogram(spec, &aggs, typed_keys)?),
             geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => (geo.name(), geo::reduce(geo, &aggs, !request_order)),
             AggKind::GeoGrid(g) => (g.name(), geogrid::reduce(spec, &aggs, typed_keys)?),
+            AggKind::Composite(c) => (composite::NAME, composite::reduce(spec, c, &aggs, typed_keys)?),
             AggKind::WeightedAvg(_) => (weighted_avg::NAME, weighted_avg::reduce(&aggs)),
             AggKind::Cardinality(_) => (cardinality::NAME, cardinality::reduce(&aggs)),
             AggKind::Percentiles(p) => percentiles::reduce(p, &aggs)?,
@@ -2339,6 +2397,7 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)
+        | AggKind::Composite(_)
         | AggKind::WeightedAvg(_)
         | AggKind::Cardinality(_)
         | AggKind::Percentiles(_) => unreachable!("not a numeric metric"),
@@ -2548,6 +2607,7 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<String, DslError>
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)
+        | AggKind::Composite(_)
         | AggKind::WeightedAvg(_)
         | AggKind::Cardinality(_)
         | AggKind::Percentiles(_) => unreachable!(),

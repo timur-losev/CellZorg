@@ -622,6 +622,9 @@ pub fn error_response(e: &EsException) -> Response {
 /// ElasticsearchException.generateFailureXContent(detailed): the `error`
 /// field, root causes first.
 pub fn failure_xcontent(e: &EsException) -> String {
+    if e.no_root_cause {
+        return format!(r#""error":{{"root_cause":[],{}}}"#, exception_fields(e, false));
+    }
     let root = e.root_cause();
     let root_json = if root.is_elasticsearch { exception_fields(root, true) } else { exception_head(root, true) };
     format!(r#""error":{{"root_cause":[{{{}}}],{}}}"#, root_json, exception_fields(e, false))
