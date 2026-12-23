@@ -55,6 +55,17 @@ impl MultiPhrasePrefixQuery {
         })))
     }
 
+    /// The terms of each position, the positions, the slop and the
+    /// expansion limit (a query reading a field's values answers it over
+    /// each document's tokens).
+    pub(crate) fn parts(&self) -> (&[Vec<Vec<u8>>], &[i32], i32, i32) {
+        (&self.term_arrays, &self.positions, self.slop, self.max_expansions)
+    }
+
+    pub(crate) fn field(&self) -> &str {
+        &self.field
+    }
+
     /// getPrefixTerms: the terms of the field starting with `prefix`, the
     /// leaves in order, into `terms` until it holds maxExpansions of them.
     fn prefix_terms(&self, terms: &mut Expansions, prefix: &[u8], reader: &mut IndexReader) -> Result<(), BoxErr> {

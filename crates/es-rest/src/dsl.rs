@@ -273,6 +273,9 @@ pub struct MappedField {
     pub positions_from_values: bool,
     /// a match_only_text field (MatchOnlyTextFieldType)
     pub match_only_text: bool,
+    /// a match_only_text field that indexes terms: how it confirms its
+    /// phrases (MatchOnlyTextFieldType.toQuery)
+    pub phrase_values: Option<crate::reanalyzing::PhraseValues>,
     /// a dense_vector field: its element type, dimensions and similarity
     /// (scripts read its vectors)
     pub dense_vector: Option<DenseVectorInfo>,
@@ -320,6 +323,7 @@ impl MappedField {
             values: None,
             positions_from_values: false,
             match_only_text: false,
+            phrase_values: None,
             dense_vector: None,
             position_metric: false,
             positive_score_impact: true,
@@ -954,6 +958,47 @@ fn mapped_indexed(def: &Value) -> bool {
     !matches!(def.get("index"), Some(Value::Bool(false))) && def.get("index").and_then(Value::as_str) != Some("false")
 }
 
+/// MatchOnlyTextFieldType.getValueFetcherProvider of a field that indexes
+/// terms: its binary doc values when it has them; else the stored
+/// `_source` (an IllegalArgumentException when the source is disabled).
+/// Not served: the synthetic source's fetchers (a multi-field's parent, a
+/// keyword delegate, the fallback field), and the source of a field in a
+/// nested object, whose Lucene documents keep none.
+fn mot_phrase_values(
+    mapping: &es_data::mapping::Mapping,
+    path: &str,
+    m: &es_data::mapping::FieldMapping,
+) -> crate::reanalyzing::PhraseValues {
+    use crate::reanalyzing::{PhraseValues, Values, ValuesFrom};
+    let analyzer = mapping.analysis.analyzer(m.echo.index_analyzer_name());
+    let position_increment_gap = analyzer.position_increment_gap.max(0) as u32;
+    let read = |from| PhraseValues::Read(Values { from, analyzer: analyzer.clone(), position_increment_gap, constant_score: true, approximate: true });
+    if m.doc_values {
+        let split = if m.columnar_text() { columnar_split(false) } else { separate_count_split() };
+        return read(ValuesFrom::DocValues(split));
+    }
+    if !mapping.source_enabled() {
+        return PhraseValues::SourceDisabled;
+    }
+    if mapping.source.mode != es_data::mapping::SourceMode::Stored {
+        return PhraseValues::Unsupported(format!(
+            "a positional query on the match_only_text field [{path}] of an index whose source is synthetic is not supported yet"
+        ));
+    }
+    if mapping.nested_parent(path).is_some() {
+        return PhraseValues::Unsupported(format!(
+            "a positional query on the match_only_text field [{path}] inside a nested object is not supported yet"
+        ));
+    }
+    // SourceValueFetcher.toString(name()): the source path of a
+    // multi-field is its parent's
+    let source_path = crate::fetch_fields::mapped_fields(mapping)
+        .into_iter()
+        .find(|(fm, _)| fm.full_path == path)
+        .map_or(path, |(_, source_path)| source_path);
+    read(ValuesFrom::Source(crate::fetch_fields::source_paths(mapping, source_path)))
+}
+
 /// MappedFieldType.isIndexed as the mapping built it, for the field types
 /// whose `index` default the index mode decides: the mapping source shows
 /// `index` only where it differs from that default (a time_series index's
@@ -1009,10 +1054,11 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
                     f.positions_from_values = m.columnar_text() && m.index && !f.has_positions;
                     if m.columnar_text() && !m.index && f.kind == FieldKind::Text {
                         f.values = Some(crate::reanalyzing::Values {
-                            split,
+                            from: crate::reanalyzing::ValuesFrom::DocValues(split),
                             analyzer: mapping.analysis.analyzer(m.echo.index_analyzer_name()),
                             position_increment_gap,
                             constant_score: false,
+                            approximate: false,
                         });
                     }
                 }
@@ -1027,12 +1073,16 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
         }
         // a match_only_text field that indexes no terms answers its queries
         // from its doc values, as a text field does (its doc values hold
-        // the same values); an indexed one is not queryable here yet
+        // the same values); one that indexes terms answers them from its
+        // postings, its phrases confirmed against its values
         let mot = mapping.lookup(path).filter(|m| f.match_only_text && matches!(m.kind, es_data::mapping::LeafKind::MatchOnlyText));
         if let Some(m) = mot {
             f.indexed = m.index;
             f.doc_values = m.doc_values;
-            if !m.index && m.doc_values && f.search_named.is_some() {
+            if m.index && f.search_named.is_some() {
+                f.kind = FieldKind::Text;
+                f.phrase_values = Some(mot_phrase_values(mapping, path, m));
+            } else if !m.index && m.doc_values && f.search_named.is_some() {
                 let split = if m.columnar_text() { columnar_split(false) } else { separate_count_split() };
                 f.binary_split = Some(split);
                 f.kind = FieldKind::Text;
@@ -1042,7 +1092,13 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
                 if m.columnar_text() {
                     let analyzer = mapping.analysis.analyzer(m.echo.index_analyzer_name());
                     let position_increment_gap = analyzer.position_increment_gap.max(0) as u32;
-                    f.values = Some(crate::reanalyzing::Values { split, analyzer, position_increment_gap, constant_score: true });
+                    f.values = Some(crate::reanalyzing::Values {
+                        from: crate::reanalyzing::ValuesFrom::DocValues(split),
+                        analyzer,
+                        position_increment_gap,
+                        constant_score: true,
+                        approximate: false,
+                    });
                 }
             }
             continue;

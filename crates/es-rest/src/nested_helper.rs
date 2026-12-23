@@ -9,6 +9,8 @@
 //   server/src/main/java/org/elasticsearch/common/lucene/search/Queries.java (newNonNestedFilter, filtered)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedPathFieldMapper.java (filter)
 //   server/src/main/java/org/elasticsearch/search/DefaultSearchContext.java (buildFilteredQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/ReanalyzingTextQuery.java (visit)
+//   server/src/main/java/org/elasticsearch/common/lucene/search/MultiPhrasePrefixQuery.java (visit)
 //
 // Which documents of an index with nested objects a query can reach. The
 // nested objects are Lucene documents of their own, before their root
@@ -257,7 +259,14 @@ fn nested_levels(q: &Query, types: &FieldTypes, levels: &mut BTreeSet<Option<Str
         Query::ToParentBlockJoin { parents, .. } => {
             levels.insert(block_join_level(parents));
         }
-        Query::Custom(_) | Query::Rewrite(_) => return Err(()),
+        // ReanalyzingTextQuery.visit: the query it wraps;
+        // MultiPhrasePrefixQuery.visit: its field
+        Query::Custom(c) => match crate::reanalyzing::visited(c) {
+            Some(Ok(inner)) => nested_levels(inner, types, levels)?,
+            Some(Err(field)) => add_field(field, levels),
+            None => return Err(()),
+        },
+        Query::Rewrite(_) => return Err(()),
         other => {
             let mut fields = Vec::new();
             query_fields(other, &mut fields);

@@ -494,6 +494,10 @@ fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
                 }),
                 None => Err(unsupported(format!("[intervals] on field [{name}] is not supported yet"))),
             },
+            // ReanalyzingIntervalsSource
+            Some(m) if m.match_only_text => {
+                Err(unsupported(format!("[intervals] on the match_only_text field [{name}] is not supported yet")))
+            }
             Some(m) if !m.type_name.is_empty() => Err(not_text(m.type_name)),
             _ => Err(unsupported(format!("[intervals] on field [{name}] is not supported yet"))),
         },

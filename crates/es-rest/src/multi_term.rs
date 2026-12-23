@@ -8,6 +8,8 @@
 //   index/query/{PrefixQueryBuilder,WildcardQueryBuilder,RegexpQueryBuilder,RegexpFlag,
 //     TermQueryBuilder}.java (fromXContent, doIndexMetadataRewrite, doToQuery)
 //   index/query/support/QueryParsers.java (parseRewriteMethod)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (MatchOnlyTextFieldType.termQuery; a path from the repository root)
 //   index/mapper/ConstantFieldType.java (prefixQuery, wildcardQuery, termQueryCaseInsensitive)
 //   common/lucene/search/{AutomatonQueries,CaseInsensitivePrefixQuery,CaseInsensitiveWildcardQuery,
 //     CaseInsensitiveTermQuery}.java
@@ -327,6 +329,11 @@ pub(crate) fn field_lookup(field: &str, types: &FieldTypes) -> Result<Lookup, Ds
 /// (a TermQuery) over the terms, or the slow doc values set query.
 pub(crate) fn string_terms_query(field: &str, mut terms: Vec<Vec<u8>>, single: bool, types: &FieldTypes) -> Result<Query, DslError> {
     let q = match field_lookup(field, types)? {
+        // MatchOnlyTextFieldType.termQuery of a field indexing terms: the
+        // field weighs no term
+        Lookup::Terms if single && types.mapped(field).is_some_and(|m| m.phrase_values.is_some()) => {
+            Query::ConstantScore(Box::new(Query::Term { field: field.into(), term: terms.pop().expect("one term") }))
+        }
         Lookup::Terms if single => Query::Term { field: field.into(), term: terms.pop().expect("one term") },
         Lookup::Terms => Query::TermSet { field: field.into(), terms },
         Lookup::DocValues(split) => doc_values_query(field, DvMatcher::Terms(terms), split),

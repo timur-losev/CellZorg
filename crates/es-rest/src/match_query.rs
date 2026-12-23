@@ -142,6 +142,8 @@ pub enum PositionsFromValues {
     /// it cannot: a match_only_text field that indexes no terms and whose
     /// values no query reads (failIfNotIndexedForPhraseQueries)
     Refused,
+    /// it fails so (a match_only_text field whose values cannot be read)
+    Fails(DslError),
 }
 
 /// MatchOnlyTextFieldType.failIfNotIndexedForPhraseQueries
@@ -436,6 +438,13 @@ impl Builder<'_> {
         }
         match self.field.positions_from_values() {
             PositionsFromValues::Refused => return Err(phrase_not_indexed(self.field.name(), "phrase prefix queries")),
+            PositionsFromValues::Fails(e) => return Err(e),
+            // MatchOnlyTextFieldType.phrasePrefixQuery: confirmed against
+            // the values of the documents its approximation names
+            PositionsFromValues::Scan(v) if v.approximate => {
+                let q = phrase_prefix(self.field.name(), tokens, slop, self.parser.max_expansions);
+                return Ok(crate::reanalyzing::reading_values(self.field.name(), q, &v));
+            }
             PositionsFromValues::Scan(_) => {
                 return Err(err(
                     "feature_not_supported",
@@ -763,6 +772,7 @@ pub(crate) fn field_phrase_query(field: &dyn MatchField, tokens: &[Token], slop:
         PositionsFromValues::Scan(values) => return Ok(crate::reanalyzing::reading_values(field.name(), q(), &values)),
         PositionsFromValues::Indexed => return Err(phrase_from_indexed_values(field.name())),
         PositionsFromValues::Refused => return Err(phrase_not_indexed(field.name(), "phrase queries")),
+        PositionsFromValues::Fails(e) => return Err(e),
         PositionsFromValues::No => {}
     }
     check_for_positions(field, multi)?;

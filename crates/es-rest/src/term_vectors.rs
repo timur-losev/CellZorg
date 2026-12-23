@@ -1130,7 +1130,7 @@ fn stored_text(v: &StoredValue) -> String {
 
 /// SourceValueFetcher.toString(sourcePaths).fetchValues: the value at the
 /// path, lists unwrapped breadth first, each value's toString.
-fn source_values(source: &Value, path: &str) -> Vec<String> {
+pub(crate) fn source_values(source: &Value, path: &str) -> Vec<String> {
     let Some(found) = crate::fetch_fields::extract_value(path, source, None) else {
         return Vec::new();
     };

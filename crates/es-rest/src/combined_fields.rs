@@ -365,6 +365,10 @@ impl CombinedFields {
 /// TextSearchInfo.searchAnalyzer); any other type is refused.
 fn text_search_analyzer(name: &str, ft: &MappedType, types: &FieldTypes) -> Result<Arc<NamedAnalyzer>, DslError> {
     let search_named = types.mapped(name).and_then(|m| m.search_named.clone());
+    // a match_only_text field indexing terms (no norms, no frequencies)
+    if types.mapped(name).is_some_and(|m| m.phrase_values.is_some()) {
+        return Err(unsupported(format!("[{NAME}] over the match_only_text field [{name}] is not supported yet")));
+    }
     if ft.is_text() || is_unindexed_text(name, types) {
         if let Some(a) = search_named {
             return Ok(a);

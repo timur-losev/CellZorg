@@ -526,10 +526,23 @@ impl MatchField for MappedType<'_> {
 
     fn positions_from_values(&self) -> crate::match_query::PositionsFromValues {
         use crate::match_query::PositionsFromValues;
+        use crate::reanalyzing::PhraseValues;
         match self.types.mapped(self.field).filter(|_| self.kind == FieldKind::Text) {
             Some(m) if m.values.is_some() => PositionsFromValues::Scan(m.values.clone().expect("values")),
-            Some(m) if m.positions_from_values => PositionsFromValues::Indexed,
-            Some(m) if m.match_only_text && !m.indexed => PositionsFromValues::Refused,
+            Some(m) => match &m.phrase_values {
+                Some(PhraseValues::Read(values)) => PositionsFromValues::Scan(values.clone()),
+                Some(PhraseValues::SourceDisabled) => PositionsFromValues::Fails(err(
+                    "illegal_argument_exception",
+                    format!(
+                        "Field [{}] of type [match_only_text] cannot run positional queries since [_source] is disabled.",
+                        self.field
+                    ),
+                )),
+                Some(PhraseValues::Unsupported(what)) => PositionsFromValues::Fails(unsupported(what.clone())),
+                None if m.positions_from_values => PositionsFromValues::Indexed,
+                None if m.match_only_text && !m.indexed => PositionsFromValues::Refused,
+                None => PositionsFromValues::No,
+            },
             _ => PositionsFromValues::No,
         }
     }
@@ -737,7 +750,18 @@ pub(crate) fn fuzzy_query(body: &Value, types: &FieldTypes) -> Result<(Query, Op
 /// field's terms (a keyword field with doc values only reads them, under
 /// DOC_VALUES_REWRITE), a key of a flattened field refusing it, and
 /// MappedFieldType's refusal for the other types.
+/// MappedFieldType.fuzzyQuery of the field; under a constant score for a
+/// match_only_text field that indexes terms (its fuzzyQuery disables
+/// scoring).
 fn fuzzy_field_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTypes) -> Result<Query, DslError> {
+    let q = field_fuzzy_query(field, value, f, types)?;
+    Ok(match types.mapped(field) {
+        Some(m) if m.match_only_text && m.indexed && types.kind(field) == FieldKind::Text => Query::ConstantScore(Box::new(q)),
+        _ => q,
+    })
+}
+
+fn field_fuzzy_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTypes) -> Result<Query, DslError> {
     let kind = types.kind(field);
     let lookup = match kind {
         FieldKind::Keyword => field_lookup(field, types)?,

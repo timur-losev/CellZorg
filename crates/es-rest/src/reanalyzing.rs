@@ -5,7 +5,7 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/ReanalyzingTextQuery.java
 //     (scansEveryDocument: MATCHED_CLAUSES_SIMILARITY, matchedClausesScorer,
-//      walkablePhrase, walkPhraseFreq)
+//      walkablePhrase, walkPhraseFreq; approximate)
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFamilyFieldType.java
 //     (answersTextQueryFromValues, toReanalyzingQuery, *QueryFromValues)
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java
@@ -13,7 +13,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldValueFetchers.java
 //     (fromBinaryDocValues)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
-//     (MatchOnlyTextFieldType.toQuery, readingValues)
+//     (MatchOnlyTextFieldType.toQuery, readingValues, getValueFetcherProvider,
+//      sourceFieldFetcher)
 //
 // A text field that indexes no terms in a strictly columnar index answers
 // its text queries by reading its values from its doc values and analyzing
@@ -32,36 +33,85 @@
 // term clause scores one either way. The difference is a boost inside the
 // wrapped query, which MATCHED_CLAUSES_SIMILARITY ignores on a term and a
 // clause wrapped alone keeps; the match family builds no such boost.
+//
+// A match_only_text field that indexes terms (without positions) answers
+// its phrases the same way under a constant score, but only over the
+// documents the phrase's terms name in its postings (approximate: each
+// term of a phrase, any of a position's terms of a multi-phrase; every
+// document for the other queries), and from its doc values when it has
+// them, else from the stored `_source` (SourceValueFetcher.toString over
+// the field's source paths). A segment that does not index the field
+// matches nothing there. The score being constant, how the Java code
+// weighs the matches it confirms does not show.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use core_codec_lucene::multi_term::{RewriteMethod, TermSelector};
-use core_codec_lucene::reader::{BoxErr, IndexReader};
+use core_codec_lucene::reader::{BoxErr, IndexReader, SegmentHandle};
+use core_codec_lucene::stored_fields::StoredValue;
 use core_codec_lucene::search::{BinarySplit, CustomQuery, Query, ReaderRewrite};
 use es_data::analysis::NamedAnalyzer;
 
-/// Where a text field that indexes no terms reads its values, and how it
-/// analyzes them (FieldValueFetchers.fromBinaryDocValues and the index
-/// analyzer with the field's position increment gap).
+use crate::multi_phrase_prefix::MultiPhrasePrefixQuery;
+
+/// Where a text field reads its values (getValueFetcherProvider).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ValuesFrom {
+    /// its binary doc values (FieldValueFetchers.fromBinaryDocValues)
+    DocValues(BinarySplit),
+    /// the stored `_source` at these paths, the field's and those copying
+    /// to it (sourceFieldFetcher)
+    Source(Vec<String>),
+}
+
+/// Where a text field reads its values, and how it analyzes them (the
+/// index analyzer with the field's position increment gap).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Values {
-    pub split: BinarySplit,
+    pub from: ValuesFrom,
     pub analyzer: Arc<NamedAnalyzer>,
     pub position_increment_gap: u32,
     /// MatchOnlyTextFieldType.toQuery: the reading query under a
     /// ConstantScoreQuery
     pub constant_score: bool,
+    /// the field indexes terms (scansEveryDocument false): the documents
+    /// read are those the query's approximation finds in its postings
+    pub approximate: bool,
 }
 
-/// ReanalyzingTextQuery with scansEveryDocument: `query` answered over the
-/// tokens of each document's values.
+/// How a match_only_text field that indexes terms confirms its phrases
+/// (getValueFetcherProvider, once failIfNotIndexedForPhraseQueries passed).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PhraseValues {
+    /// by reading these values
+    Read(Values),
+    /// it cannot: no doc values and `_source` disabled (an
+    /// IllegalArgumentException when the query is built)
+    SourceDisabled,
+    /// not served here: what is not
+    Unsupported(String),
+}
+
+/// ReanalyzingTextQuery: `query` answered over the tokens of each
+/// document's values (every document's with scansEveryDocument).
 #[derive(Debug)]
 pub struct ReanalyzingTextQuery {
     field: String,
     query: Query,
     values: Values,
+}
+
+/// What a QueryVisitor meets in a custom query of a field's values: the
+/// query a ReanalyzingTextQuery wraps (Ok), the field of a
+/// MultiPhrasePrefixQuery (Err); None for any other.
+pub fn visited(c: &CustomQuery) -> Option<Result<&Query, &str>> {
+    let any = c.0.as_any();
+    if let Some(r) = any.downcast_ref::<ReanalyzingTextQuery>() {
+        return Some(Ok(&r.query));
+    }
+    any.downcast_ref::<MultiPhrasePrefixQuery>().map(|q| Err(q.field()))
 }
 
 /// TextFamilyFieldType.toReanalyzingQuery: `query`, built as it is over an
@@ -161,6 +211,13 @@ impl DocTokens {
         candidates.iter().flatten().any(|&(_, _, low)| assign(&candidates, 0, low, slop.max(0), &mut Vec::new()))
     }
 
+    /// The document's terms, sorted (the order a terms enum walks them).
+    fn sorted_terms(&self) -> Vec<&[u8]> {
+        let mut terms: Vec<&[u8]> = self.positions.keys().map(Vec::as_slice).collect();
+        terms.sort_unstable();
+        terms
+    }
+
     /// The distinct terms `accepts` takes.
     fn count_matching(&self, accepts: impl Fn(&[u8]) -> bool) -> usize {
         self.positions.keys().filter(|t| accepts(t)).count()
@@ -168,7 +225,103 @@ impl DocTokens {
 }
 
 fn unsupported(what: &str) -> BoxErr {
-    format!("{what} over the values of a text field that indexes no terms is not supported yet").into()
+    format!("{what} answered from the values of a text field is not supported yet").into()
+}
+
+/// The documents of a segment holding a term of the field.
+fn term_docs(seg: &mut SegmentHandle, field: &str, term: &[u8]) -> Result<BTreeSet<i32>, BoxErr> {
+    let state = seg.field_data(field)?.and_then(|d| d.terms.get(term).cloned());
+    Ok(match state {
+        Some(state) => seg.postings(field, &state)?.into_iter().map(|(doc, _)| doc).collect(),
+        None => BTreeSet::new(),
+    })
+}
+
+/// The documents of a segment holding a term of the field that starts
+/// with `prefix`.
+fn prefix_docs(seg: &mut SegmentHandle, field: &str, prefix: &[u8]) -> Result<BTreeSet<i32>, BoxErr> {
+    let states: Vec<_> = match seg.field_data(field)? {
+        Some(d) => d.terms.range(prefix.to_vec()..).take_while(|(t, _)| t.starts_with(prefix)).map(|(_, s)| s.clone()).collect(),
+        None => Vec::new(),
+    };
+    let mut docs = BTreeSet::new();
+    for state in states {
+        docs.extend(seg.postings(field, &state)?.into_iter().map(|(doc, _)| doc));
+    }
+    Ok(docs)
+}
+
+/// ReanalyzingTextQuery.approximate over a segment: the documents a term
+/// names; those holding each term of a phrase, any term of each position
+/// of a multi-phrase; for a phrase prefix, those holding any term of each
+/// position but the last, or, for one position alone, a term of each of
+/// its prefixes (none for no position); None (every document) for any
+/// other query.
+fn approximation(query: &Query, seg: &mut SegmentHandle, field: &str) -> Result<Option<BTreeSet<i32>>, BoxErr> {
+    let clauses: Vec<Vec<&[u8]>> = match query {
+        Query::Term { term, .. } => vec![vec![term.as_slice()]],
+        Query::Phrase { terms, .. } => terms.iter().map(|t| vec![t.as_slice()]).collect(),
+        Query::MultiPhrase { terms, .. } => terms.iter().map(|ts| ts.iter().map(Vec::as_slice).collect()).collect(),
+        Query::Custom(c) => match c.0.as_any().downcast_ref::<MultiPhrasePrefixQuery>() {
+            Some(q) => match q.parts().0 {
+                [] => return Ok(Some(BTreeSet::new())),
+                [only] => {
+                    let mut docs: Option<BTreeSet<i32>> = None;
+                    for prefix in only {
+                        let found = prefix_docs(seg, field, prefix)?;
+                        docs = Some(match docs {
+                            None => found,
+                            Some(d) => d.intersection(&found).copied().collect(),
+                        });
+                    }
+                    return Ok(Some(docs.unwrap_or_default()));
+                }
+                [rest @ .., _] => rest.iter().map(|ts| ts.iter().map(Vec::as_slice).collect()).collect(),
+            },
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let mut docs: Option<BTreeSet<i32>> = None;
+    for clause in clauses {
+        let mut any = BTreeSet::new();
+        for term in clause {
+            any.extend(term_docs(seg, field, term)?);
+        }
+        docs = Some(match docs {
+            None => any,
+            Some(d) => d.intersection(&any).copied().collect(),
+        });
+    }
+    Ok(Some(docs.unwrap_or_default()))
+}
+
+/// Each document's values at the source paths, for the documents `wanted`
+/// takes: none for a document without a stored `_source`.
+fn source_values(seg: &SegmentHandle, paths: &[String], wanted: impl Fn(i32) -> bool) -> Result<Vec<(i32, Vec<Option<Vec<u8>>>)>, BoxErr> {
+    let Some(number) = seg.fields.iter().find(|f| f.name == "_source").map(|f| f.number) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (doc, fields) in seg.stored_documents()?.into_iter().enumerate() {
+        let doc = doc as i32;
+        if !wanted(doc) {
+            continue;
+        }
+        let bytes = fields.into_iter().find_map(|sf| match sf.value {
+            StoredValue::Binary(b) if sf.field_number == number => Some(b),
+            _ => None,
+        });
+        let Some(bytes) = bytes else { continue };
+        let source = crate::update::from_node(&es_data::json::parse(&bytes).map_err(|e| e.message)?, false);
+        let values: Vec<Option<Vec<u8>>> = paths
+            .iter()
+            .flat_map(|p| crate::term_vectors::source_values(&source, p))
+            .map(|v| Some(v.into_bytes()))
+            .collect();
+        out.push((doc, values));
+    }
+    Ok(out)
 }
 
 /// The score the document's tokens give `query` under
@@ -207,6 +360,36 @@ fn score(query: &Query, doc: &DocTokens, boost: f32) -> Result<Option<f32>, BoxE
             let alternatives: Vec<Vec<&[u8]>> = terms.iter().map(|ts| ts.iter().map(Vec::as_slice).collect()).collect();
             hit(doc.holds_phrase(&alternatives, positions, *slop), 1.0)
         }
+        // MultiPhrasePrefixQuery rewritten over the document's own terms
+        // (getPrefixTerms on the index of its tokens), then its phrase
+        Query::Custom(c) => match c.0.as_any().downcast_ref::<MultiPhrasePrefixQuery>() {
+            Some(q) => {
+                let (arrays, positions, slop, max_expansions) = q.parts();
+                let Some((last, rest)) = arrays.split_last() else { return Ok(None) };
+                let terms = doc.sorted_terms();
+                let mut expansions: Vec<&[u8]> = Vec::new();
+                'prefixes: for prefix in last {
+                    for t in terms.iter().filter(|t| t.starts_with(prefix)) {
+                        if !expansions.contains(t) {
+                            expansions.push(t);
+                        }
+                        if expansions.len() as i64 >= i64::from(max_expansions) {
+                            break;
+                        }
+                    }
+                    if expansions.len() as i64 > i64::from(max_expansions) {
+                        break 'prefixes;
+                    }
+                }
+                if expansions.is_empty() {
+                    return Ok(None);
+                }
+                let mut alternatives: Vec<Vec<&[u8]>> = rest.iter().map(|ts| ts.iter().map(Vec::as_slice).collect()).collect();
+                alternatives.push(expansions);
+                hit(doc.holds_phrase(&alternatives, positions, slop), 1.0)
+            }
+            None => return Err(unsupported("this query")),
+        },
         Query::ConstantScore(inner) => hit(score(inner, doc, 1.0)?.is_some(), boost),
         Query::Boost { query, boost: b } => score(query, doc, boost * b)?,
         Query::DisMax { disjuncts, tie_breaker } => {
@@ -260,22 +443,37 @@ fn score(query: &Query, doc: &DocTokens, boost: f32) -> Result<Option<f32>, BoxE
 }
 
 impl ReaderRewrite for ReanalyzingTextQuery {
-    /// Every document of every segment read, its values analyzed, and
-    /// scored as the query asks of its tokens.
+    /// Every document of every segment (or those the approximation
+    /// finds) read, its values analyzed, and scored as the query asks of
+    /// its tokens.
     fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
         let mut by_segment: BTreeMap<String, Vec<(i32, f32)>> = BTreeMap::new();
-        for leaf in reader.leaves.iter() {
-            let Some(per_doc) = self.values.split.values_by_doc(&leaf.seg, &self.field)? else {
+        for leaf in reader.leaves.iter_mut() {
+            let candidates = match self.values.approximate {
+                // collectionStatistics null: the segment does not index the field
+                true if leaf.seg.field_data(&self.field)?.is_none() => continue,
+                true => approximation(&self.query, &mut leaf.seg, &self.field)?,
+                false => None,
+            };
+            if candidates.as_ref().is_some_and(BTreeSet::is_empty) {
                 continue;
+            }
+            let wanted = |doc: i32| candidates.as_ref().is_none_or(|c| c.contains(&doc));
+            let per_doc: Vec<(i32, Vec<Option<Vec<u8>>>)> = match &self.values.from {
+                ValuesFrom::DocValues(split) => match split.values_by_doc(&leaf.seg, &self.field)? {
+                    Some(per_doc) => per_doc.into_iter().enumerate().map(|(d, v)| (d as i32, v)).filter(|(d, _)| wanted(*d)).collect(),
+                    None => continue,
+                },
+                ValuesFrom::Source(paths) => source_values(&leaf.seg, paths, wanted)?,
             };
             let mut docs = Vec::new();
-            for (doc, values) in per_doc.iter().enumerate() {
+            for (doc, values) in per_doc {
                 if values.iter().all(Option::is_none) {
                     continue;
                 }
-                let tokens = DocTokens::of(values, &self.values);
+                let tokens = DocTokens::of(&values, &self.values);
                 if let Some(s) = score(&self.query, &tokens, 1.0)? {
-                    docs.push((doc as i32, s));
+                    docs.push((doc, s));
                 }
             }
             if !docs.is_empty() {
@@ -303,10 +501,11 @@ mod tests {
     fn tokens(values: &[&str]) -> DocTokens {
         let analysis = es_data::analysis::IndexAnalyzers::none();
         let v = Values {
-            split: crate::dsl::columnar_split(false),
+            from: ValuesFrom::DocValues(crate::dsl::columnar_split(false)),
             analyzer: analysis.analyzer("standard"),
             position_increment_gap: 100,
             constant_score: false,
+            approximate: false,
         };
         let values: Vec<Option<Vec<u8>>> = values.iter().map(|s| Some(s.as_bytes().to_vec())).collect();
         DocTokens::of(&values, &v)
@@ -351,5 +550,21 @@ mod tests {
         assert_eq!(score(&sloppy("brown", "quick", 1), &doc, 1.0).unwrap(), None);
         // a repeated term takes two tokens
         assert_eq!(score(&sloppy("fox", "fox", 5), &doc, 1.0).unwrap(), None);
+    }
+
+    #[test]
+    fn phrase_prefixes_expand_over_the_document_terms() {
+        let doc = tokens(&["a long story", "small stones"]);
+        let prefix = |terms: &[&str], max_expansions: i32| {
+            let arrays: Vec<Vec<Vec<u8>>> = terms.iter().map(|t| vec![t.as_bytes().to_vec()]).collect();
+            let positions = (0..terms.len() as i32).collect();
+            MultiPhrasePrefixQuery::query("f", arrays, positions, 0, max_expansions)
+        };
+        assert_eq!(score(&prefix(&["long", "st"], 50), &doc, 1.0).unwrap(), Some(1.0));
+        assert_eq!(score(&prefix(&["sto"], 50), &doc, 1.0).unwrap(), Some(1.0));
+        assert_eq!(score(&prefix(&["long", "sm"], 50), &doc, 1.0).unwrap(), None);
+        // the expansions stop at the limit, in term order: "stones" first
+        assert_eq!(score(&prefix(&["long", "st"], 1), &doc, 1.0).unwrap(), None);
+        assert_eq!(score(&prefix(&["zz"], 50), &doc, 1.0).unwrap(), None);
     }
 }
