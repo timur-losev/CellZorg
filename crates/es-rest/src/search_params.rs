@@ -462,7 +462,7 @@ fn body_is_blank(body: &[u8]) -> Result<bool, EsException> {
 /// an x_content_parse_exception, a root that is not an object the
 /// ParsingException of SearchSourceBuilder.parseXContent and
 /// RestActions.getQueryContent (both word it alike).
-fn body_root(body: &[u8]) -> Result<Option<Node>, EsException> {
+pub(crate) fn body_root(body: &[u8]) -> Result<Option<Node>, EsException> {
     if body_is_blank(body)? {
         return Ok(None);
     }

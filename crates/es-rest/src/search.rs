@@ -5549,6 +5549,8 @@ fn body_aggs(body: &[u8]) -> Result<Option<AggRequest>, DslError> {
     body.get("aggs").or_else(|| body.get("aggregations")).map(crate::aggs::parse_aggs).transpose()
 }
 
+mod validate_query;
+
 #[cfg(test)]
 mod tests {
     #[test]

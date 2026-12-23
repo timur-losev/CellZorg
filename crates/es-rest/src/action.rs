@@ -453,7 +453,11 @@ pub(crate) fn dsl_exception(e: DslError) -> EsException {
         out.caused_by = cause.map(Box::new);
         out
     };
-    let cause = e.caused_by.into_iter().rev().fold(None, |inner, (kind, reason)| Some(exception(kind, reason, inner)));
+    // SearchExecutionContext.toQuery's QueryShardException over what the
+    // field type threw
+    let thrown = e.to_query_cause.map(|kind| (kind, e.reason.strip_prefix("failed to create query: ").unwrap_or(&e.reason).to_string()));
+    let causes: Vec<(&str, String)> = thrown.into_iter().chain(e.caused_by).collect();
+    let cause = causes.into_iter().rev().fold(None, |inner, (kind, reason)| Some(exception(kind, reason, inner)));
     exception(e.kind, e.reason, cause)
 }
 
@@ -1116,6 +1120,11 @@ impl Node {
             ("GET" | "POST", [index, "_explain", id]) => {
                 bind(r, &[("index", index), ("id", id)]);
                 ("explain", Box::new(|r| self.run_explain(r)))
+            }
+            ("GET" | "POST", ["_validate", "query"]) => ("indices.validate_query", Box::new(|r| self.validate_query(r))),
+            ("GET" | "POST", [index, "_validate", "query"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.validate_query", Box::new(|r| self.validate_query(r)))
             }
             ("GET" | "POST", ["_count"]) => ("count", Box::new(|r| self.search_or_count(r, false))),
             ("GET" | "POST", [index, "_count"]) => {
