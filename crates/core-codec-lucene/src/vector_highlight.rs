@@ -221,7 +221,8 @@ impl<'a> Flattener<'a> {
             | Query::BinaryDocValues { .. }
             | Query::SortedNumericRange { .. }
             | Query::LongDistanceFeature { .. }
-            | Query::LatLonDistanceFeature { .. } => {}
+            | Query::LatLonDistanceFeature { .. }
+            | Query::LatLon(_) => {}
             Query::Boost { .. } => unreachable!("unwrapped above"),
         }
         Ok(())

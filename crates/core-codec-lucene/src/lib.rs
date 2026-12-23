@@ -91,6 +91,7 @@ pub mod hnsw;
 pub mod hnsw_graph;
 pub mod java_math;
 pub mod knn;
+pub mod lat_lon_query;
 pub mod scalar_quantized;
 pub mod vector_util;
 pub mod suggest_lookup;

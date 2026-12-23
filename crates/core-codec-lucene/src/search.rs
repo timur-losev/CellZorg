@@ -387,6 +387,9 @@ pub enum Query {
     /// without scores). QueryVisitor visits the wrapped query only, as a
     /// MUST clause.
     FunctionScore { query: Box<Query>, function: ScoreFunctionRef },
+    /// A LatLonPoint query for one rectangle or circle, over the field's
+    /// points or its doc values (`lat_lon_query.rs`); constant score 1.0
+    LatLon(crate::lat_lon_query::LatLonQuery),
 }
 
 /// Query.rewrite(IndexSearcher) and Query.equals of a query class defined
@@ -985,6 +988,7 @@ pub(crate) fn build_scorers(
         | Query::SortedNumericRange { .. }
         | Query::LongDistanceFeature { .. }
         | Query::LatLonDistanceFeature { .. }
+        | Query::LatLon(_)
         | Query::Intervals { .. } => {}
         Query::Span { query } => {
             let key = span_key(query, boost);
@@ -1586,6 +1590,8 @@ pub(crate) fn eval_leaf(
             Ok(out)
         }
         Query::LongDistanceFeature { .. } | Query::LatLonDistanceFeature { .. } => crate::distance_feature::score_leaf(seg, q, boost),
+        Query::LatLon(crate::lat_lon_query::LatLonQuery::IndexOrDocValues { dv, .. }) => eval_leaf(seg, dv, scorers, boost),
+        Query::LatLon(l) => crate::lat_lon_query::matches(seg, l, boost),
         // IntervalWeight: an IntervalScorer over the source's iterator
         // (no corpus statistics); deleted docs are filtered by the callers
         Query::Intervals { field, source } => {
@@ -2000,6 +2006,7 @@ fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result
         | Query::SortedNumericRange { .. }
         | Query::LongDistanceFeature { .. }
         | Query::LatLonDistanceFeature { .. } => return Ok(Err("doc values")),
+        Query::LatLon(_) => return Ok(Err("geo")),
         Query::DisMax { .. } => return Ok(Err("dis_max")),
         Query::Intervals { .. } => return Ok(Err("intervals")),
         Query::Span { .. } => return Ok(Err("span")),

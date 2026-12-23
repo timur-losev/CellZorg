@@ -183,6 +183,7 @@ fn query_fields(q: &Query, out: &mut Vec<String>) {
         | Query::LatLonDistanceFeature { field, .. }
         | Query::Intervals { field, .. }
         | Query::MultiTerm { field, .. } => out.push(field.clone()),
+        Query::LatLon(l) => out.extend(l.field().map(str::to_string)),
         Query::CombinedField { fields, .. } => out.extend(fields.iter().map(|(f, _)| f.clone())),
         Query::Span { query } => out.extend(query.field().map(str::to_string)),
         Query::Bool { must, should, must_not, filter, .. } => {

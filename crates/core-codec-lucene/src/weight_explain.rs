@@ -158,7 +158,11 @@ fn constant_score(
     at: LeafDoc,
     cx: &ExplainContext,
 ) -> Result<Explanation, BoxErr> {
-    let text = cx.text.leaf_text(q, "").unwrap_or_else(|| query_string(q, "", cx.text));
+    let text = cx.text.leaf_text(q, "").unwrap_or_else(|| match q {
+        // IndexOrDocValuesQuery explains with its doc values weight
+        Query::LatLon(crate::lat_lon_query::LatLonQuery::IndexOrDocValues { dv, .. }) => query_string(dv, "", cx.text),
+        _ => query_string(q, "", cx.text),
+    });
     Ok(match eval_leaf(seg, q, scorers, boost)?.get(&at.doc) {
         Some(&score) => {
             let desc = if score == 1.0 { text } else { format!("{text}^{}", java_float(score)) };
@@ -290,6 +294,7 @@ fn explain_in(
         | Query::PointRange { .. }
         | Query::RangeField { .. }
         | Query::PointSet { .. }
+        | Query::LatLon(_)
         | Query::ConstantScore(_) => constant_score(seg, q, scorers, boost, at, cx),
         // DocAndScoreQuery's weight
         Query::DocScores(by_segment) => {
@@ -745,6 +750,13 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
         Query::IntRange { field: f, lo, hi } => format!("{}[{lo} TO {hi}]", prefix(f, field)),
         Query::SortedNumericRange { field: f, lo, hi } => format!("{}[{lo} TO {hi}]", prefix(f, field)),
         Query::LongDistanceFeature { .. } | Query::LatLonDistanceFeature { .. } => crate::distance_feature::query_string(q, field),
+        // IndexOrDocValuesQuery.toString
+        Query::LatLon(crate::lat_lon_query::LatLonQuery::IndexOrDocValues { index, dv }) => format!(
+            "IndexOrDocValuesQuery(indexQuery={}, dvQuery={})",
+            query_string(index, field, text),
+            query_string(dv, field, text)
+        ),
+        Query::LatLon(l) => l.to_string(field),
         // a numeric field's range explains as its doc values query
         // (IndexOrDocValuesQuery explains with it): the sortable long or
         // int the point encodes

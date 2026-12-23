@@ -341,6 +341,11 @@ impl Walker<'_> {
                     v.visit_leaf(LeafKind::Other);
                 }
             }
+            Query::LatLon(l) => {
+                if l.field().is_some_and(|f| v.accept_field(f)) {
+                    v.visit_leaf(LeafKind::Other);
+                }
+            }
             // ToChildBlockJoinQuery: Query.visit's default, a leaf
             Query::DocScores(_) | Query::ToChildBlockJoin { .. } => v.visit_leaf(LeafKind::Other),
             Query::Automaton { field, automaton, binary } => visit_compiled(v, &label_of(q), field, automaton, *binary),

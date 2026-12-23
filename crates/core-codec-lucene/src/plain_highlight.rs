@@ -329,7 +329,8 @@ impl Extractor<'_> {
             | Query::BinaryDocValues { .. }
             | Query::SortedNumericRange { .. }
             | Query::LongDistanceFeature { .. }
-            | Query::LatLonDistanceFeature { .. } => {}
+            | Query::LatLonDistanceFeature { .. }
+            | Query::LatLon(_) => {}
             Query::Intervals { .. } => {
                 return Err(not_supported("highlighting an intervals query with the plain highlighter".to_string()))
             }

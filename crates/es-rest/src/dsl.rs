@@ -1719,6 +1719,8 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         "function_score" => crate::function_score::parse(body, types, cx),
         "script_score" => crate::script_score::parse(body, types, cx),
         "distance_feature" => crate::distance_feature::parse(body, types, cx),
+        "geo_bounding_box" => crate::geo_query::parse_bounding_box(body, types, cx),
+        "geo_distance" => crate::geo_query::parse_distance(body, types, cx),
         "dis_max" => parse_dis_max(body, types, cx),
         "terms" => {
             let o = body.as_object().ok_or_else(|| err("parsing_exception", "[terms] query malformed"))?;

@@ -6,12 +6,15 @@
 //   server/src/main/java/org/elasticsearch/common/geo/GenericPointParser.java
 //   server/src/main/java/org/elasticsearch/common/geo/GeoPoint.java
 //     (resetFromString, resetFromCoordinates, resetFromWKT, resetFromGeoHash, assertZValue, toString)
-//   server/src/main/java/org/elasticsearch/common/geo/GeoUtils.java (normalizePoint, centeredModulus,
-//     geoHashCellWidth, geoHashCellHeight, geoHashCellSize, geoHashLevelsForPrecision)
-//   server/src/main/java/org/elasticsearch/common/unit/DistanceUnit.java (parse, Distance.parseDistance)
+//   server/src/main/java/org/elasticsearch/common/geo/GeoUtils.java (normalizePoint, normalizeLon,
+//     centeredModulus, geoHashCellWidth, geoHashCellHeight, geoHashCellSize,
+//     geoHashLevelsForPrecision, parseGeoPoint with an EffectivePoint)
+//   server/src/main/java/org/elasticsearch/common/unit/DistanceUnit.java (parse, fromString,
+//     Distance.parseDistance)
 //   server/src/main/java/org/elasticsearch/index/mapper/GeoPointFieldMapper.java (GeoPointParser.validate)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/Geohash.java (mortonEncode, decode*,
-//     stringEncode, encodeLatLon, encodeLatitude, encodeLongitude, addNeighbors, getNeighbor)
+//     stringEncode, encodeLatLon, encodeLatitude, encodeLongitude, addNeighbors, getNeighbor,
+//     toBoundingBox, longEncode)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/BitUtil.java (interleave, deinterleave, flipFlop)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/WellKnownText.java (fromWKT parsing)
 //   libs/geo/src/main/java/org/elasticsearch/geometry/utils/{GeographyValidator,GeometryValidator}.java
@@ -79,8 +82,24 @@ fn parse_valid_double(node: &Node, field: &str) -> Result<f64, DocError> {
     }
 }
 
+/// GeoUtils.EffectivePoint: the corner of a geohash's cell a point given
+/// as a geohash stands for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EffectivePoint {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 /// GenericPointParser.parsePoint for geo_point (x = lon, y = lat).
 pub fn parse_point(node: &Node, ignore_z_value: bool) -> Result<GeoPoint, DocError> {
+    parse_point_effective(node, ignore_z_value, EffectivePoint::BottomLeft)
+}
+
+/// GeoUtils.parseGeoPoint(parser, ignoreZValue, effectivePoint): a
+/// geohash string stands for the given corner of its cell.
+pub fn parse_point_effective(node: &Node, ignore_z_value: bool, effective: EffectivePoint) -> Result<GeoPoint, DocError> {
     let mut x = f64::NAN;
     let mut y = f64::NAN;
     match &node.val {
@@ -145,7 +164,7 @@ pub fn parse_point(node: &Node, ignore_z_value: bool) -> Result<GeoPoint, DocErr
             }
             Ok(GeoPoint { lat: y, lon: x })
         }
-        JVal::Str(s) => reset_from_string(s, ignore_z_value),
+        JVal::Str(s) => reset_from_string_effective(s, ignore_z_value, effective),
         _ => Err(parse_exception("geo_point expected")),
     }
 }
@@ -175,13 +194,78 @@ fn assert_only_one_format(x: bool, y: bool, coordinates: bool, ty: bool) -> Resu
 
 /// GeoPoint.resetFromString with EffectivePoint.BOTTOM_LEFT.
 pub fn reset_from_string(value: &str, ignore_z_value: bool) -> Result<GeoPoint, DocError> {
+    reset_from_string_effective(value, ignore_z_value, EffectivePoint::BottomLeft)
+}
+
+/// GeoPoint.resetFromString(value, ignoreZValue, effectivePoint)
+pub fn reset_from_string_effective(value: &str, ignore_z_value: bool, effective: EffectivePoint) -> Result<GeoPoint, DocError> {
     if value.to_lowercase().contains("point") {
         reset_from_wkt(value, ignore_z_value)
     } else if value.contains(',') {
         reset_from_coordinates(value, ignore_z_value)
     } else {
-        reset_from_geohash(value)
+        parse_geohash(value, effective)
     }
+}
+
+/// GeoPoint.parseGeoHash: the cell's bottom left corner, else the given
+/// corner of Geohash.toBoundingBox.
+fn parse_geohash(geohash: &str, effective: EffectivePoint) -> Result<GeoPoint, DocError> {
+    if effective == EffectivePoint::BottomLeft {
+        return reset_from_geohash(geohash);
+    }
+    // the rectangle's failures are Geohash.toPoint's, not wrapped
+    let (min_x, max_x, max_y, min_y) = geohash_bounding_box(geohash).map_err(DocError::iae)?;
+    Ok(match effective {
+        EffectivePoint::TopLeft => GeoPoint { lat: max_y, lon: min_x },
+        EffectivePoint::TopRight => GeoPoint { lat: max_y, lon: max_x },
+        EffectivePoint::BottomRight => GeoPoint { lat: min_y, lon: max_x },
+        EffectivePoint::BottomLeft => unreachable!("handled above"),
+    })
+}
+
+/// Geohash.toBoundingBox: (minX, maxX, maxY, minY) of the geohash's cell
+/// (at most 12 characters read); the failure is Geohash.mortonEncode's
+/// IllegalArgumentException message.
+pub fn geohash_bounding_box(geohash: &str) -> Result<(f64, f64, f64, f64), String> {
+    // bottom left is the coordinate
+    let hash = morton_encode(geohash)?;
+    let (bottom_lon, bottom_lat) = (decode_longitude(hash), decode_latitude(hash));
+    let len = geohash.chars().count().min(12) as i64;
+    let mut gh_long = long_encode(geohash, len);
+    // shift away the level
+    gh_long = ((gh_long as u64) >> 4) as i64;
+    // deinterleave
+    let lon = deinterleave(((gh_long as u64) >> 1) as i64);
+    let lat = deinterleave(gh_long);
+    let shift = ((12 - len) * 5 + 2) as u32;
+    // Geohash.MAX_LAT_BITS
+    const MAX_LAT_BITS: i64 = (1i64 << (GEOHASH_PRECISION * 5 / 2)) - 1;
+    let top_lat = if lat < MAX_LAT_BITS { lat + 1 } else { lat };
+    // add 1 to lat (unless north of the north pole) and lon to get topRight
+    let gh_long = ((interleave(top_lat as i32, (lon + 1) as i32) << 4) as i64) | len;
+    let morton = flip_flop((((gh_long as u64) >> 4) << shift) as i64);
+    let top_lon = decode_longitude(morton);
+    let top_lat = if lat < MAX_LAT_BITS { decode_latitude(morton) } else { 90.0 };
+    Ok((bottom_lon, top_lon, top_lat, bottom_lat))
+}
+
+/// Geohash.longEncode(hash, length): every character (at most `length`)
+/// at five bits, the level in the low four bits. The characters were
+/// checked by mortonEncode.
+fn long_encode(hash: &str, length: i64) -> i64 {
+    let mut level = length - 1;
+    let mut l: i64 = 0;
+    for c in hash.chars() {
+        let b = BASE_32.iter().position(|&x| x as char == c).map_or(-1, |b| b as i64);
+        l |= b.wrapping_shl((level * 5) as u32);
+        level -= 1;
+        if level < 0 {
+            // We cannot handle more than 12 levels
+            break;
+        }
+    }
+    (l << 4) | length
 }
 
 /// String.trim: every char <= ' ' at either end.
@@ -423,32 +507,59 @@ pub fn geohash_levels_for_precision(meters: f64) -> i32 {
     even + odd
 }
 
+/// DistanceUnit's values in their order: the meters of one unit and the
+/// unit's names.
+const DISTANCE_UNITS: &[(f64, &[&str])] = &[
+    (0.0254, &["in", "inch"]),
+    (0.9144, &["yd", "yards"]),
+    (0.3048, &["ft", "feet"]),
+    (1000.0, &["km", "kilometers"]),
+    (1852.0, &["NM", "nmi", "nauticalmiles"]),
+    (0.001, &["mm", "millimeters"]),
+    (0.01, &["cm", "centimeters"]),
+    (1609.344, &["mi", "miles"]),
+    (1.0, &["m", "meters"]),
+];
+
+/// A DistanceUnit, as the meters of one of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DistanceUnit(pub f64);
+
+impl DistanceUnit {
+    /// DistanceUnit.DEFAULT
+    pub const METERS: DistanceUnit = DistanceUnit(1.0);
+
+    /// DistanceUnit.fromString: the unit with that exact name.
+    pub fn from_string(unit: &str) -> Result<DistanceUnit, DocError> {
+        DISTANCE_UNITS
+            .iter()
+            .find(|(_, names)| names.contains(&unit))
+            .map(|(meters, _)| DistanceUnit(*meters))
+            .ok_or_else(|| DocError::iae(format!("No distance unit match [{unit}]")))
+    }
+}
+
 /// DistanceUnit.parse(distance, default unit, METERS): the first unit
 /// whose name ends the text (in the enum's order), the rest a double
 /// (Double.parseDouble, whose failure is returned).
 pub fn parse_distance_meters(distance: &str) -> Result<f64, crate::java_fmt::JavaNumberError> {
-    const UNITS: &[(f64, &[&str])] = &[
-        (0.0254, &["in", "inch"]),
-        (0.9144, &["yd", "yards"]),
-        (0.3048, &["ft", "feet"]),
-        (1000.0, &["km", "kilometers"]),
-        (1852.0, &["NM", "nmi", "nauticalmiles"]),
-        (0.001, &["mm", "millimeters"]),
-        (0.01, &["cm", "centimeters"]),
-        (1609.344, &["mi", "miles"]),
-        (1.0, &["m", "meters"]),
-    ];
+    parse_distance(distance, DistanceUnit::METERS)
+}
+
+/// DistanceUnit.parse(distance, defaultUnit, METERS): a text without a
+/// unit's name at its end is in the default unit.
+pub fn parse_distance(distance: &str, default_unit: DistanceUnit) -> Result<f64, crate::java_fmt::JavaNumberError> {
     let parse = crate::java_fmt::java_parse_double;
-    for (meters, names) in UNITS {
+    // DistanceUnit.convert: unchanged from meters to meters
+    let convert = |v: f64, meters: f64| if meters == 1.0 { v } else { v * meters / 1.0 };
+    for (meters, names) in DISTANCE_UNITS {
         for name in *names {
             if let Some(value) = distance.strip_suffix(name) {
-                let v = parse(value)?;
-                // DistanceUnit.convert: unchanged from meters to meters
-                return Ok(if *meters == 1.0 { v } else { v * meters / 1.0 });
+                return Ok(convert(parse(value)?, *meters));
             }
         }
     }
-    parse(distance)
+    Ok(convert(parse(distance)?, default_unit.0))
 }
 
 /// BitUtil.deinterleave: the even bits of a bit-interleaved value.
@@ -986,6 +1097,27 @@ fn reset_from_wkt(value: &str, ignore_z_value: bool) -> Result<GeoPoint, DocErro
     Ok(GeoPoint { lat: shape.xy.1, lon: shape.xy.0 })
 }
 
+/// WellKnownText.fromWKT(StandardValidator.instance(true), true, text) as
+/// a bounding box reads it: Ok(Ok((minX, maxX, maxY, minY))) for an
+/// ENVELOPE, Ok(Err(type)) for another geometry, Err for text that does
+/// not parse. (StandardValidator with ignoreZValue checks nothing.)
+/// Polygons are parsed without coercion, so an unclosed ring fails here
+/// where coercion would close it and then find a POLYGON.
+pub fn parse_wkt_envelope(value: &str) -> Result<Result<(f64, f64, f64, f64), &'static str>, DocError> {
+    let mut t = Tokenizer::new(value);
+    let shape = parse_geometry(&mut t, 0)?;
+    if shape.ty != "ENVELOPE" {
+        return Ok(Err(shape.ty));
+    }
+    // parse_bbox records Lat(minY), Lat(maxY), Lon(minX), Lon(maxX)
+    match shape.checks.as_slice() {
+        [Check::Lat(min_y), Check::Lat(max_y), Check::Lon(min_x), Check::Lon(max_x), ..] => {
+            Ok(Ok((*min_x, *max_x, *max_y, *min_y)))
+        }
+        _ => unreachable!("an ENVELOPE records its corners"),
+    }
+}
+
 // ---------------- validation and normalization ----------------
 
 /// GeoPointParser.validate for the field named `field` (its leaf name).
@@ -1007,9 +1139,14 @@ pub fn validate(p: GeoPoint, ignore_malformed: bool, field: &str) -> Result<GeoP
 
 /// GeoUtils.normalizePoint(double[] lonLat, true, true)
 pub fn normalize_point(p: GeoPoint) -> GeoPoint {
+    normalize_point_with(p, true, true)
+}
+
+/// GeoUtils.normalizePoint(GeoPoint, normLat, normLon)
+pub fn normalize_point_with(p: GeoPoint, norm_lat: bool, norm_lon: bool) -> GeoPoint {
     let (mut lon, mut lat) = (p.lon, p.lat);
-    let norm_lat = lat > 90.0 || lat < -90.0;
-    let norm_lon = lon > 180.0 || lon < -180.0 || norm_lat;
+    let norm_lat = norm_lat && (lat > 90.0 || lat < -90.0);
+    let norm_lon = norm_lon && (lon > 180.0 || lon < -180.0 || norm_lat);
     if norm_lat {
         lat = centered_modulus(lat, 360.0);
         let mut shift = true;
@@ -1021,14 +1158,25 @@ pub fn normalize_point(p: GeoPoint) -> GeoPoint {
             shift = false;
         }
         if shift {
-            // normLon is always true here
-            lon += 180.0;
+            if norm_lon {
+                lon += 180.0;
+            } else {
+                // keep the longitude in the form x+k*360 by changing x
+                lon += if normalize_lon(lon) > 0.0 { -180.0 } else { 180.0 };
+            }
         }
     }
     if norm_lon {
         lon = centered_modulus(lon, 360.0);
     }
     GeoPoint { lat, lon }
+}
+
+/// GeoUtils.normalizeLon
+pub fn normalize_lon(lon: f64) -> f64 {
+    let lon = if lon > 180.0 || lon <= -180.0 { centered_modulus(lon, 360.0) } else { lon };
+    // avoid -0.0
+    lon + 0.0
 }
 
 /// GeoUtils.centeredModulus (Java's % on doubles is Rust's %)

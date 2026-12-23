@@ -52,6 +52,7 @@ pub(crate) mod query_string;
 pub(crate) mod reanalyzing;
 pub(crate) mod script_score;
 pub(crate) mod distance_feature;
+pub(crate) mod geo_query;
 pub(crate) mod simple_query_string;
 pub(crate) mod match_builders;
 pub(crate) mod multi_match;

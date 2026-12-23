@@ -64,6 +64,7 @@ pub fn class_name(q: &Query) -> Option<&'static str> {
         Query::SortedNumericRange { .. } => "SortedNumericDocValuesRangeQuery",
         Query::LongDistanceFeature { .. } => "LongDistanceFeatureQuery",
         Query::LatLonDistanceFeature { .. } => "LatLonPointDistanceFeatureQuery",
+        Query::LatLon(l) => l.class_name(),
         Query::Intervals { .. } => "IntervalQuery",
         Query::DocValues { matcher: crate::search::DvMatcher::Range { .. }, .. } => "SortedSetDocValuesRangeQuery",
         Query::Span { query } => return span_class_name(query),
@@ -136,6 +137,12 @@ pub fn weight_children(q: &Query, boost: f32, scores: bool) -> Vec<WeightChild> 
             let inner = if function.0.keeps_boost() { 1.0 } else { boost };
             let mut out = if function.0.weights_wrapped() { weight_children(query, inner, scores) } else { Vec::new() };
             out.extend(function.0.queries().iter().map(|f| child(f, 1.0, false)));
+            out
+        }
+        // IndexOrDocValuesQuery weights both queries itself
+        Query::LatLon(crate::lat_lon_query::LatLonQuery::IndexOrDocValues { index, dv }) => {
+            let mut out = weight_children(index, boost, scores);
+            out.extend(weight_children(dv, boost, scores));
             out
         }
         _ => Vec::new(),
