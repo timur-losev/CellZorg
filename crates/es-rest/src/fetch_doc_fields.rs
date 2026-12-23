@@ -287,10 +287,11 @@ fn matching_field_names<'m>(mapping: &'m Mapping, pattern: &str) -> Vec<(String,
     for (fm, _) in mapped_fields(mapping) {
         all.push((fm.full_path.clone(), Some(fm)));
     }
-    // the pass-through aliases are names of FieldTypeLookup too, whose
-    // field type is their source field's
-    for (alias, fm) in mapping.passthrough_aliases() {
-        all.push((alias, Some(fm)));
+    // the aliases (field aliases, pass-through aliases) are names of
+    // FieldTypeLookup too, whose field type is their field's
+    for (alias, target) in mapping.field_type_alias_paths() {
+        let fm = mapping.lookup(&target);
+        all.push((alias, fm));
     }
     for m in crate::get_field_mapping::METADATA_FIELDS {
         all.push((m.to_string(), None));
@@ -354,11 +355,10 @@ impl DocFieldsPlan {
                 }
             }
         }
-        let aliases = mapping.passthrough_aliases();
+        let aliases = mapping.field_type_alias_paths();
         for f in resolve_doc_values(mapping, doc_values) {
-            // getFieldType: a pass-through alias reads its source field,
-            // shown under the alias
-            let read = aliases.get(&f.field).map_or(f.field.as_str(), |fm| fm.full_path.as_str());
+            // getFieldType: an alias reads its field, shown under the alias
+            let read = aliases.get(&f.field).map_or(f.field.as_str(), String::as_str);
             let fetcher = match mapping.flattened_child(read) {
                 Some((root, key)) => keyed_doc_values(mapping, root, key, f.format.as_deref())?,
                 None => doc_value_fetcher(mapping, index, read, f.format.as_deref())?,

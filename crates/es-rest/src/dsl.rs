@@ -553,13 +553,15 @@ impl FieldTypes<'_> {
     /// FieldTypeLookup.getDynamicField: a key of a flattened field, under
     /// the first of the name's dot-prefixes that is one (a mapped name is
     /// never a key).
-    pub(crate) fn flattened_key<'f>(&self, field: &'f str) -> Option<crate::flattened_query::KeyedField<'f>> {
+    pub(crate) fn flattened_key<'s>(&'s self, field: &'s str) -> Option<crate::flattened_query::KeyedField<'s>> {
         let FieldTypes::Mapping(m) = self;
-        if m.parse_only || m.contains_key(field) {
+        if m.parse_only || m.contains_key(field) || m.aliases.contains_key(field) {
             return None;
         }
         field.match_indices('.').find_map(|(i, _)| {
-            let root = &field[..i];
+            // the dynamic field types hold the aliases of flattened fields
+            // too, whose keys are keys of their fields
+            let root = m.aliases.get(&field[..i]).map_or(&field[..i], String::as_str);
             m.get(root).filter(|f| f.type_name == "flattened").map(|f| crate::flattened_query::KeyedField {
                 root,
                 key: &field[i + 1..],
@@ -973,7 +975,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
         .cloned()
         .collect();
     fields.columnar_default_fields = mapping.mode.columnar.map(|_| indexed);
-    fields.aliases = mapping.passthrough_aliases().into_iter().map(|(alias, f)| (alias, f.full_path.clone())).collect();
+    fields.aliases = mapping.field_type_alias_paths();
     for (path, f) in fields.iter_mut() {
         if let Some(m) = mapping.lookup(path).filter(|m| m.full_path == *path) {
             if let es_data::mapping::LeafKind::RankFeature(rf) = &m.kind {

@@ -14,6 +14,7 @@
 //     statsByIndex, statsByShard, OldShardsStats.beforeIndexShardClosed)
 //   server/src/main/java/org/elasticsearch/indices/PostRecoveryMerger.java (index version gate)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (validateDoesNotShadow)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldAliasMapper.java (validate)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (reloadSearchAnalyzers),
 //     index/analysis/AnalysisRegistry.java (reloadAnalyzerInPlace), and the load of search analyzers
 //     before a shard recovers (IndicesService's beforeIndexShardRecovery listener)
@@ -3033,6 +3034,11 @@ fn tracks_unmapped_field_retention(meta: &IndexMetadata) -> bool {
 pub(crate) fn check_field_mappers(mapping: &Mapping) -> Result<(), EsException> {
     // Mapping.validate: the metadata mappers', then the fields'
     crate::time_series::validate_timestamp_field(mapping)?;
+    // MappingLookup's checks of the field aliases, then
+    // FieldAliasMapper.validate
+    if let Some((error_type, message)) = mapping.field_alias_error(&|name| mapping.is_runtime_field(name)) {
+        return Err(EsException::new(error_type, message, 400));
+    }
     if let Some(message) = mapping.copy_to_error() {
         return Err(EsException::illegal_argument(message));
     }

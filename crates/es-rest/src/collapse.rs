@@ -194,12 +194,15 @@ pub(crate) fn build(spec: &CollapseSpec, mapping: Option<&Mapping>, index: &str)
     let Some(mapping) = mapping else {
         return Err(EsException::not_supported(format!("collapsing a search of read-only index [{index}] is not supported yet")));
     };
-    if METADATA_FIELDS.contains(&field.as_str()) {
+    // getFieldType: an alias reaches its field (MappedFieldType.name)
+    let alias_paths = mapping.field_type_alias_paths();
+    let target = alias_paths.get(field.as_str()).map_or(field.as_str(), String::as_str);
+    if METADATA_FIELDS.contains(&target) {
         return Err(EsException::illegal_argument(format!(
-            "collapse is not supported for the field [{field}] of the type [{field}]"
+            "collapse is not supported for the field [{target}] of the type [{target}]"
         )));
     }
-    let aliases = mapping.passthrough_aliases();
+    let aliases = mapping.field_type_aliases();
     let Some(fm) = mapping.lookup(field).or_else(|| aliases.get(field).copied()) else {
         return Err(EsException::illegal_argument(format!("no mapping found for `{field}` in order to collapse on")));
     };

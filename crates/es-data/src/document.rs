@@ -38,6 +38,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/RootObjectMapper.java (the root's full path)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingParserContext.java (checkObjectDepthLimit)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (remainingFieldsUntilLimit)
+//   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java (throwOnCopyToOnFieldAlias)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse, multi-fields, error wrapping)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (parseCreateField, indexValue)
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (parseCreateField)
@@ -477,6 +478,8 @@ impl DynamicMappers {
                 1 + o.total_fields_count() as i64
             }
             Mapper::Leaf(f) => f.total_fields_count() as i64,
+            // FieldAliasMapper.getTotalFieldsCount
+            Mapper::Alias(_) => 1,
         };
         if self.budget < cost {
             if self.limits.ignore_dynamic_beyond_limit {
@@ -2407,6 +2410,24 @@ fn parse_mapped(
         Mapper::Leaf(f) if !rest.is_empty() => parse_leaf(ctx, f, &expanded(node, rest), &collapsed(node, rest)),
         Mapper::Object(child) => parse_object_value(ctx, child, node, dynamic, in_array),
         Mapper::Leaf(f) => parse_leaf(ctx, f, node, node),
+        Mapper::Alias(a) => write_to_alias(ctx, a, node),
+    }
+}
+
+/// parseObjectOrField on a FieldAliasMapper (throwOnCopyToOnFieldAlias):
+/// any value fails, where the parser stands; an array's elements are
+/// parsed one by one (parseArrayElements), so its first element fails and
+/// an empty array passes.
+fn write_to_alias(ctx: &Ctx, a: &crate::mapping::AliasMapping, node: &Node) -> Result<(), DocError> {
+    match &node.val {
+        JVal::Arr(items) => match items.first() {
+            Some(first) => write_to_alias(ctx, a, first),
+            None => Ok(()),
+        },
+        _ => Err(DocError::parsing(
+            &node.location(),
+            format!("Cannot {} to a field alias [{}].", if ctx.in_copy_to { "copy" } else { "write" }, a.full_path),
+        )),
     }
 }
 
@@ -2593,7 +2614,7 @@ fn parse_flat_object(
                     format!("Tried to add nested object [{name}] to object [{}] which does not support subobjects", object_name(obj)),
                 ));
             }
-            Some(Mapper::Leaf(_)) => {
+            Some(Mapper::Leaf(_) | Mapper::Alias(_)) => {
                 let Some(m) = dynamic_object(ctx, &full, &location, dynamic, obj, node, &[])? else {
                     return Ok(());
                 };
@@ -7216,6 +7237,7 @@ mod tests {
                         LeafKind::Date { format, .. } => format!("date {format}"),
                         k => k.type_name().to_string(),
                     },
+                    Mapper::Alias(_) => "alias".to_string(),
                 };
                 (p.clone(), ty)
             })
@@ -7294,6 +7316,7 @@ mod tests {
             .map(|(p, m)| match m {
                 Mapper::Leaf(f) => (p.as_str(), f.kind.type_name()),
                 Mapper::Object(_) => (p.as_str(), "object"),
+                Mapper::Alias(_) => (p.as_str(), "alias"),
             })
             .collect();
         assert_eq!(kinds, [("a", "geo_point"), ("b", "geo_point"), ("s", "keyword")]);
@@ -7520,5 +7543,18 @@ mod tests {
         assert!(source.contains(r#""_routing":{"doc_values":true}"#), "{source}");
         let off = mapping(json!({"_routing": {"doc_values": false}}));
         assert!(!String::from_utf8(crate::mapping_source::mapping_source_bytes(&off)).unwrap().contains("_routing"));
+    }
+
+    #[test]
+    fn field_aliases_take_no_values() {
+        let m = mapping(json!({"properties": {
+            "k": {"type": "keyword"}, "a": {"type": "alias", "path": "k"}, "t": {"type": "text", "copy_to": "a"}
+        }}));
+        let reason = |doc: &str| parse_document(&m, "1", doc.as_bytes(), &SEQ).unwrap_err().reason;
+        assert_eq!(reason(r#"{"a": "x"}"#), "[1:7] Cannot write to a field alias [a].");
+        assert_eq!(reason(r#"{"a": [null, "x"]}"#), "[1:8] Cannot write to a field alias [a].");
+        assert_eq!(reason(r#"{"t": "x"}"#), "[1:7] Cannot copy to a field alias [a].");
+        // an empty array has no element to parse
+        assert!(parse_document(&m, "1", br#"{"a": []}"#, &SEQ).is_ok());
     }
 }

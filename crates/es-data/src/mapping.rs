@@ -9,6 +9,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/PrefixProperties.java, RootObjectMapper.java (prefix_properties: processField,
 //     parsePrefixDynamic/Passthrough/Enabled, resolveDynamic, canRetainUnmappedFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughFieldSource.java, MappingLookup.java, FieldTypeLookup.java (the pass-through aliases)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldAliasMapper.java (field aliases: TypeParser, Builder.mergeWith, validate),
+//     MappingLookup.java and FieldTypeLookup.java (the aliases' names and checks, getDynamicField)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (addDynamicMapper below subobjects false)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (Builder.getParameters, the doc_values default)
@@ -732,6 +734,8 @@ impl ObjectMapping {
             .map(|m| match m {
                 Mapper::Leaf(f) => f.total_fields_count(),
                 Mapper::Object(child) => 1 + child.total_fields_count(),
+                // FieldAliasMapper.getTotalFieldsCount
+                Mapper::Alias(_) => 1,
             })
             .sum()
     }
@@ -827,6 +831,19 @@ impl ObjectMapping {
 pub enum Mapper {
     Leaf(FieldMapping),
     Object(ObjectMapping),
+    /// a field alias (FieldAliasMapper)
+    Alias(AliasMapping),
+}
+
+/// FieldAliasMapper: a name that reaches the field at `path` (its full
+/// path) wherever a field type is looked up by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AliasMapping {
+    pub full_path: String,
+    /// the target's full path, as given
+    pub path: String,
+    /// see FieldMapping::seq
+    pub seq: u32,
 }
 
 /// The mappers parsing a document created (DocumentParserContext
@@ -2048,6 +2065,7 @@ impl Mapping {
                     apply(self, sub);
                 }
             }
+            Mapper::Alias(_) => {}
         }
     }
 
@@ -2612,6 +2630,7 @@ impl Mapping {
             o.properties.values().find_map(|child| match child {
                 Mapper::Leaf(f) => check(m, f),
                 Mapper::Object(c) => walk(m, c),
+                Mapper::Alias(_) => None,
             })
         }
         walk(self, &self.root)
@@ -2629,6 +2648,7 @@ impl Mapping {
                 match m {
                     Mapper::Leaf(f) => add(f, out),
                     Mapper::Object(c) => walk(c, out),
+                    Mapper::Alias(_) => {}
                 }
             }
         }
@@ -2647,6 +2667,7 @@ impl Mapping {
             o.properties.values().any(|m| match m {
                 Mapper::Leaf(f) => f.multi_fields.iter().any(|s| s.full_path == path),
                 Mapper::Object(c) => is_multi_field(c, path),
+                Mapper::Alias(_) => false,
             })
         }
         fn check(m: &Mapping, f: &FieldMapping, multi_field: bool) -> Option<String> {
@@ -2685,6 +2706,7 @@ impl Mapping {
             o.properties.values().find_map(|child| match child {
                 Mapper::Leaf(f) => check(m, f, false),
                 Mapper::Object(c) => walk(m, c),
+                Mapper::Alias(_) => None,
             })
         }
         walk(self, &self.root)
@@ -2698,6 +2720,7 @@ impl Mapping {
             o.properties.values().find_map(|child| match child {
                 Mapper::Leaf(f) => crate::synthetic::is_fallback(f).then(|| f.full_path.clone()),
                 Mapper::Object(c) => walk(c),
+                Mapper::Alias(_) => None,
             })
         }
         walk(&self.root)
@@ -2732,6 +2755,7 @@ impl Mapping {
             o.properties.values().find_map(|child| match child {
                 Mapper::Leaf(f) => check(m, f),
                 Mapper::Object(c) => walk(m, c),
+                Mapper::Alias(_) => None,
             })
         }
         walk(self, &self.root)
@@ -2756,6 +2780,7 @@ impl Mapping {
                 match m {
                     Mapper::Leaf(f) => add(f, out),
                     Mapper::Object(child) => walk(child, out),
+                    Mapper::Alias(_) => {}
                 }
             }
         }
@@ -2820,6 +2845,7 @@ impl Mapping {
                 match m {
                     Mapper::Leaf(f) => add(f, out),
                     Mapper::Object(child) => walk(child, out),
+                    Mapper::Alias(_) => {}
                 }
             }
         }
@@ -2838,7 +2864,7 @@ impl Mapping {
                     Mapper::Leaf(f) if matches!(f.kind, LeafKind::DenseVector(_) | LeafKind::SparseVector(_)) => {
                         out.push(f.full_path.clone())
                     }
-                    Mapper::Leaf(_) => {}
+                    Mapper::Leaf(_) | Mapper::Alias(_) => {}
                     Mapper::Object(child) => walk(child, out),
                 }
             }
@@ -2866,6 +2892,7 @@ impl Mapping {
                         }
                     }
                     Mapper::Object(child) => walk(child, sparse, out),
+                    Mapper::Alias(_) => {}
                 }
             }
         }
@@ -2890,7 +2917,7 @@ impl Mapping {
                     Mapper::Leaf(f) if matches!(f.kind, LeafKind::SparseVector(_)) && f.store && source_stored => {
                         out.push(f.full_path.clone())
                     }
-                    Mapper::Leaf(_) => {}
+                    Mapper::Leaf(_) | Mapper::Alias(_) => {}
                     Mapper::Object(child) => collect(child, source_stored, out),
                 }
             }
@@ -2979,6 +3006,7 @@ impl Mapping {
                 match m {
                     Mapper::Leaf(f) => leaf(f, out),
                     Mapper::Object(c) => walk(c, out),
+                    Mapper::Alias(_) => {}
                 }
             }
         }
@@ -3016,7 +3044,7 @@ impl Mapping {
                     .iter()
                     .filter_map(|(k, m)| match m {
                         Mapper::Leaf(f) => Some((k.as_str(), f)),
-                        Mapper::Object(_) => None,
+                        Mapper::Object(_) | Mapper::Alias(_) => None,
                     })
                     .collect();
                 out.push((&o.full_path, pt.priority, subs));
@@ -3036,6 +3064,7 @@ impl Mapping {
                             }
                         }
                     }
+                    Mapper::Alias(_) => {}
                 }
             }
         }
@@ -3080,6 +3109,144 @@ impl Mapping {
         best.into_iter().filter(|(name, _)| self.lookup(name).is_none()).map(|(name, (_, f))| (name, f)).collect()
     }
 
+    /// The field aliases (FieldAliasMapper), walked depth first in name
+    /// order.
+    pub fn field_alias_mappers(&self) -> Vec<&AliasMapping> {
+        fn walk<'m>(o: &'m ObjectMapping, out: &mut Vec<&'m AliasMapping>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Alias(a) => out.push(a),
+                    Mapper::Object(c) => walk(c, out),
+                    Mapper::Leaf(_) => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
+    }
+
+    /// The field alias mapped at a full dotted path.
+    pub fn field_alias(&self, full_path: &str) -> Option<&AliasMapping> {
+        self.field_alias_mappers().into_iter().find(|a| a.full_path == full_path)
+    }
+
+    /// Whether a name is one of the index's metadata field mappers', which
+    /// are field mappers of its MappingLookup too (_tsid and
+    /// _ts_routing_hash those of a time_series index only).
+    pub fn is_metadata_mapper(&self, name: &str) -> bool {
+        METADATA_FIELDS.contains(&name) && (self.time_series.is_some() || !matches!(name, "_tsid" | "_ts_routing_hash"))
+    }
+
+    /// The names FieldTypeLookup maps to another field's type, with that
+    /// field's name: each field alias whose path is a field mapper
+    /// (multi-fields and metadata fields included), then the pass-through
+    /// aliases whose names are not taken.
+    pub fn field_type_alias_paths(&self) -> BTreeMap<String, String> {
+        let mut out: BTreeMap<String, String> = BTreeMap::new();
+        for a in self.field_alias_mappers() {
+            if self.lookup(&a.path).is_some() || self.is_metadata_mapper(&a.path) {
+                out.insert(a.full_path.clone(), a.path.clone());
+            }
+        }
+        for (name, f) in self.passthrough_aliases() {
+            if self.field_alias(&name).is_none() {
+                out.entry(name).or_insert_with(|| f.full_path.clone());
+            }
+        }
+        out
+    }
+
+    /// The names FieldTypeLookup maps to another field's type, with that
+    /// field: each field alias whose path is a field mapper of the mapping
+    /// (multi-fields included; field_type_alias_paths has those of the
+    /// metadata fields too), then the pass-through aliases whose names are
+    /// not taken.
+    pub fn field_type_aliases(&self) -> BTreeMap<String, &FieldMapping> {
+        let mut out: BTreeMap<String, &FieldMapping> = BTreeMap::new();
+        for a in self.field_alias_mappers() {
+            if let Some(target) = self.lookup(&a.path) {
+                out.insert(a.full_path.clone(), target);
+            }
+        }
+        for (name, f) in self.passthrough_aliases() {
+            if self.field_alias(&name).is_none() {
+                out.entry(name).or_insert(f);
+            }
+        }
+        out
+    }
+
+    /// MappingLookup's checks of the field aliases: one defined at an
+    /// object's or a field's path (as the lookup is built), then
+    /// FieldAliasMapper.validate of each (Mapping.validate); the
+    /// exception's type and message. `runtime`: whether a name is a
+    /// runtime field, which FieldTypeLookup.get finds too.
+    pub fn field_alias_error(&self, runtime: &dyn Fn(&str) -> bool) -> Option<(&'static str, String)> {
+        let aliases = self.field_alias_mappers();
+        let objects = self.object_paths();
+        for a in &aliases {
+            if objects.iter().any(|o| o == &a.full_path) {
+                return Some(("mapper_parsing_exception", format!("Alias [{}] is defined both as an object and an alias", a.full_path)));
+            }
+            if self.lookup(&a.full_path).is_some() || self.is_metadata_mapper(&a.full_path) {
+                return Some((
+                    "mapper_parsing_exception",
+                    format!("Alias [{}] is defined both as an alias and a concrete field", a.full_path),
+                ));
+            }
+        }
+        let field_type = |name: &str| {
+            self.lookup(name).is_some()
+                || self.is_metadata_mapper(name)
+                || aliases.iter().any(|a| a.full_path == name && (self.lookup(&a.path).is_some() || self.is_metadata_mapper(&a.path)))
+                || self.passthrough_aliases().contains_key(name)
+                || runtime(name)
+                || self.flattened_child(name).is_some()
+        };
+        for a in &aliases {
+            let (name, target) = (&a.full_path, &a.path);
+            if target == name {
+                return Some((
+                    "mapper_parsing_exception",
+                    format!("Invalid [path] value [{target}] for field alias [{name}]: an alias cannot refer to itself."),
+                ));
+            }
+            if !field_type(target) {
+                return Some((
+                    "mapper_parsing_exception",
+                    format!(
+                        "Invalid [path] value [{target}] for field alias [{name}]: an alias must refer to an existing field in the mappings."
+                    ),
+                ));
+            }
+            if aliases.iter().any(|b| &b.full_path == target) {
+                return Some((
+                    "mapper_parsing_exception",
+                    format!("Invalid [path] value [{target}] for field alias [{name}]: an alias cannot refer to another alias."),
+                ));
+            }
+            let (alias_scope, path_scope) = (self.nested_parent(name), self.nested_parent(target));
+            if alias_scope != path_scope {
+                let first = match alias_scope {
+                    None => "The alias is not nested".to_string(),
+                    Some(s) => format!("The alias's nested scope is [{s}]"),
+                };
+                let second = match path_scope {
+                    None => "the target is not nested.".to_string(),
+                    Some(s) => format!("the target's nested scope is [{s}]."),
+                };
+                return Some((
+                    "illegal_argument_exception",
+                    format!(
+                        "Invalid [path] value [{target}] for field alias [{name}]: an alias must have the same nested scope as its target. {first}, but {second}"
+                    ),
+                ));
+            }
+        }
+        None
+    }
+
     /// The mapper at a full dotted path, if mapped (multi-fields included).
     pub fn lookup(&self, full_path: &str) -> Option<&FieldMapping> {
         fn find<'m>(o: &'m ObjectMapping, path: &str) -> Option<&'m FieldMapping> {
@@ -3101,6 +3268,7 @@ impl Mapping {
                             }
                         }
                     }
+                    Mapper::Alias(_) => {}
                 }
             }
             None
@@ -3116,8 +3284,14 @@ impl Mapping {
         if self.lookup(name).is_some() {
             return None;
         }
+        let aliases = self.field_type_aliases();
+        if aliases.contains_key(name) {
+            return None;
+        }
         name.match_indices('.').find_map(|(dot, _)| {
-            let root = self.lookup(&name[..dot])?;
+            // FieldTypeLookup's dynamic field types hold the aliases of
+            // flattened fields too
+            let root = self.lookup(&name[..dot]).or_else(|| aliases.get(&name[..dot]).copied())?;
             matches!(root.kind, LeafKind::Flattened(_)).then(|| (root, &name[dot + 1..]))
         })
     }
@@ -3255,6 +3429,17 @@ fn insert_path(out: &mut BTreeMap<String, Mapper>, parent: &str, parts: &[&str],
             (Some(Mapper::Leaf(_)), Mapper::Leaf(new)) => {
                 out.insert(name.to_string(), Mapper::Leaf(new));
             }
+            // FieldAliasMapper.Builder.mergeWith: the incoming alias
+            (Some(Mapper::Alias(_)), Mapper::Alias(new)) => {
+                out.insert(name.to_string(), Mapper::Alias(new));
+            }
+            (Some(Mapper::Alias(_)), _) => pending.build(alias_merge_conflict(&full)),
+            // FieldMapper.Builder.mergeWith: the alias's builder is no
+            // field mapper's (named by its simple class name)
+            (Some(Mapper::Leaf(f)), Mapper::Alias(_)) => {
+                let from = f.kind.type_name();
+                pending.build(iae(format!("mapper [{full}] cannot be changed from type [{from}] to [Builder]")))
+            }
             (Some(_), _) => pending.build(conflict(&full)),
         }
         return;
@@ -3265,7 +3450,13 @@ fn insert_path(out: &mut BTreeMap<String, Mapper>, parent: &str, parts: &[&str],
     match entry {
         Mapper::Object(o) => insert_path(&mut o.properties, &full, &parts[1..], m, pending),
         Mapper::Leaf(_) => pending.build(conflict(&full)),
+        Mapper::Alias(_) => pending.build(alias_merge_conflict(&full)),
     }
+}
+
+/// FieldAliasMapper.Builder.mergeWith meeting anything but an alias
+pub(crate) fn alias_merge_conflict(full: &str) -> MappingError {
+    iae(format!("Cannot merge a field alias mapping [{full}] with a mapping that is not for a field alias."))
 }
 
 /// Dynamic.toString: the enum constant's name.
@@ -3331,6 +3522,7 @@ fn mapper_seq(m: &Mapper) -> u32 {
     match m {
         Mapper::Leaf(f) => f.seq,
         Mapper::Object(o) => o.seq,
+        Mapper::Alias(a) => a.seq,
     }
 }
 
@@ -3367,6 +3559,9 @@ fn flatten_object_into(
             }
             Mapper::Leaf(f) => {
                 out.insert(key(&f.full_path), Mapper::Leaf(f));
+            }
+            Mapper::Alias(a) => {
+                out.insert(key(&a.full_path), Mapper::Alias(a));
             }
         }
     }
@@ -3579,6 +3774,9 @@ fn parse_mapper(
     if ty == "passthrough" {
         return parse_passthrough(full, name, key, obj, pending).map(|o| Some(Mapper::Object(o)));
     }
+    if ty == "alias" {
+        return parse_alias(full, name, key, obj, pending).map(|a| Some(Mapper::Alias(a)));
+    }
     if ty == "nested" {
         // NestedObjectMapper.TypeParser: the nested fields limit first
         pending.nested_fields += 1;
@@ -3605,6 +3803,27 @@ fn parse_mapper(
     }
     pending.unsupported(format!("field type [{ty}] on field [{full}] is not supported yet"));
     Ok(None)
+}
+
+/// FieldAliasMapper.TypeParser.parse (the path removed from the map,
+/// XContentMapValues.nodeStringValue of it), then checkNoRemainingFields.
+fn parse_alias(
+    full: &str,
+    name: &str,
+    key: &str,
+    obj: &serde_json::Map<String, Value>,
+    pending: &mut Pending,
+) -> Result<AliasMapping, MappingError> {
+    let path = match obj.get("path") {
+        None | Some(Value::Null) => return Err(mpe(format!("The [path] property must be specified for field [{name}]."))),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => java_class_and_text(other).1,
+    };
+    let remaining: Vec<(&String, &Value)> = obj.iter().filter(|(k, _)| !matches!(k.as_str(), "type" | "path")).collect();
+    if !remaining.is_empty() {
+        return Err(mpe(format!("Mapping definition for [{key}] has unsupported parameters: {}", remaining_fields(&remaining))));
+    }
+    Ok(AliasMapping { full_path: full.to_string(), path, seq: pending.next_seq() })
 }
 
 /// ObjectMapper.TypeParser.parse (parseSubobjects, then
@@ -5594,5 +5813,55 @@ mod tests {
         // a field without doc values cannot rebuild its source
         let m = columnar(json!({"properties": {"n": {"type": "long", "doc_values": false}}})).unwrap();
         assert_eq!(m.first_field_not_reconstructable().as_deref(), Some("n"));
+    }
+
+    #[test]
+    fn field_aliases_parse_validate_and_serialize() {
+        let parse = |props: Value| Mapping::parse(&json!({"properties": props}));
+        let e = parse(json!({"a": {"type": "alias"}})).unwrap_err();
+        assert!(e.reason.ends_with("The [path] property must be specified for field [a]."), "{}", e.reason);
+        let e = parse(json!({"a": {"type": "alias", "path": "k", "boost": 2}})).unwrap_err();
+        assert!(e.reason.ends_with("Mapping definition for [a] has unsupported parameters:  [boost : 2]"), "{}", e.reason);
+        let check = |props: Value| parse(props).unwrap().field_alias_error(&|n| n == "rt");
+        assert_eq!(
+            check(json!({"a": {"type": "alias", "path": "a"}})).unwrap().1,
+            "Invalid [path] value [a] for field alias [a]: an alias cannot refer to itself."
+        );
+        assert_eq!(
+            check(json!({"a": {"type": "alias", "path": "nope"}})).unwrap().1,
+            "Invalid [path] value [nope] for field alias [a]: an alias must refer to an existing field in the mappings."
+        );
+        assert_eq!(
+            check(json!({"k": {"type": "keyword"}, "a": {"type": "alias", "path": "k"}, "b": {"type": "alias", "path": "a"}})).unwrap().1,
+            "Invalid [path] value [a] for field alias [b]: an alias cannot refer to another alias."
+        );
+        assert_eq!(
+            check(json!({"k": {"type": "keyword"}, "n": {"type": "nested", "properties": {"a": {"type": "alias", "path": "k"}}}})),
+            Some((
+                "illegal_argument_exception",
+                "Invalid [path] value [k] for field alias [n.a]: an alias must have the same nested scope as its target. \
+                 The alias's nested scope is [n], but the target is not nested."
+                    .to_string()
+            ))
+        );
+        // a multi-field, a metadata field, a key of a flattened field (also
+        // through an alias) and a runtime field are fields to point at
+        let props = json!({
+            "k": {"type": "keyword", "fields": {"t": {"type": "text"}}}, "a": {"type": "alias", "path": "k.t"},
+            "f": {"type": "flattened"}, "fa": {"type": "alias", "path": "f"}, "ida": {"type": "alias", "path": "_id"},
+            "ka": {"type": "alias", "path": "fa.x"}, "ra": {"type": "alias", "path": "rt"}
+        });
+        assert_eq!(check(props.clone()), None);
+        let m = parse(props).unwrap();
+        let paths: Vec<(String, String)> = m.field_type_alias_paths().into_iter().collect();
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(paths, [pair("a", "k.t"), pair("fa", "f"), pair("ida", "_id")]);
+        assert_eq!(m.flattened_child("fa.x").map(|(root, key)| (root.full_path.as_str(), key)), Some(("f", "x")));
+        assert_eq!(m.total_fields_count(), 8);
+        let source = crate::mapping_source::mapping_source(&m);
+        assert_eq!(source["_doc"]["properties"]["a"], json!({"type": "alias", "path": "k.t"}));
+        // a field and an alias of one name, as one mapping builds them
+        let e = parse(json!({"o": {"properties": {"x": {"type": "keyword"}}}, "o.x": {"type": "alias", "path": "o"}})).unwrap_err();
+        assert!(e.reason.ends_with("mapper [o.x] cannot be changed from type [keyword] to [Builder]"), "{}", e.reason);
     }
 }

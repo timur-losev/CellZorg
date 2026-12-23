@@ -5,6 +5,7 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (Builder.merge: object to pass-through, priority)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (checkForDuplicatePriorities)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldAliasMapper.java (Builder.mergeWith)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (its parameters: meta updateable, index not)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
@@ -426,6 +427,8 @@ fn total_fields(m: &Mapper) -> usize {
     match m {
         Mapper::Leaf(f) => 1 + f.multi_fields.len(),
         Mapper::Object(o) => 1 + o.properties.values().map(total_fields).sum::<usize>(),
+        // FieldAliasMapper.Builder: Mapper.Builder.getTotalFieldsCount
+        Mapper::Alias(_) => 1,
     }
 }
 
@@ -651,6 +654,7 @@ fn merge_object(
                 let seq = match m {
                     Mapper::Leaf(f) => f.seq,
                     Mapper::Object(o) => o.seq,
+                    Mapper::Alias(a) => a.seq,
                 };
                 (name.as_str(), seq, m)
             })
@@ -670,8 +674,27 @@ fn merge_object(
                 let child_path = theirs.full_path.clone();
                 merge_object(mine, theirs, &child_path, dynamic, budget, prefixes)?
             }
+            // FieldAliasMapper.Builder.mergeWith: an alias takes the
+            // incoming alias, and refuses anything else
+            (Some(Mapper::Alias(mine)), Mapper::Alias(theirs)) => *mine = theirs.clone(),
+            (Some(Mapper::Alias(mine)), _) => {
+                return Err(MergeError::IllegalArgument(format!(
+                    "Cannot merge a field alias mapping [{}] with a mapping that is not for a field alias.",
+                    mine.full_path
+                )))
+            }
+            // FieldMapper.Builder.mergeWith: the alias's builder is no
+            // field mapper's (named by its simple class name)
+            (Some(Mapper::Leaf(mine)), Mapper::Alias(_)) => {
+                return Err(MergeError::IllegalArgument(format!(
+                    "mapper [{}] cannot be changed from type [{}] to [Builder]",
+                    mine.full_path,
+                    mine.kind.type_name()
+                )))
+            }
             (Some(_), Mapper::Leaf(f)) => return Err(object_conflict(&f.full_path)),
             (Some(_), Mapper::Object(o)) => return Err(object_conflict(&o.full_path)),
+            (Some(_), Mapper::Alias(a)) => return Err(object_conflict(&a.full_path)),
         }
     }
     Ok(())
@@ -1094,5 +1117,21 @@ mod tests {
         assert_eq!(e.cause_type, "null_pointer_exception");
         let e = Mapping::parse_put(&json!({"x": 1, "_doc": {}})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: Root mapping definition has unsupported parameters:  [x : 1] [_doc : {}]");
+    }
+
+    #[test]
+    fn field_aliases_merge_only_with_aliases() {
+        let fields = json!({"properties": {"k": {"type": "keyword"}, "n": {"type": "long"}, "a": {"type": "alias", "path": "k"}}});
+        assert_eq!(
+            merged(fields.clone(), json!({"properties": {"a": {"type": "alias", "path": "n"}}})).unwrap(),
+            r#"{"_doc":{"properties":{"a":{"type":"alias","path":"n"},"k":{"type":"keyword"},"n":{"type":"long"}}}}"#
+        );
+        let not_alias = "Cannot merge a field alias mapping [a] with a mapping that is not for a field alias.";
+        assert_eq!(iae(fields.clone(), json!({"properties": {"a": {"type": "keyword"}}})), not_alias);
+        assert_eq!(iae(fields.clone(), json!({"properties": {"a": {"properties": {"x": {"type": "long"}}}}})), not_alias);
+        assert_eq!(
+            iae(fields, json!({"properties": {"k": {"type": "alias", "path": "n"}}})),
+            "mapper [k] cannot be changed from type [keyword] to [Builder]"
+        );
     }
 }

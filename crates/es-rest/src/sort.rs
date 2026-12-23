@@ -9,7 +9,7 @@
 //     (ScaledFloatIndexFieldData, ScaledFloatLeafFieldData: doubles from the scaled longs)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
 //     (TokenCountFieldType: NumberFieldType of INTEGER)
-//   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
+//   index/mapper/{FieldTypeLookup,PassThroughFieldSource,FieldAliasMapper}.java (the aliases)
 //   search/sort/{SortBuilder,FieldSortBuilder,ScoreSortBuilder,SortOrder,SortMode}.java
 //   search/sort/{SortFieldValidation,ShardDocSortField}.java
 //   search/rescore/RescorePhase.java (validateSortFields)
@@ -1211,19 +1211,21 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
 
     // context.getFieldType, else resolveUnmappedType (_tsid and
     // _ts_routing_hash are field types of time_series indices only)
-    let time_series_field =
-        f.field == es_data::document::TSID_FIELD || f.field == es_data::document::TS_ROUTING_HASH_FIELD;
+    // (a field alias of a metadata field reaches that field)
+    let alias_paths = mapping.field_type_alias_paths();
+    let meta = alias_paths.get(&f.field).filter(|t| mapping.is_metadata_mapper(t)).map_or(f.field.as_str(), String::as_str);
+    let time_series_field = meta == es_data::document::TSID_FIELD || meta == es_data::document::TS_ROUTING_HASH_FIELD;
     // a key of a flattened field (FieldTypeLookup.getDynamicField)
     let mut flattened_key: Option<String> = None;
-    let resolved = if METADATA_FIELDS.contains(&f.field.as_str()) && (mapping.time_series.is_some() || !time_series_field) {
-        match f.field.as_str() {
+    let resolved = if METADATA_FIELDS.contains(&meta) && (mapping.time_series.is_some() || !time_series_field) {
+        match meta {
             // TsidExtractingIdFieldMapper's field type in a time_series
             // index, else IdFieldMapper's (indices.id_field_data.enabled)
             "_id" if mapping.time_series.is_some() => {
                 return Err(EsException::illegal_argument("Fielddata is not supported on [_id] field in [time_series] indices"))
             }
             "_id" if mapping.columnar_id() => {
-                Resolved { name: f.field.clone(), type_name: "_id".into(), kind: Kind::Id, doc_values: true, stored: true }
+                Resolved { name: meta.to_string(), type_name: "_id".into(), kind: Kind::Id, doc_values: true, stored: true }
             }
             "_id" => {
                 return Err(EsException::illegal_argument(
@@ -1236,11 +1238,11 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                     "Cannot query field [_seq_no]: _seq_no cannot be queried when [index.disable_sequence_numbers] is [true]",
                 ))
             }
-            "_seq_no" => Resolved { name: f.field.clone(), type_name: "_seq_no".into(), kind: Kind::SeqNo, doc_values: true, stored: true },
-            "_index" => Resolved { name: f.field.clone(), type_name: "_index".into(), kind: Kind::Index, doc_values: true, stored: true },
-            "_tsid" => Resolved { name: f.field.clone(), type_name: "_tsid".into(), kind: Kind::Tsid, doc_values: true, stored: true },
+            "_seq_no" => Resolved { name: meta.to_string(), type_name: "_seq_no".into(), kind: Kind::SeqNo, doc_values: true, stored: true },
+            "_index" => Resolved { name: meta.to_string(), type_name: "_index".into(), kind: Kind::Index, doc_values: true, stored: true },
+            "_tsid" => Resolved { name: meta.to_string(), type_name: "_tsid".into(), kind: Kind::Tsid, doc_values: true, stored: true },
             "_ts_routing_hash" => Resolved {
-                name: f.field.clone(),
+                name: meta.to_string(),
                 type_name: "_ts_routing_hash".into(),
                 kind: Kind::RoutingHash,
                 doc_values: true,
@@ -1251,7 +1253,8 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
     } else {
         // FieldSortBuilder.nested: validateMissingNestedPath for a mapped
         // field (no sort here takes a nested context)
-        if let Some(parent) = mapping.lookup(&f.field).and(mapping.nested_parent(&f.field)) {
+        let mapped = mapping.lookup(&f.field).is_some() || mapping.field_type_alias_paths().contains_key(&f.field);
+        if let Some(parent) = mapped.then(|| mapping.nested_parent(&f.field)).flatten() {
             let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
             if !in_root {
                 return Err(shard_exception(format!(
@@ -1260,8 +1263,8 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 )));
             }
         }
-        // a pass-through alias sorts on its field
-        let aliases = mapping.passthrough_aliases();
+        // an alias (field alias, pass-through alias) sorts on its field
+        let aliases = mapping.field_type_aliases();
         match mapping.lookup(&f.field).or_else(|| aliases.get(&f.field).copied()) {
             // KeyedFlattenedFieldType: named <root>._keyed
             None if mapping.flattened_child(&f.field).is_some() => {
@@ -1566,7 +1569,7 @@ fn build_geo_distance(g: &GeoDistanceSort, mapping: Option<&Mapping>, index: &st
             g.field
         ))
     };
-    let aliases = mapping.passthrough_aliases();
+    let aliases = mapping.field_type_aliases();
     let data_field = match mapping.lookup(&g.field).or_else(|| aliases.get(&g.field).copied()) {
         Some(fm) => {
             let resolved = Resolved {

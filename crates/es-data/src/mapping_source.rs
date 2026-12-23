@@ -9,6 +9,7 @@
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
 //   server/src/main/java/org/elasticsearch/index/mapper/Mapping.java (toXContent)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldAliasMapper.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/DataStreamTimestampFieldMapper.java,
 //   RoutingFieldMapper.java, SourceFieldMapper.java (the metadata mappers' parameters)
 //   server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (getParameters order,
@@ -229,6 +230,11 @@ fn serialize_mappers(m: &Mapping, o: &ObjectMapping, out: &mut Map<String, Value
                 serialize_mappers(m, child, &mut body);
             }
             Mapper::Leaf(f) => field_body(m, f, &mut body),
+            // FieldAliasMapper.toXContent
+            Mapper::Alias(a) => {
+                body.insert("type".into(), Value::String("alias".into()));
+                body.insert("path".into(), Value::String(a.path.clone()));
+            }
         }
         props.insert(name.clone(), Value::Object(body));
     }
@@ -239,6 +245,7 @@ fn full_path(m: &Mapper) -> &str {
     match m {
         Mapper::Leaf(f) => &f.full_path,
         Mapper::Object(o) => &o.full_path,
+        Mapper::Alias(a) => &a.full_path,
     }
 }
 

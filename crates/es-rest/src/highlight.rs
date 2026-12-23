@@ -680,7 +680,7 @@ pub(crate) struct HighlightPlan {
 /// highlighter (an unknown one fails, the others are not served yet).
 pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Result<HighlightPlan, EsException> {
     let mapped = crate::fetch_fields::mapped_fields(mapping);
-    let aliases = mapping.passthrough_aliases();
+    let aliases = mapping.field_type_aliases();
     let mut fields: Vec<FieldPlan> = Vec::new();
     for (pattern, options) in &ctx.fields {
         let wildcard = pattern.contains('*');

@@ -264,6 +264,8 @@ struct FieldType<'m> {
     /// it always has a value (ConstantFieldType, and a script's runtime
     /// field, whose fieldHasValue is true)
     constant: bool,
+    /// an alias's field (MappedFieldType.name)
+    target: Option<String>,
 }
 
 /// MappedFieldType.isSearchable / isAggregatable of a mapped field.
@@ -310,6 +312,7 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
             mapper: Some(f),
             multi,
             constant: false,
+            target: None,
         });
         for sub in &f.multi_fields {
             leaf(sub, true, time_series, out);
@@ -326,6 +329,7 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
             match m {
                 Mapper::Leaf(f) => leaf(f, false, time_series, out),
                 Mapper::Object(c) => walk(c, time_series, out),
+                Mapper::Alias(_) => {}
             }
         }
     }
@@ -351,15 +355,18 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
             mapper: None,
             multi: false,
             constant: name == "_index" || name == "_index_mode",
+            target: None,
         });
     }
     walk(&mapping.root, time_series, &mut out);
-    // FieldTypeLookup's pass-through aliases: their fields' types under
-    // the alias (not flagged: isPassthrough looks the alias up by name)
-    for (alias, target) in mapping.passthrough_aliases() {
-        if let Some(ft) = out.iter().find(|ft| ft.mapper.is_some_and(|m| std::ptr::eq(m, target))) {
-            let cap = FieldCap { passthrough: None, ..ft.cap.clone() };
-            out.push(FieldType { name: alias, cap, mapper: Some(target), multi: false, constant: false });
+    // FieldTypeLookup's aliases (field aliases, pass-through aliases):
+    // their fields' types under the alias, which is no metadata field (not
+    // flagged either: isPassthrough looks the alias up by name)
+    for (alias, target) in mapping.field_type_alias_paths() {
+        if let Some(ft) = out.iter().find(|ft| ft.name == target) {
+            let cap = FieldCap { passthrough: None, metadata: false, ..ft.cap.clone() };
+            let (mapper, constant) = (ft.mapper, ft.constant);
+            out.push(FieldType { name: alias, cap, mapper, multi: false, constant, target: Some(target) });
         }
     }
     // FieldTypeLookup: the runtime field types, which shadow the mapped
@@ -393,6 +400,7 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
                 mapper: None,
                 multi: false,
                 constant: scripted,
+                target: None,
             });
         }
     }
@@ -499,7 +507,7 @@ fn retrieve_field_caps(mapping: &Mapping, o: &Options, has_value: &dyn Fn(&str) 
             continue;
         }
         // MappedFieldType.name: an alias's field
-        let ft_name = ft.mapper.map_or(ft.name.as_str(), |m| m.full_path.as_str());
+        let ft_name = ft.target.as_deref().unwrap_or_else(|| ft.mapper.map_or(ft.name.as_str(), |m| m.full_path.as_str()));
         let has = o.include_empty_fields || ft.constant || has_value(ft_name);
         if !(has && o.filter.test(ft, mapping)) {
             continue;

@@ -1701,6 +1701,8 @@ fn object_loader(mapping: &Mapping, o: &ObjectMapping, is_root: bool) -> Result<
                 // FALLBACK fields have no loader (NOTHING)
                 Support::Fallback => {}
             },
+            // a field alias has no loader (NOTHING)
+            Mapper::Alias(_) => {}
         }
     }
     if is_root {
@@ -1738,6 +1740,7 @@ pub fn unsupported_reason(mapping: &Mapping) -> Option<String> {
                         return Some(reason);
                     }
                 }
+                Mapper::Alias(_) => {}
             }
         }
         None

@@ -341,6 +341,7 @@ pub(crate) fn mapped_fields(mapping: &Mapping) -> Vec<(&FieldMapping, &str)> {
                     }
                 }
                 Mapper::Object(child) => walk(child, out),
+                Mapper::Alias(_) => {}
             }
         }
     }
@@ -379,15 +380,19 @@ impl FieldFetcher {
         // a runtime field shadows the mapped field of its name
         let mapped: Vec<(&FieldMapping, &str)> =
             mapped_fields(mapping).into_iter().filter(|(fm, _)| !runtime.contains_key(&fm.full_path)).collect();
-        // FieldTypeLookup's pass-through aliases: fetched as their fields,
-        // named as asked
+        // FieldTypeLookup's aliases (field aliases, pass-through aliases):
+        // fetched as their fields, named as asked
         let aliases: Vec<(String, &FieldMapping, &str)> = mapping
-            .passthrough_aliases()
+            .field_type_aliases()
             .into_iter()
             .filter_map(|(alias, target)| {
                 mapped.iter().find(|(fm, _)| fm.full_path == target.full_path).map(|&(fm, path)| (alias, fm, path))
             })
             .collect();
+        // field aliases of metadata fields: no metadata fields themselves
+        // (by name), so wildcards match them
+        let metadata_aliases: Vec<(String, String)> =
+            mapping.field_type_alias_paths().into_iter().filter(|(_, target)| mapping.is_metadata_mapper(target)).collect();
         // _tsid and _ts_routing_hash are field types of time_series
         // indices only (elsewhere unmapped names)
         let time_series = mapping.time_series.is_some();
@@ -408,7 +413,7 @@ impl FieldFetcher {
                 unmapped_patterns.push(f.field.clone());
             }
             if is_metadata {
-                resolved.push((f.field.clone(), None, f.format.clone(), Resolved::Metadata));
+                resolved.push((f.field.clone(), None, f.format.clone(), Resolved::Metadata(f.field.clone())));
             } else if is_simple_match_pattern(pattern) {
                 let all = is_match_all_pattern(pattern);
                 for &(fm, source_path) in &mapped {
@@ -419,6 +424,11 @@ impl FieldFetcher {
                 for (alias, fm, source_path) in &aliases {
                     if all || glob_match(pattern, alias) {
                         resolved.push((alias.clone(), Some(f.field.clone()), f.format.clone(), Resolved::Mapped(fm, source_path)));
+                    }
+                }
+                for (alias, target) in &metadata_aliases {
+                    if all || glob_match(pattern, alias) {
+                        resolved.push((alias.clone(), Some(f.field.clone()), f.format.clone(), Resolved::Metadata(target.clone())));
                     }
                 }
                 for (name, rt) in runtime {
@@ -432,9 +442,12 @@ impl FieldFetcher {
                 resolved.push((fm.full_path.clone(), None, f.format.clone(), Resolved::Mapped(fm, source_path)));
             } else if let Some((alias, fm, source_path)) = aliases.iter().find(|(alias, _, _)| alias == pattern) {
                 resolved.push((alias.clone(), None, f.format.clone(), Resolved::Mapped(fm, source_path)));
-            } else if mapping.flattened_child(pattern).is_some() {
+            } else if let Some((alias, target)) = metadata_aliases.iter().find(|(alias, _)| alias == pattern) {
+                resolved.push((alias.clone(), None, f.format.clone(), Resolved::Metadata(target.clone())));
+            } else if let Some((root, key)) = mapping.flattened_child(pattern) {
                 // a concrete name only: wildcards match mapped fields
-                resolved.push((pattern.to_string(), None, f.format.clone(), Resolved::Keyed));
+                let path = format!("{}.{key}", root.full_path);
+                resolved.push((pattern.to_string(), None, f.format.clone(), Resolved::Keyed(path)));
             }
         }
         if !unmapped_patterns.is_empty() && mapping.has_nested() {
@@ -514,21 +527,21 @@ impl FieldFetcher {
         for (field, pattern, format, source) in resolved {
             let fetcher = match source {
                 // UnsearchableFieldType.valueFetcher (SeqNoFieldMapper.UNSEARCHABLE)
-                Resolved::Metadata if field == "_seq_no" && mapping.seq_no_disabled => {
+                Resolved::Metadata(m) if m == "_seq_no" && mapping.seq_no_disabled => {
                     return Err(fetch_error(
                         &field,
                         pattern.as_deref(),
                         "Cannot fetch values for field [_seq_no]: _seq_no cannot be queried when [index.disable_sequence_numbers] is [true]",
                     ))
                 }
-                Resolved::Metadata => metadata_fetcher(&field, format.as_deref(), index)?,
+                Resolved::Metadata(m) => metadata_fetcher(&m, format.as_deref(), index)?,
                 // KeyedFlattenedFieldType.valueFetcher:
                 // SourceValueFetcher.identity(root.key)
-                Resolved::Keyed => match format {
+                Resolved::Keyed(path) => match format {
                     Some(_) => {
                         return Err(fetch_error(&field, None, format!("Field [{field}] of type [flattened] doesn't support formats.")))
                     }
-                    None => ValueFetcher::Source { paths: vec![field.clone()], null_value: None, parse: SourceParse::Identity },
+                    None => ValueFetcher::Source { paths: vec![path], null_value: None, parse: SourceParse::Identity },
                 },
                 Resolved::Runtime(rt) => runtime_fetcher(&rt, pattern.as_deref(), format.as_deref())?,
                 Resolved::Mapped(fm, source_path) => {
@@ -628,12 +641,16 @@ impl FieldFetcher {
 
 /// What a resolved name is fetched from.
 enum Resolved<'m> {
-    Metadata,
+    /// a metadata field, by its name (an alias's field when the alias is
+    /// asked for)
+    Metadata(String),
     Mapped(&'m FieldMapping, &'m str),
     /// a runtime field (AbstractScriptFieldType.valueFetcher)
     Runtime(std::sync::Arc<crate::runtime_fields::RuntimeFieldType>),
-    /// a key of a flattened field (KeyedFlattenedFieldType)
-    Keyed,
+    /// a key of a flattened field (KeyedFlattenedFieldType), with the
+    /// source path it reads (the key under the root field's name, the
+    /// alias's field for a key under a field alias)
+    Keyed(String),
 }
 
 /// Why a mapped field's fetcher cannot be built.
