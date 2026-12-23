@@ -1070,8 +1070,11 @@ pub(crate) fn date_value_string_in(
 ) -> Result<String, DslError> {
     let iae = |reason: String| DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new(), exception: None };
     let (seconds, nanos) = resolution.to_instant(value).map_err(iae)?;
-    f.format_instant(seconds, nanos)
-        .map_err(|_| iae(format!("Failed formatting value [{value}] as date with pattern [{}]", f.pattern())))
+    // the printer's failures are DateTimeExceptions, kept as the cause
+    f.format_instant(seconds, nanos).map_err(|e| DslError {
+        caused_by: vec![("date_time_exception", e)],
+        ..iae(format!("Failed formatting value [{value}] as date with pattern [{}]", f.pattern()))
+    })
 }
 
 /// One bucket of a shard's terms result: its key, doc count and the
@@ -3222,6 +3225,9 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
     let formatted = matches!(format, Format::Date(_) | Format::Decimal(_));
     let as_string = |x: f64| value_text(format, x);
     let prop = metric_prop(kind, count, min, max, sum.value, sum_of_squares.value);
+    if let (AggKind::Stats | AggKind::ExtendedStats { .. }, Some(avg)) = (kind, avg) {
+        verify_formatting_stats(format, [("min", min), ("max", max), ("avg", avg), ("sum", sum.value)])?;
+    }
     let json = match kind {
         AggKind::Min | AggKind::Max => {
             let v = some(if matches!(kind, AggKind::Min) { min } else { max });
@@ -3283,6 +3289,36 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::ReverseNested(_) => unreachable!(),
     };
     Ok((json, prop))
+}
+
+/// InternalStats' constructor (InternalExtendedStats' too), when the
+/// count is not 0: verifyFormattingStats formats min, max, avg and sum,
+/// the first that fails wrapped with the format's toString. Only a date
+/// format can fail (the DocValueFormat.DateTime of an aggregation: UTC,
+/// millisecond resolution); a value cast to Long.MIN_VALUE or
+/// Long.MAX_VALUE prints null.
+fn verify_formatting_stats(format: Format, stats: [(&str, f64); 4]) -> Result<(), DslError> {
+    let Format::Date(f) = format else { return Ok(()) };
+    for (stat, v) in stats {
+        let millis = v as i64;
+        if millis == i64::MIN || millis == i64::MAX {
+            continue;
+        }
+        if let Err(e) = date_value_string(f, millis) {
+            return Err(DslError {
+                kind: "illegal_argument_exception",
+                reason: format!(
+                    "Cannot format stat [{stat}] with format [DocValueFormat.DateTime(format[{}] locale[{}], Z, MILLISECONDS)]",
+                    f.pattern(),
+                    es_data::date::locale_string(f.locale())
+                ),
+                to_query_cause: None,
+                caused_by: std::iter::once((e.kind, e.reason)).chain(e.caused_by).collect(),
+                exception: None,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The class of a metric's result (for errors that name it)
