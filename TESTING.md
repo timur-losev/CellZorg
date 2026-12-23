@@ -359,6 +359,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | date locales (d54b8e3) | 2447 (94.3%): no regressions, 1 new pass (search 180_locale_dependent_mapping Test Index and Search locale dependent mappings / dates) |
 | 2026-12-23 | batched_reduce_size (c5de8e7) | 2449 (94.4%): no regressions, 2 new passes (search 120_batch_reduce_size batched_reduce_size 2 with 5 shards, batched_reduce_size lower limit) |
 | 2026-12-23 | numeric formats (72312fd) | 2450 (94.4%): no regressions, 1 new pass (search 10_source_filtering docvalue_fields with explicit format) |
+| 2026-12-23 | numeric formats in bucket keys and pipelines (20a4be0) | 2450 (94.4%): no regressions, no new passes (the aggregations module suite, outside this run, gains 14) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
