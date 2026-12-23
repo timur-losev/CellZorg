@@ -426,13 +426,13 @@ impl CrossFields for CombinedFieldsBuilder<'_, '_> {
     /// analyzeMultiPhrase, over the placeholder field) is not reached: a
     /// boolean query's phrases come from the paths of a token graph, which
     /// stack no tokens.
-    fn phrase_query(&self, tokens: &[Token], slop: i32, multi: bool) -> Result<Query, DslError> {
+    fn phrase_query(&self, tokens: &[Token], end: u32, slop: i32, multi: bool) -> Result<Query, DslError> {
         if multi {
-            return field_phrase_query(&self.fields[0].0, tokens, slop, true);
+            return field_phrase_query(&self.fields[0].0, tokens, end, slop, true);
         }
         let mut should = Vec::with_capacity(self.fields.len());
         for (ft, boost) in self.fields {
-            let q = field_phrase_query(ft, tokens, slop, false)?;
+            let q = field_phrase_query(ft, tokens, end, slop, false)?;
             should.push(if *boost != 1.0 { Query::Boost { query: Box::new(q), boost: *boost } } else { q });
         }
         Ok(Query::Bool { must: vec![], should, must_not: vec![], filter: vec![], minimum_should_match: 0 })

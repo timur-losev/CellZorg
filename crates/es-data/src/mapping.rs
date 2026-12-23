@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (Builder parameters and validators, getShingleFieldName, Defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (Subobjects.from, Builder.buildMappers, flattenBuildersIfNeeded,
 //     asFlattenedFieldBuilders, ensureBuilderFlattenable, the nested-prefix check)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (TypeParser, Builder.build, checkForDuplicatePriorities)
@@ -250,6 +252,10 @@ pub enum IndexOptionsParam {
 pub enum LeafKind {
     /// `term_vector`: TextParams.termVectors' value ("no" by default)
     Text { position_increment_gap: u32, norms: bool, index_options: IndexOptionsParam, term_vector: &'static str },
+    /// SearchAsYouTypeFieldMapper: a text field indexed with its shingle
+    /// sub-fields (`._2gram` up to `._{max_shingle_size}gram`) and its
+    /// edge n-gram prefix sub-field (`._index_prefix`)
+    SearchAsYouType { max_shingle_size: u32, norms: bool, index_options: IndexOptionsParam, term_vector: &'static str },
     Keyword {
         ignore_above: Option<usize>,
         null_value: Option<String>,
@@ -402,6 +408,7 @@ impl LeafKind {
     pub fn type_name(&self) -> &'static str {
         match self {
             LeafKind::Text { .. } => "text",
+            LeafKind::SearchAsYouType { .. } => SEARCH_AS_YOU_TYPE,
             LeafKind::Keyword { .. } => "keyword",
             LeafKind::Number { ty, .. } => ty.name(),
             LeafKind::FloatingPoint { ty, .. } => ty.name(),
@@ -1882,6 +1889,9 @@ impl Mapping {
             // FlattenedFieldMapper.Builder: indexed unless the index
             // disables it by default
             LeafKind::Flattened(_) => !disabled,
+            // SearchAsYouTypeFieldMapper.Builder: indexed unless the index
+            // disables it by default
+            LeafKind::SearchAsYouType { .. } => !disabled,
             _ => true,
         }
     }
@@ -3747,6 +3757,7 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "match_only_text", "flattened", "integer_range", "long_range",
     "float_range", "double_range", "date_range", "ip_range", "completion", "scaled_float", "token_count",
+    "search_as_you_type",
 ];
 
 /// The field types a strictly columnar index maps here: those whose
@@ -4085,6 +4096,29 @@ const FLATTENED_PARAMS: &[&str] = &[
 ];
 /// MatchOnlyTextFieldMapper.Builder.getParameters
 const MATCH_ONLY_TEXT_PARAMS: &[&str] = &["meta", "doc_values", "multi_value", "nullability", "on_failure", "index"];
+/// SearchAsYouTypeFieldMapper.Builder.getParameters
+const SEARCH_AS_YOU_TYPE_PARAMS: &[&str] = &[
+    "index", "store", "doc_values", "max_shingle_size", "analyzer", "search_analyzer", "search_quote_analyzer", "similarity",
+    "index_options", "norms", "term_vector", "meta",
+];
+/// SearchAsYouTypeFieldMapper.CONTENT_TYPE
+pub const SEARCH_AS_YOU_TYPE: &str = "search_as_you_type";
+/// SearchAsYouTypeFieldMapper.Defaults.MAX_SHINGLE_SIZE
+pub const DEFAULT_MAX_SHINGLE_SIZE: u32 = 3;
+/// SearchAsYouTypeFieldMapper.Defaults.MIN_GRAM and MAX_GRAM: the prefix
+/// sub-field's edge n-gram bounds (PrefixFieldType's minChars, maxChars)
+pub const SAYT_MIN_GRAM: usize = 1;
+pub const SAYT_MAX_GRAM: usize = 20;
+
+/// SearchAsYouTypeFieldMapper.getShingleFieldName
+pub fn shingle_field_name(parent: &str, shingle_size: usize) -> String {
+    format!("{parent}._{shingle_size}gram")
+}
+
+/// The prefix sub-field (SearchAsYouTypeFieldMapper.PREFIX_FIELD_SUFFIX)
+pub fn prefix_field_name(parent: &str) -> String {
+    format!("{parent}._index_prefix")
+}
 const GEO_POINT_PARAMS: &[&str] = &[
     "doc_values", "index", "store", "ignore_malformed", "ignore_z_value", "null_value", "script", "on_script_error", "meta",
     "time_series_dimension", "time_series_metric",
@@ -4232,6 +4266,12 @@ fn parse_leaf(
             "ip" => LeafKind::Ip { ignore_malformed: false, null_value: None },
             "binary" => LeafKind::Binary,
             "match_only_text" => LeafKind::MatchOnlyText,
+            SEARCH_AS_YOU_TYPE => LeafKind::SearchAsYouType {
+                max_shingle_size: DEFAULT_MAX_SHINGLE_SIZE,
+                norms: true,
+                index_options: IndexOptionsParam::Positions,
+                term_vector: "no",
+            },
             "geo_point" => LeafKind::GeoPoint { ignore_malformed: false, ignore_z_value: true, null_value: None },
             "flattened" => LeafKind::Flattened(Box::default()),
             "integer_range" | "long_range" | "float_range" | "double_range" | "date_range" | "ip_range" => LeafKind::Range {
@@ -4244,7 +4284,7 @@ fn parse_leaf(
             _ => return unknown_type(ty, name),
         },
         index: ty != "binary",
-        doc_values: !matches!(ty, "text" | "binary" | "match_only_text"),
+        doc_values: !matches!(ty, "text" | "binary" | "match_only_text" | SEARCH_AS_YOU_TYPE),
         store: false,
         time_series_dimension: false,
         time_series_metric: None,
@@ -4263,6 +4303,7 @@ fn parse_leaf(
         "binary" => BINARY_PARAMS,
         "geo_point" => GEO_POINT_PARAMS,
         "match_only_text" => MATCH_ONLY_TEXT_PARAMS,
+        SEARCH_AS_YOU_TYPE => SEARCH_AS_YOU_TYPE_PARAMS,
         "flattened" => FLATTENED_PARAMS,
         "scaled_float" => SCALED_FLOAT_PARAMS,
         "token_count" => TOKEN_COUNT_PARAMS,
@@ -4282,6 +4323,8 @@ fn parse_leaf(
     let mut passthrough: Option<i32> = None;
     // scaled_float: scaling_factor, when given
     let mut scaling_factor: Option<f64> = None;
+    // search_as_you_type: max_shingle_size, when given
+    let mut max_shingle_size: Option<i32> = None;
     for (k, v) in obj {
         if builder_param(k, v, full, name, in_multi_field, &mut f.multi_fields, &mut f.source_keep, &mut f.copy_to, pending)? {
             continue;
@@ -4338,6 +4381,8 @@ fn parse_leaf(
                         f.doc_values = on;
                         f.echo.doc_values_given = true;
                     }
+                    // SearchAsYouTypeFieldMapper: validated below
+                    LeafKind::SearchAsYouType { .. } => f.doc_values = on,
                     // MatchOnlyTextFieldMapper: the same defaults
                     LeafKind::MatchOnlyText => {
                         f.doc_values = on;
@@ -4422,12 +4467,13 @@ fn parse_leaf(
             }
             ("meta", _) => f.echo.meta = parse_meta(name, v)?,
             ("eager_global_ordinals", _) => f.echo.eager_global_ordinals = bool_param(v, k)?,
-            ("norms", LeafKind::Text { norms, .. }) => {
+            ("norms", LeafKind::Text { norms, .. } | LeafKind::SearchAsYouType { norms, .. }) => {
                 *norms = bool_param(v, k)?;
                 f.echo.norms_given = Some(*norms);
             }
+            ("max_shingle_size", LeafKind::SearchAsYouType { .. }) => max_shingle_size = Some(int_param(v)?),
             ("norms", LeafKind::Keyword { norms, .. }) => *norms = bool_param(v, k)?,
-            ("index_options", LeafKind::Text { index_options: io, .. }) => {
+            ("index_options", LeafKind::Text { index_options: io, .. } | LeafKind::SearchAsYouType { index_options: io, .. }) => {
                 *io = match restricted(v, k, &["positions", "docs", "freqs", "offsets"])?.as_str() {
                     "docs" => IndexOptionsParam::Docs,
                     "freqs" => IndexOptionsParam::Freqs,
@@ -4503,7 +4549,7 @@ fn parse_leaf(
                 }
             }
             ("index_terms", _) => index_terms = bool_param(v, k)?,
-            ("term_vector", LeafKind::Text { term_vector, .. }) => {
+            ("term_vector", LeafKind::Text { term_vector, .. } | LeafKind::SearchAsYouType { term_vector, .. }) => {
                 let value = restricted(v, k, &TERM_VECTOR_VALUES)?;
                 *term_vector = TERM_VECTOR_VALUES.iter().find(|a| **a == value).expect("restricted to these");
             }
@@ -4662,6 +4708,19 @@ fn parse_leaf(
     };
     for &p in params {
         match p {
+            // SearchAsYouTypeFieldMapper.Builder: doc_values cannot be set
+            // (always serialized as false), and the shingle size bounds
+            "doc_values" if f.doc_values && matches!(f.kind, LeafKind::SearchAsYouType { .. }) => {
+                return Err(mpe("Cannot set [doc_values] on field of type [search_as_you_type]"));
+            }
+            "max_shingle_size" => {
+                if let (Some(n), LeafKind::SearchAsYouType { max_shingle_size: slot, .. }) = (max_shingle_size, &mut f.kind) {
+                    if !(2..=4).contains(&n) {
+                        return Err(mpe(format!("[max_shingle_size] must be at least [2] and at most [4], got [{n}]")));
+                    }
+                    *slot = n as u32;
+                }
+            }
             // DocValuesParameter's validator (the text family's doc values
             // are on by default in a strictly columnar index)
             "doc_values"
@@ -5416,10 +5475,23 @@ mod tests {
         // a trailing dot is dropped by Java's split; an empty array is an empty map
         let m = Mapping::parse(&json!({"properties": {"a.": {"type": "keyword"}, "e": []}})).unwrap();
         assert!(m.lookup("a").is_some() && m.lookup("e").is_none());
-        assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "search_as_you_type"}}})).unwrap_err().error_type, "feature_not_supported");
+        assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "wildcard"}}})).unwrap_err().error_type, "feature_not_supported");
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "es"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "french"}}})).is_err());
+    }
+
+    #[test]
+    fn search_as_you_type_fields_take_their_shingle_sizes() {
+        let m = Mapping::parse(&json!({"properties": {"s": {"type": "search_as_you_type"}, "t": {"type": "search_as_you_type", "max_shingle_size": 4, "norms": false}}})).unwrap();
+        let s = m.lookup("s").unwrap();
+        assert!(matches!(s.kind, LeafKind::SearchAsYouType { max_shingle_size: 3, norms: true, .. }) && s.index && !s.doc_values);
+        assert!(matches!(m.lookup("t").unwrap().kind, LeafKind::SearchAsYouType { max_shingle_size: 4, norms: false, .. }));
+        assert_eq!((shingle_field_name("s", 2), prefix_field_name("s")), ("s._2gram".to_string(), "s._index_prefix".to_string()));
+        let e = Mapping::parse(&json!({"properties": {"s": {"type": "search_as_you_type", "max_shingle_size": 5}}})).unwrap_err();
+        assert!(e.reason.contains("[max_shingle_size] must be at least [2] and at most [4], got [5]"), "{}", e.reason);
+        let e = Mapping::parse(&json!({"properties": {"s": {"type": "search_as_you_type", "doc_values": true}}})).unwrap_err();
+        assert!(e.reason.contains("Cannot set [doc_values] on field of type [search_as_you_type]"), "{}", e.reason);
     }
 
     fn keyword_normalizer_of(m: &Mapping, field: &str) -> (Option<String>, bool, bool) {

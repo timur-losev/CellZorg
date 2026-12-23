@@ -1048,6 +1048,8 @@ enum Kind {
     DenseVector,
     /// CompletionFieldType: MappedFieldType's fielddataBuilder
     Completion,
+    /// SearchAsYouTypeFieldType: MappedFieldType's fielddataBuilder
+    SearchAsYouType,
     /// SparseVectorFieldType.fielddataBuilder refuses
     SparseVector,
     /// rank_feature or rank_features (the type name)
@@ -1080,6 +1082,7 @@ impl Kind {
             LeafKind::Binary => Kind::Binary,
             LeafKind::Range { .. } => Kind::Range,
             LeafKind::MatchOnlyText => Kind::MatchOnlyText,
+            LeafKind::SearchAsYouType { .. } => Kind::SearchAsYouType,
             LeafKind::GeoPoint { .. } => Kind::GeoPoint,
             LeafKind::DenseVector(_) => Kind::DenseVector,
             LeafKind::SparseVector(_) => Kind::SparseVector,
@@ -1327,7 +1330,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
         }
         Kind::Text { fielddata: false } if !resolved.doc_values => unreachable!("refused above"),
-        Kind::MatchOnlyText | Kind::Completion | Kind::SparseVector | Kind::RankFeature(_) => unreachable!("refused above"),
+        Kind::MatchOnlyText | Kind::Completion | Kind::SearchAsYouType | Kind::SparseVector | Kind::RankFeature(_) => {
+            unreachable!("refused above")
+        }
         Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash | Kind::Id | Kind::Text { .. } => {
             let missing = match &f.missing {
                 Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),
@@ -1500,6 +1505,11 @@ fn check_fielddata(resolved: &Resolved, index: &str) -> Result<(), EsException> 
         Kind::MatchOnlyText => return Err(EsException::illegal_argument("match_only_text fields do not support sorting and aggregations")),
         Kind::Completion => {
             return Err(EsException::illegal_argument(format!("Fielddata is not supported on field [{name}] of type [completion]")))
+        }
+        Kind::SearchAsYouType => {
+            return Err(EsException::illegal_argument(format!(
+                "Fielddata is not supported on field [{name}] of type [search_as_you_type]"
+            )))
         }
         Kind::SparseVector => {
             return Err(EsException::illegal_argument("[sparse_vector] fields do not support sorting, scripting or aggregating"))

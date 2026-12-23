@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (Builder parameters: merge rules)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (Builder.merge: object to pass-through, priority)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (checkForDuplicatePriorities)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldAliasMapper.java (Builder.mergeWith)
@@ -202,6 +204,20 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("split_queries_on_whitespace"),
             Param::updateable("meta"),
             dimension,
+        ],
+        // SearchAsYouTypeFieldMapper.Builder.getParameters
+        LeafKind::SearchAsYouType { max_shingle_size, norms, index_options, term_vector } => vec![
+            index,
+            store,
+            Param::new("max_shingle_size", Equal, max_shingle_size.to_string()),
+            Param::new("analyzer", Equal, e.analyzer.as_deref().unwrap_or("default")),
+            Param::updateable("search_analyzer"),
+            Param::updateable("search_quote_analyzer"),
+            Param::nullable("similarity", e.similarity.clone()),
+            Param::new("index_options", Equal, index_options_name(*index_options)),
+            Param::flag("norms", NormsOff, *norms),
+            Param::new("term_vector", Equal, *term_vector),
+            Param::updateable("meta"),
         ],
         LeafKind::Text { norms, index_options, term_vector, .. } => vec![
             index,

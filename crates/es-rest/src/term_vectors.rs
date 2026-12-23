@@ -925,6 +925,16 @@ fn field_type<'m>(mapping: &'m Mapping, field: &str) -> Option<TvFieldType<'m>> 
             offset_gap: index_analyzer().offset_gap.max(0) as u32,
             mapper: Some((fm, source_path)),
         },
+        // SearchAsYouTypeFieldType: the root's term vectors (the
+        // analyzer's own gap)
+        LeafKind::SearchAsYouType { term_vector, .. } => TvFieldType {
+            valid: fm.index,
+            stores_term_vectors: *term_vector != "no",
+            analyzer: index_analyzer().analyzer.clone(),
+            position_increment_gap: index_analyzer().position_increment_gap.max(0) as u32,
+            offset_gap: index_analyzer().offset_gap.max(0) as u32,
+            mapper: Some((fm, source_path)),
+        },
         // MatchOnlyTextFieldType: a StringFieldType that stores no term
         // vectors, so they are generated from _source with its index
         // analyzer (the analyzer's own gap: no position_increment_gap

@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (spanPrefixQuery)
 //   server/src/main/java/org/elasticsearch/index/query/{SpanQueryBuilder,
 //   SpanTermQueryBuilder,SpanOrQueryBuilder,SpanNearQueryBuilder,
 //   SpanNotQueryBuilder,SpanFirstQueryBuilder,SpanContainingQueryBuilder,
@@ -868,6 +870,22 @@ fn span_multi(m: &Multi, types: &FieldTypes) -> Result<SpanQuery, DslError> {
             // its size
             let method = rewrite.as_deref().map(crate::multi_term::rewrite_method).transpose().map_err(to_query_failure)?;
             let value = crate::dsl::indexed_value_for_search(field, value.clone(), types);
+            // the spanPrefixQuery of a search_as_you_type structure: its
+            // prefix field's term, or MappedFieldType's refusal on the
+            // prefix field itself
+            match types.mapped(field).and_then(|f| f.sayt.as_ref()) {
+                Some(crate::dsl::SaytField::Prefix { .. }) => {
+                    return Err(build_failure(format!(
+                        "Can only use span prefix queries on text fields - not on [{field}] which is of type [prefix]"
+                    )))
+                }
+                Some(sayt) => {
+                    if let Some(q) = crate::match_query::sayt_span_prefix(field, sayt, &value) {
+                        return Ok(q);
+                    }
+                }
+                None => {}
+            }
             let terms = TermSelector::Automaton {
                 automaton: Arc::new(core_codec_lucene::automaton::prefix_automaton(value.as_bytes())),
                 binary: true,

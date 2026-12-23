@@ -709,8 +709,9 @@ fn value_fetcher(
     };
     let source = |null_value: Option<Value>, parse: SourceParse| ValueFetcher::Source { paths: paths.clone(), null_value, parse };
     Ok(match &fm.kind {
-        // MatchOnlyTextFieldType.valueFetcher: SourceValueFetcher.toString
-        LeafKind::Text { .. } | LeafKind::MatchOnlyText => {
+        // MatchOnlyTextFieldType and SearchAsYouTypeFieldType.valueFetcher:
+        // SourceValueFetcher.toString
+        LeafKind::Text { .. } | LeafKind::MatchOnlyText | LeafKind::SearchAsYouType { .. } => {
             no_format(false)?;
             source(None, SourceParse::ToString)
         }

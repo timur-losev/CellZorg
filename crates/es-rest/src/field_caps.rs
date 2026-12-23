@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (the subfields' types; SearchAsYouTypeFieldType)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (familyTypeName, isSearchable, isAggregatable)
 //   action/fieldcaps/FieldCapabilitiesFetcher.java (isUnderSubobjectsFalseMapper, isPassthrough,
@@ -274,6 +276,8 @@ fn leaf_flags(f: &FieldMapping) -> (bool, bool) {
         // TextFieldType: terms (no doc values); fielddata makes it
         // aggregatable
         LeafKind::Text { .. } => (f.index, f.echo.fielddata),
+        // SearchAsYouTypeFieldType: a StringFieldType without fielddata
+        LeafKind::SearchAsYouType { .. } => (f.index, false),
         // the default isSearchable: an IndexType other than NONE, which
         // doc values alone give it
         LeafKind::Binary => (f.doc_values, f.doc_values),
@@ -316,6 +320,32 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
         });
         for sub in &f.multi_fields {
             leaf(sub, true, time_series, out);
+        }
+        // a search_as_you_type field's subfields (its mapper's iterator):
+        // the shingle fields, of its type, and the prefix field, of type
+        // prefix; StringFieldTypes over terms, multi-fields by their names
+        if let LeafKind::SearchAsYouType { max_shingle_size, .. } = &f.kind {
+            let sub = |name: String, ty: &str| FieldType {
+                name,
+                cap: FieldCap {
+                    ty: ty.to_string(),
+                    metadata: false,
+                    searchable: true,
+                    aggregatable: false,
+                    dimension: false,
+                    metric: None,
+                    passthrough: None,
+                    meta: Default::default(),
+                },
+                mapper: None,
+                multi: true,
+                constant: false,
+                target: None,
+            };
+            out.push(sub(es_data::mapping::prefix_field_name(&f.full_path), "prefix"));
+            for size in 2..=*max_shingle_size as usize {
+                out.push(sub(es_data::mapping::shingle_field_name(&f.full_path, size), es_data::mapping::SEARCH_AS_YOU_TYPE));
+            }
         }
         // a flattened field's mapped sub-fields are fields of their own
         if let LeafKind::Flattened(fl) = &f.kind {

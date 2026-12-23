@@ -356,7 +356,7 @@ fn field_analyzer(analysis: &IndexAnalyzers, mapping: &Mapping, field: &str) -> 
             a.position_increment_gap = *position_increment_gap as i32;
             a
         }
-        LeafKind::MatchOnlyText => (*analysis.analyzer(fm.echo.index_analyzer_name())).clone(),
+        LeafKind::MatchOnlyText | LeafKind::SearchAsYouType { .. } => (*analysis.analyzer(fm.echo.index_analyzer_name())).clone(),
         // KeywordFieldMapper.indexAnalyzers: the normalizer, else
         // Lucene.KEYWORD_ANALYZER
         LeafKind::Keyword { normalizer, .. } => match analysis.keyword_normalizer(normalizer.as_deref()) {

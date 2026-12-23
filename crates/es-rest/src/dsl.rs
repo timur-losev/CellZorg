@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (Builder.build: the subfields' search analyzers)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/{RankFeatureFieldMapper,
 //     RankFeaturesFieldMapper,RankFeatureMetaFieldMapper}.java (termQuery, existsQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (pass-through aliases resolved to their source field)
@@ -289,6 +291,32 @@ pub struct MappedField {
     /// field's analyzer, a keyword field's normalizer or the keyword
     /// analyzer; None for the field types that index none
     pub index_analyzer: Option<Analyzer>,
+    /// a field of a search_as_you_type structure: the root or one of the
+    /// subfields its queries are routed to
+    pub sayt: Option<SaytField>,
+}
+
+/// The fields of a search_as_you_type structure
+/// (SearchAsYouTypeFieldMapper).
+#[derive(Debug, Clone, PartialEq)]
+pub enum SaytField {
+    /// SearchAsYouTypeFieldType: shingle subfields of sizes 2 up to
+    /// max_shingle_size
+    Root { max_shingle_size: u32 },
+    /// ShingleFieldType: `{parent}._{size}gram`
+    Shingle { parent: String, size: u32 },
+    /// PrefixFieldType: `{parent}._index_prefix`
+    Prefix { parent: String },
+}
+
+impl SaytField {
+    /// The search_as_you_type field the structure belongs to.
+    pub fn parent<'a>(&'a self, field: &'a str) -> &'a str {
+        match self {
+            SaytField::Root { .. } => field,
+            SaytField::Shingle { parent, .. } | SaytField::Prefix { parent } => parent,
+        }
+    }
 }
 
 /// The parameters of a dense_vector field a script reads its vectors by.
@@ -328,6 +356,7 @@ impl MappedField {
             position_metric: false,
             positive_score_impact: true,
             index_analyzer: None,
+            sayt: None,
         }
     }
 }
@@ -337,7 +366,7 @@ const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
     "double_range", "date_range", "ip_range", "match_only_text", "sparse_vector", "rank_feature", "rank_features",
-    "scaled_float",
+    "scaled_float", "search_as_you_type", "prefix",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -938,10 +967,10 @@ fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
     if ty == "rank_features" {
         return ExistsVia::Refused;
     }
-    let doc_values = flag("doc_values", !matches!(ty, "text" | "binary" | "match_only_text"));
+    let doc_values = flag("doc_values", !matches!(ty, "text" | "binary" | "match_only_text" | "search_as_you_type"));
     let indexed = ty != "binary" && flag("index", true);
     let norms = match ty {
-        "text" => flag("norms", true),
+        "text" | "search_as_you_type" => flag("norms", true),
         "keyword" => flag("norms", false),
         _ => false,
     };
@@ -1209,7 +1238,7 @@ pub(crate) fn columnar_id_split() -> BinarySplit {
 fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     let indexed = mapped_indexed(def);
     match ty {
-        "text" if indexed => FieldKind::Text,
+        "text" | "search_as_you_type" if indexed => FieldKind::Text,
         // RootFlattenedFieldType: a StringFieldType over the root's terms
         "keyword" | "flattened" => FieldKind::Keyword,
         "boolean" => FieldKind::Boolean,
@@ -1272,13 +1301,14 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
     let ty = if ty == es_data::mapping::token_count::TOKEN_COUNT { "integer" } else { ty };
     let mut f = MappedField::new(mapped_kind(ty, def), mapped_exists(ty, def));
     f.indexed = ty != "binary" && mapped_indexed(def);
-    f.doc_values = def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text"));
+    f.doc_values =
+        def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text" | "search_as_you_type"));
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
     f.similarity = def.get("similarity").is_some_and(|v| !v.is_null());
     f.match_only_text = ty == "match_only_text";
-    if ty == "text" || ty == "match_only_text" {
+    if ty == "text" || ty == "match_only_text" || ty == "search_as_you_type" {
         // MatchOnlyTextFieldMapper.Defaults.FIELD_TYPE: docs only
-        f.has_positions = ty == "text" && !matches!(def.get("index_options").and_then(Value::as_str), Some("docs" | "freqs"));
+        f.has_positions = ty != "match_only_text" && !matches!(def.get("index_options").and_then(Value::as_str), Some("docs" | "freqs"));
         let given = |k: &str| def.get(k).and_then(Value::as_str).map(str::to_string);
         let echo = Echo {
             analyzer: given("analyzer"),
@@ -1354,7 +1384,11 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis:
                 );
             }
             Some(ty) if ty != "object" => {
-                out.insert(path.clone(), field(ty, def));
+                let mut f = field(ty, def);
+                if ty == es_data::mapping::SEARCH_AS_YOU_TYPE {
+                    sayt_fields(&path, def, &mut f, out);
+                }
+                out.insert(path.clone(), f);
             }
             _ => {}
         }
@@ -1369,6 +1403,45 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis:
             }
         }
     }
+}
+
+/// SearchAsYouTypeFieldMapper.Builder.build: the root's search analyzer
+/// wrapped with shingles (SearchAsYouTypeAnalyzer.withShingle) searches
+/// each shingle subfield, its search and quote analyzer both; the prefix
+/// subfield searches with the analyzer wrapped with shingles of the
+/// largest size, and quotes with the root's search analyzer.
+fn sayt_fields(path: &str, def: &Value, root: &mut MappedField, out: &mut FieldMap) {
+    use core_analysis_lucene::chain::TokenFilter;
+    let max = def.get("max_shingle_size").and_then(Value::as_u64).unwrap_or(u64::from(es_data::mapping::DEFAULT_MAX_SHINGLE_SIZE)) as u32;
+    root.sayt = Some(SaytField::Root { max_shingle_size: max });
+    let root = &*root;
+    let wrap = |a: &Analyzer, size: u32| {
+        Analyzer::Wrapped(
+            Arc::new(a.clone()),
+            Arc::new(vec![TokenFilter::FixedShingle { shingle_size: size as usize, separator: " ".into(), filler: String::new() }]),
+        )
+    };
+    for size in 2..=max {
+        let mut f = root.clone();
+        f.sayt = Some(SaytField::Shingle { parent: path.to_string(), size });
+        f.search_analyzer = wrap(&root.search_analyzer, size);
+        f.search_quote_analyzer = f.search_analyzer.clone();
+        f.quote_disables_graph = root.search_disables_graph;
+        f.index_analyzer = root.index_analyzer.as_ref().map(|a| wrap(a, size));
+        out.insert(es_data::mapping::shingle_field_name(path, size as usize), f);
+    }
+    let mut prefix = root.clone();
+    prefix.sayt = Some(SaytField::Prefix { parent: path.to_string() });
+    prefix.type_name = "prefix";
+    prefix.search_analyzer = wrap(&root.search_analyzer, max);
+    prefix.search_quote_analyzer = root.search_analyzer.clone();
+    prefix.quote_disables_graph = root.search_disables_graph;
+    // omitNorms: no norms, no doc values
+    prefix.exists = ExistsVia::FieldNames;
+    // the trailing shingles and edge ngrams the prefix field indexes
+    // with are not a search-side analyzer here
+    prefix.index_analyzer = None;
+    out.insert(es_data::mapping::prefix_field_name(path), prefix);
 }
 
 /// Snapshot inferred fields of every Lucene field (name=dir serving mode):

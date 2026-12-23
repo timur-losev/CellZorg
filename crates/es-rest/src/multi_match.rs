@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (ShingleFieldType, PrefixFieldType: mayExistInIndex)
 //   server/src/main/java/org/elasticsearch/index/query/MultiMatchQueryBuilder.java
 //     (Type, fromXContent, parseFieldAndBoost, the setters' checks, doToQuery)
 //   server/src/main/java/org/elasticsearch/index/search/MultiMatchQueryParser.java
@@ -568,6 +570,11 @@ fn resolve_mapping_field(
 /// MappedFieldType.mayExistInIndex: the term-based, numeric, date, ip and
 /// boolean types ask the field infos (fieldExistsInIndex); the others may.
 fn may_exist_in_index(field: &str, types: &FieldTypes, in_index: &dyn Fn(&str) -> bool) -> bool {
+    // a search_as_you_type field's subfields (ShingleFieldType,
+    // PrefixFieldType) never do
+    if types.mapped(field).is_some_and(|m| matches!(m.sayt, Some(crate::dsl::SaytField::Shingle { .. } | crate::dsl::SaytField::Prefix { .. }))) {
+        return false;
+    }
     match types.kind(field) {
         FieldKind::Text
         | FieldKind::Keyword
@@ -898,10 +905,10 @@ impl CrossFields for CrossFieldsQueryBuilder<'_, '_> {
 
     /// analyzePhrase / analyzeMultiPhrase: each field's phrase query,
     /// boosted by its boost, in a DisjunctionMaxQuery
-    fn phrase_query(&self, tokens: &[Token], slop: i32, multi: bool) -> Result<Query, DslError> {
+    fn phrase_query(&self, tokens: &[Token], end: u32, slop: i32, multi: bool) -> Result<Query, DslError> {
         let mut disjunctions = Vec::new();
         for ft in self.fields {
-            let q = field_phrase_query(&ft.field, tokens, slop, multi)?;
+            let q = field_phrase_query(&ft.field, tokens, end, slop, multi)?;
             disjunctions.push(Query::boosted(q, ft.boost));
         }
         dis_max(disjunctions, self.tie_breaker)

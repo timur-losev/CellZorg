@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: apache/lucene releases/lucene/10.5.2
-//   lucene/core/src/java/org/apache/lucene/analysis/ (package layout)
+//   lucene/core/src/java/org/apache/lucene/analysis/ (package layout; AnalyzerWrapper.java: Analyzer::Wrapped)
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/core/ (core.rs)
 //   lucene/suggest/src/java/org/apache/lucene/search/spell/ (string_distance.rs)
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/synonym/ (synonym.rs)
 //   lucene/core/src/java/org/apache/lucene/util/graph/ (graph.rs)
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/en/ (en.rs)
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/{ngram,reverse}/ (ngram.rs)
-//   lucene/analysis/common/src/java/org/apache/lucene/analysis/shingle/ (shingle.rs)
+//   lucene/analysis/common/src/java/org/apache/lucene/analysis/shingle/ (shingle.rs, fixed_shingle.rs)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -19,6 +19,7 @@ pub mod chain;
 pub mod concatenate_graph;
 pub mod core;
 pub mod en;
+pub mod fixed_shingle;
 pub mod graph;
 mod java_char_tables;
 pub mod ngram;
@@ -48,6 +49,9 @@ pub enum Analyzer {
     Stop,
     /// a tokenizer and its token filters
     Chain(std::sync::Arc<chain::Chain>),
+    /// AnalyzerWrapper: the wrapped analyzer's stream through more token
+    /// filters (wrapComponents)
+    Wrapped(std::sync::Arc<Analyzer>, std::sync::Arc<Vec<chain::TokenFilter>>),
 }
 
 impl Analyzer {
@@ -60,6 +64,7 @@ impl Analyzer {
             Analyzer::Simple => core::simple_analyze(text),
             Analyzer::Stop => core::stop_analyze(text, core::ENGLISH_STOP_WORDS),
             Analyzer::Chain(chain) => chain.analyze(text),
+            Analyzer::Wrapped(inner, filters) => filters.iter().fold(inner.analyze(text), |stream, f| f.apply(stream)),
         }
     }
 }

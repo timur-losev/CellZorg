@@ -545,8 +545,14 @@ impl MatchField for MappedType<'_> {
         self.is_text() || (self.kind == FieldKind::Keyword && self.type_name != "flattened")
     }
 
+    /// (a search_as_you_type prefix field is a StringFieldType without
+    /// phrases)
     fn is_text(&self) -> bool {
-        self.kind == FieldKind::Text || self.unindexed_text
+        (self.kind == FieldKind::Text || self.unindexed_text) && !matches!(self.sayt(), Some(crate::dsl::SaytField::Prefix { .. }))
+    }
+
+    fn sayt(&self) -> Option<&crate::dsl::SaytField> {
+        self.types.mapped(self.field).and_then(|m| m.sayt.as_ref())
     }
 
     fn term_query(&self, term: &str) -> Result<Query, DslError> {

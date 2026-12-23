@@ -404,6 +404,8 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
             LeafKind::MatchOnlyText => {
                 return Err(docvalues_not_found(field, "match_only_text fields do not support sorting and aggregations".into()))
             }
+            // SearchAsYouTypeFieldType: MappedFieldType.fielddataBuilder
+            LeafKind::SearchAsYouType { .. } => return Err(no_doc_values()),
             _ if !ft.doc_values && !matches!(ft.kind, LeafKind::DenseVector(_)) => return Err(no_doc_values()),
             // RootFlattenedFieldType.fielddataBuilder: the root's own doc
             // values, which only an indexed field writes (otherwise

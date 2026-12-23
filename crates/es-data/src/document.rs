@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (parseCreateField, SearchAsYouTypeAnalyzer, TrailingShingleTokenFilter)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java (parseObject, parseObjectDynamic, parseArray and the
 //     withinLeafObject paths below subobjects false; shouldFlattenObject)
 //   server/src/main/java/org/elasticsearch/index/mapper/DotExpandingXContentParser.java (no expansion within leaf objects)
@@ -3424,7 +3426,7 @@ fn path_values(mapping: &Mapping, dynamic: &DynamicMappers, path: &str) -> Resul
     let Some(f) = found else { return Ok(None) };
     Ok(Some(match &f.kind {
         LeafKind::Keyword { .. } => PathValues::Keyword,
-        LeafKind::Text { .. } | LeafKind::MatchOnlyText => PathValues::Text,
+        LeafKind::Text { .. } | LeafKind::MatchOnlyText | LeafKind::SearchAsYouType { .. } => PathValues::Text,
         // a scaled_float adds a long's fields (the scaled value)
         LeafKind::Number { .. } | LeafKind::Date { .. } | LeafKind::ScaledFloat(_) | LeafKind::TokenCount(_) => {
             PathValues::Numeric { half_float: false }
@@ -5593,6 +5595,104 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
             }
         }
+        // SearchAsYouTypeFieldMapper.parseCreateField: the value as the
+        // root field (stored when asked), and, indexed, as each shingle
+        // sub-field (the index analyzer's stream through
+        // FixedShingleFilter(n, " ", "")) and the prefix sub-field (through
+        // TrailingShingleTokenFilter's extra positions, the largest
+        // shingles and EdgeNGramTokenFilter(1, 20, preserveOriginal)); a
+        // root without norms puts its name in _field_names
+        LeafKind::SearchAsYouType { max_shingle_size, norms, index_options, term_vector } => {
+            let value = match &node.val {
+                JVal::Null => return Ok(()),
+                _ => text_of(node)?,
+            };
+            if !f.index && !f.store {
+                return Ok(());
+            }
+            let opts = match index_options {
+                IndexOptionsParam::Docs => IndexOptions::Docs,
+                IndexOptionsParam::Freqs => IndexOptions::DocsAndFreqs,
+                IndexOptionsParam::Positions => IndexOptions::DocsAndFreqsAndPositions,
+                IndexOptionsParam::Offsets if ctx.mapping.mode.es812_postings => {
+                    return Err(DocError::new(
+                        "feature_not_supported",
+                        format!(
+                            "[index_options] [offsets] on field [{name}] is not supported yet in an index whose postings format is ES812Postings"
+                        ),
+                    ));
+                }
+                IndexOptionsParam::Offsets => IndexOptions::DocsAndFreqsAndPositionsAndOffsets,
+            };
+            let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
+            let analyzed = analyzer.analyze(&value);
+            let invert = |field_name: String, analyzed: core_analysis_lucene::Analyzed, omit_norms: bool, term_vectors: TermVectorOptions| {
+                let mut field = DocField::new(field_name);
+                let tokens = analyzed
+                    .tokens
+                    .into_iter()
+                    .map(|t| InvertToken {
+                        term: t.term.into_bytes(),
+                        position_increment: t.position_increment,
+                        start_offset: t.start_offset,
+                        end_offset: t.end_offset,
+                        payload: None,
+                    })
+                    .collect();
+                field.invert = Some((
+                    opts,
+                    omit_norms,
+                    InvertValue::Tokens {
+                        tokens,
+                        final_offset: analyzed.final_offset,
+                        final_position_increment: analyzed.final_position_increment,
+                        position_increment_gap: analyzer.position_increment_gap.max(0) as u32,
+                        offset_gap: analyzer.offset_gap.max(0) as u32,
+                    },
+                ));
+                field.term_vectors = term_vectors;
+                field.text = Some(value.clone());
+                field
+            };
+            let (tv_store, tv_positions, tv_offsets, tv_payloads) = crate::mapping::term_vector_flags(term_vector);
+            let term_vectors = TermVectorOptions { store: tv_store, positions: tv_positions, offsets: tv_offsets, payloads: tv_payloads };
+            let mut root = if f.index {
+                invert(name.to_string(), analyzed.clone(), !norms, term_vectors)
+            } else {
+                // a stored-only root: its term vector options stay on the
+                // field type, which the index writer refuses unindexed
+                let mut field = DocField::new(name);
+                field.term_vectors = term_vectors;
+                field
+            };
+            if f.store {
+                root.stored = Some(StoredW::Str(value.clone()));
+            }
+            ctx.fields.push(root);
+            if f.index {
+                // the shingle fields: the root's field type, not stored
+                for size in 2..=*max_shingle_size as usize {
+                    let shingles = core_analysis_lucene::fixed_shingle::fixed_shingle_filter(&analyzed, size, " ", "");
+                    ctx.fields.push(invert(crate::mapping::shingle_field_name(name, size), shingles, !norms, term_vectors));
+                }
+                // the prefix field: the root's index options, no norms, no
+                // term vectors
+                let max = *max_shingle_size as usize;
+                let mut trailing = analyzed.clone();
+                trailing.final_position_increment = (max - 1) as u32;
+                let shingles = core_analysis_lucene::fixed_shingle::fixed_shingle_filter(&trailing, max, " ", "");
+                let prefixes = core_analysis_lucene::ngram::edge_ngram_filter(
+                    shingles,
+                    crate::mapping::SAYT_MIN_GRAM,
+                    crate::mapping::SAYT_MAX_GRAM,
+                    true,
+                );
+                ctx.fields.push(invert(crate::mapping::prefix_field_name(name), prefixes, true, TermVectorOptions::default()));
+            }
+            if !norms {
+                ctx.add_to_field_names(name);
+            }
+        }
         // MatchOnlyTextFieldMapper.parseCreateField: the value analyzed into
         // a docs-only, norms-free field, then its doc values (a payload's
         // slots in arrival order in a strictly columnar index, else
@@ -7388,14 +7488,14 @@ mod tests {
         let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "match_pattern": "regex", "mapping": {}}}]}))
             .unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
-        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "search_as_you_type"}}}]}));
+        let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "wildcard"}}}]}));
         assert!(e.is_ok(), "a type Elasticsearch builds is valid");
         let e = Mapping::parse(&json!({"dynamic_templates": {"t": {}}})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: Dynamic template syntax error. An array of named objects is expected.");
         let e = Mapping::parse(&json!({"dynamic_templates": [{"t": {"mapping": {}}, "u": {"mapping": {}}}]})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: A dynamic template must be defined with a name");
         // the document parse fails once a template that cannot be built applies
-        let m = mapping(json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "search_as_you_type"}}}]}));
+        let m = mapping(json!({"dynamic_templates": [{"t": {"match": "a", "mapping": {"type": "wildcard"}}}]}));
         let e = parse_document(&m, "x", br#"{"a": "v"}"#, &SEQ).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
     }
@@ -7644,5 +7744,32 @@ mod tests {
             let a = if binary { r#"["fox","lazy dog"]"# } else { r#"["lazy dog","fox"]"# };
             assert_eq!(String::from_utf8(source).unwrap(), format!(r#"{{"a":{a},"b":["quick brown fox","abc"]}}"#));
         }
+    }
+
+    #[test]
+    fn search_as_you_type_indexes_shingles_and_prefixes() {
+        let m = mapping(json!({"properties": {"s": {"type": "search_as_you_type", "max_shingle_size": 3, "store": true}}}));
+        let parsed = parse_document(&m, "1", br#"{"s": "Quick brown fox"}"#, &SEQ).unwrap();
+        let terms = |name: &str| -> Vec<String> {
+            let f = parsed.fields.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("{name}"));
+            match &f.invert {
+                Some((_, _, InvertValue::Tokens { tokens, .. })) => tokens.iter().map(|t| String::from_utf8(t.term.clone()).unwrap()).collect(),
+                other => panic!("{name}: {other:?}"),
+            }
+        };
+        let norms = |name: &str| parsed.fields.iter().find(|f| f.name == name).and_then(|f| f.invert.as_ref()).map(|i| !i.1);
+        assert_eq!(terms("s"), ["quick", "brown", "fox"]);
+        assert_eq!(terms("s._2gram"), ["quick brown", "brown fox"]);
+        assert_eq!(terms("s._3gram"), ["quick brown fox"]);
+        // the largest shingles, completed by two trailing positions, and
+        // their edge ngrams up to 20 characters (the originals kept)
+        let prefixes = terms("s._index_prefix");
+        for t in ["q", "qu", "quick brown fox", "b", "brown fox ", "f", "fox  "] {
+            assert!(prefixes.iter().any(|p| p == t), "{t}: {prefixes:?}");
+        }
+        assert_eq!((norms("s"), norms("s._2gram"), norms("s._index_prefix")), (Some(true), Some(true), Some(false)));
+        // only the root is stored
+        let stored = |name: &str| parsed.fields.iter().any(|f| f.name == name && f.stored.is_some());
+        assert!(stored("s") && !stored("s._2gram") && !stored("s._3gram") && !stored("s._index_prefix"));
     }
 }

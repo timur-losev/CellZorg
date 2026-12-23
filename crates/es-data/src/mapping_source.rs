@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (Builder parameters: serialization)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (toXContent); ObjectMapper.java (subobjects)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (getParameters order)
@@ -317,6 +319,40 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             meta(e, &mut put);
             time_series(f, &mut put);
         }
+        // FieldMapper.doXContentBody: the parameters in the builder's
+        // order (doc_values and max_shingle_size always), then the
+        // multi-fields, copy_to and synthetic_source_keep
+        LeafKind::SearchAsYouType { max_shingle_size, norms, index_options, term_vector } => {
+            put_index(m, f, &mut put);
+            if f.store {
+                put("store", true.into());
+            }
+            put("doc_values", false.into());
+            put("max_shingle_size", (*max_shingle_size as i64).into());
+            put_text_analyzers(m, e, &mut put);
+            if let Some(s) = &e.similarity {
+                put("similarity", s.clone().into());
+            }
+            if *index_options != IndexOptionsParam::Positions {
+                put("index_options", index_options_name(*index_options).into());
+            }
+            if !*norms {
+                put("norms", false.into());
+            }
+            if *term_vector != "no" {
+                put("term_vector", (*term_vector).into());
+            }
+            meta(e, &mut put);
+            if let Some(fields) = multi_fields(m, f) {
+                put("fields", fields);
+            }
+            if !f.copy_to.is_empty() {
+                put("copy_to", f.copy_to.clone().into());
+            }
+            if let Some(keep) = f.source_keep {
+                put("synthetic_source_keep", keep.as_str().into());
+            }
+        }
         // TextFieldMapper.doXContentBody writes its own order: multi-fields
         // and meta come before the text parameters
         LeafKind::Text { norms, index_options, term_vector, .. } => {
@@ -350,22 +386,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if *norms != m.default_text_norms() {
                 put("norms", (*norms).into());
             }
-            // TextParams.Analyzers: each analyzer defaults to the one before
-            // it; the serializer checks also write a default value whenever
-            // a later analyzer differs from it
-            let analysis = &m.analysis;
-            let index = e.index_analyzer_name();
-            let search = e.search_analyzer_name(analysis);
-            let quote = e.search_quote_analyzer_name(analysis);
-            if e.index_analyzer_configured() || index != search || index != quote {
-                put("analyzer", index.into());
-            }
-            if e.search_analyzer_configured(analysis) || search != quote {
-                put("search_analyzer", search.into());
-            }
-            if e.search_quote_analyzer_configured(analysis) {
-                put("search_quote_analyzer", quote.into());
-            }
+            put_text_analyzers(m, e, &mut put);
             if let Some(s) = &e.similarity {
                 put("similarity", s.clone().into());
             }
@@ -729,6 +750,25 @@ fn put_dv_attrs(m: &Mapping, f: &FieldMapping, put: &mut impl FnMut(&str, Value)
     }
     if let Some(v) = a.on_failure.filter(|v| *v != c.on_failure) {
         put("on_failure", v.name().into());
+    }
+}
+
+/// TextParams.Analyzers: each analyzer defaults to the one before it; the
+/// serializer checks also write a default value whenever a later analyzer
+/// differs from it.
+fn put_text_analyzers(m: &Mapping, e: &crate::mapping::Echo, put: &mut impl FnMut(&str, Value)) {
+    let analysis = &m.analysis;
+    let index = e.index_analyzer_name();
+    let search = e.search_analyzer_name(analysis);
+    let quote = e.search_quote_analyzer_name(analysis);
+    if e.index_analyzer_configured() || index != search || index != quote {
+        put("analyzer", index.into());
+    }
+    if e.search_analyzer_configured(analysis) || search != quote {
+        put("search_analyzer", search.into());
+    }
+    if e.search_quote_analyzer_configured(analysis) {
+        put("search_quote_analyzer", quote.into());
     }
 }
 

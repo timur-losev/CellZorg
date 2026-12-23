@@ -496,6 +496,7 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         // a flattened field stores nothing
         // a range stores Range.toString
         LeafKind::Text { .. }
+        | LeafKind::SearchAsYouType { .. }
         | LeafKind::Keyword { .. }
         | LeafKind::MatchOnlyText
         | LeafKind::Flattened(_)

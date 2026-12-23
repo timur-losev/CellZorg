@@ -1353,6 +1353,9 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
             }
             None => Ok(Support::Fallback),
         },
+        // SearchAsYouTypeFieldMapper keeps FieldMapper's default: the value
+        // kept as ignored source
+        LeafKind::SearchAsYouType { .. } => Ok(Support::Fallback),
         LeafKind::Text { .. } => {
             if f.store {
                 return composite(vec![Layer::Stored { field: full.clone(), conv: StoredConv::Text }]);

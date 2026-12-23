@@ -189,6 +189,8 @@ pub enum TokenFilter {
     KeywordMarker { keywords: Arc<CharArraySet> },
     /// ShingleFilter with its setters
     Shingle(Arc<crate::shingle::ShingleConfig>),
+    /// FixedShingleFilter(input, shingleSize, tokenSeparator, fillerToken)
+    FixedShingle { shingle_size: usize, separator: String, filler: String },
 }
 
 impl TokenFilter {
@@ -219,6 +221,9 @@ impl TokenFilter {
             TokenFilter::PorterStem => crate::en::porter_stem_filter(input),
             TokenFilter::EnglishPossessive => crate::en::english_possessive_filter(input),
             TokenFilter::Shingle(config) => crate::shingle::shingle_filter(input, config),
+            TokenFilter::FixedShingle { shingle_size, separator, filler } => {
+                crate::fixed_shingle::fixed_shingle_filter(&input, *shingle_size, separator, filler)
+            }
             TokenFilter::KeywordMarker { keywords } => {
                 let mut input = input;
                 for t in &mut input.tokens {

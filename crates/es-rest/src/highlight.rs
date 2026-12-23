@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (the subfields' analyzers and value fetchers)
 //   search/fetch/subphase/highlight/AbstractHighlighterBuilder.java,
 //   HighlightBuilder.java, SearchHighlightContext.java, HighlightPhase.java,
 //   DefaultHighlighter.java, HighlightUtils.java, HighlightField.java,
@@ -577,6 +579,9 @@ struct FieldPlan {
     /// the field highlighted (FieldHighlightContext.fieldName:
     /// MappedFieldType.name())
     name: String,
+    /// the field whose values the fetcher returns: the field's own, but
+    /// a search_as_you_type subfield's parent (its source path)
+    values_of: String,
     highlighter: HighlighterKind,
     /// term vectors with offsets (FastVectorHighlighter.canHighlight)
     term_vector_offsets: bool,
@@ -645,6 +650,25 @@ fn field_analysis(mapping: &Mapping, fm: &FieldMapping) -> Option<FieldAnalysis>
             };
             analysis(index_analyzer().analyzer.clone(), *position_increment_gap, true, source)
         }
+        // SearchAsYouTypeFieldType: a text field's offsets, the analyzer's
+        // own gap (no position_increment_gap parameter)
+        LeafKind::SearchAsYouType { term_vector, index_options, .. } => {
+            let source = if mapping.source.mode == es_data::mapping::SourceMode::Synthetic {
+                OffsetSource::Analysis
+            } else if *index_options == es_data::mapping::IndexOptionsParam::Offsets {
+                if *term_vector != "no" {
+                    OffsetSource::PostingsWithTermVectors
+                } else {
+                    OffsetSource::Postings
+                }
+            } else if term_vector.contains("offsets") {
+                OffsetSource::TermVectors
+            } else {
+                OffsetSource::Analysis
+            };
+            let a = index_analyzer();
+            analysis(a.analyzer.clone(), a.position_increment_gap.max(0) as u32, true, source)
+        }
         LeafKind::MatchOnlyText => {
             let a = index_analyzer();
             analysis(a.analyzer.clone(), a.position_increment_gap.max(0) as u32, true, OffsetSource::Analysis)
@@ -675,6 +699,17 @@ pub(crate) struct HighlightPlan {
     weight_matches: bool,
 }
 
+/// A name of a search_as_you_type subfield: its parent and shingle size
+/// (`{parent}._{n}gram`), or its parent alone (`{parent}._index_prefix`).
+fn sayt_subfield_of(name: &str) -> Option<(&str, Option<usize>)> {
+    if let Some(parent) = name.strip_suffix("._index_prefix") {
+        return Some((parent, None));
+    }
+    let (parent, last) = name.rsplit_once("._")?;
+    let size: usize = last.strip_suffix("gram")?.parse().ok()?;
+    (2..=4).contains(&size).then_some((parent, Some(size)))
+}
+
 /// HighlightPhase.contextBuilders: the fields each pattern matches, a
 /// pattern's fields only of the types a highlighter reads; each with its
 /// highlighter (an unknown one fails, the others are not served yet).
@@ -692,11 +727,27 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
             .chain(aliases.iter().filter_map(|(alias, target)| {
                 mapped.iter().find(|(f, _)| f.full_path == target.full_path).map(|&(f, source_path)| (alias.as_str(), f, source_path))
             }));
-        let matching: Vec<(&str, &FieldMapping, &str)> = if es_index::glob::is_simple_match_pattern(pattern) {
+        let mut matching: Vec<(&str, &FieldMapping, &str)> = if es_index::glob::is_simple_match_pattern(pattern) {
             names.filter(|(name, _, _)| es_index::glob::glob_match(pattern, name)).collect()
         } else {
             names.filter(|(name, _, _)| name == pattern).collect()
         };
+        // the subfields of a search_as_you_type field, named in full (a
+        // pattern reaches only the types a highlighter reads): their
+        // parent's values, through the subfield's analysis
+        let mut subfield = None;
+        if matching.is_empty() && !wildcard {
+            if let Some((parent, size)) = sayt_subfield_of(pattern) {
+                let found = mapped.iter().find(|(f, _)| {
+                    f.full_path == parent
+                        && matches!(f.kind, LeafKind::SearchAsYouType { max_shingle_size, .. } if size.is_none_or(|s| s <= max_shingle_size as usize))
+                });
+                if let Some(&(fm, source_path)) = found {
+                    matching.push((pattern.as_str(), fm, source_path));
+                    subfield = Some(size);
+                }
+            }
+        }
         for (key, fm, source_path) in matching {
             let highlighter = options.highlighter_type.as_deref().unwrap_or("unified");
             let kind = match highlighter {
@@ -710,7 +761,10 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 }
             };
             let type_name = fm.kind.field_type_name();
-            let term_vector_offsets = matches!(&fm.kind, LeafKind::Text { term_vector, .. } if term_vector.contains("offsets"));
+            let term_vector_offsets = matches!(
+                &fm.kind,
+                LeafKind::Text { term_vector, .. } | LeafKind::SearchAsYouType { term_vector, .. } if term_vector.contains("offsets")
+            );
             if wildcard && !matches!(type_name, "text" | "keyword" | "match_only_text" | "pattern_text") {
                 continue;
             }
@@ -719,13 +773,33 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 continue;
             }
             let index_analyzer = || mapping.analysis.analyzer(fm.echo.index_analyzer_name());
-            let Some(FieldAnalysis { analyzer, position_increment_gap, tokenized, offset_source }) = field_analysis(mapping, fm)
+            let Some(FieldAnalysis { mut analyzer, position_increment_gap, tokenized, offset_source }) = field_analysis(mapping, fm)
             else {
                 return Err(EsException::not_supported(format!(
                     "highlighting the [{type_name}] field [{}] is not supported yet",
                     fm.full_path
                 )));
             };
+            let mut name = fm.full_path.clone();
+            match subfield {
+                // a shingle field: the root's analyzer wrapped with
+                // shingles of its size
+                Some(Some(size)) => {
+                    analyzer = Analyzer::Wrapped(
+                        std::sync::Arc::new(analyzer),
+                        std::sync::Arc::new(vec![core_analysis_lucene::chain::TokenFilter::FixedShingle {
+                            shingle_size: size,
+                            separator: " ".into(),
+                            filler: String::new(),
+                        }]),
+                    );
+                    name = key.to_string();
+                }
+                Some(None) => {
+                    return Err(EsException::not_supported(format!("highlighting the [prefix] field [{key}] is not supported yet")));
+                }
+                None => {}
+            }
             // the masked fields: Sets.newHashSetWithExpectedSize of
             // matched_fields
             let mut masked = Vec::new();
@@ -746,7 +820,8 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
             let fetcher = FieldFetcher::single(mapping, fm, source_path)?;
             let plan = FieldPlan {
                 key: key.to_string(),
-                name: fm.full_path.clone(),
+                name,
+                values_of: fm.full_path.clone(),
                 highlighter: kind,
                 term_vector_offsets,
                 options: options.clone(),
@@ -755,7 +830,8 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 tokenized,
                 offset_source,
                 fetcher,
-                stored: fm.store,
+                // the subfields store nothing
+                stored: fm.store && subfield.is_none(),
                 synthetic_source: mapping.source.mode == es_data::mapping::SourceMode::Synthetic,
                 broken_analysis: index_analyzer().components.as_ref().is_some_and(|c| c.breaks_fvh),
                 masked,
@@ -1290,7 +1366,7 @@ impl HighlightPlan {
         }
         let fetched = field.fetcher.fetch(input.source, input.hit)?;
         let mut out = Vec::new();
-        for f in fetched.into_iter().filter(|f| f.name == field.name) {
+        for f in fetched.into_iter().filter(|f| f.name == field.values_of) {
             for v in f.values {
                 out.push(match v {
                     Fetched::Str(s) => s,

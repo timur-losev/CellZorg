@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
+//     (phraseQuery, multiPhraseQuery, phrasePrefixQuery, spanPrefixQuery of the root and ShingleFieldType; PrefixFieldType.termLengthWithinBounds)
 //   server/src/main/java/org/elasticsearch/index/search/MatchQueryParser.java
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java
 //     (TextFieldType.phraseQuery, multiPhraseQuery, phrasePrefixQuery,
@@ -55,7 +57,7 @@ use core_codec_lucene::search::{Query, RewriteMethod};
 use core_codec_lucene::spans::{SpanCustom, SpanQuery};
 use std::sync::Arc;
 
-use crate::dsl::{err, DslError};
+use crate::dsl::{err, DslError, SaytField};
 use crate::fuzziness::Fuzziness;
 
 /// MatchQueryParser.Type
@@ -128,6 +130,10 @@ pub trait MatchField {
     fn positions_from_values(&self) -> PositionsFromValues {
         PositionsFromValues::No
     }
+    /// the field's place in a search_as_you_type structure
+    fn sayt(&self) -> Option<&crate::dsl::SaytField> {
+        None
+    }
 }
 
 /// How a text field answers a query about positions it did not index.
@@ -188,7 +194,7 @@ pub(crate) trait CrossFields {
     /// newSynonymQuery
     fn synonym_query(&self, terms: &[&str]) -> Result<Query, DslError>;
     /// analyzePhrase (analyzeMultiPhrase when `multi`), not lenient
-    fn phrase_query(&self, tokens: &[Token], slop: i32, multi: bool) -> Result<Query, DslError>;
+    fn phrase_query(&self, tokens: &[Token], end: u32, slop: i32, multi: bool) -> Result<Query, DslError>;
 }
 
 /// KeywordTokenizer's one token: the whole value, even an empty one.
@@ -379,6 +385,9 @@ impl Builder<'_> {
     /// token.
     fn create_field_query(&self, analyzed: &Analyzed, kind: MatchType, must: bool, slop: i32) -> Result<Option<Query>, DslError> {
         let tokens = analyzed.tokens.as_slice();
+        // the position increment the stream's end() reports, which a
+        // stream re-read through shingles keeps (CachingTokenFilter)
+        let end = analyzed.final_position_increment;
         // phase 1: the tokens, the positions and whether any is stacked
         let mut position_count: u64 = 0;
         let mut has_synonyms = false;
@@ -396,7 +405,7 @@ impl Builder<'_> {
         // phase 2: a term, boolean, or phrase query
         let q = match tokens {
             [] => return Ok(None),
-            [_] if kind == MatchType::PhrasePrefix => self.analyze_phrase_prefix(tokens, slop)?,
+            [_] if kind == MatchType::PhrasePrefix => self.analyze_phrase_prefix(tokens, end, slop)?,
             [t] => self.analyze_term(t, analyzed.final_offset, kind == MatchType::BooleanPrefix)?,
             _ if is_graph => match kind {
                 MatchType::Phrase | MatchType::PhrasePrefix => self.analyze_graph_phrase(tokens, kind, slop)?,
@@ -404,12 +413,12 @@ impl Builder<'_> {
             },
             _ if kind == MatchType::Phrase && position_count > 1 => {
                 if has_synonyms {
-                    self.analyze_multi_phrase(tokens, slop)?
+                    self.analyze_multi_phrase(tokens, end, slop)?
                 } else {
-                    self.analyze_phrase(tokens, slop)?
+                    self.analyze_phrase(tokens, end, slop)?
                 }
             }
-            _ if kind == MatchType::PhrasePrefix => self.analyze_phrase_prefix(tokens, slop)?,
+            _ if kind == MatchType::PhrasePrefix => self.analyze_phrase_prefix(tokens, end, slop)?,
             // QueryBuilder.analyzeBoolean: one position, with synonyms
             _ if position_count == 1 => self.new_synonym_query(tokens.iter())?,
             _ => self.analyze_multi_boolean(tokens, analyzed.final_offset, must, kind == MatchType::BooleanPrefix)?,
@@ -418,14 +427,14 @@ impl Builder<'_> {
     }
 
     /// analyzePhrasePrefix: the field type's phrasePrefixQuery, lenient.
-    fn analyze_phrase_prefix(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
-        let q = self.phrase_prefix_query(tokens, slop);
+    fn analyze_phrase_prefix(&self, tokens: &[Token], end: u32, slop: i32) -> Result<Query, DslError> {
+        let q = self.phrase_prefix_query(tokens, end, slop);
         self.parser.lenient_or(q)
     }
 
     /// MappedFieldType.phrasePrefixQuery, which only TextFieldType serves:
     /// positions are checked for when more than one token asks about them.
-    fn phrase_prefix_query(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
+    fn phrase_prefix_query(&self, tokens: &[Token], end: u32, slop: i32) -> Result<Query, DslError> {
         if !self.field.is_text() {
             return Err(err(
                 "illegal_argument_exception",
@@ -457,10 +466,41 @@ impl Builder<'_> {
             PositionsFromValues::Indexed if tokens.len() > 1 => return Err(phrase_from_indexed_values(self.field.name())),
             _ => {}
         }
+        let max_expansions = self.parser.max_expansions;
+        match self.field.sayt() {
+            // SearchAsYouTypeFieldType.phrasePrefixQuery: positions checked
+            // for past one position; the shingle field that fits them,
+            // when one does
+            Some(SaytField::Root { max_shingle_size }) => {
+                let positions: u64 = tokens.iter().map(|t| u64::from(t.position_increment)).sum();
+                if positions > 1 && !self.field.has_positions() {
+                    return Err(err(
+                        "illegal_argument_exception",
+                        format!("field:[{}] was indexed without position data; cannot run PhraseQuery", self.field.name()),
+                    ));
+                }
+                return match sayt_shingles(self.field.name(), *max_shingle_size, tokens, end, slop) {
+                    Some((shingle_field, shingled)) => {
+                        let prefix_field = es_data::mapping::prefix_field_name(self.field.name());
+                        phrase_prefix_with_field(&shingle_field, &shingled, 0, max_expansions, Some(&prefix_field))
+                    }
+                    None => Ok(phrase_prefix(self.field.name(), tokens, slop, max_expansions)),
+                };
+            }
+            // ShingleFieldType.phrasePrefixQuery: the prefix field without
+            // a slop
+            Some(SaytField::Shingle { parent, .. }) => {
+                let prefix_field = es_data::mapping::prefix_field_name(parent);
+                let prefix_field = (slop <= 0).then_some(prefix_field.as_str());
+                return phrase_prefix_with_field(self.field.name(), tokens, slop, max_expansions, prefix_field);
+            }
+            _ => {}
+        }
+        let _ = end;
         if tokens.len() > 1 {
             check_for_positions(self.field, false)?;
         }
-        Ok(phrase_prefix(self.field.name(), tokens, slop, self.parser.max_expansions))
+        Ok(phrase_prefix(self.field.name(), tokens, slop, max_expansions))
     }
 
     fn new_term_query(&self, t: &Token) -> Result<Query, DslError> {
@@ -529,19 +569,19 @@ impl Builder<'_> {
 
     /// analyzePhrase: the field's phrase query (IllegalArgumentException
     /// and IllegalStateException lenient)
-    fn analyze_phrase(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
+    fn analyze_phrase(&self, tokens: &[Token], end: u32, slop: i32) -> Result<Query, DslError> {
         if let Some(c) = self.cross {
-            return c.phrase_query(tokens, slop, false);
+            return c.phrase_query(tokens, end, slop, false);
         }
-        self.parser.lenient_or(field_phrase_query(self.field, tokens, slop, false))
+        self.parser.lenient_or(field_phrase_query(self.field, tokens, end, slop, false))
     }
 
     /// analyzeMultiPhrase
-    fn analyze_multi_phrase(&self, tokens: &[Token], slop: i32) -> Result<Query, DslError> {
+    fn analyze_multi_phrase(&self, tokens: &[Token], end: u32, slop: i32) -> Result<Query, DslError> {
         if let Some(c) = self.cross {
-            return c.phrase_query(tokens, slop, true);
+            return c.phrase_query(tokens, end, slop, true);
         }
-        self.parser.lenient_or(field_phrase_query(self.field, tokens, slop, true))
+        self.parser.lenient_or(field_phrase_query(self.field, tokens, end, slop, true))
     }
 
     /// analyzeGraphBoolean: a clause, with the operator, per stretch of
@@ -716,6 +756,9 @@ impl Builder<'_> {
             ));
         }
         let field = self.field.name();
+        if let Some(q) = self.field.sayt().and_then(|s| sayt_span_prefix(field, s, value)) {
+            return Ok(q);
+        }
         let rewrite = crate::span_rewrite::SpanBooleanRewriteWithMaxClause {
             field: field.to_string(),
             terms: TermSelector::Automaton {
@@ -755,7 +798,7 @@ fn boolean(clauses: Vec<Query>, must: bool) -> Query {
 
 /// The field type's phraseQuery or multiPhraseQuery: TextFieldType's,
 /// MappedFieldType's refusal otherwise.
-pub(crate) fn field_phrase_query(field: &dyn MatchField, tokens: &[Token], slop: i32, multi: bool) -> Result<Query, DslError> {
+pub(crate) fn field_phrase_query(field: &dyn MatchField, tokens: &[Token], end: u32, slop: i32, multi: bool) -> Result<Query, DslError> {
     if !field.is_text() {
         return Err(err(
             "illegal_argument_exception",
@@ -775,8 +818,131 @@ pub(crate) fn field_phrase_query(field: &dyn MatchField, tokens: &[Token], slop:
         PositionsFromValues::Fails(e) => return Err(e),
         PositionsFromValues::No => {}
     }
+    match field.sayt() {
+        // SearchAsYouTypeFieldType.phraseQuery / multiPhraseQuery:
+        // checkForPositions (naming PhraseQuery either way), then the
+        // shingle field that fits the positions, when one does
+        Some(SaytField::Root { max_shingle_size }) => {
+            if !field.has_positions() {
+                return Err(err(
+                    "illegal_argument_exception",
+                    format!("field:[{}] was indexed without position data; cannot run PhraseQuery", field.name()),
+                ));
+            }
+            return Ok(match sayt_shingles(field.name(), *max_shingle_size, tokens, end, slop) {
+                Some((shingle_field, shingled)) => multi_phrase(&shingle_field, &shingled, 0),
+                None => multi_phrase(field.name(), tokens, slop),
+            });
+        }
+        // ShingleFieldType: TextFieldMapper.createPhraseQuery
+        Some(SaytField::Shingle { .. }) => return Ok(multi_phrase(field.name(), tokens, slop)),
+        _ => {}
+    }
     check_for_positions(field, multi)?;
     Ok(q())
+}
+
+/// SearchAsYouTypeFieldType's routing of a phrase to a shingle field: none
+/// with a slop, a gap or a single position (countPosition, hasGaps); else
+/// the shingle field of shingleFieldForPositions, with the tokens re-read
+/// through a FixedShingleFilter of its size (the default separator and
+/// filler).
+fn sayt_shingles(field: &str, max_shingle_size: u32, tokens: &[Token], end: u32, slop: i32) -> Option<(String, Vec<Token>)> {
+    let positions: u64 = tokens.iter().map(|t| u64::from(t.position_increment)).sum();
+    if max_shingle_size < 2 || slop > 0 || tokens.iter().any(|t| t.position_increment > 1) || positions <= 1 {
+        return None;
+    }
+    let index = (positions - 2).min(u64::from(max_shingle_size) - 2) as usize;
+    let size = index + 2;
+    let stream = Analyzed { tokens: tokens.to_vec(), final_offset: 0, final_position_increment: end };
+    let shingled = core_analysis_lucene::fixed_shingle::fixed_shingle_filter(&stream, size, " ", "_");
+    Some((es_data::mapping::shingle_field_name(field, size), shingled.tokens))
+}
+
+/// SearchAsYouTypeFieldType.spanPrefixQuery and ShingleFieldType's: a
+/// prefix the prefix field holds is its term, masked as the field's; else
+/// None (the field's span prefix query).
+pub(crate) fn sayt_span_prefix(field: &str, sayt: &SaytField, value: &str) -> Option<SpanQuery> {
+    match sayt {
+        SaytField::Root { .. } | SaytField::Shingle { .. } if sayt_prefix_length_within_bounds(value) => {
+            let prefix_field = es_data::mapping::prefix_field_name(sayt.parent(field));
+            Some(SpanQuery::FieldMasking {
+                inner: Box::new(SpanQuery::Term { field: prefix_field, term: value.as_bytes().to_vec() }),
+                field: field.to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The length check of PrefixFieldType.termLengthWithinBounds (UTF-16
+/// units, minChars 1 and maxChars 20 of a search_as_you_type field).
+pub(crate) fn sayt_prefix_length_within_bounds(term: &str) -> bool {
+    let length = term.encode_utf16().count();
+    length + 1 >= es_data::mapping::SAYT_MIN_GRAM as usize && length <= es_data::mapping::SAYT_MAX_GRAM as usize
+}
+
+/// TextFieldMapper.createPhrasePrefixQuery with a prefix field: when every
+/// term at the last position fits the prefix field, a SynonymQuery of
+/// those terms on the prefix field (a single position), else an ordered
+/// SpanNearQuery with the slop whose last clause masks the prefix field's
+/// terms as the field's; otherwise the phrase prefix query.
+fn phrase_prefix_with_field(
+    field: &str,
+    tokens: &[Token],
+    slop: i32,
+    max_expansions: i32,
+    prefix_field: Option<&str>,
+) -> Result<Query, DslError> {
+    let Some(prefix_field) = prefix_field else {
+        return Ok(phrase_prefix(field, tokens, slop, max_expansions));
+    };
+    let mut terms: Vec<Vec<&str>> = Vec::new();
+    let mut positions: Vec<i32> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    let mut position = -1i32;
+    for t in tokens {
+        if t.position_increment != 0 {
+            if !current.is_empty() {
+                terms.push(std::mem::take(&mut current));
+                positions.push(position);
+            }
+            position += t.position_increment as i32;
+        }
+        current.push(&t.term);
+    }
+    terms.push(current);
+    positions.push(position);
+    let last = terms.len() - 1;
+    if !terms[last].iter().all(|t| sayt_prefix_length_within_bounds(t)) {
+        return Ok(phrase_prefix(field, tokens, slop, max_expansions));
+    }
+    if terms.len() == 1 {
+        return Ok(Query::Synonym { field: prefix_field.to_string(), terms: terms[0].iter().map(|t| t.as_bytes().to_vec()).collect() });
+    }
+    let span_term = |f: &str, t: &str| SpanQuery::Term { field: f.to_string(), term: t.as_bytes().to_vec() };
+    let mut clauses = Vec::new();
+    let mut previous = -1i32;
+    for (i, (pos_terms, &pos)) in terms.iter().zip(&positions).enumerate() {
+        let increment = pos - previous;
+        previous = pos;
+        if increment > 1 {
+            clauses.push(SpanQuery::Gap { field: field.to_string(), width: increment - 1 });
+        }
+        let one = |t: &str| {
+            if i == last {
+                SpanQuery::FieldMasking { inner: Box::new(span_term(prefix_field, t)), field: field.to_string() }
+            } else {
+                span_term(field, t)
+            }
+        };
+        clauses.push(match pos_terms.as_slice() {
+            [t] => one(t),
+            many => SpanQuery::or(many.iter().map(|t| one(t)).collect()).map_err(span_failure)?,
+        });
+    }
+    let near = SpanQuery::near(clauses, slop, true).map_err(span_failure)?;
+    Ok(Query::Span { query: Arc::new(near) })
 }
 
 /// TextFieldType.checkForPositions
