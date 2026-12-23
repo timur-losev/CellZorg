@@ -46,6 +46,15 @@ pub struct IpRangeSpec {
     pub missing: Option<Value>,
 }
 
+/// ObjectParser's failure of a field, around what its parser threw (an
+/// unsupported path stays itself)
+fn wrap(ty: &str, k: &str, e: DslError) -> DslError {
+    if e.kind == "unsupported_query_exception" {
+        return e;
+    }
+    field_failure(ty, k, std::iter::once((e.kind, e.reason)).chain(e.caused_by).collect())
+}
+
 fn iae(reason: impl Into<String>) -> DslError {
     DslError { kind: "illegal_argument_exception", ..super::parsing(reason) }
 }
@@ -68,9 +77,7 @@ pub(super) fn parse(name: &str, b: &Map<String, Value>) -> Result<(AggKind, Stri
                     other => return Err(type_failure(ty, k, other)),
                 };
                 for item in items {
-                    let range = parse_range(item).map_err(|e| {
-                        field_failure(ty, k, std::iter::once((e.kind, e.reason)).chain(e.caused_by).collect())
-                    })?;
+                    let range = parse_range(item).map_err(|e| wrap(ty, k, e))?;
                     spec.ranges.push(range);
                 }
             }

@@ -26,7 +26,7 @@
 use serde_json::{Map, Value};
 
 use core_codec_lucene::half_float::{half_float_to_sortable_short, sortable_short_to_half_float};
-use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::reader::{IndexReader, Leaf};
 use es_data::date::{DateMathError, Now, Resolution};
 use es_data::java_fmt::{java_parse_double, JavaNumberError};
 
@@ -233,6 +233,19 @@ pub struct Built {
     pub original_to: f64,
 }
 
+impl Built {
+    /// A range whose bounds need no precision reduction
+    pub(super) fn exact(key: Option<String>, from: f64, to: f64) -> Built {
+        Built { key, from, to, original_from: from, original_to: to }
+    }
+}
+
+/// AbstractRangeBuilder.sortRanges: by from, then to (InPlaceMergeSorter,
+/// stable)
+pub(super) fn sort_ranges(ranges: &mut [Built]) {
+    ranges.sort_by(|a, b| java_double_compare(a.from, b.from).then(java_double_compare(a.to, b.to)));
+}
+
 /// The factory's ranges and format (innerBuild), sorted
 pub(super) struct BuiltRanges {
     pub format: RangeFormat,
@@ -296,7 +309,7 @@ pub(super) fn build(spec: &AggSpec, r: &RangeSpec, source: Source, types: &Field
         let (fixed_from, fixed_to) = if r.date { (from, to) } else { (stored_precision(precision, from), stored_precision(precision, to)) };
         ranges.push(Built { key: def.key.clone(), from: fixed_from, to: fixed_to, original_from: from, original_to: to });
     }
-    ranges.sort_by(|a, b| java_double_compare(a.from, b.from).then(java_double_compare(a.to, b.to)));
+    sort_ranges(&mut ranges);
     if ranges.is_empty() {
         return Err(iae(format!("No [ranges] specified for the [{}] aggregation", spec.name)));
     }
@@ -334,22 +347,47 @@ pub(super) fn collect(
         (Some(v), Source::Long { format, .. }) => Some(super::missing::number(v, format)?.double),
         (Some(v), _) => Some(super::missing::number(v, Format::Raw)?.double),
     };
-    let n = built.ranges.len();
-    let mut per_range: Vec<Vec<Vec<i32>>> = vec![Vec::with_capacity(matching.len()); n];
-    for (leaf, docs) in reader.leaves.iter().zip(matching) {
-        let values = match resolved.source {
+    let source = resolved.source;
+    collect_with(reader, matching, spec, resolved, types, built, |leaf| {
+        let values = match source {
             Source::Long { .. } | Source::Double(_) => leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)?,
             _ => None,
         };
-        let mut leaf_docs: Vec<Vec<i32>> = vec![Vec::new(); n];
-        for &d in docs {
+        Ok(Box::new(move |d: i32| {
             let raw: &[i64] = values.as_ref().map_or(&[], |v| v[d as usize].as_slice());
-            let doubles: Vec<f64> = if raw.is_empty() {
-                missing.into_iter().collect()
+            if raw.is_empty() {
+                Ok(missing.into_iter().collect())
             } else {
                 // a date_nanos value in milliseconds
-                raw.iter().map(|&v| double_of(resolved.source, v)).collect::<Result<_, _>>()?
-            };
+                raw.iter().map(|&v| double_of(source, v)).collect()
+            }
+        }))
+    })
+}
+
+/// A leaf's values of a document, as the aggregator's numeric source
+/// reads them (with `missing` for a document without values)
+pub(super) type DocValues = Box<dyn Fn(i32) -> Result<Vec<f64>, DslError>>;
+
+/// RangeAggregator's collection over a numeric source: per range, the
+/// matching docs with a value in it; each range's doc count (summing
+/// _doc_count) and sub-aggregations
+pub(super) fn collect_with(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    spec: &AggSpec,
+    resolved: &Resolved,
+    types: &FieldTypes,
+    built: &BuiltRanges,
+    mut leaf_values: impl FnMut(&Leaf) -> Result<DocValues, DslError>,
+) -> Result<ShardAgg, DslError> {
+    let n = built.ranges.len();
+    let mut per_range: Vec<Vec<Vec<i32>>> = vec![Vec::with_capacity(matching.len()); n];
+    for (leaf, docs) in reader.leaves.iter().zip(matching) {
+        let values = if docs.is_empty() { None } else { Some(leaf_values(leaf)?) };
+        let mut leaf_docs: Vec<Vec<i32>> = vec![Vec::new(); n];
+        for &d in docs {
+            let doubles = values.as_ref().expect("loaded for matching docs")(d)?;
             for (i, range) in built.ranges.iter().enumerate() {
                 if doubles.iter().any(|&x| x >= range.from && x < range.to) {
                     leaf_docs[i].push(d);
@@ -378,6 +416,19 @@ pub(super) fn collect(
 /// sub-aggregations reduced, the first result's ranges and format) and
 /// Bucket.bucketToXContent
 pub(super) fn reduce(spec: &AggSpec, r: &RangeSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
+    let class = if r.date { "InternalDateRange" } else { "InternalRange" };
+    reduce_ranges(spec, r.keyed, r.name(), class, aggs)
+}
+
+/// InternalRange's reduce for any of its kinds (the type and class name
+/// what they render)
+pub(super) fn reduce_ranges(
+    spec: &AggSpec,
+    keyed: bool,
+    ty: &'static str,
+    class: &'static str,
+    aggs: &[&ShardAgg],
+) -> Result<Reduced, DslError> {
     let shards: Vec<&ShardRange> = aggs
         .iter()
         .map(|a| match a {
@@ -401,7 +452,7 @@ pub(super) fn reduce(spec: &AggSpec, r: &RangeSpec, aggs: &[&ShardAgg]) -> Resul
             ),
         };
         let mut fields = String::new();
-        if !r.keyed {
+        if !keyed {
             fields.push_str(&format!(r#""key":{},"#, string(&key)));
         }
         for (name, v) in [("from", from), ("to", to)] {
@@ -430,11 +481,11 @@ pub(super) fn reduce(spec: &AggSpec, r: &RangeSpec, aggs: &[&ShardAgg]) -> Resul
     Ok(Reduced {
         meta: None,
         name: spec.name.clone(),
-        ty: r.name(),
+        ty,
         body: Body::Multi(Multi {
-            class: if r.date { "InternalDateRange" } else { "InternalRange" },
+            class,
             head: String::new(),
-            keyed: r.keyed,
+            keyed,
             histogram: None,
             buckets,
         }),

@@ -92,6 +92,7 @@ use crate::json::{java_double, string};
 mod cardinality;
 mod composite;
 mod geo;
+mod geo_distance;
 mod geogrid;
 mod histogram;
 mod include_exclude;
@@ -143,6 +144,8 @@ pub enum AggKind {
     Range(Box<range::RangeSpec>),
     /// ip_range (aggs/ip_range.rs)
     IpRange(Box<ip_range::IpRangeSpec>),
+    /// geo_distance (aggs/geo_distance.rs)
+    GeoDistance(Box<geo_distance::GeoDistanceSpec>),
     /// missing (aggs/single_bucket.rs): the docs without a value, and
     /// the `missing` value that stands for none
     Missing(Option<Box<Value>>),
@@ -498,6 +501,7 @@ impl AggKind {
             AggKind::Composite(_) => composite::NAME,
             AggKind::Range(r) => r.name(),
             AggKind::IpRange(_) => ip_range::IP_RANGE,
+            AggKind::GeoDistance(_) => geo_distance::GEO_DISTANCE,
             AggKind::Filter(_) => single_bucket::FILTER,
             AggKind::Filters(_) => single_bucket::FILTERS,
             AggKind::Global => single_bucket::GLOBAL,
@@ -521,6 +525,7 @@ impl AggKind {
                 | AggKind::Missing(_)
                 | AggKind::Range(_)
                 | AggKind::IpRange(_)
+                | AggKind::GeoDistance(_)
         )
     }
 }
@@ -697,6 +702,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         single_bucket::FILTER => return Ok(single_bucket::parse_filter(b)),
         range::RANGE | range::DATE_RANGE => return range::parse(name, ty, b),
         ip_range::IP_RANGE => return ip_range::parse(name, b),
+        geo_distance::GEO_DISTANCE => return geo_distance::parse(name, b),
         single_bucket::FILTERS => return single_bucket::parse_filters(name, b),
         single_bucket::GLOBAL => return single_bucket::parse_global(name, b),
         single_bucket::MISSING => return single_bucket::parse_missing(name, b),
@@ -1284,6 +1290,7 @@ fn resolve_all(
             let histogram = histogram::build(spec, source, types)?;
             let ranges = match &spec.kind {
                 AggKind::Range(r) => Some(range::build(spec, r, source, types)?),
+                AggKind::GeoDistance(g) => Some(geo_distance::build(spec, g)?),
                 _ => None,
             };
             let ip_ranges = match &spec.kind {
@@ -1421,7 +1428,9 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     // ValuesSourceConfig.getDescription names a position's values source
     // type too
     let grid = matches!(spec.kind, AggKind::GeoGrid(_));
-    let geo = grid || matches!(spec.kind, AggKind::GeoBounds { .. } | AggKind::GeoCentroid);
+    // geo_distance registers GEOPOINT alone
+    let distance = matches!(spec.kind, AggKind::GeoDistance(_));
+    let geo = grid || distance || matches!(spec.kind, AggKind::GeoBounds { .. } | AggKind::GeoCentroid);
     let unregistered = |description: String| DslError {
         kind: "illegal_argument_exception",
         reason: format!("{description} is not supported for aggregation [{}]", spec.kind.name()),
@@ -1444,7 +1453,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         }
         // cardinality takes a GEOPOINT source (not a POSITION one)
         let counting = matches!(spec.kind, AggKind::ValueCount | AggKind::Cardinality(_) | AggKind::Missing(_));
-        let supported = if grid || counting { !m.position_metric } else { geo };
+        let supported = if grid || counting || distance { !m.position_metric } else { geo };
         if !supported {
             let source_type = if m.position_metric { "[position]" } else { "" };
             return Err(unregistered(format!("Field [{}] of type [geo_point]{source_type}", spec.field)));
@@ -1846,6 +1855,7 @@ fn collect_level(
             AggKind::Filter(_) => single_bucket::collect_filter(reader, matching, spec, r, types)?,
             AggKind::Range(range) => range::collect(reader, matching, spec, range, r, types)?,
             AggKind::IpRange(range) => ip_range::collect(reader, matching, spec, range, r, types)?,
+            AggKind::GeoDistance(g) => geo_distance::collect(reader, matching, spec, g, r, types)?,
             AggKind::Filters(f) => single_bucket::collect_filters(reader, matching, spec, f, r, types)?,
             AggKind::Global => single_bucket::collect_global(reader, spec, r, types)?,
             AggKind::Missing(m) => single_bucket::collect_missing(reader, matching, spec, m.as_deref(), r, types)?,
@@ -2446,6 +2456,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
             AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
             AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
             AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
+            AggKind::GeoDistance(g) => geo_distance::reduce(spec, g, &aggs)?,
             metric => {
                 let (json, prop) = reduce_metric(metric, &aggs)?;
                 Reduced::leaf(name, metric_type(metric), metric_class(metric), json, prop)
@@ -2683,7 +2694,8 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Global
         | AggKind::Missing(_)
         | AggKind::Range(_)
-        | AggKind::IpRange(_) => unreachable!("not a numeric metric"),
+        | AggKind::IpRange(_)
+        | AggKind::GeoDistance(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -2900,7 +2912,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Global
         | AggKind::Missing(_)
         | AggKind::Range(_)
-        | AggKind::IpRange(_) => unreachable!(),
+        | AggKind::IpRange(_)
+        | AggKind::GeoDistance(_) => unreachable!(),
     };
     Ok((json, prop))
 }
