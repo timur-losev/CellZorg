@@ -12,6 +12,8 @@
 //     findConflictingV2Templates(project, name, patterns))
 //   cluster/routing/allocation/DataTier.java (DefaultHotAllocationSettingProvider)
 //   index/IndexMode.java (IndexModeSettingsProvider)
+//   action/bulk/TransportSimulateBulkAction.java (validateMappings: the templates' mapping of a
+//     target that does not exist), cluster/metadata/MetadataCreateIndexService.java (parseV1Mappings)
 //
 // The simulate APIs resolve what a composable template gives a new index
 // without changing the cluster state: a template given in the request is
@@ -152,6 +154,61 @@ impl IndicesService {
         let mut resolved = resolve_template(&simulated, &matching, &temporary_index, &checks)?;
         resolved.overlapping = overlaps;
         Ok(resolved)
+    }
+}
+
+/// What simulating ingest finds for a target that is not an index, alias
+/// or data stream (TransportSimulateBulkAction.validateMappings): the
+/// mapping source (`{"_doc": ...}`) a matching composable template resolves
+/// to, else the matching legacy templates' mappings merged as
+/// MetadataCreateIndexService.parseV1Mappings merges them, else none. The
+/// outer error refuses the request (a data stream template, not served);
+/// the inner one is the document's validation failure.
+pub type TemplateMapping = Result<Option<Value>, EsException>;
+
+impl IndicesService {
+    pub fn simulated_template_mapping(&self, index: &str) -> Result<TemplateMapping, EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        let creation = match crate::index_templates::creation_templates(&gateway, index) {
+            Ok(c) => c,
+            Err(e) => return Ok(Err(e)),
+        };
+        Ok(match creation {
+            crate::index_templates::CreationTemplates::None => Ok(None),
+            crate::index_templates::CreationTemplates::Composable { name, template, templates } => {
+                if template.data_stream.is_some() {
+                    return Err(EsException::not_supported(format!(
+                        "simulating ingest through data stream template [{name}] is not supported yet"
+                    )));
+                }
+                (|| {
+                    template.modelled(&name)?;
+                    let template_settings = resolve_settings(&template, &templates)?;
+                    let mappings = collect_mappings(&template, &templates)?;
+                    let analysis_settings = template_settings
+                        .iter()
+                        .filter(|(k, _)| {
+                            k.starts_with(crate::settings::INDEX_ANALYSIS_PREFIX)
+                                || *k == crate::settings::INDEX_MAX_NGRAM_DIFF
+                                || *k == crate::settings::INDEX_MAX_SHINGLE_DIFF
+                        })
+                        .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
+                        .collect();
+                    let analysis = crate::settings::index_analyzers(&analysis_settings, index)?;
+                    let columnar = crate::settings::columnar_defaults(&|k: &str| {
+                        template_settings.iter().find(|(n, _)| n.as_str() == k).and_then(|(_, v)| match v {
+                            Some(SettingValue::Str(s)) => Some(s.clone()),
+                            _ => None,
+                        })
+                    })?;
+                    Ok(compose_mappings(&mappings, &analysis, columnar)?
+                        .map(|m| serde_json::from_slice::<Value>(&mapping_source_bytes(&m)).expect("a mapping source is JSON")))
+                })()
+            }
+            crate::index_templates::CreationTemplates::Legacy(list) => Ok(crate::legacy_templates::v1_mapping_sources(None, &list)
+                .first()
+                .map(|bytes| serde_json::from_slice::<Value>(bytes).expect("merged template mappings are JSON"))),
+        })
     }
 }
 

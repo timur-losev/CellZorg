@@ -26,6 +26,9 @@
 //   action/bulk/TransportAbstractBulkAction.java (applyPipelines,
 //     processBulkIndexIngestRequest)
 //   action/bulk/BulkRequestModifier.java (markItemAsFailed)
+//   rest/action/ingest/RestSimulateIngestAction.java, action/bulk/SimulateBulkRequest.java,
+//     action/bulk/TransportSimulateBulkAction.java (doInternalExecute, validateMappings,
+//     mergeMappings), action/ingest/SimulateIndexResponse.java, ingest/SimulateIngestService.java
 // and libs/x-content/src/main/java/org/elasticsearch/xcontent/XContentBuilder.java
 // (timestampFieldsFromUnixEpochMillis), lucene/core RamUsageEstimator.java
 // (sizeOf(String), via Elasticsearch's IndexRequest.ramBytesUsed).
@@ -321,6 +324,18 @@ fn target_pipelines(node: &Node, index: &str, create: bool) -> Result<ingest::Pi
 /// back from it. A missing pipeline, or a source that does not parse,
 /// fails its item.
 pub(crate) fn run_pipelines(node: &Node, items: &mut [WriteItem]) -> Result<IngestPhase, EsException> {
+    run_pipelines_with(node, items, &[])
+}
+
+/// run_pipelines with a simulate request's pipeline substitutions
+/// (SimulateIngestService): each validated as a pipeline is put, the first
+/// failure failing the request, once an item has pipelines to run; a
+/// substitution stands in for the stored pipeline of its id.
+fn run_pipelines_with(
+    node: &Node,
+    items: &mut [WriteItem],
+    substitutions: &[(String, Vec<(String, JNode)>)],
+) -> Result<IngestPhase, EsException> {
     let mut failures: Vec<Option<EsException>> = vec![None; items.len()];
     // resolvedPipelineCache: per target
     let mut cache: Vec<((String, bool), ingest::Pipelines)> = Vec::new();
@@ -358,11 +373,18 @@ pub(crate) fn run_pipelines(node: &Node, items: &mut [WriteItem]) -> Result<Inge
     if !any {
         return Ok(IngestPhase { failures, took_millis: None });
     }
+    // getPipelineSubstitutions: a HashMap of the substitutions
+    let ids: Vec<&str> = substitutions.iter().map(|(id, _)| id.as_str()).collect();
+    for i in hash_map_order(&ids) {
+        validate_pipeline(&substitutions[i].0, &substitutions[i].1)?;
+    }
+    let substituted = |id: &str| substitutions.iter().any(|(s, _)| s == id);
     let started = std::time::Instant::now();
     let stored = node.indices_service()?.ingest_pipelines().unwrap_or_default();
-    let find = |id: &str| stored.iter().any(|p| p.id == id);
+    let find = |id: &str| substituted(id) || stored.iter().any(|p| p.id == id);
+    // a valid substitution holds no processor (none is served here)
     let has_processors = |id: &str| {
-        stored.iter().find(|p| p.id == id).is_some_and(|p| match p.config.get("processors") {
+        !substituted(id) && stored.iter().find(|p| p.id == id).is_some_and(|p| match p.config.get("processors") {
             Some(Value::Array(a)) => !a.is_empty(),
             _ => false,
         })
@@ -815,5 +837,218 @@ mod tests {
         assert_eq!(e.error_type, "feature_not_supported");
         let e = validate(r#"{"processors":["x"]}"#).unwrap_err();
         assert_eq!((e.error_type.as_str(), e.status), ("class_cast_exception", 500));
+    }
+}
+
+/// RestSimulateIngestAction: GET or POST /_ingest[/{index}]/_simulate. The
+/// body's docs become the index requests of a SimulateBulkRequest; their
+/// pipelines run (with the request's pipeline substitutions), and each
+/// document that comes through is parsed with the mapping its index has, or
+/// the one its templates would give it (TransportSimulateBulkAction
+/// .validateMappings), without anything being written. Template
+/// substitutions and mapping additions are refused as not supported yet.
+pub fn simulate_ingest(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let default_index = req.param("index");
+    // the _source parameters apply to update items, which this API has none of
+    let _fetch = crate::source_filter::FetchSourceContext::parse_from_rest_request(req)?;
+    let default_pipeline = req.param("pipeline");
+    if !req.has_content() && !req.has_param("source") {
+        return Err(EsException::new("parse_exception", "request body or source parameter is required", 400));
+    }
+    let source = crate::search_params::content_or_source_param(req)?;
+    let merge_type = req.param("merge_type");
+    req.finish_prepare()?;
+
+    // XContentHelper.convertToMap, then the substitutions taken out
+    let fields = crate::legacy_templates::convert_to_map(&source)?;
+    let mut body = ConfigMap::new(&fields);
+    let substitutions: Vec<(String, Vec<(String, JNode)>)> = match body.remove("pipeline_substitutions") {
+        None => Vec::new(),
+        Some(JNode { val: JVal::Obj(entries), .. }) => entries
+            .iter()
+            .map(|(id, config)| match &config.val {
+                JVal::Obj(c) => Ok((id.clone(), c.clone())),
+                _ => Err(EsException::not_supported(format!("a [pipeline_substitutions] entry [{id}] that is not an object is not supported yet"))),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(EsException::not_supported("[pipeline_substitutions] that is not an object is not supported yet")),
+    };
+    for key in ["component_template_substitutions", "index_template_substitutions", "mapping_addition"] {
+        if body.remove(key).is_some() {
+            return Err(EsException::not_supported(format!("[{key}] in a simulate ingest request is not supported yet")));
+        }
+    }
+    let lines = simulate_bulk_lines(&mut body)?;
+    let mut items = crate::documents::simulate_items(&lines, default_index, default_pipeline)?;
+
+    // TransportAbstractBulkAction.applyPipelines, then doInternalExecute
+    let phase = run_pipelines_with(node, &mut items, &substitutions)?;
+    if let Some(t) = merge_type.as_deref() {
+        if t != "index" && t != "template" {
+            return Err(EsException::illegal_argument(format!("Unsupported merge type '{t}'. Valid values are 'index' and 'template'.")));
+        }
+    }
+    let mut docs = Vec::with_capacity(items.len());
+    for (item, failure) in items.iter().zip(phase.failures) {
+        let id = item.id.as_deref().map(crate::json::string);
+        if let Some(e) = failure {
+            docs.push(format!(
+                r#"{{"doc":{{"_id":{},"_index":{},"error":{{{}}}}}}}"#,
+                id.unwrap_or_else(|| "null".into()),
+                crate::json::string(&item.index),
+                crate::rest::exception_fields(&e, false)
+            ));
+            continue;
+        }
+        let (effective, validation) = validate_mapping(node, item)?;
+        let root = es_data::json::parse(&item.source).map_err(crate::admin::body_parse_error)?;
+        let mut source_json = String::new();
+        write_as_map(&root, &mut source_json)?;
+        let mut doc = format!(
+            r#""_id":{},"_index":{},"_version":{},"_source":{source_json},"executed_pipelines":[{}]"#,
+            // SimulateIndexResponse: an absent id
+            id.unwrap_or_else(|| crate::json::string("<n/a>")),
+            crate::json::string(&item.index),
+            item.version,
+            item.executed_pipelines.iter().map(|p| crate::json::string(p)).collect::<Vec<_>>().join(",")
+        );
+        match validation {
+            Ok(ignored) if !ignored.is_empty() => {
+                let fields: Vec<String> = ignored.iter().map(|f| format!(r#"{{"field":{}}}"#, crate::json::string(f))).collect();
+                doc.push_str(&format!(r#","ignored_fields":[{}]"#, fields.join(",")));
+            }
+            Ok(_) => {}
+            Err(e) => doc.push_str(&format!(r#","error":{{{}}}"#, crate::rest::exception_fields(&e, false))),
+        }
+        doc.push_str(&format!(r#","effective_mapping":{}"#, effective.map(|v| v.to_string()).unwrap_or_else(|| "{}".into())));
+        docs.push(format!(r#"{{"doc":{{{doc}}}}}"#));
+    }
+    Ok(Response::json(200, format!(r#"{{"docs":[{}]}}"#, docs.join(","))))
+}
+
+/// RestSimulateIngestAction.convertToBulkRequestXContentBytes: an index
+/// action line per document (its _index and _id) and the fields of its
+/// _source, in the order of the map they were read into.
+fn simulate_bulk_lines(body: &mut ConfigMap) -> Result<Vec<u8>, EsException> {
+    // ConfigurationUtils.readList
+    let docs = match body.remove("docs") {
+        None => return Err(configuration_exception(None, None, Some("docs"), "required property is missing")),
+        Some(JNode { val: JVal::Arr(docs), .. }) => docs,
+        Some(other) => {
+            return Err(configuration_exception(
+                None,
+                None,
+                Some("docs"),
+                &format!("property isn't a list, but of type [{}]", class_of(other)),
+            ))
+        }
+    };
+    if docs.is_empty() {
+        return Err(EsException::illegal_argument("must specify at least one document in [docs]"));
+    }
+    let mut out = Vec::new();
+    for doc in docs {
+        let fields = match &doc.val {
+            JVal::Null => return Err(EsException::illegal_argument("malformed [docs] section, should include an inner object")),
+            JVal::Obj(fields) => fields,
+            _ => return Err(EsException::not_supported("a [docs] entry that is not an object is not supported yet")),
+        };
+        let mut config = ConfigMap::new(fields);
+        // ConfigurationUtils.readMap
+        let source = match config.remove("_source") {
+            None => return Err(configuration_exception(None, None, Some("_source"), "required property is missing")),
+            Some(n @ JNode { val: JVal::Obj(_), .. }) => n,
+            Some(other) => {
+                return Err(configuration_exception(
+                    None,
+                    None,
+                    Some("_source"),
+                    &format!("property isn't a map, but of type [{}]", class_of(other)),
+                ))
+            }
+        };
+        let index = read_optional_string(None, None, &mut config, "_index")?;
+        let id = read_optional_string(None, None, &mut config, "_id")?;
+        let mut action = Map::new();
+        if let Some(index) = index {
+            action.insert("_index".into(), Value::String(index));
+        }
+        if let Some(id) = id {
+            action.insert("_id".into(), Value::String(id));
+        }
+        out.extend(serde_json::json!({ "index": action }).to_string().into_bytes());
+        out.push(b'\n');
+        let mut data = String::new();
+        write_as_map(source, &mut data)?;
+        out.extend(data.into_bytes());
+        out.push(b'\n');
+    }
+    Ok(out)
+}
+
+/// TransportSimulateBulkAction.validateMappings for one document: the
+/// effective mapping (the index's, or what its templates resolve to), and
+/// the fields its parse ignored or the exception it failed with. A target
+/// without a mapping is not validated.
+fn validate_mapping(node: &Node, item: &WriteItem) -> Result<(Option<Value>, Result<Vec<String>, EsException>), EsException> {
+    use crate::action::Resolved;
+    let svc = node.indices_service()?;
+    // an index, an alias or a data stream: its write index's mapping
+    let existing = match node.resolve(&item.index) {
+        Some(Resolved::Managed(index)) => Some(Ok(index)),
+        Some(Resolved::Static(_)) => {
+            return Err(EsException::not_supported(format!("simulating ingest into the read-only index [{}] is not supported yet", item.index)))
+        }
+        None => match crate::resolver::Project::from_node(node) {
+            Ok(project) if project.has_abstraction(&item.index) => Some(
+                crate::resolver::resolve_write_index(&project, &item.index, item.create).and_then(|w| match node.resolve(&w) {
+                    Some(Resolved::Managed(index)) => Ok(index),
+                    _ => Err(EsException::not_supported(format!("simulating ingest into [{w}] is not supported yet"))),
+                }),
+            ),
+            _ => None,
+        },
+    };
+    let parse = |mapping: &es_data::mapping::Mapping| -> Result<Vec<String>, EsException> {
+        let seq = es_data::document::SeqNos { version: 1, seq_no: -2, primary_term: 0 };
+        let parsed =
+            es_data::document::parse_routed_document(mapping, item.id.as_deref(), item.routing.as_deref(), &item.source, &seq)
+                .map_err(EsException::from)?;
+        // the _ignored StringFields of the document
+        Ok(parsed
+            .fields
+            .iter()
+            .filter(|f| f.name == "_ignored")
+            .filter_map(|f| match &f.invert {
+                Some((_, _, core_codec_lucene::indexing_chain::InvertValue::Term(t))) => Some(String::from_utf8_lossy(t).into_owned()),
+                _ => None,
+            })
+            .collect())
+    };
+    match existing {
+        Some(Err(e)) => Ok((None, Err(e))),
+        Some(Ok(index)) => match index.mapping_source() {
+            None => Ok((None, Ok(Vec::new()))),
+            Some(source) => {
+                let result = parse(&index.mapping());
+                Ok((Some(source), result))
+            }
+        },
+        None => match svc.simulated_template_mapping(&item.index)? {
+            Err(e) => Ok((None, Err(e))),
+            Ok(None) => Ok((None, Ok(Vec::new()))),
+            Ok(Some(source)) => {
+                // a throwaway index of default settings takes the mapping
+                let result = (|| {
+                    let analysis = es_index::settings::index_analyzers(&Default::default(), &item.index)?;
+                    let bytes = serde_json::to_vec(&source).expect("JSON serializes");
+                    let mut mapping = es_index::index_templates::compose_mappings(&[bytes], &analysis, None)?
+                        .unwrap_or_else(|| es_data::mapping::Mapping::parse(&serde_json::json!({})).expect("an empty mapping parses"));
+                    mapping.apply_index_defaults();
+                    parse(&mapping)
+                })();
+                Ok((Some(source), result))
+            }
+        },
     }
 }

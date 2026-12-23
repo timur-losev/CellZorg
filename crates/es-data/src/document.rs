@@ -1170,9 +1170,17 @@ pub fn parse_request_document(
     // the routing hash).
     let time_series = mapping.time_series.as_ref();
     if time_series.is_none() {
-        // ProvidedIdFieldMapper.preParse
+        // ProvidedIdFieldMapper.preParse, wrapped by DocumentParser where
+        // isEmptyDoc left the parser: on the first field name or the end of
+        // an empty document, on the start of a disabled root's
         let Some(id) = id else {
-            return Err(DocError::new("illegal_state_exception", "_id should have been set on the coordinating node"));
+            let location = match entries.first() {
+                _ if !mapping.root.enabled => root.location(),
+                Some((_, first)) => first.key_location(),
+                None => root.end_location(),
+            };
+            let cause = DocError::new("illegal_state_exception", "_id should have been set on the coordinating node");
+            return Err(failed_to_parse(&location, cause));
         };
         ctx.fields.push(provided_id_field(mapping, id));
     }
@@ -6077,8 +6085,15 @@ mod tests {
         );
         assert_eq!(e.caused_by.unwrap().reason, "data stream timestamp field [@timestamp] encountered multiple values");
         // a standard index wants its id from the coordinating node
-        let e = parse_routed_document(&mapping(json!({})), None, None, b"{}", &SEQ).unwrap_err();
-        assert_eq!((e.error_type.as_str(), e.reason.as_str()), ("illegal_state_exception", "_id should have been set on the coordinating node"));
+        let e = parse_routed_document(&mapping(json!({})), None, None, br#"{"foo": "abcd"}"#, &SEQ).unwrap_err();
+        assert_eq!(
+            (e.error_type.as_str(), e.reason.as_str()),
+            ("document_parsing_exception", "[1:2] failed to parse: _id should have been set on the coordinating node")
+        );
+        let cause = e.caused_by.unwrap();
+        assert_eq!((cause.error_type.as_str(), cause.reason.as_str()), ("illegal_state_exception", "_id should have been set on the coordinating node"));
+        let e = parse_routed_document(&mapping(json!({})), None, None, b"{ }", &SEQ).unwrap_err();
+        assert_eq!(e.reason, "[1:3] failed to parse: _id should have been set on the coordinating node");
     }
 
     #[test]

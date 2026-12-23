@@ -1849,6 +1849,33 @@ fn parse_bulk_lines(content: &[u8], defaults: &BulkDefaults) -> Result<Vec<Write
 }
 
 /// RestBulkAction.prepareRequest + BulkRequest.validate + TransportBulkAction.
+/// SimulateBulkRequest.add over the bulk lines RestSimulateIngestAction
+/// builds: explicit indices allowed, the executed pipelines listed; then
+/// BulkRequest.validate.
+pub(crate) fn simulate_items(content: &[u8], index: Option<String>, pipeline: Option<String>) -> Result<Vec<WriteItem>, EsException> {
+    let defaults = BulkDefaults {
+        index,
+        routing: None,
+        pipeline,
+        require_alias: false,
+        require_data_stream: false,
+        list_executed_pipelines: true,
+        fetch: None,
+    };
+    let parsed = parse_bulk_lines(content, &defaults)?;
+    let mut errors = Vec::new();
+    if parsed.is_empty() {
+        errors.push("no requests added".to_string());
+    }
+    for item in &parsed {
+        errors.extend(item.validate());
+    }
+    if !errors.is_empty() {
+        return Err(EsException::validation(&errors));
+    }
+    Ok(parsed)
+}
+
 pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let started = Instant::now();
     let default_index = req.param("index");
