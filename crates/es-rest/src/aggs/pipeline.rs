@@ -593,7 +593,7 @@ fn cardinality(kind: &AggKind) -> Cardinality {
         // CompositeAggregationBuilder: its buckets cannot be used by
         // pipelines
         AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) => Cardinality::One,
-        AggKind::Filters(_) => Cardinality::Many,
+        AggKind::Filters(_) | AggKind::Range(_) | AggKind::IpRange(_) => Cardinality::Many,
         _ => Cardinality::None,
     }
 }
@@ -626,6 +626,9 @@ fn builder_class(kind: &AggKind) -> &'static str {
         AggKind::Filters(_) => "org.elasticsearch.search.aggregations.bucket.filter.FiltersAggregationBuilder",
         AggKind::Global => "org.elasticsearch.search.aggregations.bucket.global.GlobalAggregationBuilder",
         AggKind::Missing(_) => "org.elasticsearch.search.aggregations.bucket.missing.MissingAggregationBuilder",
+        AggKind::Range(r) if r.date => "org.elasticsearch.search.aggregations.bucket.range.DateRangeAggregationBuilder",
+        AggKind::Range(_) => "org.elasticsearch.search.aggregations.bucket.range.RangeAggregationBuilder",
+        AggKind::IpRange(_) => "org.elasticsearch.search.aggregations.bucket.range.IpRangeAggregationBuilder",
     }
 }
 

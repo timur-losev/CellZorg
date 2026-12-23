@@ -97,7 +97,9 @@ mod histogram;
 mod include_exclude;
 mod missing;
 mod percentiles;
+mod ip_range;
 mod pipeline;
+mod range;
 mod reduced;
 mod single_bucket;
 mod weighted_avg;
@@ -137,6 +139,10 @@ pub enum AggKind {
     Filters(Box<single_bucket::FiltersSpec>),
     /// global (aggs/single_bucket.rs)
     Global,
+    /// range and date_range (aggs/range.rs)
+    Range(Box<range::RangeSpec>),
+    /// ip_range (aggs/ip_range.rs)
+    IpRange(Box<ip_range::IpRangeSpec>),
     /// missing (aggs/single_bucket.rs): the docs without a value, and
     /// the `missing` value that stands for none
     Missing(Option<Box<Value>>),
@@ -490,6 +496,8 @@ impl AggKind {
             AggKind::GeoCentroid => "geo_centroid",
             AggKind::GeoGrid(g) => g.name(),
             AggKind::Composite(_) => composite::NAME,
+            AggKind::Range(r) => r.name(),
+            AggKind::IpRange(_) => ip_range::IP_RANGE,
             AggKind::Filter(_) => single_bucket::FILTER,
             AggKind::Filters(_) => single_bucket::FILTERS,
             AggKind::Global => single_bucket::GLOBAL,
@@ -511,6 +519,8 @@ impl AggKind {
                 | AggKind::Filters(_)
                 | AggKind::Global
                 | AggKind::Missing(_)
+                | AggKind::Range(_)
+                | AggKind::IpRange(_)
         )
     }
 }
@@ -685,6 +695,8 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         "geohash_grid" | "geotile_grid" => return geogrid::parse(name, ty, b),
         composite::NAME => return composite::parse(name, b),
         single_bucket::FILTER => return Ok(single_bucket::parse_filter(b)),
+        range::RANGE | range::DATE_RANGE => return range::parse(name, ty, b),
+        ip_range::IP_RANGE => return ip_range::parse(name, b),
         single_bucket::FILTERS => return single_bucket::parse_filters(name, b),
         single_bucket::GLOBAL => return single_bucket::parse_global(name, b),
         single_bucket::MISSING => return single_bucket::parse_missing(name, b),
@@ -1014,6 +1026,10 @@ pub enum ShardAgg {
     Single { doc_count: u64, aggs: Vec<ShardAgg> },
     /// InternalFilters: each filter's bucket, then the other bucket's
     Filters(Vec<(u64, Vec<ShardAgg>)>),
+    /// InternalRange and InternalDateRange
+    Range(Box<range::ShardRange>),
+    /// InternalBinaryRange
+    IpRange(Box<ip_range::ShardIpRange>),
     /// InternalCardinality: the shard's sketch, none when it counted nothing
     Cardinality(Option<Box<cardinality::Hll>>),
     /// InternalTDigestPercentiles, InternalTDigestPercentileRanks and
@@ -1184,6 +1200,10 @@ struct Resolved {
     queries: Vec<Query>,
     /// each query's matching live docs, per leaf (run before collection)
     docs: Vec<Vec<Vec<i32>>>,
+    /// a range aggregation's ranges and format
+    ranges: Option<range::BuiltRanges>,
+    /// an ip_range aggregation's encoded, sorted ranges
+    ip_ranges: Option<Vec<ip_range::BinaryRange>>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
@@ -1216,6 +1236,8 @@ fn resolve_all(
                     composite: None,
                     queries: own,
                     docs: Vec::new(),
+                    ranges: None,
+                    ip_ranges: None,
                 });
             }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1232,6 +1254,8 @@ fn resolve_all(
                     composite: None,
                     queries: Vec::new(),
                     docs: Vec::new(),
+                    ranges: None,
+                    ip_ranges: None,
                 });
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
@@ -1248,6 +1272,8 @@ fn resolve_all(
                     composite: built,
                     queries: Vec::new(),
                     docs: Vec::new(),
+                    ranges: None,
+                    ip_ranges: None,
                 });
             }
             let source = resolve(spec, types, index)?;
@@ -1256,6 +1282,14 @@ fn resolve_all(
                 cardinality::check_execution_hint(c)?;
             }
             let histogram = histogram::build(spec, source, types)?;
+            let ranges = match &spec.kind {
+                AggKind::Range(r) => Some(range::build(spec, r, source, types)?),
+                _ => None,
+            };
+            let ip_ranges = match &spec.kind {
+                AggKind::IpRange(r) => Some(ip_range::build(spec, r)?),
+                _ => None,
+            };
             let subs = resolve_all(&spec.subs, types, index, Some(&spec.kind), queries)?;
             Ok(Resolved {
                 source,
@@ -1266,6 +1300,8 @@ fn resolve_all(
                 composite: None,
                 queries: Vec::new(),
                 docs: Vec::new(),
+                ranges,
+                ip_ranges,
             })
         })
         .collect()
@@ -1434,6 +1470,18 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             _ => Err(unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))),
         };
     }
+    // BinaryRangeAggregatorFactory registers IP alone
+    if let AggKind::IpRange(_) = spec.kind {
+        return match (kind, bytes_source) {
+            (FieldKind::Unmapped, _) => Ok(Source::Unmapped),
+            (_, Some((_, KeyFormat::Ip))) => Ok(Source::Bytes(KeyFormat::Ip)),
+            (FieldKind::Keyword | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean, _) => {
+                let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
+                Err(unregistered(format!("Field [{}] of type [{type_name}]", spec.field)))
+            }
+            _ => Err(unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))),
+        };
+    }
     // (MissingAggregator reads any core source's docsWithValue)
     let counting = matches!(spec.kind, AggKind::ValueCount | AggKind::Missing(_));
     let numeric = |kind: FieldKind| match kind {
@@ -1460,6 +1508,8 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     }
     let boolean_source = match &spec.kind {
         AggKind::Terms { .. } | AggKind::ValueCount | AggKind::Cardinality(_) | AggKind::Missing(_) => true,
+        // range registers BOOLEAN; date_range too, with a deprecation
+        AggKind::Range(_) => true,
         // the percentiles aggregations register BOOLEAN too
         AggKind::Percentiles(p) => p.kind != percentiles::Kind::Mad,
         _ => false,
@@ -1794,6 +1844,8 @@ fn collect_level(
             AggKind::Cardinality(c) => cardinality::collect(reader, matching, spec, c, r, types)?,
             AggKind::Percentiles(p) => percentiles::collect(reader, matching, spec, p, r)?,
             AggKind::Filter(_) => single_bucket::collect_filter(reader, matching, spec, r, types)?,
+            AggKind::Range(range) => range::collect(reader, matching, spec, range, r, types)?,
+            AggKind::IpRange(range) => ip_range::collect(reader, matching, spec, range, r, types)?,
             AggKind::Filters(f) => single_bucket::collect_filters(reader, matching, spec, f, r, types)?,
             AggKind::Global => single_bucket::collect_global(reader, spec, r, types)?,
             AggKind::Missing(m) => single_bucket::collect_missing(reader, matching, spec, m.as_deref(), r, types)?,
@@ -2392,6 +2444,8 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
             AggKind::Percentiles(p) => percentiles::reduce(name, p, &aggs)?,
             AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) => single_bucket::reduce_single(spec, &aggs)?,
             AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
+            AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
+            AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
             metric => {
                 let (json, prop) = reduce_metric(metric, &aggs)?;
                 Reduced::leaf(name, metric_type(metric), metric_class(metric), json, prop)
@@ -2627,7 +2681,9 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Filter(_)
         | AggKind::Filters(_)
         | AggKind::Global
-        | AggKind::Missing(_) => unreachable!("not a numeric metric"),
+        | AggKind::Missing(_)
+        | AggKind::Range(_)
+        | AggKind::IpRange(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -2842,7 +2898,9 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Filter(_)
         | AggKind::Filters(_)
         | AggKind::Global
-        | AggKind::Missing(_) => unreachable!(),
+        | AggKind::Missing(_)
+        | AggKind::Range(_)
+        | AggKind::IpRange(_) => unreachable!(),
     };
     Ok((json, prop))
 }

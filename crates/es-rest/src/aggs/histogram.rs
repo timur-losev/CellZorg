@@ -498,34 +498,39 @@ pub(super) fn date_option(ty: &str, k: &str, v: &Value, spec: &mut DateHistogram
                 other => return Err(type_failure(ty, k, other)),
             }
         }
-        "time_zone" => {
-            spec.zone = Some(match v {
-                Value::String(text) => match es_data::java_time::zone_id_of(text) {
-                    Ok(Some(zone)) => zone.offset,
-                    Ok(None) => return Err(unsupported(format!("[{ty}] the invalid [time_zone] [{text}] is not supported yet"))),
-                    Err(m) => return Err(unsupported(format!("[{ty}] the [time_zone] [{text}]: {m}"))),
-                },
-                Value::Number(_) => {
-                    // ZoneOffset.ofHours(intValue)
-                    let hours = int_value(ty, k, v)?;
-                    if !(-18..=18).contains(&hours) {
-                        return Err(field_failure(
-                            ty,
-                            k,
-                            vec![(
-                                "date_time_exception",
-                                format!("Zone offset hours not in valid range: value {hours} is not in the range -18 to 18"),
-                            )],
-                        ));
-                    }
-                    hours * 3600
-                }
-                other => return Err(type_failure(ty, k, other)),
-            })
-        }
+        "time_zone" => spec.zone = Some(parse_zone(ty, k, v)?),
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+/// The aggregation's `time_zone` (ZoneId.of a string, ZoneOffset.ofHours
+/// a number) as its fixed offset in seconds: region zones' rules are not
+/// held yet
+pub(super) fn parse_zone(ty: &str, k: &str, v: &Value) -> Result<i32, DslError> {
+    Ok(match v {
+        Value::String(text) => match es_data::java_time::zone_id_of(text) {
+            Ok(Some(zone)) => zone.offset,
+            Ok(None) => return Err(unsupported(format!("[{ty}] the invalid [time_zone] [{text}] is not supported yet"))),
+            Err(m) => return Err(unsupported(format!("[{ty}] the [time_zone] [{text}]: {m}"))),
+        },
+        Value::Number(_) => {
+            // ZoneOffset.ofHours(intValue)
+            let hours = int_value(ty, k, v)?;
+            if !(-18..=18).contains(&hours) {
+                return Err(field_failure(
+                    ty,
+                    k,
+                    vec![(
+                        "date_time_exception",
+                        format!("Zone offset hours not in valid range: value {hours} is not in the range -18 to 18"),
+                    )],
+                ));
+            }
+            hours * 3600
+        }
+        other => return Err(type_failure(ty, k, other)),
+    })
 }
 
 /// An EsException's type as the static name a DslError cause carries.
@@ -629,7 +634,7 @@ pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes) -> Resul
 /// field's that of the aggregation's default values source type (DATE for
 /// a date histogram, NUMERIC for a histogram). `zone`: Some for a date
 /// histogram, holding its time zone if set.
-fn numeric_format(
+pub(super) fn numeric_format(
     spec: &AggSpec,
     source: Source,
     types: &FieldTypes,
