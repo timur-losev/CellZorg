@@ -360,6 +360,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | batched_reduce_size (c5de8e7) | 2449 (94.4%): no regressions, 2 new passes (search 120_batch_reduce_size batched_reduce_size 2 with 5 shards, batched_reduce_size lower limit) |
 | 2026-12-23 | numeric formats (72312fd) | 2450 (94.4%): no regressions, 1 new pass (search 10_source_filtering docvalue_fields with explicit format) |
 | 2026-12-23 | numeric formats in bucket keys and pipelines (20a4be0) | 2450 (94.4%): no regressions, no new passes (the aggregations module suite, outside this run, gains 14) |
+| 2026-12-23 | queries on indexed match_only_text fields (f5ba377) | 2450 (94.4%): no regressions, no new passes (the mapper-extras module suite, outside this run, gains 11) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
