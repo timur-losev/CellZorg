@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   search/rescore/RescorePhase.java (validateSort, rewriteTopFieldDocs)
 //   index/IndexService.java (parseRuntimeMappings: the request's runtime
 //     fields over the index's)
 //   rest/action/search/{RestSearchAction,RestCountAction}.java
@@ -1255,7 +1256,7 @@ impl ShardRequest {
         let mut errors = Vec::new();
         if parsed.retriever {
             // RetrieverBuilder.validate, then the source's checks
-            errors.extend(crate::retriever::validation_errors(&self.body));
+            errors.extend(crate::retriever::validation_errors(&self.body, parsed.request_size, self.scroll));
             let mut specified = Vec::new();
             if parsed.has_query {
                 specified.push("query");
@@ -1475,7 +1476,8 @@ impl ShardRequest {
         // the rescorers: by score alone, within index.max_rescore_window
         let rescore = parsed.rescore.clone().unwrap_or_default();
         if self.is_search && !parsed.suggest_only {
-            crate::rescore::check(&rescore, sort.is_some(), kinds.limits.max_rescore_window)?;
+            let sorted = sort.as_ref().is_some_and(|s| !s.rescorable());
+            crate::rescore::check(&rescore, sorted, kinds.limits.max_rescore_window)?;
         }
         if let (Some(slice), true) = (&parsed.slice, self.scroll) {
             slice.check_limit(kinds.limits.max_slices_per_scroll)?;
@@ -2483,7 +2485,7 @@ impl Node {
                                 max_score = all.first().map(|h| h.score);
                                 let fd = metrics[s].as_ref().map(|m| &m.field_data);
                                 let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
-                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, from + size)?;
+                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, top_n)?;
                             }
                             None => {
                                 if is_scroll {
@@ -2527,7 +2529,7 @@ impl Node {
                                 max_score = all.first().map(|h| h.score);
                                 let fd = metrics[s].as_ref().map(|m| &m.field_data);
                                 let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
-                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, from + size)?;
+                                sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, top_n)?;
                             }
                             None if is_scroll => {
                                 // TopScoreDocCollector after the last emitted doc;
@@ -2564,6 +2566,27 @@ impl Node {
                             h.values[0] = SortValue::Float(r.score);
                             sorted.push(h);
                             groups.push(g);
+                        }
+                        max_score = rescored.first().map(|h| h.score);
+                    } else if translated.sort.is_some() {
+                        // RescorePhase.rewriteTopFieldDocs: the docs in the
+                        // rescored order, their score sort value (first) the
+                        // new score
+                        let top: Vec<Hit> = sorted.iter().map(|h: &SortedHit| Hit {
+                                doc: h.doc,
+                                score: match h.values[0] {
+                                    SortValue::Float(f) => f,
+                                    _ => h.score,
+                                },
+                            }).collect();
+                        let (rescored, windows) = rescore(&mut *reader, top)?;
+                        rescored_windows = windows;
+                        let mut by_doc: HashMap<i32, SortedHit> = std::mem::take(&mut sorted).into_iter().map(|h| (h.doc, h)).collect();
+                        for r in &rescored {
+                            let mut h = by_doc.remove(&r.doc).expect("a rescored doc");
+                            h.score = r.score;
+                            h.values[0] = SortValue::Float(r.score);
+                            sorted.push(h);
                         }
                         max_score = rescored.first().map(|h| h.score);
                     } else {
@@ -4698,6 +4721,17 @@ fn parse_request(
                     let (parsed, names) =
                         dsl::collecting_query_usage(|| crate::retriever::parse(node, Some(&check)).map(|_| ()));
                     parsed?;
+                    // a rescorer retriever's rescorers
+                    // (RescorerBuilder.parseFromXContent), whose failure the
+                    // retriever's parser wraps, then rethrows as a
+                    // ParsingException of its message
+                    if let Some(section) = crate::retriever::rescore_section(node) {
+                        crate::rescore::parse(section, types, &mut usage).map_err(|e| {
+                            let reason = "[rescorer] failed to parse field [rescore]";
+                            let wrapped = EsException::java("x_content_parse_exception", reason).with_cause(e);
+                            EsException::new("parsing_exception", reason, 400).with_cause(wrapped)
+                        })?;
+                    }
                     if let Some(u) = usage.as_deref_mut() {
                         names.iter().for_each(|n| u.track_query_usage(n));
                         // RetrieverParserContext.trackRetrieverUsage, once

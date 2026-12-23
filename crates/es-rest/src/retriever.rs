@@ -9,6 +9,8 @@
 //     extractToSearchSourceBuilder)
 //   search/SearchModule.java (registerRetrieverParsers)
 //   search/diversification/DiversifyRetrieverBuilder.java (PARSER, validate)
+//   search/retriever/RescorerRetrieverBuilder.java (PARSER, fromXContent,
+//     extractMinWindowSize, finalizeSourceBuilder)
 //   search/retriever/CompoundRetrieverBuilder.java (rewrite: the inner source)
 //   search/retriever/RankDocsRetrieverBuilder.java (extractToSearchSourceBuilder)
 //   search/builder/SearchSourceBuilder.java (the retriever key: parseXContent,
@@ -65,6 +67,7 @@ pub(crate) enum Retriever<'a> {
     Standard(Standard<'a>),
     Knn(Knn<'a>),
     Diversify(Box<Diversify<'a>>),
+    Rescorer(Box<Rescorer<'a>>),
 }
 
 impl Retriever<'_> {
@@ -74,6 +77,7 @@ impl Retriever<'_> {
             Retriever::Standard(_) => "standard",
             Retriever::Knn(_) => "knn",
             Retriever::Diversify(_) => DIVERSIFY,
+            Retriever::Rescorer(_) => RESCORER,
         }
     }
 
@@ -83,7 +87,54 @@ impl Retriever<'_> {
             Retriever::Standard(s) => s.min_score.is_some(),
             Retriever::Knn(k) => k.min_score,
             Retriever::Diversify(d) => d.min_score.is_some(),
+            Retriever::Rescorer(r) => r.min_score.is_some(),
         }
+    }
+}
+
+/// RescorerRetrieverBuilder.NAME
+const RESCORER: &str = "rescorer";
+
+/// The fields RescorerRetrieverBuilder.PARSER declares, in their order
+/// (then RetrieverBuilder.declareBaseParserFields').
+const RESCORER_FIELDS: &[&str] = &["retriever", "rescore", "filter", "_name", "min_score"];
+
+/// A `rescorer` retriever (RescorerRetrieverBuilder): its one inner
+/// retriever, whose search the rescorers rescore; its rank window is the
+/// smallest of their windows.
+pub(crate) struct Rescorer<'a> {
+    pub(crate) inner: Retriever<'a>,
+    /// the `rescore` value: one rescorer object or an array of them
+    pub(crate) rescore: &'a JNode,
+    /// each rescorer's window_size (RescorerBuilder.DEFAULT_WINDOW_SIZE
+    /// when not given)
+    pub(crate) windows: Vec<i32>,
+    pub(crate) filters: Vec<&'a JNode>,
+    pub(crate) min_score: Option<f32>,
+    pub(crate) name: Option<String>,
+}
+
+impl Rescorer<'_> {
+    /// extractMinWindowSize: the rank window size
+    pub(crate) fn rank_window_size(&self) -> i32 {
+        self.windows.iter().copied().fold(i32::MAX, i32::min)
+    }
+
+    /// CompoundRetrieverBuilder.validate: the source's size within the
+    /// rank window, no scroll, a window that is not negative.
+    fn validation_errors(&self, size: Option<i32>, scroll: bool) -> Vec<String> {
+        let mut errors = Vec::new();
+        let window = self.rank_window_size();
+        if let Some(size) = size.filter(|s| *s > window) {
+            errors.push(format!("[{RESCORER}] requires [window_size: {window}] be greater than or equal to [size: {size}]"));
+        }
+        if scroll {
+            errors.push(format!("cannot specify [{RESCORER}] and [scroll]"));
+        }
+        if window < 0 {
+            errors.push(format!("[window_size] parameter cannot be negative, found [{window}]"));
+        }
+        errors
     }
 }
 
@@ -178,9 +229,14 @@ pub(crate) fn parse<'a>(node: &'a JNode, check: Option<QueryCheck>) -> Result<Re
         "standard" => Retriever::Standard(parse_standard(value, check)?),
         "knn" => Retriever::Knn(parse_knn(value, check)?),
         DIVERSIFY => Retriever::Diversify(Box::new(parse_diversify(value, check)?)),
-        "rescorer" => {
-            return Err(EsException::not_supported(format!("the [{name}] retriever is not supported yet")));
-        }
+        // RescorerRetrieverBuilder.fromXContent: any failure as a
+        // ParsingException of its message, where the parser stands
+        RESCORER => Retriever::Rescorer(Box::new(parse_rescorer(value, check).map_err(|(e, (line, column))| {
+            if e.status != 400 || e.error_type == "feature_not_supported" {
+                return e;
+            }
+            EsException::parsing(line, column, e.reason.clone()).with_cause(e)
+        })?)),
         other => {
             // NamedXContentRegistry.parseNamedObject: NamedObjectNotFoundException
             // where the parser stands (the retriever's object), kept as the
@@ -440,6 +496,110 @@ fn parse_diversify<'a>(object: &'a JNode, check: Option<QueryCheck>) -> Result<D
     })
 }
 
+/// RescorerRetrieverBuilder.PARSER, a ConstructingObjectParser: the
+/// inner retriever and the rescorers, required (each rescorer's own parse
+/// is the search's, which knows the index's field types), then the base
+/// fields. A failure comes with where the parser stood: the value of the
+/// field it failed on (its end once read), or the object's end.
+fn parse_rescorer<'a>(
+    object: &'a JNode,
+    check: Option<QueryCheck>,
+) -> Result<Rescorer<'a>, (EsException, (usize, usize))> {
+    let JVal::Obj(fields) = &object.val else { unreachable!("an object") };
+    let (mut inner, mut rescore, mut min_score, mut name) = (None, None, None, None);
+    let mut filters = Vec::new();
+    // the constructor argument that arrived last (the builder runs then)
+    let mut last: Option<(&str, &JNode)> = None;
+    for (key, v) in fields {
+        let fail = |e: EsException| (e, v.end);
+        let Some(&declared) = RESCORER_FIELDS.iter().find(|d| **d == key) else {
+            return Err((xcp(v.key.unwrap_or(at(v)), unknown_field(RESCORER, key, RESCORER_FIELDS)), at(v)));
+        };
+        let supported = match declared {
+            "retriever" => matches!(v.val, JVal::Obj(_)),
+            "rescore" | "filter" => matches!(v.val, JVal::Obj(_) | JVal::Arr(_)),
+            "_name" => matches!(v.val, JVal::Str(_)),
+            "min_score" => matches!(v.val, JVal::Num { .. } | JVal::Str(_)),
+            _ => unreachable!("a declared field"),
+        };
+        if !supported {
+            return Err((xcp(at(v), format!("[{RESCORER}] {key} doesn't support values of type: {}", v.val.token_name())), at(v)));
+        }
+        let wrap = |e: EsException| xcp(at(v), format!("[{RESCORER}] failed to parse field [{key}]")).with_cause(e);
+        match declared {
+            "retriever" => {
+                let named = match &v.val {
+                    JVal::Obj(f) => f.first().map(|(n, _)| n.clone()).unwrap_or_default(),
+                    _ => unreachable!("an object"),
+                };
+                let parsed = parse(v, check)
+                    .map_err(|e| fail(wrap(xcp(at(v), format!("[retriever] failed to parse field [{named}]")).with_cause(e))))?;
+                inner = Some(parsed);
+                last = Some((key, v));
+            }
+            "rescore" => {
+                rescore = Some(v);
+                last = Some((key, v));
+            }
+            "_name" => {
+                name = Some(match &v.val {
+                    JVal::Str(s) => s.clone(),
+                    _ => unreachable!("a string"),
+                })
+            }
+            "min_score" => min_score = Some(float_value(v).map_err(|e| fail(wrap(e)))?),
+            "filter" => {
+                let items = filter_nodes(v).map_err(|e| fail(wrap(e)))?;
+                if let Some(check) = check {
+                    for item in &items {
+                        check(item).map_err(fail)?;
+                    }
+                }
+                filters = items;
+            }
+            _ => unreachable!("a declared field"),
+        }
+    }
+    let missing: Vec<&str> =
+        [("retriever", inner.is_some()), ("rescore", rescore.is_some())].iter().filter(|(_, given)| !given).map(|(n, _)| *n).collect();
+    if !missing.is_empty() {
+        return Err((EsException::illegal_argument(format!("Required [{}]", missing.join(", "))), object.end));
+    }
+    let rescore = rescore.expect("required");
+    // each rescorer's window_size, as RescorerBuilder.parseFromXContent
+    // reads it (a malformed one fails the search's own parse of it)
+    let items: Vec<&JNode> = match &rescore.val {
+        JVal::Arr(items) => items.iter().collect(),
+        _ => vec![rescore],
+    };
+    let mut windows = Vec::with_capacity(items.len());
+    for item in items {
+        let window = match &item.val {
+            JVal::Obj(f) => match f.iter().find(|(k, _)| k == "window_size") {
+                Some((_, w)) => crate::documents::int_value(w).ok(),
+                None => Some(crate::rescore::DEFAULT_WINDOW_SIZE),
+            },
+            _ => None,
+        };
+        windows.push(window.unwrap_or(crate::rescore::DEFAULT_WINDOW_SIZE));
+    }
+    // the builder (RescorerRetrieverBuilder's constructor), run as the
+    // last constructor argument arrived: its failure is that field's
+    if windows.is_empty() {
+        let (key, v) = last.expect("both arguments arrived");
+        let cause = EsException::illegal_argument("Missing rescore definition");
+        let built = EsException::java("x_content_parse_exception", format!("Failed to build [{RESCORER}] after last required field arrived"))
+            .with_cause(cause);
+        return Err((xcp(v.end, format!("[{RESCORER}] failed to parse field [{key}]")).with_cause(built), v.end));
+    }
+    let inner = inner.expect("required");
+    if matches!(inner, Retriever::Diversify(_) | Retriever::Rescorer(_)) {
+        let e = EsException::not_supported(format!("a [{}] retriever inside a [{RESCORER}] retriever is not supported yet", inner.name()));
+        return Err((e, object.end));
+    }
+    Ok(Rescorer { inner, rescore, windows, filters, min_score, name })
+}
+
 impl Diversify<'_> {
     /// DiversifyRetrieverBuilder.validate (it does not call
     /// CompoundRetrieverBuilder.validate): its own checks only.
@@ -481,12 +641,13 @@ impl Diversify<'_> {
 /// SearchSourceBuilder.validate: the body's retriever's own validation
 /// errors (RetrieverBuilder.validate), before the source's checks of what
 /// it sits beside; none when the body or its retriever does not parse.
-pub(crate) fn validation_errors(body: &[u8]) -> Vec<String> {
+pub(crate) fn validation_errors(body: &[u8], size: Option<i32>, scroll: bool) -> Vec<String> {
     match body_retriever(body) {
         Some(root) => match &root.val {
             JVal::Obj(fields) => match fields.iter().find(|(k, _)| k == "retriever") {
                 Some((_, node)) => match parse(node, None) {
                     Ok(Retriever::Diversify(d)) => d.validation_errors(),
+                    Ok(Retriever::Rescorer(r)) => r.validation_errors(size, scroll),
                     _ => Vec::new(),
                 },
                 None => Vec::new(),
@@ -519,11 +680,17 @@ pub(crate) struct CompoundPlan {
     /// own min_score
     pub(crate) has_min_score: bool,
     pub(crate) min_score: Option<f32>,
-    /// the MMR context: the field, lambda, size and query vector
-    pub(crate) field: String,
-    pub(crate) lambda: f32,
-    pub(crate) size: i32,
-    pub(crate) query_vector: Option<Vec<f32>>,
+    pub(crate) combine: Combine,
+}
+
+/// How a compound retriever combines its inner search's hits
+/// (combineInnerRetrieverResults).
+pub(crate) enum Combine {
+    /// DiversifyRetrieverBuilder: MMR over the field's vectors, with the
+    /// lambda, size and query vector
+    Mmr { field: String, lambda: f32, size: i32, query_vector: Option<Vec<f32>> },
+    /// RescorerRetrieverBuilder: the (rescored) hits as they come
+    Rescore,
 }
 
 /// The body's retriever when it is compound (TransportSearchAction
@@ -536,26 +703,77 @@ pub(crate) fn compound(body: &[u8]) -> Result<Option<CompoundPlan>, EsException>
     let Some(root) = body_retriever(body) else { return Ok(None) };
     let JVal::Obj(fields) = &root.val else { return Ok(None) };
     let Some((_, node)) = fields.iter().find(|(k, _)| k == "retriever") else { return Ok(None) };
-    let Retriever::Diversify(d) = parse(node, None)? else { return Ok(None) };
-    let d = *d;
+    // the compound retriever's parts: its inner retriever, pre-filters,
+    // name, min_score and rank window, and how it combines
+    struct Parts<'a> {
+        name: &'static str,
+        inner: Retriever<'a>,
+        filters: Vec<&'a JNode>,
+        named: bool,
+        min_score: Option<f32>,
+        has_min_score: bool,
+        rank_window_size: i32,
+        combine: Combine,
+        rescore: Option<&'a JNode>,
+    }
+    let d = match parse(node, None)? {
+        Retriever::Diversify(d) => {
+            let has_min_score = d.has_min_score();
+            let d = *d;
+            let query_vector = match d.query_vector {
+                Some(es_data::vector_value::QueryVectorInput::Floats(v)) => Some(v),
+                // refused by the validation
+                _ => None,
+            };
+            Parts {
+                name: DIVERSIFY,
+                inner: d.inner,
+                filters: d.filters,
+                named: d.name.is_some(),
+                min_score: d.min_score,
+                has_min_score,
+                rank_window_size: d.rank_window_size,
+                combine: Combine::Mmr { field: d.field, lambda: d.lambda.unwrap_or_default(), size: d.size, query_vector },
+                rescore: None,
+            }
+        }
+        Retriever::Rescorer(r) => {
+            let has_min_score = r.min_score.is_some() || r.inner.has_min_score();
+            let rank_window_size = r.rank_window_size();
+            let r = *r;
+            Parts {
+                name: RESCORER,
+                inner: r.inner,
+                filters: r.filters,
+                named: r.name.is_some(),
+                min_score: r.min_score,
+                has_min_score,
+                rank_window_size,
+                combine: Combine::Rescore,
+                rescore: Some(r.rescore),
+            }
+        }
+        _ => return Ok(None),
+    };
     let inner_named = match &d.inner {
         Retriever::Standard(s) => s.named,
         Retriever::Knn(k) => k.named,
-        Retriever::Diversify(_) => unreachable!("refused by the parse"),
+        Retriever::Diversify(_) | Retriever::Rescorer(_) => unreachable!("refused by the parse"),
     };
-    if d.name.is_some() || inner_named {
+    if d.named || inner_named {
         // the names the rank docs queries would carry into matched_queries
         return Err(EsException::not_supported(format!(
-            "the [_name] of a [{DIVERSIFY}] retriever, or of the retriever inside it, is not supported yet"
+            "the [_name] of a [{}] retriever, or of the retriever inside it, is not supported yet",
+            d.name
         )));
     }
-    let has_min_score = d.has_min_score();
+    let has_min_score = d.has_min_score;
     let inner_name = d.inner.name();
     let mut inner = d.inner;
     match &mut inner {
         Retriever::Standard(s) => s.filters.extend(d.filters.iter().copied()),
         Retriever::Knn(k) => k.filters.extend(d.filters.iter().copied()),
-        Retriever::Diversify(_) => unreachable!("refused by the parse"),
+        Retriever::Diversify(_) | Retriever::Rescorer(_) => unreachable!("refused by the parse"),
     }
     // StandardRetrieverBuilder.extractToSearchSourceBuilder(compoundUsed)
     let mut sorts: Vec<String> = Vec::new();
@@ -613,7 +831,7 @@ pub(crate) fn compound(body: &[u8]) -> Result<Option<CompoundPlan>, EsException>
                 text
             })
         }
-        Retriever::Diversify(_) => unreachable!("refused by the parse"),
+        Retriever::Diversify(_) | Retriever::Rescorer(_) => unreachable!("refused by the parse"),
     };
     let mut inner_keys: Vec<(&'static str, String)> = vec![
         ("track_total_hits", "false".to_string()),
@@ -627,16 +845,19 @@ pub(crate) fn compound(body: &[u8]) -> Result<Option<CompoundPlan>, EsException>
     }
     sorts.push(r#""_shard_doc""#.to_string());
     inner_keys.push(("sort", format!("[{}]", sorts.join(","))));
-    // DiversifyRetrieverBuilder.finalizeSourceBuilder (the embeddings are
-    // asked for by the caller)
-    inner_keys.push(("track_scores", "true".to_string()));
-    let query_vector = match d.query_vector {
-        Some(es_data::vector_value::QueryVectorInput::Floats(v)) => Some(v),
-        // refused by the validation
-        _ => None,
-    };
+    match &d.combine {
+        // DiversifyRetrieverBuilder.finalizeSourceBuilder (the embeddings
+        // are asked for by the caller)
+        Combine::Mmr { .. } => inner_keys.push(("track_scores", "true".to_string())),
+        // RescorerRetrieverBuilder.finalizeSourceBuilder: the rescorers
+        Combine::Rescore => {
+            let mut text = String::new();
+            write(d.rescore.expect("a rescorer's"), &mut text);
+            inner_keys.push(("rescore", text));
+        }
+    }
     Ok(Some(CompoundPlan {
-        name: DIVERSIFY,
+        name: d.name,
         inner_name,
         inner_keys,
         tail_query,
@@ -644,11 +865,17 @@ pub(crate) fn compound(body: &[u8]) -> Result<Option<CompoundPlan>, EsException>
         rank_window_size: d.rank_window_size,
         has_min_score,
         min_score: d.min_score,
-        field: d.field,
-        lambda: d.lambda.unwrap_or_default(),
-        size: d.size,
-        query_vector,
+        combine: d.combine,
     }))
+}
+
+/// The `rescore` value of a rescorer retriever at `node` (the body's
+/// `retriever`), which the search parses with the index's field types.
+pub(crate) fn rescore_section(node: &JNode) -> Option<&JNode> {
+    match parse(node, None) {
+        Ok(Retriever::Rescorer(r)) => Some(r.rescore),
+        _ => None,
+    }
 }
 
 fn body_retriever(body: &[u8]) -> Option<JNode> {
@@ -777,7 +1004,7 @@ fn extracted(retriever: &Retriever) -> Vec<(&'static str, String)> {
         }
         // a compound retriever is run before the source is rewritten
         // (crate::compound_retriever), never extracted
-        Retriever::Diversify(_) => unreachable!("a compound retriever is not extracted"),
+        Retriever::Diversify(_) | Retriever::Rescorer(_) => unreachable!("a compound retriever is not extracted"),
     }
     out
 }
@@ -800,7 +1027,7 @@ pub(crate) fn extract(body: &[u8]) -> Result<Option<Vec<u8>>, EsException> {
         return Ok(None);
     };
     let retriever = parse(node, None)?;
-    if let Retriever::Diversify(_) = retriever {
+    if let Retriever::Diversify(_) | Retriever::Rescorer(_) = retriever {
         return Err(EsException::internal("a compound retriever runs before the source is rewritten"));
     }
     let added = extracted(&retriever);
@@ -905,6 +1132,10 @@ mod tests {
             parse_error(r#"{"retriever":{"knn":{"field":"v","k":1}}}"#),
             "x_content_parse_exception: Failed to build [knn] after last required field arrived"
         );
-        assert_eq!(parse_error(r#"{"retriever":{"rescorer":{}}}"#), "feature_not_supported: the [rescorer] retriever is not supported yet");
+        assert_eq!(parse_error(r#"{"retriever":{"rescorer":{}}}"#), "parsing_exception: [1:27] Required [retriever, rescore]");
+        assert_eq!(
+            parse_error(r#"{"retriever":{"rescorer":{"x":1}}}"#),
+            "parsing_exception: [1:31] [1:27] [rescorer] unknown field [x]"
+        );
     }
 }

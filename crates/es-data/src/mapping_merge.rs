@@ -299,6 +299,16 @@ fn params(f: &FieldMapping) -> Vec<Param> {
         // SparseVectorFieldMapper.Builder: meta and index_options are
         // updateable
         LeafKind::SparseVector(_) => vec![store, Param::updateable("meta"), Param::updateable("index_options")],
+        // RankFeatureFieldMapper.Builder and RankFeaturesFieldMapper.Builder:
+        // positive_score_impact and null_value are not updateable
+        LeafKind::RankFeature(rf) => vec![
+            Param::flag("positive_score_impact", Equal, rf.positive_score_impact),
+            Param::nullable("null_value", rf.null_value.map(crate::java_fmt::java_float)),
+            Param::updateable("meta"),
+        ],
+        LeafKind::RankFeatures { positive_score_impact, .. } => {
+            vec![Param::flag("positive_score_impact", Equal, *positive_score_impact), Param::updateable("meta")]
+        }
         // CompletionFieldMapper.Builder: the search analyzer and the input
         // length are updateable
         LeafKind::Completion(c) => vec![

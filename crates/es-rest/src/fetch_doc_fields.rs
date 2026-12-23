@@ -480,8 +480,8 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         LeafKind::Ip { .. } => Display::Ip,
         LeafKind::Binary => Display::Binary,
         // FeatureField is never stored: no stored value reaches here
-        LeafKind::SparseVector(_) => {
-            return Err(EsException::internal(format!("the sparse_vector field [{}] stores no values", fm.full_path)))
+        LeafKind::SparseVector(_) | LeafKind::RankFeature(_) | LeafKind::RankFeatures { .. } => {
+            return Err(EsException::internal(format!("the {} field [{}] stores no values", fm.kind.type_name(), fm.full_path)))
         }
         LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) | LeafKind::Completion(_) => {
             return Err(EsException::not_supported(format!(
@@ -591,8 +591,12 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         return Ok(DocValue::Vector { field: fm.full_path.clone(), dv: (**dv).clone(), base64 });
     }
     // SparseVectorFieldType.fielddataBuilder
-    if matches!(fm.kind, LeafKind::SparseVector(_)) {
-        return Err(EsException::illegal_argument("[sparse_vector] fields do not support sorting, scripting or aggregating"));
+    // RankFeatureFieldType / RankFeaturesFieldType.fielddataBuilder
+    if matches!(fm.kind, LeafKind::SparseVector(_) | LeafKind::RankFeature(_) | LeafKind::RankFeatures { .. }) {
+        return Err(EsException::illegal_argument(format!(
+            "[{}] fields do not support sorting, scripting or aggregating",
+            fm.kind.type_name()
+        )));
     }
     // docValueFormat runs first: it checks the format
     let date_printer = match (&fm.kind, format) {

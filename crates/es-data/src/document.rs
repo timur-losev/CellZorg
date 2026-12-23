@@ -6,6 +6,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java (parseObject, parseObjectDynamic, parseArray and the
 //     withinLeafObject paths below subobjects false; shouldFlattenObject)
 //   server/src/main/java/org/elasticsearch/index/mapper/DotExpandingXContentParser.java (no expansion within leaf objects)
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/{RankFeatureFieldMapper,
+//     RankFeaturesFieldMapper}.java (parseCreateField, parse)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (parseCreateField: DOCS-only tokens without norms, _field_names)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (postParse,
@@ -3891,6 +3893,54 @@ fn parse_sparse_vector(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(
     Ok(())
 }
 
+/// RankFeaturesFieldMapper.parse: an object of features (no dots in
+/// their names), each a FeatureField of the field, inverted without a
+/// positive impact; a feature given twice in a document fails; a null is
+/// skipped.
+fn parse_rank_features(ctx: &mut Ctx, f: &FieldMapping, positive: bool, node: &Node) -> Result<(), (DocError, String)> {
+    let name = f.full_path.as_str();
+    let JVal::Obj(entries) = &node.val else {
+        return Err((
+            DocError::iae(format!(
+                "[rank_features] fields must be json objects, expected a START_OBJECT but got: {}",
+                node.val.token_name()
+            )),
+            node.location(),
+        ));
+    };
+    for (feature, value) in entries {
+        let at = |e: DocError| (e, value.location());
+        if feature.contains('.') {
+            return Err(at(DocError::iae(format!("[rank_features] fields do not support dots in feature names but found [{feature}]"))));
+        }
+        let weight = match &value.val {
+            JVal::Null => continue,
+            JVal::Num { raw, .. } => java_parse_float(raw).map_err(at)?,
+            JVal::Str(text) => java_parse_float(text).map_err(at)?,
+            _ => {
+                return Err(at(DocError::iae(format!(
+                    "[rank_features] fields take hashes that map a feature to a strictly positive float, but got unexpected token {}",
+                    value.val.token_name()
+                ))))
+            }
+        };
+        let seen = ctx.fields.iter().any(|d| {
+            d.name == name && matches!(&d.invert, Some((_, _, InvertValue::Feature { term, .. })) if term == feature.as_bytes())
+        });
+        if seen {
+            return Err(at(DocError::iae(format!(
+                "[rank_features] fields do not support indexing multiple values for the same rank feature [{name}.{feature}] in the same document"
+            ))));
+        }
+        let weight = if positive { weight } else { 1.0 / weight };
+        let freq = feature_freq(name, feature, weight).map_err(at)?;
+        let mut field = DocField::new(name);
+        field.invert = Some((IndexOptions::DocsAndFreqs, true, InvertValue::Feature { term: feature.as_bytes().to_vec(), freq }));
+        ctx.fields.push(field);
+    }
+    Ok(())
+}
+
 /// FeatureField.setFeatureValue's checks, then tokenStream's term
 /// frequency: the float's bits shifted right by 15.
 fn feature_freq(field: &str, feature: &str, value: f32) -> Result<u32, DocError> {
@@ -4128,6 +4178,10 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
         LeafKind::SparseVector(_) => {
             return parse_sparse_vector(ctx, f, node).map_err(|(cause, at)| failed_to_parse(&at, cause))
         }
+        // RankFeaturesFieldMapper.parse: likewise
+        LeafKind::RankFeatures { positive_score_impact, .. } => {
+            return parse_rank_features(ctx, f, *positive_score_impact, node).map_err(|(cause, at)| failed_to_parse(&at, cause))
+        }
         LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, at)| {
             match at {
                 Some(n) => node = n,
@@ -4158,7 +4212,8 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
             // float field read a decimal token as a float
             (
                 LeafKind::FloatingPoint { ty: FloatType::Float, .. }
-                | LeafKind::Range { ty: crate::range::RangeType::Float, .. },
+                | LeafKind::Range { ty: crate::range::RangeType::Float, .. }
+                | LeafKind::RankFeature(_),
                 JVal::Num { raw, is_int: false },
             ) => crate::java_fmt::java_float(raw.parse::<f32>().expect("a JSON number")),
             (_, v) => preview(v),
@@ -5198,6 +5253,47 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
         LeafKind::Flattened(fl) => parse_flattened(ctx, f, fl, node).map_err(|(cause, _)| cause)?,
         LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, _)| cause)?,
         LeafKind::SparseVector(_) => unreachable!("sparse_vector values are parsed by parse_sparse_vector"),
+        LeafKind::RankFeatures { .. } => unreachable!("rank_features values are parsed by parse_rank_features"),
+        // RankFeatureFieldMapper.parseCreateField: the float (the null
+        // value for a null, else nothing), one per document, inverted
+        // without a positive impact, as a feature of _feature named after
+        // the field
+        LeafKind::RankFeature(rf) => {
+            let value = match &node.val {
+                JVal::Null => match rf.null_value {
+                    Some(v) => v,
+                    None => return Ok(()),
+                },
+                JVal::Num { raw, .. } => java_parse_float(raw)?,
+                JVal::Str(text) => java_parse_float(text)?,
+                other => {
+                    let token = match other {
+                        JVal::Bool(true) => "VALUE_TRUE",
+                        JVal::Bool(false) => "VALUE_FALSE",
+                        v => v.token_name(),
+                    };
+                    return Err(DocError::new(
+                        "x_content_parse_exception",
+                        format!("[{}] Current token ({token}) not numeric, can not use numeric value accessors", node.location()),
+                    ));
+                }
+            };
+            let feature_field = crate::mapping::rank_feature::FEATURE_FIELD;
+            let seen = ctx.fields.iter().any(|d| {
+                d.name == feature_field
+                    && matches!(&d.invert, Some((_, _, InvertValue::Feature { term, .. })) if term == name.as_bytes())
+            });
+            if seen {
+                return Err(DocError::iae(format!(
+                    "[rank_feature] fields do not support indexing multiple values for the same field [{name}] in the same document"
+                )));
+            }
+            let value = if rf.positive_score_impact { value } else { 1.0 / value };
+            let freq = feature_freq(feature_field, name, value)?;
+            let mut field = DocField::new(feature_field);
+            field.invert = Some((IndexOptions::DocsAndFreqs, true, InvertValue::Feature { term: name.as_bytes().to_vec(), freq }));
+            ctx.fields.push(field);
+        }
         LeafKind::Keyword { ignore_above, null_value, norms, index_options, normalizer, .. } => {
             let value = match &node.val {
                 JVal::Null => null_value.clone(),

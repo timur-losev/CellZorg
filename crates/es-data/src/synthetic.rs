@@ -1350,6 +1350,9 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         // term vectors, else the value kept as ignored source
         LeafKind::SparseVector(_) if f.store => Ok(Support::Native(FieldLoader::SparseVector { leaf, full })),
         LeafKind::SparseVector(_) => Ok(Support::Fallback),
+        // FieldMapper.syntheticSourceSupport's default: the value kept as
+        // ignored source
+        LeafKind::RankFeature(_) | LeafKind::RankFeatures { .. } => Ok(Support::Fallback),
         // MatchOnlyTextFieldMapper.syntheticFieldLoaderFromDocValues, as
         // text's; without doc values its fallback copies are not written
         // here yet

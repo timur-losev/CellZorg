@@ -8,6 +8,7 @@
 //   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
 //   search/sort/{SortBuilder,FieldSortBuilder,ScoreSortBuilder,SortOrder,SortMode}.java
 //   search/sort/{SortFieldValidation,ShardDocSortField}.java
+//   search/rescore/RescorePhase.java (validateSortFields)
 //   search/searchafter/SearchAfterBuilder.java
 //   search/{MultiValueMode,DocValueFormat,SearchSortValues}.java
 //   index/fielddata/{IndexFieldData,IndexNumericFieldData}.java (missing values, reduced types)
@@ -1038,6 +1039,8 @@ enum Kind {
     Completion,
     /// SparseVectorFieldType.fielddataBuilder refuses
     SparseVector,
+    /// rank_feature or rank_features (the type name)
+    RankFeature(&'static str),
     SeqNo,
     Index,
     /// TimeSeriesIdFieldType (sorted doc values)
@@ -1066,6 +1069,8 @@ impl Kind {
             LeafKind::GeoPoint { .. } => Kind::GeoPoint,
             LeafKind::DenseVector(_) => Kind::DenseVector,
             LeafKind::SparseVector(_) => Kind::SparseVector,
+            LeafKind::RankFeature(_) => Kind::RankFeature("rank_feature"),
+            LeafKind::RankFeatures { .. } => Kind::RankFeature("rank_features"),
             LeafKind::Completion(_) => Kind::Completion,
             // RootFlattenedFieldType.fielddataBuilder with root doc values:
             // SortedSetOrdinalsIndexFieldData, as a keyword's
@@ -1094,7 +1099,7 @@ struct Resolved {
 /// anonymous form here.
 const OTHER_FIELD_TYPES: &[&str] = &[
     "scaled_float", "unsigned_long", "search_as_you_type", "token_count", "wildcard",
-    "constant_keyword", "version", "flattened", "completion", "rank_feature", "rank_features", "sparse_vector",
+    "constant_keyword", "version", "flattened", "completion", "sparse_vector",
     "semantic_text", "geo_shape", "point", "shape", "histogram", "exponential_histogram", "aggregate_metric_double",
     "counted_keyword", "integer_range", "long_range", "float_range", "double_range", "date_range", "ip_range",
     "percolator", "join", "murmur3", "annotated_text", "icu_collation_keyword", "alias", "rank_vectors", "patterned_text",
@@ -1125,6 +1130,8 @@ fn anonymous(ty: &str) -> Result<Resolved, EsException> {
         "geo_point" => (Kind::GeoPoint, true),
         "dense_vector" => (Kind::DenseVector, false),
         "sparse_vector" => (Kind::SparseVector, false),
+        "rank_feature" => (Kind::RankFeature("rank_feature"), false),
+        "rank_features" => (Kind::RankFeature("rank_features"), false),
         "object" | "nested" | "passthrough" => {
             return Err(EsException::illegal_argument(format!("Mapper for type [{ty}] must be a leaf field")))
         }
@@ -1303,7 +1310,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             return Err(EsException::illegal_argument(format!("Field [{name}] of type [dense_vector] doesn't support sort")))
         }
         Kind::Text { fielddata: false } if !resolved.doc_values => unreachable!("refused above"),
-        Kind::MatchOnlyText | Kind::Completion | Kind::SparseVector => unreachable!("refused above"),
+        Kind::MatchOnlyText | Kind::Completion | Kind::SparseVector | Kind::RankFeature(_) => unreachable!("refused above"),
         Kind::Keyword | Kind::Ip | Kind::Index | Kind::Tsid | Kind::RoutingHash | Kind::Id | Kind::Text { .. } => {
             let missing = match &f.missing {
                 Some(m) if !m.is_first() && !matches!(m, MissingParam::Text(s) if s == "_last") => Some(missing_text(m).into_bytes()),
@@ -1477,6 +1484,10 @@ fn check_fielddata(resolved: &Resolved, index: &str) -> Result<(), EsException> 
         }
         Kind::SparseVector => {
             return Err(EsException::illegal_argument("[sparse_vector] fields do not support sorting, scripting or aggregating"))
+        }
+        // RankFeatureFieldType / RankFeaturesFieldType.fielddataBuilder
+        Kind::RankFeature(ty) => {
+            return Err(EsException::illegal_argument(format!("[{ty}] fields do not support sorting, scripting or aggregating")))
         }
         Kind::DenseVector | Kind::Index | Kind::SeqNo => {}
         _ if !resolved.doc_values => return Err(no_doc_values()),
@@ -2011,6 +2022,18 @@ impl ShardSort {
 
     fn merge_fields(&self) -> Vec<MergeField> {
         self.fields.iter().map(|f| MergeField { ty: f.ty, reverse: f.reverse, missing_last: f.missing_last }).collect()
+    }
+
+    /// RescorePhase.validateSortFields: the score first (relevance order),
+    /// then nothing or `_shard_doc` ascending as the tiebreaker.
+    pub fn rescorable(&self) -> bool {
+        match self.fields.as_slice() {
+            [first, rest @ ..] if first.ty == SortType::Score && !first.reverse => match rest {
+                [] => true,
+                [second, ..] => matches!(second.source, Source::ShardDoc) && !second.reverse,
+            },
+            _ => false,
+        }
     }
 
     /// The position of the _score entry (SearchPhaseController.getHits:

@@ -7,6 +7,7 @@
 //   search/retriever/CompoundRetrieverBuilder.java (rewrite: the inner searches,
 //     getRankDocs, the failure with its suppressed exceptions)
 //   search/retriever/RankDocsRetrieverBuilder.java (extractToSearchSourceBuilder)
+//   search/retriever/RescorerRetrieverBuilder.java (combineInnerRetrieverResults)
 //   search/retriever/rankdoc/RankDocsQuery.java, index/query/RankDocsQueryBuilder.java
 //   search/retriever/{StandardRetrieverBuilder,KnnRetrieverBuilder}.java (topDocsQuery)
 //   search/diversification/DiversifyRetrieverBuilder.java (combineInnerRetrieverResults,
@@ -59,7 +60,7 @@ use crate::action::Node;
 use crate::http::Response;
 use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::rest::RestRequest;
-use crate::retriever::CompoundPlan;
+use crate::retriever::{Combine, CompoundPlan};
 use crate::search::ScrollPhase;
 use crate::search_params::SearchParams;
 
@@ -223,7 +224,11 @@ impl Node {
         }
         body.push('}');
         let mut params = crate::search_params::compound_search_params(body.into_bytes())?;
-        params.fetch_embeddings = Some(plan.field.clone());
+        let mmr_field = match &plan.combine {
+            Combine::Mmr { field, .. } => Some(field.clone()),
+            Combine::Rescore => None,
+        };
+        params.fetch_embeddings = mmr_field.clone();
         params.skip_inner_hits = true;
         let failed = |names: &[&str], e: EsException| {
             // ElasticsearchStatusException of the highest status, the
@@ -244,9 +249,16 @@ impl Node {
         let inner = self
             .run_search(req, true, None, params, Instant::now(), ScrollPhase::None)
             .map_err(|e| failed(&[plan.inner_name], e))?;
-        let hits = inner_hits(&inner.body, &plan.field)?;
+        let hits = inner_hits(&inner.body, mmr_field.as_deref())?;
         let inner_docs: Vec<RankDoc> = hits.iter().map(|h| h.doc).collect();
-        let docs = diversify(&hits, plan).map_err(|e| failed(&[plan.name], e))?;
+        let docs = match &plan.combine {
+            Combine::Mmr { field, lambda, size, query_vector } => {
+                diversify(&hits, field, *lambda, *size, query_vector.as_deref()).map_err(|e| failed(&[plan.name], e))?
+            }
+            // RescorerRetrieverBuilder.combineInnerRetrieverResults: each
+            // hit with its score, ranked as it comes
+            Combine::Rescore => inner_docs.clone(),
+        };
 
         // RankDocsRetrieverBuilder.extractToSearchSourceBuilder
         let has_aggs = fields.iter().any(|(k, _)| k == "aggs" || k == "aggregations");
@@ -313,7 +325,7 @@ impl Node {
 /// each hit's shard and doc from its last sort value (ShardDocSortField:
 /// the shard request index in the high 32 bits, the doc in the low), its
 /// score, and the values of the field fetched for it.
-fn inner_hits(body: &str, field: &str) -> Result<Vec<InnerHit>, EsException> {
+fn inner_hits(body: &str, field: Option<&str>) -> Result<Vec<InnerHit>, EsException> {
     let root = es_data::json::parse(body.as_bytes()).map_err(|e| EsException::internal(format!("{e:?}")))?;
     let get = |n: &JNode, key: &str| -> Option<JNode> {
         match &n.val {
@@ -338,7 +350,7 @@ fn inner_hits(body: &str, field: &str) -> Result<Vec<InnerHit>, EsException> {
             },
             _ => return Err(EsException::internal("a hit without sort values")),
         };
-        let values = get(hit, "fields").and_then(|f| get(&f, field)).and_then(|v| match v.val {
+        let values = field.and_then(|field| get(hit, "fields").and_then(|f| get(&f, field))).and_then(|v| match v.val {
             JVal::Arr(items) => Some(items),
             _ => None,
         });
@@ -383,20 +395,26 @@ fn max_inner_product(a: &[f32], b: &[f32]) -> Result<f32, EsException> {
 /// DiversifyRetrieverBuilder.combineInnerRetrieverResults with
 /// MMRResultDiversification.diversify: the picked hits, in the inner
 /// search's order.
-fn diversify(hits: &[InnerHit], plan: &CompoundPlan) -> Result<Vec<RankDoc>, EsException> {
+fn diversify(
+    hits: &[InnerHit],
+    field: &str,
+    lambda: f32,
+    size: i32,
+    query_vector: Option<&[f32]>,
+) -> Result<Vec<RankDoc>, EsException> {
     if hits.is_empty() {
         return Ok(Vec::new());
     }
     let mut vectors: Vec<Option<Vec<f32>>> = Vec::with_capacity(hits.len());
     for h in hits {
         vectors.push(match &h.values {
-            Some(values) if !values.is_empty() => hit_vector(values, &plan.field)?,
+            Some(values) if !values.is_empty() => hit_vector(values, field)?,
             _ => None,
         });
     }
     // getQuerySimilarityForDocs: 0 without a query vector
     let mut query_similarities = vec![0f32; hits.len()];
-    if let Some(query) = &plan.query_vector {
+    if let Some(query) = query_vector {
         for (i, v) in vectors.iter().enumerate() {
             if let Some(v) = v {
                 query_similarities[i] = max_inner_product(v, query)?;
@@ -413,8 +431,7 @@ fn diversify(hits: &[InnerHit], plan: &CompoundPlan) -> Result<Vec<RankDoc>, EsE
         };
     }
     let Some(first) = best else { return Ok(Vec::new()) };
-    let size = plan.size.max(0) as usize;
-    let lambda = plan.lambda;
+    let size = size.max(0) as usize;
     let mut selected = vec![first];
     let mut previous = first;
     let mut max_similarity = vec![f32::NEG_INFINITY; hits.len()];
@@ -477,43 +494,30 @@ mod tests {
         InnerHit { doc: RankDoc { shard_index: 0, doc: i, score: 1.0 }, values: Some(values) }
     }
 
-    fn plan(lambda: f32, size: i32, query_vector: Option<Vec<f32>>) -> CompoundPlan {
-        CompoundPlan {
-            name: "diversify",
-            inner_name: "knn",
-            inner_keys: Vec::new(),
-            tail_query: None,
-            tail_inner_docs: false,
-            rank_window_size: 10,
-            has_min_score: false,
-            min_score: None,
-            field: "v".into(),
-            lambda,
-            size,
-            query_vector,
-        }
+    fn mmr(hits: &[InnerHit], lambda: f32, size: i32, query_vector: Option<Vec<f32>>) -> Result<Vec<RankDoc>, EsException> {
+        diversify(hits, "v", lambda, size, query_vector.as_deref())
     }
 
     #[test]
     fn mmr_picks_the_least_similar_hits_and_keeps_their_order() {
         let hits = vec![hit(0, &[1.0, 0.0]), hit(1, &[0.99, 0.01]), hit(2, &[0.0, 1.0]), hit(3, &[0.5, 0.5])];
         // without a query vector, the first hit is picked first
-        let docs = diversify(&hits, &plan(0.3, 2, None)).unwrap();
+        let docs = mmr(&hits, 0.3, 2, None).unwrap();
         assert_eq!(docs.iter().map(|d| d.doc).collect::<Vec<_>>(), vec![0, 2]);
         // with one, the hit most similar to it
-        let docs = diversify(&hits, &plan(0.3, 1, Some(vec![0.0, 1.0]))).unwrap();
+        let docs = mmr(&hits, 0.3, 1, Some(vec![0.0, 1.0])).unwrap();
         assert_eq!(docs.iter().map(|d| d.doc).collect::<Vec<_>>(), vec![2]);
         // hits without a vector are left out
         let mut sparse = hits;
         sparse[0].values = None;
-        let docs = diversify(&sparse, &plan(0.5, 4, None)).unwrap();
+        let docs = mmr(&sparse, 0.5, 4, None).unwrap();
         assert!(docs.iter().all(|d| d.doc != 0));
     }
 
     #[test]
     fn mismatched_dimensions_fail_as_vector_util_does() {
         let hits = vec![hit(0, &[1.0, 0.0])];
-        let e = diversify(&hits, &plan(0.3, 1, Some(vec![1.0]))).unwrap_err();
+        let e = mmr(&hits, 0.3, 1, Some(vec![1.0])).unwrap_err();
         assert_eq!(e.reason, "vector dimensions differ: 2!=1");
     }
 
@@ -521,7 +525,7 @@ mod tests {
     fn hits_carry_their_shard_and_doc() {
         let v = (3i64 << 32) | 17;
         let body = format!(r#"{{"hits":{{"hits":[{{"_score":0.5,"sort":[0.5,{v}],"fields":{{"f":[1.0,2]}}}}]}}}}"#);
-        let hits = inner_hits(&body, "f").unwrap();
+        let hits = inner_hits(&body, Some("f")).unwrap();
         assert_eq!((hits[0].doc.shard_index, hits[0].doc.doc, hits[0].doc.score), (3, 17, 0.5));
         assert_eq!(hit_vector(hits[0].values.as_ref().unwrap(), "f").unwrap(), Some(vec![1.0, 2.0]));
     }

@@ -550,6 +550,23 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             c.write_params(&mut put);
             meta(e, &mut put);
         }
+        // RankFeatureFieldMapper.Builder: positive_score_impact (when other
+        // than true), null_value (when given), meta
+        LeafKind::RankFeature(rf) => {
+            if !rf.positive_score_impact {
+                put("positive_score_impact", false.into());
+            }
+            if let Some(n) = rf.null_value {
+                put("null_value", crate::mapping::float_param_value(n));
+            }
+            meta(e, &mut put);
+        }
+        LeafKind::RankFeatures { positive_score_impact, .. } => {
+            if !positive_score_impact {
+                put("positive_score_impact", false.into());
+            }
+            meta(e, &mut put);
+        }
         // FieldMapper.Builder.toXContent: the configured parameters in
         // getParameters order
         LeafKind::Flattened(fl) => {

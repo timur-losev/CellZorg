@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/{RankFeatureFieldMapper,
+//     RankFeaturesFieldMapper}.java (fielddataBuilder)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (fielddataBuilder)
 //   server/src/main/java/org/elasticsearch/index/IndexSortConfig.java (incl. IndexSortConfigDefaults.getSortDefault)
@@ -489,6 +491,13 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
             LeafKind::SparseVector(_) => {
                 return Err(EsException::illegal_argument(
                     "[sparse_vector] fields do not support sorting, scripting or aggregating".to_string(),
+                ))
+            }
+            // RankFeatureFieldType / RankFeaturesFieldType.fielddataBuilder
+            LeafKind::RankFeature(_) | LeafKind::RankFeatures { .. } => {
+                return Err(docvalues_not_found(
+                    field,
+                    format!("[{}] fields do not support sorting, scripting or aggregating", ft.kind.type_name()),
                 ))
             }
             LeafKind::Binary => {

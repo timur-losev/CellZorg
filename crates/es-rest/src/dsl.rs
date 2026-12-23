@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/{RankFeatureFieldMapper,
+//     RankFeaturesFieldMapper,RankFeatureMetaFieldMapper}.java (termQuery, existsQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (pass-through aliases resolved to their source field)
 //   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java (defaultFields,
 //     nowInMillis)
@@ -211,6 +213,10 @@ pub enum ExistsVia {
     FieldNames,
     /// RootFlattenedFieldType: a FieldExistsQuery of the keyed field
     FlattenedRoot,
+    /// RankFeatureFieldType: the term of the field's name in `_feature`
+    FeatureTerm,
+    /// RankFeaturesFieldType: an IllegalArgumentException
+    Refused,
 }
 
 /// A mapped field (an entry of MappingLookup's field types): its query
@@ -269,6 +275,8 @@ pub struct MappedField {
     /// a geo_point field that is a time_series index's position metric
     /// (its values source type is TimeSeriesValuesSourceType.POSITION)
     pub position_metric: bool,
+    /// a rank_feature field's positive_score_impact
+    pub positive_score_impact: bool,
 }
 
 /// The parameters of a dense_vector field a script reads its vectors by.
@@ -305,6 +313,7 @@ impl MappedField {
             match_only_text: false,
             dense_vector: None,
             position_metric: false,
+            positive_score_impact: true,
         }
     }
 }
@@ -313,7 +322,7 @@ impl MappedField {
 const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
-    "double_range", "date_range", "ip_range", "match_only_text", "sparse_vector",
+    "double_range", "date_range", "ip_range", "match_only_text", "sparse_vector", "rank_feature", "rank_features",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -704,6 +713,16 @@ impl FieldTypes<'_> {
             ExistsVia::FlattenedRoot => {
                 Query::FieldExists { field: format!("{field}{}", crate::flattened_query::KEYED_FIELD_SUFFIX) }
             }
+            ExistsVia::FeatureTerm => Query::Term {
+                field: es_data::mapping::rank_feature::FEATURE_FIELD.into(),
+                term: field.as_bytes().to_vec(),
+            },
+            ExistsVia::Refused => {
+                return Err(to_query_failure(err(
+                    "illegal_argument_exception",
+                    format!("[{}] fields do not support [exists] queries", mapped.type_name),
+                )))
+            }
         })
     }
 }
@@ -732,6 +751,8 @@ fn metadata_exists(field: &str, routing_doc_values: bool) -> Result<Query, DslEr
         // indexed without norms or doc values (_field_names)
         "_routing" if routing_doc_values => Ok(Query::FieldExists { field: field.into() }),
         "_routing" => Ok(Query::Term { field: "_field_names".into(), term: b"_routing".to_vec() }),
+        // RankFeatureMetaFieldType.existsQuery
+        "_feature" => Err(to_query_failure(err("unsupported_operation_exception", "Cannot run exists query on [_feature]"))),
         other => Err(unsupported(format!("[exists] on the metadata field [{other}] is not supported yet"))),
     }
 }
@@ -833,6 +854,12 @@ fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
     if ty == "completion" || ty == "sparse_vector" {
         return ExistsVia::FieldNames;
     }
+    if ty == "rank_feature" {
+        return ExistsVia::FeatureTerm;
+    }
+    if ty == "rank_features" {
+        return ExistsVia::Refused;
+    }
     let doc_values = flag("doc_values", !matches!(ty, "text" | "binary" | "match_only_text"));
     let indexed = ty != "binary" && flag("index", true);
     let norms = match ty {
@@ -877,6 +904,9 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
     fields.aliases = mapping.passthrough_aliases().into_iter().map(|(alias, f)| (alias, f.full_path.clone())).collect();
     for (path, f) in fields.iter_mut() {
         if let Some(m) = mapping.lookup(path).filter(|m| m.full_path == *path) {
+            if let es_data::mapping::LeafKind::RankFeature(rf) = &m.kind {
+                f.positive_score_impact = rf.positive_score_impact;
+            }
             if let es_data::mapping::LeafKind::DenseVector(dv) = &m.kind {
                 f.dense_vector =
                     Some(DenseVectorInfo { element: dv.element_type, dims: dv.dims, similarity: dv.similarity, indexed: m.index });
@@ -1771,6 +1801,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         "function_score" => crate::function_score::parse(body, types, cx),
         "script_score" => crate::script_score::parse(body, types, cx),
         "distance_feature" => crate::distance_feature::parse(body, types, cx),
+        "rank_feature" => crate::rank_feature_query::parse(body, types, cx),
         "geo_bounding_box" => crate::geo_query::parse_bounding_box(body, types, cx),
         "geo_distance" => crate::geo_query::parse_distance(body, types, cx),
         "dis_max" => parse_dis_max(body, types, cx),
@@ -1874,13 +1905,17 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 }
                 // SparseVectorFieldType: MappedFieldType.termsQuery over its
                 // termQuery (FeatureField.newLinearQuery of each feature)
-                FieldKind::Unsupported if types.mapped(field).is_some_and(|m| m.type_name == "sparse_vector") => {
+                FieldKind::Unsupported
+                    if types.mapped(field).is_some_and(|m| m.type_name == "sparse_vector" || m.type_name == "rank_features") =>
+                {
                     default_terms_query(arr, |v| {
                         core_codec_lucene::feature_field::new_linear_query(field, value_to_string(v)?.as_bytes(), 1.0)
                             .map_err(|m| to_query_failure(err("illegal_argument_exception", m)))
                     })?
                 }
                 FieldKind::Runtime(_) => crate::runtime_fields::terms_query(field, arr, types).map_err(to_query_failure)?,
+                // MappedFieldType.termsQuery over RankFeatureMetaFieldType.termQuery
+                FieldKind::Unsupported if field == es_data::mapping::rank_feature::FEATURE_FIELD => return Err(feature_meta_query()),
                 k => return Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
             };
             named(cx, "terms", name, Query::boosted(q, boost))
@@ -2699,6 +2734,8 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
         FieldKind::Unsupported if field == es_data::document::TSID_FIELD || field == es_data::document::TS_ROUTING_HASH_FIELD => {
             Err(err("query_shard_exception", format!("failed to create query: [{field}] is not searchable")))
         }
+        // RankFeatureMetaFieldType.termQuery
+        FieldKind::Unsupported if field == es_data::mapping::rank_feature::FEATURE_FIELD => Err(feature_meta_query()),
         // BinaryFieldType, AbstractGeometryFieldType and
         // DenseVectorFieldType.termQuery refuse every value
         FieldKind::Unsupported => match types.mapped(field).map(|m| m.type_name) {
@@ -2713,11 +2750,25 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             ))),
             // SparseVectorFieldType.termQuery: FeatureField.newLinearQuery
             // of the feature with the weight 1
-            Some("sparse_vector") => core_codec_lucene::feature_field::new_linear_query(field, value_to_string(value)?.as_bytes(), 1.0)
-                .map_err(|m| to_query_failure(err("illegal_argument_exception", m))),
+            // RankFeaturesFieldType.termQuery likewise
+            Some("sparse_vector" | "rank_features") => {
+                core_codec_lucene::feature_field::new_linear_query(field, value_to_string(value)?.as_bytes(), 1.0)
+                    .map_err(|m| to_query_failure(err("illegal_argument_exception", m)))
+            }
+            // RankFeatureFieldType.termQuery
+            Some("rank_feature") => Err(to_query_failure(err(
+                "illegal_argument_exception",
+                "Queries on [rank_feature] fields are not supported",
+            ))),
             _ => Err(unsupported(format!("term query on field [{field}] of this type is not supported yet"))),
         },
     }
+}
+
+/// RankFeatureMetaFieldType.termQuery's refusal, wrapped by
+/// SearchExecutionContext.toQuery.
+fn feature_meta_query() -> DslError {
+    to_query_failure(err("unsupported_operation_exception", "The [_feature] field may not be queried directly"))
 }
 
 /// DateFieldType.termQuery -> rangeQuery(v, v, true, true): [parse(v),
@@ -3026,7 +3077,7 @@ fn no_range_queries(field: &str, types: &FieldTypes) -> Option<DslError> {
     let ty = types
         .mapped(field)
         .map(|m| m.type_name)
-        .filter(|t| matches!(*t, "binary" | "geo_point" | "dense_vector" | "sparse_vector"))?;
+        .filter(|t| matches!(*t, "binary" | "geo_point" | "dense_vector" | "sparse_vector" | "rank_feature" | "rank_features"))?;
     Some(err("illegal_argument_exception", format!("Field [{field}] of type [{ty}] does not support range queries")))
 }
 

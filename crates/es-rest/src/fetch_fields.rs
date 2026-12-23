@@ -9,6 +9,8 @@
 //     (valueFetcher: SourceValueFetcher.toString)
 //   index/mapper/{FieldTypeLookup,PassThroughFieldSource}.java (the pass-through aliases)
 //   search/fetch/subphase/{FetchFieldsPhase,FieldFetcher,FieldAndFormat,UnmappedFieldFetcher}.java
+// and modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/
+//   {RankFeatureFieldMapper,RankFeaturesFieldMapper,RankFeatureMetaFieldMapper}.java (valueFetcher)
 //   index/mapper/NestedValueFetcher.java, search/NestedUtils.java (partitionByChildren),
 //   index/mapper/NestedLookup.java (getImmediateChildMappers)
 //   search/builder/SearchSourceBuilder.java (the `fields` key)
@@ -601,7 +603,7 @@ fn metadata_fetcher(field: &str, format: Option<&str>, index: &str) -> Result<Va
             None => Ok(ValueFetcher::Tsid),
         },
         "_ts_routing_hash" => Ok(ValueFetcher::RoutingHash),
-        "_source" | "_seq_no" | "_field_names" | "_nested_path" => {
+        "_source" | "_seq_no" | "_field_names" | "_nested_path" | "_feature" => {
             Err(fetch_error(field, None, format!("Cannot fetch values for internal field [{field}].")))
         }
         _ => Err(EsException::not_supported(format!(
@@ -637,9 +639,16 @@ fn value_fetcher(
             source(None, SourceParse::ToString)
         }
         // SparseVectorFieldType.valueFetcher: SourceValueFetcher.identity
-        LeafKind::Binary | LeafKind::SparseVector(_) => {
+        LeafKind::Binary | LeafKind::SparseVector(_) | LeafKind::RankFeatures { .. } => {
             no_format(false)?;
             source(None, SourceParse::Identity)
+        }
+        // RankFeatureFieldType.valueFetcher: the source values as floats
+        // (objectToFloat), the null value for a null
+        LeafKind::RankFeature(rf) => {
+            no_format(true)?;
+            let nv = rf.null_value.map(|n| Value::Double(f64::from(n)));
+            source(nv, SourceParse::Floating(FloatType::Float))
         }
         LeafKind::Keyword { ignore_above, null_value, normalizer, .. } => {
             no_format(true)?;

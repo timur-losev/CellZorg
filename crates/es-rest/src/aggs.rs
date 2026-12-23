@@ -1190,10 +1190,11 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     if let Some(m) = types.mapped(&spec.field) {
         // SparseVectorFieldType.fielddataBuilder, which ValuesSourceConfig
         // asks for
-        if m.type_name == "sparse_vector" {
+        // (and RankFeatureFieldType's, RankFeaturesFieldType's)
+        if matches!(m.type_name, "sparse_vector" | "rank_feature" | "rank_features") {
             return Err(DslError {
                 kind: "illegal_argument_exception",
-                reason: "[sparse_vector] fields do not support sorting, scripting or aggregating".to_string(),
+                reason: format!("[{}] fields do not support sorting, scripting or aggregating", m.type_name),
                 to_query_cause: None,
                 caused_by: Vec::new(),
                 exception: None,

@@ -99,6 +99,7 @@ pub mod completion;
 pub mod dense_vector;
 pub mod dynamic_template;
 pub mod runtime;
+pub mod rank_feature;
 pub mod sparse_vector;
 
 pub const MAX_TERM_LENGTH: usize = 32766;
@@ -284,6 +285,12 @@ pub enum LeafKind {
     /// SparseVectorFieldMapper: each feature a FeatureField (its weight in
     /// the term frequency), with a term vector when stored
     SparseVector(Box<sparse_vector::SparseVector>),
+    /// RankFeatureFieldMapper (mapper-extras): each value a FeatureField
+    /// of the `_feature` field named after the field
+    RankFeature(Box<rank_feature::RankFeature>),
+    /// RankFeaturesFieldMapper (mapper-extras): each key of the object a
+    /// FeatureField of the field; `positive_given`: as given
+    RankFeatures { positive_score_impact: bool, positive_given: Option<bool> },
     /// CompletionFieldMapper: each input analyzed into one concatenated
     /// term whose payload holds the input and its weight
     Completion(Box<completion::Completion>),
@@ -394,6 +401,8 @@ impl LeafKind {
             LeafKind::Range { ty, .. } => ty.name(),
             LeafKind::DenseVector(_) => "dense_vector",
             LeafKind::SparseVector(_) => "sparse_vector",
+            LeafKind::RankFeature(_) => rank_feature::RANK_FEATURE,
+            LeafKind::RankFeatures { .. } => rank_feature::RANK_FEATURES,
             LeafKind::Completion(_) => "completion",
             LeafKind::Flattened(_) => "flattened",
         }
@@ -3492,6 +3501,11 @@ pub(crate) fn template_mapper(
     Ok(mapper.expect("an unsupported type is a pending failure"))
 }
 
+/// A float parameter as XContentBuilder writes a Float.
+pub fn float_param_value(f: f32) -> Value {
+    dense_vector::float_value(f)
+}
+
 /// The field types this port maps.
 const SUPPORTED_LEAF_TYPES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
@@ -3508,7 +3522,9 @@ const COLUMNAR_LEAF_TYPES: &[&str] =
 /// columns (payloads, failure columns) are not written here yet.
 fn columnar_type_gate(full: &str, ty: &str, pending: &mut Pending) {
     if let Some(c) = pending.columnar {
-        if !COLUMNAR_LEAF_TYPES.contains(&ty) && (SUPPORTED_LEAF_TYPES.contains(&ty) || matches!(ty, "dense_vector" | "sparse_vector" | "completion")) {
+        if !COLUMNAR_LEAF_TYPES.contains(&ty)
+            && (SUPPORTED_LEAF_TYPES.contains(&ty) || matches!(ty, "dense_vector" | "sparse_vector" | "completion" | "rank_feature" | "rank_features"))
+        {
             pending.unsupported(format!("field type [{ty}] on field [{full}] in a [{}] index is not supported yet", c.mode_name));
         }
     }
@@ -3552,6 +3568,9 @@ fn parse_mapper(
     }
     if ty == "sparse_vector" {
         return sparse_vector::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
+    }
+    if ty == rank_feature::RANK_FEATURE || ty == rank_feature::RANK_FEATURES {
+        return rank_feature::parse(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
     }
     if SUPPORTED_LEAF_TYPES.contains(&ty) {
         return parse_leaf(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
@@ -4691,6 +4710,9 @@ fn parse_multi_fields(
         if ty == "sparse_vector" {
             return Err(sparse_vector::not_in_multi_fields(sub));
         }
+        if ty == rank_feature::RANK_FEATURES {
+            return Err(rank_feature::not_in_multi_fields(sub));
+        }
         let sub_full = format!("{full}.{sub}");
         if let Some(c) = pending.columnar.filter(|_| ty != "keyword") {
             // the columns of other multi-field types are not written here yet
@@ -4698,6 +4720,8 @@ fn parse_multi_fields(
         }
         if ty == "completion" {
             out.push(completion::parse(&sub_full, sub, def, true, pending)?);
+        } else if ty == rank_feature::RANK_FEATURE {
+            out.push(rank_feature::parse(&sub_full, sub, &ty, def, true, pending)?);
         } else if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {
             out.push(parse_leaf(&sub_full, sub, &ty, def, true, pending)?);
         } else {
