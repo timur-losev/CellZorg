@@ -321,6 +321,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | HNSW graphs of every format (0b2ed0f) | 2357 (90.8%): no regressions, 9 new passes (search.vectors/180_update_dense_vector_type: indexing, flushing and merging across index type updates; search.vectors/220_dense_vector_node_index_stats: dense_vector off_heap sizes of every format) |
 | 2026-12-23 | HNSW graphs in merges (9ef3e7d) | 2357 (90.8%): no regressions, no new passes (merged segments of float, byte and bit vectors now carry their HNSW graph; the YAML suites read results, not graphs) |
 | 2026-12-23 | HNSW graphs in merges of quantized and bfloat16 vectors (c1f5da7) | 2357 (90.8%): no regressions, no new passes (merged int8, int4, bbq and bfloat16 segments now carry their HNSW graph) |
+| 2026-12-23 | sorted vector merges, nested graph searches (6520ec8) | 2357 (90.8%): no regressions, no new passes (index-sorted merges of vector fields and graph walks over nested vectors; the YAML suites search small nested indices exhaustively) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
