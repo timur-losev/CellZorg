@@ -277,9 +277,10 @@ enum ValueFetcher {
     /// NestedValueFetcher: the fields of a nested object's scope, read
     /// from each of its objects in the source
     Nested { path: String, fetcher: Box<FieldFetcher> },
-    /// DocValueFetcher with DocValueFormat.RAW over a mapped field's doc
-    /// values (TokenCountFieldType), read for the hit's own doc
-    DocValues { field: String },
+    /// DocValueFetcher over a mapped field's doc values
+    /// (TokenCountFieldType), read for the hit's own doc: DocValueFormat
+    /// .RAW, or the Decimal format of the requested pattern
+    DocValues { field: String, decimal: Option<&'static es_data::java_text::DecimalFormat> },
     /// AbstractGeometryFieldType's ArraySourceValueFetcher for geo_point:
     /// each source value read by the field's point parser, formatted
     GeoPoint { paths: Vec<String>, parser: GeoPointParser, format: GeoFormat },
@@ -742,14 +743,10 @@ fn value_fetcher(
         // TokenCountFieldType.valueFetcher: nothing without doc values,
         // else a DocValueFetcher in docValueFormat(format)
         LeafKind::TokenCount(_) if !fm.doc_values => ValueFetcher::Empty,
-        LeafKind::TokenCount(_) => match format {
-            None => ValueFetcher::DocValues { field: name.to_string() },
+        LeafKind::TokenCount(_) => ValueFetcher::DocValues {
+            field: name.to_string(),
             // DocValueFormat.Decimal: a java.text.DecimalFormat pattern
-            Some(_) => {
-                return Err(BuildError::NotSupported(format!(
-                    "the [format] option of [fields] on the token_count field [{name}] is not supported yet"
-                )))
-            }
+            decimal: format.map(decimal_format).transpose()?,
         },
         LeafKind::ScaledFloat(sf) => {
             no_format(true)?;
@@ -881,6 +878,15 @@ pub(crate) fn custom_date_formatter(format: &str, locale: Locale) -> Result<Date
     })
 }
 
+/// DocValueFormat.Decimal: the java.text.DecimalFormat of a numeric
+/// field's format (its constructor's IllegalArgumentException as is).
+pub(crate) fn decimal_format(format: &str) -> Result<&'static es_data::java_text::DecimalFormat, BuildError> {
+    es_data::java_text::interned(format).map_err(|e| match e {
+        es_data::java_text::PatternError::Illegal(m) => BuildError::Invalid(m),
+        es_data::java_text::PatternError::NotSupported(m) => BuildError::NotSupported(m),
+    })
+}
+
 /// A source value a fetcher could not take: ignored, or a parse this port
 /// does not run yet.
 enum Bad {
@@ -902,7 +908,7 @@ impl From<es_data::document::DocError> for Bad {
 fn doc_value_fields(contexts: &[(String, ValueFetcher)], out: &mut Vec<String>) {
     for (_, f) in contexts {
         match f {
-            ValueFetcher::DocValues { field } if !out.contains(field) => out.push(field.clone()),
+            ValueFetcher::DocValues { field, .. } if !out.contains(field) => out.push(field.clone()),
             ValueFetcher::Nested { fetcher, .. } => doc_value_fields(&fetcher.contexts, out),
             _ => {}
         }
@@ -912,8 +918,18 @@ fn doc_value_fields(contexts: &[(String, ValueFetcher)], out: &mut Vec<String>) 
 impl ValueFetcher {
     fn fetch_values(&self, source: &Value, hit: &HitData, ignored: &mut Vec<Value>) -> Result<Vec<Fetched>, EsException> {
         match self {
-            ValueFetcher::DocValues { field } => {
-                Ok(hit.doc_values.iter().find(|f| f.name == *field).map(|f| f.values.clone()).unwrap_or_default())
+            ValueFetcher::DocValues { field, decimal } => {
+                let values = hit.doc_values.iter().find(|f| f.name == *field).map(|f| f.values.clone()).unwrap_or_default();
+                Ok(match decimal {
+                    Some(f) => values
+                        .into_iter()
+                        .map(|v| match v {
+                            Fetched::Long(n) => Fetched::Str(f.format_long(n)),
+                            other => other,
+                        })
+                        .collect(),
+                    None => values,
+                })
             }
             ValueFetcher::Runtime { name, date } => {
                 use crate::runtime_fields::Emitted;

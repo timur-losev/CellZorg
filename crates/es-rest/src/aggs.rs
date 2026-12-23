@@ -27,7 +27,8 @@
 //     InternalExtendedStats}.java (weighted_avg: aggs/weighted_avg.rs)
 //   DocValueFormat.java
 //   aggregations/bucket/DocCountProvider.java
-//   aggregations/support/ValuesSourceConfig.java (resolve: the fielddata builder)
+//   aggregations/support/ValuesSourceConfig.java (resolve: the fielddata builder;
+//     resolveFormat), aggregations/support/CoreValuesSourceType.java (getFormatter)
 //   aggregations/support/ValuesSourceRegistry.java (getAggregator: an unsupported source)
 //   aggregations/metrics/ValueCountAggregator.java (the values of a bytes source)
 //   aggregations/metrics/MaxAggregator.java (findLeafMaxValue), aggregations/AggregatorBase.java
@@ -587,6 +588,8 @@ pub struct AggSpec {
     /// the `missing` value of a min, max, sum, avg, value_count, stats or
     /// extended_stats aggregation (ValuesSourceAggregationBuilder.missing)
     pub missing: Option<Value>,
+    /// the `format` of a metric aggregation (metric_format)
+    pub format: Option<String>,
 }
 
 /// A request's aggregations: AggregatorFactories.Builder's aggregation
@@ -640,7 +643,7 @@ pub fn parse_aggs(v: &Value) -> Result<AggRequest, DslError> {
 
 /// What a definition's type parsed to
 enum Typed {
-    Agg(AggKind, String, Option<Value>),
+    Agg(AggKind, String, Option<Value>, Option<String>),
     Pipe(pipeline::PipeSpec),
 }
 
@@ -697,7 +700,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
                         Typed::Pipe(pipeline::parse(name, ty, b)?)
                     } else {
                         let (kind, field) = parse_typed(name, ty, b)?;
-                        Typed::Agg(kind, field, metric_missing(name, ty, b)?)
+                        Typed::Agg(kind, field, metric_missing(name, ty, b)?, metric_format(ty, b)?)
                     };
                     typed = Some((ty, parsed));
                 }
@@ -706,8 +709,8 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
         let Some((ty, parsed)) = typed else {
             return Err(parsing(format!("Missing definition for aggregation [{name}]")));
         };
-        let (kind, field, missing) = match parsed {
-            Typed::Agg(kind, field, missing) => (kind, field, missing),
+        let (kind, field, missing, format) = match parsed {
+            Typed::Agg(kind, field, missing, format) => (kind, field, missing, format),
             Typed::Pipe(pipe) => {
                 // PipelineAggregationBuilder.subAggregations
                 if subs.is_some() {
@@ -731,7 +734,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
             });
         }
         let (subs, sub_pipes) = subs.unwrap_or_default();
-        out.push(AggSpec { name: name.clone(), field, kind, subs, pipes: sub_pipes, meta, missing });
+        out.push(AggSpec { name: name.clone(), field, kind, subs, pipes: sub_pipes, meta, missing, format });
     }
     Ok((out, pipes))
 }
@@ -743,6 +746,29 @@ fn metric_missing(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> R
         return Ok(None);
     }
     b.get("missing").map(|v| missing::parse(ty, name, v)).transpose()
+}
+
+/// The `format` of the metric aggregations that print their values
+/// (ValuesSourceAggregationBuilder.format and that of
+/// MultiValuesSourceAggregationBuilder: a string)
+fn metric_format(ty: &str, b: &serde_json::Map<String, Value>) -> Result<Option<String>, DslError> {
+    const FORMATTED: [&str; 11] = [
+        "min",
+        "max",
+        "sum",
+        "avg",
+        "value_count",
+        "stats",
+        "extended_stats",
+        percentiles::PERCENTILES,
+        percentiles::RANKS,
+        percentiles::MAD,
+        weighted_avg::NAME,
+    ];
+    if !FORMATTED.contains(&ty) {
+        return Ok(None);
+    }
+    b.get("format").map(|v| histogram::string_value(ty, "format", v).map(str::to_string)).transpose()
 }
 
 /// The builder of aggregation type `ty` from its body: its kind and field.
@@ -794,9 +820,9 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
             "value_type",
         ]
     } else if ty == "extended_stats" {
-        &["field", "sigma", "missing"]
+        &["field", "sigma", "missing", "format"]
     } else {
-        &["field", "missing"]
+        &["field", "missing", "format"]
     };
     for k in b.keys() {
         if !allowed.contains(&k.as_str()) {
@@ -966,6 +992,60 @@ pub enum Format {
     Boolean,
     /// DocValueFormat.DateTime: the field's formatter, at UTC
     Date(&'static DateFormatter),
+    /// DocValueFormat.Decimal: a java.text.DecimalFormat pattern
+    Decimal(&'static es_data::java_text::DecimalFormat),
+}
+
+/// DocValueFormat.Decimal of a requested pattern: its constructor's
+/// IllegalArgumentException as is.
+pub(crate) fn decimal_format(pattern: &str) -> Result<Format, DslError> {
+    es_data::java_text::interned(pattern).map(Format::Decimal).map_err(|e| match e {
+        es_data::java_text::PatternError::Illegal(reason) => {
+            DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new(), exception: None }
+        }
+        es_data::java_text::PatternError::NotSupported(m) => unsupported(m),
+    })
+}
+
+/// ValuesSourceConfig.resolveFormat of a metric's requested format: the
+/// field type's docValueFormat (a number's Decimal, a date's formatter of
+/// the pattern in the field's locale, the others refusing any format), or
+/// for an unmapped field the default values source type's (NUMERIC: a
+/// Decimal; value_count's KEYWORD: RAW, the pattern unread).
+/// MultiValuesSourceAggregationBuilder.resolveFormat: weighted_avg's
+/// NUMERIC default whatever its fields.
+fn resolve_format(spec: &AggSpec, types: &FieldTypes) -> Result<Option<Format>, DslError> {
+    let Some(pattern) = spec.format.as_deref() else { return Ok(None) };
+    if let AggKind::WeightedAvg(_) = spec.kind {
+        return decimal_format(pattern).map(Some);
+    }
+    Ok(Some(match types.kind(&spec.field) {
+        FieldKind::Unmapped if matches!(spec.kind, AggKind::ValueCount) => Format::Raw,
+        FieldKind::Unmapped | FieldKind::Number(_) => decimal_format(pattern)?,
+        FieldKind::Date(f, _) => Format::Date(es_data::date::mapped_formatter(pattern, f.locale()).map_err(|e| match e {
+            es_data::date::FormatError::Invalid(reason, _) => {
+                DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new(), exception: None }
+            }
+            es_data::date::FormatError::Unsupported(m) => unsupported(m),
+        })?),
+        FieldKind::Keyword | FieldKind::Ip | FieldKind::Boolean | FieldKind::Text => {
+            let type_name = types.mapped(&spec.field).map_or("keyword", |m| m.type_name);
+            return Err(DslError {
+                kind: "illegal_argument_exception",
+                reason: format!("Field [{}] of type [{type_name}] does not support custom formats", spec.field),
+                to_query_cause: None,
+                caused_by: Vec::new(),
+                exception: None,
+            });
+        }
+        other => {
+            return Err(unsupported(format!(
+                "[{}] a [format] on the field [{}] ({other:?}) is not supported yet",
+                spec.kind.name(),
+                spec.field
+            )))
+        }
+    }))
 }
 
 /// DocValueFormat.DateTime.format(long): the formatter's text, a value it
@@ -1081,7 +1161,7 @@ pub enum ShardAgg {
         sum_of_squares: f64,
     },
     /// InternalWeightedAvg: the sums of the weighted values and the weights
-    WeightedAvg { sum: f64, weight: f64 },
+    WeightedAvg { sum: f64, weight: f64, format: Format },
     /// InternalGeoBounds
     GeoBounds { top: f64, bottom: f64, pos_left: f64, pos_right: f64, neg_left: f64, neg_right: f64 },
     /// InternalGeoCentroid: the centroid (lat, lon) of `count` values
@@ -1276,6 +1356,8 @@ struct Resolved {
     ranges: Option<range::BuiltRanges>,
     /// an ip_range aggregation's encoded, sorted ranges
     ip_ranges: Option<Vec<ip_range::BinaryRange>>,
+    /// a metric's requested format, resolved (resolve_format)
+    format: Option<Format>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
@@ -1316,12 +1398,14 @@ fn resolve_all<'a>(
                     docs: Vec::new(),
                     ranges: None,
                     ip_ranges: None,
+                    format: None,
                 });
             }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
             // its fields
             if let AggKind::WeightedAvg(w) = &spec.kind {
                 let weighted = Some(weighted_avg::resolve(w, types, index)?);
+                let format = resolve_format(spec, types)?;
                 let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
                 return Ok(Resolved {
                     source: Source::Unmapped,
@@ -1334,6 +1418,7 @@ fn resolve_all<'a>(
                     docs: Vec::new(),
                     ranges: None,
                     ip_ranges: None,
+                    format,
                 });
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
@@ -1352,9 +1437,12 @@ fn resolve_all<'a>(
                     docs: Vec::new(),
                     ranges: None,
                     ip_ranges: None,
+                    format: None,
                 });
             }
             let source = resolve(spec, types, index)?;
+            // (resolve checked it at its place)
+            let format = resolve_format(spec, types)?;
             // ValuesSourceConfig.internalResolve: the user's value type
             // hint (checked here after the field's own refusals, which
             // ValuesSourceConfig makes before it when building the
@@ -1402,6 +1490,7 @@ fn resolve_all<'a>(
                 docs: Vec::new(),
                 ranges,
                 ip_ranges,
+                format,
             })
         })
         .collect()
@@ -1450,6 +1539,9 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             exception: None,
         });
     }
+    // ValuesSourceConfig.resolveFormat, once the field's data is built and
+    // before the registry's checks
+    resolve_format(spec, types)?;
     // the ordinal doc values of a keyword or ip field, _tsid and
     // _ts_routing_hash (CoreValuesSourceType.KEYWORD and IP), and a text
     // field's uninverted field data (KEYWORD), with the type name and the
@@ -1946,7 +2038,13 @@ fn collect_level(
             }
             AggKind::GeoGrid(_) => geogrid::collect(reader, matching, spec, r, types)?,
             AggKind::Composite(c) => composite::collect(reader, matching, spec, c, r, types)?,
-            AggKind::WeightedAvg(w) => weighted_avg::collect(reader, matching, w, r.weighted.as_ref().expect("resolved sources"))?,
+            AggKind::WeightedAvg(w) => weighted_avg::collect(
+                reader,
+                matching,
+                w,
+                r.weighted.as_ref().expect("resolved sources"),
+                r.format.unwrap_or(Format::Raw),
+            )?,
             AggKind::Cardinality(c) => cardinality::collect(reader, matching, spec, c, r, types)?,
             AggKind::Percentiles(p) => percentiles::collect(reader, matching, spec, p, r)?,
             AggKind::Filter(_) => single_bucket::collect_filter(reader, matching, spec, r, types)?,
@@ -2362,10 +2460,12 @@ fn collect_metric(
     // the `missing` value: the docs without a value read it instead
     // (the values source's replaceMissing)
     let missing = spec.missing.as_ref();
+    // the requested format, resolved, over the source's own
+    let requested = r.format;
     let (format, nanos, floating) = match source {
         Source::Unmapped if missing.is_none() => {
             return Ok(ShardAgg::Metric {
-                format: Format::Raw,
+                format: requested.unwrap_or(Format::Raw),
                 mapped: false,
                 count: 0,
                 min: f64::INFINITY,
@@ -2393,7 +2493,8 @@ fn collect_metric(
                     sum_of_squares: 0.0,
                 });
             }
-            let x = missing::number(v, Format::Raw)?.double;
+            let format = requested.unwrap_or(Format::Raw);
+            let x = missing::number(v, format)?.double;
             let (mut sum, mut sum_of_squares) = (Kahan::new(), Kahan::new());
             for _ in 0..docs {
                 sum.add(x);
@@ -2401,7 +2502,7 @@ fn collect_metric(
             }
             let (min, max) = if docs > 0 { (x, x) } else { (f64::INFINITY, f64::NEG_INFINITY) };
             return Ok(ShardAgg::Metric {
-                format: Format::Raw,
+                format,
                 mapped: true,
                 count: docs,
                 min,
@@ -2441,8 +2542,8 @@ fn collect_metric(
                 sum_of_squares: 0.0,
             });
         }
-        Source::Long { format, nanos } => (format, nanos, None),
-        Source::Double(t) => (Format::Raw, false, Some(t)),
+        Source::Long { format, nanos } => (requested.unwrap_or(format), nanos, None),
+        Source::Double(t) => (requested.unwrap_or(Format::Raw), false, Some(t)),
         // value_count of a geo_point field's values (resolve refuses the
         // other metrics)
         Source::GeoPoint => {
@@ -3046,6 +3147,21 @@ fn extended_stats(
     Ok(out)
 }
 
+/// A metric value's `*_as_string` JSON in its format (none for RAW and
+/// BOOLEAN): DocValueFormat.DateTime.format(double), the value cast to a
+/// long (null for Long.MIN_VALUE and Long.MAX_VALUE, where a saturated
+/// cast lands); DocValueFormat.Decimal.format(double).
+pub(crate) fn value_text(format: Format, x: f64) -> Result<Option<String>, DslError> {
+    Ok(match format {
+        Format::Date(f) => Some(match x as i64 {
+            i64::MIN | i64::MAX => "null".to_string(),
+            v => string(&date_value_string(f, v)?),
+        }),
+        Format::Decimal(f) => Some(string(&f.format_double(x))),
+        Format::Raw | Format::Boolean => None,
+    })
+}
+
 /// The metric reducers (Min, Max, Sum, InternalAvg, InternalValueCount,
 /// InternalStats) and their rendering.
 fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), DslError> {
@@ -3076,23 +3192,11 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         sum.add(s);
         sum_of_squares.add(sq);
     }
-    let date = match format {
-        Format::Date(f) => Some(f),
-        // (value_count, the only metric of a boolean source, prints no string)
-        Format::Raw | Format::Boolean => None,
-    };
     let avg = (count > 0).then(|| sum.value / count as f64);
     let some = |x: f64| x.is_finite().then_some(x);
-    // DocValueFormat.format(double): the value cast to a long
-    // DocValueFormat.DateTime.format(long): null for Long.MIN_VALUE and
-    // Long.MAX_VALUE, where a saturated cast lands
-    let as_string = |x: f64| -> Result<Option<String>, DslError> {
-        date.map(|f| match x as i64 {
-            i64::MIN | i64::MAX => Ok("null".to_string()),
-            v => date_value_string(f, v).map(|s| string(&s)),
-        })
-        .transpose()
-    };
+    // (value_count, the only metric of a boolean source, prints no string)
+    let formatted = matches!(format, Format::Date(_) | Format::Decimal(_));
+    let as_string = |x: f64| value_text(format, x);
     let prop = metric_prop(kind, count, min, max, sum.value, sum_of_squares.value);
     let json = match kind {
         AggKind::Min | AggKind::Max => {
@@ -3119,8 +3223,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
                 num_or_null(avg),
                 java_double(sum.value)
             );
-            if let (Some(_), true) = (date, count > 0) {
-                let text = |x: f64| as_string(x).map(|t| t.expect("a date format"));
+            if formatted && count > 0 {
+                let text = |x: f64| as_string(x).map(|t| t.expect("a formatted value"));
                 s.push_str(&format!(
                     r#","min_as_string":{},"max_as_string":{},"avg_as_string":{},"sum_as_string":{}"#,
                     text(min)?,
@@ -3350,8 +3454,20 @@ mod tests {
         ShardAgg::Terms { buckets: TermBuckets::Long(Format::Raw, plain(b)), other, shard_size }
     }
 
+    /// DocValueFormat.Decimal of a metric: its text, and the
+    /// IllegalArgumentException of a pattern the JDK refuses
+    #[test]
+    fn decimal_formats_print_metric_values() {
+        let f = decimal_format("0.0").unwrap();
+        assert_eq!(value_text(f, 2.25).unwrap().as_deref(), Some(r#""2.2""#));
+        assert_eq!(value_text(f, 1e20).unwrap().as_deref(), Some(r#""100000000000000000000.0""#));
+        assert_eq!(value_text(Format::Raw, 1.0).unwrap(), None);
+        let e = decimal_format("#.#.#").unwrap_err();
+        assert_eq!((e.kind, e.reason.as_str()), ("illegal_argument_exception", "Multiple decimal separators in pattern \"#.#.#\""));
+    }
+
     fn spec(name: &str, kind: AggKind) -> AggSpec {
-        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new(), pipes: Vec::new(), meta: None, missing: None }
+        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new(), pipes: Vec::new(), meta: None, missing: None, format: None }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0 server/src/main/java/org/elasticsearch/index/mapper/
 // Origin license: AGPL-3.0-only (elected from triple license)
-// Method: direct-port (json.rs, java_fmt.rs and java_time.rs are original)
+// Method: direct-port (json.rs, java_fmt.rs, java_text.rs and java_time.rs are original)
 //
 // Data layer: date parsing, mappings, and the document parser that turns
 // JSON documents into the Lucene fields of an Elasticsearch shard.
@@ -17,6 +17,7 @@ pub mod ignored_source;
 pub mod inet;
 pub mod java_codec;
 pub mod java_fmt;
+pub mod java_text;
 pub mod java_time;
 pub mod json;
 pub mod range;

@@ -76,7 +76,7 @@ fn source_type(source: Source) -> SourceType {
         Source::Bytes(KeyFormat::Ip) => SourceType::Ip,
         Source::Bytes(KeyFormat::Raw) => SourceType::Keyword,
         Source::Bytes(_) => SourceType::Other,
-        Source::Long { format: Format::Raw, .. } | Source::Double(_) => SourceType::Numeric,
+        Source::Long { format: Format::Raw | Format::Decimal(_), .. } | Source::Double(_) => SourceType::Numeric,
         Source::Long { format: Format::Date(_), .. } => SourceType::Date,
         Source::Long { format: Format::Boolean, .. } => SourceType::Boolean,
         Source::GeoPoint => SourceType::GeoPoint,

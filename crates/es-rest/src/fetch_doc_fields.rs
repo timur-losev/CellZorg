@@ -46,8 +46,10 @@
 // ones) or, with the `binary` format, base64 of the float elements in big
 // endian order or of the bytes.
 //
-// Not served, each an explicit error: a custom numeric `format` (a
-// java.text.DecimalFormat pattern), doc values of geo_point fields and
+// A numeric field's `format` is a java.text.DecimalFormat pattern
+// (DocValueFormat.Decimal, es_data::java_text): its values print as text.
+//
+// Not served, each an explicit error: doc values of geo_point fields and
 // of metadata fields other than _index, _seq_no,
 // _version, _ignored and a time_series index's _tsid and _ts_routing_hash,
 // stored geo_point values, and read-only indices served from a directory
@@ -68,6 +70,7 @@ use es_index::errors::EsException;
 use es_index::glob::{glob_match, is_match_all_pattern, is_simple_match_pattern};
 
 use crate::fetch_fields::{custom_date_formatter, mapped_fields, BuildError, DocumentField, FieldAndFormat, Fetched};
+use es_data::java_text::DecimalFormat;
 use crate::source_filter::FetchSourceContext;
 
 /// StoredFieldsContext._NONE_
@@ -219,13 +222,14 @@ enum DocValue {
     /// a text field's uninverted field data (PagedBytesIndexFieldData,
     /// through the shard's field data cache), as strings
     TextFieldData { field: String, filter: es_index::fielddata::FrequencyFilter },
-    /// SORTED_NUMERIC longs (RAW)
-    Long(String),
-    /// SORTED_NUMERIC sortable floats and doubles (RAW, as a double)
-    Floating(String, FloatType),
+    /// SORTED_NUMERIC longs (RAW, or DocValueFormat.Decimal.format(long))
+    Long(String, Option<&'static DecimalFormat>),
+    /// SORTED_NUMERIC sortable floats and doubles (RAW, as a double, or
+    /// DocValueFormat.Decimal.format(double))
+    Floating(String, FloatType, Option<&'static DecimalFormat>),
     /// ScaledFloatLeafFieldData.getDoubleValues: each scaled long times
-    /// the inverse of the scaling factor (RAW, as a double)
-    Scaled(String, f64),
+    /// the inverse of the scaling factor (RAW, as a double, or formatted)
+    Scaled(String, f64, Option<&'static DecimalFormat>),
     Boolean(String),
     /// a date: its values in the field's resolution
     /// (NanoSecondFieldData.getFormattedValues: withNanosecondResolution)
@@ -403,9 +407,9 @@ impl DocFieldsPlan {
                     DocValue::Flattened { root, layout, key } => LeafColumn::Terms(
                         crate::flattened_query::ordinals(seg, root, *layout, key.as_deref()).map_err(internal)?,
                     ),
-                    DocValue::Long(field)
-                    | DocValue::Floating(field, _)
-                    | DocValue::Scaled(field, _)
+                    DocValue::Long(field, _)
+                    | DocValue::Floating(field, ..)
+                    | DocValue::Scaled(field, ..)
                     | DocValue::Boolean(field)
                     | DocValue::Date { field, .. } => {
                         LeafColumn::Numeric(seg.numeric_dv_by_doc(field).map_err(internal)?)
@@ -585,7 +589,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
             "_seq_no" | "_version" if format.is_some() => Err(EsException::not_supported(format!(
                 "the [format] option of [docvalue_fields] on the field [{name}] is not supported yet"
             ))),
-            "_seq_no" | "_version" => Ok(DocValue::Long(name.to_string())),
+            "_seq_no" | "_version" => Ok(DocValue::Long(name.to_string(), None)),
             "_ignored" if format.is_some() => Err(no_custom_format("_ignored")),
             "_ignored" => Ok(DocValue::Terms { field: name.to_string(), ip: false }),
             other => Err(EsException::not_supported(format!(
@@ -625,6 +629,7 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         )));
     }
     // docValueFormat runs first: it checks the format
+    let mut decimal = None;
     let date_printer = match (&fm.kind, format) {
         (LeafKind::Date { formatter, .. }, None) => Some((*formatter).clone()),
         (LeafKind::Date { locale, .. }, Some(custom)) => Some(custom_date_formatter(custom, *locale).map_err(|e| match e {
@@ -640,14 +645,17 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
                 BuildError::NotSupported(m) => EsException::not_supported(m),
             })?)
         }
+        // NumberFieldType / TokenCountFieldType / ScaledFloatFieldType
+        // .docValueFormat: DocValueFormat.Decimal, a DecimalFormat pattern
         (
             LeafKind::Number { .. } | LeafKind::TokenCount(_) | LeafKind::FloatingPoint { .. } | LeafKind::ScaledFloat(_),
-            Some(_),
+            Some(pattern),
         ) => {
-            // DocValueFormat.Decimal: a java.text.DecimalFormat pattern
-            return Err(EsException::not_supported(format!(
-                "the [format] option of [docvalue_fields] on the numeric field [{name}] is not supported yet"
-            )));
+            decimal = Some(crate::fetch_fields::decimal_format(pattern).map_err(|e| match e {
+                BuildError::Invalid(m) => EsException::illegal_argument(m),
+                BuildError::NotSupported(m) => EsException::not_supported(m),
+            })?);
+            None
         }
         // BinaryFieldType.docValueFormat: DocValueFormat.BINARY, whatever the format
         (LeafKind::Binary, _) => None,
@@ -698,9 +706,9 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         LeafKind::Ip { .. } if fm.binary_ip().is_some() => DocValue::Columnar { field, split: crate::dsl::ip_split(), ip: true },
         LeafKind::Keyword { .. } => DocValue::Terms { field, ip: false },
         LeafKind::Ip { .. } => DocValue::Terms { field, ip: true },
-        LeafKind::Number { .. } | LeafKind::TokenCount(_) => DocValue::Long(field),
-        LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty),
-        LeafKind::ScaledFloat(sf) => DocValue::Scaled(field, sf.scaling_factor),
+        LeafKind::Number { .. } | LeafKind::TokenCount(_) => DocValue::Long(field, decimal),
+        LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty, decimal),
+        LeafKind::ScaledFloat(sf) => DocValue::Scaled(field, sf.scaling_factor, decimal),
         LeafKind::Boolean { .. } => DocValue::Boolean(field),
         LeafKind::Date { resolution, .. } => {
             DocValue::Date { field, printer: date_printer.expect("a date printer"), resolution: *resolution }
@@ -771,20 +779,34 @@ impl DocValue {
             (_, LeafColumn::Numeric(Some(values))) => {
                 let values = &values[doc];
                 match self {
-                    DocValue::Long(_) => values.iter().map(|&v| Fetched::Long(v)).collect(),
-                    DocValue::Floating(_, ty) => values
+                    DocValue::Long(_, None) => values.iter().map(|&v| Fetched::Long(v)).collect(),
+                    DocValue::Long(_, Some(f)) => values.iter().map(|&v| Fetched::Str(f.format_long(v))).collect(),
+                    DocValue::Floating(_, ty, decimal) => values
                         .iter()
                         .map(|&v| {
-                            Fetched::Double(match ty {
+                            let v = match ty {
                                 FloatType::Double => sortable_long_to_double(v),
                                 FloatType::Float => sortable_int_to_float(v as i32) as f64,
                                 FloatType::HalfFloat => sortable_short_to_half_float(v as i16) as f64,
-                            })
+                            };
+                            match decimal {
+                                Some(f) => Fetched::Str(f.format_double(v)),
+                                None => Fetched::Double(v),
+                            }
                         })
                         .collect(),
-                    DocValue::Scaled(_, factor) => {
+                    DocValue::Scaled(_, factor, decimal) => {
                         let inverse = 1.0 / factor;
-                        values.iter().map(|&v| Fetched::Double(v as f64 * inverse)).collect()
+                        values
+                            .iter()
+                            .map(|&v| {
+                                let v = v as f64 * inverse;
+                                match decimal {
+                                    Some(f) => Fetched::Str(f.format_double(v)),
+                                    None => Fetched::Double(v),
+                                }
+                            })
+                            .collect()
                     }
                     DocValue::Boolean(_) => values.iter().map(|&v| Fetched::Bool(v != 0)).collect(),
                     // DocValueFormat.DateTime.format: Long.MIN_VALUE and

@@ -12,22 +12,23 @@
 //   support/MultiValuesSource.java (NumericMultiValuesSource: getField,
 //     areValuesSourcesEmpty)
 //   support/MultiValuesSourceAggregationBuilder.java (doBuild: each field
-//     through ValuesSourceConfig.resolveUnregistered)
+//     through ValuesSourceConfig.resolveUnregistered; resolveFormat)
 //   support/CoreValuesSourceType.java (NUMERIC.replaceMissing)
 //   (from the repository root) server/src/main/java/org/elasticsearch/index/mapper/UnsearchableFieldType.java (fielddataBuilder)
 //
 // The weighted_avg aggregation: the sum of each value times its doc's
 // single weight over the sum of the weights. A source names a field, with
-// an optional `missing`; scripts, formats and value type hints are
-// explicit errors, as are non-numeric fields (Elasticsearch would fail to
-// cast their values source).
+// an optional `missing`; scripts and value type hints are explicit
+// errors, as are non-numeric fields (Elasticsearch would fail to cast
+// their values source). A `format` is a DecimalFormat pattern
+// (MultiValuesSourceAggregationBuilder.resolveFormat).
 
 use serde_json::{Map, Value};
 
 use core_codec_lucene::reader::IndexReader;
 use es_data::java_fmt::{java_parse_double, JavaNumberError};
 
-use super::{decode_floating, field_failure, histogram, internal, nanos_to_millis, token_name, unsupported, Kahan, ShardAgg};
+use super::{decode_floating, field_failure, histogram, internal, nanos_to_millis, token_name, unsupported, Format, Kahan, ShardAgg};
 use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 
 pub const NAME: &str = "weighted_avg";
@@ -93,7 +94,9 @@ pub fn parse(b: &Map<String, Value>) -> Result<WeightedAvgSpec, DslError> {
                     spec.weight = Some(config);
                 }
             }
-            "format" | "value_type" => {
+            // (aggs::metric_format reads it)
+            "format" => {}
+            "value_type" => {
                 return Err(unsupported(format!("[{NAME}] option [{k}] is not supported yet")));
             }
             _ => {
@@ -294,6 +297,7 @@ pub fn collect(
     matching: &[Vec<i32>],
     spec: &WeightedAvgSpec,
     sources: &Sources,
+    format: Format,
 ) -> Result<ShardAgg, DslError> {
     let (mut sum, mut weights) = (Kahan::new(), Kahan::new());
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
@@ -323,23 +327,35 @@ pub fn collect(
             }
         }
     }
-    Ok(ShardAgg::WeightedAvg { sum: sum.value, weight: weights.value })
+    Ok(ShardAgg::WeightedAvg { sum: sum.value, weight: weights.value, format })
 }
 
-/// InternalWeightedAvg's reducer and doXContentBody (the RAW format: no
-/// value_as_string), with value(): the sums' quotient.
+/// InternalWeightedAvg's reducer and doXContentBody (value_as_string in
+/// a format other than RAW), with value(): the sums' quotient.
 pub fn reduce(aggs: &[&ShardAgg]) -> (String, f64) {
     let (mut sum, mut weight) = (Kahan::new(), Kahan::new());
+    let mut format = Format::Raw;
     for a in aggs {
-        let ShardAgg::WeightedAvg { sum: s, weight: w } = a else {
+        let ShardAgg::WeightedAvg { sum: s, weight: w, format: f } = a else {
             unreachable!("a weighted_avg's shard results are weighted averages")
         };
         weight.add(*w);
         sum.add(*s);
+        format = *f;
     }
     let value = sum.value / weight.value;
     if weight.value != 0.0 {
-        (format!(r#"{{"value":{}}}"#, crate::sort::json_double(value)), value)
+        match format {
+            Format::Decimal(f) => (
+                format!(
+                    r#"{{"value":{},"value_as_string":{}}}"#,
+                    crate::sort::json_double(value),
+                    crate::json::string(&f.format_double(value))
+                ),
+                value,
+            ),
+            _ => (format!(r#"{{"value":{}}}"#, crate::sort::json_double(value)), value),
+        }
     } else {
         (r#"{"value":null}"#.to_string(), value)
     }
@@ -377,9 +393,12 @@ mod tests {
     #[test]
     fn reduces_the_compensated_sums() {
         // the shards' sums of value times weight and of the weights
-        let shards = [ShardAgg::WeightedAvg { sum: 20.0 + 44.0, weight: 4.0 }, ShardAgg::WeightedAvg { sum: 20.0 + 28.0, weight: 2.0 }];
+        let shards = [
+            ShardAgg::WeightedAvg { sum: 20.0 + 44.0, weight: 4.0, format: Format::Raw },
+            ShardAgg::WeightedAvg { sum: 20.0 + 28.0, weight: 2.0, format: Format::Raw },
+        ];
         let refs: Vec<&ShardAgg> = shards.iter().collect();
         assert_eq!(reduce(&refs).0, r#"{"value":18.666666666666668}"#);
-        assert_eq!(reduce(&[&ShardAgg::WeightedAvg { sum: 0.0, weight: 0.0 }]).0, r#"{"value":null}"#);
+        assert_eq!(reduce(&[&ShardAgg::WeightedAvg { sum: 0.0, weight: 0.0, format: Format::Raw }]).0, r#"{"value":null}"#);
     }
 }

@@ -30,8 +30,9 @@
 // order), the shard result compresses it, and the reduction adds each
 // shard's centroids, in shard order, to a fresh digest of the same kind.
 // The `hdr` method (HdrHistogram's DoubleHistogram, a library outside the
-// Elasticsearch sources), `script`, `format` and `value_type` are explicit
-// errors, and so is `missing` on a date_nanos field. The `search.aggs.tdigest_execution_hint` cluster
+// Elasticsearch sources), `script` and `value_type` are explicit errors,
+// and so is `missing` on a date_nanos field. A `format` prints each value
+// (aggs::resolve_format). The `search.aggs.tdigest_execution_hint` cluster
 // setting is not registered, so the default hint is always `default`.
 
 use serde_json::{Map, Value};
@@ -205,7 +206,9 @@ pub fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<(Percentile
             "field" => field = Some(string_value(ty, k, v)?.to_string()),
             "keyed" => keyed = bool_value(ty, k, v)?,
             "missing" => missing = Some(super::missing::parse(ty, name, v)?),
-            "script" | "format" | "value_type" => {
+            // (aggs::metric_format reads it)
+            "format" => {}
+            "script" | "value_type" => {
                 return Err(unsupported(format!("[{ty}] option [{k}] is not supported yet")))
             }
             f if f == keys_field => {
@@ -323,7 +326,9 @@ fn parse_mad(name: &str, b: &Map<String, Value>) -> Result<(PercentilesSpec, Str
                 hint = parse_hint(text).map_err(|e| setter_failure(MAD, k, e.reason))?;
             }
             "missing" => missing = Some(super::missing::parse(MAD, name, v)?),
-            "script" | "format" | "value_type" => {
+            // (aggs::metric_format reads it)
+            "format" => {}
+            "script" | "value_type" => {
                 return Err(unsupported(format!("[{MAD}] option [{k}] is not supported yet")))
             }
             _ => {
@@ -348,10 +353,12 @@ fn parse_mad(name: &str, b: &Map<String, Value>) -> Result<(PercentilesSpec, Str
 /// empty NUMERIC source, the value parsed by RAW.
 pub fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpec, p: &PercentilesSpec, r: &Resolved) -> Result<ShardAgg, DslError> {
     let (format, nanos, floating) = match r.source {
-        Source::Unmapped if p.missing.is_none() => return Ok(ShardAgg::Digest { format: Format::Raw, digest: None }),
-        Source::Unmapped => (Format::Raw, false, None),
-        Source::Long { format, nanos } => (format, nanos, None),
-        Source::Double(t) => (Format::Raw, false, Some(t)),
+        Source::Unmapped if p.missing.is_none() => {
+            return Ok(ShardAgg::Digest { format: r.format.unwrap_or(Format::Raw), digest: None })
+        }
+        Source::Unmapped => (r.format.unwrap_or(Format::Raw), false, None),
+        Source::Long { format, nanos } => (r.format.unwrap_or(format), nanos, None),
+        Source::Double(t) => (r.format.unwrap_or(Format::Raw), false, Some(t)),
         Source::Bytes(_) | Source::GeoPoint => unreachable!("resolve refuses a non-numeric source for {}", p.name()),
     };
     if nanos && p.missing.is_some() {
@@ -454,7 +461,13 @@ pub(super) fn reduce(name: &str, p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Res
             Some(d) => mad_of(d)?,
             None => None,
         };
-        let json = format!(r#"{{"value":{}}}"#, value.map_or("null".to_string(), crate::sort::json_double));
+        let shown = value.map_or("null".to_string(), crate::sort::json_double);
+        // InternalMedianAbsoluteDeviation.doXContentBody: the text of a
+        // value in a format other than RAW
+        let json = match value.map(|v| super::value_text(format, v)).transpose()?.flatten() {
+            Some(t) => format!(r#"{{"value":{shown},"value_as_string":{t}}}"#),
+            None => format!(r#"{{"value":{shown}}}"#),
+        };
         return Ok(Reduced::leaf(name, MAD, "InternalMedianAbsoluteDeviation", json, Prop::Single(value.unwrap_or(f64::NAN))));
     }
     if let Some(d) = &mut merged {
@@ -471,6 +484,8 @@ pub(super) fn reduce(name: &str, p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Res
                 i64::MIN | i64::MAX => "null".to_string(),
                 v => string(&date_value_string(f, v)?),
             }),
+            // DocValueFormat.Decimal.format(double)
+            Format::Decimal(f) => Some(string(&f.format_double(x))),
         })
     };
     let mut parts = Vec::with_capacity(p.keys.len());

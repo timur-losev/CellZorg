@@ -112,6 +112,12 @@ pub(super) fn number(v: &Value, format: Format) -> Result<Number, DslError> {
                 Format::Date(f) => {
                     crate::dsl::parse_date_in(f, &text, false, es_data::date::Resolution::Milliseconds, None)? as f64
                 }
+                // DocValueFormat.Decimal.parseDouble: DecimalFormat.parse
+                Format::Decimal(_) => {
+                    return Err(unsupported(format!(
+                        "a [missing] value given as text with a numeric [format] (DecimalFormat.parse) is not supported yet"
+                    )))
+                }
                 Format::Boolean => match text.as_str() {
                     "false" => 0.0,
                     "true" => 1.0,
