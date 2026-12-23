@@ -814,7 +814,7 @@ mod tests {
             ("illegal_state_exception", "Found sub-fields with name not belonging to the parent field they are part of [x]")
         );
         // the spatial plugin's type, and a locale without its texts here
-        for runtime in [json!({"g": {"type": "geo_shape"}}), json!({"d": {"type": "date", "locale": "fr"}})] {
+        for runtime in [json!({"g": {"type": "geo_shape"}}), json!({"d": {"type": "date", "locale": "es"}})] {
             assert_eq!(parse(runtime).unwrap_err().error_type, "feature_not_supported");
         }
     }

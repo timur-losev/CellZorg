@@ -23,8 +23,8 @@
 // * Printing formats a date-time at a fixed offset (Elasticsearch prints
 //   instants in UTC, or at a time zone's offset).
 //
-// Month and day names, AM/PM, eras and quarters are the English texts that
-// both Locale.ROOT and Locale.ENGLISH use. Region time zone ids (Europe/Paris)
+// Month and day names, AM/PM, eras and quarters are the texts of
+// Locale.ROOT, English, French and German (checked black-box). Region time zone ids (Europe/Paris)
 // need the tz database: parsing one is reported as unsupported, never guessed.
 // Pattern letters this port does not implement are refused by `compile`.
 
@@ -493,16 +493,41 @@ impl SignStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextStyle {
     Full,
+    FullStandalone,
     Short,
+    ShortStandalone,
     Narrow,
+    NarrowStandalone,
 }
 
 impl TextStyle {
+    /// Every style: the texts a lenient parse tries.
+    const ALL: [TextStyle; 6] = [
+        TextStyle::Full,
+        TextStyle::FullStandalone,
+        TextStyle::Short,
+        TextStyle::ShortStandalone,
+        TextStyle::Narrow,
+        TextStyle::NarrowStandalone,
+    ];
+
     fn name(&self) -> &'static str {
         match self {
             TextStyle::Full => "FULL",
+            TextStyle::FullStandalone => "FULL_STANDALONE",
             TextStyle::Short => "SHORT",
+            TextStyle::ShortStandalone => "SHORT_STANDALONE",
             TextStyle::Narrow => "NARROW",
+            TextStyle::NarrowStandalone => "NARROW_STANDALONE",
+        }
+    }
+
+    /// The style a standalone pattern letter (`L`, `q`, `c`) asks for.
+    fn standalone(self) -> TextStyle {
+        match self {
+            TextStyle::Full | TextStyle::FullStandalone => TextStyle::FullStandalone,
+            TextStyle::Short | TextStyle::ShortStandalone => TextStyle::ShortStandalone,
+            TextStyle::Narrow | TextStyle::NarrowStandalone => TextStyle::NarrowStandalone,
         }
     }
 }
@@ -625,21 +650,24 @@ enum Item {
     Default { field: Field, value: i64 },
 }
 
-/// The locales this port formats with: month and day names are English in
-/// both. Both have a week that starts on Sunday with a first week of one
-/// day: what `Y`, `w` and `e` do with either locale on a 9.6.0 node (whose
-/// JVM gives Locale.ROOT the week data of the United States).
+/// The locales this port formats with: Locale.ROOT, and the languages
+/// English, French and German without a country. All have a week that
+/// starts on Sunday with a first week of one day: what `Y`, `w` and `e` do
+/// with each locale on a 9.6.0 node (whose JVM gives a locale without a
+/// country the week data of the United States).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Locale {
     Root,
     English,
+    French,
+    German,
 }
 
 impl Locale {
     /// WeekFields.of(locale), as the JDK's CLDR data defines it.
     pub fn week_def(&self) -> WeekDef {
         match self {
-            Locale::Root | Locale::English => WeekDef { first_day: 7, min_days: 1 },
+            Locale::Root | Locale::English | Locale::French | Locale::German => WeekDef { first_day: 7, min_days: 1 },
         }
     }
 }
@@ -884,6 +912,8 @@ fn compile_pattern(b: &mut Builder, pattern: &str) -> Result<(), PatternError> {
                 'm' => Field::MinuteOfHour,
                 _ => Field::SecondOfMinute,
             };
+            // appendPattern: `L`, `q` and `c` ask for the standalone texts
+            let standalone = |s: TextStyle| if matches!(c, 'L' | 'q' | 'c') { s.standalone() } else { s };
             match c {
                 'p' => return unsupported("the pad modifier 'p'"),
                 'u' | 'y' => {
@@ -921,13 +951,13 @@ fn compile_pattern(b: &mut Builder, pattern: &str) -> Result<(), PatternError> {
                         b.value_fixed(Field::MonthOfYear, 2);
                     }
                     3 => {
-                        b.text(Field::MonthOfYear, TextStyle::Short);
+                        b.text(Field::MonthOfYear, standalone(TextStyle::Short));
                     }
                     4 => {
-                        b.text(Field::MonthOfYear, TextStyle::Full);
+                        b.text(Field::MonthOfYear, standalone(TextStyle::Full));
                     }
                     5 => {
-                        b.text(Field::MonthOfYear, TextStyle::Narrow);
+                        b.text(Field::MonthOfYear, standalone(TextStyle::Narrow));
                     }
                     _ => return Err(too_many()),
                 },
@@ -939,13 +969,13 @@ fn compile_pattern(b: &mut Builder, pattern: &str) -> Result<(), PatternError> {
                         b.value_fixed(Field::QuarterOfYear, 2);
                     }
                     3 => {
-                        b.text(Field::QuarterOfYear, TextStyle::Short);
+                        b.text(Field::QuarterOfYear, standalone(TextStyle::Short));
                     }
                     4 => {
-                        b.text(Field::QuarterOfYear, TextStyle::Full);
+                        b.text(Field::QuarterOfYear, standalone(TextStyle::Full));
                     }
                     5 => {
-                        b.text(Field::QuarterOfYear, TextStyle::Narrow);
+                        b.text(Field::QuarterOfYear, standalone(TextStyle::Narrow));
                     }
                     _ => return Err(too_many()),
                 },
@@ -987,13 +1017,13 @@ fn compile_pattern(b: &mut Builder, pattern: &str) -> Result<(), PatternError> {
                         b.number(FieldRef::Localized(WeekLetter::Day), n, 2, SignStyle::NotNegative);
                     }
                     3 => {
-                        b.text(Field::DayOfWeek, TextStyle::Short);
+                        b.text(Field::DayOfWeek, standalone(TextStyle::Short));
                     }
                     4 => {
-                        b.text(Field::DayOfWeek, TextStyle::Full);
+                        b.text(Field::DayOfWeek, standalone(TextStyle::Full));
                     }
                     5 => {
-                        b.text(Field::DayOfWeek, TextStyle::Narrow);
+                        b.text(Field::DayOfWeek, standalone(TextStyle::Narrow));
                     }
                     _ => return Err(too_many()),
                 },
@@ -1121,7 +1151,8 @@ fn compile_pattern(b: &mut Builder, pattern: &str) -> Result<(), PatternError> {
 }
 
 // ---------------------------------------------------------------------------
-// Texts (English: Locale.ROOT and Locale.ENGLISH)
+// Texts: Locale.ROOT, English, French and German, as a 9.6.0 node's JVM
+// (its CLDR locale data) prints and parses them
 // ---------------------------------------------------------------------------
 
 const MONTHS_FULL: [&str; 12] = [
@@ -1130,27 +1161,96 @@ const MONTHS_FULL: [&str; 12] = [
 ];
 const MONTHS_SHORT: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTHS_NARROW: [&str; 12] = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
+const MONTHS_NUMERIC: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
 const DAYS_FULL: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const DAYS_SHORT: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const DAYS_NARROW: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
+const QUARTERS_FULL: [&str; 4] = ["1st quarter", "2nd quarter", "3rd quarter", "4th quarter"];
+const QUARTERS_SHORT: [&str; 4] = ["Q1", "Q2", "Q3", "Q4"];
+const QUARTERS_NUMERIC: [&str; 4] = ["1", "2", "3", "4"];
+const AM_PM: [&str; 2] = ["AM", "PM"];
 
-/// (texts, value of the first text)
-fn texts(field: Field, style: TextStyle) -> Option<(&'static [&'static str], i64)> {
-    Some(match (field, style) {
-        (Field::MonthOfYear, TextStyle::Full) => (&MONTHS_FULL, 1),
-        (Field::MonthOfYear, TextStyle::Short) => (&MONTHS_SHORT, 1),
-        (Field::MonthOfYear, TextStyle::Narrow) => (&MONTHS_NARROW, 1),
-        (Field::DayOfWeek, TextStyle::Full) => (&DAYS_FULL, 1),
-        (Field::DayOfWeek, TextStyle::Short) => (&DAYS_SHORT, 1),
-        (Field::DayOfWeek, TextStyle::Narrow) => (&DAYS_NARROW, 1),
-        (Field::AmPmOfDay, TextStyle::Narrow) => (&["a", "p"], 0),
-        (Field::AmPmOfDay, _) => (&["AM", "PM"], 0),
-        (Field::Era, TextStyle::Full) => (&["Before Christ", "Anno Domini"], 0),
-        (Field::Era, TextStyle::Short) => (&["BC", "AD"], 0),
-        (Field::Era, TextStyle::Narrow) => (&["B", "A"], 0),
-        (Field::QuarterOfYear, TextStyle::Full) => (&["1st quarter", "2nd quarter", "3rd quarter", "4th quarter"], 1),
-        (Field::QuarterOfYear, TextStyle::Short) => (&["Q1", "Q2", "Q3", "Q4"], 1),
-        (Field::QuarterOfYear, TextStyle::Narrow) => (&["1", "2", "3", "4"], 1),
+const FR_MONTHS_FULL: [&str; 12] = [
+    "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre",
+    "décembre",
+];
+const FR_MONTHS_SHORT: [&str; 12] =
+    ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+const FR_DAYS_FULL: [&str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
+const FR_DAYS_SHORT: [&str; 7] = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."];
+const FR_DAYS_NARROW: [&str; 7] = ["L", "M", "M", "J", "V", "S", "D"];
+const FR_QUARTERS_FULL: [&str; 4] = ["1er trimestre", "2e trimestre", "3e trimestre", "4e trimestre"];
+const FR_QUARTERS_SHORT: [&str; 4] = ["T1", "T2", "T3", "T4"];
+
+const DE_MONTHS_FULL: [&str; 12] = [
+    "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
+    "Dezember",
+];
+const DE_MONTHS_SHORT: [&str; 12] =
+    ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."];
+const DE_MONTHS_SHORT_STANDALONE: [&str; 12] =
+    ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
+const DE_DAYS_FULL: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
+const DE_DAYS_SHORT: [&str; 7] = ["Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa.", "So."];
+const DE_DAYS_SHORT_STANDALONE: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const DE_DAYS_NARROW: [&str; 7] = ["M", "D", "M", "D", "F", "S", "S"];
+const DE_QUARTERS_FULL: [&str; 4] = ["1. Quartal", "2. Quartal", "3. Quartal", "4. Quartal"];
+
+/// The texts of `field` in `style` and `locale`, and the value of the
+/// first text. Locale.ROOT has no full texts (its full style prints the
+/// abbreviated ones), prints narrow months and abbreviated standalone
+/// quarters as numbers, and has the eras BCE and CE in every style.
+fn texts(locale: Locale, field: Field, style: TextStyle) -> Option<(&'static [&'static str], i64)> {
+    use Locale::{English, French, German, Root};
+    use TextStyle::*;
+    Some(match (locale, field, style) {
+        (English, Field::AmPmOfDay, Narrow | NarrowStandalone) => (&["a", "p"], 0),
+        (_, Field::AmPmOfDay, _) => (&AM_PM, 0),
+
+        (English, Field::MonthOfYear, Full | FullStandalone) => (&MONTHS_FULL, 1),
+        (English | Root, Field::MonthOfYear, Short | ShortStandalone) => (&MONTHS_SHORT, 1),
+        (English, Field::MonthOfYear, Narrow | NarrowStandalone) => (&MONTHS_NARROW, 1),
+        (English, Field::DayOfWeek, Full | FullStandalone) => (&DAYS_FULL, 1),
+        (English | Root, Field::DayOfWeek, Short | ShortStandalone) => (&DAYS_SHORT, 1),
+        (English | Root, Field::DayOfWeek, Narrow | NarrowStandalone) => (&DAYS_NARROW, 1),
+        (English, Field::Era, Full | FullStandalone) => (&["Before Christ", "Anno Domini"], 0),
+        (English, Field::Era, Short | ShortStandalone) => (&["BC", "AD"], 0),
+        (English, Field::Era, Narrow | NarrowStandalone) => (&["B", "A"], 0),
+        (English, Field::QuarterOfYear, Full | FullStandalone) => (&QUARTERS_FULL, 1),
+        (English, Field::QuarterOfYear, Short | ShortStandalone) => (&QUARTERS_SHORT, 1),
+        (English, Field::QuarterOfYear, Narrow | NarrowStandalone) => (&QUARTERS_NUMERIC, 1),
+
+        (Root, Field::MonthOfYear, Full | FullStandalone) => (&MONTHS_SHORT, 1),
+        (Root, Field::MonthOfYear, Narrow | NarrowStandalone) => (&MONTHS_NUMERIC, 1),
+        (Root, Field::DayOfWeek, Full | FullStandalone) => (&DAYS_SHORT, 1),
+        (Root, Field::Era, _) => (&["BCE", "CE"], 0),
+        (Root, Field::QuarterOfYear, Full | FullStandalone | Short) => (&QUARTERS_SHORT, 1),
+        (Root, Field::QuarterOfYear, ShortStandalone | Narrow | NarrowStandalone) => (&QUARTERS_NUMERIC, 1),
+
+        (French, Field::MonthOfYear, Full | FullStandalone) => (&FR_MONTHS_FULL, 1),
+        (French, Field::MonthOfYear, Short | ShortStandalone) => (&FR_MONTHS_SHORT, 1),
+        (French, Field::MonthOfYear, Narrow | NarrowStandalone) => (&MONTHS_NARROW, 1),
+        (French, Field::DayOfWeek, Full | FullStandalone) => (&FR_DAYS_FULL, 1),
+        (French, Field::DayOfWeek, Short | ShortStandalone) => (&FR_DAYS_SHORT, 1),
+        (French, Field::DayOfWeek, Narrow | NarrowStandalone) => (&FR_DAYS_NARROW, 1),
+        (French, Field::Era, Full | FullStandalone) => (&["avant Jésus-Christ", "après Jésus-Christ"], 0),
+        (French, Field::Era, _) => (&["av. J.-C.", "ap. J.-C."], 0),
+        (French, Field::QuarterOfYear, Full | FullStandalone) => (&FR_QUARTERS_FULL, 1),
+        (French, Field::QuarterOfYear, Short | ShortStandalone) => (&FR_QUARTERS_SHORT, 1),
+        (French, Field::QuarterOfYear, Narrow | NarrowStandalone) => (&QUARTERS_NUMERIC, 1),
+
+        (German, Field::MonthOfYear, Full | FullStandalone) => (&DE_MONTHS_FULL, 1),
+        (German, Field::MonthOfYear, Short) => (&DE_MONTHS_SHORT, 1),
+        (German, Field::MonthOfYear, ShortStandalone) => (&DE_MONTHS_SHORT_STANDALONE, 1),
+        (German, Field::MonthOfYear, Narrow | NarrowStandalone) => (&MONTHS_NARROW, 1),
+        (German, Field::DayOfWeek, Full | FullStandalone) => (&DE_DAYS_FULL, 1),
+        (German, Field::DayOfWeek, Short) => (&DE_DAYS_SHORT, 1),
+        (German, Field::DayOfWeek, ShortStandalone) => (&DE_DAYS_SHORT_STANDALONE, 1),
+        (German, Field::DayOfWeek, Narrow | NarrowStandalone) => (&DE_DAYS_NARROW, 1),
+        (German, Field::Era, _) => (&["v. Chr.", "n. Chr."], 0),
+        (German, Field::QuarterOfYear, Full | FullStandalone) => (&DE_QUARTERS_FULL, 1),
+        (German, Field::QuarterOfYear, Short | ShortStandalone) => (&QUARTERS_SHORT, 1),
+        (German, Field::QuarterOfYear, Narrow | NarrowStandalone) => (&QUARTERS_NUMERIC, 1),
         _ => return None,
     })
 }
@@ -1216,6 +1316,7 @@ struct Ctx<'a> {
     case_sensitive: bool,
     strict: bool,
     week: WeekDef,
+    locale: Locale,
     state: State,
 }
 
@@ -1311,10 +1412,10 @@ impl Item {
             Item::Text { field, style } => {
                 let field = field.field(ctx.week);
                 let styles: &[TextStyle] =
-                    if ctx.strict { std::slice::from_ref(style) } else { &[TextStyle::Full, TextStyle::Short, TextStyle::Narrow] };
+                    if ctx.strict { std::slice::from_ref(style) } else { &TextStyle::ALL };
                 let mut candidates: Vec<(&str, i64)> = Vec::new();
                 for s in styles {
-                    if let Some((names, first)) = texts(field, *s) {
+                    if let Some((names, first)) = texts(ctx.locale, field, *s) {
                         candidates.extend(names.iter().enumerate().map(|(i, n)| (*n, first + i as i64)));
                     }
                 }
@@ -2206,6 +2307,7 @@ impl Formatter {
             case_sensitive: true,
             strict: true,
             week: self.locale.week_def(),
+            locale: self.locale,
             state: State { fields: BTreeMap::new(), zone: None },
         };
         let mut pos = 0;
@@ -2254,7 +2356,7 @@ impl Formatter {
         let mut out = String::new();
         let week = self.locale.week_def();
         for item in &self.items {
-            item.print(dt, week, &mut out)?;
+            item.print(dt, week, self.locale, &mut out)?;
         }
         Ok(out)
     }
@@ -2353,11 +2455,11 @@ impl DateTimeValue {
 }
 
 impl Item {
-    fn print(&self, dt: &DateTimeValue, week: WeekDef, out: &mut String) -> Result<(), String> {
+    fn print(&self, dt: &DateTimeValue, week: WeekDef, locale: Locale, out: &mut String) -> Result<(), String> {
         match self {
             Item::Composite { items, .. } => {
                 for i in items {
-                    i.print(dt, week, out)?;
+                    i.print(dt, week, locale, out)?;
                 }
             }
             Item::Char(c) => out.push(*c),
@@ -2394,7 +2496,7 @@ impl Item {
             Item::Text { field, style } => {
                 let field = field.field(week);
                 let value = dt.get(field).ok_or_else(|| format!("Unsupported field: {}", field.name()))?;
-                match texts(field, *style) {
+                match texts(locale, field, *style) {
                     Some((names, first)) => out.push_str(names[(value - first) as usize]),
                     None => out.push_str(&value.to_string()),
                 }
@@ -2607,5 +2709,56 @@ mod tests {
         let neg = DateTimeValue::of_millis(-62_198_755_200_000, 3600);
         assert_eq!(Formatter::of_pattern("uuuu").unwrap().format(&neg).unwrap(), "-0001");
         assert_eq!(Formatter::of_pattern("ZZZZZ").unwrap().format(&neg).unwrap(), "+01:00");
+    }
+
+    /// The texts each locale prints and a strict parse reads, as a 9.6.0
+    /// node prints and parses them
+    #[test]
+    fn locale_texts() {
+        let wed = DateTimeValue::of_millis(1_798_038_000_000, 0); // 2026-12-23T15:00:00Z
+        let sat = DateTimeValue::of_millis(1_797_638_400_000, 0); // 2026-12-19T00:00:00Z
+        let bc = DateTimeValue::of_millis(-63_555_000_000_000, 0); // 45 BC, a Monday in January at 17:00
+        let f = |l: Locale, p: &str, dt: &DateTimeValue| Formatter::of_pattern(p).unwrap().with_locale(l).format(dt).unwrap();
+        let all = |l: Locale, p: &str| format!("{}|{}|{}", f(l, p, &wed), f(l, p, &sat), f(l, p, &bc));
+        use Locale::*;
+        // Locale.ROOT
+        assert_eq!(all(Root, "MMM MMMM MMMMM LLL LLLL LLLLL"), "Dec Dec 12 Dec Dec 12|Dec Dec 12 Dec Dec 12|Jan Jan 1 Jan Jan 1");
+        assert_eq!(all(Root, "E EEEE EEEEE ccc cccc ccccc eee eeee"), "Wed Wed W Wed Wed W Wed Wed|Sat Sat S Sat Sat S Sat Sat|Mon Mon M Mon Mon M Mon Mon");
+        assert_eq!(f(Root, "QQQ QQQQ QQQQQ qqq qqqq qqqqq", &wed), "Q4 Q4 4 4 Q4 4");
+        assert_eq!(all(Root, "G GGGG GGGGG a"), "CE CE CE PM|CE CE CE AM|BCE BCE BCE PM");
+        // Locale.ENGLISH
+        assert_eq!(all(English, "MMM MMMM MMMMM LLLL"), "Dec December D December|Dec December D December|Jan January J January");
+        assert_eq!(f(English, "E EEEE EEEEE cccc", &sat), "Sat Saturday S Saturday");
+        assert_eq!(f(English, "QQQ QQQQ qqq qqqq", &wed), "Q4 4th quarter Q4 4th quarter");
+        assert_eq!(all(English, "G GGGG GGGGG"), "AD Anno Domini A|AD Anno Domini A|BC Before Christ B");
+        // French
+        assert_eq!(f(French, "MMM MMMM MMMMM LLL", &wed), "déc. décembre D déc.");
+        assert_eq!(f(French, "E EEEE EEEEE ccc cccc", &sat), "sam. samedi S sam. samedi");
+        assert_eq!(f(French, "QQQ QQQQ qqq qqqq a", &wed), "T4 4e trimestre T4 4e trimestre PM");
+        assert_eq!(all(French, "G|GGGG|GGGGG"), "ap. J.-C.|après Jésus-Christ|ap. J.-C.|ap. J.-C.|après Jésus-Christ|ap. J.-C.|av. J.-C.|avant Jésus-Christ|av. J.-C.");
+        // German: the standalone abbreviations have no period
+        assert_eq!(all(German, "MMM LLL MMMM"), "Dez. Dez Dezember|Dez. Dez Dezember|Jan. Jan Januar");
+        assert_eq!(f(German, "E ccc EEEE EEEEE", &wed), "Mi. Mi Mittwoch M");
+        assert_eq!(f(German, "QQQ QQQQ G GGGG", &wed), "Q4 4. Quartal n. Chr. n. Chr.");
+        assert_eq!(f(German, "G", &bc), "v. Chr.");
+        // a strict parse reads the style asked for, in the locale's texts
+        let parses = |l: Locale, p: &str, t: &str| Formatter::of_pattern(p).unwrap().with_locale(l).parse(t).is_ok();
+        assert!(parses(Root, "EEEE d MMMM yyyy", "Wed 23 Dec 2026"));
+        assert!(!parses(Root, "EEEE d MMMM yyyy", "Wednesday 23 December 2026"));
+        assert!(parses(Root, "QQQQ yyyy", "Q4 2026"));
+        assert!(!parses(Root, "QQQQ yyyy", "4th quarter 2026"));
+        assert!(parses(Root, "yyyy G", "2026 CE"));
+        assert!(!parses(Root, "yyyy G", "2026 AD"));
+        assert!(parses(English, "EEEE d MMMM yyyy", "Wednesday 23 December 2026"));
+        assert!(!parses(English, "EEE d MMM yyyy", "wed 23 dec 2026"));
+        assert!(parses(French, "EEEE d MMMM yyyy", "mercredi 23 décembre 2026"));
+        assert!(parses(French, "E, d MMM yyyy HH:mm:ss Z", "mer., 6 déc. 2000 02:55:00 -0800"));
+        assert!(!parses(French, "EEE d MMM yyyy", "mer 23 déc 2026"));
+        assert!(parses(French, "QQQQ yyyy", "4e trimestre 2026"));
+        assert!(parses(French, "yyyy G", "2026 ap. J.-C."));
+        assert!(parses(German, "EEE d MMM yyyy", "Mi. 23 Dez. 2026"));
+        assert!(parses(German, "QQQQ yyyy", "4. Quartal 2026"));
+        assert!(parses(German, "yyyy G", "2026 n. Chr."));
+        assert!(!parses(German, "yyyy G", "2026 AD"));
     }
 }

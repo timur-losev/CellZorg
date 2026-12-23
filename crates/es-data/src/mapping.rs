@@ -5413,7 +5413,7 @@ mod tests {
         assert!(m.lookup("a").is_some() && m.lookup("e").is_none());
         assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "search_as_you_type"}}})).unwrap_err().error_type, "feature_not_supported");
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
-        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "de"}}})).is_err());
+        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "es"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "french"}}})).is_err());
     }
 

@@ -1731,12 +1731,16 @@ pub fn mapped_formatter(format: &str, locale: Locale) -> Result<&'static DateFor
 }
 
 /// LocaleUtils.parse for the locales this port has the texts and week
-/// data of: "" and "root" are Locale.ROOT, "en" is Locale.ENGLISH.
+/// data of: "" and "root" are Locale.ROOT, "en", "fr" and "de" the
+/// languages without a country.
 pub fn parse_locale(s: &str) -> Option<Locale> {
     match s {
         "" => Some(Locale::Root),
         _ if s.eq_ignore_ascii_case("root") => Some(Locale::Root),
-        "en" => Some(Locale::English),
+        // Locale.of lowercases the language
+        _ if s.eq_ignore_ascii_case("en") => Some(Locale::English),
+        _ if s.eq_ignore_ascii_case("fr") => Some(Locale::French),
+        _ if s.eq_ignore_ascii_case("de") => Some(Locale::German),
         _ => None,
     }
 }
@@ -1746,6 +1750,8 @@ pub fn locale_string(l: Locale) -> &'static str {
     match l {
         Locale::Root => "",
         Locale::English => "en",
+        Locale::French => "fr",
+        Locale::German => "de",
     }
 }
 
