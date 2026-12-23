@@ -47,8 +47,7 @@
 //
 // Not merged here, each an explicit error: payloads, offsets,
 // custom term frequencies, points of more than one dimension (the merge
-// rebuilds their BKD tree through BKDWriter.add/finish, not ported yet),
-// vectors of a sorted merge.
+// rebuilds their BKD tree through BKDWriter.add/finish, not ported yet).
 //
 // JVM artifacts not carried over: the merge instances of the producers,
 // DocIDMerger's priority queue (the merged order is known from the doc
@@ -358,9 +357,6 @@ pub fn merge(
                 || schema.similarity != fi.vector_similarity
             {
                 return Err(format!("the vectors of field [{}] differ from its mapping", fi.name).into());
-            }
-            if sorted {
-                return Err(not_supported(format!("merging the vectors of field [{}] in a sorted index", fi.name)));
             }
             fd.vector = Some(schema);
         }
@@ -813,6 +809,10 @@ fn merge_field(
         numbers.sort_by_key(|n| n.0);
         fd.dv_binary.sort_by_key(|b| b.0);
         fd.dv_terms.sort_by_key(|t| t.0);
+        // MergedVectorValues over a sorted DocIDMerger: the merged
+        // ordinals follow the merged documents (the graph merger maps the
+        // readers' ordinals through their doc maps, either way)
+        fd.vectors.sort_by_key(|v| v.0);
     }
     for (doc, values) in numbers {
         fd.dv_numbers.push(doc, &values);

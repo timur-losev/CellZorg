@@ -36,7 +36,9 @@ import urllib.request
 # name: (element_type, dims, similarity, documents, index_options, segments[,
 # index settings[, after]]); after: {"delete": [(segment, modulo), ...]} deletes
 # the documents of a segment whose number is a multiple of modulo, "merge":
-# force-merges the shard into one segment
+# force-merges the shard into one segment, "nested": n puts the vectors in
+# nested objects (field props.v), 1 + i % n of them under document i, and
+# searches them diversified by document
 SORTED = {"index.sort.field": "rank", "index.sort.order": "desc"}
 MERGE = {"merge": True}
 CASES = {
@@ -101,6 +103,31 @@ CASES = {
     # rebalancing draws from an unseeded random in Lucene (D-0079)
     "merge-del-largest": ("float", 24, "l2_norm", 2500, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, {},
                           {"merge": True, "delete": [(0, 4)]}),
+    # sorted merges interleave the segments' documents: the merged
+    # ordinals follow the merged documents
+    "merge-sorted-f": ("float", 24, "l2_norm", 2400, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, SORTED, MERGE),
+    "merge-sorted-b3": ("byte", 16, "cosine", 3000, {"type": "hnsw", "m": 6, "ef_construction": 20}, 3, SORTED, MERGE),
+    "merge-sorted-q8": ("float", 32, "dot_product", 2400, {"type": "int8_hnsw", "m": 8, "ef_construction": 32}, 2, SORTED,
+                        MERGE),
+    "merge-sorted-q4": ("float", 32, "l2_norm", 2400, {"type": "int4_hnsw", "m": 8, "ef_construction": 40}, 2, SORTED,
+                        MERGE),
+    "merge-sorted-bbq": ("float", 96, "l2_norm", 2400, {"type": "bbq_hnsw", "m": 8, "ef_construction": 32}, 2, SORTED,
+                         MERGE),
+    "merge-sorted-bf16": ("bfloat16", 32, "l2_norm", 2400, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, SORTED,
+                          MERGE),
+    "merge-sorted-del": ("float", 24, "l2_norm", 2500, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, SORTED,
+                         {"merge": True, "delete": [(0, 4), (1, 5)]}),
+    "merge-sorted-flat": ("float", 24, "l2_norm", 2400, {"type": "int8_flat"}, 2, SORTED, MERGE),
+    # nested vectors: the graph walk keeps each document's best vector
+    "nested-f": ("float", 24, "l2_norm", 900, {"type": "hnsw", "m": 8, "ef_construction": 32}, 1, {}, {"nested": 3}),
+    "nested-fdot2": ("float", 16, "dot_product", 1400, {"type": "hnsw", "m": 6, "ef_construction": 24}, 2, {},
+                     {"nested": 4}),
+    "nested-b": ("byte", 20, "cosine", 900, {"type": "hnsw", "m": 8, "ef_construction": 32}, 1, {}, {"nested": 3}),
+    "nested-q8": ("float", 32, "l2_norm", 900, None, 1, {}, {"nested": 3}),
+    "nested-bbq": ("float", 96, "l2_norm", 900, {"type": "bbq_hnsw", "m": 8, "ef_construction": 32}, 1, {},
+                   {"nested": 3}),
+    "nested-del-merge": ("float", 24, "l2_norm", 1400, {"type": "hnsw", "m": 8, "ef_construction": 32}, 2, {},
+                         {"nested": 3, "merge": True, "delete": [(0, 5)]}),
 }
 
 
@@ -197,28 +224,42 @@ def random_vector(rnd, element, dims, sim):
 def setup(base, index, case):
     element, dims, sim, n, io, parts = CASES[case][:6]
     extra = CASES[case][6] if len(CASES[case]) > 6 else {}
+    after = CASES[case][7] if len(CASES[case]) > 7 else {}
+    nested = after.get("nested")
     req(base, "DELETE", "/" + index)
     field = {"type": "dense_vector", "dims": dims, "similarity": sim, "element_type": element, "index": True}
     if io:
         field["index_options"] = io
+    props = {"tag": {"type": "keyword"}, "rank": {"type": "integer"}}
+    if nested:
+        props["props"] = {"type": "nested", "properties": {"v": field, "tag": {"type": "keyword"}}}
+    else:
+        props["v"] = field
     st, r = req(base, "PUT", "/" + index, {
         "settings": dict({"number_of_shards": 1, "number_of_replicas": 0, "refresh_interval": -1}, **extra),
-        "mappings": {"properties": {"v": field, "tag": {"type": "keyword"}, "rank": {"type": "integer"}}},
+        "mappings": {"properties": props},
     })
     assert st == 200, (base, r)
     rnd = random.Random(sum(map(ord, case)))
-    vs = [random_vector(rnd, element, dims, sim) for _ in range(n)]
+    if nested:
+        vs = [[random_vector(rnd, element, dims, sim) for _ in range(1 + i % nested)] for i in range(n)]
+    else:
+        vs = [random_vector(rnd, element, dims, sim) for _ in range(n)]
     per = (n + parts - 1) // parts
     for p in range(parts):
         lines = []
         for i in range(p * per, min(n, (p + 1) * per)):
             lines.append(json.dumps({"index": {"_id": str(i)}}))
-            lines.append(json.dumps({"v": vs[i], "tag": "t%d" % (i % 7), "rank": i * 7919 % 10007}))
+            doc = {"tag": "t%d" % (i % 7), "rank": i * 7919 % 10007}
+            if nested:
+                doc["props"] = [{"v": v, "tag": "c%d" % ((i + j) % 3)} for j, v in enumerate(vs[i])]
+            else:
+                doc["v"] = vs[i]
+            lines.append(json.dumps(doc))
         st, r = req(base, "POST", "/" + index + "/_bulk", "\n".join(lines) + "\n", ndjson=True)
         assert st == 200 and not r["errors"], (base, str(r)[:500])
         st, r = req(base, "POST", "/" + index + "/_flush")
         assert st == 200, (base, r)
-    after = CASES[case][7] if len(CASES[case]) > 7 else {}
     deleted = 0
     if after.get("delete"):
         lines = []
@@ -260,15 +301,17 @@ def compare_files(ref, ref_data, target, target_data, index):
 
 def compare_searches(ref, target, index, case):
     element, dims, sim, n = CASES[case][:4]
+    nested = (CASES[case][7] if len(CASES[case]) > 7 else {}).get("nested")
+    path = "props.v" if nested else "v"
     rnd = random.Random(7 + sum(map(ord, case)))
     filters = [None, {"term": {"tag": "t3"}}, {"bool": {"must_not": {"term": {"tag": "t0"}}}},
-               {"terms": {"tag": ["t1", "t2", "t4"]}}]
+               {"terms": {"props.tag": ["c1", "c2"]}} if nested else {"terms": {"tag": ["t1", "t2", "t4"]}}]
     total = same = approximate = 0
     for qi in range(6):
         q = random_vector(rnd, element, dims, sim)
         for k, nc in ((5, 10), (10, 50), (10, 100), (3, 150)):
             for f in filters:
-                knn = {"field": "v", "query_vector": q, "k": k, "num_candidates": nc}
+                knn = {"field": path, "query_vector": q, "k": k, "num_candidates": nc}
                 if f:
                     knn["filter"] = f
                 body = {"knn": knn, "size": k, "_source": False}
@@ -278,8 +321,10 @@ def compare_searches(ref, target, index, case):
                 hb = [(h["_id"], h["_score"]) for h in rb[1]["hits"]["hits"]] if rb[0] == 200 else rb
                 total += 1
                 if f is None and ra[0] == 200:
-                    exact = {"size": k, "_source": False,
-                             "query": {"knn": {"field": "v", "query_vector": q, "num_candidates": 10000, "k": 10000}}}
+                    exact_knn = {"knn": {"field": path, "query_vector": q, "num_candidates": 10000, "k": 10000}}
+                    if nested:
+                        exact_knn = {"nested": {"path": "props", "query": exact_knn, "score_mode": "max"}}
+                    exact = {"size": k, "_source": False, "query": exact_knn}
                     _, re = req(ref, "POST", "/" + index + "/_search", exact)
                     if [h["_id"] for h in re["hits"]["hits"]] != [h[0] for h in ha]:
                         approximate += 1

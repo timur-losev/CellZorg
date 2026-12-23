@@ -72,8 +72,9 @@
 // ancestor nested object of the nested query the knn query sits in. Each
 // parent's block keeps its first best vector (a flat field: every vector
 // scored on its own, DiversifyingParentBlockQuery; an hnsw field: the
-// exhaustive scores of a segment, then the best num_candidates parents,
-// DiversifyingNearestChildrenKnnCollector). Each filter is evaluated at
+// segment's graph walked into Lucene's diversifying collector, the best
+// num_candidates parents, or its exhaustive scores when the walk would
+// visit as many vectors; core_codec_lucene::knn_join). Each filter is evaluated at
 // the level of the fields it reads and joined down to the vector's
 // documents (NestedHelper.joinToNestedLevel); the aliases' filter is
 // joined down from the root. A knn section entry on such a vector joins
@@ -93,7 +94,8 @@
 // visit fewer vectors than the accepted ones, else every accepted vector),
 // with ACORN's filtered walk for selective filters, the second pass and
 // the post-filter's retry seeded with earlier results, and the adaptive
-// early termination of indices created by 9.x (PatienceCollectorManager).
+// early termination of indices created by 9.x (PatienceCollectorManager),
+// which wraps the diversifying collector of a nested vector alike.
 //
 // A segment's graph is walked with the scorer of the vectors the search
 // reads (raw, scalar-quantized or binarized); a segment written while the
@@ -101,8 +103,7 @@
 // vector, as the flat readers' search does.
 //
 // Not served, each an explicit error: a rescored search whose filter is
-// applied after the search (PostFilterKnnQuery), a graph search of a
-// vector inside nested objects, a filtered search on an hnsw field whose
+// applied after the search (PostFilterKnnQuery), a filtered search on an hnsw field whose
 // filter holds a query of a kind whose cost estimate is not modelled (the
 // post-filter's selectivity rests on it: terms, exists, boolean and
 // nested queries are) or that needs the exact search of a quantized
@@ -119,6 +120,7 @@ use core_codec_lucene::knn::{
     exhaustive_scores, exhaustive_top_k, hnsw_graph_search, hnsw_graph_search_count, knn_leaf_results, merge_top_docs,
     next_bulk_batch, LeafResults, LeafSearch, OrdScorer,
 };
+use core_codec_lucene::knn_join::DiversifyingNearestChildrenKnnCollector;
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::{matching_docs_with_deleted, scorer_costs, Query};
 use core_codec_lucene::vectors::knn_field_format;
@@ -1463,8 +1465,8 @@ fn compute_scaled_k(k: usize, selectivity: f32) -> usize {
 /// (smoothed) is compared with its running mean; once it stays below for
 /// longer than a patience that shrinks as the rate varies, the search
 /// ends (and is not counted as cut short).
-struct AdaptivePatience<'a, 'b> {
-    inner: &'a mut TopKnnCollector<'b>,
+struct AdaptivePatience<'a> {
+    inner: &'a mut dyn KnnCollector,
     /// the strategy carries the patience hook
     enabled: bool,
     patience_finished: bool,
@@ -1486,8 +1488,8 @@ const THRESHOLD_LOOSENESS: f32 = 0.01;
 /// DEFAULT_PATIENCE_SCALING
 const PATIENCE_SCALING: f32 = 10.0;
 
-impl<'a, 'b> AdaptivePatience<'a, 'b> {
-    fn new(inner: &'a mut TopKnnCollector<'b>, enabled: bool) -> Self {
+impl<'a> AdaptivePatience<'a> {
+    fn new(inner: &'a mut dyn KnnCollector, enabled: bool) -> Self {
         AdaptivePatience {
             inner,
             enabled,
@@ -1534,7 +1536,7 @@ impl<'a, 'b> AdaptivePatience<'a, 'b> {
     }
 }
 
-impl KnnCollector for AdaptivePatience<'_, '_> {
+impl KnnCollector for AdaptivePatience<'_> {
     fn k(&self) -> usize {
         self.inner.k()
     }
@@ -1623,12 +1625,6 @@ fn search_leaf(
         | SearchVectors::Binarized { graph: Some(g), .. } => Some(g),
         _ => None,
     };
-    if graph.is_some() && parents.is_some() && matches!(mode, LeafSearch::Approximate(_)) {
-        return Err(EsException::not_supported(format!(
-            "a knn search of dense_vector field [{}] inside nested objects over a segment holding an HNSW graph is not supported yet",
-            plan.field
-        )));
-    }
     let accepted = |ord: usize| accept(vector_docs[ord]);
     let by_score = |a: &(i32, f32), b: &(i32, f32)| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0));
     // exactSearch scores the field's own vector values
@@ -1637,7 +1633,7 @@ fn search_leaf(
     // approximate search does
     Ok((match (mode, parents) {
         // Lucene99HnswVectorsReader.search through the graph
-        (LeafSearch::Approximate(k), None) if graph.is_some() => {
+        (LeafSearch::Approximate(k), parents) if graph.is_some() => {
             let graph = graph.expect("checked");
             // docs to ordinals (MappedDISI, buildSeedOrdinals): those with
             // a vector, ascending
@@ -1666,17 +1662,45 @@ fn search_leaf(
             let Some(filtered_doc_count) = hnsw_graph_search_count(scorer.max_ord(), graph.size(), context.accept_cost, k)
             else {
                 let all = |_: usize| true;
-                return Ok((exhaustive_top_k(&*scorer, accept_ords.unwrap_or(&all), k), false));
+                let accept_all = accept_ords.unwrap_or(&all);
+                return Ok((
+                    match parents {
+                        None => exhaustive_top_k(&*scorer, accept_all, k),
+                        // the same loop into the diversifying collector:
+                        // in document order, each parent's first best
+                        Some(bits) => {
+                            let mut best = first_best_per_parent(&exhaustive_scores(&*scorer, accept_all), bits);
+                            best.sort_by(by_score);
+                            best.truncate(k);
+                            best
+                        }
+                    },
+                    false,
+                ));
             };
             let visit_limit = if context.filtered { context.accept_cost as i64 + 1 } else { i32::MAX as i64 };
             let ord_to_doc = |ord: i32| scorer.ord_to_doc(ord as usize);
-            let mut top = TopKnnCollector::new(k, visit_limit, &ord_to_doc);
             // PatienceCollectorManager (index.dense_vector.hnsw_enable_early_termination,
             // on for indices created by 9.6.0): the collector stops the
-            // walk once new candidates stop entering the results
-            let mut collector = AdaptivePatience::new(&mut top, plan.early_termination && patience);
-            hnsw_graph_search(&*scorer, graph, accept_ords, &mut collector, filtered_doc_count, threshold, seeds.as_deref());
-            let (hits, early, _) = top.top_docs();
+            // walk once new candidates stop entering the results; it wraps
+            // the diversifying collector of a vector inside nested objects
+            // (DiversifyingNearestChildrenKnnCollectorManager) as it wraps
+            // the top-k one
+            let enabled = plan.early_termination && patience;
+            let (hits, early, _) = match parents {
+                None => {
+                    let mut top = TopKnnCollector::new(k, visit_limit, &ord_to_doc);
+                    let mut collector = AdaptivePatience::new(&mut top, enabled);
+                    hnsw_graph_search(&*scorer, graph, accept_ords, &mut collector, filtered_doc_count, threshold, seeds.as_deref());
+                    top.top_docs()
+                }
+                Some(bits) => {
+                    let mut top = DiversifyingNearestChildrenKnnCollector::new(k, visit_limit, bits, &ord_to_doc);
+                    let mut collector = AdaptivePatience::new(&mut top, enabled);
+                    hnsw_graph_search(&*scorer, graph, accept_ords, &mut collector, filtered_doc_count, threshold, seeds.as_deref());
+                    top.top_docs()
+                }
+            };
             return Ok((hits, early));
         }
         // TopKnnCollector over the accepted vectors; exactSearch scores

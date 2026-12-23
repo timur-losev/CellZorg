@@ -36,6 +36,7 @@ pub mod intervals;
 pub mod java_char;
 pub mod java_hash;
 pub mod levenshtein;
+pub mod knn_join;
 pub mod lucene104_codec;
 pub mod lucene90_terms;
 pub mod lz4;
