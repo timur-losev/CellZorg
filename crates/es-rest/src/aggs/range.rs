@@ -10,7 +10,8 @@
 //     (reduceToStoredPrecisionFunction)
 //   index/mapper/NumberFieldMapper.java (reduceToStoredPrecision)
 //   index/mapper/{BooleanFieldMapper,MappedFieldType}.java (docValueFormat)
-//   search/DocValueFormat.java (RAW and DateTime: format, parseDouble)
+//   search/DocValueFormat.java (RAW, DateTime and Decimal: format,
+//     parseDouble)
 //
 // The `range` and `date_range` aggregations over numeric and date
 // fields: a bucket per range [from, to), the ranges sorted by from then
@@ -21,7 +22,10 @@
 // half_float field's), the ones the response shows are as given. A doc
 // counts once in each range one of its values falls in (the
 // NoOverlap/Overlap collectors' binary searches give that set); with
-// `missing`, a doc without values reads the missing value.
+// `missing`, a doc without values reads the missing value. A number's
+// `format` (DocValueFormat.Decimal) prints the generated keys and the
+// bounds (*_as_string); text read through it (DecimalFormat.parse) is
+// parsed when it is a plain decimal number, else an explicit error.
 
 use serde_json::{Map, Value};
 
@@ -183,6 +187,7 @@ fn format_bound(format: RangeFormat, v: f64) -> Result<String, DslError> {
     match format {
         RangeFormat::Numeric(HistFormat::Raw) => Ok(java_double(v)),
         RangeFormat::Numeric(HistFormat::Date(f, zone)) => date_text(f, v as i64, zone),
+        RangeFormat::Numeric(HistFormat::Decimal(f)) => Ok(f.format_double(v)),
         RangeFormat::Boolean => Ok((v != 0.0).to_string()),
     }
 }
@@ -204,6 +209,8 @@ fn parse_bound(format: RangeFormat, text: &str, types: &FieldTypes) -> Result<f6
         }
     };
     match format {
+        // DocValueFormat.Decimal.parseDouble: DecimalFormat.parse
+        HistFormat::Decimal(f) => super::histogram::decimal_parse(f, text),
         HistFormat::Raw => java_parse_double(text).map_err(|e| match e {
             JavaNumberError::Format(m) => DslError { kind: "number_format_exception", ..super::parsing(m) },
             JavaNumberError::Unsupported(m) => unsupported(format!("a range bound given as a {m} is not supported yet")),
@@ -344,6 +351,11 @@ pub(super) fn collect(
     let built = resolved.ranges.as_ref().expect("built ranges");
     let missing = match (&r.missing, resolved.source) {
         (None, _) => None,
+        // a text through the config's format: DocValueFormat.Decimal.parseDouble
+        (Some(v @ (Value::String(_) | Value::Bool(_))), _) if matches!(built.format, RangeFormat::Numeric(HistFormat::Decimal(_))) => {
+            let RangeFormat::Numeric(HistFormat::Decimal(f)) = built.format else { unreachable!("matched") };
+            Some(super::histogram::decimal_parse(f, &super::missing::java_text(v))?)
+        }
         (Some(v), Source::Long { format, .. }) => Some(super::missing::number(v, format)?.double),
         (Some(v), _) => Some(super::missing::number(v, Format::Raw)?.double),
     };
@@ -462,7 +474,7 @@ pub(super) fn reduce_ranges(
                 // as a JSON boolean
                 match lead.format {
                     RangeFormat::Numeric(HistFormat::Raw) => {}
-                    RangeFormat::Numeric(HistFormat::Date(..)) => {
+                    RangeFormat::Numeric(HistFormat::Date(..) | HistFormat::Decimal(_)) => {
                         fields.push_str(&format!(r#""{name}_as_string":{},"#, string(&format_bound(lead.format, v)?)))
                     }
                     RangeFormat::Boolean => fields.push_str(&format!(r#""{name}_as_string":{},"#, v != 0.0)),

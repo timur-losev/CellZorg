@@ -19,7 +19,7 @@
 // double from the window of values before it (`window` values, moved by
 // `shift`), usually through the MovingFunctions methods. The script's
 // params map is one map for all the buckets, as the aggregator's is. A
-// `format` (DocValueFormat.Decimal) is an explicit error.
+// `format` (DocValueFormat.Decimal) prints the values as strings too.
 //
 // JVM artifact not carried over: DoubleStream; its sum's compensated
 // summation (Collectors.sumWithCompensation, computeFinalSum) is kept, as
@@ -31,7 +31,7 @@ use painless::{Cause, Prim, Sig, Ty, Value as PValue};
 
 use super::pipeline::{resolve_bucket_value, simple_value, GapPolicy, PipeKind, PipeSpec, BUCKETS_PATH};
 use super::reduced::{Bucket, Reduced};
-use super::{histogram, int_value, parsing, token_name, unsupported};
+use super::{histogram, int_value, parsing, token_name};
 use crate::dsl::DslError;
 use crate::script::Script;
 
@@ -171,9 +171,6 @@ pub(super) fn parse_moving_fn(name: &str, b: &Map<String, Value>) -> Result<Pipe
     if !missing.is_empty() {
         return Err(iae(format!("Required [{}]", missing.join(", "))));
     }
-    if format.is_some() {
-        return Err(unsupported(format!("[{MOVING_FN}] a [format] (DocValueFormat.Decimal) is not supported yet")));
-    }
     Ok(PipeSpec {
         name: name.to_string(),
         ty: MOVING_FN,
@@ -181,6 +178,7 @@ pub(super) fn parse_moving_fn(name: &str, b: &Map<String, Value>) -> Result<Pipe
         gap_policy,
         kind: PipeKind::MovingFn { script: Box::new(script.expect("checked")), window: window.expect("checked"), shift },
         meta: None,
+        format,
     })
 }
 
@@ -458,6 +456,7 @@ pub(super) fn reduce(
     with_meta: impl Fn(Reduced) -> Reduced,
 ) -> Result<(), DslError> {
     let PipeKind::MovingFn { script, window, shift } = &p.kind else { unreachable!("a moving_fn") };
+    let format = super::pipeline::output_format(p)?;
     let compiled = super::bucket_script::compile_in(MOVING_FN, script, context())?;
     // one params map for every bucket
     let params = super::bucket_script::params(script, Vec::new());
@@ -479,7 +478,7 @@ pub(super) fn reduce(
         let globals = [params.clone(), PValue::double_array(window_values)];
         let returned = compiled.execute(&globals, &Functions).map_err(super::bucket_script::script_error)?;
         let result = returned.as_f64().unwrap_or(0.0);
-        bucket.aggs.push(with_meta(simple_value(&p.name, result)));
+        bucket.aggs.push(with_meta(simple_value(&p.name, result, format)));
         index += 1;
     }
     Ok(())

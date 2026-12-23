@@ -29,6 +29,13 @@
 // digits and the suffix x), as the JDK reads them. Patterns that also put
 // an exponent there are refused as not supported, never guessed. The
 // currency sign is Locale.ROOT's: the symbol ¤, doubled the code XXX.
+//
+// Parsing (DecimalFormat.parse) is lenient in the JDK: it reads the longest
+// number at the start of the text and ignores the rest ("12a" is 12, "1e5"
+// is 1). Only plain decimal texts under a pattern without affixes or
+// multiplier are parsed here (parse_plain), where the result is the text's
+// decimal value correctly rounded to a double; checked black-box on random
+// texts of up to 18 digits. Callers refuse every other text explicitly.
 
 use std::cmp::Ordering;
 
@@ -346,6 +353,31 @@ impl DecimalFormat {
             always_point,
             min_exp: n.min_exp,
         })
+    }
+
+    /// DecimalFormat.parse(text).doubleValue() of a plain decimal text: an
+    /// optional minus sign, then ASCII digits (1 to 18) with at most one
+    /// decimal point, under a pattern whose affixes are the default ones
+    /// (no prefix or suffix, the negative prefix "-") and whose multiplier
+    /// is 1. None for any other text or pattern, which this port does not
+    /// parse.
+    pub fn parse_plain(&self, text: &str) -> Option<f64> {
+        let plain_pattern = self.pos_prefix.is_empty()
+            && self.pos_suffix.is_empty()
+            && self.neg_prefix == "-"
+            && self.neg_suffix.is_empty()
+            && self.multiplier == 1;
+        if !plain_pattern {
+            return None;
+        }
+        let unsigned = text.strip_prefix('-').unwrap_or(text);
+        let digits = unsigned.bytes().filter(u8::is_ascii_digit).count();
+        let points = unsigned.bytes().filter(|&c| c == b'.').count();
+        if !(1..=18).contains(&digits) || points > 1 || digits + points != unsigned.len() {
+            return None;
+        }
+        // (the shortest round trip: the correctly rounded double, "-0" -0.0)
+        text.parse::<f64>().ok()
     }
 
     /// DecimalFormat.format(long): the exact digits, multiplied exactly
@@ -673,6 +705,27 @@ mod tests {
         assert_eq!(d("0E0%", -1234.5), "-1E5%");
         assert_eq!(l("##0.##E0", i64::MIN), "-9.2234E18");
         assert_eq!(l("00.##E00", i64::MAX), "92.23E17");
+    }
+
+    #[test]
+    fn plain_texts_parse_as_the_jdk_parses_them() {
+        let f = DecimalFormat::new("#,##0.00").unwrap();
+        assert_eq!(f.parse_plain("5"), Some(5.0));
+        assert_eq!(f.parse_plain("-.5"), Some(-0.5));
+        assert_eq!(f.parse_plain("5."), Some(5.0));
+        assert_eq!(f.parse_plain("-0").map(f64::to_bits), Some((-0.0f64).to_bits()));
+        assert_eq!(f.parse_plain("0.30000000000000004"), Some(0.30000000000000004));
+        assert_eq!(f.parse_plain("0.300000000000000044"), None, "more than 18 digits");
+        assert_eq!(f.parse_plain("123456789012345678"), Some(123456789012345678.0));
+        // the JDK reads 1 of "1e5", 1 of "1,000", 12 of "12a" and refuses
+        // "+5", " 5", "" and "-": none is plain
+        for text in ["1e5", "1,000", "12a", "+5", " 5", "5 ", "", "-", ".", "1.2.3"] {
+            assert_eq!(f.parse_plain(text), None, "{text}");
+        }
+        assert_eq!(DecimalFormat::new("0.0;-0.0").unwrap().parse_plain("-2.5"), Some(-2.5));
+        for pattern in ["0%", "'x'0", "0;(0)", "0 USD"] {
+            assert_eq!(DecimalFormat::new(pattern).unwrap().parse_plain("1"), None, "{pattern}");
+        }
     }
 
     #[test]

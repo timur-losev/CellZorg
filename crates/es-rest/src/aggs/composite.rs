@@ -617,8 +617,11 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
     let mapped = !matches!(source, Source::Unmapped);
     let nanos = matches!(field_kind, FieldKind::Date(_, es_data::date::Resolution::Nanoseconds));
     let hist_format = |f: HistFormat| match f {
-        HistFormat::Raw => PartFormat::Raw,
-        HistFormat::Date(f, zone) => PartFormat::Date { f, zone, nanos },
+        HistFormat::Raw => Ok(PartFormat::Raw),
+        HistFormat::Date(f, zone) => Ok(PartFormat::Date { f, zone, nanos }),
+        HistFormat::Decimal(_) => Err(unsupported(format!(
+            "a [{NAME}] date_histogram source with a numeric [format] (DocValueFormat.Decimal) is not supported yet"
+        ))),
     };
     let (reads, format) = match &s.kind {
         SourceKind::Terms => match source {
@@ -642,14 +645,14 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
         SourceKind::Histogram { interval } => {
             let built = histogram::build(&spec, source, types)?.expect("a histogram's factory");
             let reads = if mapped { Reads::Histogram(*interval) } else { Reads::Nothing };
-            (reads, hist_format(built.format()))
+            (reads, hist_format(built.format())?)
         }
         SourceKind::DateHistogram(d) => {
             let built = histogram::build(&spec, source, types)?.expect("a date histogram's factory");
             let rounding = built.rounding().expect("a date histogram's rounding");
             let reads = if mapped { Reads::Rounded(rounding) } else { Reads::Nothing };
             // RAW unless a format is given
-            let format = if d.format.is_some() { hist_format(built.format()) } else { PartFormat::Raw };
+            let format = if d.format.is_some() { hist_format(built.format())? } else { PartFormat::Raw };
             (reads, format)
         }
         SourceKind::GeoTile { .. } => (if mapped { Reads::Tiles } else { Reads::Nothing }, PartFormat::GeoTile),

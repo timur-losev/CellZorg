@@ -752,7 +752,8 @@ fn metric_missing(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> R
 /// (ValuesSourceAggregationBuilder.format and that of
 /// MultiValuesSourceAggregationBuilder: a string)
 fn metric_format(ty: &str, b: &serde_json::Map<String, Value>) -> Result<Option<String>, DslError> {
-    const FORMATTED: [&str; 11] = [
+    const FORMATTED: [&str; 12] = [
+        "terms",
         "min",
         "max",
         "sum",
@@ -818,6 +819,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
             "exclude",
             "missing",
             "value_type",
+            "format",
         ]
     } else if ty == "extended_stats" {
         &["field", "sigma", "missing", "format"]
@@ -878,6 +880,10 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
                     "include" => opts.include_exclude = Some(include_exclude::set_include(opts.include_exclude.take(), v)?),
                     "exclude" => opts.include_exclude = Some(include_exclude::set_exclude(opts.include_exclude.take(), v)?),
                     "missing" => opts.missing = Some(missing::parse("terms", name, v)?),
+                    // (metric_format keeps it)
+                    "format" => {
+                        histogram::string_value("terms", k, v)?;
+                    }
                     "value_type" => opts.value_type = Some(value_type::parse("terms", v)?),
                     // SubAggCollectionMode.parse: either mode collects the
                     // same buckets
@@ -1011,7 +1017,7 @@ pub(crate) fn decimal_format(pattern: &str) -> Result<Format, DslError> {
 /// field type's docValueFormat (a number's Decimal, a date's formatter of
 /// the pattern in the field's locale, the others refusing any format), or
 /// for an unmapped field the default values source type's (NUMERIC: a
-/// Decimal; value_count's KEYWORD: RAW, the pattern unread).
+/// Decimal; value_count's and terms' KEYWORD: RAW, the pattern unread).
 /// MultiValuesSourceAggregationBuilder.resolveFormat: weighted_avg's
 /// NUMERIC default whatever its fields.
 fn resolve_format(spec: &AggSpec, types: &FieldTypes) -> Result<Option<Format>, DslError> {
@@ -1020,7 +1026,7 @@ fn resolve_format(spec: &AggSpec, types: &FieldTypes) -> Result<Option<Format>, 
         return decimal_format(pattern).map(Some);
     }
     Ok(Some(match types.kind(&spec.field) {
-        FieldKind::Unmapped if matches!(spec.kind, AggKind::ValueCount) => Format::Raw,
+        FieldKind::Unmapped if matches!(spec.kind, AggKind::ValueCount | AggKind::Terms { .. }) => Format::Raw,
         FieldKind::Unmapped | FieldKind::Number(_) => decimal_format(pattern)?,
         FieldKind::Date(f, _) => Format::Date(es_data::date::mapped_formatter(pattern, f.locale()).map_err(|e| match e {
             es_data::date::FormatError::Invalid(reason, _) => {
@@ -1089,8 +1095,9 @@ pub enum TermBuckets {
     /// LongTerms (long, integer and date fields)
     Long(Format, Vec<Bucket<i64>>),
     /// DoubleTerms (double, float and half_float fields), each key as
-    /// NumericUtils.doubleToSortableLong, which orders as Double.compare
-    Double(Vec<Bucket<i64>>),
+    /// NumericUtils.doubleToSortableLong, which orders as Double.compare;
+    /// RAW or a Decimal format
+    Double(Format, Vec<Bucket<i64>>),
 }
 
 /// The DocValueFormat of a StringTerms key.
@@ -2264,6 +2271,8 @@ fn collect_terms(
             (TermBuckets::Bytes(format, b), other)
         }
         Source::Long { format, nanos } => {
+            // the requested format, resolved, over the field's own
+            let format = r.format.unwrap_or(format);
             let missing = match &opts.missing {
                 Some(v) => Some(missing::number(v, format)?),
                 None => None,
@@ -2286,7 +2295,7 @@ fn collect_terms(
                     let missing_key = double_to_sortable_long(m.double);
                     let (b, other) =
                         numeric_terms(reader, matching, spec, r, types, &thresholds, size, &key, Some(missing_key), filter)?;
-                    (TermBuckets::Double(b), other)
+                    (TermBuckets::Double(Format::Raw, b), other)
                 }
                 _ => {
                     let filter = match &opts.include_exclude {
@@ -2313,11 +2322,13 @@ fn collect_terms(
             }
         }
         Source::Double(t) => {
+            let format = r.format.unwrap_or(Format::Raw);
             let missing = match &opts.missing {
-                Some(v) => Some(missing::number(v, Format::Raw)?),
+                Some(v) => Some(missing::number(v, format)?),
                 None => None,
             };
-            // the double values as sortable longs (FieldData.toSortableLongBits)
+            // the double values as sortable longs (FieldData.toSortableLongBits);
+            // convertToDoubleFilter reads Double.parseDouble, whatever the format
             let filter = match &opts.include_exclude {
                 Some(ie) => Some(include_exclude::long_filter(ie, &spec.name, include_exclude::double_value)?),
                 None => None,
@@ -2325,7 +2336,7 @@ fn collect_terms(
             let key = |v| Ok(double_to_sortable_long(decode_floating(t, v)));
             let missing_key = missing.map(|m| double_to_sortable_long(m.double));
             let (b, other) = numeric_terms(reader, matching, spec, r, types, &thresholds, size, &key, missing_key, filter)?;
-            (TermBuckets::Double(b), other)
+            (TermBuckets::Double(format, b), other)
         }
         Source::GeoPoint => unreachable!("resolve refuses terms on a geo_point field"),
     };
@@ -2794,7 +2805,7 @@ enum Key {
 enum KeyType {
     Bytes(KeyFormat),
     Long(Format),
-    Double,
+    Double(Format),
 }
 
 /// AbstractInternalTerms.TermsAggregationReducer (final reduce by the
@@ -2821,7 +2832,7 @@ fn reduce_terms(
             TermBuckets::Unmapped => None,
             TermBuckets::Bytes(f, _) => Some(KeyType::Bytes(*f)),
             TermBuckets::Long(f, _) => Some(KeyType::Long(*f)),
-            TermBuckets::Double(_) => Some(KeyType::Double),
+            TermBuckets::Double(f, _) => Some(KeyType::Double(*f)),
         }
     }
     let name = &spec.name;
@@ -2847,7 +2858,7 @@ fn reduce_terms(
     let (ty, class) = match lead {
         KeyType::Bytes(_) => ("sterms", "StringTerms"),
         KeyType::Long(_) => ("lterms", "LongTerms"),
-        KeyType::Double => ("dterms", "DoubleTerms"),
+        KeyType::Double(_) => ("dterms", "DoubleTerms"),
     };
     // the bucket lists of the shard results that lead or follow the
     // leader, each in key order: (key, doc count, sub-aggregations)
@@ -2865,7 +2876,7 @@ fn reduce_terms(
             }
             (KeyType::Bytes(_), Some(KeyType::Bytes(_)))
             | (KeyType::Long(_), Some(KeyType::Long(_)))
-            | (KeyType::Double, Some(KeyType::Double)) => {}
+            | (KeyType::Double(_), Some(KeyType::Double(_))) => {}
             // AggregationErrors.reduceTypeMismatch, or LongTerms reduced
             // into DoubleTerms
             _ => {
@@ -2876,7 +2887,7 @@ fn reduce_terms(
         }
         let mut keyed: Vec<(Key, (u64, &[ShardAgg], i64))> = match buckets {
             TermBuckets::Bytes(_, b) => b.iter().map(|x| (Key::Bytes(x.key.clone()), (x.count, x.subs.as_slice(), 0))).collect(),
-            TermBuckets::Long(_, b) | TermBuckets::Double(b) => {
+            TermBuckets::Long(_, b) | TermBuckets::Double(_, b) => {
                 b.iter().map(|x| (Key::Long(x.key), (x.count, x.subs.as_slice(), 0))).collect()
             }
             TermBuckets::Unmapped => unreachable!("skipped"),
@@ -2972,9 +2983,22 @@ fn reduce_terms(
                 let fields = format!(r#""key":{v},"key_as_string":"{text}","doc_count":{c}"#);
                 (text, BucketKey::Long(*v), fields)
             }
-            (Key::Long(bits), KeyType::Double) => {
+            // DocValueFormat.Decimal.format(long)
+            (Key::Long(v), KeyType::Long(Format::Decimal(f))) => {
+                let text = f.format_long(*v);
+                let fields = format!(r#""key":{v},"key_as_string":{},"doc_count":{c}"#, string(&text));
+                (text, BucketKey::Long(*v), fields)
+            }
+            (Key::Long(bits), KeyType::Double(format)) => {
                 let v = sortable_long_to_double(*bits);
-                (java_double(v), BucketKey::Double(v), format!(r#""key":{},"doc_count":{c}"#, java_double(v)))
+                match format {
+                    Format::Decimal(f) => {
+                        let text = f.format_double(v);
+                        let fields = format!(r#""key":{},"key_as_string":{},"doc_count":{c}"#, java_double(v), string(&text));
+                        (text, BucketKey::Double(v), fields)
+                    }
+                    _ => (java_double(v), BucketKey::Double(v), format!(r#""key":{},"doc_count":{c}"#, java_double(v))),
+                }
             }
             _ => unreachable!("keys of the leader's type"),
         };
@@ -3720,7 +3744,7 @@ mod tests {
         let mut t2 = spec("d", AggKind::Terms { size: 10, order: TermsOrder(vec![(OrderBy::Key, true)]), opts: TermsOpts::default() });
         t2.subs = Vec::new();
         let keys = plain(vec![(double_to_sortable_long(-1.5), 1), (double_to_sortable_long(0.25), 2)]);
-        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Double(keys), other: 0, shard_size: 10 }];
+        let shard = vec![ShardAgg::Terms { buckets: TermBuckets::Double(Format::Raw, keys), other: 0, shard_size: 10 }];
         assert_eq!(
             reduce(&[t2], &[], &[shard], false).unwrap(),
             r#"{"d":{"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":-1.5,"doc_count":1},{"key":0.25,"doc_count":2}]}}"#

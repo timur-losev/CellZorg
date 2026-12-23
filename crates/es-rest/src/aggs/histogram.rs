@@ -11,7 +11,8 @@
 //     (declareFields), support/CoreValuesSourceType.java (getFormatter)
 //   (and libs/x-content/src/main/java/org/elasticsearch/xcontent/{ObjectParser,
 //   support/AbstractXContentParser}.java: field failures, booleanValue, longValue;
-//   search/DocValueFormat.java: RAW.parseLong, DateTime.parseLong and format;
+//   search/DocValueFormat.java: RAW.parseLong, DateTime.parseLong and format,
+//   Decimal.format;
 //   index/mapper/MappedFieldType.java: checkNoTimeZone)
 //
 // The `histogram` and `date_histogram` aggregations. A histogram puts each
@@ -28,8 +29,12 @@
 // buckets when it is 0, and orders the result. The first shard result
 // leads: its format and its empty-bucket info stand for all.
 //
+// A number's `format` is a DocValueFormat.Decimal: the keys print in it
+// (key_as_string).
+//
 // Not ported, each an explicit error: `missing`, `script`, `value_type`,
-// a numeric `format` (DocValueFormat.Decimal), time zones with
+// bounds given as text with a numeric format other than plain decimal
+// numbers (DecimalFormat.parse), time zones with
 // transitions, date math ("now", "||") in bounds, boolean and range fields,
 // and a result of more buckets than search.max_buckets (65536) allows.
 
@@ -39,6 +44,7 @@ use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::segment_writer::sortable_long_to_double;
 use es_data::date::{DateFormatter, DateMathError, Resolution};
 use es_data::java_fmt::{java_parse_double, JavaNumberError};
+use es_data::java_text::DecimalFormat;
 use es_data::rounding::{DateTimeUnit, Rounding};
 
 use super::{
@@ -141,6 +147,8 @@ pub enum HistFormat {
     Raw,
     /// DocValueFormat.DateTime: a formatter at a fixed offset (seconds)
     Date(&'static DateFormatter, i32),
+    /// DocValueFormat.Decimal: a java.text.DecimalFormat pattern
+    Decimal(&'static DecimalFormat),
 }
 
 /// What a histogram's factory resolved (ValuesSourceConfig.resolve and
@@ -641,14 +649,16 @@ pub(super) fn numeric_format(
     pattern: Option<&str>,
     zone: Option<Option<i32>>,
 ) -> Result<HistFormat, DslError> {
-    let ty = spec.kind.name();
     let with_pattern = |p: &str, locale| match es_data::date::mapped_formatter(p, locale) {
         Ok(f) => Ok(f),
         Err(es_data::date::FormatError::Invalid(m, _)) => Err(iae(m)),
         Err(es_data::date::FormatError::Unsupported(m)) => Err(unsupported(m)),
     };
     let offset = zone.flatten().unwrap_or(0);
-    let decimal = || unsupported(format!("[{ty}] a numeric [format] (DocValueFormat.Decimal) is not supported yet"));
+    let decimal = |p: &str| match super::decimal_format(p)? {
+        Format::Decimal(f) => Ok(HistFormat::Decimal(f)),
+        _ => unreachable!("a decimal format"),
+    };
     match source {
         Source::Long { format: Format::Date(f), .. } => {
             let f = match pattern {
@@ -665,7 +675,7 @@ pub(super) fn numeric_format(
             Ok(HistFormat::Date(f, offset))
         }
         Source::Unmapped => match pattern {
-            Some(_) => Err(decimal()),
+            Some(p) => decimal(p),
             None => Ok(HistFormat::Raw),
         },
         _ => {
@@ -676,11 +686,21 @@ pub(super) fn numeric_format(
                 return Err(iae(format!("Field [{}] of type [{type_name}] does not support custom time zones", spec.field)));
             }
             match pattern {
-                Some(_) => Err(decimal()),
+                Some(p) => decimal(p),
                 None => Ok(HistFormat::Raw),
             }
         }
     }
+}
+
+/// DocValueFormat.Decimal.parseDouble: DecimalFormat.parse of a plain
+/// decimal text; any other text an explicit error
+pub(super) fn decimal_parse(f: &DecimalFormat, text: &str) -> Result<f64, DslError> {
+    f.parse_plain(text).ok_or_else(|| {
+        unsupported(format!(
+            "a value [{text}] given as text with a numeric [format] (DecimalFormat.parse) other than a plain decimal number is not supported yet"
+        ))
+    })
 }
 
 /// DocValueFormat.parseLong (roundUp false) of a bound given as text: a
@@ -688,6 +708,9 @@ pub(super) fn numeric_format(
 /// Long.parseLong, else Double.parseDouble floored and rounded.
 pub(super) fn parse_long(format: HistFormat, text: &str) -> Result<i64, DslError> {
     match format {
+        // DocValueFormat.Decimal.parseLong: DecimalFormat.parse, floored,
+        // Math.round (saturating)
+        HistFormat::Decimal(f) => Ok(decimal_parse(f, text)?.floor() as i64),
         HistFormat::Date(f, zone) => {
             if text.starts_with("now") || text.contains("||") {
                 return Err(unsupported(format!("date math [{text}] is not supported yet")));
@@ -940,12 +963,14 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Red
                 HistFormat::Raw => java_double(k),
                 // DocValueFormat.DateTime.format(double): the value cast to a long
                 HistFormat::Date(f, zone) => date_text(f, k as i64, zone)?,
+                HistFormat::Decimal(f) => f.format_double(k),
             };
             (if k.is_finite() { java_double(k) } else { string(&java_double(k)) }, text)
         } else {
             let text = match format {
                 HistFormat::Raw => key.to_string(),
                 HistFormat::Date(f, zone) => date_text(f, key, zone)?,
+                HistFormat::Decimal(f) => f.format_long(key),
             };
             (key.to_string(), text)
         };

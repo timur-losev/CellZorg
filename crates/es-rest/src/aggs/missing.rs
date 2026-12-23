@@ -35,7 +35,7 @@ pub(super) fn parse(ty: &str, name: &str, v: &Value) -> Result<Value, DslError> 
 }
 
 /// Object.toString of the parsed value.
-fn java_text(v: &Value) -> String {
+pub(super) fn java_text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
@@ -113,11 +113,12 @@ pub(super) fn number(v: &Value, format: Format) -> Result<Number, DslError> {
                     crate::dsl::parse_date_in(f, &text, false, es_data::date::Resolution::Milliseconds, None)? as f64
                 }
                 // DocValueFormat.Decimal.parseDouble: DecimalFormat.parse
-                Format::Decimal(_) => {
-                    return Err(unsupported(format!(
-                        "a [missing] value given as text with a numeric [format] (DecimalFormat.parse) is not supported yet"
-                    )))
-                }
+                // of a plain decimal number
+                Format::Decimal(f) => f.parse_plain(&text).ok_or_else(|| {
+                    unsupported(format!(
+                        "a [missing] value [{text}] given as text with a numeric [format] (DecimalFormat.parse) other than a plain decimal number is not supported yet"
+                    ))
+                })?,
                 Format::Boolean => match text.as_str() {
                     "false" => 0.0,
                     "true" => 1.0,

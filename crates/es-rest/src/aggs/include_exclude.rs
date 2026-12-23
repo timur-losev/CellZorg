@@ -344,10 +344,14 @@ pub(super) fn long_value(format: Format, text: &str) -> Result<i64, DslError> {
                 es_data::inet::truncate_for_error(text)
             ))),
         },
-        // DocValueFormat.Decimal.parseLong: DecimalFormat.parse
-        Format::Decimal(_) => Err(super::unsupported(format!(
-            "an include/exclude value [{text}] with a numeric [format] (DecimalFormat.parse) is not supported yet"
-        ))),
+        // DocValueFormat.Decimal.parseLong: DecimalFormat.parse of a plain
+        // decimal number, floored, Math.round (saturating)
+        Format::Decimal(f) => match f.parse_plain(text) {
+            Some(d) => Ok(d.floor() as i64),
+            None => Err(super::unsupported(format!(
+                "an include/exclude value [{text}] with a numeric [format] (DecimalFormat.parse) other than a plain decimal number is not supported yet"
+            ))),
+        },
         Format::Raw => {
             if let Some(v) = crate::rest::java_parse_long(text) {
                 return Ok(v);

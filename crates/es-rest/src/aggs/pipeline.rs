@@ -12,6 +12,7 @@
 //   bucket/histogram/{HistogramAggregationBuilder,DateHistogramAggregationBuilder}.java
 //     (validateSequentiallyOrdered, validateSequentiallyOrderedWithoutGaps)
 //   InternalAggregations.java (topLevelReduce: maybeExecuteFinalReduce)
+//   AggregationReduceContext.java (ForFinal: the pipeline tree built first)
 //   InternalAggregation.java (reducePipelines)
 //   InternalMultiBucketAggregation.java (reducePipelines, reducePipelineBuckets,
 //     copyWithRewritenBuckets)
@@ -48,9 +49,10 @@
 // pipelines ordered by their dependencies, their buckets_path checked
 // against the aggregations) and run on the final reduce's tree
 // (aggs/reduced.rs): each aggregation's own pipelines after those of its
-// buckets' aggregations, then the top level's. A `format` (DocValueFormat
-// .Decimal, a java.text.DecimalFormat pattern) is an explicit error;
-// bucket_script and bucket_selector run in aggs/bucket_script.rs, moving_fn
+// buckets' aggregations, then the top level's. A `format` is a
+// DocValueFormat.Decimal (a java.text.DecimalFormat pattern) built with
+// the final reduce's pipeline tree, before any pipeline runs; the results
+// print their values in it (*_as_string). bucket_script and bucket_selector run in aggs/bucket_script.rs, moving_fn
 // in aggs/moving_fn.rs.
 
 use std::cmp::Ordering;
@@ -60,6 +62,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use es_data::java_fmt::{java_parse_double, JavaNumberError};
+use es_data::java_text::DecimalFormat;
 use es_index::errors::EsException;
 
 use super::reduced::{bucket_property, java_double_compare, Body, Bucket, BucketKey, PathError, Prop, Property, Reduced, ValueError};
@@ -169,6 +172,8 @@ pub struct PipeSpec {
     pub kind: PipeKind,
     /// the `meta` of the definition, rendered
     pub meta: Option<String>,
+    /// the `format` (formatter(): a DocValueFormat.Decimal, else RAW)
+    pub format: Option<String>,
 }
 
 impl PipeSpec {
@@ -188,11 +193,6 @@ impl PipeSpec {
 
 fn iae(reason: impl Into<String>) -> DslError {
     DslError { kind: "illegal_argument_exception", ..parsing(reason) }
-}
-
-/// The `format` option: a DocValueFormat.Decimal pattern
-fn format_unsupported(ty: &str) -> DslError {
-    unsupported(format!("[{ty}] a [format] (DocValueFormat.Decimal) is not supported yet"))
 }
 
 /// parser.text() of a buckets_path array element
@@ -234,11 +234,12 @@ fn parse_bucket_metric(name: &str, ty: &str, b: &Map<String, Value>) -> Result<P
     let mut paths: Option<Vec<String>> = None;
     let mut gap_policy = GapPolicy::Skip;
     let (mut sigma, mut percents, mut keyed) = (None, None, None);
+    let mut format = None;
     let unexpected = |field: &str, v: &Value| parsing(format!("Unexpected token {} [{field}] in [{name}]", token_name(v)));
     for (field, v) in b {
         match v {
             Value::String(s) => match field.as_str() {
-                "format" => return Err(format_unsupported(ty)),
+                "format" => format = Some(s.clone()),
                 BUCKETS_PATH => paths = Some(vec![s.clone()]),
                 "gap_policy" => gap_policy = GapPolicy::parse(s)?,
                 _ => return Err(unexpected(field, v)),
@@ -297,7 +298,7 @@ fn parse_bucket_metric(name: &str, ty: &str, b: &Map<String, Value>) -> Result<P
             PipeKind::Percentiles { percents, keyed: keyed.unwrap_or(true) }
         }
     };
-    Ok(PipeSpec { name: name.to_string(), ty, paths: vec![first], gap_policy, kind, meta: None })
+    Ok(PipeSpec { name: name.to_string(), ty, paths: vec![first], gap_policy, kind, meta: None, format })
 }
 
 /// The hand-written parsers' loop (DerivativePipelineAggregationBuilder
@@ -305,11 +306,11 @@ fn parse_bucket_metric(name: &str, ty: &str, b: &Map<String, Value>) -> Result<P
 /// numbers by field, anything else refused.
 fn parse_derivative(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, DslError> {
     let mut paths: Option<Vec<String>> = None;
-    let (mut gap_policy, mut units) = (GapPolicy::Skip, None);
+    let (mut gap_policy, mut units, mut format) = (GapPolicy::Skip, None, None);
     for (field, v) in b {
         match v {
             Value::String(s) => match field.as_str() {
-                "format" => return Err(format_unsupported(DERIVATIVE)),
+                "format" => format = Some(s.clone()),
                 BUCKETS_PATH => paths = Some(vec![s.clone()]),
                 "gap_policy" => gap_policy = GapPolicy::parse(s)?,
                 "unit" => units = Some(s.clone()),
@@ -328,16 +329,16 @@ fn parse_derivative(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, DslE
     let Some(first) = paths.into_iter().next() else {
         return Err(DslError { kind: "array_index_out_of_bounds_exception", ..parsing("Index 0 out of bounds for length 0") });
     };
-    Ok(PipeSpec { name: name.to_string(), ty: DERIVATIVE, paths: vec![first], gap_policy, kind: PipeKind::Derivative { units }, meta: None })
+    Ok(PipeSpec { name: name.to_string(), ty: DERIVATIVE, paths: vec![first], gap_policy, kind: PipeKind::Derivative { units }, meta: None, format })
 }
 
 fn parse_serial_diff(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, DslError> {
     let mut paths: Option<Vec<String>> = None;
-    let (mut gap_policy, mut lag) = (GapPolicy::Skip, 1usize);
+    let (mut gap_policy, mut lag, mut format) = (GapPolicy::Skip, 1usize, None);
     for (field, v) in b {
         match v {
             Value::String(s) => match field.as_str() {
-                "format" => return Err(format_unsupported(SERIAL_DIFF)),
+                "format" => format = Some(s.clone()),
                 BUCKETS_PATH => paths = Some(vec![s.clone()]),
                 "gap_policy" => gap_policy = GapPolicy::parse(s)?,
                 _ => return Err(parsing(format!("Unknown key for a VALUE_STRING in [{name}]: [{field}]."))),
@@ -366,7 +367,7 @@ fn parse_serial_diff(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, Dsl
     let Some(first) = paths.into_iter().next() else {
         return Err(DslError { kind: "array_index_out_of_bounds_exception", ..parsing("Index 0 out of bounds for length 0") });
     };
-    Ok(PipeSpec { name: name.to_string(), ty: SERIAL_DIFF, paths: vec![first], gap_policy, kind: PipeKind::SerialDiff { lag }, meta: None })
+    Ok(PipeSpec { name: name.to_string(), ty: SERIAL_DIFF, paths: vec![first], gap_policy, kind: PipeKind::SerialDiff { lag }, meta: None, format })
 }
 
 /// ObjectParser's message for an unknown field
@@ -386,19 +387,16 @@ fn string_array(ty: &str, field: &str, v: &Value) -> Result<Vec<String>, DslErro
 /// CumulativeSumPipelineAggregationBuilder.PARSER (a
 /// ConstructingObjectParser over `buckets_path`)
 fn parse_cumulative_sum(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, DslError> {
-    let mut paths = None;
+    let (mut paths, mut format) = (None, None);
     for (field, v) in b {
         match field.as_str() {
             BUCKETS_PATH => paths = Some(string_array(CUMULATIVE_SUM, field, v)?),
-            "format" => {
-                histogram::string_value(CUMULATIVE_SUM, field, v)?;
-                return Err(format_unsupported(CUMULATIVE_SUM));
-            }
+            "format" => format = Some(histogram::string_value(CUMULATIVE_SUM, field, v)?.to_string()),
             _ => return Err(unknown_field(CUMULATIVE_SUM, field, &[BUCKETS_PATH, "format"])),
         }
     }
     let Some(paths) = paths else { return Err(iae(format!("Required [{BUCKETS_PATH}]"))) };
-    Ok(PipeSpec { name: name.to_string(), ty: CUMULATIVE_SUM, paths, gap_policy: GapPolicy::InsertZeros, kind: PipeKind::CumulativeSum, meta: None })
+    Ok(PipeSpec { name: name.to_string(), ty: CUMULATIVE_SUM, paths, gap_policy: GapPolicy::InsertZeros, kind: PipeKind::CumulativeSum, meta: None, format })
 }
 
 /// A field of BucketSortPipelineAggregationBuilder.PARSER whose setter
@@ -500,7 +498,7 @@ fn parse_bucket_sort(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, Dsl
         set(q, &mut from, &mut size, &mut gap_policy).map_err(sort_build_failure)?;
     }
     let paths = sorts.iter().map(|(f, _)| f.clone()).collect();
-    Ok(PipeSpec { name: name.to_string(), ty: BUCKET_SORT, paths, gap_policy, kind: PipeKind::BucketSort { sorts, from, size }, meta: None })
+    Ok(PipeSpec { name: name.to_string(), ty: BUCKET_SORT, paths, gap_policy, kind: PipeKind::BucketSort { sorts, from, size }, meta: None, format: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -888,6 +886,8 @@ pub(super) fn any(aggs: &[AggSpec], pipes: &[PipeSpec]) -> bool {
 /// pipelines, then the top level's (all sibling pipelines), each result
 /// added after the aggregations.
 pub(super) fn reduce_top(aggs: &mut Vec<Reduced>, specs: &[AggSpec], pipes: &[PipeSpec]) -> Result<(), DslError> {
+    // AggregationReduceContext.ForFinal: the pipeline tree, built first
+    check_formats(specs, pipes)?;
     for agg in aggs.iter_mut() {
         if let Some(spec) = specs.iter().find(|s| s.name == agg.name) {
             reduce_pipelines(agg, spec)?;
@@ -898,6 +898,30 @@ pub(super) fn reduce_top(aggs: &mut Vec<Reduced>, specs: &[AggSpec], pipes: &[Pi
         aggs.push(with_meta(result, &pipes[i]));
     }
     Ok(())
+}
+
+/// PipelineAggregationBuilder.create of every pipeline (buildPipelineTree):
+/// each formatter, the first bad pattern's failure
+fn check_formats(specs: &[AggSpec], pipes: &[PipeSpec]) -> Result<(), DslError> {
+    for spec in specs {
+        check_formats(&spec.subs, &spec.pipes)?;
+    }
+    for p in pipes {
+        output_format(p)?;
+    }
+    Ok(())
+}
+
+/// The pipeline's formatter(): DocValueFormat.Decimal of its `format`
+/// (its constructor's IllegalArgumentException), else RAW
+pub(super) fn output_format(p: &PipeSpec) -> Result<Option<&'static DecimalFormat>, DslError> {
+    match p.format.as_deref() {
+        None => Ok(None),
+        Some(pattern) => match super::decimal_format(pattern)? {
+            super::Format::Decimal(f) => Ok(Some(f)),
+            _ => unreachable!("a decimal format"),
+        },
+    }
 }
 
 /// InternalAggregation.reducePipelines (InternalMultiBucketAggregation's:
@@ -974,6 +998,7 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
             ..parsing(format!("class {class} cannot be cast to class org.elasticsearch.search.aggregations.bucket.histogram.HistogramFactory"))
         });
     }
+    let format = output_format(p)?;
     match &p.kind {
         PipeKind::Derivative { units } => {
             let units = units.as_deref().map(x_axis_units).transpose()?;
@@ -985,7 +1010,7 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
                 if let (Some(last), Some(this)) = (last_value, this_value) {
                     let gradient = this - last;
                     let x_diff = units.map_or(-1.0, |u| (this_key - last_key) / u);
-                    bucket.aggs.push(with_meta(derivative(&p.name, gradient, x_diff), p));
+                    bucket.aggs.push(with_meta(derivative(&p.name, gradient, x_diff, format), p));
                 }
                 last_key = this_key;
                 last_value = this_value;
@@ -999,7 +1024,7 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
                 if let Some(v) = value.filter(|v| v.is_finite()) {
                     sum += v;
                 }
-                bucket.aggs.push(with_meta(simple_value(&p.name, sum), p));
+                bucket.aggs.push(with_meta(simple_value(&p.name, sum, format), p));
             }
         }
         PipeKind::SerialDiff { lag } => {
@@ -1014,7 +1039,7 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
                 let this = resolve_bucket_value(&name, class, bucket, &path, p.gap_policy)?.unwrap_or(f64::NAN);
                 let lagged = if counter < lag { f64::NAN } else { window.front().copied().unwrap_or(f64::NAN) };
                 if !this.is_nan() && !lagged.is_nan() {
-                    bucket.aggs.push(with_meta(simple_value(&p.name, this - lagged), p));
+                    bucket.aggs.push(with_meta(simple_value(&p.name, this - lagged, format), p));
                 }
                 if window.len() == lag {
                     window.pop_front();
@@ -1156,18 +1181,19 @@ fn bucket_metric(p: &PipeSpec, aggs: &[Reduced]) -> Result<Reduced, DslError> {
             }
         }
     }
-    Ok(build_bucket_metric(p, &values))
+    build_bucket_metric(p, &values)
 }
 
 /// The aggregators' collectBucketValue and buildAggregation
-fn build_bucket_metric(p: &PipeSpec, values: &[(String, f64)]) -> Reduced {
+fn build_bucket_metric(p: &PipeSpec, values: &[(String, f64)]) -> Result<Reduced, DslError> {
     let name = &p.name;
-    match &p.kind {
+    let format = output_format(p)?;
+    Ok(match &p.kind {
         PipeKind::Avg => {
             let sum: f64 = values.iter().fold(0.0, |s, (_, v)| s + v);
-            simple_value(name, if values.is_empty() { f64::NAN } else { sum / values.len() as f64 })
+            simple_value(name, if values.is_empty() { f64::NAN } else { sum / values.len() as f64 }, format)
         }
-        PipeKind::Sum => simple_value(name, values.iter().fold(0.0, |s, (_, v)| s + v)),
+        PipeKind::Sum => simple_value(name, values.iter().fold(0.0, |s, (_, v)| s + v), format),
         PipeKind::Max | PipeKind::Min => {
             let max = matches!(p.kind, PipeKind::Max);
             let mut best = if max { f64::NEG_INFINITY } else { f64::INFINITY };
@@ -1182,7 +1208,7 @@ fn build_bucket_metric(p: &PipeSpec, values: &[(String, f64)]) -> Reduced {
                     keys.push(key.clone());
                 }
             }
-            bucket_metric_value(name, best, keys)
+            bucket_metric_value(name, best, keys, format)
         }
         PipeKind::Stats | PipeKind::ExtendedStats { .. } => {
             let (mut count, mut sum, mut min, mut max, mut squares) = (0u64, 0.0, f64::INFINITY, f64::NEG_INFINITY, 0.0);
@@ -1194,22 +1220,34 @@ fn build_bucket_metric(p: &PipeSpec, values: &[(String, f64)]) -> Reduced {
                 squares += v * v;
             }
             if let PipeKind::ExtendedStats { sigma } = p.kind {
-                // InternalExtendedStats.doXContentBody, the RAW format
-                let json = extended_stats(count, min, max, sum, squares, sigma, &|_: f64| Ok(None)).expect("no format");
+                // InternalExtendedStats.doXContentBody
+                let json = extended_stats(count, min, max, sum, squares, sigma, &|x: f64| Ok(format.map(|f| as_string(f, x))))?;
                 let prop = Prop::Multi(super::extended_stats_value_of(count, min, max, sum, squares, sigma));
-                return Reduced::leaf(name, EXTENDED_STATS_BUCKET, "InternalExtendedStatsBucket", json, prop);
+                return Ok(Reduced::leaf(name, EXTENDED_STATS_BUCKET, "InternalExtendedStatsBucket", json, prop));
             }
             // InternalStats.doXContentBody
             let json = if count == 0 {
                 r#"{"count":0,"min":null,"max":null,"avg":null,"sum":0.0}"#.to_string()
             } else {
-                format!(
-                    r#"{{"count":{count},"min":{},"max":{},"avg":{},"sum":{}}}"#,
+                let avg = sum / count as f64;
+                let mut json = format!(
+                    r#"{{"count":{count},"min":{},"max":{},"avg":{},"sum":{}"#,
                     json_double(min),
                     json_double(max),
-                    json_double(sum / count as f64),
+                    json_double(avg),
                     json_double(sum)
-                )
+                );
+                if let Some(f) = format {
+                    json.push_str(&format!(
+                        r#","min_as_string":{},"max_as_string":{},"avg_as_string":{},"sum_as_string":{}"#,
+                        as_string(f, min),
+                        as_string(f, max),
+                        as_string(f, avg),
+                        as_string(f, sum)
+                    ));
+                }
+                json.push('}');
+                json
             };
             Reduced::leaf(name, STATS_BUCKET, "InternalStatsBucket", json, Prop::Multi(stats_value_of(count, min, max, sum)))
         }
@@ -1228,15 +1266,23 @@ fn build_bucket_metric(p: &PipeSpec, values: &[(String, f64)]) -> Reduced {
                     }
                 })
                 .collect();
-            percentiles_bucket(name, percents, &computed, *keyed)
+            percentiles_bucket(name, percents, &computed, *keyed, format)
         }
         _ => unreachable!("a bucket metric"),
-    }
+    })
 }
 
-/// InternalSimpleValue
-pub(super) fn simple_value(name: &str, value: f64) -> Reduced {
-    let json = format!(r#"{{"value":{}}}"#, finite_or_null(value));
+/// DocValueFormat.Decimal.format(double), as a JSON string
+fn as_string(f: &DecimalFormat, x: f64) -> String {
+    string(&f.format_double(x))
+}
+
+/// InternalSimpleValue: a finite value in the format too
+pub(super) fn simple_value(name: &str, value: f64, format: Option<&DecimalFormat>) -> Reduced {
+    let json = match format.filter(|_| value.is_finite()) {
+        Some(f) => format!(r#"{{"value":{},"value_as_string":{}}}"#, java_double(value), as_string(f, value)),
+        None => format!(r#"{{"value":{}}}"#, finite_or_null(value)),
+    };
     Reduced::leaf(name, "simple_value", "InternalSimpleValue", json, Prop::Single(value))
 }
 
@@ -1248,10 +1294,13 @@ fn finite_or_null(v: f64) -> String {
     }
 }
 
-/// InternalBucketMetricValue: the value (null when infinite) and the
-/// keys of the buckets holding it
-fn bucket_metric_value(name: &str, value: f64, keys: Vec<String>) -> Reduced {
-    let shown = if value.is_infinite() { "null".to_string() } else { json_double(value) };
+/// InternalBucketMetricValue: the value (null when infinite; when not, in
+/// the format too) and the keys of the buckets holding it
+fn bucket_metric_value(name: &str, value: f64, keys: Vec<String>, format: Option<&DecimalFormat>) -> Reduced {
+    let mut shown = if value.is_infinite() { "null".to_string() } else { json_double(value) };
+    if let Some(f) = format.filter(|_| !value.is_infinite()) {
+        shown.push_str(&format!(r#","value_as_string":{}"#, as_string(f, value)));
+    }
     let keys_json: Vec<String> = keys.iter().map(|k| string(k)).collect();
     let json = format!(r#"{{"value":{shown},"keys":[{}]}}"#, keys_json.join(","));
     Reduced::leaf(name, "bucket_metric_value", "InternalBucketMetricValue", json, Prop::BucketMetric(value))
@@ -1259,11 +1308,17 @@ fn bucket_metric_value(name: &str, value: f64, keys: Vec<String>) -> Reduced {
 
 /// Derivative: an InternalSimpleValue with its value normalized by the
 /// x axis' units when the factor is positive
-fn derivative(name: &str, value: f64, factor: f64) -> Reduced {
+fn derivative(name: &str, value: f64, factor: f64, format: Option<&DecimalFormat>) -> Reduced {
     let normalized = if factor > 0.0 { value / factor } else { value };
     let mut json = format!(r#"{{"value":{}"#, finite_or_null(value));
+    if let Some(f) = format.filter(|_| value.is_finite()) {
+        json.push_str(&format!(r#","value_as_string":{}"#, as_string(f, value)));
+    }
     if factor > 0.0 {
         json.push_str(&format!(r#","normalized_value":{}"#, finite_or_null(normalized)));
+        if let Some(f) = format.filter(|_| normalized.is_finite()) {
+            json.push_str(&format!(r#","normalized_value_as_string":{}"#, as_string(f, normalized)));
+        }
     }
     json.push('}');
     Reduced::leaf(name, DERIVATIVE, "Derivative", json, Prop::Derivative { value, normalized })
@@ -1271,16 +1326,19 @@ fn derivative(name: &str, value: f64, factor: f64) -> Reduced {
 
 /// InternalPercentilesBucket: the values keyed by their percent (a
 /// HashMap: the last of equal percents), rendered keyed or as a list
-fn percentiles_bucket(name: &str, percents: &[f64], computed: &[f64], keyed: bool) -> Reduced {
+fn percentiles_bucket(name: &str, percents: &[f64], computed: &[f64], keyed: bool, format: Option<&DecimalFormat>) -> Reduced {
     // (Double keys: equal by their bits)
     let lookup = |p: f64| -> Option<f64> { percents.iter().zip(computed).rev().find(|(q, _)| q.to_bits() == p.to_bits()).map(|(_, v)| *v) };
     let mut parts = Vec::with_capacity(percents.len());
     for &p in percents {
         let value = lookup(p).expect("a computed percent");
+        // percentileAsString of a finite value
+        let text = format.filter(|_| value.is_finite()).map(|f| format!(r#",{}:{}"#, string(&format!("{}_as_string", java_double(p))), as_string(f, value)));
+        let text = text.unwrap_or_default();
         if keyed {
-            parts.push(format!("{}:{}", string(&java_double(p)), finite_or_null(value)));
+            parts.push(format!("{}:{}{text}", string(&java_double(p)), finite_or_null(value)));
         } else {
-            parts.push(format!(r#"{{"key":{},"value":{}}}"#, java_double(p), finite_or_null(value)));
+            parts.push(format!(r#"{{"key":{},"value":{}{text}}}"#, java_double(p), finite_or_null(value)));
         }
     }
     let json = if keyed { format!(r#"{{"values":{{{}}}}}"#, parts.join(",")) } else { format!(r#"{{"values":[{}]}}"#, parts.join(",")) };
@@ -1396,6 +1454,57 @@ pub(super) fn reduce_failure(e: DslError) -> DslError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn leaf_json(r: &Reduced) -> &str {
+        match &r.body {
+            Body::Leaf { json, .. } => json,
+            _ => panic!("a leaf"),
+        }
+    }
+
+    fn spec(ty: &str, body: &str) -> PipeSpec {
+        let b: Map<String, Value> = serde_json::from_str(body).unwrap();
+        parse("p", ty, &b).unwrap()
+    }
+
+    #[test]
+    fn formats_print_pipeline_values() {
+        let f = Some(es_data::java_text::interned("0.00").unwrap());
+        assert_eq!(leaf_json(&simple_value("v", 1.5, f)), r#"{"value":1.5,"value_as_string":"1.50"}"#);
+        // no string for a value that is not finite
+        assert_eq!(leaf_json(&simple_value("v", f64::NAN, f)), r#"{"value":null}"#);
+        assert_eq!(
+            leaf_json(&bucket_metric_value("v", 2.0, vec!["k".into()], f)),
+            r#"{"value":2.0,"value_as_string":"2.00","keys":["k"]}"#
+        );
+        assert_eq!(
+            leaf_json(&derivative("v", 3.0, 2.0, f)),
+            r#"{"value":3.0,"value_as_string":"3.00","normalized_value":1.5,"normalized_value_as_string":"1.50"}"#
+        );
+        assert_eq!(
+            leaf_json(&percentiles_bucket("v", &[50.0], &[4.0], true, f)),
+            r#"{"values":{"50.0":4.0,"50.0_as_string":"4.00"}}"#
+        );
+        assert_eq!(
+            leaf_json(&percentiles_bucket("v", &[50.0], &[4.0], false, f)),
+            r#"{"values":[{"key":50.0,"value":4.0,"50.0_as_string":"4.00"}]}"#
+        );
+        // the builders keep the pattern; the reduce builds the formatter
+        let p = spec(STATS_BUCKET, r#"{"buckets_path":"a>b","format":"0.0"}"#);
+        assert_eq!(p.format.as_deref(), Some("0.0"));
+        let json = build_bucket_metric(&p, &[("x".into(), 1.0), ("y".into(), 2.0)]).unwrap();
+        assert_eq!(
+            leaf_json(&json),
+            r#"{"count":2,"min":1.0,"max":2.0,"avg":1.5,"sum":3.0,"min_as_string":"1.0","max_as_string":"2.0","avg_as_string":"1.5","sum_as_string":"3.0"}"#
+        );
+        let bad = spec(SUM_BUCKET, r#"{"buckets_path":"a>b","format":"0.0.0"}"#);
+        let e = build_bucket_metric(&bad, &[]).err().unwrap();
+        assert_eq!((e.kind, e.reason.as_str()), ("illegal_argument_exception", r#"Multiple decimal separators in pattern "0.0.0""#));
+        assert_eq!(check_formats(&[], &[bad]).err().unwrap().kind, "illegal_argument_exception");
+        for ty in [DERIVATIVE, SERIAL_DIFF, CUMULATIVE_SUM] {
+            assert_eq!(spec(ty, r##"{"buckets_path":"a","format":"#"}"##).format.as_deref(), Some("#"));
+        }
+    }
 
     fn el(name: &str, key: Option<&str>, metric: Option<&str>) -> PathElement {
         PathElement { name: name.into(), key: key.map(Into::into), metric: metric.map(Into::into) }

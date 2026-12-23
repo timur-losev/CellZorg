@@ -20,7 +20,8 @@
 // parent the number a script computes from the values its buckets_path
 // variables read; bucket_selector keeps the buckets its script accepts.
 // Each script sees `params`: the script's params with the variables put
-// over them. A `format` (DocValueFormat.Decimal) is an explicit error.
+// over them. bucket_script's `format` (DocValueFormat.Decimal) prints
+// its values as strings too.
 //
 // JVM artifact not carried over: a script instance per bucket; here the
 // script compiled once per reduce runs with each bucket's params.
@@ -111,9 +112,6 @@ pub(super) fn parse_bucket_script(name: &str, b: &Map<String, Value>) -> Result<
     if !missing.is_empty() {
         return Err(iae(format!("Required [{}]", missing.join(", "))));
     }
-    if format.is_some() {
-        return Err(unsupported(format!("[{BUCKET_SCRIPT}] a [format] (DocValueFormat.Decimal) is not supported yet")));
-    }
     let vars = vars.expect("checked");
     Ok(PipeSpec {
         name: name.to_string(),
@@ -122,6 +120,7 @@ pub(super) fn parse_bucket_script(name: &str, b: &Map<String, Value>) -> Result<
         gap_policy,
         kind: PipeKind::BucketScript { vars, script: Box::new(script.expect("checked")) },
         meta: None,
+        format,
     })
 }
 
@@ -178,6 +177,7 @@ pub(super) fn parse_bucket_selector(name: &str, b: &Map<String, Value>) -> Resul
         gap_policy: gap_policy.unwrap_or(GapPolicy::Skip),
         kind: PipeKind::BucketSelector { vars, script: Box::new(script) },
         meta: None,
+        format: None,
     })
 }
 
@@ -260,6 +260,7 @@ pub(super) fn reduce(
         PipeKind::BucketSelector { vars, script } => (vars, script, true),
         _ => unreachable!("a scripted pipeline"),
     };
+    let format = super::pipeline::output_format(p)?;
     let compiled = compile_in(p.ty, script, context(selector))?;
     // the variables in the HashMap's order
     let names: Vec<&str> = vars.iter().map(|(k, _)| k.as_str()).collect();
@@ -293,7 +294,7 @@ pub(super) fn reduce(
         }
         // a null result leaves the bucket as it was
         if let Some(v) = returned.as_f64() {
-            bucket.aggs.push(with_meta(simple_value(&p.name, v)));
+            bucket.aggs.push(with_meta(simple_value(&p.name, v, format)));
         }
         kept.push(bucket);
     }
@@ -332,8 +333,8 @@ mod tests {
     fn parsers_refuse_as_elasticsearch_does() {
         let e = parse_bucket_script("d", &obj(r#"{}"#)).err().unwrap();
         assert_eq!(e.reason, "Required [buckets_path, script]");
-        let e = parse_bucket_script("d", &obj(r#"{"buckets_path":"b","script":"1","format":"0.0"}"#)).err().unwrap();
-        assert_eq!(e.kind, "unsupported_query_exception");
+        let p = parse_bucket_script("d", &obj(r#"{"buckets_path":"b","script":"1","format":"0.0"}"#)).unwrap();
+        assert_eq!(p.format.as_deref(), Some("0.0"));
         let e = parse_bucket_script("d", &obj(r#"{"buckets_path":"b","script":"1","gap_policy":"SKIP"}"#));
         assert!(e.is_ok(), "bucket_script lower-cases the gap policy");
         let e = parse_bucket_selector("s", &obj(r#"{"buckets_path":"b","script":"true","gap_policy":"SKIP"}"#)).err().unwrap();
