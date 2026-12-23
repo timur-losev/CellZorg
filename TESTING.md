@@ -343,6 +343,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-23 | search shards API and node removal prevalidation (cc6575b) | 2402 (92.6%): no regressions, 6 new passes (search_shards, cluster.prevalidate_node_removal) |
 | 2026-12-23 | more_like_this query (f68856e) | 2406 (92.7%): no regressions, 4 new passes (mlt) |
 | 2026-12-23 | terms lookup (800886f) | 2409 (92.8%): no regressions, 3 new passes (search 150_rewrite_on_coordinator, 170_terms_query) |
+| 2026-12-23 | post_filter (fe967db) | 2409 (92.8%): no regressions, no new passes (no YAML test uses post_filter; probed against 9.6.0) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
