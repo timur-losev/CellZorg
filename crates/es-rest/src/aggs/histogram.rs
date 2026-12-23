@@ -920,6 +920,15 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Red
     }
     if order.0[0] == (OrderBy::Key, false) {
         buckets.reverse();
+    } else if order.has_paths() {
+        // the reduced sub-aggregations' sort values
+        let mut valued = Vec::with_capacity(buckets.len());
+        for b in buckets {
+            let values = super::order::sort_values(order, &b.2)?;
+            valued.push((b, values));
+        }
+        valued.sort_by(|a, b| order.compare_with((&a.0 .0, a.0 .1, &a.1), (&b.0 .0, b.0 .1, &b.1), false));
+        buckets = valued.into_iter().map(|(b, _)| b).collect();
     } else if order.0[0] != (OrderBy::Key, true) {
         buckets.sort_by(|a, b| order.compare((&a.0, a.1), (&b.0, b.1)));
     }

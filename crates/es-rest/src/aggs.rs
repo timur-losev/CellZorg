@@ -98,6 +98,7 @@ mod histogram;
 mod include_exclude;
 mod missing;
 mod nested;
+mod order;
 mod percentiles;
 mod ip_prefix;
 mod ip_range;
@@ -160,11 +161,13 @@ pub enum AggKind {
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
-/// bucket key or the doc count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// bucket key, the doc count, or a sub-aggregation's value
+/// (aggs/order.rs).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrderBy {
     Key,
     Count,
+    Path(Arc<order::OrderPath>),
 }
 
 /// TermsAggregationBuilder.order: a key order alone, else a compound order
@@ -282,14 +285,36 @@ impl TermsOrder {
         self.0[0] == (OrderBy::Count, false)
     }
 
-    /// The comparator over (key, doc count) pairs.
+    /// Whether an element orders on a sub-aggregation path
+    fn has_paths(&self) -> bool {
+        self.0.iter().any(|(by, _)| matches!(by, OrderBy::Path(_)))
+    }
+
+    /// The comparator over (key, doc count) pairs, of an order without
+    /// sub-aggregation paths.
     fn compare<K: Ord>(&self, a: (&K, u64), b: (&K, u64)) -> std::cmp::Ordering {
-        for &(by, asc) in &self.0 {
+        self.compare_with((a.0, a.1, &[]), (b.0, b.1, &[]), false)
+    }
+
+    /// The comparator over (key, doc count, path values) triples, the
+    /// values those of the order's paths in order (order::sort_values),
+    /// compared as a shard's aggregators or as the reduce compares them.
+    fn compare_with<K: Ord>(&self, a: (&K, u64, &[f64]), b: (&K, u64, &[f64]), shard: bool) -> std::cmp::Ordering {
+        let mut path = 0;
+        for (by, asc) in &self.0 {
             let o = match by {
                 OrderBy::Key => a.0.cmp(b.0),
                 OrderBy::Count => a.1.cmp(&b.1),
+                OrderBy::Path(_) => {
+                    let o = order::compare_values(a.2[path], b.2[path], *asc, shard);
+                    path += 1;
+                    if o != std::cmp::Ordering::Equal {
+                        return o;
+                    }
+                    continue;
+                }
             };
-            let o = if asc { o } else { o.reverse() };
+            let o = if *asc { o } else { o.reverse() };
             if o != std::cmp::Ordering::Equal {
                 return o;
             }
@@ -408,7 +433,7 @@ pub(crate) fn x_content_int(v: &Value) -> Result<i32, IntFailure> {
 /// parseOrderParam on the token after it, where only direction strings
 /// can follow before it fails.
 fn parse_order(ty: &str, v: &Value) -> Result<TermsOrder, DslError> {
-    let param = |o: &serde_json::Map<String, Value>| -> Result<Result<(OrderBy, bool), String>, DslError> {
+    let param = |o: &serde_json::Map<String, Value>| -> Result<(OrderBy, bool), DslError> {
         let (mut key, mut asc) = (None, false);
         for (k, v) in o {
             key = Some(k.as_str());
@@ -421,17 +446,15 @@ fn parse_order(ty: &str, v: &Value) -> Result<TermsOrder, DslError> {
         }
         Ok(match key {
             None => return Err(order_failure(ty, "Must specify at least one field for [order]")),
-            Some("_key") => Ok((OrderBy::Key, asc)),
-            Some("_count") => Ok((OrderBy::Count, asc)),
-            Some(path) => Err(path.to_string()),
+            Some("_key") => (OrderBy::Key, asc),
+            Some("_count") => (OrderBy::Count, asc),
+            // assume all other orders are sorting on a sub-aggregation;
+            // the aggregator validates it
+            Some(path) => (OrderBy::Path(Arc::new(order::parse(ty, path)?)), asc),
         })
     };
     let mut elements = Vec::new();
-    let mut paths = Vec::new();
-    let mut push = |e: Result<(OrderBy, bool), String>| match e {
-        Ok(e) => elements.push(e),
-        Err(path) => paths.push(path),
-    };
+    let mut push = |e: (OrderBy, bool)| elements.push(e);
     match v {
         Value::Object(o) => push(param(o)?),
         Value::Array(items) => {
@@ -479,9 +502,6 @@ fn parse_order(ty: &str, v: &Value) -> Result<TermsOrder, DslError> {
                 exception: None,
             })
         }
-    }
-    if let Some(path) = paths.first() {
-        return Err(unsupported(format!("[{ty}] order on the sub-aggregation path [{path}] is not supported yet")));
     }
     Ok(TermsOrder::of(elements))
 }
@@ -1323,6 +1343,15 @@ fn resolve_all<'a>(
                 _ => None,
             };
             let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
+            // TermsAggregator's and the histogram aggregators'
+            // constructors: BucketOrder.validate, once the
+            // sub-aggregators exist
+            match &spec.kind {
+                AggKind::Terms { order: o, .. } => order::validate(o, &spec.subs, &subs)?,
+                AggKind::Histogram(h) => order::validate(&h.order, &spec.subs, &subs)?,
+                AggKind::DateHistogram(d) => order::validate(&d.order, &spec.subs, &subs)?,
+                _ => {}
+            }
             Ok(Resolved {
                 source,
                 histogram,
@@ -2226,6 +2255,9 @@ fn terms_buckets<K: Ord + std::hash::Hash + Clone>(
     for key in zero_keys {
         counts.entry(key).or_insert(0);
     }
+    if thresholds.order.has_paths() {
+        return terms_buckets_by_path(reader, counts, docs, leaves, spec, r, types, thresholds);
+    }
     let (top, other) = shard_top(counts, thresholds);
     let mut buckets = Vec::with_capacity(top.len());
     for (key, count) in top {
@@ -2237,6 +2269,40 @@ fn terms_buckets<K: Ord + std::hash::Hash + Clone>(
         };
         buckets.push(Bucket { key, count, subs });
     }
+    Ok((buckets, other))
+}
+
+/// terms_buckets under an order on a sub-aggregation path: every bucket
+/// that reaches shard_min_doc_count collects its sub-aggregations, which
+/// the order reads (TermsAggregator.aggsUsedForSorting are never
+/// deferred), then the top shard_size are kept (as shard_top keeps them).
+#[allow(clippy::too_many_arguments)]
+fn terms_buckets_by_path<K: Ord + std::hash::Hash + Clone>(
+    reader: &IndexReader,
+    counts: HashMap<K, u64>,
+    mut docs: HashMap<K, Vec<Vec<i32>>>,
+    leaves: usize,
+    spec: &AggSpec,
+    r: &Resolved,
+    types: &FieldTypes,
+    thresholds: &Thresholds,
+) -> Result<(Vec<Bucket<K>>, u64), DslError> {
+    let total: u64 = counts.values().filter(|&&c| !thresholds.below_min_uncounted || c >= thresholds.shard_min).sum();
+    let mut candidates = Vec::new();
+    for (key, count) in counts.into_iter().filter(|b| b.1 >= thresholds.shard_min) {
+        let in_bucket = docs.remove(&key).unwrap_or_else(|| vec![Vec::new(); leaves]);
+        let subs = collect_level(reader, &in_bucket, &spec.subs, &r.subs, types, None)?;
+        // the sub-aggregators' values for this bucket
+        let values = order::sort_values(thresholds.order, &reduce_aggs(&spec.subs, &[subs.as_slice()])?)?;
+        candidates.push((Bucket { key, count, subs }, values));
+    }
+    candidates.sort_by(|a, b| {
+        thresholds.order.compare_with((&a.0.key, a.0.count, &a.1), (&b.0.key, b.0.count, &b.1), true)
+    });
+    candidates.truncate(thresholds.shard_size);
+    let other = total - candidates.iter().map(|b| b.0.count).sum::<u64>();
+    let mut buckets: Vec<Bucket<K>> = candidates.into_iter().map(|(b, _)| b).collect();
+    buckets.sort_by(|a, b| a.key.cmp(&b.key));
     Ok((buckets, other))
 }
 
@@ -2646,15 +2712,33 @@ fn reduce_terms(
     if !(order.is_key_order() && opts.min_doc_count <= 1) {
         buckets.retain(|b| b.1 .0 >= opts.min_doc_count);
     }
-    if !order.is_key_order() {
+    // an order on a sub-aggregation path reads every bucket's reduced
+    // sub-aggregations (InternalOrder.Aggregation.delayedBucketComparator)
+    let mut reduced: Vec<Option<Vec<Reduced>>> = Vec::new();
+    if order.has_paths() {
+        let mut valued = Vec::with_capacity(buckets.len());
+        for b in buckets {
+            let aggs = reduce_aggs(&spec.subs, &b.1 .1)?;
+            let values = order::sort_values(order, &aggs)?;
+            valued.push((b, aggs, values));
+        }
+        valued.sort_by(|a, b| order.compare_with((&a.0 .0, a.0 .1 .0, &a.2), (&b.0 .0, b.0 .1 .0, &b.2), false));
+        buckets = Vec::with_capacity(valued.len());
+        for (b, aggs, _) in valued {
+            buckets.push(b);
+            reduced.push(Some(aggs));
+        }
+    } else if !order.is_key_order() {
         buckets.sort_by(|a, b| order.compare((&a.0, a.1 .0), (&b.0, b.1 .0)));
     }
     other += buckets.iter().skip(size).map(|b| b.1 .0).sum::<u64>();
     buckets.truncate(size);
+    reduced.truncate(size);
+    reduced.resize(buckets.len(), None);
     // reducing a single aggregation has no error, unless it is unbounded
     let error = if sum_error == -1 { -1 } else if n == 1 { 0 } else { sum_error };
     let mut shown = Vec::with_capacity(buckets.len());
-    for (k, (c, lists, bucket_error)) in &buckets {
+    for ((k, (c, lists, bucket_error)), pre) in buckets.iter().zip(reduced) {
         // the bucket's key, doc_count, then its aggregations
         let (key_text, key, mut fields) = match (k, lead) {
             (Key::Bytes(b), KeyType::Bytes(f)) => {
@@ -2683,7 +2767,10 @@ fn reduce_terms(
             let e = if sum_error == -1 { -1 } else { bucket_error + sum_error };
             fields.push_str(&format!(r#","doc_count_error_upper_bound":{e}"#));
         }
-        let aggs = reduce_aggs(&spec.subs, lists)?;
+        let aggs = match pre {
+            Some(aggs) => aggs,
+            None => reduce_aggs(&spec.subs, lists)?,
+        };
         shown.push(reduced::Bucket { key_text, key, doc_count: *c, fields, aggs });
     }
     Ok(Reduced {
@@ -3185,14 +3272,14 @@ mod tests {
     fn order_parses_as_parse_order_param_does() {
         use serde_json::json;
         let order = |v: Value| parse_order("terms", &v);
-        let (k, c) = (OrderBy::Key, OrderBy::Count);
-        assert_eq!(order(json!({"_key": "asc"})).unwrap(), TermsOrder(vec![(k, true)]));
-        assert_eq!(order(json!({"_key": "DESC"})).unwrap(), TermsOrder(vec![(k, false)]));
-        assert_eq!(order(json!({"_count": "asc"})).unwrap(), TermsOrder(vec![(c, true), (k, true)]));
+        let (k, c) = (|| OrderBy::Key, || OrderBy::Count);
+        assert_eq!(order(json!({"_key": "asc"})).unwrap(), TermsOrder(vec![(k(), true)]));
+        assert_eq!(order(json!({"_key": "DESC"})).unwrap(), TermsOrder(vec![(k(), false)]));
+        assert_eq!(order(json!({"_count": "asc"})).unwrap(), TermsOrder(vec![(c(), true), (k(), true)]));
         // in one object the last field and the last direction win
-        assert_eq!(order(json!({"_key": "asc", "_count": "desc"})).unwrap(), TermsOrder(vec![(c, false), (k, true)]));
-        assert_eq!(order(json!([{"_count": "asc"}, {"_key": "desc"}])).unwrap(), TermsOrder(vec![(c, true), (k, false)]));
-        assert_eq!(order(json!([{"_key": "desc"}, {"_count": "asc"}])).unwrap(), TermsOrder(vec![(k, false), (c, true), (k, true)]));
+        assert_eq!(order(json!({"_key": "asc", "_count": "desc"})).unwrap(), TermsOrder(vec![(c(), false), (k(), true)]));
+        assert_eq!(order(json!([{"_count": "asc"}, {"_key": "desc"}])).unwrap(), TermsOrder(vec![(c(), true), (k(), false)]));
+        assert_eq!(order(json!([{"_key": "desc"}, {"_count": "asc"}])).unwrap(), TermsOrder(vec![(k(), false), (c(), true), (k(), true)]));
         let reason = |v: Value| {
             let e = order(v).unwrap_err();
             match e.caused_by.last() {
@@ -3210,9 +3297,12 @@ mod tests {
         assert_eq!(reason(json!([{"_key": "asc"}, "desc"])), "[terms] failed to parse field [order]: Unexpected token [END_ARRAY] for [order]");
         assert_eq!(reason(json!([5, {"_key": "asc"}])), "[terms] failed to parse field [order]: Unexpected token [START_OBJECT] for [order]");
         assert_eq!(reason(json!([[1]])), "[terms] failed to parse field [order]: expected value but got [START_ARRAY]");
-        // a sub-aggregation path fails after the whole order parsed
+        // a sub-aggregation path, compounded with the key tie-breaker
+        let o = order(json!({"a>b.avg": "asc"})).unwrap();
+        assert!(matches!(&o.0[..], [(OrderBy::Path(p), true), (OrderBy::Key, true)] if p.text() == "a>b.avg"));
+        assert!(o.has_paths());
         assert_eq!(reason(json!([{"x": "asc"}, {}])), "[terms] failed to parse field [order]: Must specify at least one field for [order]");
-        assert_eq!(order(json!({"x": "asc"})).unwrap_err().kind, "unsupported_query_exception");
+        assert_eq!(reason(json!({"a>": "asc", "x.": "asc"})), "[terms] failed to parse field [order]: Invalid path element [x.] in path [x.]");
     }
 
     #[test]

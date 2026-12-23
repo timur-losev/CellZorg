@@ -497,7 +497,7 @@ fn parse_bucket_sort(name: &str, b: &Map<String, Value>) -> Result<PipeSpec, Dsl
 // ---------------------------------------------------------------------------
 
 /// AggregationPath.PathElement
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PathElement {
     pub name: String,
     pub key: Option<String>,
