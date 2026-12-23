@@ -31,6 +31,7 @@
 //     normalizePoint), common/unit/DistanceUnit.java (convert)
 //   search/searchafter/SearchAfterBuilder.java and common/lucene/Lucene.java (the single-point
 //     distance sort: a DOUBLE)
+//   index/mapper/UnsearchableFieldType.java (fielddataBuilder)
 //
 // Sorted search. Each shard turns the request's sort into one comparator
 // per sort entry (SortBuilder.buildSort), collects its matching docs in
@@ -1206,6 +1207,12 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
             "_id" => {
                 return Err(EsException::illegal_argument(
                     "Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled",
+                ))
+            }
+            // SeqNoFieldMapper.UNSEARCHABLE: UnsearchableFieldType.fielddataBuilder
+            "_seq_no" if mapping.seq_no_disabled => {
+                return Err(EsException::illegal_argument(
+                    "Cannot query field [_seq_no]: _seq_no cannot be queried when [index.disable_sequence_numbers] is [true]",
                 ))
             }
             "_seq_no" => Resolved { name: f.field.clone(), type_name: "_seq_no".into(), kind: Kind::SeqNo, doc_values: true, stored: true },

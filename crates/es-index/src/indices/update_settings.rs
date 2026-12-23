@@ -92,6 +92,10 @@ fn kind(key: &str) -> Option<Kind> {
         crate::settings::INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS => Some(Kind::Final),
         // IndexSettings.INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS_SETTING
         crate::settings::INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS => Some(Kind::Final),
+        // IndexSettings.DISABLE_SEQUENCE_NUMBERS
+        crate::settings::INDEX_DISABLE_SEQUENCE_NUMBERS => Some(Kind::Final),
+        // IndexSettings.SEQ_NO_INDEX_OPTIONS_SETTING
+        crate::settings::INDEX_SEQ_NO_INDEX_OPTIONS => Some(Kind::Final),
         k if crate::settings::CODEC_FORMAT_SETTINGS.contains(&k) => Some(Kind::Final),
         NUMBER_OF_ROUTING_SHARDS => Some(Kind::Static),
         // EngineConfig.INDEX_CODEC_SETTING, the mapping parameter defaults:

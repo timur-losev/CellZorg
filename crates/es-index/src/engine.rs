@@ -33,6 +33,8 @@
 //   server/src/main/java/org/elasticsearch/index/IndexWarmer.java (warm, FieldDataWarmer.warmReader)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (syntheticVectorsLoader: a
 //     stored field's features, from the term vectors or the translog's document)
+//   server/src/main/java/org/elasticsearch/index/engine/OCCNotSupportedException.java (InternalEngine IndexingStrategy/DeletionStrategy failAsOCCNotSupported)
+//   server/src/main/java/org/elasticsearch/index/engine/PruningMergePolicy.java (_seq_no pruned when sequence numbers are disabled)
 //
 // One shard's write path over Lucene's IndexWriter (core-codec-lucene
 // index_writer.rs) with the soft-deletes field `__soft_deletes`. A new id is
@@ -145,6 +147,9 @@ pub enum EngineError {
     /// fields; nothing was assigned or written, and the operation is retried
     /// once the update is part of the mapping
     MappingUpdateRequired(DynamicUpdate),
+    /// OCCNotSupportedException (400): if_seq_no and if_primary_term on an
+    /// index whose sequence numbers are disabled
+    OccNotSupported,
     /// a valid request this port does not handle yet (400 feature_not_supported)
     NotSupported(String),
     /// unexpected failure (500)
@@ -157,6 +162,7 @@ impl std::fmt::Display for EngineError {
             EngineError::VersionConflict { reason } => write!(f, "version_conflict_engine_exception: {reason}"),
             EngineError::Document(e) => write!(f, "{}: {}", e.error_type, e.reason),
             EngineError::MappingUpdateRequired(u) => write!(f, "a mapping update is required for {} new mappers", u.mappers.len()),
+            EngineError::OccNotSupported => write!(f, "o_c_c_not_supported_exception: {OCC_NOT_SUPPORTED}"),
             EngineError::NotSupported(r) => write!(f, "feature_not_supported: {r}"),
             EngineError::Internal(r) => write!(f, "{r}"),
         }
@@ -762,6 +768,9 @@ fn soft_deletes_field() -> DocField {
     f
 }
 
+/// OCCNotSupportedException's message
+pub const OCC_NOT_SUPPORTED: &str = "Optimistic concurrency control is not supported on indices with sequence numbers disabled";
+
 fn version_conflict_no_doc(id: &str, if_seq_no: i64, if_term: i64) -> EngineError {
     EngineError::VersionConflict {
         reason: format!(
@@ -1342,6 +1351,11 @@ impl Engine {
         // skips the version lookup (optimizedAppendOnly)
         let auto_id = op.auto_generated_id_timestamp != UNSET_AUTO_GENERATED_TIMESTAMP;
         let optimize_append_only = auto_id && !self.may_have_been_indexed_before(op.auto_generated_id_timestamp);
+        // planIndexingAsPrimaryWithVersion: compare-and-set is refused
+        // where sequence numbers are disabled
+        if !optimize_append_only && self.mapping.seq_no_disabled && op.if_seq_no.is_some() {
+            return Err(EngineError::OccNotSupported);
+        }
         let current = if optimize_append_only {
             None
         } else {
@@ -1425,6 +1439,11 @@ impl Engine {
 
     /// InternalEngine.delete for an operation on the primary.
     pub fn delete(&mut self, op: &DeleteOp) -> Result<DeleteResult, EngineError> {
+        // planDeletionAsPrimary: compare-and-set is refused where sequence
+        // numbers are disabled
+        if self.mapping.seq_no_disabled && op.if_seq_no.is_some() {
+            return Err(EngineError::OccNotSupported);
+        }
         self.vm.enforce();
         // planDeletionAsPrimary
         let current = self.resolve_doc_version(op.id)?;
@@ -1692,7 +1711,8 @@ impl Engine {
             return;
         }
         let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges)
-            .with_synthetic_recovery_source(self.mapping.source.mode.rebuilt() && self.mapping.source.synthetic_recovery);
+            .with_synthetic_recovery_source(self.mapping.source.mode.rebuilt() && self.mapping.source.synthetic_recovery)
+            .with_seq_no_pruning(self.mapping.seq_no_disabled && self.mapping.seq_no_doc_values_only);
         let mapping = self.mapping.clone();
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
         let (gcp, lease, lcp) = (self.global_checkpoint, self.min_lease_retaining_seq_no, self.safe_commit_local_checkpoint);
@@ -1888,7 +1908,8 @@ impl Engine {
             }));
         }
         let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges)
-            .with_synthetic_recovery_source(self.mapping.source.mode.rebuilt() && self.mapping.source.synthetic_recovery);
+            .with_synthetic_recovery_source(self.mapping.source.mode.rebuilt() && self.mapping.source.synthetic_recovery)
+            .with_seq_no_pruning(self.mapping.seq_no_disabled && self.mapping.seq_no_doc_values_only);
         let mapping = self.mapping.clone();
         let schema = |name: &str| es_data::document::mapped_vector_schema(&mapping, name);
         // asked only when a segment's deletes call for the retention query
@@ -2009,6 +2030,23 @@ impl Engine {
         };
         docs.version = col("_version")?;
         docs.seq_no = col("_seq_no")?;
+        // VersionsAndSeqNoResolver.loadDocIdAndSeqNo(allowMissingSeqNo):
+        // where sequence numbers are disabled a merge prunes _seq_no, read
+        // back as UNASSIGNED_SEQ_NO
+        if self.mapping.seq_no_disabled {
+            if let Some(by_doc) = handle
+                .numeric_dv_by_doc("_seq_no")
+                .map_err(|e| format!("doc values [_seq_no] of segment [{}]: {e}", r.name))?
+            {
+                for (d, values) in by_doc.iter().enumerate() {
+                    if values.is_empty() {
+                        docs.seq_no[d] = UNASSIGNED_SEQ_NO;
+                    }
+                }
+            } else {
+                docs.seq_no.iter_mut().for_each(|s| *s = UNASSIGNED_SEQ_NO);
+            }
+        }
         docs.term = col("_primary_term")?;
         docs.parent = match handle
             .numeric_dv_by_doc("_primary_term")

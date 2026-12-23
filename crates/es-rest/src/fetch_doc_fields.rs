@@ -23,6 +23,7 @@
 //     fielddataBuilder), search/DocValueFormat.java (TimeSeriesIdDocValueFormat)
 //     (readMapValues), common/util/Maps.java (newMapWithExpectedSize), index/mapper/FieldTypeLookup.java
 //   index/fielddata/SortingArrayOrderBinaryDocValues.java
+//   index/mapper/UnsearchableFieldType.java (fielddataBuilder)
 //
 // The `stored_fields` and `docvalue_fields` options of a search: stored
 // fields are read from the hit's stored document and shown through their
@@ -531,6 +532,10 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
             )),
             "_index" if format.is_some() => Err(no_custom_format("_index")),
             "_index" => Ok(DocValue::Index(index.to_string())),
+            // SeqNoFieldMapper.UNSEARCHABLE: UnsearchableFieldType.fielddataBuilder
+            "_seq_no" if mapping.seq_no_disabled => Err(EsException::illegal_argument(
+                "Cannot query field [_seq_no]: _seq_no cannot be queried when [index.disable_sequence_numbers] is [true]",
+            )),
             "_seq_no" | "_version" if format.is_some() => Err(EsException::not_supported(format!(
                 "the [format] option of [docvalue_fields] on the field [{name}] is not supported yet"
             ))),

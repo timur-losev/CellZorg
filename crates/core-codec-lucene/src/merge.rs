@@ -92,9 +92,10 @@ pub struct MergeInput<'a> {
     /// a field whose postings keep only these documents (ES's
     /// PrunePostingsMergePolicy: `_id` postings of live documents only)
     pub postings_filter: Option<(String, Vec<bool>)>,
-    /// a numeric doc-values field whose values only these documents keep
-    /// (ES's PruningMergePolicy pruning `_recovery_source_size`)
-    pub numeric_dv_filter: Option<(String, Vec<bool>)>,
+    /// numeric doc-values fields whose values only these documents keep
+    /// (ES's PruningMergePolicy pruning `_recovery_source_size`, and
+    /// `_seq_no` where sequence numbers are disabled)
+    pub numeric_dv_filter: Option<(Vec<String>, Vec<bool>)>,
     /// a stored field only these documents keep (ES's PruningMergePolicy
     /// pruning `_recovery_source`): the reader is then a filtering one,
     /// which the stored-fields writer never copies in bulk
@@ -740,7 +741,7 @@ fn merge_field(
         match fd.dv_kind {
             DocValuesKind::None => {}
             DocValuesKind::Numeric | DocValuesKind::SortedNumeric => {
-                let keep = input.numeric_dv_filter.as_ref().filter(|(f, _)| f == name).map(|(_, keep)| keep);
+                let keep = input.numeric_dv_filter.as_ref().filter(|(f, _)| f.iter().any(|f| f == name)).map(|(_, keep)| keep);
                 for (d, values) in input.seg.numeric_dv_by_doc(name)?.into_iter().flatten().enumerate() {
                     if map[d] >= 0 && !values.is_empty() && keep.is_none_or(|k| k[d]) {
                         numbers.push((map[d], values));

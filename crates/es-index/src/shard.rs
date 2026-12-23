@@ -21,6 +21,7 @@
 //   server/src/main/java/org/elasticsearch/indices/IndexingMemoryController.java (shard_inactive_time)
 //   server/src/main/java/org/elasticsearch/index/seqno/RetentionLeaseBackgroundSyncAction.java (a
 //     replication action: the global checkpoint updated after the sync)
+//   server/src/main/java/org/elasticsearch/index/shard/InternalIndexingStats.java (postIndex on a failed IndexResult)
 //
 // One primary shard copy on this node: the engine plus the state around it
 // that Elasticsearch keeps per shard. The shard writes `_state/state-N.st`
@@ -65,7 +66,10 @@ fn record_write(metrics: &ShardMetrics, delete: bool, took: Duration, result: Re
     match result {
         Ok(()) => metrics.post_index(took, OpOutcome::Success),
         Err(EngineError::VersionConflict { .. }) => metrics.post_index(took, OpOutcome::Failure { version_conflict: true }),
-        Err(EngineError::Internal(_)) => metrics.post_index(took, OpOutcome::Failure { version_conflict: false }),
+        // an IndexResult failure (InternalEngine.IndexingStrategy.failAsOCCNotSupported)
+        Err(EngineError::Internal(_) | EngineError::OccNotSupported) => {
+            metrics.post_index(took, OpOutcome::Failure { version_conflict: false })
+        }
         // IndexShard.applyIndexOperation returns before index(engine, op)
         // when the parse fails or asks for a mapping update: no listener
         // sees the operation

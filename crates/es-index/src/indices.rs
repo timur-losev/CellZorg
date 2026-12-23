@@ -57,6 +57,7 @@
 //     IdAndRoutingOnly.checkRoutingRequired)
 //   server/src/main/java/org/elasticsearch/action/RoutingMissingException.java
 //   server/src/main/java/org/elasticsearch/index/IndexMode.java (LOGSDB.getDefaultMapping)
+//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (sequenceNumbersDisabled)
 //
 // The indices this node holds. The persisted cluster state (gateway.rs) is
 // the list of indices: at startup each of its indices this node can serve is
@@ -2021,6 +2022,7 @@ impl IndicesService {
         };
         mapping.doc_values_skipper = crate::settings::doc_values_skipper(&given_setting)?;
         mapping.seq_no_doc_values_only = crate::settings::seq_no_doc_values_only(&given_setting)?;
+        mapping.seq_no_disabled = crate::settings::sequence_numbers_disabled(&given_setting)?;
         let routing_paths = crate::time_series::routing_paths(
             settings.mode_settings.iter().find(|(n, _)| n == crate::settings::INDEX_ROUTING_PATH).map(|(_, raw)| raw),
         );
@@ -3286,6 +3288,8 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
     mapping.doc_values_skipper = crate::settings::doc_values_skipper(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.seq_no_doc_values_only = crate::settings::seq_no_doc_values_only(&|k| meta.setting(k).map(str::to_string))
+        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+    mapping.seq_no_disabled = crate::settings::sequence_numbers_disabled(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
     mapping.time_series = time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string), meta_routing_paths(meta))
         .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;

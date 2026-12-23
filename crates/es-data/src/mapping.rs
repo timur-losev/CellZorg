@@ -63,6 +63,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (Builder: the store default,
 //     isExcludeSourceVectorsFinal; PARSER notInMultiFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (vectorEmbeddingFields)
+//   server/src/main/java/org/elasticsearch/index/mapper/SeqNoFieldMapper.java (sequence numbers disabled)
 //
 // Failures surface in Elasticsearch's order: parameters in the order the
 // (HashMap-ordered) mapping holds them, each failing as it is parsed, then
@@ -945,6 +946,11 @@ pub struct Mapping {
     /// the mapping): _seq_no is written as doc values with a skip index,
     /// without points
     pub seq_no_doc_values_only: bool,
+    /// IndexSettings.sequenceNumbersDisabled() (index.disable_sequence_numbers,
+    /// not parsed from the mapping): _seq_no is unsearchable
+    /// (SeqNoFieldMapper.UNSEARCHABLE) and the sequence numbers stay inside
+    /// the engine
+    pub seq_no_disabled: bool,
     /// the root `_meta` object, if given
     pub meta: Option<serde_json::Map<String, Value>>,
     /// RootObjectMapper date_detection / numeric_detection when explicit
@@ -1876,6 +1882,7 @@ impl Mapping {
         self.source = from.source;
         self.doc_values_skipper = from.doc_values_skipper;
         self.seq_no_doc_values_only = from.seq_no_doc_values_only;
+        self.seq_no_disabled = from.seq_no_disabled;
         self.time_series = from.time_series.clone();
         self.field_limits = from.field_limits;
         self.param_defaults = from.param_defaults;
@@ -2262,6 +2269,7 @@ impl Mapping {
             source: SourceConfig::default(),
             doc_values_skipper: false,
             seq_no_doc_values_only: false,
+            seq_no_disabled: false,
             meta: None,
             date_detection: None,
             numeric_detection: None,

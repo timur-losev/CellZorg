@@ -18,6 +18,7 @@
 //   search/MultiValueMode.java (fromString, pick of sorted doubles)
 //   index/fielddata/FieldData.java (toString: a numeric field's values as
 //     sorted strings)
+//   index/mapper/UnsearchableFieldType.java (fielddataBuilder)
 //
 // The function_score query. The builder parses the query, the functions
 // (each with its filter, weight and name) and the modes; on the shard each
@@ -1409,6 +1410,26 @@ fn wrapped(kind: &'static str, reason: String) -> DslError {
 
 /// ScoreFunctionBuilder.toFunction against the shard's mapping.
 fn to_function(spec: &FunctionSpec, types: &FieldTypes) -> Result<Function, DslError> {
+    let FieldTypes::Mapping(m) = types;
+    // RandomScoreFunctionBuilder.field: _seq_no is no default where the
+    // index's sequence numbers are disabled
+    if let FunctionSpec::Random { seed: Some(_), field: None } = spec {
+        if m.seq_no_disabled {
+            return Err(crate::dsl::to_query_failure(crate::dsl::err(
+                "illegal_argument_exception",
+                format!(
+                    "random_score requires a [field] parameter when [index.disable_sequence_numbers] is [true] on index [[{}/{}]]",
+                    m.index_name, m.index_uuid
+                ),
+            )));
+        }
+    }
+    // UnsearchableFieldType.fielddataBuilder
+    if let FunctionSpec::Random { seed: Some(_), field: Some(field) } | FunctionSpec::FieldValueFactor { field, .. } = spec {
+        if let Some(e) = types.unsearchable(field) {
+            return Err(crate::dsl::to_query_failure(e));
+        }
+    }
     Ok(match spec {
         FunctionSpec::Weight => Function::One,
         FunctionSpec::Random { seed, field } => {

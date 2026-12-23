@@ -978,13 +978,23 @@ pub fn execute_writes_with_ingest(
             Ok(f) => (f, None),
             Err(e) => (false, Some(e)),
         };
+        let seq_no_disabled = svc.mapping().seq_no_disabled;
         for (((pos, item, _, _), result), parsed_id) in list.into_iter().zip(results).zip(parsed_ids) {
             // Engine.IndexResult's id: the request's, else the one the
             // document's parse derived (a failure after the parse names it)
             let id = item.id.clone().or(parsed_id);
             let (result, get) = match (&refresh_error, result) {
                 (Some(e), Ok(_)) => (Err(e.clone()), None),
-                (_, Ok((w, get))) => (Ok((w, total)), get),
+                // BulkOperation.maybeRedactSequenceNumber: a successful
+                // item of an index whose sequence numbers are disabled
+                // answers DocWriteResponse.withoutSequenceNumber
+                (_, Ok((mut w, get))) => {
+                    if seq_no_disabled {
+                        w.seq_no = UNASSIGNED_SEQ_NO;
+                        w.primary_term = UNASSIGNED_PRIMARY_TERM;
+                    }
+                    (Ok((w, total)), get)
+                }
                 (_, Err(e)) => (Err(e), None),
             };
             let executed_pipelines =
@@ -1364,7 +1374,15 @@ pub(crate) fn shard_get(
     let started = std::time::Instant::now();
     let found = if realtime { shard.engine.get_with(id, stored_fields) } else { shard.engine.get_from_searcher(id) };
     drop(shard);
-    let found = found.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id));
+    let mut found = found.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id));
+    // Engine.getFromSearcher: no sequence number is loaded where they are
+    // disabled
+    if svc.mapping().seq_no_disabled {
+        if let Ok(Some(g)) = &mut found {
+            g.seq_no = UNASSIGNED_SEQ_NO;
+            g.primary_term = UNASSIGNED_PRIMARY_TERM;
+        }
+    }
     // the engine checks a document it found
     let checked = found.and_then(|found| match &found {
         Some(g) if version_type.is_version_conflict_for_reads(g.version, version) => {
@@ -1404,7 +1422,12 @@ pub(crate) fn get_result_embedded(
     source: Option<&[u8]>,
     fields: Option<&crate::fetch_doc_fields::GetFields>,
 ) -> String {
-    let mut b = format!(r#"{{"_seq_no":{},"_primary_term":{}"#, g.seq_no, g.primary_term);
+    // seqNo may not be assigned (read without it)
+    let mut b = if g.seq_no != UNASSIGNED_SEQ_NO {
+        format!(r#"{{"_seq_no":{},"_primary_term":{}"#, g.seq_no, g.primary_term)
+    } else {
+        "{".to_string()
+    };
     match fields {
         // _ignored as its values, the others as their first value
         Some(f) => {
@@ -1441,6 +1464,10 @@ pub(crate) fn get_result_embedded(
         crate::fetch_fields::render(&f.doc, &mut b);
     }
     b.push('}');
+    // without a sequence number the first field opens the object
+    if b.starts_with("{,") {
+        b.remove(1);
+    }
     b
 }
 

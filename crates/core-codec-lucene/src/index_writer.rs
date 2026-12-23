@@ -167,12 +167,13 @@ pub trait MergePolicy {
     fn prune_postings_field(&self) -> Option<&str> {
         None
     }
-    /// A numeric doc-values field a merge keeps for the documents the
+    /// The numeric doc-values fields a merge keeps for the documents the
     /// retention query matches in the merge reader only (a OneMerge
     /// wrapper over the retention-wrapped reader, as Elasticsearch's
-    /// PruningMergePolicy is).
-    fn prune_numeric_dv_field(&self) -> Option<&str> {
-        None
+    /// PruningMergePolicy is): the reader is wrapped when any of them has
+    /// a value, all of them filtered by the same documents.
+    fn prune_numeric_dv_fields(&self) -> Vec<&str> {
+        Vec::new()
     }
     /// A stored field the same merge reader drops from the documents it
     /// does not keep the numeric doc values of (PruningMergePolicy's
@@ -1688,9 +1689,15 @@ impl IndexWriter {
     /// scorer, which does not apply live documents); None when nothing is
     /// pruned (no document has a value, or the query matches every
     /// document). The retention query is asked for again here.
-    fn numeric_dv_keep(&self, s: &WriterSegment, field: &str, min_retained: &mut MinRetained) -> Result<Option<Vec<bool>>, BoxErr> {
+    fn numeric_dv_keep(&self, s: &WriterSegment, fields: &[&str], min_retained: &mut MinRetained) -> Result<Option<Vec<bool>>, BoxErr> {
+        if fields.is_empty() {
+            return Ok(None);
+        }
         let handle = SegmentHandle::open(&self.dir, &s.name, &s.id, s.del_gen, s.field_infos_gen)?;
-        let has_values = handle.numeric_dv_by_doc(field)?.is_some_and(|col| col.iter().any(|v| !v.is_empty()));
+        let mut has_values = false;
+        for field in fields {
+            has_values |= handle.numeric_dv_by_doc(field)?.is_some_and(|col| col.iter().any(|v| !v.is_empty()));
+        }
         if !has_values {
             return Ok(None);
         }
@@ -1793,10 +1800,10 @@ impl IndexWriter {
             if let Some(l) = &live {
                 soft_del_count += (0..s.max_doc as usize).filter(|&d| l[d] && s.soft_values[d]).count() as i32;
             }
-            let dv_filter = match policy.prune_numeric_dv_field() {
-                Some(field) => self.numeric_dv_keep(s, field, min_retained)?.map(|keep| (field.to_string(), keep)),
-                None => None,
-            };
+            let dv_fields = policy.prune_numeric_dv_fields();
+            let dv_filter = self
+                .numeric_dv_keep(s, &dv_fields, min_retained)?
+                .map(|keep| (dv_fields.iter().map(|f| f.to_string()).collect::<Vec<_>>(), keep));
             let stored_filter = match (policy.prune_stored_field(), &dv_filter) {
                 (Some(field), Some((_, keep))) => Some((field.to_string(), keep.clone())),
                 _ => None,

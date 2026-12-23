@@ -91,6 +91,9 @@ pub struct EsMergePolicy {
     /// the stored field it prunes (RECOVERY_SOURCE_NAME without synthetic
     /// recovery source)
     prune_stored: Option<&'static str>,
+    /// pruneSeqNo: _seq_no's doc values are pruned too (sequence numbers
+    /// disabled, which takes DOC_VALUES_ONLY)
+    prune_seq_no: bool,
 }
 
 impl Default for EsMergePolicy {
@@ -136,7 +139,14 @@ impl EsMergePolicy {
             true => (es_data::synthetic::RECOVERY_SOURCE_SIZE, None),
             false => (es_data::document::RECOVERY_SOURCE, Some(es_data::document::RECOVERY_SOURCE)),
         };
-        EsMergePolicy { base: Base::Tiered(TieredMergePolicy::default()), prune_numeric_dv, prune_stored }
+        EsMergePolicy { base: Base::Tiered(TieredMergePolicy::default()), prune_numeric_dv, prune_stored, prune_seq_no: false }
+    }
+
+    /// InternalEngine.getIndexWriterConfig: PruningMergePolicy prunes
+    /// _seq_no where sequence numbers are disabled and _seq_no has doc
+    /// values only.
+    pub fn with_seq_no_pruning(self, prune_seq_no: bool) -> Self {
+        EsMergePolicy { prune_seq_no, ..self }
     }
 
     /// InternalEngine.getIndexWriterConfig: PruningMergePolicy prunes the
@@ -231,8 +241,12 @@ impl MergePolicy for EsMergePolicy {
         Some(ID_FIELD)
     }
 
-    fn prune_numeric_dv_field(&self) -> Option<&str> {
-        Some(self.prune_numeric_dv)
+    fn prune_numeric_dv_fields(&self) -> Vec<&str> {
+        let mut fields = vec![self.prune_numeric_dv];
+        if self.prune_seq_no {
+            fields.push("_seq_no");
+        }
+        fields
     }
 
     fn prune_stored_field(&self) -> Option<&str> {

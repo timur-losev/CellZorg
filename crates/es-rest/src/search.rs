@@ -505,6 +505,7 @@ impl Target<'_> {
                     synthetic_id: false,
                     version: false,
                     seq_no: false,
+                    seq_no_disabled: false,
                 });
             }
         };
@@ -547,6 +548,7 @@ impl Target<'_> {
             synthetic_id,
             version: false,
             seq_no: false,
+            seq_no_disabled: mapping.seq_no_disabled,
         })
     }
 
@@ -651,6 +653,7 @@ impl Target<'_> {
                     svc.mapping_source().as_ref().map(|m| dsl::kinds_from_mapping_with(m, &analysis)).unwrap_or_default();
                 dsl::index_flags_from(&mut kinds, &svc.mapping());
                 kinds.index_name = self.name.clone();
+                kinds.index_uuid = svc.uuid().to_string();
                 let get = |k: &str| svc.setting_text(k);
                 kinds.limits = dsl::QueryLimits {
                     max_result_window: search_limit(&get, INDEX_MAX_RESULT_WINDOW) as usize,
@@ -3402,6 +3405,9 @@ struct FetchPlan {
     /// version and seq_no_primary_term options)
     version: bool,
     seq_no: bool,
+    /// SeqNoPrimaryTermPhase.UNASSIGNED_PROCESSOR: the index's sequence
+    /// numbers are disabled, every hit's are unassigned
+    seq_no_disabled: bool,
 }
 
 impl FetchPlan {
@@ -3752,7 +3758,7 @@ fn load_leaf(
         Some(f) if f.needs_version() => leaf.seg.numeric_dv_by_doc("_version").map_err(internal)?,
         _ => None,
     };
-    let (seq_nos, primary_terms) = match plan.seq_no {
+    let (seq_nos, primary_terms) = match plan.seq_no && !plan.seq_no_disabled {
         true => (
             leaf.seg.numeric_dv_by_doc("_seq_no").map_err(internal)?,
             leaf.seg.numeric_dv_by_doc("_primary_term").map_err(internal)?,

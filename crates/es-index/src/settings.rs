@@ -913,16 +913,48 @@ pub fn columnar_defaults(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<
 /// IndexSettings.SEQ_NO_INDEX_OPTIONS_SETTING (Property.IndexScope,
 /// Property.Final): how _seq_no is indexed, POINTS_AND_DOC_VALUES or
 /// DOC_VALUES_ONLY (numeric doc values with a range skip index, no points).
-/// Only its default is taken at index creation (the setting given, and
-/// index.disable_sequence_numbers, are refused as not supported yet); an
-/// index's stored value is read back.
+/// Its default follows index.disable_sequence_numbers and the index mode
+/// (seq_no_doc_values_only).
 pub const INDEX_SEQ_NO_INDEX_OPTIONS: &str = "index.seq_no.index_options";
 
 /// IndexVersions.SEQ_NO_WITHOUT_POINTS
 const SEQ_NO_WITHOUT_POINTS: i32 = 9_027_000;
 
+/// IndexSettings.DISABLE_SEQUENCE_NUMBERS (Property.IndexScope,
+/// Property.Final): the index keeps its sequence numbers to itself.
+pub const INDEX_DISABLE_SEQUENCE_NUMBERS: &str = "index.disable_sequence_numbers";
+
+/// IndexVersions.DISABLE_SEQUENCE_NUMBERS,
+/// COLUMNAR_DISABLE_SEQUENCE_NUMBERS_DATA_STREAMS_ONLY,
+/// UPGRADE_TO_LUCENE_10_5_1 and COLUMNAR_DOC_VALUES_CODEC_FEATURE_FLAG
+const DISABLE_SEQUENCE_NUMBERS_VERSION: i32 = 9_074_000;
+const COLUMNAR_DISABLE_SEQUENCE_NUMBERS_DATA_STREAMS_ONLY: i32 = 9_108_000;
+const UPGRADE_TO_LUCENE_10_5_1: i32 = 9_111_000;
+const COLUMNAR_DOC_VALUES_CODEC_FEATURE_FLAG: i32 = 9_112_000;
+
+/// IndexSettings.sequenceNumbersDisabled: the setting when stored, else
+/// its default: true for a strictly columnar index created between
+/// DISABLE_SEQUENCE_NUMBERS and COLUMNAR_DISABLE_SEQUENCE_NUMBERS_DATA_STREAMS_ONLY,
+/// or by a stateful 9.5.2 or later node (createdInStateful95: this node
+/// is stateful); false otherwise (IndexModeSettingsProvider sets it on
+/// the columnar backing indices of data streams, which this node does not
+/// create).
+pub fn sequence_numbers_disabled(get: &dyn Fn(&str) -> Option<String>) -> Result<bool, EsException> {
+    if let Some(text) = get(INDEX_DISABLE_SEQUENCE_NUMBERS) {
+        return parse_bool_setting(&text);
+    }
+    if !settings_index_mode(get).is_strict_columnar() {
+        return Ok(false);
+    }
+    let created = get("index.version.created").and_then(|v| v.parse::<i32>().ok()).unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT);
+    Ok((DISABLE_SEQUENCE_NUMBERS_VERSION..COLUMNAR_DISABLE_SEQUENCE_NUMBERS_DATA_STREAMS_ONLY).contains(&created)
+        || (UPGRADE_TO_LUCENE_10_5_1..COLUMNAR_DOC_VALUES_CODEC_FEATURE_FLAG).contains(&created))
+}
+
 /// IndexSettings.seqNoIndexOptions() == DOC_VALUES_ONLY: the setting when
-/// stored, else its default, indexModeSupportsSeqNoDocValuesOnly: a
+/// stored, else its default: DOC_VALUES_ONLY when
+/// index.disable_sequence_numbers is given true, else
+/// indexModeSupportsSeqNoDocValuesOnly: a
 /// strictly columnar mode, or a logsdb or time_series index created on or
 /// after SEQ_NO_WITHOUT_POINTS (or with no version: IndexVersions.ZERO;
 /// settings that hold no index.version.created here are the current
@@ -934,6 +966,10 @@ pub fn seq_no_doc_values_only(get: &dyn Fn(&str) -> Option<String>) -> Result<bo
             "org.elasticsearch.index.mapper.SeqNoFieldMapper.SeqNoIndexOptions",
             &[("DOC_VALUES_ONLY", true), ("POINTS_AND_DOC_VALUES", false)],
         );
+    }
+    // settings.getAsBoolean: the given value only, not the setting's default
+    if get(INDEX_DISABLE_SEQUENCE_NUMBERS).map(|t| parse_bool_setting(&t)).transpose()?.unwrap_or(false) {
+        return Ok(true);
     }
     let created = get("index.version.created").and_then(|v| v.parse::<i32>().ok()).unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT);
     Ok(match settings_index_mode(get) {
@@ -1317,7 +1353,9 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 75] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 77] = [
+    INDEX_DISABLE_SEQUENCE_NUMBERS,
+    INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
     INDEX_NUMBER_OF_REPLICAS,
     INDEX_REFRESH_INTERVAL,
@@ -1615,6 +1653,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || MAPPING_LIMIT_SETTINGS.contains(&key.as_str())
             || MAPPING_PARAM_SETTINGS.contains(&key.as_str())
             || key == INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS
+            || key == INDEX_DISABLE_SEQUENCE_NUMBERS
+            || key == INDEX_SEQ_NO_INDEX_OPTIONS
             || METADATA_SETTINGS.contains(&key.as_str())
             || is_translog_setting(key)
             || crate::merge_scheduler::is_merge_scheduler_setting(key)
@@ -1834,6 +1874,25 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS => {
                     let text = raw.as_text().expect("not null");
                     parse_bool_setting(&text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                INDEX_DISABLE_SEQUENCE_NUMBERS => {
+                    let text = raw.as_text().expect("not null");
+                    // the validator, with the index's creation version (this
+                    // node's, past DISABLE_SEQUENCE_NUMBERS) and
+                    // index.seq_no.index_options: sequence numbers cannot be
+                    // trimmed from points
+                    if parse_bool_setting(&text)? && !seq_no_doc_values_only(&|k| text_of(k))? {
+                        return Err(EsException::illegal_argument(format!(
+                            "The setting [{INDEX_DISABLE_SEQUENCE_NUMBERS}] is only permitted when [{INDEX_SEQ_NO_INDEX_OPTIONS}] is set to [DOC_VALUES_ONLY]. Current value: [POINTS_AND_DOC_VALUES]."
+                        )));
+                    }
+                    out.limit_settings.push((key.clone(), text));
+                }
+                // Setting.enumSetting
+                INDEX_SEQ_NO_INDEX_OPTIONS => {
+                    let text = raw.as_text().expect("not null");
+                    seq_no_doc_values_only(&|k| if k == INDEX_SEQ_NO_INDEX_OPTIONS { Some(text.clone()) } else { None })?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 k if is_translog_setting(k) => {
@@ -2294,5 +2353,41 @@ mod tests {
         assert_eq!(s.codec_settings, [(INDEX_CODEC.to_string(), "best_compression".to_string())]);
         let get = |k: &str| (k == INDEX_CODEC).then(|| "best_compression".to_string());
         assert!(codec_options(&get).unwrap().zstd_stored_fields);
+    }
+
+    #[test]
+    fn disabled_sequence_numbers_need_doc_values_only() {
+        let flat = |v: Value| normalize_index_prefix(flatten_settings(v.as_object().unwrap()).unwrap());
+        let s = validate_create_settings(&flat(json!({"disable_sequence_numbers": true}))).unwrap();
+        assert_eq!(s.limit_settings, [(INDEX_DISABLE_SEQUENCE_NUMBERS.to_string(), "true".to_string())]);
+        let e = validate_create_settings(&flat(json!({"disable_sequence_numbers": "yes"}))).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [yes] as only [true] or [false] are allowed.");
+        let e = validate_create_settings(&flat(
+            json!({"disable_sequence_numbers": true, "seq_no": {"index_options": "POINTS_AND_DOC_VALUES"}}),
+        ))
+        .unwrap_err();
+        assert_eq!(e.error_type, "illegal_argument_exception");
+        assert_eq!(
+            e.reason,
+            "The setting [index.disable_sequence_numbers] is only permitted when [index.seq_no.index_options] is set to [DOC_VALUES_ONLY]. Current value: [POINTS_AND_DOC_VALUES]."
+        );
+        validate_create_settings(&flat(json!({"disable_sequence_numbers": true, "seq_no": {"index_options": "DOC_VALUES_ONLY"}})))
+            .unwrap();
+        assert!(validate_create_settings(&flat(json!({"seq_no": {"index_options": "points"}}))).is_err());
+
+        // the setting given, else true only for a strictly columnar index
+        // created by the versions that disabled them for every such index
+        let get = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| v.to_string())
+        };
+        assert!(sequence_numbers_disabled(&get(&[(INDEX_DISABLE_SEQUENCE_NUMBERS, "true")])).unwrap());
+        assert!(!sequence_numbers_disabled(&get(&[])).unwrap());
+        assert!(!sequence_numbers_disabled(&get(&[(INDEX_MODE, "columnar")])).unwrap());
+        assert!(sequence_numbers_disabled(&get(&[(INDEX_MODE, "columnar"), ("index.version.created", "9080000")])).unwrap());
+        assert!(sequence_numbers_disabled(&get(&[(INDEX_MODE, "columnar"), ("index.version.created", "9111005")])).unwrap());
+        assert!(!sequence_numbers_disabled(&get(&[(INDEX_MODE, "logsdb"), ("index.version.created", "9080000")])).unwrap());
+        // disabling them makes _seq_no doc values only by default
+        assert!(seq_no_doc_values_only(&get(&[(INDEX_DISABLE_SEQUENCE_NUMBERS, "true")])).unwrap());
+        assert!(!seq_no_doc_values_only(&get(&[])).unwrap());
     }
 }

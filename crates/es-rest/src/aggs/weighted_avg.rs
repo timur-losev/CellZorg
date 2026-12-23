@@ -14,6 +14,7 @@
 //   support/MultiValuesSourceAggregationBuilder.java (doBuild: each field
 //     through ValuesSourceConfig.resolveUnregistered)
 //   support/CoreValuesSourceType.java (NUMERIC.replaceMissing)
+//   (from the repository root) server/src/main/java/org/elasticsearch/index/mapper/UnsearchableFieldType.java (fielddataBuilder)
 //
 // The weighted_avg aggregation: the sum of each value times its doc's
 // single weight over the sum of the weights. A source names a field, with
@@ -161,6 +162,10 @@ fn iae(reason: String) -> DslError {
 /// getField, then replaceMissing (the missing value through
 /// DocValueFormat.RAW.parseDouble).
 fn resolve_side(c: &FieldConfig, types: &FieldTypes, index: &str) -> Result<Side, DslError> {
+    // UnsearchableFieldType.fielddataBuilder
+    if let Some(e) = types.unsearchable(&c.field) {
+        return Err(e);
+    }
     let kind = types.kind(&c.field);
     let mapped = types.mapped(&c.field);
     let values = match kind {

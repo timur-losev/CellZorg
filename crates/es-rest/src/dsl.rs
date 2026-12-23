@@ -54,6 +54,8 @@
 //   server/src/main/java/org/elasticsearch/search/SearchModule.java,
 //   modules/{parent-join,percolator,mapper-extras,bitmap}: the registered
 //     query names
+//   server/src/main/java/org/elasticsearch/index/mapper/UnsearchableFieldType.java (query failures, existsQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/SeqNoFieldMapper.java (UNSEARCHABLE)
 //
 // Query DSL subset -> Lucene query tree, building exactly what ES builds:
 // empty bool -> MatchAllDocs; purely negative bool -> + MatchAllDocs FILTER
@@ -334,6 +336,9 @@ pub struct FieldMap {
     pub columnar_id: bool,
     /// RoutingFieldMapper with doc values: _routing in sorted doc values
     pub routing_doc_values: bool,
+    /// IndexSettings.sequenceNumbersDisabled: _seq_no is
+    /// SeqNoFieldMapper.UNSEARCHABLE
+    pub seq_no_disabled: bool,
     /// SearchExecutionContext.defaultFields in a strictly columnar index:
     /// the all-fields wildcard index.query.default_field expanded to the
     /// fields with terms or points
@@ -358,6 +363,9 @@ pub struct FieldMap {
     /// the index's name (SearchExecutionContext.index), empty when not
     /// known
     pub index_name: String,
+    /// the index's uuid (with its name, Index.toString's `[name/uuid]`),
+    /// empty when not known
+    pub index_uuid: String,
     /// SearchExecutionContext.nowInMillis: the current time the request
     /// fixed when it started, which "now" in date math reads; None where
     /// a query is built outside a request that fixes one (date math with
@@ -642,10 +650,36 @@ impl FieldTypes<'_> {
         Ok(names)
     }
 
+    /// SeqNoFieldMapper.UNSEARCHABLE (an UnsearchableFieldType): the
+    /// _seq_no of an index whose sequence numbers are disabled refuses its
+    /// term and range queries and its field data.
+    pub(crate) fn unsearchable(&self, field: &str) -> Option<DslError> {
+        let FieldTypes::Mapping(m) = self;
+        (field == "_seq_no" && m.seq_no_disabled && !m.parse_only).then(|| {
+            err(
+                "illegal_argument_exception",
+                format!("Cannot query field [{field}]: _seq_no cannot be queried when [index.disable_sequence_numbers] is [true]"),
+            )
+        })
+    }
+
+    /// A query on _seq_no parsed on the coordinator, which has no mapping:
+    /// its field type (SeqNoFieldType, or UNSEARCHABLE where the index's
+    /// sequence numbers are disabled) is the shards' to build.
+    pub(crate) fn seq_no_on_coordinator(&self, field: &str) -> bool {
+        let FieldTypes::Mapping(m) = self;
+        field == "_seq_no" && m.coordinator
+    }
+
     /// The `exists` query of one field (MappedFieldType.existsQuery and the
     /// metadata field types' overrides).
     fn field_exists(&self, field: &str) -> Result<Query, DslError> {
         let FieldTypes::Mapping(m) = self;
+        // UnsearchableFieldType: no doc values and no index, the default
+        // existsQuery's term on _field_names
+        if self.unsearchable(field).is_some() {
+            return Ok(Query::Term { field: "_field_names".into(), term: field.as_bytes().to_vec() });
+        }
         if METADATA_FIELDS.contains(&field) {
             return metadata_exists(field, m.routing_doc_values);
         }
@@ -819,6 +853,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
     fields.time_series = mapping.time_series.is_some();
     fields.columnar_id = mapping.columnar_id();
     fields.routing_doc_values = mapping.routing_doc_values();
+    fields.seq_no_disabled = mapping.seq_no_disabled;
     // SearchExecutionContext.defaultFields: the field mappers (no metadata
     // ones) whose index type has a dense index (terms or points)
     let indexed: Vec<String> = fields
@@ -1812,6 +1847,12 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     default_terms_query(arr, |v| crate::range_query::term_query(field, rt, indexed, formatter, v))?
                 }
                 FieldKind::Unmapped => Query::MatchNone,
+                // MappedFieldType.termsQuery over UnsearchableFieldType's
+                // termQuery
+                FieldKind::Unsupported if types.unsearchable(field).is_some() => {
+                    return Err(to_query_failure(types.unsearchable(field).expect("a failure")))
+                }
+                FieldKind::Unsupported if types.seq_no_on_coordinator(field) => Query::MatchNone,
                 // MappedFieldType.termsQuery: the termQuery of each value,
                 // which these two refuse
                 FieldKind::Unsupported
@@ -1998,6 +2039,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 FieldKind::Unsupported if no_range_queries(field, types).is_some() => {
                     return Err(to_query_failure(no_range_queries(field, types).expect("a failure")))
                 }
+                FieldKind::Unsupported if types.seq_no_on_coordinator(field) => Query::MatchNone,
                 k => return Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
             };
             named(cx, "range", name, Query::boosted(q, boost))
@@ -2625,6 +2667,10 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
             crate::range_query::term_query(field, rt, indexed, formatter, value)
         }
         FieldKind::Unmapped => Ok(Query::MatchNone),
+        FieldKind::Unsupported if types.unsearchable(field).is_some() => {
+            Err(to_query_failure(types.unsearchable(field).expect("a failure")))
+        }
+        FieldKind::Unsupported if types.seq_no_on_coordinator(field) => Ok(Query::MatchNone),
         // IgnoredFieldType (a StringFieldType indexed with terms):
         // TermBasedFieldType.termQuery
         FieldKind::Unsupported if field == "_ignored" => {
@@ -2954,6 +3000,10 @@ pub(crate) fn text_range_query(
 /// the served field types that keep it (binary, geo_point, dense_vector
 /// and sparse_vector fields).
 fn no_range_queries(field: &str, types: &FieldTypes) -> Option<DslError> {
+    // UnsearchableFieldType.rangeQuery
+    if let Some(e) = types.unsearchable(field) {
+        return Some(e);
+    }
     let ty = types
         .mapped(field)
         .map(|m| m.type_name)
@@ -3504,5 +3554,28 @@ mod tests {
         let e = failure(json!({"nope": {}}));
         assert_eq!((e.kind, e.reason.as_str()), ("parsing_exception", "unknown query [nope]"));
         assert_eq!(e.caused_by, vec![("named_object_not_found_exception", "unknown field [nope]".to_string())]);
+    }
+
+    #[test]
+    fn disabled_sequence_numbers_make_seq_no_unsearchable() {
+        let mut m = FieldMap::new();
+        m.seq_no_disabled = true;
+        let types = FieldTypes::Mapping(&m);
+        let unsearchable = "failed to create query: Cannot query field [_seq_no]: _seq_no cannot be queried when [index.disable_sequence_numbers] is [true]";
+        for q in [json!({"term": {"_seq_no": 0}}), json!({"terms": {"_seq_no": [0, 1]}}), json!({"range": {"_seq_no": {"gte": 0}}})] {
+            let e = parse_query(&q, &types).unwrap_err();
+            assert_eq!((e.kind, e.reason.as_str()), ("query_shard_exception", unsearchable), "{q}");
+        }
+        let e = parse_query(&json!({"match": {"_seq_no": 0}}), &types).unwrap_err();
+        assert_eq!(e.reason, "failed to create query: Field [_seq_no] of type [_seq_no] does not support match queries");
+        // UnsearchableFieldType.existsQuery: a term on _field_names, which
+        // _seq_no never has
+        assert!(parse_query(&json!({"exists": {"field": "_seq_no"}}), &types).is_ok());
+        // the coordinator leaves the field type to the shards
+        let coordinator = FieldMap::coordinator();
+        let types = FieldTypes::Mapping(&coordinator);
+        for q in [json!({"term": {"_seq_no": 0}}), json!({"terms": {"_seq_no": [0, 1]}}), json!({"range": {"_seq_no": {"gte": 0}}})] {
+            assert!(parse_query(&q, &types).is_ok(), "{q}");
+        }
     }
 }

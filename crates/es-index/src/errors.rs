@@ -10,6 +10,7 @@
 //   server/src/main/java/org/elasticsearch/action/ActionRequestValidationException.java (message)
 //   server/src/main/java/org/elasticsearch/repositories/RepositoryException.java,
 //     RepositoryMissingException.java, RepositoryVerificationException.java (messages, status)
+//   server/src/main/java/org/elasticsearch/index/engine/OCCNotSupportedException.java (message, status)
 //
 // The exceptions the node raises, as data: type name, message, HTTP status,
 // the `es.`-prefixed metadata (kept in java.util.HashMap iteration order,
@@ -323,6 +324,9 @@ impl EsException {
             EngineError::MappingUpdateRequired(u) => {
                 let paths: Vec<&str> = u.mappers.iter().map(|(p, _)| p.as_str()).collect();
                 EsException::internal(format!("mapping updates are still required after applying them: {paths:?}"))
+            }
+            EngineError::OccNotSupported => {
+                EsException::new("o_c_c_not_supported_exception", crate::engine::OCC_NOT_SUPPORTED, 400).with_shard(index, uuid, shard)
             }
             EngineError::NotSupported(r) => EsException::not_supported(r),
             EngineError::Internal(r) => EsException::internal(r),

@@ -15,6 +15,7 @@
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //   (answersPositionsFromValues)
 //   server/src/main/java/org/elasticsearch/lucene/search/FuzzyQueries.java (create)
+//   server/src/main/java/org/elasticsearch/index/mapper/UnsearchableFieldType.java (TextSearchInfo.NONE)
 //
 // The match, match_phrase, match_phrase_prefix, match_bool_prefix and
 // fuzzy queries: their
@@ -446,6 +447,8 @@ impl<'a> MappedType<'a> {
         let type_name = match kind {
             FieldKind::Id => "_id",
             FieldKind::FlattenedKeyed => "flattened",
+            // SeqNoFieldMapper.UNSEARCHABLE
+            _ if types.unsearchable(field).is_some() => "_seq_no",
             _ => mapped.map_or("", |m| m.type_name),
         };
         let has_positions = kind == FieldKind::Text && mapped.is_some_and(|m| m.has_positions);
@@ -461,7 +464,10 @@ impl<'a> MappedType<'a> {
     /// or search quote analyzer) applied to the value, after the check for
     /// a field that searches no text.
     fn analysis(&self, kind: MatchType, named: Option<&es_data::analysis::NamedAnalyzer>, value: &str) -> Analysis {
-        if self.kind == FieldKind::Unsupported && NO_TEXT_SEARCH.contains(&self.type_name) {
+        // UnsearchableFieldType's TextSearchInfo.NONE
+        if self.kind == FieldKind::Unsupported && NO_TEXT_SEARCH.contains(&self.type_name)
+            || self.types.unsearchable(self.field).is_some()
+        {
             return Analysis::NoText;
         }
         if let Some(a) = named {

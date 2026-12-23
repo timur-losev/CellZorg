@@ -13,6 +13,7 @@
 //   aggregations/bucket/terms/TermsAggregator.java (BucketCountThresholds)
 //   aggregations/bucket/terms/SignificantTermsAggregatorFactory.java (matchNoDocs),
 //     aggregations/support/ValuesSource.java (WithOrdinals.globalMaxOrd)
+//   (from the repository root) server/src/main/java/org/elasticsearch/index/mapper/UnsearchableFieldType.java (fielddataBuilder)
 // and server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (TextFieldType.fielddataBuilder)
 // and server/src/main/java/org/elasticsearch/index/mapper/ProvidedIdFieldMapper.java (ColumnarIdFieldType, WrappingIdFieldData)
 // and server/src/main/java/org/elasticsearch/index/mapper/flattened/FlattenedFieldMapper.java (fielddataBuilder of the
@@ -1084,6 +1085,10 @@ fn resolve_all(specs: &[AggSpec], types: &FieldTypes, index: &str) -> Result<Vec
 }
 
 fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, DslError> {
+    // UnsearchableFieldType.fielddataBuilder
+    if let Some(e) = types.unsearchable(&spec.field) {
+        return Err(e);
+    }
     let kind = types.kind(&spec.field);
     // ValuesSourceConfig.resolve: the field type's fielddataBuilder
     // (TsidExtractingIdFieldMapper's in a time_series index, else

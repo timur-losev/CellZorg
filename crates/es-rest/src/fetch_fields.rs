@@ -22,6 +22,7 @@
 //   common/document/DocumentField.java, search/SearchHit.java (fields, ignored_field_values)
 //   common/time/{DateFormatters,EpochTime}.java (the printers of the named formats served)
 //   index/mapper/vectors/SparseVectorFieldMapper.java (valueFetcher: SourceValueFetcher.identity)
+//   index/mapper/UnsearchableFieldType.java (valueFetcher)
 //
 // The `fields` option of a search: each requested name or pattern resolves
 // against the index's mapping to fields, each read through its type's
@@ -436,6 +437,14 @@ impl FieldFetcher {
     ) -> Result<(), EsException> {
         for (field, pattern, format, source) in resolved {
             let fetcher = match source {
+                // UnsearchableFieldType.valueFetcher (SeqNoFieldMapper.UNSEARCHABLE)
+                Resolved::Metadata if field == "_seq_no" && mapping.seq_no_disabled => {
+                    return Err(fetch_error(
+                        &field,
+                        pattern.as_deref(),
+                        "Cannot fetch values for field [_seq_no]: _seq_no cannot be queried when [index.disable_sequence_numbers] is [true]",
+                    ))
+                }
                 Resolved::Metadata => metadata_fetcher(&field, format.as_deref(), index)?,
                 // KeyedFlattenedFieldType.valueFetcher:
                 // SourceValueFetcher.identity(root.key)
