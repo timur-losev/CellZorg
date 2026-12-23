@@ -593,7 +593,8 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
             bounds: *bounds,
         })),
     };
-    let spec = AggSpec { name: s.name.clone(), field: field.clone(), kind, subs: Vec::new(), pipes: Vec::new(), meta: None };
+    let spec =
+        AggSpec { name: s.name.clone(), field: field.clone(), kind, subs: Vec::new(), pipes: Vec::new(), meta: None, missing: None };
     let field_kind = types.kind(&field);
     // the registry: histogram and date_histogram take DATE and NUMERIC
     // (and a histogram COUNTER), not BOOLEAN

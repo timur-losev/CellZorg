@@ -51,7 +51,9 @@ use core_codec_lucene::reader::IndexReader;
 use es_data::time_series::murmur3_x64_128;
 
 use super::histogram::{long_value, setter_failure, string_value};
-use super::{decode_floating, internal, leaf_ordinals, nanos_to_millis, unsupported, AggSpec, Resolved, ShardAgg, Source};
+use super::{
+    decode_floating, internal, leaf_ordinals, nanos_to_millis, unsupported, AggSpec, Format, KeyFormat, Resolved, ShardAgg, Source,
+};
 use crate::dsl::{DslError, FieldTypes};
 
 pub const NAME: &str = "cardinality";
@@ -73,6 +75,8 @@ const BIAS_K: usize = 6;
 pub struct CardinalitySpec {
     pub precision_threshold: Option<i64>,
     pub execution_hint: Option<String>,
+    /// the value of the docs without one
+    pub missing: Option<Value>,
 }
 
 fn iae(reason: impl Into<String>) -> DslError {
@@ -84,7 +88,7 @@ fn iae(reason: impl Into<String>) -> DslError {
 /// not formattable), precision_threshold, rehash (ignored) and
 /// execution_hint, then the required field set.
 pub fn parse(name: &str, b: &Map<String, Value>) -> Result<(CardinalitySpec, String), DslError> {
-    let mut spec = CardinalitySpec { precision_threshold: None, execution_hint: None };
+    let mut spec = CardinalitySpec { precision_threshold: None, execution_hint: None, missing: None };
     let mut field = None;
     for (k, v) in b {
         match k.as_str() {
@@ -105,7 +109,8 @@ pub fn parse(name: &str, b: &Map<String, Value>) -> Result<(CardinalitySpec, Str
                 long_value(NAME, k, v)?;
             }
             "execution_hint" => spec.execution_hint = Some(string_value(NAME, k, v)?.to_string()),
-            "missing" | "script" | "value_type" => {
+            "missing" => spec.missing = Some(super::missing::parse(NAME, name, v)?),
+            "script" | "value_type" => {
                 return Err(unsupported(format!("[{NAME}] option [{k}] is not supported yet")));
             }
             _ => {
@@ -369,7 +374,10 @@ fn bytes_hash(b: &[u8]) -> i64 {
 /// CardinalityAggregator (or GlobalOrdCardinalityAggregator) on one shard:
 /// every value of the matching docs hashed into the sketch. An unmapped
 /// field collects nothing (createUnmapped: no sketch), and so does a sketch
-/// that counted nothing (buildAggregation's empty result).
+/// that counted nothing (buildAggregation's empty result). A doc without a
+/// value reads the missing value (the values source's replaceMissing); an
+/// unmapped field with one is an empty KEYWORD source, so the value's text
+/// for every doc.
 pub fn collect(
     reader: &IndexReader,
     matching: &[Vec<i32>],
@@ -378,7 +386,8 @@ pub fn collect(
     r: &Resolved,
     types: &FieldTypes,
 ) -> Result<ShardAgg, DslError> {
-    if let Source::Unmapped = r.source {
+    let missing = c.missing.as_ref();
+    if let (Source::Unmapped, None) = (r.source, missing) {
         return Ok(ShardAgg::Cardinality(None));
     }
     let p = match c.precision_threshold {
@@ -386,35 +395,84 @@ pub fn collect(
         None => DEFAULT_PRECISION,
     };
     let mut hll = Hll::new(p);
+    // the hash of the missing value, by the source's kind; and whether it
+    // makes a long source floating point (MissingValues.replaceMissing:
+    // then every value hashes as a double)
+    let (missing_hash, floating) = match (r.source, missing) {
+        (_, None) => (None, false),
+        (Source::Unmapped, Some(v)) => (Some(bytes_hash(&super::missing::bytes(v, KeyFormat::Raw)?)), false),
+        (Source::Bytes(f), Some(v)) => (Some(bytes_hash(&super::missing::bytes(v, f)?)), false),
+        (Source::Long { nanos: true, .. }, Some(_)) => {
+            return Err(unsupported(format!("[{NAME}] a [missing] value on a date_nanos field is not supported yet")));
+        }
+        (Source::Long { format, .. }, Some(v)) => {
+            let n = super::missing::number(v, format)?;
+            if n.is_float() {
+                (Some(double_hash(n.double)), true)
+            } else {
+                (Some(mix64(n.long)), false)
+            }
+        }
+        (Source::Double(_), Some(v)) => (Some(double_hash(super::missing::number(v, Format::Raw)?.double)), false),
+        (Source::GeoPoint, Some(_)) => {
+            return Err(unsupported(format!("[{NAME}] a [missing] value on a geo_point field is not supported yet")));
+        }
+    };
     for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
         match r.source {
+            Source::Unmapped => {
+                if let (Some(h), false) = (missing_hash, docs.is_empty()) {
+                    hll.collect(h);
+                }
+            }
             Source::Bytes(_) => {
                 let Some((ords, terms)) = leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? else {
+                    if let (Some(h), false) = (missing_hash, docs.is_empty()) {
+                        hll.collect(h);
+                    }
                     continue;
                 };
                 for d in docs {
-                    for o in &ords[*d as usize] {
+                    let doc_ords = &ords[*d as usize];
+                    if let (true, Some(h)) = (doc_ords.is_empty(), missing_hash) {
+                        hll.collect(h);
+                    }
+                    for o in doc_ords {
                         hll.collect(bytes_hash(&terms[*o as usize]));
                     }
                 }
             }
             Source::Long { nanos, .. } => {
                 let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
+                    if let (Some(h), false) = (missing_hash, docs.is_empty()) {
+                        hll.collect(h);
+                    }
                     continue;
                 };
                 for d in docs {
-                    for v in &values[*d as usize] {
+                    let doc_values = &values[*d as usize];
+                    if let (true, Some(h)) = (doc_values.is_empty(), missing_hash) {
+                        hll.collect(h);
+                    }
+                    for v in doc_values {
                         let v = if nanos { nanos_to_millis(*v)? } else { *v };
-                        hll.collect(mix64(v));
+                        hll.collect(if floating { double_hash(v as f64) } else { mix64(v) });
                     }
                 }
             }
             Source::Double(t) => {
                 let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
+                    if let (Some(h), false) = (missing_hash, docs.is_empty()) {
+                        hll.collect(h);
+                    }
                     continue;
                 };
                 for d in docs {
-                    for v in &values[*d as usize] {
+                    let doc_values = &values[*d as usize];
+                    if let (true, Some(h)) = (doc_values.is_empty(), missing_hash) {
+                        hll.collect(h);
+                    }
+                    for v in doc_values {
                         hll.collect(double_hash(decode_floating(t, *v)));
                     }
                 }
@@ -432,7 +490,6 @@ pub fn collect(
                     }
                 }
             }
-            Source::Unmapped => unreachable!("an unmapped source returned early"),
         }
     }
     if hll.cardinality() == 0 {

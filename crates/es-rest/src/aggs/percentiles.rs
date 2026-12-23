@@ -30,8 +30,8 @@
 // order), the shard result compresses it, and the reduction adds each
 // shard's centroids, in shard order, to a fresh digest of the same kind.
 // The `hdr` method (HdrHistogram's DoubleHistogram, a library outside the
-// Elasticsearch sources), `missing`, `script`, `format` and `value_type`
-// are explicit errors. The `search.aggs.tdigest_execution_hint` cluster
+// Elasticsearch sources), `script`, `format` and `value_type` are explicit
+// errors, and so is `missing` on a date_nanos field. The `search.aggs.tdigest_execution_hint` cluster
 // setting is not registered, so the default hint is always `default`.
 
 use serde_json::{Map, Value};
@@ -79,6 +79,8 @@ pub struct PercentilesSpec {
     pub keyed: bool,
     pub compression: f64,
     pub hint: Hint,
+    /// the value of the docs without one
+    pub missing: Option<Value>,
 }
 
 impl PercentilesSpec {
@@ -194,6 +196,7 @@ pub fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<(Percentile
     let keys_field = if kind == Kind::Percentiles { "percents" } else { "values" };
     let (mut field, mut keys, mut keyed) = (None, None, true);
     let (mut tdigest, mut hdr) = (None, false);
+    let mut missing = None;
     // the constructor runs as soon as its three arguments have arrived
     let mut args = 0;
     let mut built = None;
@@ -201,7 +204,8 @@ pub fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<(Percentile
         match k.as_str() {
             "field" => field = Some(string_value(ty, k, v)?.to_string()),
             "keyed" => keyed = bool_value(ty, k, v)?,
-            "missing" | "script" | "format" | "value_type" => {
+            "missing" => missing = Some(super::missing::parse(ty, name, v)?),
+            "script" | "format" | "value_type" => {
                 return Err(unsupported(format!("[{ty}] option [{k}] is not supported yet")))
             }
             f if f == keys_field => {
@@ -242,7 +246,7 @@ pub fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<(Percentile
     let Some(field) = field else {
         return Err(iae("Required one of fields [field, script], but none were specified.".into()));
     };
-    Ok((PercentilesSpec { keyed, ..spec }, field))
+    Ok((PercentilesSpec { keyed, missing, ..spec }, field))
 }
 
 /// The parser's constructor: one method at most, the default keys of
@@ -274,7 +278,7 @@ fn construct(
     let mut keys = keys;
     keys.sort_by(|a, b| a.total_cmp(b));
     let (compression, hint) = tdigest.unwrap_or((DEFAULT_COMPRESSION, None));
-    Ok(PercentilesSpec { kind, keys, keyed: true, compression, hint: hint.unwrap_or(Hint::Default) })
+    Ok(PercentilesSpec { kind, keys, keyed: true, compression, hint: hint.unwrap_or(Hint::Default), missing: None })
 }
 
 /// PercentilesAggregationBuilder.validatePercentiles
@@ -299,6 +303,7 @@ fn validate_percents(mut percents: Vec<f64>, name: &str) -> Result<Vec<f64>, Dsl
 /// MedianAbsoluteDeviationAggregationBuilder.PARSER
 fn parse_mad(name: &str, b: &Map<String, Value>) -> Result<(PercentilesSpec, String), DslError> {
     let (mut field, mut compression, mut hint) = (None, MAD_COMPRESSION, Hint::Default);
+    let mut missing = None;
     for (k, v) in b {
         match k.as_str() {
             "field" => field = Some(string_value(MAD, k, v)?.to_string()),
@@ -317,7 +322,8 @@ fn parse_mad(name: &str, b: &Map<String, Value>) -> Result<(PercentilesSpec, Str
                 let text = string_value(MAD, k, v)?;
                 hint = parse_hint(text).map_err(|e| setter_failure(MAD, k, e.reason))?;
             }
-            "missing" | "script" | "format" | "value_type" => {
+            "missing" => missing = Some(super::missing::parse(MAD, name, v)?),
+            "script" | "format" | "value_type" => {
                 return Err(unsupported(format!("[{MAD}] option [{k}] is not supported yet")))
             }
             _ => {
@@ -332,26 +338,49 @@ fn parse_mad(name: &str, b: &Map<String, Value>) -> Result<(PercentilesSpec, Str
     let Some(field) = field else {
         return Err(iae("Required one of fields [field, script], but none were specified.".into()));
     };
-    Ok((PercentilesSpec { kind: Kind::Mad, keys: Vec::new(), keyed: true, compression, hint }, field))
+    Ok((PercentilesSpec { kind: Kind::Mad, keys: Vec::new(), keyed: true, compression, hint, missing }, field))
 }
 
 /// The aggregator on one shard: its digest fed every value of the
-/// matching docs, none when no doc held a value (the empty result).
+/// matching docs, none when no doc held a value (the empty result). A doc
+/// without a value reads the missing value (the values source's
+/// replaceMissing: its doubleValue); an unmapped field with one is an
+/// empty NUMERIC source, the value parsed by RAW.
 pub fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpec, p: &PercentilesSpec, r: &Resolved) -> Result<ShardAgg, DslError> {
     let (format, nanos, floating) = match r.source {
-        Source::Unmapped => return Ok(ShardAgg::Digest { format: Format::Raw, digest: None }),
+        Source::Unmapped if p.missing.is_none() => return Ok(ShardAgg::Digest { format: Format::Raw, digest: None }),
+        Source::Unmapped => (Format::Raw, false, None),
         Source::Long { format, nanos } => (format, nanos, None),
         Source::Double(t) => (Format::Raw, false, Some(t)),
         Source::Bytes(_) | Source::GeoPoint => unreachable!("resolve refuses a non-numeric source for {}", p.name()),
     };
+    if nanos && p.missing.is_some() {
+        return Err(unsupported(format!("[{}] a [missing] value on a date_nanos field is not supported yet", p.name())));
+    }
+    let missing = match &p.missing {
+        Some(v) => Some(super::missing::number(v, format)?.double),
+        None => None,
+    };
     let mut digest: Option<TDigest> = None;
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
-        let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
+        let values = match r.source {
+            Source::Unmapped => None,
+            _ => leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)?,
+        };
+        let Some(values) = values else {
+            if let Some(x) = missing {
+                for _ in docs {
+                    digest.get_or_insert_with(|| p.new_digest()).add(x, 1).map_err(iae)?;
+                }
+            }
             continue;
         };
         for d in docs {
             let doc_values = &values[*d as usize];
             if doc_values.is_empty() {
+                if let Some(x) = missing {
+                    digest.get_or_insert_with(|| p.new_digest()).add(x, 1).map_err(iae)?;
+                }
                 continue;
             }
             let state = digest.get_or_insert_with(|| p.new_digest());

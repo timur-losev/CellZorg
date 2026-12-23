@@ -105,6 +105,7 @@ mod ip_range;
 mod pipeline;
 mod range;
 mod reduced;
+mod value_type;
 mod single_bucket;
 mod weighted_avg;
 
@@ -194,6 +195,8 @@ pub struct TermsOpts {
     pub include_exclude: Option<include_exclude::IncludeExclude>,
     /// `missing` as parsed (a string, number or boolean)
     pub missing: Option<Value>,
+    /// `value_type`: the user's hint of the values source type
+    pub value_type: Option<value_type::ValueType>,
 }
 
 impl Default for TermsOpts {
@@ -207,6 +210,7 @@ impl Default for TermsOpts {
             execution_hint: None,
             include_exclude: None,
             missing: None,
+            value_type: None,
         }
     }
 }
@@ -576,6 +580,9 @@ pub struct AggSpec {
     /// the pipeline aggregations beside the sub-aggregations, in request
     /// order
     pub pipes: Vec<pipeline::PipeSpec>,
+    /// the `missing` value of a min, max, sum, avg, value_count, stats or
+    /// extended_stats aggregation (ValuesSourceAggregationBuilder.missing)
+    pub missing: Option<Value>,
 }
 
 /// A request's aggregations: AggregatorFactories.Builder's aggregation
@@ -629,7 +636,7 @@ pub fn parse_aggs(v: &Value) -> Result<AggRequest, DslError> {
 
 /// What a definition's type parsed to
 enum Typed {
-    Agg(AggKind, String),
+    Agg(AggKind, String, Option<Value>),
     Pipe(pipeline::PipeSpec),
 }
 
@@ -686,7 +693,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
                         Typed::Pipe(pipeline::parse(name, ty, b)?)
                     } else {
                         let (kind, field) = parse_typed(name, ty, b)?;
-                        Typed::Agg(kind, field)
+                        Typed::Agg(kind, field, metric_missing(name, ty, b)?)
                     };
                     typed = Some((ty, parsed));
                 }
@@ -695,8 +702,8 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
         let Some((ty, parsed)) = typed else {
             return Err(parsing(format!("Missing definition for aggregation [{name}]")));
         };
-        let (kind, field) = match parsed {
-            Typed::Agg(kind, field) => (kind, field),
+        let (kind, field, missing) = match parsed {
+            Typed::Agg(kind, field, missing) => (kind, field, missing),
             Typed::Pipe(pipe) => {
                 // PipelineAggregationBuilder.subAggregations
                 if subs.is_some() {
@@ -720,9 +727,18 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
             });
         }
         let (subs, sub_pipes) = subs.unwrap_or_default();
-        out.push(AggSpec { name: name.clone(), field, kind, subs, pipes: sub_pipes, meta });
+        out.push(AggSpec { name: name.clone(), field, kind, subs, pipes: sub_pipes, meta, missing });
     }
     Ok((out, pipes))
+}
+
+/// The `missing` value of the metric aggregations parse_typed reads
+/// generically (declareFields' `missing`, an objectText)
+fn metric_missing(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Result<Option<Value>, DslError> {
+    if !matches!(ty, "min" | "max" | "sum" | "avg" | "value_count" | "stats" | "extended_stats") {
+        return Ok(None);
+    }
+    b.get("missing").map(|v| missing::parse(ty, name, v)).transpose()
 }
 
 /// The builder of aggregation type `ty` from its body: its kind and field.
@@ -771,22 +787,28 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
             "include",
             "exclude",
             "missing",
+            "value_type",
         ]
     } else if ty == "extended_stats" {
-        &["field", "sigma"]
+        &["field", "sigma", "missing"]
     } else {
-        &["field"]
+        &["field", "missing"]
     };
     for k in b.keys() {
         if !allowed.contains(&k.as_str()) {
             return Err(unsupported(format!("[{ty}] option [{k}] is not supported yet")));
         }
     }
-    let field = b
-        .get("field")
-        .and_then(Value::as_str)
-        .ok_or_else(|| unsupported(format!("[{ty}] without field is not supported yet")))?
-        .to_string();
+    // declareFields: a string field; declareRequiredFieldSet(field, script)
+    let field = match b.get("field") {
+        Some(v) => histogram::string_value(ty, "field", v)?.to_string(),
+        None => {
+            return Err(DslError {
+                kind: "illegal_argument_exception",
+                ..parsing("Required one of fields [field, script], but none were specified.")
+            })
+        }
+    };
     let kind = match ty {
         "terms" => {
             // ObjectParser: the fields in the body's order, each setter
@@ -826,6 +848,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
                     "include" => opts.include_exclude = Some(include_exclude::set_include(opts.include_exclude.take(), v)?),
                     "exclude" => opts.include_exclude = Some(include_exclude::set_exclude(opts.include_exclude.take(), v)?),
                     "missing" => opts.missing = Some(missing::parse("terms", name, v)?),
+                    "value_type" => opts.value_type = Some(value_type::parse("terms", v)?),
                     // SubAggCollectionMode.parse: either mode collects the
                     // same buckets
                     "collect_mode" => {
@@ -1328,6 +1351,18 @@ fn resolve_all<'a>(
                 });
             }
             let source = resolve(spec, types, index)?;
+            // ValuesSourceConfig.internalResolve: the user's value type
+            // hint (checked here after the field's own refusals, which
+            // ValuesSourceConfig makes before it when building the
+            // field's data, and after the registry's, which it makes
+            // after it)
+            let source = match &spec.kind {
+                AggKind::Terms { opts, .. } => {
+                    let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
+                    value_type::apply(opts.value_type, opts.missing.is_some(), source, type_name)?
+                }
+                _ => source,
+            };
             // CardinalityAggregatorFactory's constructor
             if let AggKind::Cardinality(c) = &spec.kind {
                 cardinality::check_execution_hint(c)?;
@@ -2317,8 +2352,11 @@ fn collect_metric(
     top_match_all: bool,
 ) -> Result<ShardAgg, DslError> {
     let source = r.source;
+    // the `missing` value: the docs without a value read it instead
+    // (the values source's replaceMissing)
+    let missing = spec.missing.as_ref();
     let (format, nanos, floating) = match source {
-        Source::Unmapped => {
+        Source::Unmapped if missing.is_none() => {
             return Ok(ShardAgg::Metric {
                 format: Format::Raw,
                 mapped: false,
@@ -2329,14 +2367,62 @@ fn collect_metric(
                 sum_of_squares: 0.0,
             })
         }
+        // an unmapped field with a missing value: the builder's default
+        // source type, empty, every doc reading the missing value
+        // (value_count's KEYWORD: one value each; the others' NUMERIC:
+        // the value parsed by RAW)
+        Source::Unmapped => {
+            let v = missing.expect("a missing value");
+            let docs: u64 = matching.iter().map(|d| d.len() as u64).sum();
+            if let AggKind::ValueCount = spec.kind {
+                missing::bytes(v, KeyFormat::Raw)?;
+                return Ok(ShardAgg::Metric {
+                    format: Format::Raw,
+                    mapped: true,
+                    count: docs,
+                    min: f64::INFINITY,
+                    max: f64::NEG_INFINITY,
+                    sum: 0.0,
+                    sum_of_squares: 0.0,
+                });
+            }
+            let x = missing::number(v, Format::Raw)?.double;
+            let (mut sum, mut sum_of_squares) = (Kahan::new(), Kahan::new());
+            for _ in 0..docs {
+                sum.add(x);
+                sum_of_squares.add(x * x);
+            }
+            let (min, max) = if docs > 0 { (x, x) } else { (f64::INFINITY, f64::NEG_INFINITY) };
+            return Ok(ShardAgg::Metric {
+                format: Format::Raw,
+                mapped: true,
+                count: docs,
+                min,
+                max,
+                sum: sum.value,
+                sum_of_squares: sum_of_squares.value,
+            });
+        }
         // value_count over ordinals (resolve refuses the other metrics)
-        Source::Bytes(_) => {
+        Source::Bytes(key_format) => {
+            if let Some(v) = missing {
+                missing::bytes(v, key_format)?;
+            }
             let mut count = 0u64;
             for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
                 let Some((ords, _)) = leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? else {
+                    if missing.is_some() {
+                        count += docs.len() as u64;
+                    }
                     continue;
                 };
-                count += docs.iter().map(|d| ords[*d as usize].len() as u64).sum::<u64>();
+                count += docs
+                    .iter()
+                    .map(|d| match ords[*d as usize].len() {
+                        0 if missing.is_some() => 1,
+                        n => n as u64,
+                    })
+                    .sum::<u64>();
             }
             return Ok(ShardAgg::Metric {
                 format: Format::Raw,
@@ -2353,6 +2439,9 @@ fn collect_metric(
         // value_count of a geo_point field's values (resolve refuses the
         // other metrics)
         Source::GeoPoint => {
+            if missing.is_some() {
+                return Err(unsupported(format!("[{}] a [missing] value on a geo_point field is not supported yet", spec.kind.name())));
+            }
             let mut count = 0u64;
             for (leaf, docs) in reader.leaves.iter().zip(matching) {
                 let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
@@ -2383,34 +2472,52 @@ fn collect_metric(
     // point reader (a date_nanos field's parsePointAsMillis), and no doc
     // collected. Only a date_nanos field's conversion can tell this from
     // collecting every value, so it is modeled there alone.
+    // (with a missing value the config no longer aligns with the search
+    // index: no point reader)
+    if nanos && missing.is_some() {
+        return Err(unsupported(format!("[{}] a [missing] value on a date_nanos field is not supported yet", spec.kind.name())));
+    }
+    let missing = match missing {
+        // (doubleValues read the value's doubleValue, whatever the source)
+        Some(v) => Some(missing::number(v, format)?.double),
+        None => None,
+    };
     let point_shortcut = nanos
+        && missing.is_none()
         && top_match_all
         && matches!(spec.kind, AggKind::Min | AggKind::Max)
         && types.mapped(&spec.field).is_some_and(|m| m.indexed);
     let (mut count, mut min, mut max, mut sum) = (0u64, f64::INFINITY, f64::NEG_INFINITY, Kahan::new());
     let mut sum_of_squares = Kahan::new();
+    let mut add = |x: f64| {
+        count += 1;
+        min = java_min(min, x);
+        max = java_max(max, x);
+        sum.add(x);
+        sum_of_squares.add(x * x);
+    };
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
         let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
+            if let Some(x) = missing {
+                docs.iter().for_each(|_| add(x));
+            }
             continue;
         };
         if point_shortcut {
             let want_max = matches!(spec.kind, AggKind::Max);
             if let Some(v) = leaf_extreme(&values, leaf.live.as_deref(), want_max) {
-                let x = value(v)?;
-                count += 1;
-                min = java_min(min, x);
-                max = java_max(max, x);
+                // (a min or max: its sums are never read)
+                add(value(v)?);
                 continue;
             }
         }
         for d in docs {
-            for v in &values[*d as usize] {
-                let x = value(*v)?;
-                count += 1;
-                min = java_min(min, x);
-                max = java_max(max, x);
-                sum.add(x);
-                sum_of_squares.add(x * x);
+            let doc_values = &values[*d as usize];
+            if let (true, Some(x)) = (doc_values.is_empty(), missing) {
+                add(x);
+            }
+            for v in doc_values {
+                add(value(*v)?);
             }
         }
     }
@@ -3151,6 +3258,18 @@ mod tests {
     }
 
     #[test]
+    fn metric_missing_values_parse() {
+        use serde_json::json;
+        let req = parse_aggs(&json!({"a": {"avg": {"field": "f", "missing": "1.5"}}, "b": {"min": {"field": "f"}}})).unwrap();
+        assert_eq!(req.aggs[0].missing, Some(json!("1.5")));
+        assert_eq!(req.aggs[1].missing, None);
+        let e = parse_aggs(&json!({"a": {"value_count": {"field": "f", "missing": null}}})).err().unwrap();
+        assert_eq!(e.kind, "x_content_parse_exception");
+        let e = parse_aggs(&json!({"a": {"sum": {"missing": 1}}})).err().unwrap();
+        assert_eq!(e.reason, "Required one of fields [field, script], but none were specified.");
+    }
+
+    #[test]
     fn int_coercion() {
         use serde_json::json;
         assert_eq!(coerce_int(&json!(3)), Some(3));
@@ -3225,7 +3344,7 @@ mod tests {
     }
 
     fn spec(name: &str, kind: AggKind) -> AggSpec {
-        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new(), pipes: Vec::new(), meta: None }
+        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new(), pipes: Vec::new(), meta: None, missing: None }
     }
 
     #[test]
