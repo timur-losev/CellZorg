@@ -3294,6 +3294,23 @@ impl Node {
         Ok(boosts)
     }
 
+    /// The concrete indices a search names and, for each, the shard ids
+    /// its routing reaches (OperationRouting.searchShards, before the
+    /// preference picks copies): what the search shards API reports.
+    pub(crate) fn search_shard_ids(
+        &self,
+        index: Option<&str>,
+        routing: Option<&str>,
+        options: IndicesOptions,
+    ) -> Result<(Option<Project>, Vec<(String, Vec<u32>)>), EsException> {
+        let (project, targets) = self.search_targets(index, routing, options, false)?;
+        let mut out = Vec::with_capacity(targets.len());
+        for t in &targets {
+            out.push((t.name.clone(), t.shards()?));
+        }
+        Ok((project, out))
+    }
+
     fn search_targets(
         &self,
         index: Option<&str>,

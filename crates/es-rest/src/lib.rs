@@ -136,6 +136,8 @@ pub mod search_params;
 pub mod search_usage;
 pub mod cluster_stats;
 pub mod settings_xcontent;
+mod search_shards;
+mod prevalidate_node_removal;
 mod shard_stores;
 pub mod simulate_templates;
 pub mod sort;

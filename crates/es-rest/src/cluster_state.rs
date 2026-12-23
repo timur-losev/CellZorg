@@ -531,7 +531,7 @@ pub(crate) struct IndexRouting {
 }
 
 impl IndexRouting {
-    fn started(&self, shard: usize) -> String {
+    pub(crate) fn started(&self, shard: usize) -> String {
         format!(
             r#"{{"state":"STARTED","primary":true,"node":{},"relocating_node":null,"shard":{shard},"index":{},"allocation_id":{{"id":{}}},"relocation_failure_info":{{"failed_attempts":0}}}}"#,
             string(&self.node_id),

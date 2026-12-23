@@ -117,7 +117,7 @@ fn can_trip_circuit_breaker(api: &str) -> bool {
             | "capabilities"
             | "nodes.reload_secure_settings"
             | "cluster.remote_info"
-            | "cluster.prevalidate_node_removal"
+            | "_internal.prevalidate_node_removal"
             | "cluster.post_voting_config_exclusions"
             | "cluster.delete_voting_config_exclusions"
             | "indices.stats"
@@ -1139,6 +1139,15 @@ impl Node {
             ("GET", [index, "_shard_stores"]) => {
                 bind(r, &[("index", index)]);
                 ("indices.shard_stores", Box::new(|r| crate::shard_stores::shard_stores(self, r)))
+            }
+            ("POST", ["_internal", "prevalidate_node_removal"]) => (
+                "_internal.prevalidate_node_removal",
+                Box::new(|r| crate::prevalidate_node_removal::prevalidate_node_removal(self, r)),
+            ),
+            ("GET" | "POST", ["_search_shards"]) => ("search_shards", Box::new(|r| crate::search_shards::search_shards(self, r))),
+            ("GET" | "POST", [index, "_search_shards"]) => {
+                bind(r, &[("index", index)]);
+                ("search_shards", Box::new(|r| crate::search_shards::search_shards(self, r)))
             }
             ("GET" | "POST", ["_count"]) => ("count", Box::new(|r| self.search_or_count(r, false))),
             ("GET" | "POST", [index, "_count"]) => {
