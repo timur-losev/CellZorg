@@ -34,7 +34,7 @@
 //     DOC_VALUES_IGNORED_SOURCE.loadIgnoredFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (newSourceLoader under columnar_stored)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
-//     (syntheticFieldLoaderFromDocValues)
+//     (syntheticFieldLoaderFromDocValues, syntheticFieldLoader)
 //   server/src/main/java/org/elasticsearch/index/mapper/GeoPointFieldMapper.java (syntheticSourceSupport),
 //     common/geo/GeoPoint.java (toXContent)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedObjectMapper.java (syntheticFieldLoader,
@@ -1363,12 +1363,7 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
             if f.doc_values {
                 return composite(text_doc_values_layers(f, &full));
             }
-            // the fallback copy this field keeps, then the delegate's values
-            let mut layers = vec![Layer::Stored { field: format!("{full}{FALLBACK_SUFFIX}"), conv: StoredConv::Text }];
-            if let Some(kwd) = text_delegate(f) {
-                layers.extend(keyword_layers(kwd, offsets).expect("a delegate keeps its values"));
-            }
-            composite(layers)
+            composite(fallback_then_delegate(f, &full, StoredConv::Text, offsets))
         }
         LeafKind::Number { ignore_malformed, .. } => numeric(NumConv::Long, *ignore_malformed),
         LeafKind::FloatingPoint { ty, ignore_malformed, .. } => numeric(
@@ -1431,10 +1426,10 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         // ignored source
         LeafKind::RankFeature(_) | LeafKind::RankFeatures { .. } => Ok(Support::Fallback),
         // MatchOnlyTextFieldMapper.syntheticFieldLoaderFromDocValues, as
-        // text's; without doc values its fallback copies are not written
-        // here yet
+        // text's; without doc values syntheticFieldLoader, as text's (its
+        // stored copies are UTF-8 bytes)
         LeafKind::MatchOnlyText if f.doc_values => composite(text_doc_values_layers(f, &full)),
-        LeafKind::MatchOnlyText => Err(format!("synthetic _source of [match_only_text] field [{full}] without doc values is not supported yet")),
+        LeafKind::MatchOnlyText => composite(fallback_then_delegate(f, &full, StoredConv::Utf8Bytes, offsets)),
         // FlattenedFieldMapper.syntheticSourceSupport: native over its doc
         // values (and the stored copies of what ignore_above leaves out),
         // else a fallback
@@ -1512,6 +1507,22 @@ pub fn on_failure_ignore(f: &FieldMapping) -> bool {
 /// TextFieldMapper.SyntheticSourceHelper.getKeywordFieldMapperForSyntheticSource:
 /// the first keyword multi-field that keeps its values (doc values or
 /// stored).
+/// The layers of an unstored text or match_only_text field without doc
+/// values: the fallback copies it keeps (BinaryDocValuesSyntheticFieldLoaderLayer
+/// under the time series doc values format, else a StoredFieldLayer), then
+/// its keyword delegate's values.
+fn fallback_then_delegate(f: &FieldMapping, full: &str, stored: StoredConv, offsets: OffsetsOf) -> Vec<Layer> {
+    let field = format!("{full}{FALLBACK_SUFFIX}");
+    let mut layers = vec![match f.echo.ignored_binary {
+        true => Layer::Binary { field, conv: BinConv::Utf8 },
+        false => Layer::Stored { field, conv: stored },
+    }];
+    if let Some(kwd) = text_delegate(f) {
+        layers.extend(keyword_layers(kwd, offsets).expect("a delegate keeps its values"));
+    }
+    layers
+}
+
 pub fn text_delegate(f: &FieldMapping) -> Option<&FieldMapping> {
     f.multi_fields
         .iter()

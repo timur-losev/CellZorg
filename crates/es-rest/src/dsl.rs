@@ -987,24 +987,43 @@ fn mot_phrase_values(
         .find(|(fm, _)| fm.full_path == path)
         .map_or(path, |(_, source_path)| source_path);
     if mapping.source.mode != es_data::mapping::SourceMode::Stored {
+        let unsupported = || {
+            PhraseValues::Unsupported(format!(
+                "a positional query on the match_only_text field [{path}] of an index whose source is synthetic is not supported yet"
+            ))
+        };
+        if mapping.source.mode != es_data::mapping::SourceMode::Synthetic {
+            return unsupported();
+        }
+        // IgnoreAbove.valuesPotentiallyIgnored (a strictly columnar index
+        // drops no value)
+        let ignores = |k: &es_data::mapping::FieldMapping| match &k.kind {
+            es_data::mapping::LeafKind::Keyword { ignore_above, .. } => ignore_above.is_some() && mapping.mode.columnar.is_none(),
+            _ => false,
+        };
         // isSourceSynthetic: a multi-field reads its parent
         // (parentFieldFetcher), a keyword parent here
-        let parent = mapping.lookup(source_path).filter(|_| source_path != path && mapping.source.mode == es_data::mapping::SourceMode::Synthetic);
-        if let Some(p) = parent {
-            if let es_data::mapping::LeafKind::Keyword { ignore_above, .. } = &p.kind {
-                if p.store || p.doc_values {
-                    // IgnoreAbove.valuesPotentiallyIgnored (a strictly
-                    // columnar index drops no value)
-                    let fallback = ignore_above
-                        .filter(|_| mapping.mode.columnar.is_none())
-                        .map(|_| (format!("{source_path}{}", es_data::synthetic::FALLBACK_SUFFIX), p.echo.ignored_binary));
-                    return read(ValuesFrom::Parent { field: source_path.to_string(), stored: p.store, fallback });
+        if source_path != path {
+            return match mapping.lookup(source_path) {
+                Some(p) if matches!(p.kind, es_data::mapping::LeafKind::Keyword { .. }) && (p.store || p.doc_values) => {
+                    let fallback = ignores(p).then(|| (format!("{source_path}{}", es_data::synthetic::FALLBACK_SUFFIX), p.echo.ignored_binary));
+                    read(ValuesFrom::Kept { keyword: Some(source_path.to_string()), stored: p.store, fallback })
                 }
-            }
+                _ => unsupported(),
+            };
         }
-        return PhraseValues::Unsupported(format!(
-            "a positional query on the match_only_text field [{path}] of an index whose source is synthetic is not supported yet"
-        ));
+        // else its keyword delegate (delegateFieldFetcher), with the
+        // field's own copies of the values the delegate may drop; else
+        // those copies alone (fromBinaryDocValues SEPARATE_COUNT under the
+        // time series doc values format, else fromStoredFields)
+        let own = (format!("{path}{}", es_data::synthetic::FALLBACK_SUFFIX), m.echo.ignored_binary);
+        return match es_data::synthetic::text_delegate(m) {
+            Some(d) => {
+                let fallback = ignores(d).then_some(own);
+                read(ValuesFrom::Kept { keyword: Some(d.full_path.clone()), stored: d.store, fallback })
+            }
+            None => read(ValuesFrom::Kept { keyword: None, stored: false, fallback: Some(own) }),
+        };
     }
     if mapping.nested_parent(path).is_some() {
         return PhraseValues::Unsupported(format!(

@@ -668,7 +668,9 @@ pub struct Echo {
     /// KeywordFieldMapper.Builder.storeIgnoredFieldsInBinaryDocValues: the
     /// index uses the time series doc values format (set with the index's
     /// defaults), so a keyword keeps the values ignore_above drops in
-    /// binary doc values rather than a stored field
+    /// binary doc values rather than a stored field; a text or
+    /// match_only_text field keeps its synthetic source copies there
+    /// (usesBinaryDocValuesForFallbackFields)
     pub ignored_binary: bool,
 }
 
@@ -1972,7 +1974,10 @@ impl Mapping {
             if f.echo.index_given.is_none() && !matches!(f.kind, LeafKind::DenseVector(_)) {
                 f.index = m.default_index(f);
             }
-            if matches!(f.kind, LeafKind::Keyword { .. }) {
+            // (TextFieldMapper.useBinaryDocValuesForFallbackFields and
+            // MatchOnlyTextFieldMapper's: the copies synthetic source
+            // needs, likewise)
+            if matches!(f.kind, LeafKind::Keyword { .. } | LeafKind::Text { .. } | LeafKind::MatchOnlyText) {
                 f.echo.ignored_binary = m.mode.ts_doc_values_format;
             }
             // DocValuesParameter.defaultValues: the index's settings

@@ -75,12 +75,13 @@ pub enum ValuesFrom {
     /// the stored `_source` at these paths, the field's and those copying
     /// to it (sourceFieldFetcher)
     Source(Vec<String>),
-    /// under synthetic source, a multi-field's keyword parent
-    /// (FieldValueFetchers.fromParent): its stored values, else its doc
-    /// values in ordinal order, then the copies of the values its
-    /// ignore_above drops (binary SeparateCount doc values when `true`,
-    /// else a stored field)
-    Parent { field: String, stored: bool, fallback: Option<(String, bool)> },
+    /// under synthetic source, a keyword's values: a multi-field's parent
+    /// (FieldValueFetchers.fromParent) or the field's own keyword
+    /// multi-field (delegateFieldFetcher), its stored values, else its doc
+    /// values in ordinal order; then the copies of the values it does not
+    /// keep (binary SeparateCount doc values when `true`, else a stored
+    /// field). No keyword: the field's own copies alone.
+    Kept { keyword: Option<String>, stored: bool, fallback: Option<(String, bool)> },
 }
 
 /// Where a text field reads its values, and how it analyzes them (the
@@ -261,16 +262,18 @@ fn read_values(
             .values_by_doc(seg, field)?
             .map(|per_doc| per_doc.into_iter().enumerate().map(|(d, v)| (d as i32, v)).filter(|(d, _)| wanted(*d)).collect()),
         ValuesFrom::Source(paths) => Some(source_values(seg, paths, wanted)?),
-        ValuesFrom::Parent { field: parent, stored, fallback } => {
+        ValuesFrom::Kept { keyword, stored, fallback } => {
             let mut per_doc: Vec<Vec<Option<Vec<u8>>>> = vec![Vec::new(); seg.max_doc.max(0) as usize];
-            let stored_names: Vec<&str> = std::iter::once(parent.as_str())
+            let stored_names: Vec<&str> = keyword
+                .iter()
+                .map(String::as_str)
                 .filter(|_| *stored)
                 .chain(fallback.iter().filter(|(_, binary)| !binary).map(|(name, _)| name.as_str()))
                 .collect();
             if !stored_names.is_empty() {
                 stored_values(seg, &stored_names, &mut per_doc)?;
             }
-            if !*stored {
+            if let Some(parent) = keyword.as_deref().filter(|_| !*stored) {
                 // fromFieldData: the sorted, unique values of the document
                 if let Some((ords, terms)) = seg.ordinal_dv_by_doc(parent)? {
                     for (doc, ords) in ords.into_iter().enumerate() {

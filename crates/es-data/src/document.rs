@@ -4787,6 +4787,16 @@ fn integer_from_number(raw: &str, is_int: bool, coerce: bool, ty: NumberType, lo
 /// XContentParser.text() for the current token: the JSON parser refuses a
 /// non-value token with an IllegalArgumentException, the made-up object of
 /// a dotted key (DotExpandingXContentParser) with an IllegalStateException
+/// canUseSyntheticSourceDelegateForSyntheticSource: the text field's
+/// keyword delegate keeps the value (none over its ignore_above, which a
+/// strictly columnar index does not apply: IgnoreAbove.isNoOp).
+fn delegate_keeps(f: &FieldMapping, value: &str, columnar: bool) -> bool {
+    crate::synthetic::text_delegate(f).is_some_and(|d| match &d.kind {
+        LeafKind::Keyword { ignore_above, .. } => columnar || ignore_above.is_none_or(|l| value.encode_utf16().count() <= l),
+        _ => false,
+    })
+}
+
 fn text_of(node: &Node) -> Result<String, DocError> {
     node.val.text().ok_or_else(|| {
         let (at, token) = (node.location(), node.val.token_name());
@@ -5569,14 +5579,15 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             // needsFallbackStorageForSyntheticSource: an unstored text field
             // outside a multi-field rebuilds from its keyword delegate when
-            // that keeps the value, else from a stored copy
-            if ctx.synthetic && !f.store && !f.doc_values && !ctx.in_multi_field {
-                let delegate_keeps = crate::synthetic::text_delegate(f).is_some_and(|d| match &d.kind {
-                    LeafKind::Keyword { ignore_above, .. } => ignore_above.is_none_or(|l| value.encode_utf16().count() <= l),
-                    _ => false,
-                });
-                if !delegate_keeps {
-                    let mut copy = DocField::new(format!("{name}{}", crate::synthetic::FALLBACK_SUFFIX));
+            // that keeps the value, else from a copy: in SeparateCount
+            // binary doc values (SORTED) under the time series doc values
+            // format, else a stored string
+            if ctx.synthetic && !f.store && !f.doc_values && !ctx.in_multi_field && !delegate_keeps(f, &value, ctx.mapping.mode.columnar.is_some()) {
+                let copy_name = format!("{name}{}", crate::synthetic::FALLBACK_SUFFIX);
+                if f.echo.ignored_binary {
+                    ctx.add_separate_count_value_ordered(&copy_name, value.into_bytes(), ValueOrdering::Sorted);
+                } else {
+                    let mut copy = DocField::new(copy_name);
                     copy.stored = Some(StoredW::Str(value));
                     ctx.fields.push(copy);
                 }
@@ -5631,7 +5642,24 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             match (f.doc_values, f.columnar_text()) {
                 (true, true) => ctx.payload_of(f).slots.push(Some(value.into_bytes())),
                 (true, false) => ctx.add_separate_count_value_ordered(name, value.into_bytes(), ValueOrdering::SortedUnique),
-                (false, _) => ctx.add_to_field_names(name),
+                (false, _) => {
+                    ctx.add_to_field_names(name);
+                    // needsFallbackStorageForSyntheticSource, as text's: the
+                    // delegate's value, else a copy (binary SeparateCount
+                    // doc values, SORTED, under the time series doc values
+                    // format; else a stored field of the UTF-8 bytes:
+                    // storedFieldInBinaryFormat)
+                    if ctx.synthetic && !ctx.in_multi_field && !delegate_keeps(f, &value, ctx.mapping.mode.columnar.is_some()) {
+                        let copy_name = format!("{name}{}", crate::synthetic::FALLBACK_SUFFIX);
+                        if f.echo.ignored_binary {
+                            ctx.add_separate_count_value_ordered(&copy_name, value.into_bytes(), ValueOrdering::Sorted);
+                        } else {
+                            let mut copy = DocField::new(copy_name);
+                            copy.stored = Some(StoredW::Bin(value.into_bytes()));
+                            ctx.fields.push(copy);
+                        }
+                    }
+                }
             }
         }
         LeafKind::Number { ty, coerce, ignore_malformed, null_value } => {
@@ -7582,5 +7610,39 @@ mod tests {
             .synthesize(&crate::synthetic::DocView::from_fields(&parsed.fields))
             .unwrap();
         assert_eq!(String::from_utf8(source).unwrap(), r#"{"k":["ok","longer1","longer2","longer2"]}"#);
+    }
+
+    #[test]
+    fn match_only_text_keeps_copies_for_synthetic_source() {
+        let props = json!({"properties": {
+            "a": {"type": "match_only_text", "doc_values": false},
+            "b": {"type": "match_only_text", "doc_values": false, "fields": {"kw": {"type": "keyword", "ignore_above": 5}}}
+        }});
+        let doc = br#"{"a": ["lazy dog", "fox"], "b": ["abc", "quick brown fox"]}"#;
+        for binary in [false, true] {
+            let mut m = mapping(props.clone());
+            m.mode.ts_doc_values_format = binary;
+            m.source.mode = crate::mapping::SourceMode::Synthetic;
+            m.apply_index_defaults();
+            let parsed = parse_document(&m, "1", doc, &SEQ).unwrap();
+            let copies = |name: &str| parsed.fields.iter().filter(|f| f.name == name).cloned().collect::<Vec<_>>();
+            // every value of a, the value b's delegate drops
+            if binary {
+                assert!(matches!(&copies("a._original")[..], [f] if matches!(&f.doc_value, Some(DocValue::Binary(b)) if b == b"\x03fox\x08lazy dog")));
+                // (one value: written bare, its count 1)
+                assert!(matches!(&copies("b._original")[..], [f] if matches!(&f.doc_value, Some(DocValue::Binary(b)) if b == b"quick brown fox")));
+            } else {
+                let stored = |name: &str| copies(name).into_iter().map(|f| f.stored).collect::<Vec<_>>();
+                assert!(matches!(&stored("a._original")[..], [Some(StoredW::Bin(x)), Some(StoredW::Bin(y))] if x == b"lazy dog" && y == b"fox"));
+                assert!(matches!(&stored("b._original")[..], [Some(StoredW::Bin(x))] if x == b"quick brown fox"));
+            }
+            let source = crate::synthetic::SyntheticSource::new(&m)
+                .unwrap()
+                .synthesize(&crate::synthetic::DocView::from_fields(&parsed.fields))
+                .unwrap();
+            // the copies first, then the delegate's values
+            let a = if binary { r#"["fox","lazy dog"]"# } else { r#"["lazy dog","fox"]"# };
+            assert_eq!(String::from_utf8(source).unwrap(), format!(r#"{{"a":{a},"b":["quick brown fox","abc"]}}"#));
+        }
     }
 }
