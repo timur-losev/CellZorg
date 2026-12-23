@@ -98,6 +98,7 @@ mod histogram;
 mod include_exclude;
 mod missing;
 mod percentiles;
+mod ip_prefix;
 mod ip_range;
 mod pipeline;
 mod range;
@@ -146,6 +147,8 @@ pub enum AggKind {
     IpRange(Box<ip_range::IpRangeSpec>),
     /// geo_distance (aggs/geo_distance.rs)
     GeoDistance(Box<geo_distance::GeoDistanceSpec>),
+    /// ip_prefix (aggs/ip_prefix.rs)
+    IpPrefix(Box<ip_prefix::IpPrefixSpec>),
     /// missing (aggs/single_bucket.rs): the docs without a value, and
     /// the `missing` value that stands for none
     Missing(Option<Box<Value>>),
@@ -502,6 +505,7 @@ impl AggKind {
             AggKind::Range(r) => r.name(),
             AggKind::IpRange(_) => ip_range::IP_RANGE,
             AggKind::GeoDistance(_) => geo_distance::GEO_DISTANCE,
+            AggKind::IpPrefix(_) => ip_prefix::IP_PREFIX,
             AggKind::Filter(_) => single_bucket::FILTER,
             AggKind::Filters(_) => single_bucket::FILTERS,
             AggKind::Global => single_bucket::GLOBAL,
@@ -526,6 +530,7 @@ impl AggKind {
                 | AggKind::Range(_)
                 | AggKind::IpRange(_)
                 | AggKind::GeoDistance(_)
+                | AggKind::IpPrefix(_)
         )
     }
 }
@@ -703,6 +708,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         range::RANGE | range::DATE_RANGE => return range::parse(name, ty, b),
         ip_range::IP_RANGE => return ip_range::parse(name, b),
         geo_distance::GEO_DISTANCE => return geo_distance::parse(name, b),
+        ip_prefix::IP_PREFIX => return ip_prefix::parse(name, b),
         single_bucket::FILTERS => return single_bucket::parse_filters(name, b),
         single_bucket::GLOBAL => return single_bucket::parse_global(name, b),
         single_bucket::MISSING => return single_bucket::parse_missing(name, b),
@@ -1036,6 +1042,8 @@ pub enum ShardAgg {
     Range(Box<range::ShardRange>),
     /// InternalBinaryRange
     IpRange(Box<ip_range::ShardIpRange>),
+    /// InternalIpPrefix
+    IpPrefix(Box<ip_prefix::ShardIpPrefix>),
     /// InternalCardinality: the shard's sketch, none when it counted nothing
     Cardinality(Option<Box<cardinality::Hll>>),
     /// InternalTDigestPercentiles, InternalTDigestPercentileRanks and
@@ -1479,8 +1487,9 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             _ => Err(unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))),
         };
     }
-    // BinaryRangeAggregatorFactory registers IP alone
-    if let AggKind::IpRange(_) = spec.kind {
+    // BinaryRangeAggregatorFactory and IpPrefixAggregatorFactory register
+    // IP alone
+    if let AggKind::IpRange(_) | AggKind::IpPrefix(_) = spec.kind {
         return match (kind, bytes_source) {
             (FieldKind::Unmapped, _) => Ok(Source::Unmapped),
             (_, Some((_, KeyFormat::Ip))) => Ok(Source::Bytes(KeyFormat::Ip)),
@@ -1856,6 +1865,7 @@ fn collect_level(
             AggKind::Range(range) => range::collect(reader, matching, spec, range, r, types)?,
             AggKind::IpRange(range) => ip_range::collect(reader, matching, spec, range, r, types)?,
             AggKind::GeoDistance(g) => geo_distance::collect(reader, matching, spec, g, r, types)?,
+            AggKind::IpPrefix(p) => ip_prefix::collect(reader, matching, spec, p, r, types)?,
             AggKind::Filters(f) => single_bucket::collect_filters(reader, matching, spec, f, r, types)?,
             AggKind::Global => single_bucket::collect_global(reader, spec, r, types)?,
             AggKind::Missing(m) => single_bucket::collect_missing(reader, matching, spec, m.as_deref(), r, types)?,
@@ -2457,6 +2467,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
             AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
             AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
             AggKind::GeoDistance(g) => geo_distance::reduce(spec, g, &aggs)?,
+            AggKind::IpPrefix(p) => ip_prefix::reduce(spec, p, &aggs)?,
             metric => {
                 let (json, prop) = reduce_metric(metric, &aggs)?;
                 Reduced::leaf(name, metric_type(metric), metric_class(metric), json, prop)
@@ -2695,7 +2706,8 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Missing(_)
         | AggKind::Range(_)
         | AggKind::IpRange(_)
-        | AggKind::GeoDistance(_) => unreachable!("not a numeric metric"),
+        | AggKind::GeoDistance(_)
+        | AggKind::IpPrefix(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -2913,7 +2925,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Missing(_)
         | AggKind::Range(_)
         | AggKind::IpRange(_)
-        | AggKind::GeoDistance(_) => unreachable!(),
+        | AggKind::GeoDistance(_)
+        | AggKind::IpPrefix(_) => unreachable!(),
     };
     Ok((json, prop))
 }
