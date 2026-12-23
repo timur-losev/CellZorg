@@ -84,6 +84,7 @@ mod tests {
             return_type: Some(Ty::Prim(Prim::Double)),
             globals: vec![("params".into(), Ty::class(types::MAP)), ("_score".into(), Ty::Prim(Prim::Double))],
             bindings: Vec::new(),
+            classes: Vec::new(),
         }
     }
 
@@ -140,6 +141,7 @@ mod tests {
             return_type: Some(Ty::Prim(Prim::Double)),
             globals: vec![("values".into(), Ty::class("double[]"))],
             bindings: vec![("Fns.sum".into(), Sig { params: vec![Ty::class("double[]")], ret: Ty::Prim(Prim::Double) })],
+            classes: Vec::new(),
         };
         let eval = |source: &str| {
             let script = compile(source, &ctx).unwrap_or_else(|e| panic!("{source}: {}", e.reason));

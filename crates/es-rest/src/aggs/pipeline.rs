@@ -49,8 +49,9 @@
 // against the aggregations) and run on the final reduce's tree
 // (aggs/reduced.rs): each aggregation's own pipelines after those of its
 // buckets' aggregations, then the top level's. A `format` (DocValueFormat
-// .Decimal, a java.text.DecimalFormat pattern) and moving_fn are explicit
-// errors; bucket_script and bucket_selector run in aggs/bucket_script.rs.
+// .Decimal, a java.text.DecimalFormat pattern) is an explicit error;
+// bucket_script and bucket_selector run in aggs/bucket_script.rs, moving_fn
+// in aggs/moving_fn.rs.
 
 use std::cmp::Ordering;
 use std::collections::{HashSet, VecDeque};
@@ -98,6 +99,7 @@ pub(super) fn is_pipeline(ty: &str) -> bool {
             | BUCKET_SORT
             | super::bucket_script::BUCKET_SCRIPT
             | super::bucket_script::BUCKET_SELECTOR
+            | super::moving_fn::MOVING_FN
     )
 }
 
@@ -154,6 +156,7 @@ pub enum PipeKind {
     /// the variables (name, buckets path) in request order, and the script
     BucketScript { vars: Vec<(String, String)>, script: Box<crate::script::Script> },
     BucketSelector { vars: Vec<(String, String)>, script: Box<crate::script::Script> },
+    MovingFn { script: Box<crate::script::Script>, window: i32, shift: i32 },
 }
 
 /// A PipelineAggregationBuilder.
@@ -211,6 +214,7 @@ pub(super) fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<Pipe
         BUCKET_SORT => parse_bucket_sort(name, b),
         super::bucket_script::BUCKET_SCRIPT => super::bucket_script::parse_bucket_script(name, b),
         super::bucket_script::BUCKET_SELECTOR => super::bucket_script::parse_bucket_selector(name, b),
+        super::moving_fn::MOVING_FN => super::moving_fn::parse_moving_fn(name, b),
         _ => parse_bucket_metric(name, ty, b),
     }
 }
@@ -791,6 +795,12 @@ fn validate(p: &PipeSpec, ctx: Context, siblings: &[AggSpec], errors: &mut Vec<S
             }
         }
         PipeKind::BucketScript { .. } | PipeKind::BucketSelector { .. } => ctx.validate_has_parent(p.ty, name, errors),
+        PipeKind::MovingFn { window, .. } => {
+            if *window <= 0 {
+                errors.push("[window] must be a positive, non-zero integer.".to_string());
+            }
+            ctx.validate_parent_ordered(super::moving_fn::MOVING_FN, name, true, errors);
+        }
         _ => unreachable!("a bucket metric"),
     }
 }
@@ -1013,6 +1023,7 @@ fn apply(p: &PipeSpec, agg: &mut Reduced) -> Result<(), DslError> {
             }
         }
         PipeKind::BucketSort { sorts, from, size } => bucket_sort(&name, class, m, sorts, *from, *size, p.gap_policy)?,
+        PipeKind::MovingFn { .. } => super::moving_fn::reduce(p, &name, class, &mut m.buckets, |r| with_meta(r, p))?,
         _ => unreachable!("a bucket metric"),
     }
     Ok(())

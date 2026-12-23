@@ -195,6 +195,7 @@ fn context(selector: bool) -> &'static painless::Context {
         return_type: Some(ret),
         globals: vec![("params".into(), Ty::class("java.util.Map"))],
         bindings: Vec::new(),
+        classes: Vec::new(),
     })
 }
 

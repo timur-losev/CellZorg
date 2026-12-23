@@ -98,6 +98,7 @@ mod geogrid;
 mod histogram;
 mod include_exclude;
 mod missing;
+mod moving_fn;
 mod nested;
 mod order;
 mod percentiles;

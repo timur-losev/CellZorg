@@ -40,6 +40,9 @@ pub struct Context {
     pub return_type: Option<Ty>,
     pub globals: Vec<(String, Ty)>,
     pub bindings: Vec<(String, Sig)>,
+    /// the classes whose static methods the bindings are (`Class.method`),
+    /// by their simple and canonical names
+    pub classes: Vec<(String, String)>,
 }
 
 /// A constant of the IR
@@ -409,7 +412,15 @@ impl Cx<'_> {
                 let (ir, ty) = self.expr(expr, returns)?;
                 if returns && ty != Ty::Void {
                     let ret = self.ret.clone();
-                    let value = self.cast(expr.at(), ir, &ty, &ret, false, true)?;
+                    // the null constant here has no target type: its Object
+                    // value is cast (decorateWithCast), not refused as a null
+                    // for a primitive
+                    let value = if matches!((&ir, &ret), (E::Const(Const::Null), Ty::Prim(_))) {
+                        legal_cast(&ty, &ret, false, true, &no_host).map_err(|m| cce(expr.at(), m))?;
+                        ir
+                    } else {
+                        self.cast(expr.at(), ir, &ty, &ret, false, true)?
+                    };
                     (S::Return { at: *at, value: Some(value) }, Flow::returns())
                 } else {
                     (S::Expr { at: *at, expr: ir }, Flow::default())
@@ -959,6 +970,9 @@ impl Cx<'_> {
                     let sig = self.ctx.bindings[index].1.clone();
                     let args = self.args(args, &sig.params)?;
                     return Ok((E::Binding { at, index, args }, sig.ret));
+                }
+                if let Some((_, canonical)) = self.ctx.classes.iter().find(|(c, _)| c == class) {
+                    return Err(CompileError::iae(at, format!("static method [{canonical}, {name}/{}] not found", args.len())));
                 }
             }
         }

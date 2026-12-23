@@ -110,6 +110,7 @@ fn score_context() -> &'static painless::Context {
                 // Field is @dynamic_type, so calls on it dispatch as def
                 ("field".into(), Sig { params: vec![string.clone()], ret: Ty::class("org.elasticsearch.script.field.Field") }),
             ],
+            classes: Vec::new(),
         }
     })
 }
@@ -125,6 +126,7 @@ fn field_context() -> &'static painless::Context {
             "field".into(),
             Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class("org.elasticsearch.script.field.Field") },
         )],
+        classes: Vec::new(),
     })
 }
 

@@ -70,6 +70,7 @@ pub(crate) fn context(ty: RuntimeType) -> &'static painless::Context {
                     return_type: Some(Ty::Void),
                     globals: vec![("params".into(), Ty::class("java.util.Map")), ("doc".into(), Ty::class("java.util.Map"))],
                     bindings: b,
+                    classes: Vec::new(),
                 }
             })
             .collect()
