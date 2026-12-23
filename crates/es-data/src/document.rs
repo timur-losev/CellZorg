@@ -57,6 +57,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MultiValuedBinaryDocValuesField.java
 //     (KeyedArrayOrderInlineNull.recordValue, recordNull, getOrCreate)
 //   server/src/main/java/org/elasticsearch/index/mapper/FallbackPostMapper.java (parseField)
+//   server/src/main/java/org/elasticsearch/index/mapper/CompletionFieldMapper.java (MultiFieldParser:
+//     a completion multi-field reads CompletionInputMetadata.toMap)
 //   server/src/main/java/org/elasticsearch/index/mapper/RangeFieldMapper.java (parseCreateField, parseRange,
 //     BinaryRangesDocValuesField), RangeType.java (parseFrom, parseTo, createFields)
 //   (NumberFieldMapper.java also: HALF_FLOAT parse, validateFiniteValue and addFields)
@@ -3189,15 +3191,25 @@ fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::complet
         ctx.in_multi_field = true;
         let mut result = Ok(());
         'inputs: for (raw, metadata) in &ordered {
-            for _ in 0..if mappings.is_some() { metadata.len() } else { 1 } {
+            for m in metadata.iter().take(if mappings.is_some() { metadata.len() } else { 1 }) {
                 let value = Node { val: JVal::Str(raw.clone()), ..node.clone() };
                 for sub in &f.multi_fields {
-                    if matches!(sub.kind, LeafKind::Completion(_) | LeafKind::GeoPoint { .. }) {
+                    if matches!(sub.kind, LeafKind::GeoPoint { .. }) {
                         result = Err(DocError::new(
                             "feature_not_supported",
                             format!("a multi-field [{}] of type [{}] under a completion field is not supported yet", sub.full_path, sub.kind.type_name()),
                         ));
                         break 'inputs;
+                    }
+                    // MultiFieldParser: a completion sub-field reads the
+                    // input's metadata as an object (CompletionInputMetadata.toMap)
+                    if let LeafKind::Completion(_) = sub.kind {
+                        let object = Node { val: completion_metadata_object(raw, m, node), ..node.clone() };
+                        result = parse_field(ctx, sub, &object);
+                        if result.is_err() {
+                            break 'inputs;
+                        }
+                        continue;
                     }
                     result = parse_field(ctx, sub, &value);
                     if result.is_err() {
@@ -3210,6 +3222,44 @@ fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::complet
         result?;
     }
     Ok(())
+}
+
+/// CompletionInputMetadata.toMap: `input`, `weight` and, when it has any,
+/// `contexts` (each context's values as a list, from its set), in the
+/// order of the HashMaps holding them.
+fn completion_metadata_object(input: &str, m: &CompletionInput, at: &Node) -> JVal {
+    use core_codec_lucene::java_hash::JavaHashSet;
+    let node = |val: JVal| Node { val, ..at.clone() };
+    let mut entries: Vec<(String, Node)> = vec![
+        ("input".to_string(), node(JVal::Str(input.to_string()))),
+        ("weight".to_string(), node(JVal::Num { raw: m.weight.to_string(), is_int: true })),
+    ];
+    if !m.contexts.is_empty() {
+        let mut names = JavaHashSet::new();
+        for (name, _) in &m.contexts {
+            names.insert(name);
+        }
+        let by_name: Vec<(String, Node)> = names
+            .iter()
+            .map(|name| {
+                let mut values = JavaHashSet::new();
+                for (_, vs) in m.contexts.iter().filter(|(n, _)| n == name) {
+                    for v in vs {
+                        values.insert(v);
+                    }
+                }
+                let list = values.iter().map(|v| node(JVal::Str(v.to_string()))).collect();
+                (name.to_string(), node(JVal::Arr(list)))
+            })
+            .collect();
+        entries.push(("contexts".to_string(), node(JVal::Obj(by_name))));
+    }
+    let mut keys = JavaHashSet::new();
+    for (k, _) in &entries {
+        keys.insert(k);
+    }
+    let order: Vec<String> = keys.iter().map(str::to_string).collect();
+    JVal::Obj(order.iter().map(|k| entries.iter().find(|(e, _)| e == k).expect("an entry").clone()).collect())
 }
 
 /// ContextMappings.get's failure: the context names, sorted.

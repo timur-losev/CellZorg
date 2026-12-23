@@ -2393,14 +2393,14 @@ pub(crate) fn parse_expand_inner_hit_builder(v: &Value) -> Result<crate::inner_h
 fn parse_inner_hit_builder_in(v: &Value, expand: bool) -> Result<crate::inner_hits::InnerHitOptions, DslError> {
     const BASE: &[&str] = &[
         "name", "ignore_unmapped", "from", "size", "explain", "version", "seq_no_primary_term", "track_scores",
-        "stored_fields", "docvalue_fields", "fields", "_source",
+        "stored_fields", "docvalue_fields", "fields", "_source", "highlight",
     ];
     const EXPANDED: &[&str] = &[
         "name", "ignore_unmapped", "from", "size", "explain", "version", "seq_no_primary_term", "track_scores",
         "stored_fields", "docvalue_fields", "fields", "_source", "sort", "highlight", "collapse",
     ];
     let (served, unserved): (&[&str], &[&str]) =
-        if expand { (EXPANDED, &["script_fields"]) } else { (BASE, &["script_fields", "sort", "highlight", "collapse"]) };
+        if expand { (EXPANDED, &["script_fields"]) } else { (BASE, &["script_fields", "sort", "collapse"]) };
     const P: &str = "inner_hits";
     let obj = v.as_object().expect("an object");
     let mut o = crate::inner_hits::InnerHitOptions::default();

@@ -52,6 +52,7 @@ use core_codec_lucene::java_hash::{hash_map_order, JavaHashSet};
 use core_codec_lucene::matches::{self, MemoryField, SegmentDocsCache};
 use core_codec_lucene::memory_index::{memory_term_vector, MemoryValue};
 use core_codec_lucene::reader::{BoxErr, IndexReader};
+use core_codec_lucene::stored_fields::StoredValue;
 use core_codec_lucene::search::{CustomQuery, Query};
 use core_codec_lucene::spans::{SpanCustom, SpanQuery};
 use core_codec_lucene::uh_terms::{self as uh, QueryVisitor, TermModeHooks};
@@ -580,6 +581,9 @@ struct FieldPlan {
     tokenized: bool,
     offset_source: OffsetSource,
     fetcher: FieldFetcher,
+    /// the field is stored: its values are the hit's stored values
+    /// (HitContext.loadedFields), not the source's
+    stored: bool,
     /// a source loader that reorders values (synthetic source)
     synthetic_source: bool,
     /// the index analyzer breaks the fvh highlighter's offsets
@@ -709,12 +713,6 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
             if wildcard && kind == HighlighterKind::Fvh && !term_vector_offsets {
                 continue;
             }
-            if fm.store {
-                return Err(EsException::not_supported(format!(
-                    "highlighting the stored field [{}] is not supported yet",
-                    fm.full_path
-                )));
-            }
             let index_analyzer = || mapping.analysis.analyzer(fm.echo.index_analyzer_name());
             let Some(FieldAnalysis { analyzer, position_increment_gap, tokenized, offset_source }) = field_analysis(mapping, fm)
             else {
@@ -752,6 +750,7 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 tokenized,
                 offset_source,
                 fetcher,
+                stored: fm.store,
                 synthetic_source: mapping.source.mode == es_data::mapping::SourceMode::Synthetic,
                 broken_analysis: index_analyzer().components.as_ref().is_some_and(|c| c.breaks_fvh),
                 masked,
@@ -781,12 +780,20 @@ pub(crate) struct HitInput<'a> {
     /// the hit's source as a map (an ordered parse)
     pub(crate) source: &'a Value,
     pub(crate) hit: &'a HitData<'a>,
+    /// the hit's stored values by field name (read for stored fields)
+    pub(crate) stored: &'a [(String, StoredValue)],
 }
 
 impl HighlightPlan {
     /// Whether the phase reads the source (a field to highlight).
     pub(crate) fn needs_source(&self) -> bool {
         !self.fields.is_empty()
+    }
+
+    /// A field to highlight is stored: the phase reads the hit's stored
+    /// values (HighlightPhase's StoredFieldsSpec).
+    pub(crate) fn reads_stored(&self) -> bool {
+        self.fields.iter().any(|f| f.stored)
     }
 
     /// HighlightPhase's processor on one hit: the `highlight` section of
@@ -1066,7 +1073,8 @@ impl HighlightPlan {
         };
         // SourceSimpleFragmentsBuilder.doGetFields
         let values = self.load_values(field, input)?;
-        if values.len() > 1 && field.synthetic_source {
+        // SimpleFragmentsBuilder for a stored field
+        if values.len() > 1 && field.synthetic_source && !field.stored {
             return Err(EsException::illegal_argument(format!(
                 "The fast vector highlighter doesn't support loading multi-valued fields from _source in index [{}] because _source \
                  can reorder field values",
@@ -1256,9 +1264,25 @@ impl HighlightPlan {
         Ok(None)
     }
 
-    /// HighlightUtils.loadFieldValues: the field's values from the source
-    /// (its value fetcher), as strings (convertFieldValue).
+    /// HighlightUtils.loadFieldValues: a stored field's stored values,
+    /// else the field's values from the source (its value fetcher), as
+    /// strings (convertFieldValue).
     fn load_values(&self, field: &FieldPlan, input: &HitInput) -> Result<Vec<String>, EsException> {
+        if field.stored {
+            return Ok(input
+                .stored
+                .iter()
+                .filter(|(name, _)| *name == field.name)
+                .map(|(_, v)| match v {
+                    StoredValue::Str(s) => s.clone(),
+                    StoredValue::Binary(b) => String::from_utf8_lossy(b).into_owned(),
+                    StoredValue::Int(n) => n.to_string(),
+                    StoredValue::Long(n) => n.to_string(),
+                    StoredValue::Float(x) => es_data::java_fmt::java_float(*x),
+                    StoredValue::Double(x) => es_data::java_fmt::java_double(*x),
+                })
+                .collect());
+        }
         let fetched = field.fetcher.fetch(input.source, input.hit)?;
         let mut out = Vec::new();
         for f in fetched.into_iter().filter(|f| f.name == field.name) {

@@ -67,6 +67,9 @@
 //   index/query/functionscore/FunctionScoreQueryBuilder.java (fromXContent: the order its
 //     query and filters parse in), common/lucene/search/function/RandomScoreFunction.java
 //     (the index and shard salt)
+//   search/fetch/subphase/InnerHitsPhase.java, search/fetch/subphase/highlight/HighlightPhase.java
+//     (the nested inner hits' highlight), search/fetch/subphase/highlight/HighlightUtils.java
+//     (loadFieldValues: a stored field's values from the hit's stored fields)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -651,6 +654,24 @@ impl Target<'_> {
             self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref(), false, kinds)?;
         // FetchVersionPhase on the nested docs (their own _version doc values)
         let fetch = FetchPlan { version: o.version, ..fetch };
+        // HighlightBuilder.build over the index, highlighting with the
+        // inner hits' query
+        let highlight = match &o.highlight {
+            Some(v) => {
+                let request = crate::highlight::parse(&node(v)?)?;
+                let ctx = crate::highlight::build(&request, &dsl::FieldTypes::Mapping(kinds), &kinds.limits)?;
+                let Some(mapping) = self.mapping() else {
+                    return Err(EsException::not_supported("highlighting an index given by its directory is not supported yet"));
+                };
+                if holds_knn(&def.query) {
+                    return Err(EsException::not_supported(
+                        "highlighting the inner hits of a nested query that holds a knn query is not supported yet",
+                    ));
+                }
+                Some((crate::highlight::plan(&ctx, &mapping, &self.name)?, crate::highlight::HighlightQuery::Query(def.query.clone())))
+            }
+            None => None,
+        };
         let id = *next_id;
         *next_id += 1;
         let mut children = Vec::with_capacity(def.children.len());
@@ -664,6 +685,7 @@ impl Target<'_> {
             from: def.options.from as usize,
             size: def.options.size as usize,
             fetch,
+            highlight,
             children,
             id,
         })
@@ -842,6 +864,9 @@ struct InnerHitPlan {
     from: usize,
     size: usize,
     fetch: FetchPlan,
+    /// HighlightPhase on the nested hits: the plan and the inner hits'
+    /// query (InnerHitSubContext's parsed query)
+    highlight: Option<(crate::highlight::HighlightPlan, crate::highlight::HighlightQuery)>,
     children: Vec<InnerHitPlan>,
     /// the plan's number within the index's definitions
     id: usize,
@@ -4208,6 +4233,13 @@ fn runtime_values(
         .collect()
 }
 
+/// A document's stored values with their field names.
+fn named_stored(doc: &[StoredField], fields: &[core_codec_lucene::field_infos::FieldInfo]) -> Vec<(String, StoredValue)> {
+    doc.iter()
+        .filter_map(|sf| fields.iter().find(|f| f.number == sf.field_number).map(|f| (f.name.clone(), sf.value.clone())))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fetch_hit(
     reader: &mut IndexReader,
@@ -4358,8 +4390,18 @@ fn fetch_hit(
         };
         let hit =
             HitData { id: &id, ignored: &ignored, version: None, tsid: None, routing_hash: None, runtime: &[], doc_values: &[] };
-        let mut input =
-            crate::highlight::HitInput { reader, leaf: leaf_idx, doc: local as i32, source: &map, hit: &hit };
+        let stored_values = match highlighter.reads_stored() {
+            true => named_stored(doc, &reader.leaves[leaf_idx].seg.fields),
+            false => Vec::new(),
+        };
+        let mut input = crate::highlight::HitInput {
+            reader,
+            leaf: leaf_idx,
+            doc: local as i32,
+            source: &map,
+            hit: &hit,
+            stored: &stored_values,
+        };
         highlighter.render(&mut input, query, cache, &mut one)?;
     }
     if let Some(values) = extra.sort_values {
@@ -4419,6 +4461,8 @@ struct InnerHitsState {
     scores: HashMap<(usize, usize), Vec<std::collections::BTreeMap<i32, f32>>>,
     nested: HashMap<(usize, usize), Option<es_data::vector_value::NestedDocs>>,
     leaves: HashMap<(usize, usize, usize), LeafFetch>,
+    /// each definition's highlighter cache of a segment
+    highlight_caches: HashMap<(usize, usize, usize), SegmentDocsCache>,
     /// the named queries of the inner hits per shard, where a knn query
     /// is the exact query the inner hits rewrite it to
     named: HashMap<usize, Vec<(String, Vec<std::collections::BTreeMap<i32, f32>>)>>,
@@ -4626,6 +4670,27 @@ fn fetch_nested_hit(
     };
     if !early.is_empty() || !fetched.is_empty() {
         crate::fetch_fields::render(&crate::fetch_doc_fields::hit_fields(early, fetched, cx.serialized), &mut one);
+    }
+    // HighlightPhase: the nested document, its fields read from the
+    // wrapped source (or its own stored fields)
+    if let Some((highlighter, query)) = plan.highlight.as_ref().filter(|(h, _)| h.needs_source()) {
+        let map = wrapped.clone().unwrap_or_else(empty);
+        let hit =
+            HitData { id: parent.id, ignored: &[], version: None, tsid: None, routing_hash: None, runtime: &[], doc_values: &[] };
+        let stored_values = match highlighter.reads_stored() {
+            true => named_stored(&state.leaves[&(shard, leaf_idx, plan.id)].docs[doc], &reader.leaves[leaf_idx].seg.fields),
+            false => Vec::new(),
+        };
+        let cache = state.highlight_caches.entry((shard, leaf_idx, plan.id)).or_default();
+        let mut input = crate::highlight::HitInput {
+            reader,
+            leaf: leaf_idx,
+            doc: doc as i32,
+            source: &map,
+            hit: &hit,
+            stored: &stored_values,
+        };
+        highlighter.render(&mut input, query, cache, &mut one)?;
     }
     let global = reader.leaves[leaf_idx].doc_base + doc as i32;
     // InnerHitSubContext: the named queries of the inner hits' query, a
