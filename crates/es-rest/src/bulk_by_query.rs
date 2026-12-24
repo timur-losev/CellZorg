@@ -12,18 +12,22 @@
 //     recordFailure, notifyDone, refreshAndFinish, finishHim),
 //   AsyncDeleteByQueryAction.java, TransportDeleteByQueryAction.java,
 //   TransportUpdateByQueryAction.java (AsyncIndexBySearchAction),
-//   BulkByPaginatedSearchParallelizationHelper.java (countSlicesBasedOnShards),
+//   BulkByPaginatedSearchParallelizationHelper.java (countSlicesBasedOnShards,
+//     sendSubRequests, sliceIntoSubRequests),
 //   ClientScrollablePaginatedHitSource.java, ScrollablePaginatedHitSource.java,
 //   ClientPitPaginatedHitSource.java, PitPaginatedHitSource.java (the reindex's
 //     point in time: search_after, the cached total, the keep alive),
-//   Reindexer.java (AsyncIndexBySearchAction.buildRequest, copyRouting),
+//   Reindexer.java (AsyncIndexBySearchAction.buildRequest, copyRouting,
+//     openPitAndExecute and the shared point in time of its slices),
 //   BulkIndexByPaginatedSearchResponseContentListener.java (getStatus)
 // and under server/src/main/java/org/elasticsearch/index/reindex/:
-//   AbstractBulkByPaginatedSearchRequest.java (defaults, validate, setters),
+//   AbstractBulkByPaginatedSearchRequest.java (defaults, validate, setters,
+//     doForSlice),
 //   DeleteByQueryRequest.java, UpdateByQueryRequest.java,
 //   AbstractBulkIndexByPaginatedSearchRequest.java,
-//   BulkByPaginatedSearchResponse.java (toXContent),
-//   BulkByPaginatedSearchTask.java (Status.innerXContent),
+//   BulkByPaginatedSearchResponse.java (toXContent, the merge of slices),
+//   BulkByPaginatedSearchTask.java (Status.innerXContent, the merged Status),
+//   LeaderBulkByPaginatedSearchTaskState.java (getStatus, the slices' results),
 //   WorkerBulkByPaginatedSearchTaskState.java (throttleWaitTime),
 //   PaginatedSearchFailure.java; action/bulk/BulkItemResponse.java (Failure)
 //
@@ -39,7 +43,9 @@
 // JVM artifacts: the listener chain, the generic thread pool hops and the
 // circuit breaker reservations of a batch's hits exist to run the action
 // asynchronously without holding hits on the heap; here one thread runs
-// the batches in turn, and the throttle delay is a sleep.
+// the batches in turn, and the throttle delay is a sleep. The slices of a
+// sliced request run one after the other on that thread too (their
+// results, merged, do not depend on the order).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -108,6 +114,7 @@ impl Kind {
 }
 
 /// ReindexRequest's destination: the IndexRequest each hit's write copies.
+#[derive(Clone)]
 pub(crate) struct Dest {
     pub(crate) index: String,
     /// unset, `keep`, `discard` or `=<routing>`
@@ -143,6 +150,7 @@ impl Pager {
 
 /// DeleteByQueryRequest / UpdateByQueryRequest: the search and the
 /// options of the bulk writes.
+#[derive(Clone)]
 pub(crate) struct Request {
     pub(crate) kind: Kind,
     pub(crate) index: Option<String>,
@@ -168,6 +176,9 @@ pub(crate) struct Request {
     pub(crate) has_from: bool,
     pub(crate) has_stored_fields: bool,
     pub(crate) has_slice: bool,
+    /// the id of the source's slice (a manual slice, or the one the leader
+    /// of a sliced request gave this worker): the worker's status names it
+    pub(crate) slice_id: Option<i32>,
     /// ReindexRequest: the destination
     pub(crate) dest: Option<Dest>,
     /// Reindexer.openPitAndExecute: the search reads a point in time of
@@ -198,6 +209,7 @@ impl Request {
             has_from: false,
             has_stored_fields: false,
             has_slice: false,
+            slice_id: None,
             dest: None,
             pit_keep_alive_ms: None,
             index_filter: None,
@@ -216,6 +228,29 @@ impl Request {
         }
         self.max_docs = max_docs;
         Ok(())
+    }
+
+    /// BulkByPaginatedSearchParallelizationHelper.sliceIntoSubRequests and
+    /// AbstractBulkByPaginatedSearchRequest.doForSlice: the worker request
+    /// of slice `slice` of `total`: its search sliced on the default field,
+    /// a share of the requests per second and of max_docs (the first
+    /// max_docs % total slices one more), no slices of its own.
+    fn for_slice(&self, slice: i32, total: i32) -> Request {
+        let mut worker = self.clone();
+        let mut body = match serde_json::from_slice::<Value>(&self.search.body) {
+            Ok(Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        };
+        body.insert("slice".to_string(), serde_json::json!({ "id": slice, "max": total }));
+        worker.search.body = serde_json::to_vec(&Value::Object(body)).expect("json");
+        worker.has_slice = true;
+        worker.slice_id = Some(slice);
+        worker.slices = DEFAULT_SLICES;
+        worker.requests_per_second = self.requests_per_second / total as f32;
+        if self.max_docs != MAX_DOCS_ALL_MATCHES {
+            worker.max_docs = self.max_docs / total + i32::from(slice < self.max_docs % total);
+        }
+        worker
     }
 
     /// AbstractBaseReindexRestHandler.setMaxDocsValidateIdentical
@@ -471,6 +506,13 @@ pub(crate) fn body_has(body: &[u8], key: &str) -> Result<bool, EsException> {
     })
 }
 
+/// The id of the body's slice, as the search parses it (an invalid slice
+/// fails the search).
+pub(crate) fn body_slice_id(body: &[u8]) -> Option<i32> {
+    let root: Value = serde_json::from_slice(body).ok()?;
+    root.get("slice")?.get("id")?.as_i64().and_then(|id| i32::try_from(id).ok())
+}
+
 /// RestDeleteByQueryAction / RestUpdateByQueryAction.buildRequest and
 /// AbstractBaseReindexRestHandler.setCommonOptions: the request, with its
 /// parameters all read (`search` the request the search runs as).
@@ -560,6 +602,7 @@ fn build_request(req: &RestRequest, kind: Kind) -> Result<(Request, RestRequest)
     r.has_from = p.from.is_some() || body_has(&body, "from")?;
     r.has_stored_fields = p.stored_fields.is_some();
     r.has_slice = body_has(&body, "slice")?;
+    r.slice_id = if r.has_slice { body_slice_id(&body) } else { None };
     r.body_has_query = body_has(&body, "query")?;
     // prepareSearchRequest: sorted by _doc unless the search sorts, each
     // hit's sequence number and primary term; ClientScrollablePaginated
@@ -590,6 +633,11 @@ struct Status {
     throttled: Duration,
     requests_per_second: f32,
     canceled: Option<String>,
+    /// a worker's slice
+    slice_id: Option<i32>,
+    /// a leader's: each slice's status, its failure (the exception's
+    /// fields), or None while it runs
+    slices: Option<Vec<Option<Result<Status, String>>>>,
 }
 
 impl Status {
@@ -618,6 +666,9 @@ fn status_fields(
     include_updated: bool,
     include_created: bool,
 ) {
+    if let Some(id) = s.slice_id {
+        b.field_i64("slice_id", i64::from(id));
+    }
     b.field_i64("total", s.total);
     if include_updated {
         b.field_i64("updated", s.updated);
@@ -635,8 +686,12 @@ fn status_fields(
     b.end_object();
     b.human_readable_time_nanos("throttled_millis", "throttled", s.throttled.as_nanos().min(i64::MAX as u128) as i64);
     // WorkerBulkByPaginatedSearchTaskState.handleCancel rethrottles a
-    // cancelled task to no throttle
-    let rps = if s.requests_per_second == f32::INFINITY || canceled.is_some() { -1.0 } else { s.requests_per_second };
+    // cancelled worker to no throttle (a leader keeps its own)
+    let rps = if s.requests_per_second == f32::INFINITY || (canceled.is_some() && s.slices.is_none()) {
+        -1.0
+    } else {
+        s.requests_per_second
+    };
     b.field_f32("requests_per_second", rps);
     if let Some(reason) = canceled {
         b.field_str("canceled", reason);
@@ -646,6 +701,62 @@ fn status_fields(
         "throttled_until",
         throttled_until.as_nanos().min(i64::MAX as u128) as i64,
     );
+    if let Some(slices) = s.slices.as_ref().filter(|s| !s.is_empty()) {
+        b.start_array("slices");
+        for slice in slices {
+            match slice {
+                None => {
+                    b.value_null();
+                }
+                Some(Ok(status)) => {
+                    b.start_object(None);
+                    status_fields(b, status, status.canceled.as_deref(), Duration::ZERO, include_updated, include_created);
+                    b.end_object();
+                }
+                Some(Err(fields)) => {
+                    b.value_raw(&format!("{{{fields}}}"));
+                }
+            }
+        }
+        b.end_array();
+    }
+}
+
+/// BulkByPaginatedSearchTask.Status(sliceStatuses, ...): the slices'
+/// counts summed (a failed or running slice counts for nothing), the
+/// leader's requests per second, the soonest throttle end.
+fn merged_status(slices: Vec<Option<Result<Status, String>>>, canceled: Option<String>, requests_per_second: f32) -> Status {
+    let mut merged = Status { requests_per_second, canceled, ..Status::default() };
+    for status in slices.iter().flatten().flatten() {
+        merged.total += status.total;
+        merged.updated += status.updated;
+        merged.created += status.created;
+        merged.deleted += status.deleted;
+        merged.batches += status.batches;
+        merged.version_conflicts += status.version_conflicts;
+        merged.noops += status.noops;
+        merged.throttled += status.throttled;
+    }
+    merged.slices = Some(slices);
+    merged
+}
+
+/// A sliced request's status as the tasks API reads it while it runs
+/// (LeaderBulkByPaginatedSearchTaskState.getStatus): the slices done so
+/// far.
+struct LeaderStatus {
+    task: Option<Arc<crate::tasks::Task>>,
+    requests_per_second: f32,
+    slices: Mutex<Vec<Option<Result<Status, String>>>>,
+}
+
+impl crate::tasks::TaskStatus for LeaderStatus {
+    fn to_xcontent(&self, b: &mut XContentBuilder) {
+        let slices = self.slices.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let canceled = self.task.as_ref().and_then(|t| t.reason_cancelled()).map(str::to_string);
+        let status = merged_status(slices, canceled.clone(), self.requests_per_second);
+        status_fields(b, &status, canceled.as_deref(), Duration::ZERO, true, true);
+    }
 }
 
 /// The worker's status as the tasks API reads it while the task runs
@@ -1189,12 +1300,60 @@ pub(crate) fn execute(
     if r.slices == AUTO_SLICES {
         r.slices = auto_slices(node, &r)?;
     }
-    if r.slices > 1 {
-        return Err(EsException::not_supported(format!(
-            "[slices] above 1 on [{api}] is not supported yet, but was [{}]",
-            r.slices
-        )));
+    // the task's description (the request's toString)
+    let task = crate::tasks::current();
+    if let Some(task) = &task {
+        task.set_description(description);
     }
+    if r.slices > 1 {
+        return execute_sliced(node, req, r, search_req, task);
+    }
+    // the worker's status
+    let status = Status { requests_per_second: r.requests_per_second, slice_id: r.slice_id, ..Status::default() };
+    let shared = Arc::new(SharedStatus { task: task.clone(), current: Mutex::new((status, None)) });
+    if let Some(task) = &task {
+        task.set_status(shared.clone());
+    }
+    let started = Instant::now();
+    // Reindexer.openPitAndExecute: a point in time over the source
+    // indices, pruned by the query
+    let pit = match r.pit_keep_alive_ms {
+        Some(keep_alive_ms) => Some(open_pit(node, search_req, &r, keep_alive_ms)?),
+        None => None,
+    };
+    let worker = run_worker(node, r, search_req, &shared, pit, true)?;
+    Ok(respond(kind, req.human(), started.elapsed(), &worker.status, &worker.finish))
+}
+
+/// BulkIndexByPaginatedSearchResponseContentListener: the response, its
+/// HTTP status the highest failure status (408 for a timeout).
+fn respond(kind: Kind, human: bool, took: Duration, status: &Status, finish: &Finish) -> Response {
+    let mut http_status = if finish.timed_out { 408 } else { 200 };
+    http_status = http_status.max(finish.failure_status);
+    Response::json(http_status, render(kind, took.as_millis(), status, finish, human))
+}
+
+/// What a worker leaves: its status, failures and run time, and the
+/// point in time it read last (a shared one is the leader's to close).
+struct Worker {
+    took: Duration,
+    status: Status,
+    finish: Finish,
+    pit: Option<String>,
+}
+
+/// A worker (an unsliced request, or one slice of a sliced one): the
+/// batches over a scroll or the point in time given, the scroll cleared
+/// (the point in time closed when the worker owns it), the destinations
+/// refreshed.
+fn run_worker(
+    node: &Node,
+    mut r: Request,
+    search_req: &RestRequest,
+    shared: &SharedStatus,
+    pit: Option<String>,
+    owns_pit: bool,
+) -> Result<Worker, EsException> {
     // prepareSearchRequest: no scroll when the first batch holds every
     // document to process
     if r.pit_keep_alive_ms.is_none()
@@ -1206,33 +1365,26 @@ pub(crate) fn execute(
         r.search.scroll = None;
     }
     let started = Instant::now();
-    let mut status = Status { requests_per_second: r.requests_per_second, ..Status::default() };
-    // the task's description (the request's toString) and status
-    let task = crate::tasks::current();
-    let shared = Arc::new(SharedStatus { task: task.clone(), current: Mutex::new((status.clone(), None)) });
-    if let Some(task) = &task {
-        task.set_description(description);
-        task.set_status(shared.clone());
-    }
-    // Reindexer.openPitAndExecute: a point in time over the source
-    // indices, pruned by the query
-    let mut pager = match r.pit_keep_alive_ms {
-        Some(keep_alive_ms) => Pager::Pit { id: open_pit(node, search_req, &r, keep_alive_ms)?, keep_alive_ms, total: None, search_after: None },
-        None => Pager::Scroll { id: None },
+    let mut status = Status { requests_per_second: r.requests_per_second, slice_id: r.slice_id, ..Status::default() };
+    let mut pager = match (pit, r.pit_keep_alive_ms) {
+        (Some(id), Some(keep_alive_ms)) => Pager::Pit { id, keep_alive_ms, total: None, search_after: None },
+        _ => Pager::Scroll { id: None },
     };
     let mut destinations = BTreeSet::new();
-    let result = run_batches(node, &r, search_req, &mut status, &shared, &mut pager, &mut destinations);
+    let result = run_batches(node, &r, search_req, &mut status, shared, &mut pager, &mut destinations);
     // finishHim: the scroll is cleared (the point in time closed) whatever
     // the outcome
+    let mut last_pit = None;
     match pager {
         Pager::Scroll { id: Some(id) } => {
             let body = serde_json::json!({ "scroll_id": [id] }).to_string();
             let _ = node.clear_scroll(&search_req.item(BTreeMap::new(), body.into_bytes()));
         }
-        Pager::Pit { id, .. } => {
+        Pager::Pit { id, .. } if owns_pit => {
             let body = serde_json::json!({ "id": id }).to_string();
             let _ = node.close_point_in_time(&search_req.item(BTreeMap::new(), body.into_bytes()));
         }
+        Pager::Pit { id, .. } => last_pit = Some(id),
         Pager::Scroll { id: None } => {}
     }
     let finish = result?;
@@ -1244,11 +1396,85 @@ pub(crate) fn execute(
             }
         }
     }
-    // BulkIndexByPaginatedSearchResponseContentListener.getStatus: the
-    // highest failure status, 408 for a timeout
-    let mut http_status = if finish.timed_out { 408 } else { 200 };
-    http_status = http_status.max(finish.failure_status);
-    Ok(Response::json(http_status, render(kind, started.elapsed().as_millis(), &status, &finish, req.human())))
+    Ok(Worker { took: started.elapsed(), status, finish, pit: last_pit })
+}
+
+/// BulkByPaginatedSearchParallelizationHelper.sendSubRequests and
+/// LeaderBulkByPaginatedSearchTaskState: a worker per slice (run one
+/// after the other on this node), a reindex's over one point in time they
+/// share, closed when the last is done; the responses merged as
+/// BulkByPaginatedSearchResponse(toMerge) merges them, or the first
+/// slice's failure with the others' suppressed.
+fn execute_sliced(
+    node: &Node,
+    req: &RestRequest,
+    r: Request,
+    search_req: &RestRequest,
+    task: Option<Arc<crate::tasks::Task>>,
+) -> Result<Response, EsException> {
+    let total = r.slices;
+    let leader = Arc::new(LeaderStatus {
+        task: task.clone(),
+        requests_per_second: r.requests_per_second,
+        slices: Mutex::new(vec![None; total as usize]),
+    });
+    if let Some(task) = &task {
+        task.set_status(leader.clone());
+    }
+    let mut pit = match r.pit_keep_alive_ms {
+        Some(keep_alive_ms) => Some(open_pit(node, search_req, &r, keep_alive_ms)?),
+        None => None,
+    };
+    let mut workers: Vec<Worker> = Vec::new();
+    let mut failure: Option<EsException> = None;
+    for slice in 0..total {
+        let worker_request = r.for_slice(slice, total);
+        let status = Status { requests_per_second: worker_request.requests_per_second, slice_id: Some(slice), ..Status::default() };
+        let shared = SharedStatus { task: None, current: Mutex::new((status, None)) };
+        let result = run_worker(node, worker_request, search_req, &shared, pit.clone(), false);
+        let outcome = match result {
+            Ok(worker) => {
+                if worker.pit.is_some() {
+                    pit = worker.pit.clone();
+                }
+                let status = worker.status.clone();
+                workers.push(worker);
+                Ok(status)
+            }
+            Err(e) => {
+                let fields = crate::rest::exception_fields(&e, false);
+                match &mut failure {
+                    None => failure = Some(e),
+                    Some(first) => first.suppressed.push(e),
+                }
+                Err(fields)
+            }
+        };
+        leader.slices.lock().unwrap_or_else(|e| e.into_inner())[slice as usize] = Some(outcome);
+    }
+    // Reindexer.wrapListenerWithClosePit: the leader closes the shared
+    // point in time
+    if let Some(id) = pit {
+        let body = serde_json::json!({ "id": id }).to_string();
+        let _ = node.close_point_in_time(&search_req.item(BTreeMap::new(), body.into_bytes()));
+    }
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    let mut took = Duration::ZERO;
+    let mut finish = Finish { bulk_failures: Vec::new(), search_failures: Vec::new(), failure_status: 0, timed_out: false };
+    let mut statuses = Vec::new();
+    for worker in workers {
+        took = took.max(Duration::from_millis(worker.took.as_millis() as u64));
+        finish.bulk_failures.extend(worker.finish.bulk_failures);
+        finish.search_failures.extend(worker.finish.search_failures);
+        finish.failure_status = finish.failure_status.max(worker.finish.failure_status);
+        finish.timed_out |= worker.finish.timed_out;
+        statuses.push(Some(Ok(worker.status)));
+    }
+    let canceled = task.as_ref().and_then(|t| t.reason_cancelled()).map(str::to_string);
+    let status = merged_status(statuses, canceled, r.requests_per_second);
+    Ok(respond(r.kind, req.human(), took, &status, &finish))
 }
 
 /// TransportOpenPointInTimeAction over the source indices (their indices
@@ -1282,6 +1508,35 @@ mod tests {
         assert_eq!(
             render(Kind::DeleteByQuery, 5, &status, &finish, false),
             r#"{"took":5,"timed_out":false,"total":3,"deleted":2,"batches":1,"version_conflicts":1,"noops":0,"retries":{"bulk":0,"search":0},"throttled_millis":0,"requests_per_second":-1.0,"throttled_until_millis":0,"failures":[]}"#
+        );
+    }
+
+    #[test]
+    fn slices_split_the_request_and_merge_their_statuses() {
+        let mut r = Request::new(Kind::DeleteByQuery, Some("i".into()));
+        r.slices = 3;
+        r.max_docs = 10;
+        r.requests_per_second = 6.0;
+        r.search.body = br#"{"query":{"match_all":{}}}"#.to_vec();
+        let shares: Vec<i32> = (0..3).map(|s| r.for_slice(s, 3).max_docs).collect();
+        assert_eq!(shares, vec![4, 3, 3]);
+        let second = r.for_slice(1, 3);
+        assert_eq!((second.slices, second.slice_id, second.has_slice, second.requests_per_second), (1, Some(1), true, 2.0));
+        let body: Value = serde_json::from_slice(&second.search.body).expect("json");
+        assert_eq!(body["slice"], serde_json::json!({ "id": 1, "max": 3 }));
+        assert_eq!(body["query"], serde_json::json!({ "match_all": {} }));
+        let slice = |id, deleted| Status { deleted, total: deleted, batches: 1, slice_id: Some(id), requests_per_second: f32::INFINITY, ..Status::default() };
+        let merged = merged_status(vec![Some(Ok(slice(0, 2))), Some(Ok(slice(1, 1)))], None, f32::INFINITY);
+        let finish = Finish { bulk_failures: Vec::new(), search_failures: Vec::new(), failure_status: 0, timed_out: false };
+        assert_eq!(
+            render(Kind::DeleteByQuery, 1, &merged, &finish, false),
+            concat!(
+                r#"{"took":1,"timed_out":false,"total":3,"deleted":3,"batches":2,"version_conflicts":0,"noops":0,"retries":{"bulk":0,"search":0},"#,
+                r#""throttled_millis":0,"requests_per_second":-1.0,"throttled_until_millis":0,"slices":["#,
+                r#"{"slice_id":0,"total":2,"deleted":2,"batches":1,"version_conflicts":0,"noops":0,"retries":{"bulk":0,"search":0},"throttled_millis":0,"requests_per_second":-1.0,"throttled_until_millis":0},"#,
+                r#"{"slice_id":1,"total":1,"deleted":1,"batches":1,"version_conflicts":0,"noops":0,"retries":{"bulk":0,"search":0},"throttled_millis":0,"requests_per_second":-1.0,"throttled_until_millis":0}"#,
+                r#"],"failures":[]}"#
+            )
         );
     }
 

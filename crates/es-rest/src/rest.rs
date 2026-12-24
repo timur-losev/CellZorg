@@ -593,11 +593,13 @@ pub fn number_format(s: &str) -> EsException {
 // ------------------------------------------------------------ rendering
 
 /// ElasticsearchException.innerToXContent fields: type, reason, the
-/// metadata, the cause unless skipped, then the suppressed exceptions.
+/// metadata, the cause unless skipped, then the suppressed exceptions
+/// (rendered with the same params: a root cause's suppressed exceptions
+/// skip their causes too).
 pub fn exception_fields(e: &EsException, skip_cause: bool) -> String {
     let mut s = exception_head(e, skip_cause);
     if !e.suppressed.is_empty() {
-        let all: Vec<String> = e.suppressed.iter().map(|x| format!("{{{}}}", exception_fields(x, false))).collect();
+        let all: Vec<String> = e.suppressed.iter().map(|x| format!("{{{}}}", exception_fields(x, skip_cause))).collect();
         s.push_str(&format!(r#","suppressed":[{}]"#, all.join(",")));
     }
     s
