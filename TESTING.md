@@ -365,6 +365,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-24 | knn queries in knn filters, nested scope of aggregation filters (807088e) | 2456 (94.6%): no regressions, 6 new passes (search.vectors/132_knn_filter_nested_levels in full; the mapper-extras module suite, outside this run, gains 3) |
 | 2026-12-24 | match_only_text and text synthetic source copies (a014bf2) | 2456 (94.6%): no regressions, no new passes (the mapper-extras module suite, outside this run, gains 8: 62 of 143) |
 | 2026-12-24 | search_as_you_type fields (0969b0c) | 2456 (94.6%): no regressions, no new passes (the mapper-extras module suite, outside this run, gains 79: 141 of 143) |
+| 2026-12-24 | text index_prefixes and index_phrases (ab80232) | 2459 (94.8%): no regressions, 3 new passes (search/190_index_prefix_search, search/200_index_phrase_search) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
