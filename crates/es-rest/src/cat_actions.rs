@@ -42,12 +42,10 @@ fn comma_delimited_list(s: Option<&str>) -> Vec<String> {
     }
 }
 
-/// RestUtils.consumeDeprecatedLocalParameter: validated, no effect (its
-/// deprecation warning header is DIVERGENCES D-0006).
+/// RestUtils.consumeDeprecatedLocalParameter: validated, no effect (and a
+/// deprecation warning).
 fn consume_local(req: &RestRequest) -> Result<(), EsException> {
-    if req.has_param("local") {
-        req.param_as_bool("local", false)?;
-    }
+    req.consume_deprecated_local_parameter()?;
     Ok(())
 }
 

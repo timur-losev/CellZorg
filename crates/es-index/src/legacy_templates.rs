@@ -230,6 +230,11 @@ impl GatewayState {
         self.legacy_templates().into_iter().map(|(k, v)| (k, IndexTemplateMetadata::from_gateway(&v))).collect()
     }
 
+    /// The stored legacy templates' patterns, in the stored order.
+    pub fn legacy_template_patterns(&self) -> Vec<(String, Vec<String>)> {
+        self.parsed_legacy_templates().into_iter().filter_map(|(k, t)| t.ok().map(|t| (k, t.patterns))).collect()
+    }
+
     /// The legacy templates written back in name order (DIVERGENCES D-0017).
     pub(crate) fn store_legacy_templates(&mut self, mut entries: Vec<(String, SmileValue)>) -> Result<(), EsException> {
         entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -291,8 +296,17 @@ impl IndicesService {
             let names = overlaps.keys().cloned().collect::<Vec<_>>().join(",");
             let detail = overlaps.iter().map(|(k, v)| format!("{k} => {}", list_string(v))).collect::<Vec<_>>().join(",");
             // an update keeping its patterns, or a match-all template, is
-            // only warned about (DIVERGENCES D-0006)
-            if !(unchanged_patterns || req.patterns.iter().any(|p| p == "*")) {
+            // only warned about
+            if unchanged_patterns || req.patterns.iter().any(|p| p == "*") {
+                es_data::header_warning::add_warning(&format!(
+                    "legacy template [{}] has index patterns {} matching patterns from existing composable templates [{names}] \
+                     with patterns ({detail}); this template [{}] may be ignored in favor of a composable template at index \
+                     creation time",
+                    req.name,
+                    list_string(&req.patterns),
+                    req.name
+                ));
+            } else {
                 return Err(EsException::illegal_argument(format!(
                     "legacy template [{}] has index patterns {} matching patterns from existing composable templates [{names}] with patterns ({detail}), use composable templates (/_index_template) instead",
                     req.name,

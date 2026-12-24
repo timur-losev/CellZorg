@@ -50,10 +50,8 @@ pub fn cat_segments(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         let expressions = split_string_by_comma(&req.param("index").unwrap_or_default());
         let _master_timeout = req.param_as_time("master_timeout")?;
         // RestUtils.consumeDeprecatedLocalParameter: validated, no effect
-        // (its deprecation warning header is DIVERGENCES D-0006)
-        if req.has_param("local") {
-            req.param_as_bool("local", false)?;
-        }
+        // (and a deprecation warning)
+        req.consume_deprecated_local_parameter()?;
         let allow_closed = req.param_as_bool("allow_closed", false)?;
         let defaults = if allow_closed { STRICT_EXPAND_HIDDEN } else { IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED };
         let options = IndicesOptions::from_request(req, defaults)?;

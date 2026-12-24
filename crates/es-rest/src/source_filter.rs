@@ -67,8 +67,8 @@ impl FetchSourceContext {
 
     /// FetchSourceContext.fromXContent on the value of a `_source` key: a
     /// boolean, a string or an array of values (the includes), or an object
-    /// of `includes` / `excludes` (deprecated `include` / `exclude`: ES adds
-    /// a deprecation warning, DIVERGENCES D-0006) and `exclude_vectors`.
+    /// of `includes` / `excludes` (deprecated `include` / `exclude`, with a
+    /// deprecation warning) and `exclude_vectors`.
     pub fn from_xcontent(node: &Node) -> Result<FetchSourceContext, EsException> {
         FetchSourceContext::from_xcontent_located(node).map_err(|(e, _)| e)
     }
@@ -91,6 +91,15 @@ impl FetchSourceContext {
                 for (field, value) in entries {
                     let includes = field == "includes" || field == "include";
                     let excludes = field == "excludes" || field == "exclude";
+                    // ParseField.match on an array or a string: the
+                    // deprecated names warn
+                    if (includes || excludes) && matches!(value.val, JVal::Arr(_) | JVal::Str(_)) {
+                        if let Some(modern) = deprecated_name(field) {
+                            es_data::header_warning::add_warning(&format!(
+                                "Deprecated field [{field}] used, expected [{modern}] instead"
+                            ));
+                        }
+                    }
                     match &value.val {
                         JVal::Arr(items) if includes || excludes => {
                             // parseStringArray: strings only
@@ -155,6 +164,15 @@ impl FetchSourceContext {
 
 /// XContentParser.text: a scalar's text (a number as written, a boolean
 /// as true / false); anything else is refused.
+/// INCLUDES_FIELD / EXCLUDES_FIELD: the preferred name of a deprecated one.
+fn deprecated_name(field: &str) -> Option<&'static str> {
+    match field {
+        "include" => Some("includes"),
+        "exclude" => Some("excludes"),
+        _ => None,
+    }
+}
+
 fn text(node: &Node) -> Result<String, EsException> {
     match &node.val {
         JVal::Str(s) => Ok(s.clone()),

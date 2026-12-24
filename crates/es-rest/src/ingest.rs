@@ -626,8 +626,12 @@ fn validate_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<(), EsExcep
             ));
         }
     }
-    // the name check (validateIndexOrAliasName) only logs a deprecation
-    // warning, which this node does not send (DIVERGENCES D-0006)
+    // the name check (validateIndexOrAliasName) is a critical deprecation
+    if let Err(error) = es_index::aliases::validate_index_or_alias_name(id) {
+        es_data::header_warning::add_warning(&format!(
+            "Pipeline name [{id}] will be disallowed in a future version for the following reason: {error}"
+        ));
+    }
 
     // Pipeline.create
     read_optional_string(None, None, &mut config, "description")?;

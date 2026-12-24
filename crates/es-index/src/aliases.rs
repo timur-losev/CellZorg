@@ -72,7 +72,13 @@ fn illegal_state(reason: String) -> EsException {
 /// MetadataCreateIndexService.validateIndexOrAliasName with
 /// InvalidAliasNameException.
 pub fn validate_alias_name(name: &str) -> Result<(), EsException> {
-    let fail = |desc: String| Err(invalid_alias_name(name, &desc));
+    validate_index_or_alias_name(name).map_err(|desc| invalid_alias_name(name, &desc))
+}
+
+/// MetadataCreateIndexService.validateIndexOrAliasName: the description
+/// of the first rule the name breaks, for the caller's exception.
+pub fn validate_index_or_alias_name(name: &str) -> Result<(), String> {
+    let fail = |desc: String| Err(desc);
     if name.is_empty() {
         return fail("must not be empty".into());
     }

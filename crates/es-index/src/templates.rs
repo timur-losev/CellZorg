@@ -404,6 +404,18 @@ pub fn validate_template(
         // index: the source read in its own order
         let v: Value = serde_json::from_slice(m).map_err(|e| EsException::internal(format!("stored mapping is not JSON: {e}")))?;
         let mapping = Mapping::parse_with(&v, &analysis).map_err(mapping_exception)?;
+        // MappingParser.parse with MergeReason.INDEX_TEMPLATE: a `_source`
+        // that sets `mode` is a critical deprecation
+        let root = match v.as_object() {
+            Some(o) if o.len() == 1 && o.contains_key("_doc") => &o["_doc"],
+            _ => &v,
+        };
+        if root.get("_source").and_then(Value::as_object).is_some_and(|s| s.contains_key("mode")) {
+            es_data::header_warning::add_warning(
+                "Configuring source mode in mappings is deprecated and will be removed in future versions. \
+                 Use [index.mapping.source.mode] index setting instead.",
+            );
+        }
         // DocumentMapper.validate, in the index mode of the settings
         let mode = crate::indices::ModeContext::of(&dummy_settings);
         crate::indices::check_new_mapping(&mode, dummy_settings.source.mode, &mapping)?;

@@ -36,8 +36,8 @@
 // and allocation enabling ignored, as ShardsAllocator.execute sets them.
 //
 // The REST layer forces `?metric=none` (the V9 API): no cluster state in
-// the answer; a `metric` parameter only adds a deprecation warning, which
-// this node does not send (DIVERGENCES D-0006).
+// the answer; a `metric` parameter only adds a critical deprecation
+// warning, once the request has been built.
 
 use es_data::json::{parse_prefix, Node as JNode};
 use es_index::errors::EsException;
@@ -361,11 +361,17 @@ fn read_request(req: &RestRequest) -> Result<RerouteRequest, EsException> {
         retry_failed: req.param_as_bool("retry_failed", false)?,
         ..RerouteRequest::default()
     };
-    // the V9 API ignores `metric` (a deprecation warning, D-0006)
-    let _metric = req.param("metric");
+    let metric = req.param("metric");
     if req.has_content() {
         let root: JNode = parse_prefix(req.content()).map_err(body_parse_error)?.0;
         parse_body(&mut Cursor::new(&root), &mut r)?;
+    }
+    // the V9 API forces `?metric=none`; a `metric` given is a critical
+    // deprecation (requests of REST API version 8 are refused before this)
+    if metric.is_some() {
+        es_data::header_warning::add_warning(
+            "the [?metric] query parameter to the [POST /_cluster/reroute] API has no effect; its use will be forbidden in a future version",
+        );
     }
     Ok(r)
 }

@@ -104,8 +104,12 @@ pub fn parse(name: &str, b: &Map<String, Value>) -> Result<(CardinalitySpec, Str
                 }
                 spec.precision_threshold = Some(n);
             }
-            // a deprecated no-op (its deprecation warning is not sent: D-0006)
+            // a deprecated no-op (REHASH.withAllDeprecated: the warning
+            // comes without its `[cardinality][l:c] ` prefix, D-0084)
             "rehash" => {
+                es_data::header_warning::add_warning(
+                    "Deprecated field [rehash] used, replaced by [no replacement - values will always be rehashed]",
+                );
                 long_value(NAME, k, v)?;
             }
             "execution_hint" => spec.execution_hint = Some(string_value(NAME, k, v)?.to_string()),

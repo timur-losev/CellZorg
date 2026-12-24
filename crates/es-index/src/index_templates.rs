@@ -529,6 +529,9 @@ pub struct TemplateChecks<'a> {
     /// IndexService.dateMathExpressionResolverAt: an alias name's date math
     pub resolve_alias_name: &'a dyn Fn(&str) -> Result<String, EsException>,
     pub data_streams: &'a DataStreams,
+    /// the legacy templates' patterns, in the stored order
+    /// (findConflictingV1Templates)
+    pub legacy: &'a [(String, Vec<String>)],
 }
 
 /// MetadataIndexTemplateService.validateV2TemplateRequest
@@ -588,7 +591,25 @@ pub(crate) fn add_index_template_v2(
         return Err(EsException::illegal_argument(format!("index template [{name}] already exists")));
     }
     v2_template_overlaps(&templates.index, name, &template)?;
-    // findConflictingV1Templates: its warning header is DIVERGENCES D-0006
+    // findConflictingV1Templates: overlapping legacy templates are a
+    // warning, named in java.util.HashMap order
+    let mut overlaps: Vec<(&str, &Vec<String>)> = Vec::new();
+    for (legacy, patterns) in checks.legacy {
+        if patterns_overlap(&template.index_patterns, patterns)? {
+            overlaps.push((legacy, patterns));
+        }
+    }
+    if !overlaps.is_empty() {
+        let keys: Vec<&str> = overlaps.iter().map(|(k, _)| *k).collect();
+        let ordered: Vec<(&str, &Vec<String>)> = hash_map_order(&keys).into_iter().map(|i| overlaps[i]).collect();
+        es_data::header_warning::add_warning(&format!(
+            "index template [{name}] has index patterns {} matching patterns from existing older templates [{}] with patterns ({}); \
+             this template [{name}] will take precedence during new index creation",
+            list_string(&template.index_patterns),
+            ordered.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(","),
+            ordered.iter().map(|(k, v)| format!("{k} => {}", list_string(v))).collect::<Vec<_>>().join(","),
+        ));
+    }
     let now = now_millis() as i64;
     let mut t = template;
     match existing {
@@ -647,12 +668,21 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     maybe_validate_data_streams_still_referenced(templates, name, &with_final, checks.data_streams)?;
     // validateLifecycle (data stream templates are refused above);
     // validateDataStreamOptions: no options are modelled (a component
-    // template holding them is refused when its settings are resolved);
-    // the deprecation warnings are DIVERGENCES D-0006
+    // template holding them is refused when its settings are resolved)
     if resolve_lifecycle(t, templates).is_some() {
         return Err(EsException::illegal_argument(format!(
             "index template [{name}] specifies lifecycle configuration that can only be used in combination with a data stream"
         )));
+    }
+    // validateUseOfDeprecatedComponentTemplates, for a template that is
+    // not deprecated itself (validateUseOfDeprecatedIngestPipelines: the
+    // `deprecated` flag of a pipeline is not read, DIVERGENCES D-0006)
+    if t.deprecated != Some(true) {
+        for c in &t.composed_of {
+            if matches!(templates.component(c), Some(Ok(ct)) if ct.deprecated == Some(true)) {
+                es_data::header_warning::add_warning(&format!("index template [{name}] uses deprecated component template [{c}]"));
+            }
+        }
     }
     validate_composite_template(templates, name, &with_final, checks).map_err(|e| {
         if e.error_type == "feature_not_supported" {
@@ -1052,7 +1082,8 @@ impl IndicesService {
         validate_v2_request(&templates, name, &template, raw_settings)?;
         let streams = self.template_checks_inputs(&gateway)?;
         let taken = |n: &str| self.name_taken(n, &streams);
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+        let legacy = gateway.legacy_template_patterns();
+        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
         let Some(t) = add_index_template_v2(&templates, create, name, template, &checks)? else { return Ok(()) };
         gateway.put_template_entry(INDEX_TEMPLATE_CUSTOM, name, t.to_gateway())?;
         gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
@@ -1127,7 +1158,8 @@ impl IndicesService {
         let with_component = gateway.templates().with_component(name, component.clone());
         let streams = self.template_checks_inputs(gateway)?;
         let taken = |n: &str| self.name_taken(n, &streams);
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+        let legacy = gateway.legacy_template_patterns();
+        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
         let mut failure: Option<EsException> = None;
         for (user, t) in users {
             if let Err(e) = validate_index_template_v2(&with_component, user, t, &checks) {
@@ -1214,8 +1246,6 @@ pub(crate) fn creation_templates(gateway: &GatewayState, index: &str) -> Result<
         return Ok(CreationTemplates::Composable { name, template, templates });
     }
     let legacy = find_v1_templates(gateway, index)?;
-    // several legacy templates matching: a deprecation warning there
-    // (DIVERGENCES D-0006)
     Ok(if legacy.is_empty() { CreationTemplates::None } else { CreationTemplates::Legacy(legacy) })
 }
 

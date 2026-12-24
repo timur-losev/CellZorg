@@ -659,11 +659,9 @@ pub fn get_index_template(node: &Node, req: &RestRequest, head: bool) -> Result<
         return Err(EsException::illegal_argument("template name may not contain ','"));
     }
     let include_defaults = req.param_as_bool("include_defaults", false)?;
-    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (its
-    // deprecation warning header is DIVERGENCES D-0006)
-    if req.has_param("local") {
-        req.param_as_bool("local", false)?;
-    }
+    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (and a
+    // deprecation warning)
+    req.consume_deprecated_local_parameter()?;
     // hide_registry_installed is put, if absent, as the negation of
     // include_managed_fields, which is read either way
     let include_managed = req.param_as_bool("include_managed_fields", false)?;
@@ -803,11 +801,9 @@ pub fn get_component_template(node: &Node, req: &RestRequest, head: bool) -> Res
     let name = req.param("name");
     let _master_timeout = req.param_as_time("master_timeout")?;
     let include_defaults = req.param_as_bool("include_defaults", false)?;
-    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (its
-    // deprecation warning header is DIVERGENCES D-0006)
-    if req.has_param("local") {
-        req.param_as_bool("local", false)?;
-    }
+    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (and a
+    // deprecation warning)
+    req.consume_deprecated_local_parameter()?;
     // responseParams = Settings.FORMAT_PARAMS: read while rendering
     let flat_settings = req.param("flat_settings");
     let _settings_filter = req.param("settings_filter");

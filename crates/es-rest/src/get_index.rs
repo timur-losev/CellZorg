@@ -48,12 +48,10 @@ use crate::settings_xcontent::{add_human_readable, remove_filtered, retain_match
 /// setting, which no settings API returns.
 const RETAINS_UNMAPPED_FIELDS: &str = "index.mapping.retains_unmapped_fields";
 
-/// RestUtils.consumeDeprecatedLocalParameter: validated, no effect (its
-/// deprecation warning header is DIVERGENCES D-0006).
+/// RestUtils.consumeDeprecatedLocalParameter: validated, no effect (and a
+/// deprecation warning).
 fn consume_deprecated_local(req: &RestRequest) -> Result<(), EsException> {
-    if req.has_param("local") {
-        req.param_as_bool("local", false)?;
-    }
+    req.consume_deprecated_local_parameter()?;
     Ok(())
 }
 

@@ -27,6 +27,9 @@ use crate::http::Response;
 use crate::rest::RestRequest;
 use crate::search_params::{body_root, content_or_source_param};
 
+/// RestKnnSearchAction.DEPRECATION_MESSAGE
+const DEPRECATION_MESSAGE: &str = "The kNN search API has been replaced by the `knn` option in the search API.";
+
 /// KnnSearchRequestParser.PARSER's name and fields
 const PARSER: &str = "knn-search";
 const FIELDS: &[&str] = &["knn", "filter", "_source", "fields", "docvalue_fields", "stored_fields"];
@@ -35,6 +38,9 @@ impl Node {
     /// RestKnnSearchAction: the request parsed into a search, which runs as
     /// a search does.
     pub(crate) fn knn_search(&self, req: &RestRequest) -> Result<Response, EsException> {
+        // DeprecationRestHandler: a route deprecated for removal warns
+        // before its handler runs
+        es_data::header_warning::add_warning(DEPRECATION_MESSAGE);
         let started = Instant::now();
         let index = req.param("index");
         let routing = req.param("routing");

@@ -90,8 +90,8 @@ pub struct Project {
     /// the request comes from a node service with an origin
     /// (RestRequest::origin), which may access system indices
     /// (SystemIndexAccessLevel.ALL). An HTTP request (level NONE) reaches
-    /// the historic system indices the server's descriptors define (in ES
-    /// with a deprecation warning, DIVERGENCES D-0006); system data streams
+    /// the historic system indices the server's descriptors define (with a
+    /// deprecation warning); system data streams
     /// and net-new system indices, which no descriptor here creates, are
     /// refused
     pub system_access: bool,
@@ -572,11 +572,38 @@ pub fn concrete_index_names(
     if !options.allow_no_indices && result.is_empty() {
         return Err(not_found(expressions));
     }
-    // SystemResourceAccess.checkSystemIndexAccess
-    if let Some(system) = result.iter().find(|n| !project.system_access && project.indices.get(*n).is_some_and(is_system_data_stream_index)) {
-        return Err(system_not_supported(system));
-    }
+    check_system_index_access(project, &result)?;
     Ok(result)
+}
+
+/// SystemResourceAccess.checkSystemIndexAccess: concrete system indices
+/// the request may not access. Historic ones are a deprecation warning
+/// (sorted by name); a backing index of a system data stream fails.
+fn check_system_index_access(project: &Project, concrete: &[String]) -> Result<(), EsException> {
+    if project.system_access {
+        return Ok(());
+    }
+    let mut historic: Vec<&str> = Vec::new();
+    let mut data_stream_index = None;
+    for name in concrete {
+        match project.indices.get(name) {
+            Some(meta) if is_system_data_stream_index(meta) => data_stream_index = data_stream_index.or(Some(name)),
+            Some(meta) if meta.system => historic.push(name),
+            _ => {}
+        }
+    }
+    if !historic.is_empty() {
+        historic.sort_unstable();
+        es_data::header_warning::add_warning(&format!(
+            "this request accesses system indices: [{}], but in a future major version, direct access to system indices \
+             will be prevented by default",
+            historic.join(", ")
+        ));
+    }
+    match data_stream_index {
+        Some(name) => Err(system_not_supported(name)),
+        None => Ok(()),
+    }
 }
 
 /// shouldTrackConcreteIndex + addIndex

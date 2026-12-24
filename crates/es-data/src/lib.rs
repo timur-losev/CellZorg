@@ -15,6 +15,7 @@ pub mod geo;
 pub mod geo_polygon_decomposer;
 pub mod geometry;
 pub mod glob;
+pub mod header_warning;
 pub mod ignored_source;
 pub mod inet;
 pub mod java_codec;

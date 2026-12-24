@@ -28,7 +28,8 @@
 // PutIndexTemplateRequest casts it: a value of the wrong type fails as the
 // Java cast or call fails (a ClassCastException or NullPointerException
 // answered with status 500). The template service: es_index::legacy_templates.
-// The deprecation warning every put answer carries is DIVERGENCES D-0006.
+// Every put answer carries a deprecation warning (the routes are
+// deprecated and kept).
 
 use core_codec_lucene::java_hash::hash_map_order;
 use es_data::document::java_value_string;
@@ -239,8 +240,14 @@ fn source(out: &mut PutLegacyTemplate, fields: &[(String, JNode)]) -> Result<(),
     Ok(())
 }
 
+/// RestPutIndexTemplateAction.DEPRECATION_WARNING
+const DEPRECATION_WARNING: &str = "Legacy index templates are deprecated in favor of composable templates.";
+
 /// RestPutIndexTemplateAction: PUT|POST /_template/{name}
 pub fn put_template(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    // DeprecationRestHandler (Route.deprecateAndKeep): the warning comes
+    // before the handler runs, so a failed put carries it too
+    es_data::header_warning::add_warning(DEPRECATION_WARNING);
     let name = req.param("name").unwrap_or_default();
     let mut request = PutLegacyTemplate {
         name,
@@ -285,11 +292,9 @@ pub fn delete_template(node: &Node, req: &RestRequest) -> Result<Response, EsExc
 pub fn get_templates(node: &Node, req: &RestRequest, head: bool) -> Result<Response, EsException> {
     let names = split_string_by_comma(&req.param("name").unwrap_or_default());
     let _master_timeout = req.param_as_time("master_timeout")?;
-    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (its
-    // deprecation warning header is DIVERGENCES D-0006)
-    if req.has_param("local") {
-        req.param_as_bool("local", false)?;
-    }
+    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (and a
+    // deprecation warning)
+    req.consume_deprecated_local_parameter()?;
     // responseParams = Settings.FORMAT_PARAMS: read while rendering
     let flat_settings = req.param("flat_settings");
     let _settings_filter = req.param("settings_filter");

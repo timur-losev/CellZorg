@@ -1719,6 +1719,12 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     out.refresh_interval = Some(text);
                 }
                 INDEX_NUMBER_OF_ROUTING_SHARDS => {
+                    // Property.DeprecatedWarning: Setting.get warns
+                    // (checkDeprecation) before it parses
+                    es_data::header_warning::add_warning(&format!(
+                        "[{INDEX_NUMBER_OF_ROUTING_SHARDS}] setting was deprecated in Elasticsearch and will be removed in a \
+                         future release. See the deprecation documentation for the next major version."
+                    ));
                     // an int setting falling back to number_of_shards (its
                     // text, parsed under this key), at least 1; its validator
                     // reads number_of_shards again

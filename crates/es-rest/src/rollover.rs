@@ -185,6 +185,11 @@ pub fn rollover(node: &Node, req: &RestRequest) -> Result<Response, EsException>
         Some(w) => Some(parse_active_shard_count(&w)?),
         None => None,
     };
+    // prepareRequest: the deprecated condition warns before the request
+    // is validated
+    if request.conditions.max_size().is_some() {
+        es_data::header_warning::add_warning(MAX_SIZE_DEPRECATION_MESSAGE);
+    }
     req.finish_prepare()?;
     // RolloverRequest.validate
     if request.conditions.has_min_conditions() && !request.conditions.has_max_conditions() {
@@ -192,8 +197,6 @@ pub fn rollover(node: &Node, req: &RestRequest) -> Result<Response, EsException>
             "at least one max_* rollover condition must be set when using min_* conditions".to_string(),
         ]));
     }
-    // the [max_size] deprecation warning: DIVERGENCES D-0006
-    let _ = request.conditions.max_size().map(|_| MAX_SIZE_DEPRECATION_MESSAGE);
     // the aliases of the new index come with their date math resolved
     for (alias, _) in request.create.aliases.iter_mut() {
         *alias = crate::resolver::resolve_date_math(alias)?;

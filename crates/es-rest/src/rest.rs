@@ -8,7 +8,8 @@
 //     request/requestWithoutParameters, BadParameterException)
 //   server/src/main/java/org/elasticsearch/http/AbstractHttpServerTransport.java
 //     (handleIncomingRequest, requestWithoutFailedHeader)
-//   server/src/main/java/org/elasticsearch/rest/RestUtils.java (decodeQueryString, decodeComponent)
+//   server/src/main/java/org/elasticsearch/rest/RestUtils.java (decodeQueryString, decodeComponent,
+//     consumeDeprecatedLocalParameter)
 //   server/src/main/java/org/elasticsearch/rest/RequestParams.java (last value wins)
 //   server/src/main/java/org/elasticsearch/rest/BaseRestHandler.java
 //     (unconsumed parameters, unrecognized(), body-not-consumed check)
@@ -362,6 +363,22 @@ impl RestRequest {
     /// paramAsBoolean(key, boolean): an empty value means true.
     pub fn param_as_bool(&self, key: &str, default: bool) -> Result<bool, EsException> {
         value_as_bool(self.param(key).as_deref(), default)
+    }
+
+    /// RestUtils.consumeDeprecatedLocalParameter: `local` is validated as
+    /// a boolean and has no effect; outside REST API version 8 it is a
+    /// critical deprecation.
+    pub fn consume_deprecated_local_parameter(&self) -> Result<(), EsException> {
+        if !self.has_param("local") {
+            return Ok(());
+        }
+        self.param_as_bool("local", false)?;
+        if self.media.rest_api_version != Some(8) {
+            es_data::header_warning::add_warning(
+                "the [?local] query parameter to this API has no effect, is now deprecated, and will be removed in a future version",
+            );
+        }
+        Ok(())
     }
 
     /// paramAsBoolean(key, Boolean): no empty-means-true rule.

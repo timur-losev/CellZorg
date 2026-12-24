@@ -4400,14 +4400,22 @@ fn parse_leaf(
                             "parameters [multi_value], [nullability] and [on_failure] cannot be set both at top level and inside [doc_values]",
                         ));
                     }
+                    let mut any_nested_attribute = false;
                     for attr in ["multi_value", "nullability", "on_failure"] {
                         if let Some(x) = sub.get(attr) {
                             dv_attr(attr, x, &mut f.echo.dv_attrs, pending)?;
+                            any_nested_attribute = true;
                         }
                     }
-                    // a sub-parameter given here logs a deprecation warning
-                    // (no response header: DIVERGENCES D-0006); they are
-                    // serialized at the top level
+                    // a sub-parameter given here is a deprecation warning
+                    // (an index of this version supports the top-level
+                    // form); they are serialized at the top level
+                    if any_nested_attribute {
+                        crate::header_warning::add_warning(&format!(
+                            "Specifying [multi_value], [nullability] or [on_failure] inside [doc_values] for field [{name}] is \
+                             deprecated, set them at the top level of the field mapping instead"
+                        ));
+                    }
                     f.echo.dv_attrs.nested_form = true;
                     f.doc_values = true;
                     continue;

@@ -116,10 +116,10 @@ impl MultiMatchType {
     }
 
     /// Type.parse: a name its ParseField matches exactly (best_fields also
-    /// as the deprecated `boolean`, whose deprecation warning this node
-    /// does not send: DIVERGENCES D-0006).
+    /// as the deprecated `boolean`, with a deprecation warning).
     pub(crate) fn parse(value: &str) -> Result<MultiMatchType, DslError> {
         if value == "boolean" {
+            es_data::header_warning::add_warning("Deprecated field [boolean] used, expected [best_fields] instead");
             return Ok(MultiMatchType::BestFields);
         }
         MultiMatchType::ALL.into_iter().find(|t| t.preferred_name() == value).ok_or_else(|| {

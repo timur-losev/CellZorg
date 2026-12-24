@@ -1941,6 +1941,19 @@ impl IndicesService {
         // applyCreateIndexRequestForSystemIndex: a descriptor that does not
         // allow templates ignores them all
         let creation = if req.system { CreationTemplates::None } else { creation_templates(&gateway, &req.name)? };
+        // applyCreateIndexRequest: several legacy templates matching is a
+        // deprecation warning
+        if let CreationTemplates::Legacy(legacy) = &creation {
+            if legacy.len() > 1 {
+                let mut names: Vec<&str> = legacy.iter().map(|(n, _)| n.as_str()).collect();
+                names.sort_unstable();
+                es_data::header_warning::add_warning(&format!(
+                    "index [{}] matches multiple legacy templates [{}], composable templates will only match a single template",
+                    req.name,
+                    names.join(", ")
+                ));
+            }
+        }
         if let Some(check) = auto_create {
             check(creation.composable())?;
         }
@@ -1970,6 +1983,22 @@ impl IndicesService {
             let given = |k: &str| settings.limit_settings.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
             crate::translog_settings::validate_soft_deletes(&given)?;
             crate::translog_settings::validate_translog_retention(&|k| given(k).is_some())?;
+        }
+        // buildAndValidateTemporaryIndexMetadata: validateDotIndex with
+        // index.hidden as the templates leave it
+        if req.name.starts_with('.') && !req.system {
+            let aggregated = match creation.settings()? {
+                Some(template_settings) => aggregate_settings(&template_settings, &request_settings),
+                None => request_settings.clone(),
+            };
+            let hidden = matches!(aggregated.get(crate::settings::INDEX_HIDDEN), Some(SettingRaw::Str(v)) if v == "true");
+            if !hidden {
+                es_data::header_warning::add_warning(&format!(
+                    "index name [{}] starts with a dot '.', in the next major version, index names starting with a dot are \
+                     reserved for hidden indices and system indices",
+                    req.name
+                ));
+            }
         }
         let number_of_shards = settings.shards;
         // buildAndValidateTemporaryIndexMetadata: IndexMetadata.Builder

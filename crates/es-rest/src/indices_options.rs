@@ -16,8 +16,7 @@
 // parameters are user-facing; the rest are fixed by each API.
 //
 // `ignore_throttled` and `expand_wildcards` mixing `none` with other states
-// also log a deprecation warning in Elasticsearch; response warning headers
-// are not implemented yet (DIVERGENCES D-0006). Their effect is.
+// add a deprecation warning.
 
 use es_index::errors::EsException;
 
@@ -122,6 +121,12 @@ impl IndicesOptions {
 
     /// IndicesOptions.fromRequest(request, defaults) -> fromParameters.
     pub fn from_request(req: &RestRequest, defaults: IndicesOptions) -> Result<IndicesOptions, EsException> {
+        if req.has_param("ignore_throttled") {
+            es_data::header_warning::add_warning(
+                "[ignore_throttled] parameter is deprecated because frozen indices have been deprecated. \
+                 Consider cold or frozen tiers in place of frozen indices.",
+            );
+        }
         let expand_wildcards = req.param("expand_wildcards").map(|v| split_string_by_comma(&v));
         let ignore_unavailable = req.param("ignore_unavailable");
         let allow_no_indices = req.param("allow_no_indices");
@@ -180,7 +185,15 @@ impl IndicesOptions {
                     self.match_closed = true;
                     self.include_hidden = true;
                 }
-                "none" => self.match_none(),
+                "none" => {
+                    self.match_none();
+                    if states.len() > 1 {
+                        es_data::header_warning::add_warning(
+                            "Combining the value 'none' with other options is deprecated because it is order sensitive. \
+                             Please revise the expression to work without the 'none' option or only use 'none'.",
+                        );
+                    }
+                }
                 other => return Err(EsException::illegal_argument(format!("No valid expand wildcard value [{other}]"))),
             }
         }

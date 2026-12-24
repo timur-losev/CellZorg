@@ -99,6 +99,16 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
         let Some(field) = FIELDS.iter().copied().find(|f| *f == name) else {
             return Err(xcp(name_loc, unknown_field(P, &name, &FIELDS)));
         };
+        // ObjectParser's ParseField.match: the deprecated names of
+        // ScriptType.INLINE and STORED warn (without the `[script][l:c] `
+        // prefix, DIVERGENCES D-0084)
+        if let Some(modern) = match field {
+            "inline" => Some("source"),
+            "stored" => Some("id"),
+            _ => None,
+        } {
+            es_data::header_warning::add_warning(&format!("Deprecated field [{field}] used, expected [{modern}] instead"));
+        }
         let supported = match field {
             // OBJECT_OR_STRING
             "source" | "inline" => matches!(kind, Some(Kind::StartObject | Kind::String)),

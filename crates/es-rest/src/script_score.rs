@@ -413,6 +413,8 @@ impl ScoreScript {
         };
         let doc = PValue::Host(Rc::new(Handle { handle: DOC_HANDLE, class: DOC_CLASS }));
         let mut params: Vec<(PValue, PValue)> = self.params.iter().map(|(k, v)| (PValue::str(k), to_painless(v))).collect();
+        // ScoreScript.PARAMS_FUNCTIONS: reading these two warns in
+        // Elasticsearch (a DynamicMap hook this map lacks: DIVERGENCES D-0006)
         params.push((PValue::str("doc"), doc.clone()));
         params.push((PValue::str("_doc"), doc.clone()));
         params.push((PValue::str("_source"), PValue::Host(Rc::new(Handle { handle: SOURCE_HANDLE, class: SOURCE_CLASS }))));

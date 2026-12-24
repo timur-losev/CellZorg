@@ -94,7 +94,8 @@ impl IndicesService {
                 validate_v2_request(&templates, &name, &body.template, body.raw_settings.as_ref())?;
                 // addIndexTemplateV2 validates against the cluster state as it is
                 let taken = |n: &str| self.name_taken(n, &streams);
-                let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+                let legacy = gateway.legacy_template_patterns();
+                let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
                 match add_index_template_v2(&templates, body.create, &name, body.template, &checks)? {
                     Some(t) => templates.with_index_template(&name, t),
                     None => templates,
@@ -105,7 +106,8 @@ impl IndicesService {
         // this name are left out; the temporary index of this name is put in
         let Some(matching) = find_v2_template(&simulated, &simulated.index, index, false)? else { return Ok(None) };
         let taken = |n: &str| n == index || (n != index && streams.streams.iter().any(|s| s.name == n));
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+        let legacy = gateway.legacy_template_patterns();
+        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
         let mut resolved = resolve_template(&simulated, &matching, index, &checks)?;
         let template = simulated.index_template(&matching).expect("the matched template exists");
         resolved.overlapping = overlapping(&gateway.parsed_legacy_templates(), &simulated, &matching, template)?;
@@ -128,7 +130,8 @@ impl IndicesService {
         let uuid = random_base64_uuid().to_lowercase();
         let temporary_index = format!("simulate_template_index_{uuid}");
         let taken = |n: &str| self.name_taken(n, &streams);
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+        let legacy = gateway.legacy_template_patterns();
+        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
         let (simulated, added) = match body {
             None => (templates, None),
             Some(body) => {
@@ -150,7 +153,8 @@ impl IndicesService {
         let overlaps = overlapping(&gateway.parsed_legacy_templates(), &simulated, &matching, template)?;
         // the temporary index is in the project the aliases are checked in
         let taken = |n: &str| n == temporary_index || self.name_taken(n, &streams);
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams };
+        let legacy = gateway.legacy_template_patterns();
+        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
         let mut resolved = resolve_template(&simulated, &matching, &temporary_index, &checks)?;
         resolved.overlapping = overlaps;
         Ok(resolved)

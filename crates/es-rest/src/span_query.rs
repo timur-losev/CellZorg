@@ -299,7 +299,16 @@ fn parse_node(name: &str, body: &Value, types: &FieldTypes, cx: &mut Cx) -> Resu
         "span_first" => parse_first(body, types, cx),
         "span_containing" | "span_within" => parse_contain(name, body, types, cx),
         "span_multi" => parse_multi(body, types, cx),
-        _ => parse_masking(body, types, cx),
+        _ => {
+            // NamedXContentRegistry: the deprecated name of the masking
+            // query (ParseField.match, no parser name)
+            if name == "field_masking_span" {
+                es_data::header_warning::add_warning(
+                    "Deprecated field [field_masking_span] used, expected [span_field_masking] instead",
+                );
+            }
+            parse_masking(body, types, cx)
+        }
     }
 }
 

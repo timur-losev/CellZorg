@@ -116,11 +116,9 @@ impl Metric {
 pub fn cluster_state(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let _master_timeout = req.param_as_time("master_timeout")?;
     let options = IndicesOptions::from_request(req, IndicesOptions::LENIENT_EXPAND_OPEN)?;
-    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (its
-    // deprecation warning header is DIVERGENCES D-0006)
-    if req.has_param("local") {
-        req.param_as_bool("local", false)?;
-    }
+    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (and a
+    // deprecation warning)
+    req.consume_deprecated_local_parameter()?;
     let wait_for_metadata_version =
         if req.has_param("wait_for_metadata_version") { Some(req.param_as_long("wait_for_metadata_version", 0)?) } else { None };
     let wait_for_timeout = req.param_as_time("wait_for_timeout")?.unwrap_or(DEFAULT_WAIT_FOR_TIMEOUT_MS);

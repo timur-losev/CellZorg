@@ -150,11 +150,9 @@ pub fn put_cluster_settings(node: &Node, req: &RestRequest) -> Result<Response, 
 pub fn get_cluster_settings(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let include_defaults = req.param_as_bool("include_defaults", false)?;
     let _master_timeout = req.param_as_time("master_timeout")?;
-    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (its
-    // deprecation warning header is DIVERGENCES D-0006)
-    if req.has_param("local") {
-        req.param_as_bool("local", false)?;
-    }
+    // RestUtils.consumeDeprecatedLocalParameter: validated, no effect (and a
+    // deprecation warning)
+    req.consume_deprecated_local_parameter()?;
     let flat_settings = req.param("flat_settings");
     let settings_filter = req.param("settings_filter");
     req.finish_prepare()?;

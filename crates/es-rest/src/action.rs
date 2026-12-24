@@ -510,12 +510,17 @@ impl Node {
     /// RestController.dispatchRequest and DefaultRestChannel.sendResponse:
     /// whatever answers the request, the response carries, in this order,
     /// the request's X-Opaque-Id, the handler's own headers, the thread
-    /// context's response headers (X-elastic-product), the date, and the
+    /// context's response headers (X-elastic-product, then the deprecation
+    /// warnings of HeaderWarning), the date, and the
     /// content type. RestResponse.filterHeaders keeps the context's headers
     /// off a 401 or 403.
     pub fn handle(&self, req: Request) -> Response {
         let opaque = req.header(crate::tasks::X_OPAQUE_ID).map(str::to_string);
+        es_data::header_warning::set_build(crate::root::VERSION_NUMBER, crate::root::BUILD_HASH);
+        // a fresh thread context for the request
+        let _ = es_data::header_warning::take_warnings();
         let mut resp = self.handle_request(req);
+        let warnings = es_data::header_warning::take_warnings();
         if resp.close_without_reply {
             return resp;
         }
@@ -529,6 +534,7 @@ impl Node {
         }
         if resp.status != 401 && resp.status != 403 {
             resp.headers.push((ELASTIC_PRODUCT_HTTP_HEADER.to_string(), ELASTIC_PRODUCT_HTTP_HEADER_VALUE.to_string()));
+            resp.headers.extend(warnings.into_iter().map(|w| ("Warning".to_string(), w)));
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         resp.headers.push(("date".to_string(), http_date(now)));
