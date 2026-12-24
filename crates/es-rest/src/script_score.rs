@@ -696,7 +696,7 @@ pub(crate) fn script_exception(e: painless::ScriptException) -> EsException {
     out
 }
 
-fn cause_exception(c: &Cause) -> EsException {
+pub(crate) fn cause_exception(c: &Cause) -> EsException {
     let mut out = EsException::new(&c.kind, c.reason.clone().unwrap_or_default(), 400);
     out.is_elasticsearch = !es_index::errors::is_java_exception(&c.kind);
     out.null_reason = c.reason.is_none();

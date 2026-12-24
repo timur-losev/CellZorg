@@ -586,6 +586,7 @@ struct Status {
     deleted: i64,
     batches: i64,
     version_conflicts: i64,
+    noops: i64,
     throttled: Duration,
     requests_per_second: f32,
     canceled: Option<String>,
@@ -627,7 +628,7 @@ fn status_fields(
     b.field_i64("deleted", s.deleted);
     b.field_i64("batches", s.batches);
     b.field_i64("version_conflicts", s.version_conflicts);
-    b.field_i64("noops", 0);
+    b.field_i64("noops", s.noops);
     b.start_object(Some("retries"));
     b.field_i64("bulk", 0);
     b.field_i64("search", 0);
@@ -845,6 +846,8 @@ fn run_batches(
         }
     };
     let mut last_batch_size = 0usize;
+    // the script applier, its script compiled for the first hit it reads
+    let mut applier: Option<crate::write_script::Applier> = None;
     loop {
         let mut page = read_page(&response)?;
         match pager {
@@ -935,7 +938,30 @@ fn run_batches(
                         item
                     }
                 };
-                items.push(item);
+                // ScriptApplier.apply: the script's write, if any
+                let item = match &r.script {
+                    None => Some(item),
+                    Some(script) => {
+                        let flavor = match r.kind {
+                            Kind::Reindex => crate::write_script::Flavor::Reindex,
+                            _ => crate::write_script::Flavor::UpdateByQuery,
+                        };
+                        if applier.is_none() {
+                            applier = Some(crate::write_script::Applier::compile(flavor, script)?);
+                        }
+                        let hit_meta = crate::write_script::HitMeta {
+                            index: &hit.index,
+                            id: &hit.id,
+                            version: hit.version,
+                            routing: hit.routing.as_deref(),
+                        };
+                        applier.as_ref().expect("compiled").apply(&hit_meta, item)?
+                    }
+                };
+                match item {
+                    Some(item) => items.push(item),
+                    None => status.noops += 1,
+                }
             }
             let deletes: Vec<bool> = items.iter().map(|i| i.delete).collect();
             let batch_size = items.len();
@@ -1157,13 +1183,6 @@ pub(crate) fn execute(
     if !wait_for_completion {
         return Err(EsException::not_supported(format!(
             "[wait_for_completion=false] on [{api}] is not supported yet: task results are not stored"
-        )));
-    }
-    if let Some(script) = &r.script {
-        // the script applier: the update_by_query / reindex script context
-        return Err(EsException::not_supported(format!(
-            "a script on [{api}] (running {}) is not supported yet",
-            script.describe()
         )));
     }
     // BulkByPaginatedSearchParallelizationHelper.initTaskState

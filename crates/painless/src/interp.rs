@@ -376,7 +376,9 @@ impl<'p> Interp<'p> {
                     _ => !v.is_null(),
                 }))
             }
-            E::Assign { at, target, value, op, store, read, post } => self.assign(*at, target, value, op, store, *read, *post, locals),
+            E::Assign { at, target, value, op, store, read, post, store_at } => {
+                self.assign(*at, target, value, op, store, *read, *post, *store_at, locals)
+            }
         }
     }
 
@@ -390,6 +392,7 @@ impl<'p> Interp<'p> {
         store: &Ty,
         read: bool,
         post: bool,
+        store_at: Option<usize>,
         locals: &mut Vec<Value>,
     ) -> R<Value> {
         // the receiver and index first, then the value (Java's order)
@@ -421,6 +424,9 @@ impl<'p> Interp<'p> {
             }
             _ => rhs,
         };
+        if let Some(s) = store_at {
+            self.at = Some(s);
+        }
         match target {
             Target::Local(slot) => locals[*slot] = new.clone(),
             Target::DotDef(_, name) => self.setter(recv.as_ref().expect("receiver"), name, new.clone())?,

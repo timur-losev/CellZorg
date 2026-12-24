@@ -1899,6 +1899,23 @@ impl IndicesService {
         check(crate::index_templates::creation_templates(&gateway, name)?.composable())
     }
 
+    /// The `index.mode` the composable template findV2Template picks for a
+    /// new index of this name sets (Reindexer.destinationIndexMode's
+    /// resolveSettings), None without one.
+    pub fn v2_template_index_mode(&self, name: &str) -> Result<Option<String>, EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        let templates = gateway.templates();
+        let Some(winner) = crate::index_templates::find_v2_template(&templates, &templates.index, name, false)? else {
+            return Ok(None);
+        };
+        let template = templates.index_template(&winner).expect("the winner is a template");
+        let settings = crate::index_templates::resolve_settings(template, &templates)?;
+        Ok(match settings.get("index.mode") {
+            Some(Some(es_codec::index_metadata::SettingValue::Str(mode))) => Some(mode.clone()),
+            _ => None,
+        })
+    }
+
     fn create_index_with(
         &self,
         req: &CreateIndexRequest,

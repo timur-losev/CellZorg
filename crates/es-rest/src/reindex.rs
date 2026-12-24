@@ -22,11 +22,12 @@
 // `remote` taken out) and the rest parsed as the search's source; `dest` is
 // the template of each write. The search reads a point in time (the
 // reindex_pit_search feature of 9.6.0) with search_after, sorted by
-// `_shard_doc` unless it sorts; the batches are bulk_by_query.rs's.
+// `_shard_doc` unless it sorts; the batches are bulk_by_query.rs's, a
+// script's applier write_script.rs's.
 //
 // Not served: a remote source (with the remote whitelist empty, as this
 // node always has it, Elasticsearch refuses every remote host), slice
-// indexing's `_slice` (this node has no slice indexing), scripts.
+// indexing's `_slice` (this node has no slice indexing).
 
 use std::collections::BTreeMap;
 
@@ -519,14 +520,18 @@ fn initial_validation(node: &Node, parsed: &Parsed, require_alias: bool, sorts: 
 
 /// IndexMode.idTransformerForReindex of the destination: a time_series
 /// index computes the _id again.
-fn drops_id(project: &Project, index: &str) -> Result<bool, EsException> {
+fn drops_id(node: &Node, project: &Project, index: &str) -> Result<bool, EsException> {
     if let Some(meta) = project.indices.get(index) {
         return Ok(matches!(
             meta.settings.get("index.mode"),
             Some(es_codec::index_metadata::SettingValue::Str(v)) if v.eq_ignore_ascii_case("time_series")
         ));
     }
-    Ok(false)
+    // else the mode of the composable template a new index would take
+    let Some(indices) = node.indices.as_ref() else {
+        return Ok(false);
+    };
+    Ok(indices.v2_template_index_mode(index)?.is_some_and(|m| m.eq_ignore_ascii_case("time_series")))
 }
 
 /// RestReindexAction + TransportReindexAction.
@@ -594,7 +599,7 @@ pub fn reindex(node: &Node, req: &RestRequest) -> Result<Response, EsException> 
     let description = format!("reindex from {} to [{dest_index}]", indices_string(&indices));
     r.index = Some(indices.join(","));
     r.dest = Some(Dest {
-        drop_id: drops_id(&project, &dest_index)?,
+        drop_id: drops_id(node, &project, &dest_index)?,
         index: dest_index,
         routing: parsed.dest_routing.clone(),
         create: parsed.create,

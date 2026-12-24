@@ -136,7 +136,10 @@ pub enum E {
     /// an assignment; `op` a compound operator (with its promotion and
     /// whether it concatenates), `read` whether its value is used, `post`
     /// whether that value is the one before (x++)
-    Assign { at: usize, target: Target, value: Box<E>, op: Option<(Op, Option<Prim>, bool)>, store: Ty, read: bool, post: bool },
+    /// `store_at`: where the store of a field or brace target reports a
+    /// failure (its node's debug position, written after the value's),
+    /// None where the value's position stands
+    Assign { at: usize, target: Target, value: Box<E>, op: Option<(Op, Option<Prim>, bool)>, store: Ty, read: bool, post: bool, store_at: Option<usize> },
 }
 
 #[derive(Clone, Debug)]
@@ -1070,7 +1073,8 @@ impl Cx<'_> {
     }
 
     fn assign(&mut self, at: usize, lhs: &Expr, rhs: &Expr, post: bool, op: Option<Op>, read: bool) -> R<(E, Ty)> {
-        // the target and its type
+        // the target and its type; a field or brace store's position
+        let mut target_at = None;
         let (target, store) = match lhs {
             Expr::Symbol { name, at: sat } => {
                 if let Some(v) = self.vars.iter().rev().find(|v| &v.name == name) {
@@ -1089,6 +1093,7 @@ impl Cx<'_> {
                     return Err(CompileError::iae(*dat, "invalid assignment: cannot assign a value to a null safe operation [?.]"));
                 }
                 let (recv, rt) = self.expr(prefix, true)?;
+                target_at = Some(*dat);
                 match &rt {
                     Ty::Def => (Target::DotDef(Box::new(recv), name.clone()), Ty::Def),
                     Ty::Class(c) if types::assignable(types::MAP, c, &no_host) || types::assignable(types::LIST, c, &no_host) => {
@@ -1100,6 +1105,7 @@ impl Cx<'_> {
             Expr::Brace { prefix, index, at: bat } => {
                 let (recv, rt) = self.expr(prefix, true)?;
                 let (idx, it) = self.expr(index, true)?;
+                target_at = Some(*bat);
                 match &rt {
                     Ty::Def => (Target::Brace(Box::new(recv), Box::new(idx)), Ty::Def),
                     Ty::Class(c) if types::assignable(types::MAP, c, &no_host) => {
@@ -1121,6 +1127,18 @@ impl Cx<'_> {
             other => return Err(CompileError::iae(other.at(), "invalid assignment: cannot assign a value to this expression")),
         };
         let (value, vt) = self.expr(rhs, true)?;
+        // the store writes its debug position after the value; a cast of a
+        // reference up to the store's type emits no instruction, so its
+        // position, at the same bytecode, comes first in the line table
+        // and is the one a failure of the store reports
+        // (the null constant takes no cast)
+        let noop_cast = match (&vt, &store) {
+            _ if matches!(value, E::Const(Const::Null)) => false,
+            (Ty::Class(_), Ty::Def) => true,
+            (Ty::Class(from), Ty::Class(to)) => from != to && types::assignable(to, from, &no_host),
+            _ => false,
+        };
+        let store_at = if op.is_none() && !noop_cast { target_at } else { None };
         let (value, op) = match op {
             None => (self.cast(rhs.at(), value, &vt, &store, false, false)?, None),
             Some(op) => {
@@ -1138,7 +1156,7 @@ impl Cx<'_> {
                 (value, Some((op, ty.prim(), concat)))
             }
         };
-        Ok((E::Assign { at, target, value: Box::new(value), op, store: store.clone(), read, post }, if read { store } else { Ty::Void }))
+        Ok((E::Assign { at, target, value: Box::new(value), op, store: store.clone(), read, post, store_at }, if read { store } else { Ty::Void }))
     }
 }
 
