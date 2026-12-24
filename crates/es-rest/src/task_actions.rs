@@ -102,6 +102,7 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "termvectors" => Some(("indices:data/read/tv", false)),
         "bulk" => Some(("indices:data/write/bulk", true)),
         "delete" => Some(("indices:data/write/delete", false)),
+        "delete_by_query" => Some(("indices:data/write/delete/byquery", true)),
         "create" | "index" => Some(("indices:data/write/index", false)),
         "update" => Some(("indices:data/write/update", false)),
         "cat.recovery" | "indices.recovery" => Some(("indices:monitor/recovery", true)),

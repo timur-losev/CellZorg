@@ -122,11 +122,48 @@ pub struct Task {
     start: Instant,
     pub cancellable: bool,
     reason: OnceLock<String>,
+    /// the description of a request parsed once the task runs
+    /// (Task.getDescription of the action's request)
+    described: OnceLock<String>,
+    /// Task.getStatus: a running action's status
+    status: Mutex<Option<StatusRef>>,
+}
+
+/// A task's status, rendered as the tasks API asks (Task.Status.toXContent:
+/// the object's fields).
+pub trait TaskStatus: Send + Sync {
+    fn to_xcontent(&self, b: &mut XContentBuilder);
+}
+
+/// A task's status in a TaskInfo snapshot.
+#[derive(Clone)]
+pub struct StatusRef(pub Arc<dyn TaskStatus>);
+
+impl std::fmt::Debug for StatusRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StatusRef")
+    }
 }
 
 impl Task {
+    /// The description of the action's request, once it is parsed.
+    pub fn set_description(&self, description: String) {
+        let _ = self.described.set(description);
+    }
+
+    /// The status the action reports while it runs.
+    pub fn set_status(&self, status: Arc<dyn TaskStatus>) {
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Some(StatusRef(status));
+    }
+
+
     pub fn is_cancelled(&self) -> bool {
         self.reason.get().is_some()
+    }
+
+    /// CancellableTask.getReasonCancelled: None until cancelled
+    pub fn reason_cancelled(&self) -> Option<&str> {
+        self.reason.get().map(String::as_str)
     }
 
     /// CancellableTask.ensureNotCancelled
@@ -148,7 +185,8 @@ impl Task {
             kind: self.kind,
             node: node_id.to_string(),
             action: self.action.clone(),
-            description: detailed.then(|| self.description.clone()),
+            description: detailed.then(|| self.described.get().unwrap_or(&self.description).clone()),
+            status: if detailed { self.status.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { None },
             start_time: self.start_millis,
             running_time_nanos: self.start.elapsed().as_nanos().min(i64::MAX as u128) as i64,
             cancellable: self.cancellable,
@@ -172,6 +210,7 @@ pub struct TaskInfo {
     pub node: String,
     pub action: String,
     pub description: Option<String>,
+    pub status: Option<StatusRef>,
     pub start_time: i64,
     pub running_time_nanos: i64,
     pub cancellable: bool,
@@ -188,6 +227,11 @@ impl TaskInfo {
         b.field_i64("id", self.task_id.id);
         b.field_str("type", self.kind);
         b.field_str("action", &self.action);
+        if let Some(status) = &self.status {
+            b.start_object(Some("status"));
+            status.0.to_xcontent(b);
+            b.end_object();
+        }
         if let Some(description) = &self.description {
             b.field_str("description", description);
         }
@@ -356,6 +400,8 @@ impl TaskManager {
             start: Instant::now(),
             cancellable: new.cancellable,
             reason: OnceLock::new(),
+            described: OnceLock::new(),
+            status: Mutex::new(None),
         });
         self.lock().insert(id, task.clone());
         TaskGuard { manager: self, task }

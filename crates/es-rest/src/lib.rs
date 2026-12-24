@@ -16,6 +16,7 @@ pub mod allocation_explain;
 pub mod analyze;
 pub mod auto_create;
 pub mod can_match;
+pub mod bulk_by_query;
 pub mod cat;
 pub mod cat_actions;
 pub mod cat_allocation;

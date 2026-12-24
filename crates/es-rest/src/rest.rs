@@ -508,6 +508,13 @@ impl RestRequest {
 
     /// BaseRestHandler.handleRequest after prepareRequest: every query
     /// parameter must have been read, and a body must have been used.
+    /// The parameters a request derived from this one read count as read
+    /// here (a handler that parses part of its request as another API's).
+    pub(crate) fn absorb_consumed(&self, derived: &RestRequest) {
+        let read = derived.consumed.borrow();
+        self.consumed.borrow_mut().extend(read.iter().filter(|k| derived.params.contains_key(*k)).cloned());
+    }
+
     pub fn finish_prepare(&self) -> Result<(), EsException> {
         let consumed = self.consumed.borrow();
         let unconsumed: BTreeSet<&String> =
