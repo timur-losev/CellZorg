@@ -116,6 +116,12 @@ failing conformance tests. Done means:
    depend on exact strings from the 9.6.0 sources.
 5. No "Elastic"/"Elasticsearch" in crate names, binary names, or user-facing
    branding; compatibility statements only ("compatible with Elasticsearch").
+   Exception (maintainer decision, 2026-12-24): a protocol value that
+   Elasticsearch puts on the wire and clients compare byte for byte is
+   copied exactly, like any other wire-contract string: the
+   `X-elastic-product: Elasticsearch` response header and the
+   `299 Elasticsearch-<version>-<hash>` warn-agent of deprecation `Warning`
+   headers. It never becomes branding (names, banners, docs, logs).
 6. No dependency additions without cargo-deny passing and a license ∈
    {Apache-2.0, MIT, BSD-2/3, ISC, Zlib, Unicode, AGPL-3.0-compatible};
    GPL-incompatible or source-unavailable deps are banned.

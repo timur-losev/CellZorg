@@ -107,7 +107,8 @@ yaml-rest-runner --target HOST:PORT [--reference HOST:PORT] [--filter TEXT]...
   JSON/YAML/CBOR/SMILE); YAML response bodies are parsed, binary ones are
   reported as runner errors.
 - `--relax D-0003` turns the missing `X-elastic-product` header check into a
-  counted relaxation (DIVERGENCES D-0003). `error_trace=true`, sent by
+  counted relaxation (DIVERGENCES D-0003, resolved 2026-12-24: cz-node
+  sends the header, and runs since then go without the flag). `error_trace=true`, sent by
   cleanup and many tests, is accepted without `stack_trace` (D-0012).
 - Known runner limitation: the YAML parser (libyaml) rejects
   `index/100_field_name_length_limit.yml` (line 119,
@@ -142,7 +143,7 @@ The synthetic-source suites (`range/20_synthetic_source`,
 the trial license, which confirms the license gap described above.
 
 cz-node progress, against the same reference (prerequisites evaluated on
-it, `--relax D-0003`, a fresh data path and `path.repo` per run; same 2,595
+it, `--relax D-0003` until 2026-12-24, a fresh data path and `path.repo` per run; same 2,595
 tests run, 60 skipped, 1 file unparsed):
 
 | Date | cz-node at | Passed |

@@ -379,7 +379,8 @@ Results:
 Still different:
 - DIVERGENCES rows D-0001 (Jackson message text), D-0004, D-0005 (deflate
   bytes of the mapping inside the state file), D-0006 and D-0007.
-- D-0003, the `X-elastic-product` header, is escalated to the maintainer.
+- D-0003, the `X-elastic-product` header, is escalated to the maintainer
+  (decided 2026-12-24: sent, as a wire-contract value).
 - Explicit `feature_not_supported` gaps are listed in the FEATURE_MATRIX
   `server` notes.
 

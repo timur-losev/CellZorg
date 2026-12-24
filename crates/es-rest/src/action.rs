@@ -4,6 +4,8 @@
 //     dispatchBadRequest, the Content-Type check of dispatchRequest)
 //   server/src/main/java/org/elasticsearch/http/AbstractHttpServerTransport.java
 //     (handleIncomingRequest: bad requests before routing)
+//   server/src/main/java/org/elasticsearch/http/DefaultRestChannel.java (sendResponse: the
+//     response headers), HttpUtils.java (the date header), RestResponse.java (filterHeaders)
 //   server/src/main/java/org/elasticsearch/rest/RestHandler.java (mediaTypesValid),
 //   RestBulkAction.mediaTypesValid (same release)
 // Origin license: AGPL-3.0-only (elected from triple license)
@@ -468,8 +470,73 @@ pub(crate) fn dsl_exception(e: DslError) -> EsException {
     exception(e.kind, e.reason, cause)
 }
 
+/// RestController.ELASTIC_PRODUCT_HTTP_HEADER and its value: every
+/// response names the product, which the official clients (8 and later)
+/// check before they accept a server. A wire-contract value, sent as
+/// Elasticsearch sends it (AGENTS.md 5.5).
+pub const ELASTIC_PRODUCT_HTTP_HEADER: &str = "X-elastic-product";
+pub const ELASTIC_PRODUCT_HTTP_HEADER_VALUE: &str = "Elasticsearch";
+
+/// HttpUtils.HTTP_DATE_FORMATTER (`EEE, dd MMM yyyy HH:mm:ss 'GMT'`,
+/// English, UTC) applied to a time in seconds since the epoch.
+pub(crate) fn http_date(epoch_seconds: i64) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let days = epoch_seconds.div_euclid(86_400);
+    let secs = epoch_seconds.rem_euclid(86_400);
+    // the proleptic Gregorian date of a day count (civil_from_days)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
+        DAYS[days.rem_euclid(7) as usize],
+        day,
+        MONTHS[(month - 1) as usize],
+        year,
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
 impl Node {
+    /// RestController.dispatchRequest and DefaultRestChannel.sendResponse:
+    /// whatever answers the request, the response carries, in this order,
+    /// the request's X-Opaque-Id, the handler's own headers, the thread
+    /// context's response headers (X-elastic-product), the date, and the
+    /// content type. RestResponse.filterHeaders keeps the context's headers
+    /// off a 401 or 403.
     pub fn handle(&self, req: Request) -> Response {
+        let opaque = req.header(crate::tasks::X_OPAQUE_ID).map(str::to_string);
+        let mut resp = self.handle_request(req);
+        if resp.close_without_reply {
+            return resp;
+        }
+        let content_type = resp
+            .headers
+            .iter()
+            .position(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|i| resp.headers.remove(i));
+        if let Some(opaque) = opaque {
+            resp.headers.insert(0, (crate::tasks::X_OPAQUE_ID.to_string(), opaque));
+        }
+        if resp.status != 401 && resp.status != 403 {
+            resp.headers.push((ELASTIC_PRODUCT_HTTP_HEADER.to_string(), ELASTIC_PRODUCT_HTTP_HEADER_VALUE.to_string()));
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        resp.headers.push(("date".to_string(), http_date(now)));
+        resp.headers.extend(content_type);
+        resp
+    }
+
+    fn handle_request(&self, req: Request) -> Response {
         let raw_uri = req.raw_uri.clone();
         let method = req.method.clone();
         let mut r = match RestRequest::from_http(req) {
@@ -564,11 +631,6 @@ impl Node {
         }
         if !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
             resp.headers.push(("content-type".to_string(), content_type));
-        }
-        // DefaultRestChannel.sendResponse: the request's X-Opaque-Id comes
-        // back first
-        if let Some(opaque) = r.header(crate::tasks::X_OPAQUE_ID) {
-            resp.headers.insert(0, (crate::tasks::X_OPAQUE_ID.to_string(), opaque.to_string()));
         }
         resp
     }
@@ -1400,5 +1462,18 @@ impl Node {
         // the work is counted under the pool Elasticsearch runs it on
         let _work = crate::thread_pool::rest_pool(api).and_then(|pool| self.thread_pools.run_on(pool));
         handler(r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::http_date;
+
+    #[test]
+    fn http_date_matches_the_rfc_1123_layout() {
+        assert_eq!(http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(http_date(951_782_400), "Tue, 29 Feb 2000 00:00:00 GMT");
+        assert_eq!(http_date(1_798_115_817), "Thu, 24 Dec 2026 12:36:57 GMT");
+        assert_eq!(http_date(-1), "Wed, 31 Dec 1969 23:59:59 GMT");
     }
 }
