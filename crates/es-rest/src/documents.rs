@@ -567,6 +567,8 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
     for i in hash_map_order(&names) {
         // AutoCreateAction creates the index its date math resolves to
         let (requested, require_data_stream, name) = &to_create[i];
+        // the dot-prefix validation module's filter on AutoCreateAction
+        crate::dot_prefix::validate_index(None, requested);
         // AutoCreateAction builds a system index from its descriptor
         if crate::features::is_system_name(name) {
             failures.push((requested.clone(), crate::features::system_index_creation_unsupported(name)));

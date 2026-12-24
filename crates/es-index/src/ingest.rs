@@ -348,6 +348,17 @@ impl GatewayState {
         Some(pipelines_of(self.project()?.get(INGEST_CUSTOM)?))
     }
 
+    /// The ids of the pipelines whose configuration holds `deprecated:
+    /// true` (Boolean.TRUE.equals of the value).
+    pub(crate) fn deprecated_pipeline_ids(&self) -> Vec<String> {
+        self.ingest_pipelines()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.config.get("deprecated") == Some(&Value::Bool(true)))
+            .map(|p| p.id)
+            .collect()
+    }
+
     /// ProjectMetadata.Builder.removeCustom(IngestMetadata.TYPE)
     pub(crate) fn remove_ingest_custom(&mut self) -> Result<(), EsException> {
         if let SmileValue::Object(fields) = self.project_mut().map_err(|e| EsException::internal(e.to_string()))? {

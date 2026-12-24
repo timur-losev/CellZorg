@@ -95,7 +95,15 @@ impl IndicesService {
                 // addIndexTemplateV2 validates against the cluster state as it is
                 let taken = |n: &str| self.name_taken(n, &streams);
                 let legacy = gateway.legacy_template_patterns();
-                let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
+                let deprecated_pipelines = gateway.deprecated_pipeline_ids();
+                let checks = TemplateChecks {
+                    name_taken: &taken,
+                    validate_filter,
+                    resolve_alias_name,
+                    data_streams: &streams,
+                    legacy: &legacy,
+                    deprecated_pipelines: &deprecated_pipelines,
+                };
                 match add_index_template_v2(&templates, body.create, &name, body.template, &checks)? {
                     Some(t) => templates.with_index_template(&name, t),
                     None => templates,
@@ -107,7 +115,15 @@ impl IndicesService {
         let Some(matching) = find_v2_template(&simulated, &simulated.index, index, false)? else { return Ok(None) };
         let taken = |n: &str| n == index || (n != index && streams.streams.iter().any(|s| s.name == n));
         let legacy = gateway.legacy_template_patterns();
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
+        let deprecated_pipelines = gateway.deprecated_pipeline_ids();
+        let checks = TemplateChecks {
+            name_taken: &taken,
+            validate_filter,
+            resolve_alias_name,
+            data_streams: &streams,
+            legacy: &legacy,
+            deprecated_pipelines: &deprecated_pipelines,
+        };
         let mut resolved = resolve_template(&simulated, &matching, index, &checks)?;
         let template = simulated.index_template(&matching).expect("the matched template exists");
         resolved.overlapping = overlapping(&gateway.parsed_legacy_templates(), &simulated, &matching, template)?;
@@ -131,7 +147,15 @@ impl IndicesService {
         let temporary_index = format!("simulate_template_index_{uuid}");
         let taken = |n: &str| self.name_taken(n, &streams);
         let legacy = gateway.legacy_template_patterns();
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
+        let deprecated_pipelines = gateway.deprecated_pipeline_ids();
+        let checks = TemplateChecks {
+            name_taken: &taken,
+            validate_filter,
+            resolve_alias_name,
+            data_streams: &streams,
+            legacy: &legacy,
+            deprecated_pipelines: &deprecated_pipelines,
+        };
         let (simulated, added) = match body {
             None => (templates, None),
             Some(body) => {
@@ -154,7 +178,15 @@ impl IndicesService {
         // the temporary index is in the project the aliases are checked in
         let taken = |n: &str| n == temporary_index || self.name_taken(n, &streams);
         let legacy = gateway.legacy_template_patterns();
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
+        let deprecated_pipelines = gateway.deprecated_pipeline_ids();
+        let checks = TemplateChecks {
+            name_taken: &taken,
+            validate_filter,
+            resolve_alias_name,
+            data_streams: &streams,
+            legacy: &legacy,
+            deprecated_pipelines: &deprecated_pipelines,
+        };
         let mut resolved = resolve_template(&simulated, &matching, &temporary_index, &checks)?;
         resolved.overlapping = overlaps;
         Ok(resolved)

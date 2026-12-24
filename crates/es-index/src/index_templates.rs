@@ -72,7 +72,8 @@ use crate::legacy_templates::{find_v1_templates, resolve_v1_aliases, resolve_v1_
 use crate::settings::SettingRaw;
 use crate::shard::now_millis;
 use crate::templates::{
-    invalid_index_template, java_hash_ordered, validate, validate_template, ComponentTemplate, Template, TemplateSettings, Unmodelled,
+    invalid_index_template, java_hash_ordered, setting_value_text, validate, validate_template, ComponentTemplate, Template,
+    TemplateSettings, Unmodelled,
     COMPONENT_TEMPLATE_CUSTOM, INDEX_HIDDEN, INDEX_TEMPLATE_CUSTOM,
 };
 use crate::uuids::random_base64_uuid;
@@ -532,6 +533,9 @@ pub struct TemplateChecks<'a> {
     /// the legacy templates' patterns, in the stored order
     /// (findConflictingV1Templates)
     pub legacy: &'a [(String, Vec<String>)],
+    /// the ids of the pipelines whose configuration sets `deprecated: true`
+    /// (validateUseOfDeprecatedIngestPipelines)
+    pub deprecated_pipelines: &'a [String],
 }
 
 /// MetadataIndexTemplateService.validateV2TemplateRequest
@@ -653,6 +657,11 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
         return Err(EsException::not_supported(format!("data stream template [{name}] is not supported yet")));
     }
     let combined = resolve_settings(t, templates)?;
+    let combined_text = |key: &str| match combined.get(key) {
+        Some(Some(v)) => Some(setting_value_text(v)),
+        _ => None,
+    };
+    let pipelines = [combined_text("index.default_pipeline"), combined_text("index.final_pipeline")];
     // the index setting providers that act on a template making no data
     // stream (the tier preference is validated with no setting of its own)
     let mut final_settings = index_mode_provider(&combined)?;
@@ -674,13 +683,19 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
             "index template [{name}] specifies lifecycle configuration that can only be used in combination with a data stream"
         )));
     }
-    // validateUseOfDeprecatedComponentTemplates, for a template that is
-    // not deprecated itself (validateUseOfDeprecatedIngestPipelines: the
-    // `deprecated` flag of a pipeline is not read, DIVERGENCES D-0006)
+    // validateUseOfDeprecatedComponentTemplates and
+    // validateUseOfDeprecatedIngestPipelines (the default, then the final
+    // pipeline the combined settings name), for a template that is not
+    // deprecated itself
     if t.deprecated != Some(true) {
         for c in &t.composed_of {
             if matches!(templates.component(c), Some(Ok(ct)) if ct.deprecated == Some(true)) {
                 es_data::header_warning::add_warning(&format!("index template [{name}] uses deprecated component template [{c}]"));
+            }
+        }
+        for p in pipelines.iter().flatten() {
+            if checks.deprecated_pipelines.contains(p) {
+                es_data::header_warning::add_warning(&format!("index template [{name}] uses deprecated ingest pipeline [{p}]"));
             }
         }
     }
@@ -727,6 +742,10 @@ fn validate_composite_template(templates: &Templates, name: &str, t: &Composable
         }
         EsException::illegal_argument(format!("invalid composite mappings for [{name}]")).with_cause(e)
     })?;
+    // each source parsed into the throwaway index named for the template
+    for m in mappings.iter().filter_map(|m| serde_json::from_slice::<Value>(m).ok()) {
+        es_data::mapping::dynamic_template::warn_duplicate_dynamic_templates(&m, &format!("template [{name}]"));
+    }
     Ok(())
 }
 
@@ -1083,7 +1102,15 @@ impl IndicesService {
         let streams = self.template_checks_inputs(&gateway)?;
         let taken = |n: &str| self.name_taken(n, &streams);
         let legacy = gateway.legacy_template_patterns();
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
+        let deprecated_pipelines = gateway.deprecated_pipeline_ids();
+        let checks = TemplateChecks {
+            name_taken: &taken,
+            validate_filter,
+            resolve_alias_name,
+            data_streams: &streams,
+            legacy: &legacy,
+            deprecated_pipelines: &deprecated_pipelines,
+        };
         let Some(t) = add_index_template_v2(&templates, create, name, template, &checks)? else { return Ok(()) };
         gateway.put_template_entry(INDEX_TEMPLATE_CUSTOM, name, t.to_gateway())?;
         gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
@@ -1159,7 +1186,15 @@ impl IndicesService {
         let streams = self.template_checks_inputs(gateway)?;
         let taken = |n: &str| self.name_taken(n, &streams);
         let legacy = gateway.legacy_template_patterns();
-        let checks = TemplateChecks { name_taken: &taken, validate_filter, resolve_alias_name, data_streams: &streams, legacy: &legacy };
+        let deprecated_pipelines = gateway.deprecated_pipeline_ids();
+        let checks = TemplateChecks {
+            name_taken: &taken,
+            validate_filter,
+            resolve_alias_name,
+            data_streams: &streams,
+            legacy: &legacy,
+            deprecated_pipelines: &deprecated_pipelines,
+        };
         let mut failure: Option<EsException> = None;
         for (user, t) in users {
             if let Err(e) = validate_index_template_v2(&with_component, user, t, &checks) {

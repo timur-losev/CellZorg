@@ -2048,6 +2048,12 @@ impl IndicesService {
             }
             (false, None) => None,
         };
+        // RootObjectMapper.parseDynamicTemplates on the request's mapping;
+        // with templates the sources are merged first (templates of the
+        // same name replace each other), so nothing repeats
+        if let (false, Some(m)) = (templated, &req.mapping) {
+            es_data::mapping::dynamic_template::warn_duplicate_dynamic_templates(m, &format!("index [{}]", req.name));
+        }
         let (mapping, mapping_bytes) = match parsed {
             Some(m) => {
                 let bytes = mapping_source_bytes(&m);
@@ -2555,6 +2561,7 @@ impl IndicesService {
             let (incoming, build_failure) =
                 Mapping::parse_put_builders_into(body, &svc.mapping().analysis, Some(&svc.mapping()))
                     .map_err(mapping_exception)?;
+            es_data::mapping::dynamic_template::warn_duplicate_dynamic_templates(body, &format!("index [{}]", meta.name));
             let incoming = &incoming;
             // IdFieldMapper.PARSER: a time_series index's _id is not configurable
             if svc.mapping().time_series.is_some() && incoming.metadata.id_mode.is_some() {

@@ -405,6 +405,8 @@ fn auto_create(node: &Node, index: &str) -> Result<(), EsException> {
     let Some(indices) = node.indices.as_ref() else {
         return Ok(());
     };
+    // the dot-prefix validation module's filter on AutoCreateAction
+    crate::dot_prefix::validate_index(None, index);
     let check = |template: Option<(&str, &ComposableIndexTemplate)>| -> Result<(), EsException> {
         // templates can override action.auto_create_index
         match template.and_then(|(_, t)| t.allow_auto_create.map(|a| (a, t))) {

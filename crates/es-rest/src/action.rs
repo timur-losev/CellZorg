@@ -516,6 +516,11 @@ impl Node {
     /// off a 401 or 403.
     pub fn handle(&self, req: Request) -> Response {
         let opaque = req.header(crate::tasks::X_OPAQUE_ID).map(str::to_string);
+        // the request headers of the thread context the dot-prefix
+        // validation reads
+        crate::dot_prefix::set_product_origin(
+            req.header("X-elastic-product-origin").is_some_and(|v| v.chars().any(|c| !c.is_whitespace())),
+        );
         es_data::header_warning::set_build(crate::root::VERSION_NUMBER, crate::root::BUILD_HASH);
         // a fresh thread context for the request
         let _ = es_data::header_warning::take_warnings();

@@ -189,6 +189,8 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         None => None,
     };
     req.finish_prepare()?;
+    // the dot-prefix validation module's action filter
+    crate::dot_prefix::validate_index(Some(req), &name);
     // checked against the index's settings once templates are applied
     create.wait_for_active_shards = wait_for;
     create.ack_timeout = ack_timeout;

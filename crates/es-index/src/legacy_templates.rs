@@ -279,6 +279,9 @@ impl IndicesService {
         let mapping_bytes = req.mappings.as_ref().map(|m| serde_json::to_vec(m).expect("JSON serializes"));
         let mut gateway = self.gateway.lock().unwrap();
         validate_template(Some(&settings), mapping_bytes.as_deref())?;
+        if let Some(m) = &req.mappings {
+            es_data::mapping::dynamic_template::warn_duplicate_dynamic_templates(m, &format!("template [{}]", req.name));
+        }
         // innerPutTemplate
         let stored = gateway.legacy_templates();
         let existing = stored.iter().find(|(k, _)| *k == req.name).map(|(_, v)| IndexTemplateMetadata::from_gateway(v));

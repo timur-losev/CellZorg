@@ -623,6 +623,8 @@ pub fn put_index_template(node: &Node, req: &RestRequest) -> Result<Response, Es
     if !errors.is_empty() {
         return Err(EsException::validation(&errors));
     }
+    // the dot-prefix validation module's action filter
+    crate::dot_prefix::validate_template_patterns(Some(req), &template.index_patterns);
     let mut template = template;
     if let Some(t) = template.template.as_mut() {
         normalize_template(t)?;

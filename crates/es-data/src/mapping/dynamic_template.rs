@@ -16,9 +16,10 @@
 // Not ported: templates that define runtime fields (runtime fields are not
 // ported) and `match_pattern: regex` templates with patterns (they need
 // java.util.regex semantics): both fail with feature_not_supported. The
-// deprecation warnings Elasticsearch adds (duplicate template names, a
-// default pattern that looks like a regex) are response headers this port
-// does not send (DIVERGENCES D-0006).
+// deprecation warning for repeated template names is raised by the callers
+// that know the index or template the mapping belongs to
+// (warn_duplicate_dynamic_templates); the one for a default pattern that
+// looks like a regex is not sent (DIVERGENCES D-0006).
 //
 // JVM artifact not carried over: the lazily evaluated streams of parse,
 // kept only for the order in which their conversions fail.
@@ -616,6 +617,48 @@ fn contains_snippet(value: &Value, snippet: &str) -> bool {
         Value::String(s) => s.contains(snippet),
         _ => false,
     }
+}
+
+/// RootObjectMapper.parseDynamicTemplates' warning for names given more
+/// than once (in the order they repeat, a LinkedHashSet), for a mapping
+/// source (with or without its `_doc` wrapper) parsed into the index or
+/// throwaway template index `source_description` names: `index [x]` or
+/// `template [t]`.
+pub fn warn_duplicate_dynamic_templates(mapping: &Value, source_description: &str) {
+    let root = match mapping.as_object() {
+        Some(o) if o.len() == 1 && o.contains_key("_doc") => &o["_doc"],
+        _ => mapping,
+    };
+    let Some(Value::Array(templates)) = root.get("dynamic_templates") else {
+        return;
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    let mut duplicates: Vec<&str> = Vec::new();
+    for t in templates {
+        let Some(name) = t.as_object().filter(|o| o.len() == 1).and_then(|o| o.keys().next()) else {
+            continue;
+        };
+        if seen.contains(&name.as_str()) {
+            if !duplicates.contains(&name.as_str()) {
+                duplicates.push(name);
+            }
+        } else {
+            seen.push(name);
+        }
+    }
+    if duplicates.is_empty() {
+        return;
+    }
+    let names = format!("[{}]", duplicates.join(", "));
+    let first_sentence = if duplicates.len() == 1 {
+        format!("Dynamic template {names} in {source_description} is defined more than once.")
+    } else {
+        format!("Dynamic templates {names} in {source_description} are defined more than once.")
+    };
+    crate::header_warning::add_warning(&format!(
+        "{first_sentence} It is not defined which of the duplicate definitions takes effect. \
+         Defining multiple dynamic templates with the same name will be rejected in a future version."
+    ));
 }
 
 #[cfg(test)]

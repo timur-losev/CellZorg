@@ -348,7 +348,7 @@ fn java_parse_int(s: &str) -> Option<i64> {
 }
 
 /// Settings.get of a stored value (a list reads as List.toString).
-fn setting_value_text(v: &SettingValue) -> String {
+pub(crate) fn setting_value_text(v: &SettingValue) -> String {
     match v {
         SettingValue::Str(s) => s.clone(),
         SettingValue::List(l) => format!("[{}]", l.join(", ")),
@@ -747,6 +747,11 @@ impl IndicesService {
         };
         t.modified_date_millis = Some(now);
         validate_template(t.template.settings.as_ref(), t.template.mappings.as_deref())?;
+        // the throwaway index validateTemplate parses the mapping into is
+        // named for the template
+        if let Some(m) = t.template.mappings.as_deref().and_then(|m| serde_json::from_slice::<Value>(m).ok()) {
+            es_data::mapping::dynamic_template::warn_duplicate_dynamic_templates(&m, &format!("template [{name}]"));
+        }
         validate(name, &t.template, &[])?;
         self.validate_component_users(&gateway, name, &t, &users, validate_filter, resolve_alias_name)?;
         gateway.put_component_template(name, t.to_gateway())?;
