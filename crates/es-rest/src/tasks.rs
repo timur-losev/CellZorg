@@ -133,6 +133,12 @@ pub struct Task {
 /// the object's fields).
 pub trait TaskStatus: Send + Sync {
     fn to_xcontent(&self, b: &mut XContentBuilder);
+
+    /// The status as the action's own type, for an action that works on
+    /// a running task of its kind (the task's class, in Elasticsearch).
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
 }
 
 /// A task's status in a TaskInfo snapshot.
@@ -154,6 +160,11 @@ impl Task {
     /// The status the action reports while it runs.
     pub fn set_status(&self, status: Arc<dyn TaskStatus>) {
         *self.status.lock().unwrap_or_else(|e| e.into_inner()) = Some(StatusRef(status));
+    }
+
+    /// The status, once the action set one.
+    pub fn status(&self) -> Option<StatusRef> {
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
 

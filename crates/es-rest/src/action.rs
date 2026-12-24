@@ -439,6 +439,9 @@ const SERVED_APIS: &[&str] = &[
     "delete_by_query",
     "update_by_query",
     "reindex",
+    "reindex_rethrottle",
+    "update_by_query_rethrottle",
+    "delete_by_query_rethrottle",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -1165,6 +1168,19 @@ impl Node {
             }
             // RestReindexAction
             ("POST", ["_reindex"]) if route.api == "reindex" => ("reindex", Box::new(|r| crate::reindex::reindex(self, r))),
+            // RestReindexRethrottleAction, RestUpdateAndDeleteByQueryRethrottleAction
+            ("POST", ["_reindex", task_id, "_rethrottle"]) if route.api == "reindex_rethrottle" => {
+                bind(r, &[("task_id", task_id)]);
+                ("reindex_rethrottle", Box::new(|r| crate::rethrottle::reindex_rethrottle(self, r)))
+            }
+            ("POST", ["_update_by_query", task_id, "_rethrottle"]) if route.api == "update_by_query_rethrottle" => {
+                bind(r, &[("task_id", task_id)]);
+                ("update_by_query_rethrottle", Box::new(|r| crate::rethrottle::update_and_delete_by_query_rethrottle(self, r)))
+            }
+            ("POST", ["_delete_by_query", task_id, "_rethrottle"]) if route.api == "delete_by_query_rethrottle" => {
+                bind(r, &[("task_id", task_id)]);
+                ("delete_by_query_rethrottle", Box::new(|r| crate::rethrottle::update_and_delete_by_query_rethrottle(self, r)))
+            }
             // RestTermVectorsAction, RestMultiTermVectorsAction
             ("GET" | "POST", [index, "_termvectors"]) if route.api == "termvectors" => {
                 bind(r, &[("index", index)]);

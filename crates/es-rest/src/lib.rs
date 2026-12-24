@@ -143,6 +143,7 @@ mod search_shards;
 pub mod node_client;
 pub mod more_like_this;
 pub mod reindex;
+pub mod rethrottle;
 mod terms_lookup;
 mod prevalidate_node_removal;
 mod shard_stores;

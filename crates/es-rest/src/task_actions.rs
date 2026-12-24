@@ -27,6 +27,9 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "features.get_features" => Some(("cluster:admin/features/get", false)),
         "features.reset_features" => Some(("cluster:admin/features/reset", false)),
         "snapshot.cleanup_repository" => Some(("cluster:admin/repository/_cleanup", false)),
+        "delete_by_query_rethrottle" | "reindex_rethrottle" | "update_by_query_rethrottle" => {
+            Some(("cluster:admin/reindex/rethrottle", false))
+        }
         "snapshot.delete_repository" => Some(("cluster:admin/repository/delete", false)),
         "cat.repositories" | "snapshot.get_repository" => Some(("cluster:admin/repository/get", false)),
         "snapshot.create_repository" => Some(("cluster:admin/repository/put", false)),

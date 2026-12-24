@@ -108,14 +108,18 @@ fn list_request(req: &RestRequest) -> Result<TasksRequest, EsException> {
     Ok(TasksRequest { nodes, actions, target: TaskId::empty(), parent, detailed, wait_for_completion, timeout })
 }
 
-/// What the nodes answered: task infos, and the nodes that failed.
-struct TasksResponse {
-    tasks: Vec<TaskInfo>,
-    node_failures: Vec<EsException>,
+/// What the nodes answered: task infos, the tasks the operation failed
+/// on (TaskOperationFailure: the task's id and the failure), and the
+/// nodes that failed.
+#[derive(Default)]
+pub(crate) struct TasksResponse {
+    pub(crate) tasks: Vec<TaskInfo>,
+    pub(crate) task_failures: Vec<(i64, EsException)>,
+    pub(crate) node_failures: Vec<EsException>,
 }
 
 /// FailedNodeException
-fn failed_node(node_id: &str, cause: EsException) -> EsException {
+pub(crate) fn failed_node(node_id: &str, cause: EsException) -> EsException {
     EsException::new("failed_node_exception", format!("Failed node [{node_id}]"), 500)
         .with_meta("node_id", node_id)
         .with_cause(cause)
@@ -126,22 +130,31 @@ fn failed_node(node_id: &str, cause: EsException) -> EsException {
 /// is a node that is not in the cluster.
 fn resolve_nodes(node: &Node, request: &TasksRequest) -> Result<Result<bool, EsException>, EsException> {
     if request.target.is_set() {
-        if request.target.node_id == node.local.id {
-            return Ok(Ok(true));
-        }
-        let id = &request.target.node_id;
-        return Ok(Err(failed_node(
-            id,
-            EsException::new("no_such_node_exception", format!("No such node [{id}]"), 404).with_meta("node_id", id),
-        )));
+        return Ok(match target_node_failure(node, &request.target) {
+            None => Ok(true),
+            Some(failure) => Err(failure),
+        });
     }
     Ok(Ok(crate::nodes_info::resolve_nodes(&node.local, &request.nodes)?))
+}
+
+/// A target task on a node other than this one: the node is not in the
+/// cluster.
+pub(crate) fn target_node_failure(node: &Node, target: &TaskId) -> Option<EsException> {
+    if target.node_id == node.local.id {
+        return None;
+    }
+    let id = &target.node_id;
+    Some(failed_node(
+        id,
+        EsException::new("no_such_node_exception", format!("No such node [{id}]"), 404).with_meta("node_id", id),
+    ))
 }
 
 /// The node request (`<action>[n]`): a cancellable child of the current
 /// task with its headers, registered on this node by the transport
 /// handler of the node request (type `transport`).
-fn node_task<'m>(node: &'m Node, action: &str) -> crate::tasks::TaskGuard<'m> {
+pub(crate) fn node_task<'m>(node: &'m Node, action: &str) -> crate::tasks::TaskGuard<'m> {
     let parent = crate::tasks::current().map_or_else(TaskId::empty, |t| TaskId::new(&node.local.id, t.id));
     let headers = crate::tasks::current().map(|t| t.headers.clone()).unwrap_or_default();
     node.tasks.register(NewTask {
@@ -156,7 +169,7 @@ fn node_task<'m>(node: &'m Node, action: &str) -> crate::tasks::TaskGuard<'m> {
 
 /// One pass of TransportListTasksAction over this node.
 fn list_pass(node: &Node, request: &TasksRequest) -> TasksResponse {
-    let mut response = TasksResponse { tasks: Vec::new(), node_failures: Vec::new() };
+    let mut response = TasksResponse::default();
     match resolve_nodes(node, request) {
         Ok(Ok(true)) => {}
         Ok(Ok(false)) => return response,
@@ -215,9 +228,22 @@ impl TasksRequest {
 
 // ---------------------------------------------------------- rendering
 
-/// BaseTasksResponse.toXContentCommon (the node failures; a task failure
-/// never happens here: each task's info is taken without failing)
-fn common(b: &mut XContentBuilder, response: &TasksResponse) {
+/// BaseTasksResponse.toXContentCommon: the task failures
+/// (TaskOperationFailure.toXContent), then the node failures
+fn common(b: &mut XContentBuilder, response: &TasksResponse, local_node_id: &str) {
+    if !response.task_failures.is_empty() {
+        b.start_array("task_failures");
+        for (task_id, e) in &response.task_failures {
+            b.start_object(None);
+            b.field_i64("task_id", *task_id);
+            b.field_str("node_id", local_node_id);
+            b.field_str("status", crate::index_block::status_name(e.status));
+            b.field_name("reason");
+            b.value_raw(&format!("{{{}}}", crate::rest::exception_fields(e, false)));
+            b.end_object();
+        }
+        b.end_array();
+    }
     if !response.node_failures.is_empty() {
         b.start_array("node_failures");
         for e in &response.node_failures {
@@ -283,10 +309,10 @@ fn group_xcontent(b: &mut XContentBuilder, g: &Group) {
 
 /// RestListTasksAction.listTasksResponseListener: the response grouped
 /// by node, by parent or not at all.
-fn render(node: &Node, response: &TasksResponse, group_by: &str, human: bool) -> String {
+pub(crate) fn render(node: &Node, response: &TasksResponse, group_by: &str, human: bool) -> String {
     let mut b = XContentBuilder::new(human);
     b.start_object(None);
-    common(&mut b, response);
+    common(&mut b, response, &node.local.id);
     match group_by {
         "nodes" => {
             // ListTasksResponse.groupedByNode: getPerNodeTasks
@@ -346,7 +372,7 @@ fn group_by(req: &RestRequest) -> String {
     req.param("group_by").unwrap_or_else(|| "nodes".to_string())
 }
 
-fn check_group_by(group_by: &str) -> Result<(), EsException> {
+pub(crate) fn check_group_by(group_by: &str) -> Result<(), EsException> {
     match group_by {
         "nodes" | "parents" | "none" => Ok(()),
         other => Err(EsException::illegal_argument(format!(
@@ -417,13 +443,13 @@ fn merge(first: TasksResponse, second: TasksResponse) -> TasksResponse {
             node_failures.push(f);
         }
     }
-    TasksResponse { tasks, node_failures }
+    TasksResponse { tasks, task_failures: Vec::new(), node_failures }
 }
 
 /// One fan-out of TransportCancelTasksAction over the nodes requested
 /// (every node when none is: a target is looked for everywhere).
 fn cancel_pass(node: &Node, request: &TasksRequest) -> TasksResponse {
-    let mut response = TasksResponse { tasks: Vec::new(), node_failures: Vec::new() };
+    let mut response = TasksResponse::default();
     match crate::nodes_info::resolve_nodes(&node.local, &request.nodes) {
         Ok(true) => {}
         Ok(false) => return response,

@@ -28,9 +28,13 @@
 //   AbstractBulkIndexByPaginatedSearchRequest.java,
 //   BulkByPaginatedSearchResponse.java (toXContent, the merge of slices),
 //   BulkByPaginatedSearchTask.java (Status.innerXContent, the merged Status),
-//   LeaderBulkByPaginatedSearchTaskState.java (getStatus, the slices' results),
-//   WorkerBulkByPaginatedSearchTaskState.java (throttleWaitTime),
-//   PaginatedSearchFailure.java; action/bulk/BulkItemResponse.java (Failure)
+//   LeaderBulkByPaginatedSearchTaskState.java (getStatus, the slices' results,
+//     the leader's requests per second, runningSliceSubTasks),
+//   BulkByPaginatedSearchTask.java (taskInfoGivenSubtaskInfo),
+//   WorkerBulkByPaginatedSearchTaskState.java (getStatus, handleCancel),
+//   PaginatedSearchFailure.java; action/bulk/BulkItemResponse.java (Failure);
+// and modules/reindex TransportRethrottleAction.java (rethrottle,
+//   rethrottleParentTask, rethrottleChildTask)
 //
 // `POST /{index}/_delete_by_query` and `POST /{index}/_update_by_query`:
 // the documents a search matches, deleted or indexed again from their
@@ -44,7 +48,7 @@
 // JVM artifacts: the listener chain, the generic thread pool hops and the
 // circuit breaker reservations of a batch's hits exist to run the action
 // asynchronously without holding hits on the heap; here one thread runs
-// the batches in turn, and the throttle delay is a sleep. The slices of a
+// the batches in turn, and the throttle delay is a wait (rethrottle.rs). The slices of a
 // sliced request run one after the other on that thread too (their
 // results, merged, do not depend on the order).
 
@@ -64,6 +68,7 @@ use crate::documents::{execute_writes, request_timeout, ActiveShardWait, ItemOut
 use crate::http::Response;
 use crate::json::string;
 use crate::rest::{exception_fields, RestRequest};
+use crate::rethrottle::Throttle;
 use crate::search_params::{
     body_root, content_or_source_param, read_search_params, SearchParams, TRACK_TOTAL_HITS_ACCURATE, TRACK_TOTAL_HITS_DISABLED,
 };
@@ -79,8 +84,6 @@ pub(crate) const AUTO_SLICES: i32 = 0;
 pub(crate) const DEFAULT_SLICES: i32 = 1;
 /// BulkByPaginatedSearchParallelizationHelper.AUTO_SLICE_CEILING
 const AUTO_SLICE_CEILING: usize = 20;
-/// WorkerBulkByPaginatedSearchTaskState.MAX_THROTTLE_WAIT_TIME (1h)
-const MAX_THROTTLE_WAIT: Duration = Duration::from_secs(3600);
 
 /// The request parameters RestDeleteByQueryAction reads itself, or that
 /// the search it builds does not read: they are not handed to the search.
@@ -477,7 +480,14 @@ pub(crate) fn parse_requests_per_second(req: &RestRequest) -> Result<Option<f32>
         return Ok(None);
     }
     let error = || EsException::illegal_argument("[requests_per_second] must be a float greater than 0. Use -1 to disable throttling.");
-    let rps = req.param_as_float("requests_per_second").map_err(|_| error())?.unwrap_or(f32::INFINITY);
+    // Float.parseFloat's NumberFormatException is the cause
+    let rps = req
+        .param_as_float("requests_per_second")
+        .map_err(|e| match e.caused_by {
+            Some(cause) => error().with_cause(*cause),
+            None => error(),
+        })?
+        .unwrap_or(f32::INFINITY);
     if rps == -1.0 {
         return Ok(Some(f32::INFINITY));
     }
@@ -643,6 +653,8 @@ struct Status {
     throttled: Duration,
     requests_per_second: f32,
     canceled: Option<String>,
+    /// what is left of the throttle delay (a slice's, in a leader's status)
+    throttled_until: Duration,
     /// a worker's slice
     slice_id: Option<i32>,
     /// a leader's: each slice's status, its failure (the exception's
@@ -654,15 +666,6 @@ impl Status {
     /// getSuccessfullyProcessed: created + updated + deleted
     fn successfully_processed(&self) -> i64 {
         self.created + self.updated + self.deleted
-    }
-
-    /// perfectlyThrottledBatchTime and throttleWaitTime
-    fn throttle_wait_time(&self, last_batch_size: usize) -> Duration {
-        if self.requests_per_second == f32::INFINITY {
-            return Duration::ZERO;
-        }
-        let seconds = last_batch_size as f32 / self.requests_per_second;
-        Duration::from_nanos((1_000_000_000f32 * seconds) as u64).min(MAX_THROTTLE_WAIT)
     }
 }
 
@@ -720,7 +723,7 @@ fn status_fields(
                 }
                 Some(Ok(status)) => {
                     b.start_object(None);
-                    status_fields(b, status, status.canceled.as_deref(), Duration::ZERO, include_updated, include_created);
+                    status_fields(b, status, status.canceled.as_deref(), status.throttled_until, include_updated, include_created);
                     b.end_object();
                 }
                 Some(Err(fields)) => {
@@ -737,6 +740,7 @@ fn status_fields(
 /// leader's requests per second, the soonest throttle end.
 fn merged_status(slices: Vec<Option<Result<Status, String>>>, canceled: Option<String>, requests_per_second: f32) -> Status {
     let mut merged = Status { requests_per_second, canceled, ..Status::default() };
+    merged.throttled_until = slices.iter().flatten().flatten().map(|s| s.throttled_until).min().unwrap_or(Duration::ZERO);
     for status in slices.iter().flatten().flatten() {
         merged.total += status.total;
         merged.updated += status.updated;
@@ -751,45 +755,188 @@ fn merged_status(slices: Vec<Option<Result<Status, String>>>, canceled: Option<S
     merged
 }
 
-/// A sliced request's status as the tasks API reads it while it runs
-/// (LeaderBulkByPaginatedSearchTaskState.getStatus): the slices done so
-/// far.
-struct LeaderStatus {
+/// A sliced request's leader (LeaderBulkByPaginatedSearchTaskState): its
+/// requests per second, and its slices: each one's result once it is done,
+/// the one that runs, and the rate a slice starts with.
+pub(crate) struct LeaderStatus {
     task: Option<Arc<crate::tasks::Task>>,
-    requests_per_second: f32,
-    slices: Mutex<Vec<Option<Result<Status, String>>>>,
+    state: Mutex<LeaderState>,
 }
 
-impl crate::tasks::TaskStatus for LeaderStatus {
-    fn to_xcontent(&self, b: &mut XContentBuilder) {
-        let slices = self.slices.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let canceled = self.task.as_ref().and_then(|t| t.reason_cancelled()).map(str::to_string);
-        let status = merged_status(slices, canceled.clone(), self.requests_per_second);
-        status_fields(b, &status, canceled.as_deref(), Duration::ZERO, true, true);
+struct LeaderState {
+    /// the leader's requests per second (the source of truth after a
+    /// rethrottle; the slices' rates are its share)
+    requests_per_second: f32,
+    /// each slice's status, its failure (the exception's fields), or None
+    /// while it has not finished
+    slices: Vec<Option<Result<Status, String>>>,
+    /// the slice that runs and its worker
+    running: Option<(usize, Arc<SharedStatus>)>,
+    /// the requests per second of a slice that starts
+    slice_requests_per_second: f32,
+}
+
+impl LeaderStatus {
+    fn new(task: Option<Arc<crate::tasks::Task>>, requests_per_second: f32, slices: i32) -> LeaderStatus {
+        let state = LeaderState {
+            requests_per_second,
+            slices: vec![None; slices as usize],
+            running: None,
+            slice_requests_per_second: requests_per_second / slices as f32,
+        };
+        LeaderStatus { task, state: Mutex::new(state) }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, LeaderState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn canceled(&self) -> Option<String> {
+        self.task.as_ref().and_then(|t| t.reason_cancelled()).map(str::to_string)
+    }
+
+    /// TransportRethrottleAction.rethrottleParentTask: the leader's rate,
+    /// then the slices that have not finished, each given its share (the
+    /// one that runs rethrottled, the others starting with it). The status
+    /// of taskInfoGivenSubtaskInfo: the slices done and the ones that have
+    /// not finished, as they stand; None when every slice is done.
+    fn rethrottle(&self, requests_per_second: f32) -> Option<Status> {
+        let mut state = self.lock();
+        state.requests_per_second = requests_per_second;
+        let running = state.slices.iter().filter(|s| s.is_none()).count();
+        if running == 0 {
+            return None;
+        }
+        let share = requests_per_second / running as f32;
+        state.slice_requests_per_second = share;
+        if let Some((_, worker)) = &state.running {
+            worker.throttle.rethrottle(share);
+        }
+        let mut slices = state.slices.clone();
+        for (i, slice) in slices.iter_mut().enumerate() {
+            if slice.is_none() {
+                let status = match &state.running {
+                    Some((r, worker)) if *r == i => worker.snapshot(),
+                    _ => Status { slice_id: Some(i as i32), requests_per_second: share, ..Status::default() },
+                };
+                *slice = Some(Ok(status));
+            }
+        }
+        Some(merged_status(slices, self.canceled(), requests_per_second))
     }
 }
 
-/// The worker's status as the tasks API reads it while the task runs
-/// (BulkByPaginatedSearchTask.getStatus), with when its throttle delay
-/// ends.
-struct SharedStatus {
+impl crate::tasks::TaskStatus for LeaderStatus {
+    // LeaderBulkByPaginatedSearchTaskState.getStatus: the slices done so far
+    fn to_xcontent(&self, b: &mut XContentBuilder) {
+        let (slices, requests_per_second) = {
+            let state = self.lock();
+            (state.slices.clone(), state.requests_per_second)
+        };
+        let canceled = self.canceled();
+        let status = merged_status(slices, canceled.clone(), requests_per_second);
+        status_fields(b, &status, canceled.as_deref(), status.throttled_until, true, true);
+    }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+/// A worker's status as the tasks API reads it while the task runs
+/// (BulkByPaginatedSearchTask.getStatus), and its throttle.
+pub(crate) struct SharedStatus {
     task: Option<Arc<crate::tasks::Task>>,
-    current: Mutex<(Status, Option<Instant>)>,
+    current: Mutex<Status>,
+    throttle: Throttle,
 }
 
 impl SharedStatus {
-    fn publish(&self, status: &Status, throttled_until: Option<Instant>) {
-        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = (status.clone(), throttled_until);
+    fn new(task: Option<Arc<crate::tasks::Task>>, status: Status) -> SharedStatus {
+        let throttle = Throttle::new(status.requests_per_second);
+        SharedStatus { task, current: Mutex::new(status), throttle }
+    }
+
+    fn publish(&self, status: &Status) {
+        *self.current.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
+    }
+
+    /// WorkerBulkByPaginatedSearchTaskState.getStatus: the counts, the
+    /// rate and the throttle delay as they stand
+    fn snapshot(&self) -> Status {
+        let mut status = self.current.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        status.requests_per_second = self.throttle.requests_per_second();
+        status.throttled_until = self.throttle.throttled_until();
+        status
     }
 }
 
 impl crate::tasks::TaskStatus for SharedStatus {
     fn to_xcontent(&self, b: &mut XContentBuilder) {
-        let (status, until) = self.current.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let throttled_until = until.map(|t| t.saturating_duration_since(Instant::now())).unwrap_or(Duration::ZERO);
+        let status = self.snapshot();
         let canceled = self.task.as_ref().and_then(|t| t.reason_cancelled());
-        status_fields(b, &status, canceled, throttled_until, true, true);
+        status_fields(b, &status, canceled, status.throttled_until, true, true);
     }
+
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+}
+
+/// A status as it stood (the leader's status a rethrottle answers with).
+struct FixedStatus(Status);
+
+impl crate::tasks::TaskStatus for FixedStatus {
+    fn to_xcontent(&self, b: &mut XContentBuilder) {
+        status_fields(b, &self.0, self.0.canceled.as_deref(), self.0.throttled_until, true, true);
+    }
+}
+
+/// The task state BulkByPaginatedSearchParallelizationHelper.initTaskState
+/// gives a task: a worker's, or a leader's for a sliced request.
+enum TaskState {
+    Worker(Arc<SharedStatus>),
+    Leader(Arc<LeaderStatus>),
+}
+
+/// TransportRethrottleAction.rethrottle: a worker rethrottled
+/// (rethrottleChildTask), or a leader (rethrottleParentTask); the task's
+/// info with its status after the change. A reindex, update-by-query or
+/// delete-by-query that has no state yet cannot be rethrottled; any other
+/// task is not a BulkByPaginatedSearchTask.
+pub(crate) fn rethrottle_task(
+    node_id: &str,
+    task: &Arc<crate::tasks::Task>,
+    requests_per_second: f32,
+) -> Result<crate::tasks::TaskInfo, EsException> {
+    let status = task.status();
+    let any = status.as_ref().and_then(|s| s.0.as_any());
+    if let Some(worker) = any.and_then(|a| a.downcast_ref::<SharedStatus>()) {
+        worker.throttle.rethrottle(requests_per_second);
+        return Ok(task.info(node_id, true));
+    }
+    if let Some(leader) = any.and_then(|a| a.downcast_ref::<LeaderStatus>()) {
+        let mut info = task.info(node_id, true);
+        if let Some(status) = leader.rethrottle(requests_per_second) {
+            info.status = Some(crate::tasks::StatusRef(Arc::new(FixedStatus(status))));
+        }
+        return Ok(info);
+    }
+    if [Kind::DeleteByQuery, Kind::UpdateByQuery, Kind::Reindex].iter().any(|k| k.action() == task.action) {
+        return Err(EsException::illegal_argument(format!(
+            "task [{}] has not yet been initialized to the point where it knows how to rethrottle itself",
+            task.id
+        )));
+    }
+    // the ClassCastException of the operation's cast, the task's class a
+    // CancellableTask or a Task (the classes of particular actions' tasks
+    // are not told apart)
+    let class = if task.cancellable { "org.elasticsearch.tasks.CancellableTask" } else { "org.elasticsearch.tasks.Task" };
+    let target = "org.elasticsearch.index.reindex.BulkByPaginatedSearchTask";
+    let reason = format!(
+        "class {class} cannot be cast to class {target} ({class} and {target} are in module org.elasticsearch.server@9.6.0 of loader 'app')"
+    );
+    Err(EsException { status: 500, ..EsException::java("class_cast_exception", reason) })
 }
 
 /// A hit of a search response.
@@ -920,19 +1067,14 @@ fn cancelled() -> Option<String> {
     crate::tasks::current().and_then(|t| t.reason_cancelled().map(str::to_string))
 }
 
-/// Sleeps the throttle delay (DelayedPrepareBulkRequest); a
-/// cancellation ends it early.
+/// Waits the throttle delay (delayPrepareBulkRequest), as a rethrottle
+/// moves it; a cancellation ends it. The delay that ran counts as
+/// throttled time.
 fn throttle(status: &mut Status, shared: &SharedStatus, delay: Duration) {
-    if delay.is_zero() {
-        return;
-    }
-    let start = Instant::now();
-    shared.publish(status, Some(start + delay));
-    while start.elapsed() < delay && cancelled().is_none() {
-        std::thread::sleep((delay - start.elapsed()).min(Duration::from_millis(50)));
-    }
-    status.throttled += delay;
-    shared.publish(status, None);
+    shared.publish(status);
+    status.throttled += shared.throttle.delay(delay, || cancelled().is_some());
+    status.requests_per_second = shared.throttle.requests_per_second();
+    shared.publish(status);
 }
 
 /// AbstractAsyncBulkByPaginatedSearchAction with AsyncDeleteByQueryAction:
@@ -1000,13 +1142,13 @@ fn run_batches(
             });
         }
         status.total = if r.max_docs > 0 { page.total.min(r.max_docs as i64) } else { page.total };
-        shared.publish(status, None);
+        shared.publish(status);
         let mut remaining: &[Hit] = &page.hits;
         // the batches of this response
         let mut response_batch_size = 0usize;
         loop {
             // delayPrepareBulkRequest, then prepareBulkRequest
-            throttle(status, shared, status.throttle_wait_time(last_batch_size));
+            throttle(status, shared, shared.throttle.wait_time(last_batch_size));
             if let Some(reason) = cancelled() {
                 status.canceled = Some(reason);
                 return Ok(done(Vec::new(), 0));
@@ -1015,7 +1157,7 @@ fn run_batches(
                 return Ok(done(Vec::new(), 0));
             }
             status.batches += 1;
-            shared.publish(status, None);
+            shared.publish(status);
             let take = if r.max_docs != MAX_DOCS_ALL_MATCHES {
                 let left = (r.max_docs as i64 - status.successfully_processed()).max(0) as usize;
                 left.min(remaining.len())
@@ -1120,7 +1262,7 @@ fn run_batches(
                         }
                     }
                 }
-                shared.publish(status, None);
+                shared.publish(status);
                 if let Some(reason) = cancelled() {
                     status.canceled = Some(reason);
                     return Ok(done(Vec::new(), 0));
@@ -1144,7 +1286,7 @@ fn run_batches(
         }
         // the next page, the search context kept alive through the
         // throttle delay
-        let extra = status.throttle_wait_time(response_batch_size).as_millis() as i64;
+        let extra = shared.throttle.wait_time(response_batch_size).as_millis() as i64;
         response = match pager {
             Pager::Scroll { id: None } | Pager::Pit { search_after: None, .. } => return Ok(done(Vec::new(), 0)),
             Pager::Scroll { id: Some(id) } => {
@@ -1307,7 +1449,10 @@ pub(crate) fn execute(
     if !wait_for_completion {
         return execute_in_background(node, r, search_req, description);
     }
-    let outcome = run(node, r, search_req, description, crate::tasks::current())?;
+    let mut r = r;
+    let task = crate::tasks::current();
+    let state = init_task_state(node, &mut r, description, task.clone())?;
+    let outcome = run(node, r, search_req, state, task)?;
     // BulkIndexByPaginatedSearchResponseContentListener: the response with
     // the counts the API reports, its HTTP status the highest failure
     // status (408 for a timeout)
@@ -1351,12 +1496,17 @@ fn execute_in_background(node: &Node, r: Request, search_req: &RestRequest, desc
                 headers,
                 cancellable: true,
             });
-            let _ = sender.send(guard.task.id);
             let _current = crate::tasks::enter(Some(guard.task.clone()));
+            // the task's state set before its id is answered, so that a
+            // rethrottle that follows finds it
+            let mut r = r;
+            let state = init_task_state(&node, &mut r, description, Some(guard.task.clone()));
+            let _ = sender.send(guard.task.id);
             // TaskResultStoringActionListener: the response as
             // XContentHelper.toXContent writes it (human readable, every
             // count), or the failure, stored before the task unregisters
-            let outcome = run(&node, r, &search_req, description, Some(guard.task.clone()))
+            let outcome = state
+                .and_then(|state| run(&node, r, &search_req, state, Some(guard.task.clone())))
                 .map(|o| render(o.took.as_millis(), &o.status, &o.finish, true, true, true));
             if let Err(e) = crate::task_results::store(&node, &guard.task, &outcome) {
                 eprintln!("couldn't store the result of task [{}:{}]: {}", node.local.id, guard.task.id, e.reason);
@@ -1377,32 +1527,49 @@ struct Outcome {
     finish: Finish,
 }
 
-/// The validated request run as the transport action runs it: the task's
-/// description and status, then one worker or, sliced, a worker per slice.
-fn run(
+/// The task's description (the request's toString), then
+/// BulkByPaginatedSearchParallelizationHelper.initTaskState: the slices
+/// resolved, the task a leader of its slices or a worker.
+fn init_task_state(
     node: &Node,
-    mut r: Request,
-    search_req: &RestRequest,
+    r: &mut Request,
     description: String,
     task: Option<Arc<crate::tasks::Task>>,
-) -> Result<Outcome, EsException> {
-    // the task's description (the request's toString)
+) -> Result<TaskState, EsException> {
     if let Some(task) = &task {
         task.set_description(description);
     }
-    // BulkByPaginatedSearchParallelizationHelper.initTaskState
     if r.slices == AUTO_SLICES {
-        r.slices = auto_slices(node, &r)?;
+        r.slices = auto_slices(node, r)?;
     }
     if r.slices > 1 {
-        return execute_sliced(node, r, search_req, task);
+        let leader = Arc::new(LeaderStatus::new(task.clone(), r.requests_per_second, r.slices));
+        if let Some(task) = &task {
+            task.set_status(leader.clone());
+        }
+        return Ok(TaskState::Leader(leader));
     }
-    // the worker's status
     let status = Status { requests_per_second: r.requests_per_second, slice_id: r.slice_id, ..Status::default() };
-    let shared = Arc::new(SharedStatus { task: task.clone(), current: Mutex::new((status, None)) });
+    let shared = Arc::new(SharedStatus::new(task.clone(), status));
     if let Some(task) = &task {
         task.set_status(shared.clone());
     }
+    Ok(TaskState::Worker(shared))
+}
+
+/// The validated request run as the transport action runs it: one worker
+/// or, sliced, a worker per slice.
+fn run(
+    node: &Node,
+    r: Request,
+    search_req: &RestRequest,
+    state: TaskState,
+    task: Option<Arc<crate::tasks::Task>>,
+) -> Result<Outcome, EsException> {
+    let shared = match state {
+        TaskState::Leader(leader) => return execute_sliced(node, r, search_req, &leader, task),
+        TaskState::Worker(shared) => shared,
+    };
     let started = Instant::now();
     // Reindexer.openPitAndExecute: a point in time over the source
     // indices, pruned by the query
@@ -1469,6 +1636,7 @@ fn run_worker(
         Pager::Scroll { id: None } => {}
     }
     let finish = result?;
+    status.requests_per_second = shared.throttle.requests_per_second();
     // refreshAndFinish: the indices written to, unless cancelled
     if r.refresh && status.canceled.is_none() && !destinations.is_empty() {
         for name in &destinations {
@@ -1490,17 +1658,10 @@ fn execute_sliced(
     node: &Node,
     r: Request,
     search_req: &RestRequest,
+    leader: &LeaderStatus,
     task: Option<Arc<crate::tasks::Task>>,
 ) -> Result<Outcome, EsException> {
     let total = r.slices;
-    let leader = Arc::new(LeaderStatus {
-        task: task.clone(),
-        requests_per_second: r.requests_per_second,
-        slices: Mutex::new(vec![None; total as usize]),
-    });
-    if let Some(task) = &task {
-        task.set_status(leader.clone());
-    }
     let mut pit = match r.pit_keep_alive_ms {
         Some(keep_alive_ms) => Some(open_pit(node, search_req, &r, keep_alive_ms)?),
         None => None,
@@ -1508,9 +1669,16 @@ fn execute_sliced(
     let mut workers: Vec<Worker> = Vec::new();
     let mut failure: Option<EsException> = None;
     for slice in 0..total {
-        let worker_request = r.for_slice(slice, total);
-        let status = Status { requests_per_second: worker_request.requests_per_second, slice_id: Some(slice), ..Status::default() };
-        let shared = SharedStatus { task: None, current: Mutex::new((status, None)) };
+        let mut worker_request = r.for_slice(slice, total);
+        // the slice starts at its share of the leader's rate
+        let shared = {
+            let mut state = leader.lock();
+            worker_request.requests_per_second = state.slice_requests_per_second;
+            let status = Status { requests_per_second: worker_request.requests_per_second, slice_id: Some(slice), ..Status::default() };
+            let shared = Arc::new(SharedStatus::new(None, status));
+            state.running = Some((slice as usize, shared.clone()));
+            shared
+        };
         let result = run_worker(node, worker_request, search_req, &shared, pit.clone(), false);
         let outcome = match result {
             Ok(worker) => {
@@ -1530,7 +1698,9 @@ fn execute_sliced(
                 Err(fields)
             }
         };
-        leader.slices.lock().unwrap_or_else(|e| e.into_inner())[slice as usize] = Some(outcome);
+        let mut state = leader.lock();
+        state.slices[slice as usize] = Some(outcome);
+        state.running = None;
     }
     // Reindexer.wrapListenerWithClosePit: the leader closes the shared
     // point in time
@@ -1553,7 +1723,7 @@ fn execute_sliced(
         statuses.push(Some(Ok(worker.status)));
     }
     let canceled = task.as_ref().and_then(|t| t.reason_cancelled()).map(str::to_string);
-    let status = merged_status(statuses, canceled, r.requests_per_second);
+    let status = merged_status(statuses, canceled, leader.lock().requests_per_second);
     Ok(Outcome { took, status, finish })
 }
 
@@ -1651,14 +1821,5 @@ mod tests {
         assert_eq!(reindex_item(&dest(Some("=x"), VersionType::Internal), &hit, Vec::new()).routing.as_deref(), Some("x"));
         let external = reindex_item(&dest(None, VersionType::External), &hit, Vec::new());
         assert_eq!((external.version, external.version_type), (7, VersionType::External));
-    }
-
-    #[test]
-    fn throttle_waits_a_batch_over_the_rate() {
-        let status = Status { requests_per_second: 2.0, ..Status::default() };
-        assert_eq!(status.throttle_wait_time(3), Duration::from_millis(1500));
-        assert_eq!(status.throttle_wait_time(0), Duration::ZERO);
-        let unthrottled = Status { requests_per_second: f32::INFINITY, ..Status::default() };
-        assert_eq!(unthrottled.throttle_wait_time(1000), Duration::ZERO);
     }
 }
