@@ -373,6 +373,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-24 | X-elastic-product and date response headers (1da5dd9), first run without `--relax D-0003` | 2465 (95.0%): no regressions, no new passes; every response passed the product header check |
 | 2026-12-24 | deprecation Warning headers (7fa3bcf) | 2468 (95.1%): no regressions, 3 new passes: the deprecated `local` parameter tests of `cluster.component_template/10_basic` and `indices.get_template/10_basic`, and `indices.rollover/30_max_size_condition` |
 | 2026-12-24 | dot-prefix validation, duplicate dynamic template and deprecated pipeline warnings (0967b5c) | 2471 (95.2%): no regressions, 3 new passes: the duplicate dynamic template name warnings of `cluster.component_template/10_basic`, `indices.put_index_template/10_basic` and `indices.put_mapping/10_basic` |
+| 2026-12-24 | index.priority, index expressions in cluster health (50cf4ba) | 2471 (95.2%): 3 new passes (`cluster.health/10_basic` with a closed index, `cluster.health/30_indices_options`, `indices.put_index_template/15_composition`), 3 regressions in `synonyms/90_synonyms_reloading_for_synset`: cluster health with no index resolved `_all` and warned about the system index `.synonyms-2`, which Elasticsearch's health handler may access; fixed in ee588f6 |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
