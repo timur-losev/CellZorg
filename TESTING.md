@@ -381,6 +381,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-24 | scripts in `_update_by_query` and `_reindex`: the `ctx` map and its checked metadata (38879dc) | 2477 (95.5%): no regressions, no new passes (run locally, the update_by_query suites now pass 43 of 58 and the reindex suites 70 of 108; the rest need slices, rethrottling, stored task results, stored scripts or remote sources) |
 | 2026-12-24 | scripts in the update API and bulk update items; the self-reference check on every script's source (d572061) | 2477 (95.5%): no regressions, no new passes (run locally, the lang-painless update suites 15_update, 16_update2 and 17_update_error pass 3 of 6, the rest needing stored scripts or the field API) |
 | 2026-12-24 | slices in `_delete_by_query`, `_update_by_query` and `_reindex` (faa8866) | 2477 (95.5%): no regressions, no new passes (run locally, delete_by_query passes 27 of 36, update_by_query 45 of 58, reindex 73 of 108) |
+| 2026-12-24 | `wait_for_completion=false` on `_delete_by_query`, `_update_by_query` and `_reindex`, task results stored in `.tasks`; refresh and flush read their indices options (aa57702) | 2477 (95.5%): no regressions, no new passes (run locally, delete_by_query passes 29 of 36, update_by_query 48 of 58, reindex 77 of 108) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
