@@ -1203,6 +1203,16 @@ pub fn query_string_lenient(get: &dyn Fn(&str) -> Option<String>) -> bool {
 /// until the next search).
 pub const INDEX_SEARCH_IDLE_AFTER: &str = "index.search.idle.after";
 
+/// IndexMetadata.INDEX_PRIORITY_SETTING: Setting.intSetting(1, min 0),
+/// Dynamic. It orders the recovery of unassigned shards (and the health
+/// report's affected indices); a single node opens every index at start.
+pub const INDEX_PRIORITY: &str = "index.priority";
+
+/// The value check of index.priority.
+pub fn parse_index_priority(text: &str) -> Result<i64, EsException> {
+    parse_int_setting(text, 0, i32::MAX as i64, INDEX_PRIORITY)
+}
+
 /// Setting.timeSetting's parser for index.search.idle.after: the value in
 /// milliseconds, at least 0.
 pub fn parse_search_idle_after(text: &str) -> Result<TimeMillis, EsException> {
@@ -1353,7 +1363,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 77] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 78] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1429,6 +1439,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 77] = [
     INDEX_HIGHLIGHT_WEIGHT_MATCHES,
     INDEX_REQUESTS_CACHE_ENABLE,
     INDEX_SEARCH_IDLE_AFTER,
+    INDEX_PRIORITY,
     crate::ingest::DEFAULT_PIPELINE_SETTING,
     crate::ingest::FINAL_PIPELINE_SETTING,
 ];
@@ -1663,6 +1674,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
             || key == INDEX_REQUESTS_CACHE_ENABLE
             || key == INDEX_SEARCH_IDLE_AFTER
+            || key == INDEX_PRIORITY
             || key == crate::ingest::DEFAULT_PIPELINE_SETTING
             || key == crate::ingest::FINAL_PIPELINE_SETTING
             || key.starts_with(INDEX_ANALYSIS_PREFIX)
@@ -1924,6 +1936,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_SEARCH_IDLE_AFTER => {
                     let text = raw.as_text().expect("not null");
                     parse_search_idle_after(&text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                INDEX_PRIORITY => {
+                    let text = raw.as_text().expect("not null");
+                    parse_index_priority(&text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 // IndexSettings.DEFAULT_PIPELINE, FINAL_PIPELINE:

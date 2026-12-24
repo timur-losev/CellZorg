@@ -11,6 +11,7 @@
 //   cluster/health/ClusterStateHealth.java, ClusterIndexHealth.java, ClusterShardHealth.java
 //   action/admin/cluster/stats/ClusterStatsLevel.java (of)
 //   action/support/ActiveShardCount.java (enoughShardsActive)
+//   action/support/IndicesOptions.java (lenientExpandHidden, strictExpand)
 //
 // `GET /_cluster/health[/{index}]` on a single-node cluster: every primary
 // of an index of the cluster state is on this node and active (indices
@@ -29,6 +30,8 @@ use es_index::errors::EsException;
 use es_index::settings::parse_active_shard_count;
 
 use crate::action::Node;
+use crate::indices_options::IndicesOptions;
+use crate::resolver::{concrete_index_names, Project};
 use crate::http::Response;
 use crate::json::{java_double, string};
 use crate::rest::{java_parse_long, number_format, RestRequest};
@@ -36,6 +39,18 @@ use crate::rest::{java_parse_long, number_format, RestRequest};
 /// ClusterHealthRequest.timeout / REST_MASTER_TIMEOUT_DEFAULT
 const DEFAULT_TIMEOUT_MS: i64 = 30_000;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// IndicesOptions.LENIENT_EXPAND_OPEN_CLOSED_HIDDEN (lenientExpandHidden()),
+/// ClusterHealthRequest's default.
+const LENIENT_EXPAND_OPEN_CLOSED_HIDDEN: IndicesOptions = IndicesOptions {
+    ignore_unavailable: true,
+    ..IndicesOptions::STRICT_EXPAND_OPEN_CLOSED_HIDDEN
+};
+
+/// IndicesOptions.STRICT_EXPAND_OPEN_CLOSED (strictExpand()), the check of
+/// prepareResponse that every name of the request exists.
+const STRICT_EXPAND_OPEN_CLOSED: IndicesOptions =
+    IndicesOptions { include_hidden: false, ..IndicesOptions::STRICT_EXPAND_OPEN_CLOSED_HIDDEN };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Status {
@@ -63,6 +78,7 @@ enum Level {
 
 struct HealthRequest {
     indices: Vec<String>,
+    options: IndicesOptions,
     timeout_ms: i64,
     wait_for_status: Option<Status>,
     wait_for_no_relocating_shards: bool,
@@ -138,7 +154,7 @@ fn from_request(req: &RestRequest) -> Result<HealthRequest, EsException> {
     if req.has_param("master_timeout") {
         req.param_as_time("master_timeout")?;
     }
-    crate::admin::reject_indices_options(req)?;
+    let options = IndicesOptions::from_request(req, LENIENT_EXPAND_OPEN_CLOSED_HIDDEN)?;
     req.param_as_bool("local", false)?;
     let timeout_ms = req.param_as_time("timeout")?.unwrap_or(DEFAULT_TIMEOUT_MS);
     let wait_for_status = match req.param("wait_for_status") {
@@ -182,6 +198,7 @@ fn from_request(req: &RestRequest) -> Result<HealthRequest, EsException> {
     };
     Ok(HealthRequest {
         indices,
+        options,
         timeout_ms,
         wait_for_status,
         wait_for_no_relocating_shards,
@@ -222,26 +239,69 @@ fn all_indices(node: &Node) -> Vec<IndexShards> {
     out
 }
 
-/// The concrete indices of the request (lenient: names that do not exist
-/// are left out) and whether every name resolved (the strictExpand check
-/// of prepareResponse).
-fn resolve(node: &Node, names: &[String]) -> Result<(Vec<IndexShards>, bool), EsException> {
+/// What the request's indices resolve to.
+struct Resolution {
+    /// clusterHealth's concrete indices (empty when they failed to resolve)
+    indices: Vec<IndexShards>,
+    /// clusterHealth found an index missing: the response is red
+    not_found: bool,
+    /// prepareResponse's strictExpand check: every name of the request
+    /// exists (true for a request without names, which skips the check)
+    all_found: bool,
+}
+
+fn is_index_not_found(e: &EsException) -> bool {
+    e.error_type == "index_not_found_exception"
+}
+
+/// clusterHealth's concreteIndexNames under the request's options, and
+/// prepareResponse's check under strictExpand: an index that is not found
+/// turns the status red rather than failing the request.
+fn resolve(node: &Node, r: &HealthRequest) -> Result<Resolution, EsException> {
     let mut all = all_indices(node);
-    if names.is_empty() || names.iter().all(|n| n == "_all") {
-        return Ok((all, true));
-    }
-    let mut out = Vec::new();
-    let mut all_found = true;
-    for name in names {
-        if name.contains('*') || name.starts_with('-') || name.starts_with('<') || name == "_all" {
-            return Err(EsException::not_supported(format!("index expression [{name}] is not supported yet")));
+    if node.indices.is_none() {
+        // indices served read-only from a directory, named exactly
+        let names = &r.indices;
+        if names.is_empty() || names.iter().all(|n| n == "_all") {
+            return Ok(Resolution { indices: all, not_found: false, all_found: true });
         }
-        match all.iter().position(|i| &i.name == name) {
-            Some(p) => out.push(all.swap_remove(p)),
-            None => all_found = all_found && out.iter().any(|i: &IndexShards| &i.name == name),
+        let mut out = Vec::new();
+        let mut all_found = true;
+        for name in names {
+            if name.contains('*') || name.starts_with('-') || name.starts_with('<') || name == "_all" {
+                return Err(EsException::not_supported(format!("index expression [{name}] is not supported yet")));
+            }
+            match all.iter().position(|i| &i.name == name) {
+                Some(p) => out.push(all.swap_remove(p)),
+                None => all_found = all_found && out.iter().any(|i: &IndexShards| &i.name == name),
+            }
         }
+        return Ok(Resolution { indices: out, not_found: false, all_found });
     }
-    Ok((out, all_found))
+    let project = Project::from_node(node)?;
+    let (indices, not_found) = match concrete_index_names(&project, r.options, true, &r.indices) {
+        Ok(names) => {
+            let mut out = Vec::with_capacity(names.len());
+            for name in names {
+                if let Some(p) = all.iter().position(|i| i.name == name) {
+                    out.push(all.swap_remove(p));
+                }
+            }
+            (out, false)
+        }
+        Err(e) if is_index_not_found(&e) => (Vec::new(), true),
+        Err(e) => return Err(e),
+    };
+    let all_found = if r.indices.is_empty() {
+        true
+    } else {
+        match concrete_index_names(&project, STRICT_EXPAND_OPEN_CLOSED, true, &r.indices) {
+            Ok(_) => true,
+            Err(e) if is_index_not_found(&e) => false,
+            Err(e) => return Err(e),
+        }
+    };
+    Ok(Resolution { indices, not_found, all_found })
 }
 
 /// Integer.parseInt
@@ -277,9 +337,9 @@ fn nodes_condition(expr: &str) -> Result<bool, EsException> {
 /// clusterHealth + prepareResponse: the health and how many conditions
 /// hold (a name that does not exist turns the status red).
 fn evaluate(node: &Node, r: &HealthRequest) -> Result<(StateHealth, Status, usize), EsException> {
-    let (indices, all_found) = resolve(node, &r.indices)?;
+    let Resolution { indices, not_found, all_found } = resolve(node, r)?;
     let health = StateHealth::compute(indices);
-    let mut status = health.status;
+    let mut status = if not_found { Status::Red } else { health.status };
     let mut ready = 0;
     if r.wait_for_status.is_some_and(|w| status <= w) {
         ready += 1;
