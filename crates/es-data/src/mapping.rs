@@ -23,7 +23,8 @@
 //     the fields each property claims: MappingParserContext.tryAddFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parameter parsing, MultiFields order)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (parameters, defaults)
-//   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (parameters, defaults)
+//   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (parameters, defaults, PrefixConfig,
+//     parsePrefixConfig, the index_prefixes and index_phrases build checks)
 //   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (parameters, defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/BooleanFieldMapper.java (parameters, defaults)
@@ -666,6 +667,10 @@ pub struct Echo {
     /// text: `index_options` was given; without it a strictly columnar
     /// index defaults it to docs (ModeDefaults::text_docs_by_default)
     pub index_options_given: bool,
+    /// text: index_prefixes (min_chars, max_chars), when given
+    pub index_prefixes: Option<(i32, i32)>,
+    /// text: index_phrases
+    pub index_phrases: bool,
     /// text: `doc_values` was given; without it the parameter takes its
     /// default, enabled in a strictly columnar index
     /// (DocValuesParameter.defaultValues)
@@ -1552,6 +1557,41 @@ fn frequency_filter(o: &serde_json::Map<String, Value>, name: &str) -> Result<(f
     }
     Ok((min, max, min_segment_size))
 }
+
+/// TextFieldMapper.parsePrefixConfig: min_chars and max_chars (ints,
+/// defaults 2 and 5, a null reads as absent), each removed from the map
+/// once read, then checkNoRemainingFields under the field's name;
+/// PrefixConfig's checks.
+fn prefix_config(o: &serde_json::Map<String, Value>, field: &str) -> Result<(i32, i32), MappingError> {
+    let mut entries: Vec<(&String, &Value)> = o.iter().collect();
+    let mut remove = |key: &str| {
+        let i = entries.iter().position(|(k, _)| k.as_str() == key)?;
+        let (_, v) = entries.remove(i);
+        (!v.is_null()).then_some(v)
+    };
+    let min = remove("min_chars").map_or(Ok(INDEX_PREFIX_MIN_CHARS), int_param)?;
+    let max = remove("max_chars").map_or(Ok(INDEX_PREFIX_MAX_CHARS), int_param)?;
+    if !entries.is_empty() {
+        return Err(mpe(format!("Mapping definition for [{field}] has unsupported parameters: {}", remaining_fields(&entries))));
+    }
+    if min > max {
+        return Err(iae(format!("min_chars [{min}] must be less than max_chars [{max}]")));
+    }
+    if min < 1 {
+        return Err(iae(format!("min_chars [{min}] must be greater than zero")));
+    }
+    if max >= 20 {
+        return Err(iae(format!("max_chars [{max}] must be less than 20")));
+    }
+    Ok((min, max))
+}
+
+/// TextFieldMapper.Defaults.INDEX_PREFIX_MIN_CHARS, INDEX_PREFIX_MAX_CHARS
+pub const INDEX_PREFIX_MIN_CHARS: i32 = 2;
+pub const INDEX_PREFIX_MAX_CHARS: i32 = 5;
+/// TextFieldMapper.FAST_PREFIX_SUFFIX, FAST_PHRASE_SUFFIX
+pub const FAST_PREFIX_SUFFIX: &str = "._index_prefix";
+pub const FAST_PHRASE_SUFFIX: &str = "._index_phrase";
 
 /// ObjectMapper.TypeParser.parseObjectOrDocumentTypeProperties: "strict" and
 /// "runtime" in any case, otherwise a boolean named [dynamic.dynamic].
@@ -4518,11 +4558,7 @@ fn parse_leaf(
                     configured.push("time_series_dimension");
                 }
             }
-            ("index_phrases", _) => {
-                if bool_param(v, k)? {
-                    pending.unsupported(unsupported(k));
-                }
-            }
+            ("index_phrases", _) => f.echo.index_phrases = bool_param(v, k)?,
             ("split_queries_on_whitespace", _) => f.echo.split_queries_on_whitespace = bool_param(v, k)?,
             // FieldMapper.Parameter.scriptParam: Script.parse; compiled when built
             ("script", _) => {
@@ -4585,8 +4621,11 @@ fn parse_leaf(
                 other => return Err(dense_vector::class_cast(other, "java.util.Map")),
             },
             ("index_prefixes", _) => {
-                if !v.is_null() {
-                    pending.unsupported(unsupported(k));
+                f.echo.index_prefixes = match v {
+                    Value::Null => None,
+                    Value::Object(o) => Some(prefix_config(o, name)?),
+                    // the (Map) cast of parsePrefixConfig
+                    other => return Err(dense_vector::class_cast(other, "java.util.Map")),
                 }
             }
             // explicit parameters: given = configured
@@ -4891,6 +4930,32 @@ fn parse_leaf(
     if let (None, LeafKind::Text { position_increment_gap, .. }) = (f.echo.position_increment_gap, &mut f.kind) {
         if let Resolved::Found(a) = pending.analysis.get(f.echo.index_analyzer_name()) {
             *position_increment_gap = a.position_increment_gap.max(0) as u32;
+        }
+    }
+    // TextFieldMapper.Builder.build: buildPhraseInfo, buildPrefixInfo and
+    // the multi-field names the sub-fields reserve
+    if let LeafKind::Text { index_options, .. } = &f.kind {
+        if f.echo.index_phrases {
+            if !f.index {
+                pending.build(iae(format!("Cannot set index_phrases on unindexed field [{name}]")));
+            } else if matches!(index_options, IndexOptionsParam::Docs | IndexOptionsParam::Freqs) {
+                pending.build(iae(format!("Cannot set index_phrases on field [{name}] if positions are not enabled")));
+            }
+        }
+        if f.echo.index_prefixes.is_some() && !f.index {
+            pending.build(iae(format!("Cannot set index_prefixes on unindexed field [{name}]")));
+        }
+        for sub in &f.multi_fields {
+            if sub.full_path.ends_with(FAST_PHRASE_SUFFIX) || sub.full_path.ends_with(FAST_PREFIX_SUFFIX) {
+                pending.build(mpe(format!("Cannot use reserved field name [{}]", sub.full_path)));
+            }
+        }
+        // the sub-fields of a strictly columnar index's text field (its
+        // index_options default and columnar parse) are not ported
+        if (f.echo.index_phrases || f.echo.index_prefixes.is_some()) && pending.columnar.is_some() {
+            pending.unsupported(format!(
+                "[index_phrases] and [index_prefixes] on field [{full}] in a columnar index mode are not supported yet"
+            ));
         }
     }
     // build-time checks
@@ -5479,6 +5544,32 @@ mod tests {
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "es"}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "french"}}})).is_err());
+    }
+
+    #[test]
+    fn text_fields_take_index_prefixes_and_index_phrases() {
+        let m = Mapping::parse(&json!({"properties": {
+            "t": {"type": "text", "index_prefixes": {"min_chars": 1, "max_chars": 10}, "index_phrases": true},
+            "u": {"type": "text", "index_prefixes": {}}
+        }}))
+        .unwrap();
+        let t = m.lookup("t").unwrap();
+        assert_eq!((t.echo.index_prefixes, t.echo.index_phrases), (Some((1, 10)), true));
+        assert_eq!(m.lookup("u").unwrap().echo.index_prefixes, Some((INDEX_PREFIX_MIN_CHARS, INDEX_PREFIX_MAX_CHARS)));
+        let reason = |def: Value| Mapping::parse(&json!({"properties": {"t": def}})).unwrap_err().reason;
+        for (def, message) in [
+            (json!({"type": "text", "index_prefixes": {"min_chars": 3, "max_chars": 2}}), "min_chars [3] must be less than max_chars [2]"),
+            (json!({"type": "text", "index_prefixes": {"min_chars": 0}}), "min_chars [0] must be greater than zero"),
+            (json!({"type": "text", "index_prefixes": {"max_chars": 20}}), "max_chars [20] must be less than 20"),
+            (json!({"type": "text", "index_prefixes": {"foo": 1}}), "Mapping definition for [t] has unsupported parameters:  [foo : 1]"),
+            (json!({"type": "text", "index": false, "index_prefixes": {}}), "Cannot set index_prefixes on unindexed field [t]"),
+            (json!({"type": "text", "index": false, "index_phrases": true}), "Cannot set index_phrases on unindexed field [t]"),
+            (json!({"type": "text", "index_options": "freqs", "index_phrases": true}), "Cannot set index_phrases on field [t] if positions are not enabled"),
+            (json!({"type": "text", "fields": {"_index_prefix": {"type": "keyword"}}}), "Cannot use reserved field name [t._index_prefix]"),
+        ] {
+            let r = reason(def);
+            assert!(r.contains(message), "{r}");
+        }
     }
 
     #[test]

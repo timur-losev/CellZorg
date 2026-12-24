@@ -396,6 +396,8 @@ struct TextType {
     /// are read from (MatchOnlyTextFieldType.toIntervalsSource)
     values: Option<crate::reanalyzing::Values>,
     search_analyzer: Arc<NamedAnalyzer>,
+    /// a text field's index_prefixes (min_chars, max_chars)
+    index_prefixes: Option<(i32, i32)>,
 }
 
 /// IntervalQueryBuilder.doToQuery
@@ -516,6 +518,7 @@ fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
                     from_values: m.values.is_some() || m.positions_from_values,
                     values: None,
                     search_analyzer: a.clone(),
+                    index_prefixes: m.index_prefixes,
                 }),
                 None => Err(unsupported(format!("[intervals] on field [{name}] is not supported yet"))),
             },
@@ -528,6 +531,7 @@ fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
                     from_values: false,
                     values: Some(p.values(types.resolve(given))?.clone()),
                     search_analyzer: a.clone(),
+                    index_prefixes: None,
                 }),
                 _ => Err(unsupported(format!("[intervals] on the match_only_text field [{name}] is not supported yet"))),
             },
@@ -564,6 +568,9 @@ fn analyzer_and_type(
     };
     Ok((named.unwrap_or_else(|| ft.search_analyzer.clone()), ft))
 }
+
+/// Intervals.DEFAULT_MAX_EXPANSIONS
+const DEFAULT_MAX_EXPANSIONS: usize = 128;
 
 /// Intervals.fixField when the rule reads another field.
 fn fixed(use_field: &Option<String>, source: IntervalsSource) -> IntervalsSource {
@@ -649,6 +656,30 @@ impl Rule {
             Rule::Prefix { prefix, analyzer, use_field } => {
                 let (analyzer, ft) = analyzer_and_type(analyzer, use_field, ft, types)?;
                 let term = analyzer.normalize(prefix);
+                // TextFieldType.prefixIntervals: the index_prefixes
+                // sub-field's (PrefixFieldType.intervals) when the field
+                // indexes positions: past max_chars bytes Intervals.prefix
+                // (its default expansions), from min_chars its term, below
+                // a wildcard of the missing characters on it or the
+                // field's term
+                if let Some((min, max)) = ft.index_prefixes.filter(|_| ft.has_positions) {
+                    let (min, max) = (min as usize, max as usize);
+                    let prefix_field = format!("{}{}", ft.name, es_data::mapping::FAST_PREFIX_SUFFIX);
+                    let length = term.len();
+                    let source = if length > max {
+                        let automaton = ops::prefix_automaton(term.as_bytes());
+                        iv::multiterm(Arc::new(automaton), true, DEFAULT_MAX_EXPANSIONS, &format!("{term}*"))
+                    } else if length >= min {
+                        iv::fix_field(&prefix_field, iv::term(term.as_bytes()))
+                    } else {
+                        let wildcard = format!("{term}{}", "?".repeat(min - length));
+                        let automaton =
+                            ops::wildcard_automaton(&wildcard, DEFAULT_DETERMINIZE_WORK_LIMIT).map_err(automaton_failure)?;
+                        let on_prefixes = iv::multiterm(Arc::new(automaton), false, max_clause_count(), &wildcard);
+                        iv::or(vec![iv::fix_field(&prefix_field, on_prefixes), iv::term(term.as_bytes())])
+                    };
+                    return Ok(fixed(use_field, source));
+                }
                 // TextFieldType.prefixIntervals: Intervals.prefix
                 let automaton = ops::prefix_automaton(term.as_bytes());
                 let source = iv::multiterm(Arc::new(automaton), true, max_clause_count(), &format!("{term}*"));

@@ -426,7 +426,7 @@ impl CrossFields for CombinedFieldsBuilder<'_, '_> {
     /// analyzeMultiPhrase, over the placeholder field) is not reached: a
     /// boolean query's phrases come from the paths of a token graph, which
     /// stack no tokens.
-    fn phrase_query(&self, tokens: &[Token], end: u32, slop: i32, multi: bool) -> Result<Query, DslError> {
+    fn phrase_query(&self, tokens: &[Token], end: Option<u32>, slop: i32, multi: bool) -> Result<Query, DslError> {
         if multi {
             return field_phrase_query(&self.fields[0].0, tokens, end, slop, true);
         }

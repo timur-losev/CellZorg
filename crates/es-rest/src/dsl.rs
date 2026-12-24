@@ -294,6 +294,11 @@ pub struct MappedField {
     /// a field of a search_as_you_type structure: the root or one of the
     /// subfields its queries are routed to
     pub sayt: Option<SaytField>,
+    /// a text field's index_prefixes (min_chars, max_chars): its
+    /// `._index_prefix` sub-field (TextFieldType.prefixFieldType)
+    pub index_prefixes: Option<(i32, i32)>,
+    /// a text field's index_phrases: its `._index_phrase` sub-field
+    pub index_phrases: bool,
 }
 
 /// The fields of a search_as_you_type structure
@@ -357,6 +362,8 @@ impl MappedField {
             positive_score_impact: true,
             index_analyzer: None,
             sayt: None,
+            index_prefixes: None,
+            index_phrases: false,
         }
     }
 }
@@ -1306,6 +1313,18 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
     f.similarity = def.get("similarity").is_some_and(|v| !v.is_null());
     f.match_only_text = ty == "match_only_text";
+    if ty == "text" {
+        // PrefixConfig as the mapping source shows it (both values always
+        // written), and index_phrases when set
+        f.index_prefixes = def.get("index_prefixes").and_then(Value::as_object).map(|p| {
+            let chars = |k: &str, default: i32| p.get(k).and_then(Value::as_i64).map_or(default, |v| v as i32);
+            (
+                chars("min_chars", es_data::mapping::INDEX_PREFIX_MIN_CHARS),
+                chars("max_chars", es_data::mapping::INDEX_PREFIX_MAX_CHARS),
+            )
+        });
+        f.index_phrases = def.get("index_phrases").and_then(Value::as_bool).unwrap_or(false);
+    }
     if ty == "text" || ty == "match_only_text" || ty == "search_as_you_type" {
         // MatchOnlyTextFieldMapper.Defaults.FIELD_TYPE: docs only
         f.has_positions = ty != "match_only_text" && !matches!(def.get("index_options").and_then(Value::as_str), Some("docs" | "freqs"));

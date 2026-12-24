@@ -905,7 +905,7 @@ impl CrossFields for CrossFieldsQueryBuilder<'_, '_> {
 
     /// analyzePhrase / analyzeMultiPhrase: each field's phrase query,
     /// boosted by its boost, in a DisjunctionMaxQuery
-    fn phrase_query(&self, tokens: &[Token], end: u32, slop: i32, multi: bool) -> Result<Query, DslError> {
+    fn phrase_query(&self, tokens: &[Token], end: Option<u32>, slop: i32, multi: bool) -> Result<Query, DslError> {
         let mut disjunctions = Vec::new();
         for ft in self.fields {
             let q = field_phrase_query(&ft.field, tokens, end, slop, multi)?;

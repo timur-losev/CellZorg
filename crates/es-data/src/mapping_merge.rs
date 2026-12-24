@@ -235,6 +235,13 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("fielddata"),
             Param::updateable("fielddata_frequency_filter"),
             Param::updateable("eager_global_ordinals"),
+            Param::flag("index_phrases", Equal, e.index_phrases),
+            // PrefixConfig.toString, or null
+            Param::new(
+                "index_prefixes",
+                Equal,
+                e.index_prefixes.map_or_else(|| "null".to_string(), |(min, max)| format!("{{ min_chars={min}, max_chars={max} }}")),
+            ),
             Param::updateable("meta"),
         ],
         LeafKind::Number { null_value, .. } => vec![

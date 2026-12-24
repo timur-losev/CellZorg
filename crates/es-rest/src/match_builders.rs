@@ -555,6 +555,14 @@ impl MatchField for MappedType<'_> {
         self.types.mapped(self.field).and_then(|m| m.sayt.as_ref())
     }
 
+    fn index_prefixes(&self) -> Option<(i32, i32)> {
+        self.types.mapped(self.field).filter(|_| self.kind == FieldKind::Text).and_then(|m| m.index_prefixes)
+    }
+
+    fn index_phrases(&self) -> bool {
+        self.types.mapped(self.field).is_some_and(|m| self.kind == FieldKind::Text && m.index_phrases)
+    }
+
     fn term_query(&self, term: &str) -> Result<Query, DslError> {
         if self.unindexed_text {
             return Err(not_indexed_nor_doc_values(self.field));

@@ -884,7 +884,15 @@ fn span_multi(m: &Multi, types: &FieldTypes) -> Result<SpanQuery, DslError> {
                         return Ok(q);
                     }
                 }
-                None => {}
+                // TextFieldType.spanPrefixQuery: the index_prefixes
+                // sub-field's term
+                None => {
+                    use crate::match_query::MatchField;
+                    let prefixes = mapped.index_prefixes();
+                    if let Some(q) = crate::match_query::text_span_prefix(field, prefixes, mapped.has_positions(), &value) {
+                        return Ok(q);
+                    }
+                }
             }
             let terms = TermSelector::Automaton {
                 automaton: Arc::new(core_codec_lucene::automaton::prefix_automaton(value.as_bytes())),

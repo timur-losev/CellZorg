@@ -422,62 +422,90 @@ pub(crate) fn field_prefix_query_with(field: &str, value: &str, method: RewriteM
     if types.is_constant(field) {
         return types.constant_query(field, &format!("{value}*"), false);
     }
-    if let Some(sayt) = types.mapped(field).and_then(|m| m.sayt.as_ref()) {
-        if let Some(q) = sayt_prefix_query(field, sayt, value, false, method)? {
-            return Ok(q);
-        }
+    if let Some(q) = indexed_prefix_query(field, value, false, method, types)? {
+        return Ok(q);
     }
     let lookup = multi_term_lookup(MultiTerm::Prefix, field, types)?;
     let value = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
     Ok(from_values(field, types, automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method)))
 }
 
-/// The prefix queries of a search_as_you_type structure: the root and its
-/// shingle fields send a prefix the prefix field holds to it (a constant
-/// score query under the constant-score rewrites), else (None) they run
-/// StringFieldType's; the prefix field itself
-/// (PrefixFieldType.prefixQuery) answers with a term query, or for a
-/// prefix shorter than its minimum, with an automaton of that many more
-/// characters or the parent's term.
-fn sayt_prefix_query(
+/// The prefix queries a prefix sub-field answers: a search_as_you_type
+/// field and its shingle fields, and a text field with index_prefixes,
+/// send a prefix the prefix field holds to it (a constant score query
+/// under the constant-score rewrites), else (None) they run
+/// StringFieldType's; a search_as_you_type prefix field answers its own.
+fn indexed_prefix_query(
     field: &str,
-    sayt: &crate::dsl::SaytField,
     value: &str,
     case_insensitive: bool,
     method: RewriteMethod,
+    types: &FieldTypes,
 ) -> Result<Option<Query>, DslError> {
     use crate::dsl::SaytField;
-    let parent = sayt.parent(field);
-    let prefix_field = es_data::mapping::prefix_field_name(parent);
-    let on_prefix_field = |prefix_field: &str| -> Result<Query, DslError> {
-        let length = value.encode_utf16().count();
-        let min = es_data::mapping::SAYT_MIN_GRAM as usize;
-        if length >= min {
-            // termQueryCaseInsensitive / termQuery
-            return Ok(if case_insensitive {
-                case_insensitive_term(prefix_field, value)
-            } else {
-                Query::Term { field: prefix_field.to_string(), term: value.as_bytes().to_vec() }
-            });
+    let Some(m) = types.mapped(field) else { return Ok(None) };
+    let length = value.encode_utf16().count();
+    let constant = |q: Query| if is_constant_score(method) { Query::ConstantScore(Box::new(q)) } else { q };
+    if let Some(sayt) = &m.sayt {
+        let parent = sayt.parent(field);
+        let min = es_data::mapping::SAYT_MIN_GRAM;
+        return Ok(match sayt {
+            SaytField::Prefix { .. } => Some(prefix_field_query(field, parent, min, value, case_insensitive, false, method)?),
+            _ if crate::match_query::sayt_prefix_length_within_bounds(value) => {
+                let prefix_field = es_data::mapping::prefix_field_name(parent);
+                Some(constant(prefix_field_query(&prefix_field, parent, min, value, case_insensitive, false, method)?))
+            }
+            _ => None,
+        });
+    }
+    // TextFieldType.prefixQuery: PrefixFieldType.accept
+    match m.index_prefixes.filter(|_| types.kind(field) == FieldKind::Text) {
+        Some((min, max)) if length + 1 >= min as usize && length <= max as usize => {
+            let prefix_field = format!("{field}{}", es_data::mapping::FAST_PREFIX_SUFFIX);
+            let q = prefix_field_query(&prefix_field, field, min as usize, value, case_insensitive, case_insensitive, method)?;
+            Ok(Some(constant(q)))
         }
-        // Automata.makeString(value) then makeAnyChar() for each
-        // character short of the minimum
-        let code_points: Vec<i32> = value.chars().map(|c| c as i32).collect();
-        let mut parts = vec![ops::make_string(&code_points)];
-        parts.extend((length..min).map(|_| ops::make_any_char()));
-        let automaton = ops::concatenate(&parts.iter().collect::<Vec<_>>()).map_err(automaton_error)?;
-        let any = automaton_query(prefix_field, Lookup::Terms, automaton, false, method);
-        let parent_term = Query::Term { field: parent.to_string(), term: value.as_bytes().to_vec() };
-        Ok(Query::Bool { must: vec![], should: vec![any, parent_term], must_not: vec![], filter: vec![], minimum_should_match: 0 })
+        _ => Ok(None),
+    }
+}
+
+/// PrefixFieldType.prefixQuery (a text field's and a search_as_you_type
+/// field's): a prefix of at least min_chars characters is the prefix
+/// field's term (case-insensitive when asked); a shorter one an automaton
+/// of it and as many more characters as it lacks (case-insensitive only
+/// for a text field's), or the parent's term.
+fn prefix_field_query(
+    prefix_field: &str,
+    parent: &str,
+    min_chars: usize,
+    value: &str,
+    case_insensitive: bool,
+    case_insensitive_automaton: bool,
+    method: RewriteMethod,
+) -> Result<Query, DslError> {
+    let length = value.encode_utf16().count();
+    if length >= min_chars {
+        // termQueryCaseInsensitive / termQuery
+        return Ok(if case_insensitive {
+            case_insensitive_term(prefix_field, value)
+        } else {
+            Query::Term { field: prefix_field.to_string(), term: value.as_bytes().to_vec() }
+        });
+    }
+    // Automata.makeString (makeCaseInsensitiveString) of the value, then
+    // makeAnyChar() for each character short of the minimum
+    let code_points: Vec<i32> = value.chars().map(|c| c as i32).collect();
+    let head = if case_insensitive_automaton {
+        ops::make_case_insensitive_string(&code_points)
+    } else {
+        ops::make_string(&code_points)
     };
-    Ok(match sayt {
-        SaytField::Prefix { .. } => Some(on_prefix_field(field)?),
-        _ if crate::match_query::sayt_prefix_length_within_bounds(value) => {
-            let q = on_prefix_field(&prefix_field)?;
-            Some(if is_constant_score(method) { Query::ConstantScore(Box::new(q)) } else { q })
-        }
-        _ => None,
-    })
+    let mut parts = vec![head];
+    parts.extend((length..min_chars).map(|_| ops::make_any_char()));
+    let automaton = ops::concatenate(&parts.iter().collect::<Vec<_>>()).map_err(automaton_error)?;
+    let any = automaton_query(prefix_field, Lookup::Terms, automaton, false, method);
+    let parent_term = Query::Term { field: parent.to_string(), term: value.as_bytes().to_vec() };
+    Ok(Query::Bool { must: vec![], should: vec![any, parent_term], must_not: vec![], filter: vec![], minimum_should_match: 0 })
 }
 
 /// MappedFieldType.normalizedWildcardQuery(value, method, context): the
@@ -636,10 +664,8 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             }
             check_length(p.kind, &p.value, types)?;
             let method = method_of(p)?;
-            if let Some(sayt) = types.mapped(field).and_then(|m| m.sayt.as_ref()) {
-                if let Some(q) = sayt_prefix_query(field, sayt, &p.value, p.case_insensitive, method)? {
-                    return Ok(q);
-                }
+            if let Some(q) = indexed_prefix_query(field, &p.value, p.case_insensitive, method, types)? {
+                return Ok(q);
             }
             let lookup = multi_term_lookup(p.kind, field, types)?;
             let value = crate::dsl::indexed_value_for_search(field, p.value.clone(), types);

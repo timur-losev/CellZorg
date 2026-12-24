@@ -411,6 +411,16 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                     put("fielddata_frequency_filter", Value::Object(filter));
                 }
             }
+            // PrefixConfig.toXContent; index_phrases when set
+            if let Some((min, max)) = e.index_prefixes {
+                let mut prefixes = Map::new();
+                prefixes.insert("min_chars".into(), min.into());
+                prefixes.insert("max_chars".into(), max.into());
+                put("index_prefixes", Value::Object(prefixes));
+            }
+            if e.index_phrases {
+                put("index_phrases", true.into());
+            }
         }
         LeafKind::Number { coerce, ignore_malformed, null_value, .. } => {
             put_index(m, f, &mut put);

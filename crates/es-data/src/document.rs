@@ -43,7 +43,8 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java (throwOnCopyToOnFieldAlias)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse, multi-fields, error wrapping)
 //   server/src/main/java/org/elasticsearch/index/mapper/KeywordFieldMapper.java (parseCreateField, indexValue)
-//   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (parseCreateField)
+//   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (parseCreateField; buildPrefixInfo,
+//     buildPhraseInfo, PrefixWrappedAnalyzer, PhraseWrappedAnalyzer: the index_prefixes and index_phrases sub-fields)
 //   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java (value, addIntFields, addLongFields,
 //   FLOAT and DOUBLE parse and addFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (parseCreateField, indexValue)
@@ -5525,9 +5526,14 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             if f.index || f.store {
                 let mut field = DocField::new(name);
+                // the index_prefixes and index_phrases sub-fields, added
+                // after the field
+                let mut sub_fields = Vec::new();
+                let mut sub_fields_out = Vec::new();
                 if f.index {
                     let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
                     let analyzed = analyzer.analyze(&value);
+                    let sub_analyzed = (f.echo.index_prefixes.is_some() || f.echo.index_phrases).then(|| analyzed.clone());
                     let tokens = analyzed
                         .tokens
                         .into_iter()
@@ -5565,6 +5571,18 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         },
                     ));
                     field.text = Some(value.clone());
+                    if let Some(analyzed) = sub_analyzed {
+                        if let Some((min, max)) = f.echo.index_prefixes {
+                            let prefix_opts = if opts == IndexOptions::DocsAndFreqs { IndexOptions::Docs } else { opts };
+                            let prefixes =
+                                core_analysis_lucene::ngram::edge_ngram_filter(analyzed.clone(), min as usize, max as usize, false);
+                            sub_fields.push(((format!("{name}{}", crate::mapping::FAST_PREFIX_SUFFIX), prefix_opts, true), prefixes));
+                        }
+                        if f.echo.index_phrases {
+                            let shingles = core_analysis_lucene::fixed_shingle::fixed_shingle_filter(&analyzed, 2, " ", "_");
+                            sub_fields.push(((format!("{name}{}", crate::mapping::FAST_PHRASE_SUFFIX), opts, !norms), shingles));
+                        }
+                    }
                 }
                 // TextParams.buildFieldType: the term vector options go on
                 // the field type indexed or not (the index writer refuses
@@ -5574,10 +5592,53 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 if f.store {
                     field.stored = Some(StoredW::Str(value.clone()));
                 }
+                // TextFieldMapper.buildPrefixInfo / buildPhraseInfo: copies
+                // of the field's type (stored and with term vectors as it
+                // is), the prefix field without norms and, where the field
+                // indexes frequencies but not positions, docs only; the
+                // index analyzer through EdgeNGramTokenFilter(min_chars,
+                // max_chars) (PrefixWrappedAnalyzer), or through
+                // FixedShingleFilter(2) (PhraseWrappedAnalyzer), each with
+                // the field's position_increment_gap
+                for (sub, analyzed) in sub_fields.drain(..) {
+                    let (sub_name, sub_opts, omit_norms): (String, IndexOptions, bool) = sub;
+                    let analyzed: core_analysis_lucene::Analyzed = analyzed;
+                    let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
+                    let mut s = DocField::new(sub_name);
+                    let tokens = analyzed
+                        .tokens
+                        .into_iter()
+                        .map(|t| InvertToken {
+                            term: t.term.into_bytes(),
+                            position_increment: t.position_increment,
+                            start_offset: t.start_offset,
+                            end_offset: t.end_offset,
+                            payload: None,
+                        })
+                        .collect();
+                    s.invert = Some((
+                        sub_opts,
+                        omit_norms,
+                        InvertValue::Tokens {
+                            tokens,
+                            final_offset: analyzed.final_offset,
+                            final_position_increment: analyzed.final_position_increment,
+                            position_increment_gap: *position_increment_gap,
+                            offset_gap: analyzer.offset_gap.max(0) as u32,
+                        },
+                    ));
+                    s.text = Some(value.clone());
+                    s.term_vectors = field.term_vectors;
+                    if f.store {
+                        s.stored = Some(StoredW::Str(value.clone()));
+                    }
+                    sub_fields_out.push(s);
+                }
                 ctx.fields.push(field);
                 if !norms {
                     ctx.add_to_field_names(name);
                 }
+                ctx.fields.append(&mut sub_fields_out);
             }
             // needsFallbackStorageForSyntheticSource: an unstored text field
             // outside a multi-field rebuilds from its keyword delegate when
@@ -7744,6 +7805,32 @@ mod tests {
             let a = if binary { r#"["fox","lazy dog"]"# } else { r#"["lazy dog","fox"]"# };
             assert_eq!(String::from_utf8(source).unwrap(), format!(r#"{{"a":{a},"b":["quick brown fox","abc"]}}"#));
         }
+    }
+
+    #[test]
+    fn text_fields_index_their_prefix_and_phrase_sub_fields() {
+        let m = mapping(json!({"properties": {"t": {"type": "text", "index_prefixes": {"min_chars": 2, "max_chars": 3}, "index_phrases": true, "store": true}}}));
+        let parsed = parse_document(&m, "1", br#"{"t": "A quick fox"}"#, &SEQ).unwrap();
+        let names: Vec<&str> = parsed.fields.iter().map(|f| f.name.as_str()).filter(|n| n.starts_with('t')).collect();
+        assert_eq!(names, ["t", "t._index_prefix", "t._index_phrase"]);
+        let field = |name: &str| parsed.fields.iter().find(|f| f.name == name).unwrap();
+        let terms = |name: &str| -> Vec<(String, u32)> {
+            match &field(name).invert {
+                Some((_, _, InvertValue::Tokens { tokens, .. })) => {
+                    tokens.iter().map(|t| (String::from_utf8(t.term.clone()).unwrap(), t.position_increment)).collect()
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        };
+        // the edge ngrams of min_chars to max_chars characters ("a" is too
+        // short: its position goes to the next token)
+        let s = |v: &[(&str, u32)]| v.iter().map(|(t, i)| (t.to_string(), *i)).collect::<Vec<_>>();
+        assert_eq!(terms("t._index_prefix"), s(&[("qu", 2), ("qui", 0), ("fo", 1), ("fox", 0)]));
+        assert_eq!(terms("t._index_phrase"), s(&[("a quick", 1), ("quick fox", 1)]));
+        // the prefix field omits norms; both are stored as the field is
+        assert_eq!(field("t._index_prefix").invert.as_ref().map(|i| i.1), Some(true));
+        assert_eq!(field("t._index_phrase").invert.as_ref().map(|i| i.1), Some(false));
+        assert!(field("t._index_prefix").stored.is_some() && field("t._index_phrase").stored.is_some());
     }
 
     #[test]
