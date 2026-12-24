@@ -368,6 +368,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-24 | text index_prefixes and index_phrases (ab80232) | 2459 (94.8%): no regressions, 3 new passes (search/190_index_prefix_search, search/200_index_phrase_search) |
 | 2026-12-24 | search.allow_expensive_queries (d7ec35c) | 2460 (94.8%): no regressions, 1 new pass (search/320_disallow_queries) |
 | 2026-12-24 | geo_shape query on geo_point fields (f3e0e29) | 2465 (95.0%): no regressions, 5 new passes (search/390_doc_values_search geo shape, tsdb/130_position_fields geo shape intersects, within, disjoint and contains) |
+| 2026-12-24 | geo_shape polygons split at the dateline (41dc1d0) | 2465 (95.0%): no regressions, no new passes |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
