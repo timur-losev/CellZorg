@@ -10,6 +10,7 @@
 //     DisjunctionMaxQuery,TermInSetQuery,PointInSetQuery}.java (rewrite, equals)
 //   lucene/core/src/java/org/apache/lucene/search/{PhraseQuery,
 //     MultiPhraseQuery}.java (rewrite)
+//   lucene/core/src/java/org/apache/lucene/search/IndexOrDocValuesQuery.java (rewrite)
 //   lucene/join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,ToChildBlockJoinQuery}.java (rewrite)
 //   lucene/core/src/java/org/apache/lucene/search/MultiTermQuery.java (rewrite: multi_term.rs)
 //   lucene/core/src/java/org/apache/lucene/search/BooleanQuery.java (Builder.add: the
@@ -48,6 +49,7 @@
 // final count of every leaf clause of the query (getNumClausesCheckVisitor,
 // TooManyNestedClauses).
 
+use crate::lat_lon_query::LatLonQuery;
 use crate::multi_term::{RewriteMethod, TermSelector, TooManyClauses};
 use crate::reader::BoxErr;
 use crate::search::{CustomQuery, Query};
@@ -159,8 +161,27 @@ fn rewrite_once(q: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxEr
             }
         },
         Query::Span { query } => cx.rewrite_span(query)?.map(|q| Query::Span { query: std::sync::Arc::new(q) }),
+        Query::LatLon(LatLonQuery::IndexOrDocValues { index, dv }) => index_or_doc_values_once(index, dv, cx)?,
         _ => None,
     })
+}
+
+/// IndexOrDocValuesQuery.rewrite: both queries one step; either one
+/// matching all or no documents is that query.
+fn index_or_doc_values_once(index: &Query, dv: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxErr> {
+    let index_rewrite = rewrite_once(index, cx)?;
+    let dv_rewrite = rewrite_once(dv, cx)?;
+    let (i, d) = (index_rewrite.as_ref().unwrap_or(index), dv_rewrite.as_ref().unwrap_or(dv));
+    if matches!(i, Query::MatchAll) || matches!(d, Query::MatchAll) {
+        return Ok(Some(Query::MatchAll));
+    }
+    if matches!(i, Query::MatchNone) || matches!(d, Query::MatchNone) {
+        return Ok(Some(Query::MatchNone));
+    }
+    if index_rewrite.is_none() && dv_rewrite.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Query::LatLon(LatLonQuery::IndexOrDocValues { index: Box::new(i.clone()), dv: Box::new(d.clone()) })))
 }
 
 /// PhraseQuery.rewrite: no term matches nothing, one term is a TermQuery

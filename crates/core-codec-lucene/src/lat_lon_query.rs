@@ -38,6 +38,7 @@
 // here each point is tested alone. JVM artifact: the tree walk, a
 // traversal for speed - replaced by testing every value.
 
+use crate::lat_lon_geometry::{LatLonGeometry, QueryRelation};
 use crate::geo_encoding::{check_latitude, check_longitude, decode_latitude, decode_longitude, int_to_sortable_bytes};
 use crate::reader::BoxErr;
 use crate::search::{Matches, Query};
@@ -69,6 +70,10 @@ pub enum LatLonQuery {
     /// one by cost - replaced by the doc values query, whose matches are
     /// the same).
     IndexOrDocValues { index: Box<Query>, dv: Box<Query> },
+    /// LatLonPointQuery: any geometries under one relation
+    PointGeometry { field: String, relation: QueryRelation, geometries: Vec<LatLonGeometry> },
+    /// LatLonDocValuesQuery: any geometries under one relation
+    DocValuesGeometry { field: String, relation: QueryRelation, geometries: Vec<LatLonGeometry> },
 }
 
 impl LatLonQuery {
@@ -79,7 +84,9 @@ impl LatLonQuery {
             LatLonQuery::PointBox { field, .. }
             | LatLonQuery::DocValuesBox { field, .. }
             | LatLonQuery::PointDistance { field, .. }
-            | LatLonQuery::DocValuesDistance { field, .. } => Some(field),
+            | LatLonQuery::DocValuesDistance { field, .. }
+            | LatLonQuery::PointGeometry { field, .. }
+            | LatLonQuery::DocValuesGeometry { field, .. } => Some(field),
             LatLonQuery::IndexOrDocValues { dv, .. } => match dv.as_ref() {
                 Query::LatLon(l) => l.field(),
                 _ => None,
@@ -93,6 +100,21 @@ impl LatLonQuery {
         Query::LatLon(LatLonQuery::IndexOrDocValues { index: Box::new(index), dv: Box::new(dv) })
     }
 
+    /// Which of an IndexOrDocValuesQuery's two queries decides the
+    /// matches: the doc values query, which matches what the points query
+    /// does, except for CONTAINS with several points, where the doc
+    /// values query wants any of them and the points query (a conjunction
+    /// of one query per point) all of them. Alone in a search the points
+    /// query is chosen (the lead cost is unbounded), so it is here.
+    pub fn evaluated<'a>(index: &'a Query, dv: &'a Query) -> &'a Query {
+        match dv {
+            Query::LatLon(LatLonQuery::DocValuesGeometry { relation: QueryRelation::Contains, geometries, .. }) if geometries.len() > 1 => {
+                index
+            }
+            _ => dv,
+        }
+    }
+
     /// The query's class, as a profile names it (the box is an anonymous
     /// subclass of PointRangeQuery, named by its superclass).
     pub fn class_name(&self) -> &'static str {
@@ -102,6 +124,8 @@ impl LatLonQuery {
             LatLonQuery::PointDistance { .. } => "LatLonPointDistanceQuery",
             LatLonQuery::DocValuesDistance { .. } => "LatLonDocValuesQuery",
             LatLonQuery::IndexOrDocValues { .. } => "IndexOrDocValuesQuery",
+            LatLonQuery::PointGeometry { .. } => "LatLonPointQuery",
+            LatLonQuery::DocValuesGeometry { .. } => "LatLonDocValuesQuery",
         }
     }
 
@@ -109,6 +133,11 @@ impl LatLonQuery {
     /// IndexOrDocValuesQuery renders its queries: `weight_explain`).
     pub fn to_string(&self, default_field: &str) -> String {
         let jd = crate::explain::java_double;
+        if let LatLonQuery::PointGeometry { field, geometries, .. } = self {
+            // the class name first, then " field=f:"
+            let field = Some(field.as_str()).filter(|f| *f != default_field);
+            return crate::lat_lon_geometry::point_query_string(field, geometries);
+        }
         let mut sb = String::new();
         if let Some(f) = self.field().filter(|f| *f != default_field) {
             sb.push_str(f);
@@ -116,6 +145,10 @@ impl LatLonQuery {
         }
         match self {
             LatLonQuery::IndexOrDocValues { .. } => unreachable!("rendered by weight_explain::query_string"),
+            LatLonQuery::PointGeometry { .. } => unreachable!("rendered above"),
+            LatLonQuery::DocValuesGeometry { relation, geometries, .. } => {
+                sb.push_str(&crate::lat_lon_geometry::doc_values_query_string(*relation, geometries));
+            }
             LatLonQuery::PointBox { lower, upper, .. } => {
                 // PointRangeQuery.toString, LatLonPoint's per-dimension text
                 for dim in 0..2 {
@@ -159,7 +192,7 @@ impl LatLonQuery {
 }
 
 /// NumericUtils.sortableBytesToInt
-fn sortable_bytes_to_int(b: &[u8]) -> i32 {
+pub(crate) fn sortable_bytes_to_int(b: &[u8]) -> i32 {
     (u32::from_be_bytes([b[0], b[1], b[2], b[3]]) ^ 0x8000_0000) as i32
 }
 
@@ -186,7 +219,7 @@ fn next_down(v: f64) -> f64 {
 }
 
 /// The Rectangle constructor's checks.
-fn check_rectangle(min_lat: f64, max_lat: f64, min_lon: f64, max_lon: f64) -> Result<(), String> {
+pub(crate) fn check_rectangle(min_lat: f64, max_lat: f64, min_lon: f64, max_lon: f64) -> Result<(), String> {
     check_latitude(min_lat)?;
     check_latitude(max_lat)?;
     check_longitude(min_lon)?;
@@ -194,7 +227,7 @@ fn check_rectangle(min_lat: f64, max_lat: f64, min_lon: f64, max_lon: f64) -> Re
 }
 
 /// The Circle constructor's checks.
-fn check_circle(lat: f64, lon: f64, radius: f64) -> Result<(), String> {
+pub(crate) fn check_circle(lat: f64, lon: f64, radius: f64) -> Result<(), String> {
     check_latitude(lat)?;
     check_longitude(lon)?;
     if !radius.is_finite() || radius < 0.0 {
@@ -336,6 +369,12 @@ pub fn matches(seg: &crate::reader::SegmentHandle, q: &LatLonQuery, boost: f32) 
             }
         }
         LatLonQuery::IndexOrDocValues { .. } => unreachable!("evaluated through its doc values query"),
+        LatLonQuery::PointGeometry { field, relation, geometries } => {
+            return crate::lat_lon_geometry::point_matches(seg, field, *relation, geometries, boost);
+        }
+        LatLonQuery::DocValuesGeometry { field, relation, geometries } => {
+            return crate::lat_lon_geometry::doc_values_matches(seg, field, *relation, geometries, boost);
+        }
         LatLonQuery::DocValuesDistance { field, lat, lon, radius } => {
             let Some(per_doc) = seg.numeric_dv_by_doc(field)? else { return Ok(out) };
             let circle = HaversinCircle::new(*lon, *lat, *radius);
@@ -404,11 +443,11 @@ impl PointDistanceMatcher {
 /// A rectangle in degrees (Lucene's geo.Rectangle without its checks:
 /// the values here are computed, not given).
 #[derive(Clone, Copy, Debug)]
-struct BBox {
-    min_lat: f64,
-    max_lat: f64,
-    min_lon: f64,
-    max_lon: f64,
+pub(crate) struct BBox {
+    pub(crate) min_lat: f64,
+    pub(crate) max_lat: f64,
+    pub(crate) min_lon: f64,
+    pub(crate) max_lon: f64,
 }
 
 impl BBox {
@@ -506,7 +545,7 @@ fn distance_query_sort_key(radius: f64) -> f64 {
 
 /// PointValues.Relation
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Relation {
+pub(crate) enum Relation {
     Inside,
     Outside,
     Crosses,
@@ -554,7 +593,7 @@ fn within_90_lon_degrees(lon: f64, min_lon: f64, max_lon: f64) -> bool {
 
 /// GeoEncodingUtils.Grid: the relations of a grid of sub-boxes over the
 /// shape's bounding box, so that most points are decided by their cell.
-struct Grid {
+pub(crate) struct Grid {
     lat_shift: u32,
     lon_shift: u32,
     lat_base: i32,
@@ -569,7 +608,7 @@ const ARITY: i64 = 64;
 
 impl Grid {
     /// GeoEncodingUtils.createSubBoxes
-    fn new(shape_min_lat: f64, shape_max_lat: f64, shape_min_lon: f64, shape_max_lon: f64, relate: impl Fn(BBox) -> Relation) -> Grid {
+    pub(crate) fn new(shape_min_lat: f64, shape_max_lat: f64, shape_min_lon: f64, shape_max_lon: f64, relate: impl Fn(BBox) -> Relation) -> Grid {
         let min_lat = encode_latitude_ceil(shape_min_lat).expect("a shape latitude");
         let max_lat = crate::geo_encoding::encode_latitude(shape_max_lat).expect("a shape latitude");
         let min_lon = encode_longitude_ceil(shape_min_lon).expect("a shape longitude");
@@ -613,7 +652,7 @@ impl Grid {
 
     /// DistancePredicate.test / Component2DPredicate.test: the cell's
     /// relation, or `exact` for a cell crossing the shape.
-    fn test(&self, lat: i32, lon: i32, exact: impl FnOnce() -> bool) -> bool {
+    pub(crate) fn test(&self, lat: i32, lon: i32, exact: impl FnOnce() -> bool) -> bool {
         let lat2 = ((lat as u32).wrapping_sub(i32::MIN as u32) >> self.lat_shift) as i32;
         if lat2 < self.lat_base || lat2 - self.lat_base >= self.max_lat_delta {
             return false;
@@ -675,7 +714,7 @@ impl DistancePredicate {
 
 /// Circle2D over Circle2D.HaversinDistance: a circle on the sphere, x
 /// being the longitude and y the latitude.
-struct HaversinCircle {
+pub(crate) struct HaversinCircle {
     center_lat: f64,
     center_lon: f64,
     sort_key: f64,
@@ -685,7 +724,7 @@ struct HaversinCircle {
 }
 
 impl HaversinCircle {
-    fn new(center_lon: f64, center_lat: f64, radius: f64) -> HaversinCircle {
+    pub(crate) fn new(center_lon: f64, center_lat: f64, radius: f64) -> HaversinCircle {
         let rectangle = BBox::from_point_distance(center_lat, center_lon, radius);
         HaversinCircle {
             center_lat,
@@ -697,7 +736,7 @@ impl HaversinCircle {
         }
     }
 
-    fn min_x(&self) -> f64 {
+    pub(crate) fn min_x(&self) -> f64 {
         // Component2D does not support boxes that cross the dateline
         if self.crosses_dateline {
             -180.0
@@ -706,7 +745,7 @@ impl HaversinCircle {
         }
     }
 
-    fn max_x(&self) -> f64 {
+    pub(crate) fn max_x(&self) -> f64 {
         if self.crosses_dateline {
             180.0
         } else {
@@ -714,11 +753,11 @@ impl HaversinCircle {
         }
     }
 
-    fn min_y(&self) -> f64 {
+    pub(crate) fn min_y(&self) -> f64 {
         self.rectangle.min_lat
     }
 
-    fn max_y(&self) -> f64 {
+    pub(crate) fn max_y(&self) -> f64 {
         self.rectangle.max_lat
     }
 
@@ -733,13 +772,13 @@ impl HaversinCircle {
     }
 
     /// HaversinDistance.contains
-    fn contains(&self, x: f64, y: f64) -> bool {
+    pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
         let inside = self.parts().into_iter().any(|(min_x, max_x, min_y, max_y)| contains_point(x, y, min_x, max_x, min_y, max_y));
         inside && haversin_sort_key(y, x, self.center_lat, self.center_lon) <= self.sort_key
     }
 
     /// Circle2D.relate
-    fn relate(&self, min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> Relation {
+    pub(crate) fn relate(&self, min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> Relation {
         // HaversinDistance.disjoint: disjoint from every part
         if self.parts().into_iter().all(|(a, b, c, d)| disjoint(a, b, c, d, min_x, max_x, min_y, max_y)) {
             return Relation::Outside;
@@ -753,19 +792,19 @@ impl HaversinCircle {
 }
 
 /// Component2D.containsPoint
-fn contains_point(x: f64, y: f64, min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> bool {
+pub(crate) fn contains_point(x: f64, y: f64, min_x: f64, max_x: f64, min_y: f64, max_y: f64) -> bool {
     x >= min_x && x <= max_x && y >= min_y && y <= max_y
 }
 
 /// Component2D.disjoint
 #[allow(clippy::too_many_arguments)]
-fn disjoint(min_x1: f64, max_x1: f64, min_y1: f64, max_y1: f64, min_x2: f64, max_x2: f64, min_y2: f64, max_y2: f64) -> bool {
+pub(crate) fn disjoint(min_x1: f64, max_x1: f64, min_y1: f64, max_y1: f64, min_x2: f64, max_x2: f64, min_y2: f64, max_y2: f64) -> bool {
     max_y1 < min_y2 || min_y1 > max_y2 || max_x1 < min_x2 || min_x1 > max_x2
 }
 
 /// Component2D.within: box 1 within box 2
 #[allow(clippy::too_many_arguments)]
-fn within(min_x1: f64, max_x1: f64, min_y1: f64, max_y1: f64, min_x2: f64, max_x2: f64, min_y2: f64, max_y2: f64) -> bool {
+pub(crate) fn within(min_x1: f64, max_x1: f64, min_y1: f64, max_y1: f64, min_x2: f64, max_x2: f64, min_y2: f64, max_y2: f64) -> bool {
     min_y2 <= min_y1 && max_y2 >= max_y1 && min_x2 <= min_x1 && max_x2 >= max_x1
 }
 

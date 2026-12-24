@@ -70,7 +70,7 @@ impl Validation {
 }
 
 /// parser.text() of a value field (a number's or a boolean's text).
-fn text(v: &Value) -> Option<String> {
+pub(crate) fn text(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -93,7 +93,7 @@ fn double_value(v: &Value) -> Result<f64, String> {
 }
 
 /// parser.booleanValue() of a value field
-fn boolean_value(name: &str, v: &Value) -> Result<bool, DslError> {
+pub(crate) fn boolean_value(name: &str, v: &Value) -> Result<bool, DslError> {
     match v {
         Value::Bool(b) => Ok(*b),
         Value::String(s) if s == "true" => Ok(true),
@@ -107,7 +107,7 @@ fn boolean_value(name: &str, v: &Value) -> Result<bool, DslError> {
 }
 
 /// A JSON value as es-data's point parser reads it.
-fn node(v: &Value) -> Result<es_data::json::Node, DslError> {
+pub(crate) fn node(v: &Value) -> Result<es_data::json::Node, DslError> {
     let bytes = serde_json::to_vec(v).map_err(|e| crate::dsl::unsupported(e.to_string()))?;
     es_data::json::parse(&bytes).map_err(|e| crate::dsl::unsupported(format!("{e:?}")))
 }
@@ -489,17 +489,17 @@ fn distance_to_query(
 
 /// The geo_point field a query reaches: its name, whether it has points
 /// and whether it has doc values (at least one of the two).
-struct GeoField {
-    name: String,
-    points: bool,
-    doc_values: bool,
+pub(crate) struct GeoField {
+    pub(crate) name: String,
+    pub(crate) points: bool,
+    pub(crate) doc_values: bool,
 }
 
 impl GeoField {
     /// GeoPointFieldType.geoShapeQuery: the points query, in an
     /// IndexOrDocValuesQuery beside the doc values query when the field
     /// has both, else the doc values query.
-    fn query(
+    pub(crate) fn query(
         &self,
         index: impl Fn() -> Result<Query, String>,
         dv: impl Fn() -> Result<Query, String>,
@@ -512,10 +512,42 @@ impl GeoField {
     }
 }
 
+impl GeoField {
+    /// MappedFieldType.failIfNotIndexedNorDocValuesFallback
+    pub(crate) fn check_searchable(&self, types: &FieldTypes) -> Result<(), DslError> {
+        let field = &self.name;
+        if !self.points && !self.doc_values {
+            return Err(crate::multi_term::failed(format!("Cannot search on field [{field}] since it is not indexed nor has doc values."))
+                .with_cause("illegal_argument_exception"));
+        }
+        if !self.points {
+            types.check_expensive(|| crate::dsl::expensive::not_indexed(field))?;
+        }
+        Ok(())
+    }
+}
+
 /// doToQuery's field checks: an unmapped field (no query, or a failure),
 /// a field whose type is not GeoShapeQueryable, and
 /// failIfNotIndexedNorDocValuesFallback.
 fn geo_field(query: &str, field_name: &str, ignore_unmapped: bool, types: &FieldTypes) -> Result<Option<GeoField>, DslError> {
+    let field = geo_field_type(query, field_name, ignore_unmapped, types, || format!("failed to find geo field [{field_name}]"))?;
+    if let Some(f) = &field {
+        f.check_searchable(types)?;
+    }
+    Ok(field)
+}
+
+/// The field checks before the query is built: an unmapped field (no
+/// query, or the failure `unmapped` words), a field whose type is not
+/// GeoShapeQueryable.
+pub(crate) fn geo_field_type(
+    query: &str,
+    field_name: &str,
+    ignore_unmapped: bool,
+    types: &FieldTypes,
+    unmapped: impl FnOnce() -> String,
+) -> Result<Option<GeoField>, DslError> {
     let field = types.resolve(field_name);
     let shard = |m: String| err("query_shard_exception", m);
     match (types.kind(field), types.mapped(field)) {
@@ -523,19 +555,10 @@ fn geo_field(query: &str, field_name: &str, ignore_unmapped: bool, types: &Field
             if ignore_unmapped {
                 Ok(None)
             } else {
-                Err(shard(format!("failed to find geo field [{field_name}]")))
+                Err(shard(unmapped()))
             }
         }
         (_, Some(f)) if f.type_name == "geo_point" => {
-            if !f.indexed && !f.doc_values {
-                return Err(crate::multi_term::failed(format!(
-                    "Cannot search on field [{field}] since it is not indexed nor has doc values."
-                ))
-                .with_cause("illegal_argument_exception"));
-            }
-            if !f.indexed {
-                types.check_expensive(|| crate::dsl::expensive::not_indexed(field))?;
-            }
             Ok(Some(GeoField { name: field.to_string(), points: f.indexed, doc_values: f.doc_values }))
         }
         (_, Some(f)) if !f.type_name.is_empty() => {
@@ -571,17 +594,17 @@ fn validation_failure(errors: Vec<String>) -> Result<(), DslError> {
 
 /// GeoShapeQueryable.geoShapeQuery: a geometry Lucene refuses (the
 /// QueryShardException's cause is not reported: D-0001).
-fn creating_failure(field: &str, message: String) -> DslError {
+pub(crate) fn creating_failure(field: &str, message: String) -> DslError {
     err("query_shard_exception", format!("Exception creating query on Field [{field}] {message}"))
 }
 
 /// GeoUtils.quantizeLat
-fn quantize_lat(lat: f64) -> Result<f64, String> {
+pub(crate) fn quantize_lat(lat: f64) -> Result<f64, String> {
     Ok(decode_latitude(encode_latitude(lat)?))
 }
 
 /// GeoUtils.quantizeLon
-fn quantize_lon(lon: f64) -> Result<f64, String> {
+pub(crate) fn quantize_lon(lon: f64) -> Result<f64, String> {
     Ok(decode_longitude(encode_longitude(lon)?))
 }
 

@@ -12,6 +12,7 @@ pub mod date_formatters;
 pub mod document;
 pub mod field_array;
 pub mod geo;
+pub mod geometry;
 pub mod glob;
 pub mod ignored_source;
 pub mod inet;

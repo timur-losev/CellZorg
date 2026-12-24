@@ -307,7 +307,10 @@ impl From<es_data::source_filter::FilterError> for EsException {
 impl From<DocError> for EsException {
     fn from(e: DocError) -> Self {
         let mut out = EsException::new(&e.error_type, e.reason, 400);
-        out.is_elasticsearch = !e.java && !is_java_exception(&e.error_type);
+        // a DocError of type "exception" is an ElasticsearchException of
+        // no subclass (GeoJsonParser's), java.lang.Exception only when
+        // marked `java`
+        out.is_elasticsearch = !e.java && (e.error_type == "exception" || !is_java_exception(&e.error_type));
         out.parse_location = e.parse_location;
         if let Some(c) = e.caused_by {
             out = out.with_cause((*c).into());

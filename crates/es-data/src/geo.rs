@@ -28,6 +28,7 @@
 // WKT text is parsed whatever geometry it holds, so that a non-point
 // fails with Elasticsearch's own message.
 
+use crate::geometry::{self, Geometry};
 use crate::document::DocError;
 use crate::java_fmt::java_double;
 use crate::json::{JVal, Node};
@@ -766,17 +767,26 @@ struct Shape {
     depth: Option<usize>,
     checks: Vec<Check>,
     xy: (f64, f64),
+    /// the geometry itself, for the readers that want it (geometry.rs)
+    geom: Geometry,
 }
 
 impl Shape {
     /// an EMPTY geometry: Point.EMPTY, Circle.EMPTY and Rectangle.EMPTY
     /// still have (0, 0) coordinates the validator reads
-    fn empty(ty: &'static str, depth: Option<usize>, checks: Vec<Check>) -> Shape {
-        Shape { ty, has_z: false, depth, checks, xy: (0.0, 0.0) }
+    fn empty(ty: &'static str, depth: Option<usize>, checks: Vec<Check>, geom: Geometry) -> Shape {
+        Shape { ty, has_z: false, depth, checks, xy: (0.0, 0.0), geom }
     }
 
     fn point(x: f64, y: f64, z: f64) -> Shape {
-        Shape { ty: "POINT", has_z: !z.is_nan(), depth: None, checks: vec![Check::Lat(y), Check::Lon(x), Check::Alt(z)], xy: (x, y) }
+        Shape {
+            ty: "POINT",
+            has_z: !z.is_nan(),
+            depth: None,
+            checks: vec![Check::Lat(y), Check::Lon(x), Check::Alt(z)],
+            xy: (x, y),
+            geom: Geometry::Point(Some(geometry::Point { x, y, z })),
+        }
     }
 
     /// points of a Line or LinearRing (three checks each)
@@ -825,7 +835,7 @@ fn next_comma_or_closer(t: &mut Tokenizer) -> Result<bool, DocError> {
 /// the text, up to MAX_NESTED_DEPTH) - replaced by a stack of the
 /// collections still open, so the depth of the input never becomes the
 /// depth of the call stack.
-fn parse_geometry(t: &mut Tokenizer, depth: usize) -> Result<Shape, DocError> {
+fn parse_geometry(t: &mut Tokenizer, depth: usize, coerce: bool) -> Result<Shape, DocError> {
     struct Open {
         explicit_z_or_m: bool,
         members: Vec<Shape>,
@@ -848,7 +858,7 @@ fn parse_geometry(t: &mut Tokenizer, depth: usize) -> Result<Shape, DocError> {
             "geometrycollection" => {
                 // parseGeometryCollection
                 if next_empty_or_open(t)? == "EMPTY" {
-                    Shape::empty("GEOMETRYCOLLECTION", Some(1), Vec::new())
+                    Shape::empty("GEOMETRYCOLLECTION", Some(1), Vec::new(), Geometry::Collection(Vec::new()))
                 } else {
                     if depth + 1 > MAX_NESTED_DEPTH {
                         return Err(wkt_parse_exception(format!("maximum nested depth of {MAX_NESTED_DEPTH} exceeded")));
@@ -861,9 +871,9 @@ fn parse_geometry(t: &mut Tokenizer, depth: usize) -> Result<Shape, DocError> {
             "point" => parse_wkt_point(t)?,
             "multipoint" => parse_multi_point(t)?,
             "linestring" => parse_line(t)?,
-            "multilinestring" => parse_multi(t, "MULTILINESTRING", parse_line)?,
-            "polygon" => parse_polygon(t)?,
-            "multipolygon" => parse_multi(t, "MULTIPOLYGON", parse_polygon)?,
+            "multilinestring" => parse_multi(t, "MULTILINESTRING", &parse_line)?,
+            "polygon" => parse_polygon(t, coerce)?,
+            "multipolygon" => parse_multi(t, "MULTIPOLYGON", &|t| parse_polygon(t, coerce))?,
             "bbox" => parse_bbox(t)?,
             "circle" => parse_circle(t)?,
             _ => return Err(DocError::iae(format!("Unknown geometry type: {ty}"))),
@@ -900,13 +910,49 @@ fn collection(ty: &'static str, shapes: Vec<Shape>) -> Result<Shape, DocError> {
     if depth > MAX_NESTED_DEPTH {
         return Err(DocError::iae(format!("maximum nested depth of {MAX_NESTED_DEPTH} exceeded")));
     }
-    let checks = shapes.into_iter().flat_map(|s| s.checks).collect();
-    Ok(Shape { ty, has_z, depth: Some(depth), checks, xy: (0.0, 0.0) })
+    let mut checks = Vec::new();
+    let mut members = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        checks.extend(shape.checks);
+        members.push(shape.geom);
+    }
+    let geom = match ty {
+        "MULTIPOINT" => Geometry::MultiPoint(
+            members
+                .into_iter()
+                .map(|g| match g {
+                    Geometry::Point(Some(p)) => p,
+                    _ => unreachable!("a multipoint's members are points"),
+                })
+                .collect(),
+        ),
+        "MULTILINESTRING" => Geometry::MultiLine(
+            members
+                .into_iter()
+                .map(|g| match g {
+                    Geometry::Line(l) => l,
+                    _ => unreachable!("a multilinestring's members are lines"),
+                })
+                .collect(),
+        ),
+        "MULTIPOLYGON" => Geometry::MultiPolygon(
+            members
+                .into_iter()
+                .map(|g| match g {
+                    Geometry::Polygon(p) => p,
+                    _ => unreachable!("a multipolygon's members are polygons"),
+                })
+                .collect(),
+        ),
+        _ => Geometry::Collection(members),
+    };
+    Ok(Shape { ty, has_z, depth: Some(depth), checks, xy: (0.0, 0.0), geom })
 }
 
 fn parse_wkt_point(t: &mut Tokenizer) -> Result<Shape, DocError> {
     if next_empty_or_open(t)? == "EMPTY" {
-        return Ok(Shape::point(0.0, 0.0, f64::NAN)); // Point.EMPTY
+        // Point.EMPTY, whose (0, 0) the validator reads
+        return Ok(Shape { geom: Geometry::Point(None), ..Shape::point(0.0, 0.0, f64::NAN) });
     }
     let lon = next_number(t)?;
     let lat = next_number(t)?;
@@ -941,7 +987,7 @@ fn parse_coordinate(t: &mut Tokenizer, c: &mut Coords) -> Result<(), DocError> {
 
 fn parse_multi_point(t: &mut Tokenizer) -> Result<Shape, DocError> {
     if next_empty_or_open(t)? == "EMPTY" {
-        return Ok(Shape::empty("MULTIPOINT", Some(1), Vec::new()));
+        return Ok(Shape::empty("MULTIPOINT", Some(1), Vec::new(), Geometry::MultiPoint(Vec::new())));
     }
     let c = parse_coordinates(t)?;
     let points = (0..c.lats.len())
@@ -957,7 +1003,9 @@ fn line(ty: &'static str, c: &Coords) -> Result<Shape, DocError> {
     }
     let z = |i: usize| c.alts.get(i).copied().unwrap_or(f64::NAN);
     let checks = (0..c.lons.len()).flat_map(|i| [Check::Lat(c.lats[i]), Check::Lon(c.lons[i]), Check::Alt(z(i))]).collect();
-    Ok(Shape { ty, has_z: !c.alts.is_empty(), depth: None, checks, xy: (0.0, 0.0) })
+    let line = geometry::Line { x: c.lons.clone(), y: c.lats.clone(), z: (!c.alts.is_empty()).then(|| c.alts.clone()) };
+    let geom = if ty == "LINEARRING" { Geometry::LinearRing(line) } else { Geometry::Line(line) };
+    Ok(Shape { ty, has_z: !c.alts.is_empty(), depth: None, checks, xy: (0.0, 0.0), geom })
 }
 
 /// LinearRing(x, y, z): a closed Line (coordinates compared with !=,
@@ -986,7 +1034,7 @@ fn ring(c: &Coords) -> Result<Shape, DocError> {
 
 fn parse_line(t: &mut Tokenizer) -> Result<Shape, DocError> {
     if next_empty_or_open(t)? == "EMPTY" {
-        return Ok(Shape::empty("LINESTRING", None, Vec::new()));
+        return Ok(Shape::empty("LINESTRING", None, Vec::new(), Geometry::Line(geometry::Line { x: Vec::new(), y: Vec::new(), z: None })));
     }
     line("LINESTRING", &parse_coordinates(t)?)
 }
@@ -996,10 +1044,11 @@ fn parse_line(t: &mut Tokenizer) -> Result<Shape, DocError> {
 fn parse_multi(
     t: &mut Tokenizer,
     ty: &'static str,
-    member: fn(&mut Tokenizer) -> Result<Shape, DocError>,
+    member: &dyn Fn(&mut Tokenizer) -> Result<Shape, DocError>,
 ) -> Result<Shape, DocError> {
     if next_empty_or_open(t)? == "EMPTY" {
-        return Ok(Shape::empty(ty, Some(1), Vec::new()));
+        let geom = if ty == "MULTIPOLYGON" { Geometry::MultiPolygon(Vec::new()) } else { Geometry::MultiLine(Vec::new()) };
+        return Ok(Shape::empty(ty, Some(1), Vec::new(), geom));
     }
     let mut members = vec![member(t)?];
     while next_comma_or_closer(t)? {
@@ -1008,25 +1057,33 @@ fn parse_multi(
     collection(ty, members)
 }
 
-/// parsePolygon (no coercion): the holes are read and built before the
-/// shell's ring; Polygon then wants four points in every ring and holes
-/// with the shell's dimensions.
-fn parse_polygon(t: &mut Tokenizer) -> Result<Shape, DocError> {
+/// parsePolygon: the holes are read and built before the shell's ring
+/// (each closed first when coerce asks for it); Polygon then wants four
+/// points in every ring and holes with the shell's dimensions.
+fn parse_polygon(t: &mut Tokenizer, coerce: bool) -> Result<Shape, DocError> {
     if next_empty_or_open(t)? == "EMPTY" {
-        return Ok(Shape::empty("POLYGON", None, Vec::new()));
+        return Ok(Shape::empty("POLYGON", None, Vec::new(), Geometry::Polygon(geometry::Polygon::empty())));
     }
     next_expected(t, "(")?;
-    let shell = parse_coordinates(t)?;
+    let mut shell = parse_coordinates(t)?;
     let mut holes = Vec::new();
     while next_comma_or_closer(t)? {
         next_expected(t, "(")?;
-        holes.push(ring(&parse_coordinates(t)?)?);
+        let mut hole = parse_coordinates(t)?;
+        close_ring_if_coerced(&mut hole, coerce);
+        holes.push(ring(&hole)?);
     }
+    close_ring_if_coerced(&mut shell, coerce);
     let shell = ring(&shell)?;
     if shell.len() < 4 {
         return Err(DocError::iae("at least 4 polygon points required"));
     }
     let mut checks = shell.checks;
+    let ring_line = |g: Geometry| match g {
+        Geometry::LinearRing(l) => l,
+        _ => unreachable!("a ring"),
+    };
+    let mut hole_lines = Vec::with_capacity(holes.len());
     for hole in holes {
         if hole.has_z != shell.has_z {
             return Err(DocError::iae("holes must have the same number of dimensions as the polygon"));
@@ -1035,20 +1092,42 @@ fn parse_polygon(t: &mut Tokenizer) -> Result<Shape, DocError> {
             return Err(DocError::iae("at least 4 polygon points required"));
         }
         checks.extend(hole.checks);
+        hole_lines.push(ring_line(hole.geom));
     }
-    Ok(Shape { ty: "POLYGON", has_z: shell.has_z, depth: None, checks, xy: (0.0, 0.0) })
+    let geom = Geometry::Polygon(geometry::Polygon { shell: ring_line(shell.geom), holes: hole_lines });
+    Ok(Shape { ty: "POLYGON", has_z: shell.has_z, depth: None, checks, xy: (0.0, 0.0), geom })
+}
+
+/// closeLinearRingIfCoerced: the first coordinate again at the end of a
+/// ring that does not close (coordinates compared with Double.equals).
+fn close_ring_if_coerced(c: &mut Coords, coerce: bool) {
+    let same = |a: f64, b: f64| (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits();
+    if coerce && !c.lats.is_empty() && !c.lons.is_empty() {
+        let last = c.lats.len() - 1;
+        if !same(c.lats[0], c.lats[last])
+            || !same(c.lons[0], c.lons[last])
+            || (!c.alts.is_empty() && !same(c.alts[0], c.alts[c.alts.len() - 1]))
+        {
+            c.lons.push(c.lons[0]);
+            c.lats.push(c.lats[0]);
+            if !c.alts.is_empty() {
+                c.alts.push(c.alts[0]);
+            }
+        }
+    }
 }
 
 /// parseBBox: minLon, maxLon, maxLat, minLat (a Rectangle: ENVELOPE).
 fn parse_bbox(t: &mut Tokenizer) -> Result<Shape, DocError> {
-    let rectangle = |min_x: f64, max_x: f64, max_y: f64, min_y: f64| {
+    let rectangle = |min_x: f64, max_x: f64, max_y: f64, min_y: f64, empty: bool| {
         let nan = f64::NAN;
         let checks =
             vec![Check::Lat(min_y), Check::Lat(max_y), Check::Lon(min_x), Check::Lon(max_x), Check::Alt(nan), Check::Alt(nan)];
-        Shape::empty("ENVELOPE", None, checks)
+        let r = (!empty).then_some(geometry::Rectangle { min_x, max_x, max_y, min_y });
+        Shape::empty("ENVELOPE", None, checks, Geometry::Rectangle(r))
     };
     if next_empty_or_open(t)? == "EMPTY" {
-        return Ok(rectangle(0.0, 0.0, 0.0, 0.0));
+        return Ok(rectangle(0.0, 0.0, 0.0, 0.0, true));
     }
     let min_lon = next_number(t)?;
     next_expected(t, ",")?;
@@ -1061,21 +1140,22 @@ fn parse_bbox(t: &mut Tokenizer) -> Result<Shape, DocError> {
     if max_lat < min_lat {
         return Err(DocError::iae("max y cannot be less than min y"));
     }
-    Ok(rectangle(min_lon, max_lon, max_lat, min_lat))
+    Ok(rectangle(min_lon, max_lon, max_lat, min_lat, false))
 }
 
 /// parseCircle: lon, lat, radius and an optional z; the Circle is built
 /// (radius checked) before the closing parenthesis is read.
 fn parse_circle(t: &mut Tokenizer) -> Result<Shape, DocError> {
-    let circle = |x: f64, y: f64, z: f64| Shape {
+    let circle = |x: f64, y: f64, z: f64, radius: Option<f64>| Shape {
         ty: "CIRCLE",
         has_z: !z.is_nan(),
         depth: None,
         checks: vec![Check::Lat(y), Check::Lon(x), Check::Alt(z)],
         xy: (x, y),
+        geom: Geometry::Circle(radius.map(|radius_meters| geometry::Circle { x, y, z, radius_meters })),
     };
     if next_empty_or_open(t)? == "EMPTY" {
-        return Ok(circle(0.0, 0.0, f64::NAN));
+        return Ok(circle(0.0, 0.0, f64::NAN, None));
     }
     let lon = next_number(t)?;
     let lat = next_number(t)?;
@@ -1085,7 +1165,7 @@ fn parse_circle(t: &mut Tokenizer) -> Result<Shape, DocError> {
         return Err(DocError::iae(format!("Circle radius [{}] cannot be negative", java_double(radius))));
     }
     next_expected(t, ")")?;
-    Ok(circle(lon, lat, alt))
+    Ok(circle(lon, lat, alt, Some(radius)))
 }
 
 /// GeographyValidator.validate: latitudes within +/-90, longitudes within
@@ -1121,7 +1201,7 @@ fn validate_shape(shape: &Shape, ignore_z_value: bool) -> Result<(), DocError> {
 fn reset_from_wkt(value: &str, ignore_z_value: bool) -> Result<GeoPoint, DocError> {
     let wrap = |e: DocError| with_cause(parse_exception("Invalid WKT format"), e);
     let mut t = Tokenizer::new(value);
-    let shape = parse_geometry(&mut t, 0).map_err(wrap)?;
+    let shape = parse_geometry(&mut t, 0, false).map_err(wrap)?;
     validate_shape(&shape, ignore_z_value).map_err(wrap)?;
     if shape.ty != "POINT" {
         return Err(parse_exception(format!(
@@ -1140,7 +1220,7 @@ fn reset_from_wkt(value: &str, ignore_z_value: bool) -> Result<GeoPoint, DocErro
 /// where coercion would close it and then find a POLYGON.
 pub fn parse_wkt_envelope(value: &str) -> Result<Result<(f64, f64, f64, f64), &'static str>, DocError> {
     let mut t = Tokenizer::new(value);
-    let shape = parse_geometry(&mut t, 0)?;
+    let shape = parse_geometry(&mut t, 0, false)?;
     if shape.ty != "ENVELOPE" {
         return Ok(Err(shape.ty));
     }
@@ -1151,6 +1231,15 @@ pub fn parse_wkt_envelope(value: &str) -> Result<Result<(f64, f64, f64, f64), &'
         }
         _ => unreachable!("an ENVELOPE records its corners"),
     }
+}
+
+/// WellKnownText.fromWKT with a validator that checks nothing (the
+/// StandardValidator of a parser that ignores z values): the geometry the
+/// text starts with, rings closed when coerce asks for it. Text after the
+/// geometry is not read.
+pub fn parse_wkt_geometry(value: &str, coerce: bool) -> Result<Geometry, DocError> {
+    let mut t = Tokenizer::new(value);
+    Ok(parse_geometry(&mut t, 0, coerce)?.geom)
 }
 
 // ---------------- validation and normalization ----------------
@@ -1215,7 +1304,7 @@ pub fn normalize_lon(lon: f64) -> f64 {
 }
 
 /// GeoUtils.centeredModulus (Java's % on doubles is Rust's %)
-fn centered_modulus(dividend: f64, divisor: f64) -> f64 {
+pub(crate) fn centered_modulus(dividend: f64, divisor: f64) -> f64 {
     let mut rtn = dividend % divisor;
     if rtn <= 0.0 {
         rtn += divisor;

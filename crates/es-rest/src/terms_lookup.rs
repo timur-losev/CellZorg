@@ -3,6 +3,8 @@
 //   server/src/main/java/org/elasticsearch/indices/TermsLookup.java
 //   server/src/main/java/org/elasticsearch/index/query/TermsQueryBuilder.java
 //   (TermsLookupFetch, resolveMaxTermsCount, tooManyTermsException)
+//   server/src/main/java/org/elasticsearch/index/query/AbstractGeometryQueryBuilder.java
+//   (fetch: the get of an indexed shape's document)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -104,11 +106,30 @@ pub struct RequestLookups {
     /// resolved here (the index the query is built for then bounds it)
     pub(crate) max_terms_count: Option<usize>,
     fetched: Mutex<Vec<(TermsLookup, Result<Vec<Value>, EsException>)>>,
+    /// the sources of the documents indexed shapes come from (index, id,
+    /// routing), each fetched once
+    sources: Mutex<Vec<(SourceKey, Result<Option<Vec<u8>>, EsException>)>>,
 }
+
+/// A document a query reads the source of: index, id and routing.
+pub(crate) type SourceKey = (String, String, Option<String>);
 
 impl RequestLookups {
     pub(crate) fn with_max_terms_count(max_terms_count: usize) -> RequestLookups {
-        RequestLookups { max_terms_count: Some(max_terms_count), fetched: Mutex::default() }
+        RequestLookups { max_terms_count: Some(max_terms_count), fetched: Mutex::default(), sources: Mutex::default() }
+    }
+
+    /// A document's source, fetched on its first use in the request: None
+    /// for a document that does not exist, an empty source for one whose
+    /// source is disabled.
+    pub(crate) fn source(&self, node: &Node, key: &SourceKey) -> Result<Option<Vec<u8>>, EsException> {
+        let mut sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, r)) = sources.iter().find(|(k, _)| k == key) {
+            return r.clone();
+        }
+        let r = fetch_source(node, key);
+        sources.push((key.clone(), r.clone()));
+        r
     }
 
     /// The lookup's values, fetched on its first use in the request.
@@ -160,6 +181,27 @@ fn fetch(node: &Node, lookup: &TermsLookup, max_terms_count: usize) -> Result<Ve
         return Err(EsException::illegal_argument(too_many_terms(values.len(), max_terms_count)));
     }
     values.iter().map(json_value).collect()
+}
+
+/// AbstractGeometryQueryBuilder.fetch's get: a realtime get of the
+/// document (`preference=_local`) and its source.
+fn fetch_source(node: &Node, (index, id, routing): &SourceKey) -> Result<Option<Vec<u8>>, EsException> {
+    let (svc, routing) = crate::documents::resolve_get_target(node, index, routing.clone())?;
+    let request = crate::synthetic_vectors::source_request(&svc.mapping(), None, false);
+    let found = crate::documents::shard_get_with_source(
+        &svc,
+        id,
+        routing.as_deref(),
+        true,
+        false,
+        crate::documents::MATCH_ANY,
+        crate::documents::VersionType::Internal,
+        false,
+        &request,
+    )?;
+    let Some(g) = found else { return Ok(None) };
+    let source = crate::synthetic_vectors::get_source(&svc.mapping(), &g, None)?;
+    Ok(Some(source.unwrap_or_default()))
 }
 
 /// TermsQueryBuilder.tooManyTermsException's message.

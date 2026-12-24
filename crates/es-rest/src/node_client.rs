@@ -72,6 +72,15 @@ impl NodeClient {
         })?;
         self.lookups.values(&node, lookup, index_max_terms_count)
     }
+
+    /// The source of the document a query reads a shape from (None: no
+    /// such document).
+    pub(crate) fn document_source(&self, key: &crate::terms_lookup::SourceKey) -> Result<Option<Vec<u8>>, es_index::errors::EsException> {
+        let node = self.node().ok_or_else(|| {
+            es_index::errors::EsException::not_supported("an [indexed_shape] where no node runs the query is not supported yet")
+        })?;
+        self.lookups.source(&node, key)
+    }
 }
 
 impl std::fmt::Debug for NodeClient {

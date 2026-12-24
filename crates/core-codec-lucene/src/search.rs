@@ -1682,7 +1682,9 @@ pub(crate) fn eval_leaf(
             Ok(out)
         }
         Query::LongDistanceFeature { .. } | Query::LatLonDistanceFeature { .. } => crate::distance_feature::score_leaf(seg, q, boost),
-        Query::LatLon(crate::lat_lon_query::LatLonQuery::IndexOrDocValues { dv, .. }) => eval_leaf(seg, dv, scorers, boost),
+        Query::LatLon(crate::lat_lon_query::LatLonQuery::IndexOrDocValues { index, dv }) => {
+            eval_leaf(seg, crate::lat_lon_query::LatLonQuery::evaluated(index, dv), scorers, boost)
+        }
         Query::LatLon(l) => crate::lat_lon_query::matches(seg, l, boost),
         // IntervalWeight: an IntervalScorer over the source's iterator
         // (no corpus statistics); deleted docs are filtered by the callers
