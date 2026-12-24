@@ -372,6 +372,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-24 | geo_shape polygons split at the dateline (41dc1d0) | 2465 (95.0%): no regressions, no new passes |
 | 2026-12-24 | X-elastic-product and date response headers (1da5dd9), first run without `--relax D-0003` | 2465 (95.0%): no regressions, no new passes; every response passed the product header check |
 | 2026-12-24 | deprecation Warning headers (7fa3bcf) | 2468 (95.1%): no regressions, 3 new passes: the deprecated `local` parameter tests of `cluster.component_template/10_basic` and `indices.get_template/10_basic`, and `indices.rollover/30_max_size_condition` |
+| 2026-12-24 | dot-prefix validation, duplicate dynamic template and deprecated pipeline warnings (0967b5c) | 2471 (95.2%): no regressions, 3 new passes: the duplicate dynamic template name warnings of `cluster.component_template/10_basic`, `indices.put_index_template/10_basic` and `indices.put_mapping/10_basic` |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
