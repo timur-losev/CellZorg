@@ -105,6 +105,7 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "delete_by_query" => Some(("indices:data/write/delete/byquery", true)),
         "create" | "index" => Some(("indices:data/write/index", false)),
         "update" => Some(("indices:data/write/update", false)),
+        "update_by_query" => Some(("indices:data/write/update/byquery", true)),
         "cat.recovery" | "indices.recovery" => Some(("indices:monitor/recovery", true)),
         "cat.indices" | "indices.get_settings" => Some(("indices:monitor/settings/get", true)),
         "indices.stats" => Some(("indices:monitor/stats", true)),

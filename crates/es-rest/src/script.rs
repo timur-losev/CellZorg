@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
-//   server/src/main/java/org/elasticsearch/script/Script.java (parse, PARSER, Builder, toString)
+//   server/src/main/java/org/elasticsearch/script/Script.java (parse, parse(Object), PARSER, Builder, toString)
 //   server/src/main/java/org/elasticsearch/script/ScriptType.java (field names)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
@@ -200,6 +200,100 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
             }
             Ok(Script { script_type, lang: None, id_or_code, params, options: None })
         }
+    }
+}
+
+/// Script.parse(Object): a script read from a map of the request body
+/// (a string, or a map whose entries are checked in the HashMap's order).
+pub(crate) fn parse_script_object(v: &es_data::json::Node) -> Result<Script, EsException> {
+    use es_data::json::JVal;
+    let parse_exception = |reason: String| EsException::new("parse_exception", reason, 400);
+    let entries = match &v.val {
+        JVal::Str(code) => {
+            return Ok(Script {
+                script_type: ScriptType::Inline,
+                lang: Some(DEFAULT_SCRIPT_LANG.to_string()),
+                id_or_code: code.clone(),
+                params: serde_json::Map::new(),
+                options: Some(Vec::new()),
+            })
+        }
+        JVal::Obj(entries) => entries,
+        _ => return Err(EsException::illegal_argument("Script value should be a String or a Map")),
+    };
+    // Objects.requireNonNull of a map value given as null
+    let null_pointer = || {
+        let mut e = EsException::java("null_pointer_exception", "");
+        e.status = 500;
+        e
+    };
+    let mut script: Option<String> = None;
+    let mut script_type: Option<ScriptType> = None;
+    let mut lang: Option<String> = None;
+    let mut params: Option<serde_json::Map<String, serde_json::Value>> = Some(serde_json::Map::new());
+    let mut options: Option<Vec<(String, String)>> = Some(Vec::new());
+    let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+    for at in hash_map_order(&keys) {
+        let (name, value) = &entries[at];
+        let string_value = || match &value.val {
+            JVal::Str(s) => Ok(Some(s.clone())),
+            JVal::Null => Ok(None),
+            _ => Err(parse_exception(format!("Value must be of type String: [{name}]"))),
+        };
+        // ParseField.match: a deprecated name warns
+        if let Some(modern) = match name.as_str() {
+            "inline" => Some("source"),
+            "stored" => Some("id"),
+            _ => None,
+        } {
+            es_data::header_warning::add_warning(&format!("Deprecated field [{name}] used, expected [{modern}] instead"));
+        }
+        match name.as_str() {
+            "lang" => lang = string_value()?,
+            "params" | "options" => {
+                let map = match &value.val {
+                    JVal::Obj(_) => Some(crate::admin::to_value(value)),
+                    JVal::Null => None,
+                    _ => return Err(parse_exception(format!("Value must be of type Map: [{name}]"))),
+                };
+                let map = map.and_then(|m| m.as_object().cloned());
+                if name == "params" {
+                    params = map;
+                } else {
+                    options = map.map(|m| {
+                        m.into_iter().map(|(k, v)| (k, v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))).collect()
+                    });
+                }
+            }
+            "source" | "inline" => {
+                script = string_value()?;
+                script_type = Some(ScriptType::Inline);
+            }
+            "id" | "stored" => {
+                script = string_value()?;
+                script_type = Some(ScriptType::Stored);
+            }
+            _ => return Err(parse_exception(format!("Unsupported field [{name}]"))),
+        }
+    }
+    let Some(script) = script else {
+        return Err(parse_exception("Expected one of [source] or [id] fields, but found none".to_string()));
+    };
+    let params = params.ok_or_else(null_pointer)?;
+    match script_type.expect("a script has a type") {
+        ScriptType::Stored => {
+            if lang.is_some() {
+                return Err(EsException::illegal_argument("[lang] cannot be specified for stored scripts"));
+            }
+            Ok(Script { script_type: ScriptType::Stored, lang: None, id_or_code: script, params, options: None })
+        }
+        ScriptType::Inline => Ok(Script {
+            script_type: ScriptType::Inline,
+            lang: Some(lang.unwrap_or_else(|| DEFAULT_SCRIPT_LANG.to_string())),
+            id_or_code: script,
+            params,
+            options: Some(options.ok_or_else(null_pointer)?),
+        }),
     }
 }
 

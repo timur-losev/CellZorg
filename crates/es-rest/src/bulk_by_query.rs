@@ -3,27 +3,32 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under modules/reindex/src/main/java/org/elasticsearch/reindex/:
-//   RestDeleteByQueryAction.java, AbstractBulkByQueryRestHandler.java,
+//   RestDeleteByQueryAction.java, RestUpdateByQueryAction.java,
+//   AbstractBulkByQueryRestHandler.java,
 //   AbstractBaseReindexRestHandler.java (setCommonOptions, parseSlices,
 //     parseRequestsPerSecond, setMaxDocsValidateIdentical),
 //   AbstractAsyncBulkByPaginatedSearchAction.java (prepareSearchRequest,
 //     onPaginatedSearchResponse, prepareBulkRequest, onBulkResponse,
 //     recordFailure, notifyDone, refreshAndFinish, finishHim),
 //   AsyncDeleteByQueryAction.java, TransportDeleteByQueryAction.java,
+//   TransportUpdateByQueryAction.java (AsyncIndexBySearchAction),
 //   BulkByPaginatedSearchParallelizationHelper.java (countSlicesBasedOnShards),
 //   ClientScrollablePaginatedHitSource.java, ScrollablePaginatedHitSource.java,
 //   BulkIndexByPaginatedSearchResponseContentListener.java (getStatus)
 // and under server/src/main/java/org/elasticsearch/index/reindex/:
 //   AbstractBulkByPaginatedSearchRequest.java (defaults, validate, setters),
-//   DeleteByQueryRequest.java, BulkByPaginatedSearchResponse.java (toXContent),
+//   DeleteByQueryRequest.java, UpdateByQueryRequest.java,
+//   AbstractBulkIndexByPaginatedSearchRequest.java,
+//   BulkByPaginatedSearchResponse.java (toXContent),
 //   BulkByPaginatedSearchTask.java (Status.innerXContent),
 //   WorkerBulkByPaginatedSearchTaskState.java (throttleWaitTime),
 //   PaginatedSearchFailure.java; action/bulk/BulkItemResponse.java (Failure)
 //
-// `POST /{index}/_delete_by_query`: the documents a search matches,
-// deleted batch by batch. The search is this node's own (a scroll over the
+// `POST /{index}/_delete_by_query` and `POST /{index}/_update_by_query`:
+// the documents a search matches, deleted or indexed again from their
+// source, batch by batch. The search is this node's own (a scroll over the
 // request's search, sorted by `_doc` unless it sorts, with each hit's
-// sequence number and primary term), each batch a bulk of deletes that
+// sequence number and primary term), each batch a bulk of writes that
 // only succeed while the document is the one the search saw.
 //
 // JVM artifacts: the listener chain, the generic thread pool hops and the
@@ -67,9 +72,31 @@ const MAX_THROTTLE_WAIT: Duration = Duration::from_secs(3600);
 /// the search it builds does not read: they are not handed to the search.
 const NOT_SEARCH_PARAMS: [&str; 5] = ["typed_keys", "min_compatible_shard_node", "timeout", "source", "source_content_type"];
 
-/// DeleteByQueryRequest: the search and the options of the bulk deletes.
+/// The action: delete-by-query or update-by-query.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    DeleteByQuery,
+    UpdateByQuery,
+}
+
+impl Kind {
+    /// the request's toString prefix
+    fn name(self) -> &'static str {
+        match self {
+            Kind::DeleteByQuery => "delete-by-query",
+            Kind::UpdateByQuery => "update-by-query",
+        }
+    }
+}
+
+/// DeleteByQueryRequest / UpdateByQueryRequest: the search and the
+/// options of the bulk writes.
 struct Request {
+    kind: Kind,
     index: Option<String>,
+    /// UpdateByQueryRequest: the script and the pipeline of the writes
+    script: Option<crate::script::Script>,
+    pipeline: Option<String>,
     search: SearchParams,
     /// the body the search parses: the request's, without the fields the
     /// handler consumed
@@ -130,8 +157,9 @@ impl Request {
         Ok(())
     }
 
-    /// DeleteByQueryRequest.validate, over
-    /// AbstractBulkByPaginatedSearchRequest.validate and the search's own
+    /// DeleteByQueryRequest.validate (UpdateByQueryRequest has no checks of
+    /// its own), over AbstractBulkByPaginatedSearchRequest.validate and the
+    /// search's own
     fn validate(&self) -> Result<(), EsException> {
         let mut errors = crate::search::rest_checks(&self.search, self.index.as_deref())?;
         if self.has_from {
@@ -158,11 +186,13 @@ impl Request {
                 remote.join(", ")
             ));
         }
-        if indices.is_empty() {
-            errors.push("use _all if you really want to delete from all existing indexes".to_string());
-        }
-        if !self.body_has_query && self.search.q.is_none() {
-            errors.push("query is missing".to_string());
+        if self.kind == Kind::DeleteByQuery {
+            if indices.is_empty() {
+                errors.push("use _all if you really want to delete from all existing indexes".to_string());
+            }
+            if !self.body_has_query && self.search.q.is_none() {
+                errors.push("query is missing".to_string());
+            }
         }
         if errors.is_empty() {
             Ok(())
@@ -257,7 +287,7 @@ fn write_as_java_map(v: &JVal, out: &mut String) {
 fn extract_request_specific_fields(
     req: &RestRequest,
     consumers: &[&str],
-    mut consume: impl FnMut(&str, &JVal) -> Result<(), EsException>,
+    mut consume: impl FnMut(&str, &es_data::json::Node) -> Result<(), EsException>,
 ) -> Result<Vec<u8>, EsException> {
     if !(req.has_content() || req.has_param("source")) {
         return Ok(Vec::new());
@@ -277,7 +307,7 @@ fn extract_request_specific_fields(
         if let Some(i) = entries.iter().position(|(k, _)| k == name) {
             let (_, v) = entries.remove(i);
             if v.val != JVal::Null {
-                consume(name, &v.val)?;
+                consume(name, &v)?;
             }
         }
     }
@@ -352,12 +382,15 @@ fn body_has(body: &[u8], key: &str) -> Result<bool, EsException> {
     })
 }
 
-/// RestDeleteByQueryAction.buildRequest and
+/// RestDeleteByQueryAction / RestUpdateByQueryAction.buildRequest and
 /// AbstractBaseReindexRestHandler.setCommonOptions: the request, with its
 /// parameters all read (`search` the request the search runs as).
-fn build_request(req: &RestRequest) -> Result<(Request, RestRequest), EsException> {
+fn build_request(req: &RestRequest, kind: Kind) -> Result<(Request, RestRequest), EsException> {
     let mut r = Request {
+        kind,
         index: req.param("index"),
+        script: None,
+        pipeline: None,
         search: SearchParams::default(),
         body_has_query: false,
         max_docs: MAX_DOCS_ALL_MATCHES,
@@ -373,12 +406,22 @@ fn build_request(req: &RestRequest) -> Result<(Request, RestRequest), EsExceptio
         has_stored_fields: false,
         has_slice: false,
     };
-    // the body's conflicts and max_docs
-    let body = extract_request_specific_fields(req, &["conflicts", "max_docs"], |k, v| match (k, v) {
+    // the body's conflicts, max_docs and (update-by-query) script
+    let consumers: &[&str] = match kind {
+        Kind::DeleteByQuery => &["conflicts", "max_docs"],
+        Kind::UpdateByQuery => &["conflicts", "script", "max_docs"],
+    };
+    let mut script = None;
+    let body = extract_request_specific_fields(req, consumers, |k, v| match (k, &v.val) {
         ("conflicts", JVal::Str(s)) => r.set_conflicts(s),
         ("conflicts", other) => Err(class_cast(other, "java.lang.String")),
-        _ => r.set_max_docs_validate_identical(number_int_value(v)?),
+        ("script", _) => {
+            script = Some(crate::script::parse_script_object(v)?);
+            Ok(())
+        }
+        (_, value) => r.set_max_docs_validate_identical(number_int_value(value)?),
     })?;
+    r.script = script;
     // RestSearchAction.parseSearchRequest, over the search's parameters
     let params: BTreeMap<String, String> =
         req.params().iter().filter(|(k, _)| !NOT_SEARCH_PARAMS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -389,6 +432,9 @@ fn build_request(req: &RestRequest) -> Result<(Request, RestRequest), EsExceptio
         return Err(EsException::illegal_argument("invalid parameter [size], use [max_docs] instead"));
     }
     req.absorb_consumed(&search_req);
+    if kind == Kind::UpdateByQuery {
+        r.pipeline = req.param("pipeline");
+    }
     let (body_sorts, body_size) = body_sort_and_size(&body)?;
     r.batch_size = body_size.unwrap_or(DEFAULT_BATCH_SIZE);
     if let Some(n) = req.param_as_int("scroll_size")? {
@@ -423,13 +469,20 @@ fn build_request(req: &RestRequest) -> Result<(Request, RestRequest), EsExceptio
         let n = req.param_as_int("max_docs")?.unwrap_or(-1);
         r.set_max_docs_validate_identical(n)?;
     }
-    // the defaults DeleteByQueryRequest sets on its search: a scroll, no
-    // _source, the batch size
+    // the defaults of the request's search: a scroll, the batch size, and
+    // for delete-by-query no _source; prepareSearchRequest: the vectors of
+    // the source an update-by-query writes back (needsVectors)
     if p.scroll.is_none() {
         p.scroll = Some(DEFAULT_SCROLL_TIMEOUT_MS);
     }
-    if p.fetch_source.is_none() {
-        p.fetch_source = Some(FetchSourceContext::of(false, Vec::new(), Vec::new()));
+    match (kind, &mut p.fetch_source) {
+        (Kind::DeleteByQuery, None) => p.fetch_source = Some(FetchSourceContext::of(false, Vec::new(), Vec::new())),
+        // FETCH_ALL_SOURCE_EXCLUDE_INFERENCE_FIELDS: no inference fields here
+        (Kind::UpdateByQuery, None) => {
+            p.fetch_source = Some(FetchSourceContext { exclude_vectors: Some(false), ..FetchSourceContext::of(true, Vec::new(), Vec::new()) })
+        }
+        (Kind::UpdateByQuery, Some(f)) if f.exclude_vectors.is_none() => f.exclude_vectors = Some(false),
+        _ => {}
     }
     p.size = Some(r.batch_size);
     // the search timeout comes from `timeout` (read above)
@@ -444,7 +497,10 @@ fn build_request(req: &RestRequest) -> Result<(Request, RestRequest), EsExceptio
     if p.sort.is_none() && !body_sorts {
         p.sort = Some("_doc".to_string());
     }
-    p.version = Some(false);
+    // needsSourceDocumentVersions: an update-by-query's when it asks
+    if kind == Kind::DeleteByQuery {
+        p.version = Some(false);
+    }
     p.seq_no_primary_term = Some(true);
     p.allow_partial_search_results = Some(false);
     r.search = p;
@@ -455,6 +511,8 @@ fn build_request(req: &RestRequest) -> Result<(Request, RestRequest), EsExceptio
 #[derive(Default, Clone)]
 struct Status {
     total: i64,
+    updated: i64,
+    created: i64,
     deleted: i64,
     batches: i64,
     version_conflicts: i64,
@@ -466,7 +524,7 @@ struct Status {
 impl Status {
     /// getSuccessfullyProcessed: created + updated + deleted
     fn successfully_processed(&self) -> i64 {
-        self.deleted
+        self.created + self.updated + self.deleted
     }
 
     /// perfectlyThrottledBatchTime and throttleWaitTime
@@ -479,12 +537,22 @@ impl Status {
     }
 }
 
-/// Status.innerXContent: the fields of a worker's status.
-fn status_fields(b: &mut XContentBuilder, s: &Status, canceled: Option<&str>, throttled_until: Duration, include_all: bool) {
+/// Status.innerXContent: the fields of a worker's status (updated and
+/// created as the include_updated and include_created parameters ask).
+fn status_fields(
+    b: &mut XContentBuilder,
+    s: &Status,
+    canceled: Option<&str>,
+    throttled_until: Duration,
+    include_updated: bool,
+    include_created: bool,
+) {
     b.field_i64("total", s.total);
-    if include_all {
-        b.field_i64("updated", 0);
-        b.field_i64("created", 0);
+    if include_updated {
+        b.field_i64("updated", s.updated);
+    }
+    if include_created {
+        b.field_i64("created", s.created);
     }
     b.field_i64("deleted", s.deleted);
     b.field_i64("batches", s.batches);
@@ -528,7 +596,7 @@ impl crate::tasks::TaskStatus for SharedStatus {
         let (status, until) = self.current.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let throttled_until = until.map(|t| t.saturating_duration_since(Instant::now())).unwrap_or(Duration::ZERO);
         let canceled = self.task.as_ref().and_then(|t| t.reason_cancelled());
-        status_fields(b, &status, canceled, throttled_until, true);
+        status_fields(b, &status, canceled, throttled_until, true, true);
     }
 }
 
@@ -539,6 +607,37 @@ struct Hit {
     routing: Option<String>,
     seq_no: i64,
     primary_term: i64,
+    /// the hit's _source as the response holds it (None without one)
+    source: Option<String>,
+}
+
+/// The `_source` of each hit of a search response, as its bytes stand in
+/// the response (the document's source, copied as Elasticsearch copies a
+/// hit's source bytes into the request it builds).
+fn raw_sources(body: &str) -> Vec<Option<String>> {
+    let Ok(root) = es_data::json::parse(body.as_bytes()) else {
+        return Vec::new();
+    };
+    let mut line_starts = vec![0usize];
+    line_starts.extend(body.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1));
+    let offset = |line: usize, column: usize| line_starts.get(line - 1).map(|s| s + column - 1);
+    let member = |n: &es_data::json::Node, key: &str| -> Option<es_data::json::Node> {
+        match &n.val {
+            JVal::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
+            _ => None,
+        }
+    };
+    let Some(JVal::Arr(hits)) = member(&root, "hits").and_then(|h| member(&h, "hits")).map(|h| h.val) else {
+        return Vec::new();
+    };
+    hits.iter()
+        .map(|hit| {
+            let source = member(hit, "_source")?;
+            let start = offset(source.line, source.column)?;
+            let end = offset(source.end.0, source.end.1)? + 1;
+            body.get(start..end).map(str::to_string)
+        })
+        .collect()
 }
 
 /// ClientScrollablePaginatedHitSource.wrapSearchResponse: the hits, the
@@ -554,15 +653,17 @@ struct Page {
 
 fn read_page(response: &Response) -> Result<Page, EsException> {
     let body: Value = serde_json::from_str(&response.body)
-        .map_err(|e| EsException::internal(format!("an unreadable delete-by-query search response: {e}")))?;
+        .map_err(|e| EsException::internal(format!("an unreadable search response: {e}")))?;
     let total = match &body["hits"]["total"] {
         Value::Object(o) => o.get("value").and_then(Value::as_i64).unwrap_or(-1),
         Value::Number(n) => n.as_i64().unwrap_or(-1),
         _ => -1,
     };
     let mut hits = Vec::new();
+    let mut sources = raw_sources(&response.body).into_iter();
     for h in body["hits"]["hits"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
         hits.push(Hit {
+            source: sources.next().flatten(),
             index: h["_index"].as_str().unwrap_or_default().to_string(),
             id: h["_id"].as_str().unwrap_or_default().to_string(),
             routing: h["_routing"].as_str().map(str::to_string),
@@ -693,20 +794,33 @@ fn run_batches(
             };
             let (batch, rest) = remaining.split_at(take);
             remaining = rest;
-            // buildBulk: a delete of each hit, if it is still the version
-            // the search saw, with the hit's routing
-            let items: Vec<WriteItem> = batch
-                .iter()
-                .map(|hit| {
-                    let mut item = WriteItem::new(hit.index.clone());
-                    item.id = Some(hit.id.clone());
-                    item.delete = true;
-                    item.routing = hit.routing.clone();
-                    item.if_seq_no = hit.seq_no;
-                    item.if_primary_term = hit.primary_term;
-                    item
-                })
-                .collect();
+            // buildBulk: for each hit (accept: an update needs its source)
+            // a delete (AsyncDeleteByQueryAction) or an index request of its
+            // source (AsyncIndexBySearchAction), if the document is still the
+            // version the search saw, with the hit's routing (copyMetadata)
+            let mut items: Vec<WriteItem> = Vec::with_capacity(batch.len());
+            for hit in batch {
+                let mut item = WriteItem::new(hit.index.clone());
+                item.id = Some(hit.id.clone());
+                match r.kind {
+                    Kind::DeleteByQuery => item.delete = true,
+                    Kind::UpdateByQuery => {
+                        let Some(source) = &hit.source else {
+                            return Err(EsException::illegal_argument(format!(
+                                "[{}][{}] didn't store _source",
+                                hit.index, hit.id
+                            )));
+                        };
+                        item.source = source.clone().into_bytes();
+                        item.pipeline = r.pipeline.clone();
+                    }
+                }
+                item.routing = hit.routing.clone();
+                item.if_seq_no = hit.seq_no;
+                item.if_primary_term = hit.primary_term;
+                items.push(item);
+            }
+            let deletes: Vec<bool> = items.iter().map(|i| i.delete).collect();
             let batch_size = items.len();
             if batch_size > 0 {
                 let wait = ActiveShardWait {
@@ -718,7 +832,7 @@ fn run_batches(
                 // onBulkResponse
                 let mut failures = Vec::new();
                 let mut failure_status = 0u16;
-                for o in &outcomes {
+                for (o, delete) in outcomes.iter().zip(deletes) {
                     match &o.result {
                         Err(e) => {
                             // recordFailure: a version conflict is counted, and
@@ -732,8 +846,12 @@ fn run_batches(
                             failure_status = failure_status.max(e.status);
                             failures.push(bulk_failure(o, e));
                         }
-                        Ok(_) => {
-                            status.deleted += 1;
+                        Ok((result, _)) => {
+                            match (delete, result.result) {
+                                (true, _) => status.deleted += 1,
+                                (false, es_index::engine::DocResult::Created) => status.created += 1,
+                                (false, _) => status.updated += 1,
+                            }
                             destinations.insert(o.index.clone());
                         }
                     }
@@ -784,13 +902,14 @@ fn bulk_failure(o: &ItemOutcome, e: &EsException) -> String {
 }
 
 /// BulkByPaginatedSearchResponse.toXContent with Status.innerXContent
-/// (include_updated and include_created false for delete-by-query).
-fn render(took_ms: u128, status: &Status, finish: &Finish, human: bool) -> String {
+/// (include_created false, include_updated for update-by-query only:
+/// AbstractBaseReindexRestHandler.doPrepareRequest's arguments).
+fn render(kind: Kind, took_ms: u128, status: &Status, finish: &Finish, human: bool) -> String {
     let mut b = XContentBuilder::new(human);
     b.start_object(None);
     b.field_i64("took", took_ms.min(i64::MAX as u128) as i64);
     b.field_bool("timed_out", finish.timed_out);
-    status_fields(&mut b, status, status.canceled.as_deref(), Duration::ZERO, false);
+    status_fields(&mut b, status, status.canceled.as_deref(), Duration::ZERO, kind == Kind::UpdateByQuery, false);
     b.start_array("failures");
     for f in finish.bulk_failures.iter().chain(&finish.search_failures) {
         b.value_raw(f);
@@ -826,14 +945,34 @@ fn auto_slices(node: &Node, r: &Request) -> Result<i32, EsException> {
 
 /// RestDeleteByQueryAction + TransportDeleteByQueryAction.
 pub fn delete_by_query(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
-    let (mut r, search_req) = build_request(req)?;
+    by_query(node, req, Kind::DeleteByQuery)
+}
+
+/// RestUpdateByQueryAction + TransportUpdateByQueryAction.
+pub fn update_by_query(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    by_query(node, req, Kind::UpdateByQuery)
+}
+
+fn by_query(node: &Node, req: &RestRequest, kind: Kind) -> Result<Response, EsException> {
+    let api = match kind {
+        Kind::DeleteByQuery => "_delete_by_query",
+        Kind::UpdateByQuery => "_update_by_query",
+    };
+    let (mut r, search_req) = build_request(req, kind)?;
     let wait_for_completion = req.param_as_bool("wait_for_completion", true)?;
     req.finish_prepare()?;
     r.validate()?;
     if !wait_for_completion {
-        return Err(EsException::not_supported(
-            "[wait_for_completion=false] on [_delete_by_query] is not supported yet: task results are not stored",
-        ));
+        return Err(EsException::not_supported(format!(
+            "[wait_for_completion=false] on [{api}] is not supported yet: task results are not stored"
+        )));
+    }
+    if let Some(script) = &r.script {
+        // UpdateByQueryScriptApplier: the update_by_query script context
+        return Err(EsException::not_supported(format!(
+            "a script on [{api}] (running {}) is not supported yet",
+            script.describe()
+        )));
     }
     // BulkByPaginatedSearchParallelizationHelper.initTaskState
     if r.slices == AUTO_SLICES {
@@ -841,7 +980,7 @@ pub fn delete_by_query(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     }
     if r.slices > 1 {
         return Err(EsException::not_supported(format!(
-            "[slices] above 1 on [_delete_by_query] is not supported yet, but was [{}]",
+            "[slices] above 1 on [{api}] is not supported yet, but was [{}]",
             r.slices
         )));
     }
@@ -858,9 +997,9 @@ pub fn delete_by_query(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     if let Some(task) = &task {
         let indices = crate::indices_options::split_string_by_comma(r.index.as_deref().unwrap_or(""));
         task.set_description(if indices.is_empty() {
-            "delete-by-query [all indices]".to_string()
+            format!("{} [all indices]", kind.name())
         } else {
-            format!("delete-by-query [{}]", indices.join(", "))
+            format!("{} [{}]", kind.name(), indices.join(", "))
         });
         task.set_status(shared.clone());
     }
@@ -885,7 +1024,7 @@ pub fn delete_by_query(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     // highest failure status, 408 for a timeout
     let mut http_status = if finish.timed_out { 408 } else { 200 };
     http_status = http_status.max(finish.failure_status);
-    Ok(Response::json(http_status, render(started.elapsed().as_millis(), &status, &finish, req.human())))
+    Ok(Response::json(http_status, render(kind, started.elapsed().as_millis(), &status, &finish, req.human())))
 }
 
 #[cfg(test)]
@@ -897,7 +1036,7 @@ mod tests {
         let status = Status { total: 3, deleted: 2, batches: 1, version_conflicts: 1, requests_per_second: f32::INFINITY, ..Status::default() };
         let finish = Finish { bulk_failures: Vec::new(), search_failures: Vec::new(), failure_status: 0, timed_out: false };
         assert_eq!(
-            render(5, &status, &finish, false),
+            render(Kind::DeleteByQuery, 5, &status, &finish, false),
             r#"{"took":5,"timed_out":false,"total":3,"deleted":2,"batches":1,"version_conflicts":1,"noops":0,"retries":{"bulk":0,"search":0},"throttled_millis":0,"requests_per_second":-1.0,"throttled_until_millis":0,"failures":[]}"#
         );
     }

@@ -437,6 +437,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.resolve_index",
     "indices.resolve_cluster",
     "delete_by_query",
+    "update_by_query",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -1151,6 +1152,15 @@ impl Node {
             ("POST", [index, slice, "_delete_by_query"]) if route.api == "delete_by_query" => {
                 bind(r, &[("index", index), ("_slice", slice)]);
                 ("delete_by_query", Box::new(|r| crate::bulk_by_query::delete_by_query(self, r)))
+            }
+            // RestUpdateByQueryAction
+            ("POST", [index, "_update_by_query"]) if route.api == "update_by_query" => {
+                bind(r, &[("index", index)]);
+                ("update_by_query", Box::new(|r| crate::bulk_by_query::update_by_query(self, r)))
+            }
+            ("POST", [index, slice, "_update_by_query"]) if route.api == "update_by_query" => {
+                bind(r, &[("index", index), ("_slice", slice)]);
+                ("update_by_query", Box::new(|r| crate::bulk_by_query::update_by_query(self, r)))
             }
             // RestTermVectorsAction, RestMultiTermVectorsAction
             ("GET" | "POST", [index, "_termvectors"]) if route.api == "termvectors" => {
