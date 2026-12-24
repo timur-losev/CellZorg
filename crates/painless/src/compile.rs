@@ -15,6 +15,8 @@
 //     concatenation, boolean, comparison and cast nodes over constants
 //     made constants; a constant division or remainder by zero fails the
 //     compile)
+//   phase/DefaultIRTreeToASMBytesPhase.java (the debug positions a store
+//     and a cast write, which a runtime error reports)
 //
 // The semantic analysis: the user tree checked and typed into the IR the
 // interpreter runs. Each node keeps the source offset Painless writes as
