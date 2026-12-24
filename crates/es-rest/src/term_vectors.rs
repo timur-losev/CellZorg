@@ -201,7 +201,7 @@ fn long_value(c: &Cursor) -> Result<i64, EsException> {
 }
 
 /// parser.intValue() (coerced: a fraction truncated, a string parsed)
-fn int_value(c: &Cursor) -> Result<i32, EsException> {
+pub(crate) fn int_value(c: &Cursor) -> Result<i32, EsException> {
     let t = c.current().expect("on a value");
     let raw = t.text.clone().unwrap_or_default();
     let (line, col) = t.loc;
@@ -221,10 +221,8 @@ fn int_value(c: &Cursor) -> Result<i32, EsException> {
             }
             Ok(d as i32)
         }
-        Kind::String => {
-            let v = crate::documents::long_value(&t.node.val)?;
-            i32::try_from(v).map_err(|_| EsException::illegal_argument(format!("Value [{raw}] is out of range for an integer")))
-        }
+        // AbstractXContentParser.parseInt: Double.parseDouble, range-checked
+        Kind::String => crate::documents::int_value(t.node),
         kind => {
             // Jackson's _parseNumericValue, at the parser's current
             // location: after the token

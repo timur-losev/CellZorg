@@ -438,6 +438,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.resolve_cluster",
     "delete_by_query",
     "update_by_query",
+    "reindex",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -1162,6 +1163,8 @@ impl Node {
                 bind(r, &[("index", index), ("_slice", slice)]);
                 ("update_by_query", Box::new(|r| crate::bulk_by_query::update_by_query(self, r)))
             }
+            // RestReindexAction
+            ("POST", ["_reindex"]) if route.api == "reindex" => ("reindex", Box::new(|r| crate::reindex::reindex(self, r))),
             // RestTermVectorsAction, RestMultiTermVectorsAction
             ("GET" | "POST", [index, "_termvectors"]) if route.api == "termvectors" => {
                 bind(r, &[("index", index)]);

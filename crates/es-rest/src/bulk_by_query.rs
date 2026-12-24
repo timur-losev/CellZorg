@@ -14,6 +14,9 @@
 //   TransportUpdateByQueryAction.java (AsyncIndexBySearchAction),
 //   BulkByPaginatedSearchParallelizationHelper.java (countSlicesBasedOnShards),
 //   ClientScrollablePaginatedHitSource.java, ScrollablePaginatedHitSource.java,
+//   ClientPitPaginatedHitSource.java, PitPaginatedHitSource.java (the reindex's
+//     point in time: search_after, the cached total, the keep alive),
+//   Reindexer.java (AsyncIndexBySearchAction.buildRequest, copyRouting),
 //   BulkIndexByPaginatedSearchResponseContentListener.java (getStatus)
 // and under server/src/main/java/org/elasticsearch/index/reindex/:
 //   AbstractBulkByPaginatedSearchRequest.java (defaults, validate, setters),
@@ -29,7 +32,9 @@
 // source, batch by batch. The search is this node's own (a scroll over the
 // request's search, sorted by `_doc` unless it sorts, with each hit's
 // sequence number and primary term), each batch a bulk of writes that
-// only succeed while the document is the one the search saw.
+// only succeed while the document is the one the search saw. `_reindex`
+// (reindex.rs) runs the same batches over a point in time, each hit indexed
+// into its destination.
 //
 // JVM artifacts: the listener chain, the generic thread pool hops and the
 // circuit breaker reservations of a batch's hits exist to run the action
@@ -52,17 +57,19 @@ use crate::documents::{execute_writes, request_timeout, ActiveShardWait, ItemOut
 use crate::http::Response;
 use crate::json::string;
 use crate::rest::{exception_fields, RestRequest};
-use crate::search_params::{body_root, content_or_source_param, read_search_params, SearchParams};
+use crate::search_params::{
+    body_root, content_or_source_param, read_search_params, SearchParams, TRACK_TOTAL_HITS_ACCURATE, TRACK_TOTAL_HITS_DISABLED,
+};
 use crate::source_filter::FetchSourceContext;
 
 /// AbstractBulkByPaginatedSearchRequest.DEFAULT_SCROLL_TIMEOUT (5m)
-const DEFAULT_SCROLL_TIMEOUT_MS: i64 = 5 * 60 * 1000;
+pub(crate) const DEFAULT_SCROLL_TIMEOUT_MS: i64 = 5 * 60 * 1000;
 /// AbstractBulkByPaginatedSearchRequest.DEFAULT_PAGINATED_SEARCH_BATCH_SIZE
-const DEFAULT_BATCH_SIZE: i32 = 1000;
-const MAX_DOCS_ALL_MATCHES: i32 = -1;
+pub(crate) const DEFAULT_BATCH_SIZE: i32 = 1000;
+pub(crate) const MAX_DOCS_ALL_MATCHES: i32 = -1;
 /// AbstractBulkByPaginatedSearchRequest.AUTO_SLICES ("auto")
-const AUTO_SLICES: i32 = 0;
-const DEFAULT_SLICES: i32 = 1;
+pub(crate) const AUTO_SLICES: i32 = 0;
+pub(crate) const DEFAULT_SLICES: i32 = 1;
 /// BulkByPaginatedSearchParallelizationHelper.AUTO_SLICE_CEILING
 const AUTO_SLICE_CEILING: usize = 20;
 /// WorkerBulkByPaginatedSearchTaskState.MAX_THROTTLE_WAIT_TIME (1h)
@@ -74,9 +81,10 @@ const NOT_SEARCH_PARAMS: [&str; 5] = ["typed_keys", "min_compatible_shard_node",
 
 /// The action: delete-by-query or update-by-query.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     DeleteByQuery,
     UpdateByQuery,
+    Reindex,
 }
 
 impl Kind {
@@ -85,39 +93,117 @@ impl Kind {
         match self {
             Kind::DeleteByQuery => "delete-by-query",
             Kind::UpdateByQuery => "update-by-query",
+            Kind::Reindex => "reindex",
+        }
+    }
+
+    /// the REST API's name, in errors
+    fn api(self) -> &'static str {
+        match self {
+            Kind::DeleteByQuery => "_delete_by_query",
+            Kind::UpdateByQuery => "_update_by_query",
+            Kind::Reindex => "_reindex",
+        }
+    }
+}
+
+/// ReindexRequest's destination: the IndexRequest each hit's write copies.
+pub(crate) struct Dest {
+    pub(crate) index: String,
+    /// unset, `keep`, `discard` or `=<routing>`
+    pub(crate) routing: Option<String>,
+    /// op_type create
+    pub(crate) create: bool,
+    pub(crate) pipeline: Option<String>,
+    pub(crate) version_type: es_index::version_type::VersionType,
+    pub(crate) require_alias: bool,
+    /// IndexMode.idTransformerForReindex: a time_series destination
+    /// computes each document's _id again
+    pub(crate) drop_id: bool,
+}
+
+/// How the worker pages through the search: a scroll, or (reindex) a
+/// point in time read with search_after.
+pub(crate) enum Pager {
+    Scroll { id: Option<String> },
+    /// the point in time's id and keep alive, the total of the first
+    /// batch (PitPaginatedHitSource caches it), the next search_after
+    Pit { id: String, keep_alive_ms: i64, total: Option<i64>, search_after: Option<Value> },
+}
+
+impl Pager {
+    /// PaginatedHitSource.hasMoreBatches
+    fn has_more(&self) -> bool {
+        match self {
+            Pager::Scroll { id } => id.is_some(),
+            Pager::Pit { search_after, .. } => search_after.is_some(),
         }
     }
 }
 
 /// DeleteByQueryRequest / UpdateByQueryRequest: the search and the
 /// options of the bulk writes.
-struct Request {
-    kind: Kind,
-    index: Option<String>,
-    /// UpdateByQueryRequest: the script and the pipeline of the writes
-    script: Option<crate::script::Script>,
-    pipeline: Option<String>,
-    search: SearchParams,
+pub(crate) struct Request {
+    pub(crate) kind: Kind,
+    pub(crate) index: Option<String>,
+    /// UpdateByQueryRequest / ReindexRequest: the script; the pipeline of
+    /// an update-by-query's writes
+    pub(crate) script: Option<crate::script::Script>,
+    pub(crate) pipeline: Option<String>,
+    pub(crate) search: SearchParams,
     /// the body the search parses: the request's, without the fields the
     /// handler consumed
-    body_has_query: bool,
-    max_docs: i32,
-    abort_on_version_conflict: bool,
-    refresh: bool,
-    timeout_ms: i64,
-    timeout: String,
-    wait_for_active_shards: Option<i32>,
-    requests_per_second: f32,
-    slices: i32,
+    pub(crate) body_has_query: bool,
+    pub(crate) max_docs: i32,
+    pub(crate) abort_on_version_conflict: bool,
+    pub(crate) refresh: bool,
+    pub(crate) timeout_ms: i64,
+    pub(crate) timeout: String,
+    pub(crate) wait_for_active_shards: Option<i32>,
+    pub(crate) requests_per_second: f32,
+    pub(crate) slices: i32,
     /// the search's batch size (its source's size)
-    batch_size: i32,
+    pub(crate) batch_size: i32,
     /// the source's from, stored_fields and slice were given
-    has_from: bool,
-    has_stored_fields: bool,
-    has_slice: bool,
+    pub(crate) has_from: bool,
+    pub(crate) has_stored_fields: bool,
+    pub(crate) has_slice: bool,
+    /// ReindexRequest: the destination
+    pub(crate) dest: Option<Dest>,
+    /// Reindexer.openPitAndExecute: the search reads a point in time of
+    /// this keep alive, opened with this index filter (the query)
+    pub(crate) pit_keep_alive_ms: Option<i64>,
+    pub(crate) index_filter: Option<Value>,
 }
 
 impl Request {
+    /// AbstractBulkByPaginatedSearchRequest's defaults
+    pub(crate) fn new(kind: Kind, index: Option<String>) -> Request {
+        Request {
+            kind,
+            index,
+            script: None,
+            pipeline: None,
+            search: SearchParams::default(),
+            body_has_query: false,
+            max_docs: MAX_DOCS_ALL_MATCHES,
+            abort_on_version_conflict: true,
+            refresh: false,
+            timeout_ms: 60_000,
+            timeout: "1m".to_string(),
+            wait_for_active_shards: None,
+            requests_per_second: f32::INFINITY,
+            slices: DEFAULT_SLICES,
+            batch_size: DEFAULT_BATCH_SIZE,
+            has_from: false,
+            has_stored_fields: false,
+            has_slice: false,
+            dest: None,
+            pit_keep_alive_ms: None,
+            index_filter: None,
+        }
+    }
+
     /// AbstractBulkByPaginatedSearchRequest.setMaxDocs
     fn set_max_docs(&mut self, max_docs: i32) -> Result<(), EsException> {
         if max_docs < 0 {
@@ -133,7 +219,7 @@ impl Request {
     }
 
     /// AbstractBaseReindexRestHandler.setMaxDocsValidateIdentical
-    fn set_max_docs_validate_identical(&mut self, max_docs: i32) -> Result<(), EsException> {
+    pub(crate) fn set_max_docs_validate_identical(&mut self, max_docs: i32) -> Result<(), EsException> {
         if self.max_docs != MAX_DOCS_ALL_MATCHES && self.max_docs != max_docs {
             return Err(EsException::illegal_argument(format!(
                 "[max_docs] set to two different values [{}] and [{max_docs}]",
@@ -144,7 +230,7 @@ impl Request {
     }
 
     /// AbstractBulkByPaginatedSearchRequest.setConflicts
-    fn set_conflicts(&mut self, conflicts: &str) -> Result<(), EsException> {
+    pub(crate) fn set_conflicts(&mut self, conflicts: &str) -> Result<(), EsException> {
         self.abort_on_version_conflict = match conflicts {
             "proceed" => false,
             "abort" => true,
@@ -220,7 +306,7 @@ fn java_class(v: &JVal) -> &'static str {
 }
 
 /// The ClassCastException of a cast of a body value to `target`.
-fn class_cast(v: &JVal, target: &str) -> EsException {
+pub(crate) fn class_cast(v: &JVal, target: &str) -> EsException {
     let class = java_class(v);
     let mut e = EsException::java(
         "class_cast_exception",
@@ -245,7 +331,7 @@ fn number_int_value(v: &JVal) -> Result<i32, EsException> {
 
 /// A JSON value written back from the map XContentParser.map() reads it
 /// into: every object a HashMap, its members in that map's order.
-fn write_as_java_map(v: &JVal, out: &mut String) {
+pub(crate) fn write_as_java_map(v: &JVal, out: &mut String) {
     match v {
         JVal::Null => out.push_str("null"),
         JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -317,7 +403,7 @@ fn extract_request_specific_fields(
 }
 
 /// AbstractBaseReindexRestHandler.parseSlices
-fn parse_slices(req: &RestRequest) -> Result<Option<i32>, EsException> {
+pub(crate) fn parse_slices(req: &RestRequest) -> Result<Option<i32>, EsException> {
     let Some(text) = req.param("slices") else {
         return Ok(None);
     };
@@ -329,7 +415,10 @@ fn parse_slices(req: &RestRequest) -> Result<Option<i32>, EsException> {
             "[slices] must be a positive integer or the string \"auto\", but was [{text}]"
         ))
     };
-    let slices: i32 = text.parse().map_err(|_| bad())?;
+    // Integer.parseInt's NumberFormatException is the cause
+    let slices: i32 = text
+        .parse()
+        .map_err(|_| bad().with_cause(EsException::java("number_format_exception", format!("For input string: \"{text}\""))))?;
     if slices < 1 {
         return Err(bad());
     }
@@ -338,7 +427,7 @@ fn parse_slices(req: &RestRequest) -> Result<Option<i32>, EsException> {
 
 /// AbstractBaseReindexRestHandler.parseRequestsPerSecond: None when absent;
 /// -1 is no throttle.
-fn parse_requests_per_second(req: &RestRequest) -> Result<Option<f32>, EsException> {
+pub(crate) fn parse_requests_per_second(req: &RestRequest) -> Result<Option<f32>, EsException> {
     if req.param("requests_per_second").is_none() {
         return Ok(None);
     }
@@ -355,7 +444,7 @@ fn parse_requests_per_second(req: &RestRequest) -> Result<Option<f32>, EsExcepti
 
 /// The body's `sort` holds a sort (SearchSourceBuilder.sorts() is not
 /// empty), and its `size`.
-fn body_sort_and_size(body: &[u8]) -> Result<(bool, Option<i32>), EsException> {
+pub(crate) fn body_sort_and_size(body: &[u8]) -> Result<(bool, Option<i32>), EsException> {
     let Some(root) = body_root(body)? else {
         return Ok((false, None));
     };
@@ -375,7 +464,7 @@ fn body_sort_and_size(body: &[u8]) -> Result<(bool, Option<i32>), EsException> {
 }
 
 /// The body names a key (SearchSourceBuilder: from, query, slice).
-fn body_has(body: &[u8], key: &str) -> Result<bool, EsException> {
+pub(crate) fn body_has(body: &[u8], key: &str) -> Result<bool, EsException> {
     Ok(match body_root(body)?.map(|n| n.val) {
         Some(JVal::Obj(entries)) => entries.iter().any(|(k, v)| k == key && v.val != JVal::Null),
         _ => false,
@@ -386,30 +475,11 @@ fn body_has(body: &[u8], key: &str) -> Result<bool, EsException> {
 /// AbstractBaseReindexRestHandler.setCommonOptions: the request, with its
 /// parameters all read (`search` the request the search runs as).
 fn build_request(req: &RestRequest, kind: Kind) -> Result<(Request, RestRequest), EsException> {
-    let mut r = Request {
-        kind,
-        index: req.param("index"),
-        script: None,
-        pipeline: None,
-        search: SearchParams::default(),
-        body_has_query: false,
-        max_docs: MAX_DOCS_ALL_MATCHES,
-        abort_on_version_conflict: true,
-        refresh: false,
-        timeout_ms: 60_000,
-        timeout: "1m".to_string(),
-        wait_for_active_shards: None,
-        requests_per_second: f32::INFINITY,
-        slices: DEFAULT_SLICES,
-        batch_size: DEFAULT_BATCH_SIZE,
-        has_from: false,
-        has_stored_fields: false,
-        has_slice: false,
-    };
+    let mut r = Request::new(kind, req.param("index"));
     // the body's conflicts, max_docs and (update-by-query) script
     let consumers: &[&str] = match kind {
         Kind::DeleteByQuery => &["conflicts", "max_docs"],
-        Kind::UpdateByQuery => &["conflicts", "script", "max_docs"],
+        Kind::UpdateByQuery | Kind::Reindex => &["conflicts", "script", "max_docs"],
     };
     let mut script = None;
     let body = extract_request_specific_fields(req, consumers, |k, v| match (k, &v.val) {
@@ -607,6 +677,10 @@ struct Hit {
     routing: Option<String>,
     seq_no: i64,
     primary_term: i64,
+    /// the hit's version (asked for when the writes use it)
+    version: i64,
+    /// the hit's sort values (a point in time's search_after)
+    sort: Option<Value>,
     /// the hit's _source as the response holds it (None without one)
     source: Option<String>,
 }
@@ -649,6 +723,10 @@ struct Page {
     failure_status: u16,
     timed_out: bool,
     scroll_id: Option<String>,
+    /// ClientPitPaginatedHitSource: the point in time's id the response
+    /// returns, the last hit's sort values
+    pit_id: Option<String>,
+    last_sort: Option<Value>,
 }
 
 fn read_page(response: &Response) -> Result<Page, EsException> {
@@ -669,6 +747,8 @@ fn read_page(response: &Response) -> Result<Page, EsException> {
             routing: h["_routing"].as_str().map(str::to_string),
             seq_no: h["_seq_no"].as_i64().unwrap_or(es_codec::translog_ops::UNASSIGNED_SEQ_NO),
             primary_term: h["_primary_term"].as_i64().unwrap_or(0),
+            version: h["_version"].as_i64().unwrap_or(-1),
+            sort: h.get("sort").filter(|v| !v.is_null()).cloned(),
         });
     }
     // PaginatedSearchFailure.toXContent of each shard failure
@@ -691,7 +771,10 @@ fn read_page(response: &Response) -> Result<Page, EsException> {
         fields.push(format!(r#""reason":{}"#, f["reason"]));
         failures.push(format!("{{{}}}", fields.join(",")));
     }
+    let last_sort = hits.last().and_then(|h| h.sort.clone());
     Ok(Page {
+        pit_id: body["pit_id"].as_str().map(str::to_string),
+        last_sort,
         hits,
         total,
         failures,
@@ -739,7 +822,7 @@ fn run_batches(
     search_req: &RestRequest,
     status: &mut Status,
     shared: &SharedStatus,
-    scroll_id: &mut Option<String>,
+    pager: &mut Pager,
     destinations: &mut BTreeSet<String>,
 ) -> Result<Finish, EsException> {
     let done = |bulk_failures: Vec<String>, failure_status: u16| Finish {
@@ -749,12 +832,35 @@ fn run_batches(
         timed_out: false,
     };
     let scroll_ms = r.search.scroll;
-    let mut response = node.run_search_or_count(search_req, true, r.index.clone(), r.search.clone(), Instant::now())?;
+    let mut response = match pager {
+        Pager::Scroll { .. } => node.run_search_or_count(search_req, true, r.index.clone(), r.search.clone(), Instant::now())?,
+        Pager::Pit { id, keep_alive_ms, .. } => {
+            // prepareSearchRequest: an accurate total for the first batch
+            let mut p = r.search.clone();
+            p.body = pit_body(&r.search.body, id, *keep_alive_ms, None);
+            if p.track_total_hits_up_to.is_none() {
+                p.track_total_hits_up_to = Some(TRACK_TOTAL_HITS_ACCURATE);
+            }
+            node.run_search_or_count(search_req, true, None, p, Instant::now())?
+        }
+    };
     let mut last_batch_size = 0usize;
     loop {
-        let page = read_page(&response)?;
-        if page.scroll_id.is_some() {
-            *scroll_id = page.scroll_id.clone();
+        let mut page = read_page(&response)?;
+        match pager {
+            Pager::Scroll { id } => {
+                if page.scroll_id.is_some() {
+                    *id = page.scroll_id.clone();
+                }
+            }
+            Pager::Pit { id, total, search_after, .. } => {
+                if let Some(new_id) = page.pit_id.take() {
+                    *id = new_id;
+                }
+                *search_after = page.last_sort.take();
+                // later batches report the first batch's total
+                page.total = *total.get_or_insert(page.total);
+            }
         }
         // onPaginatedSearchResponse
         if let Some(reason) = cancelled() {
@@ -800,24 +906,35 @@ fn run_batches(
             // version the search saw, with the hit's routing (copyMetadata)
             let mut items: Vec<WriteItem> = Vec::with_capacity(batch.len());
             for hit in batch {
-                let mut item = WriteItem::new(hit.index.clone());
-                item.id = Some(hit.id.clone());
-                match r.kind {
-                    Kind::DeleteByQuery => item.delete = true,
-                    Kind::UpdateByQuery => {
-                        let Some(source) = &hit.source else {
-                            return Err(EsException::illegal_argument(format!(
-                                "[{}][{}] didn't store _source",
-                                hit.index, hit.id
-                            )));
-                        };
-                        item.source = source.clone().into_bytes();
-                        item.pipeline = r.pipeline.clone();
+                // accept: a write of the source needs one
+                let source = match (r.kind, &hit.source) {
+                    (Kind::DeleteByQuery, _) => None,
+                    (_, Some(source)) => Some(source.clone().into_bytes()),
+                    (_, None) => {
+                        return Err(EsException::illegal_argument(format!(
+                            "[{}][{}] didn't store _source",
+                            hit.index, hit.id
+                        )))
                     }
-                }
-                item.routing = hit.routing.clone();
-                item.if_seq_no = hit.seq_no;
-                item.if_primary_term = hit.primary_term;
+                };
+                let item = match (r.kind, &r.dest) {
+                    (Kind::Reindex, Some(dest)) => reindex_item(dest, hit, source.unwrap_or_default()),
+                    _ => {
+                        let mut item = WriteItem::new(hit.index.clone());
+                        item.id = Some(hit.id.clone());
+                        match source {
+                            None => item.delete = true,
+                            Some(source) => {
+                                item.source = source;
+                                item.pipeline = r.pipeline.clone();
+                            }
+                        }
+                        item.routing = hit.routing.clone();
+                        item.if_seq_no = hit.seq_no;
+                        item.if_primary_term = hit.primary_term;
+                        item
+                    }
+                };
                 items.push(item);
             }
             let deletes: Vec<bool> = items.iter().map(|i| i.delete).collect();
@@ -867,7 +984,7 @@ fn run_batches(
                 if r.max_docs != MAX_DOCS_ALL_MATCHES && status.successfully_processed() >= r.max_docs as i64 {
                     return Ok(done(Vec::new(), 0));
                 }
-                if scroll_id.is_none() {
+                if !pager.has_more() {
                     return Ok(done(Vec::new(), 0));
                 }
             }
@@ -878,15 +995,65 @@ fn run_batches(
                 break;
             }
         }
-        // the next page, the scroll kept alive through the throttle delay
-        let Some(id) = scroll_id.clone() else {
-            return Ok(done(Vec::new(), 0));
-        };
+        // the next page, the search context kept alive through the
+        // throttle delay
         let extra = status.throttle_wait_time(response_batch_size).as_millis() as i64;
-        let keep_alive = scroll_ms.unwrap_or(DEFAULT_SCROLL_TIMEOUT_MS) + extra;
-        let body = serde_json::json!({ "scroll_id": id, "scroll": format!("{keep_alive}ms") }).to_string();
-        response = node.search_scroll(&search_req.item(BTreeMap::new(), body.into_bytes()))?;
+        response = match pager {
+            Pager::Scroll { id: None } | Pager::Pit { search_after: None, .. } => return Ok(done(Vec::new(), 0)),
+            Pager::Scroll { id: Some(id) } => {
+                let keep_alive = scroll_ms.unwrap_or(DEFAULT_SCROLL_TIMEOUT_MS) + extra;
+                let body = serde_json::json!({ "scroll_id": id, "scroll": format!("{keep_alive}ms") }).to_string();
+                node.search_scroll(&search_req.item(BTreeMap::new(), body.into_bytes()))?
+            }
+            Pager::Pit { id, keep_alive_ms, search_after: Some(after), .. } => {
+                // ClientPitPaginatedHitSource.doNextPitSearch: the cached
+                // total stands in for counting the hits again
+                let mut p = r.search.clone();
+                p.body = pit_body(&r.search.body, id, *keep_alive_ms + extra, Some(after));
+                p.track_total_hits_up_to = Some(TRACK_TOTAL_HITS_DISABLED);
+                node.run_search_or_count(search_req, true, None, p, Instant::now())?
+            }
+        };
     }
+}
+
+/// The search body of a point in time's page: the request's search, over
+/// the point in time, after the last hit read.
+fn pit_body(base: &[u8], id: &str, keep_alive_ms: i64, search_after: Option<&Value>) -> Vec<u8> {
+    let mut body = match serde_json::from_slice::<Value>(base) {
+        Ok(Value::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    body.insert("pit".to_string(), serde_json::json!({ "id": id, "keep_alive": format!("{keep_alive_ms}ms") }));
+    if let Some(after) = search_after {
+        body.insert("search_after".to_string(), after.clone());
+    }
+    serde_json::to_vec(&Value::Object(body)).expect("json")
+}
+
+/// Reindexer.AsyncIndexBySearchAction.buildRequest with copyRouting: the
+/// hit's source indexed into the destination, under its id, with the
+/// destination's options.
+fn reindex_item(dest: &Dest, hit: &Hit, source: Vec<u8>) -> WriteItem {
+    use es_index::version_type::VersionType;
+    let mut item = WriteItem::new(dest.index.clone());
+    // internal versioning copies the destination's version (any); else
+    // the document's own
+    item.version_type = dest.version_type;
+    if dest.version_type != VersionType::Internal {
+        item.version = hit.version;
+    }
+    item.id = (!dest.drop_id).then(|| hit.id.clone());
+    item.source = source;
+    item.pipeline = dest.pipeline.clone();
+    item.create = dest.create;
+    item.require_alias = dest.require_alias;
+    item.routing = match dest.routing.as_deref() {
+        None | Some("keep") => hit.routing.clone(),
+        Some("discard") => None,
+        Some(spec) => spec.strip_prefix('=').map(str::to_string),
+    };
+    item
 }
 
 /// BulkItemResponse.Failure.toXContent: index, id, cause, status (a delete
@@ -909,7 +1076,7 @@ fn render(kind: Kind, took_ms: u128, status: &Status, finish: &Finish, human: bo
     b.start_object(None);
     b.field_i64("took", took_ms.min(i64::MAX as u128) as i64);
     b.field_bool("timed_out", finish.timed_out);
-    status_fields(&mut b, status, status.canceled.as_deref(), Duration::ZERO, kind == Kind::UpdateByQuery, false);
+    status_fields(&mut b, status, status.canceled.as_deref(), Duration::ZERO, kind != Kind::DeleteByQuery, kind == Kind::Reindex);
     b.start_array("failures");
     for f in finish.bulk_failures.iter().chain(&finish.search_failures) {
         b.value_raw(f);
@@ -954,21 +1121,46 @@ pub fn update_by_query(node: &Node, req: &RestRequest) -> Result<Response, EsExc
 }
 
 fn by_query(node: &Node, req: &RestRequest, kind: Kind) -> Result<Response, EsException> {
-    let api = match kind {
-        Kind::DeleteByQuery => "_delete_by_query",
-        Kind::UpdateByQuery => "_update_by_query",
-    };
-    let (mut r, search_req) = build_request(req, kind)?;
+    let (r, search_req) = build_request(req, kind)?;
     let wait_for_completion = req.param_as_bool("wait_for_completion", true)?;
     req.finish_prepare()?;
     r.validate()?;
+    // DeleteByQueryRequest.toString / UpdateByQueryRequest.toString
+    let indices = crate::indices_options::split_string_by_comma(r.index.as_deref().unwrap_or(""));
+    let description = format!("{} {}", kind.name(), indices_string(&indices));
+    execute(node, req, r, &search_req, wait_for_completion, description)
+}
+
+/// AbstractBulkByPaginatedSearchRequest.searchToString: the indices as
+/// Arrays.toString prints them.
+pub(crate) fn indices_string(indices: &[String]) -> String {
+    if indices.is_empty() {
+        "[all indices]".to_string()
+    } else {
+        format!("[{}]", indices.join(", "))
+    }
+}
+
+/// The validated request run as the transport action runs it: the task's
+/// description and status, the batches over a scroll or a point in time,
+/// the search context released, the destinations refreshed, the response.
+pub(crate) fn execute(
+    node: &Node,
+    req: &RestRequest,
+    mut r: Request,
+    search_req: &RestRequest,
+    wait_for_completion: bool,
+    description: String,
+) -> Result<Response, EsException> {
+    let api = r.kind.api();
+    let kind = r.kind;
     if !wait_for_completion {
         return Err(EsException::not_supported(format!(
             "[wait_for_completion=false] on [{api}] is not supported yet: task results are not stored"
         )));
     }
     if let Some(script) = &r.script {
-        // UpdateByQueryScriptApplier: the update_by_query script context
+        // the script applier: the update_by_query / reindex script context
         return Err(EsException::not_supported(format!(
             "a script on [{api}] (running {}) is not supported yet",
             script.describe()
@@ -985,31 +1177,44 @@ fn by_query(node: &Node, req: &RestRequest, kind: Kind) -> Result<Response, EsEx
         )));
     }
     // prepareSearchRequest: no scroll when the first batch holds every
-    // document to delete
-    if !r.has_slice && r.max_docs != MAX_DOCS_ALL_MATCHES && r.max_docs <= r.batch_size && r.abort_on_version_conflict {
+    // document to process
+    if r.pit_keep_alive_ms.is_none()
+        && !r.has_slice
+        && r.max_docs != MAX_DOCS_ALL_MATCHES
+        && r.max_docs <= r.batch_size
+        && r.abort_on_version_conflict
+    {
         r.search.scroll = None;
     }
     let started = Instant::now();
     let mut status = Status { requests_per_second: r.requests_per_second, ..Status::default() };
-    // the task's description (DeleteByQueryRequest.toString) and status
+    // the task's description (the request's toString) and status
     let task = crate::tasks::current();
     let shared = Arc::new(SharedStatus { task: task.clone(), current: Mutex::new((status.clone(), None)) });
     if let Some(task) = &task {
-        let indices = crate::indices_options::split_string_by_comma(r.index.as_deref().unwrap_or(""));
-        task.set_description(if indices.is_empty() {
-            format!("{} [all indices]", kind.name())
-        } else {
-            format!("{} [{}]", kind.name(), indices.join(", "))
-        });
+        task.set_description(description);
         task.set_status(shared.clone());
     }
-    let mut scroll_id = None;
+    // Reindexer.openPitAndExecute: a point in time over the source
+    // indices, pruned by the query
+    let mut pager = match r.pit_keep_alive_ms {
+        Some(keep_alive_ms) => Pager::Pit { id: open_pit(node, search_req, &r, keep_alive_ms)?, keep_alive_ms, total: None, search_after: None },
+        None => Pager::Scroll { id: None },
+    };
     let mut destinations = BTreeSet::new();
-    let result = run_batches(node, &r, &search_req, &mut status, &shared, &mut scroll_id, &mut destinations);
-    // finishHim: the scroll is cleared whatever the outcome
-    if let Some(id) = scroll_id {
-        let body = serde_json::json!({ "scroll_id": [id] }).to_string();
-        let _ = node.clear_scroll(&search_req.item(BTreeMap::new(), body.into_bytes()));
+    let result = run_batches(node, &r, search_req, &mut status, &shared, &mut pager, &mut destinations);
+    // finishHim: the scroll is cleared (the point in time closed) whatever
+    // the outcome
+    match pager {
+        Pager::Scroll { id: Some(id) } => {
+            let body = serde_json::json!({ "scroll_id": [id] }).to_string();
+            let _ = node.clear_scroll(&search_req.item(BTreeMap::new(), body.into_bytes()));
+        }
+        Pager::Pit { id, .. } => {
+            let body = serde_json::json!({ "id": id }).to_string();
+            let _ = node.close_point_in_time(&search_req.item(BTreeMap::new(), body.into_bytes()));
+        }
+        Pager::Scroll { id: None } => {}
     }
     let finish = result?;
     // refreshAndFinish: the indices written to, unless cancelled
@@ -1027,6 +1232,26 @@ fn by_query(node: &Node, req: &RestRequest, kind: Kind) -> Result<Response, EsEx
     Ok(Response::json(http_status, render(kind, started.elapsed().as_millis(), &status, &finish, req.human())))
 }
 
+/// TransportOpenPointInTimeAction over the source indices (their indices
+/// options, no partial results, the query as index filter): the id.
+fn open_pit(node: &Node, search_req: &RestRequest, r: &Request, keep_alive_ms: i64) -> Result<String, EsException> {
+    let mut params = BTreeMap::new();
+    params.insert("index".to_string(), r.index.clone().unwrap_or_default());
+    params.insert("keep_alive".to_string(), format!("{keep_alive_ms}ms"));
+    params.insert("allow_partial_search_results".to_string(), "false".to_string());
+    let body = match &r.index_filter {
+        Some(query) => serde_json::json!({ "index_filter": query }).to_string().into_bytes(),
+        None => Vec::new(),
+    };
+    let response = node.open_point_in_time(&search_req.item(params, body))?;
+    let opened: Value = serde_json::from_str(&response.body)
+        .map_err(|e| EsException::internal(format!("an unreadable open point in time response: {e}")))?;
+    opened["id"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| EsException::internal("an open point in time response without an id"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1039,6 +1264,39 @@ mod tests {
             render(Kind::DeleteByQuery, 5, &status, &finish, false),
             r#"{"took":5,"timed_out":false,"total":3,"deleted":2,"batches":1,"version_conflicts":1,"noops":0,"retries":{"bulk":0,"search":0},"throttled_millis":0,"requests_per_second":-1.0,"throttled_until_millis":0,"failures":[]}"#
         );
+    }
+
+    #[test]
+    fn reindex_writes_follow_the_destination() {
+        use es_index::version_type::VersionType;
+        let hit = Hit {
+            index: "src".into(),
+            id: "1".into(),
+            routing: Some("r".into()),
+            seq_no: 4,
+            primary_term: 1,
+            version: 7,
+            sort: None,
+            source: None,
+        };
+        let dest = |routing: Option<&str>, version_type| Dest {
+            index: "dst".into(),
+            routing: routing.map(str::to_string),
+            create: false,
+            pipeline: None,
+            version_type,
+            require_alias: false,
+            drop_id: false,
+        };
+        let item = reindex_item(&dest(None, VersionType::Internal), &hit, b"{}".to_vec());
+        assert_eq!((item.index.as_str(), item.id.as_deref(), item.routing.as_deref()), ("dst", Some("1"), Some("r")));
+        assert_eq!(item.version, es_index::version_type::MATCH_ANY);
+        assert_eq!(item.if_seq_no, es_codec::translog_ops::UNASSIGNED_SEQ_NO);
+        assert_eq!(reindex_item(&dest(Some("keep"), VersionType::Internal), &hit, Vec::new()).routing.as_deref(), Some("r"));
+        assert_eq!(reindex_item(&dest(Some("discard"), VersionType::Internal), &hit, Vec::new()).routing, None);
+        assert_eq!(reindex_item(&dest(Some("=x"), VersionType::Internal), &hit, Vec::new()).routing.as_deref(), Some("x"));
+        let external = reindex_item(&dest(None, VersionType::External), &hit, Vec::new());
+        assert_eq!((external.version, external.version_type), (7, VersionType::External));
     }
 
     #[test]

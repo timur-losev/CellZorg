@@ -28,6 +28,8 @@
 //     (DEFAULT_REPOSITORY_SETTING)
 //   server/src/main/java/org/elasticsearch/common/settings/Setting.java
 //     (Updater.getValue: a consumer's validator failure wrapped)
+//   modules/reindex/src/main/java/org/elasticsearch/reindex/ReindexSettings.java
+//     (REINDEX_PIT_KEEP_ALIVE_SETTING)
 //   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
 //     env/Environment.java (the static node settings named here)
 //
@@ -98,8 +100,14 @@ pub const ALLOW_EXPENSIVE_QUERIES: &str = "search.allow_expensive_queries";
 /// or made read-only.
 pub const DEFAULT_REPOSITORY: &str = "repositories.default_repository";
 
+/// ReindexSettings.REINDEX_PIT_KEEP_ALIVE_SETTING (time, at least 1ms,
+/// default 15m, Dynamic, NodeScope): the keep alive of the point in time a
+/// reindex reads.
+pub const REINDEX_PIT_KEEP_ALIVE: &str = "cluster.reindex.pit.keep_alive";
+const REINDEX_PIT_KEEP_ALIVE_DEFAULT_MS: i64 = 15 * 60_000;
+
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 14] = [
+const MODELLED: [&str; 15] = [
     MAX_SYNONYM_RULES,
     MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
@@ -114,6 +122,7 @@ const MODELLED: [&str; 14] = [
     crate::ingest::MAX_PIPELINE_SIZE,
     crate::ingest::MAX_TOTAL_METADATA_SIZE,
     DEFAULT_REPOSITORY,
+    REINDEX_PIT_KEEP_ALIVE,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -162,6 +171,17 @@ fn parse_positive_time(text: &str, key: &str) -> Result<i64, EsException> {
     Ok(millis)
 }
 
+/// Setting.timeSetting's parser with a minimum of 1ms.
+fn parse_reindex_pit_keep_alive(text: &str) -> Result<i64, EsException> {
+    let millis = parse_time_value(text, REINDEX_PIT_KEEP_ALIVE)?;
+    if millis < 1 {
+        return Err(EsException::illegal_argument(format!(
+            "failed to parse value [{text}] for setting [{REINDEX_PIT_KEEP_ALIVE}], must be >= [1ms]"
+        )));
+    }
+    Ok(millis)
+}
+
 /// Setting.get over a modelled setting's text (Setting.validateWithoutDependencies).
 pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
     match key {
@@ -173,6 +193,7 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         }
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
+        REINDEX_PIT_KEEP_ALIVE => parse_reindex_pit_keep_alive(text).map(|_| ()),
         MAX_OPEN_SCROLL_CONTEXT => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
         crate::ingest::MAX_PIPELINES => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
         // Setting.byteSizeSetting: ByteSizeValue.parseBytesSizeValue
@@ -273,6 +294,13 @@ impl ClusterSettings {
     /// search.max_keep_alive in milliseconds
     pub fn max_keep_alive_ms(&self) -> i64 {
         parse_positive_time(&self.keep_alive_text(MAX_KEEPALIVE), MAX_KEEPALIVE).unwrap_or(24 * 3_600_000)
+    }
+
+    /// cluster.reindex.pit.keep_alive in milliseconds
+    pub fn reindex_pit_keep_alive_ms(&self) -> i64 {
+        self.get(REINDEX_PIT_KEEP_ALIVE)
+            .and_then(|t| parse_reindex_pit_keep_alive(&t).ok())
+            .unwrap_or(REINDEX_PIT_KEEP_ALIVE_DEFAULT_MS)
     }
 
     /// repositories.default_repository (empty when unset)

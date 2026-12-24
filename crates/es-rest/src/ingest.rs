@@ -593,7 +593,7 @@ fn read_optional_string(
 
 /// Object.toString of a value XContentParser.map() reads (maps print in
 /// HashMap order).
-fn java_to_string(n: &JNode) -> String {
+pub(crate) fn java_to_string(n: &JNode) -> String {
     match &n.val {
         JVal::Null => "null".into(),
         JVal::Bool(b) => b.to_string(),
