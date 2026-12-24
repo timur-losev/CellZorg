@@ -30,6 +30,7 @@
 // (DIVERGENCES D-0001).
 
 use crate::document::DocError;
+use crate::geo_polygon_decomposer::decompose_polygon;
 use crate::java_fmt::java_double;
 use crate::json::{JVal, Node};
 
@@ -780,10 +781,10 @@ fn polygon_needs_decomposing(polygon: &Polygon) -> bool {
     rng > DATELINE && rng != 2.0 * DATELINE
 }
 
-/// GeometryNormalizer.apply: points and circles normalized, lines split at
-/// the dateline, collections flattened by one level. Polygons go through
-/// GeoPolygonDecomposer, which is not ported: a geometry that holds one is
-/// refused here (an `unsupported` failure for the caller to report).
+/// GeometryNormalizer.apply with Orientation.CCW (the orientation
+/// LuceneGeometriesUtils normalizes with): points and circles normalized,
+/// lines and polygons split at the dateline, collections flattened by one
+/// level.
 pub fn normalize(g: &Geometry) -> Result<Geometry, NormalizeError> {
     Ok(match g {
         Geometry::Circle(None) => Geometry::Collection(Vec::new()),
@@ -832,10 +833,18 @@ pub fn normalize(g: &Geometry) -> Result<Geometry, NormalizeError> {
                     .collect(),
             ),
         },
-        // decomposePolygon adds nothing for an empty polygon
-        Geometry::Polygon(p) if p.is_empty() => Geometry::Polygon(Polygon::empty()),
-        Geometry::MultiPolygon(v) if v.iter().all(Polygon::is_empty) => Geometry::MultiPolygon(Vec::new()),
-        Geometry::MultiPolygon(_) | Geometry::Polygon(_) => return Err(NormalizeError::Polygon),
+        Geometry::MultiPolygon(v) => {
+            let mut polygons = Vec::new();
+            for p in v {
+                decompose_polygon(p, true, &mut polygons).map_err(NormalizeError::Invalid)?;
+            }
+            polygons_geometry(polygons, Geometry::MultiPolygon(Vec::new()))
+        }
+        Geometry::Polygon(p) => {
+            let mut polygons = Vec::new();
+            decompose_polygon(p, true, &mut polygons).map_err(NormalizeError::Invalid)?;
+            polygons_geometry(polygons, Geometry::Polygon(Polygon::empty()))
+        }
         Geometry::Point(None) => {
             // new Point(normalized x, y) of Point.EMPTY's coordinates
             let (x, y) = normalize_lon_lat(0.0, 0.0);
@@ -854,8 +863,16 @@ pub fn normalize(g: &Geometry) -> Result<Geometry, NormalizeError> {
 pub enum NormalizeError {
     /// a geometry its classes refuse
     Invalid(DocError),
-    /// a polygon, whose decomposition at the dateline is not ported
-    Polygon,
+}
+
+/// The decomposed polygons as one geometry: `empty` for none, the one
+/// polygon, or a MultiPolygon.
+fn polygons_geometry(mut polygons: Vec<Polygon>, empty: Geometry) -> Geometry {
+    match polygons.len() {
+        0 => empty,
+        1 => Geometry::Polygon(polygons.pop().expect("one polygon")),
+        _ => Geometry::MultiPolygon(polygons),
+    }
 }
 
 /// The decomposed lines as one geometry: none, one line, or a MultiLine.

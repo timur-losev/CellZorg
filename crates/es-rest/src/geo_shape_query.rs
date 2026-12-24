@@ -376,11 +376,7 @@ fn to_query(field_name: &str, relation: ShapeRelation, shape: &Geometry, ignore_
     let geometries = match to_lat_lon_geometries(shape, relation == ShapeRelation::Within) {
         Ok(g) => g,
         Err(Converted::Refused(m)) => return Err(creating(m)),
-        Err(Converted::Polygon) => {
-            return Err(crate::dsl::unsupported(format!(
-                "a [{NAME}] query whose shape holds a polygon that needs normalizing (coordinates out of range, or wider than 180 degrees) is not supported yet"
-            )))
-        }
+        Err(Converted::Failed(e)) => return Err(exception(e)),
     };
     if geometries.is_empty() {
         return Ok(Query::ConstantScore(Box::new(Query::MatchNone)));
@@ -419,8 +415,9 @@ enum Converted {
     /// an IllegalArgumentException's message (reported in a
     /// QueryShardException naming the field)
     Refused(String),
-    /// a polygon that GeometryNormalizer would decompose
-    Polygon,
+    /// a failure of another type than IllegalArgumentException, which
+    /// escapes the QueryShardException (a decomposer's null pointer)
+    Failed(EsException),
 }
 
 /// LuceneGeometriesUtils.toLatLonGeometry(geometry, true, checker):
@@ -433,9 +430,12 @@ fn to_lat_lon_geometries(geometry: &Geometry, within: bool) -> Result<Vec<LatLon
     let refused = |e: es_data::document::DocError| Converted::Refused(e.reason);
     let normalized;
     let geometry = if es_data::geometry::needs_normalize(geometry).map_err(refused)? {
-        normalized = es_data::geometry::normalize(geometry).map_err(|e| match e {
-            NormalizeError::Invalid(e) => Converted::Refused(e.reason),
-            NormalizeError::Polygon => Converted::Polygon,
+        normalized = es_data::geometry::normalize(geometry).map_err(|NormalizeError::Invalid(e)| {
+            if e.error_type == "illegal_argument_exception" {
+                Converted::Refused(e.reason)
+            } else {
+                Converted::Failed(EsException::from(e))
+            }
         })?;
         &normalized
     } else {
