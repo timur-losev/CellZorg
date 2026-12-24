@@ -378,6 +378,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-24 | `POST /{index}/_delete_by_query`, task descriptions and status in the tasks API (7c0bb68) | 2477 (95.5%): no regressions, no new passes (the delete_by_query suites belong to modules/reindex, outside this count; run locally they pass 25 of 36) |
 | 2026-12-24 | `POST /{index}/_update_by_query` without scripts, Script.parse(Object) errors (9bea192) | 2477 (95.5%): no regressions, no new passes (the update_by_query suites belong to modules/reindex; run locally they pass 28 of 58, the rest needing scripts, slices or rethrottling) |
 | 2026-12-24 | `POST /_reindex` over a point in time, from local sources (29bc78f) | 2477 (95.5%): no regressions, no new passes (the reindex suites belong to modules/reindex; run locally they pass 57 of 108, the rest needing scripts, slices, rethrottling, stored task results or remote sources) |
+| 2026-12-24 | scripts in `_update_by_query` and `_reindex`: the `ctx` map and its checked metadata (38879dc) | 2477 (95.5%): no regressions, no new passes (run locally, the update_by_query suites now pass 43 of 58 and the reindex suites 70 of 108; the rest need slices, rethrottling, stored task results, stored scripts or remote sources) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
