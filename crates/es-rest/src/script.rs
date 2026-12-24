@@ -60,14 +60,6 @@ impl Script {
             json_map_string(&self.params)
         )
     }
-
-    /// The script as a refusal names it.
-    pub(crate) fn describe(&self) -> String {
-        match self.script_type {
-            ScriptType::Inline => format!("an inline [{}] script", self.lang.as_deref().unwrap_or(DEFAULT_SCRIPT_LANG)),
-            ScriptType::Stored => format!("the stored script [{}]", self.id_or_code),
-        }
-    }
 }
 
 /// Script.PARSER's field names (ScriptType.INLINE and STORED with their

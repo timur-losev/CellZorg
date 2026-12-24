@@ -23,9 +23,10 @@
 // The update API: POST /{index}/_update/{id}. A partial document merges
 // into the stored source (XContentHelper.update), which is written back
 // with the seq_no / primary term it was read at; a missing document is
-// created from `upsert` or, with doc_as_upsert, from `doc`. Scripts are
-// parsed (Script.parse) but never run: a scripted update or scripted
-// upsert is an explicit feature_not_supported error.
+// created from `upsert` or, with doc_as_upsert, from `doc`. A script runs
+// over the document's ctx map (write_script.rs's update context): its op
+// indexes the source it leaves, deletes the document or does nothing; a
+// scripted upsert runs over the upsert document and creates it or not.
 //
 // The merge works on maps as Java holds them: the stored source parsed
 // ordered (LinkedHashMap), the partial document unordered (HashMap, which
@@ -482,10 +483,35 @@ enum Failure {
 
 /// UpdateHelper.prepare's outcome.
 pub(crate) enum Prepared {
-    /// NOOP: the document as read, and the get result
+    /// NOOP: the document as read (an unassigned sequence number for a
+    /// scripted upsert that did nothing), and the get result
     Noop { version: i64, seq_no: i64, primary_term: i64, get: Option<String> },
-    /// CREATED (an upsert) or UPDATED (a merge): the index request to run
+    /// CREATED (an upsert) or UPDATED (a merge or a script): the index
+    /// request to run
     Index(WriteItem),
+    /// DELETED (a script's `delete` op): the delete request to run, and
+    /// the source the script left (the get result reads it)
+    Delete { item: WriteItem, source: Vec<u8> },
+}
+
+/// UpdateHelper.executeScript: a failure of the script (its compile
+/// included) is wrapped as the update's; one of its context (the ctx map
+/// built) is not, nor is what this node refuses.
+fn script_failure(e: crate::write_script::Ran) -> EsException {
+    match e {
+        crate::write_script::Ran::Before(e) | crate::write_script::Ran::Write(e) => e,
+        crate::write_script::Ran::Script(e) if e.error_type == "feature_not_supported" => e,
+        crate::write_script::Ran::Script(e) => {
+            let mut out = EsException::illegal_argument("failed to execute script");
+            out.caused_by = Some(Box::new(e));
+            out
+        }
+    }
+}
+
+/// scriptService.compile(script, UpdateScript.CONTEXT)
+fn compile_update_script(flavor: crate::write_script::Flavor, script: &crate::script::Script) -> Result<crate::write_script::Applier, EsException> {
+    crate::write_script::Applier::compile(flavor, script).map_err(|e| script_failure(crate::write_script::Ran::Script(e)))
 }
 
 /// UpdateHelper.prepare over the document as ShardGetService.getForUpdate
@@ -520,7 +546,22 @@ pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared,
             return Err(shard_error(EsException::new("document_missing_exception", format!("[{}]: document missing", r.id), 404)));
         }
         if let Some(script) = r.script.as_ref().filter(|_| r.scripted_upsert) {
-            return Err(EsException::not_supported(format!("a scripted upsert (running {}) is not supported yet", script.describe())));
+            // executeScriptedUpsert over the upsert document
+            let upsert = r.upsert.as_ref().ok_or_else(|| shard_error(EsException::new("document_missing_exception", format!("[{}]: document missing", r.id), 404)))?;
+            let applier = compile_update_script(crate::write_script::Flavor::Upsert, script)?;
+            let (create, source) = applier.upsert(svc.name(), &r.id, upsert).map_err(script_failure)?;
+            if !create {
+                // NONE: the missing document's get result, unread
+                return Ok(Prepared::Noop { version: -1, seq_no: UNASSIGNED_SEQ_NO, primary_term: 0, get: Some(r#"{"found":false}"#.to_string()) });
+            }
+            // a new index request of the script's source: the upsert's
+            // version and version type are not carried over
+            let mut item = WriteItem::new(r.index.clone());
+            item.id = Some(r.id.clone());
+            item.routing = r.routing.clone();
+            item.create = true;
+            item.source = source;
+            return Ok(Prepared::Index(item));
         }
         let (source, version) = match (&r.doc, &r.upsert) {
             (Some((doc, _)), _) if r.doc_as_upsert => (doc.clone(), r.doc_version),
@@ -542,10 +583,7 @@ pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared,
     g.source = crate::synthetic_vectors::source_for_update(&svc.mapping(), &g.source, &g.vectors)?;
     let (Some((_, changes)), None) = (&r.doc, &r.script) else {
         let script = r.script.as_ref().expect("validated: a script or a doc");
-        return Err(EsException::not_supported(format!(
-            "updating a document with a script (running {}) is not supported yet",
-            script.describe()
-        )));
+        return prepare_update_script(r, svc, &g, script);
     };
     // prepareUpdateIndexRequest
     if !detected_as_json(&g.source) {
@@ -574,6 +612,41 @@ pub(crate) fn prepare(r: &UpdateRequest, svc: &IndexService) -> Result<Prepared,
     item.if_primary_term = g.primary_term;
     item.source = merged_bytes;
     Ok(Prepared::Index(item))
+}
+
+/// UpdateHelper.prepareUpdateScriptRequest: the script run over the
+/// document as read; its op indexes the source it leaves, deletes the
+/// document, or does nothing (any other op).
+fn prepare_update_script(r: &UpdateRequest, svc: &IndexService, g: &es_index::engine::GetResult, script: &crate::script::Script) -> Result<Prepared, EsException> {
+    use crate::write_script::UpdateOp;
+    if !detected_as_json(&g.source) {
+        return Err(EsException::not_supported("running an update script on a _source that is not JSON is not supported yet"));
+    }
+    // calculateRouting: the stored routing, else the request's as resolved
+    let routing = g.routing.clone().or(r.routing.clone());
+    let applier = compile_update_script(crate::write_script::Flavor::Update, script)?;
+    let doc = crate::write_script::UpdateDoc { index: svc.name(), id: &r.id, version: g.version, routing: routing.as_deref() };
+    let (op, source) = applier.update(&doc, &g.source).map_err(script_failure)?;
+    let mut item = WriteItem::new(r.index.clone());
+    item.id = Some(r.id.clone());
+    item.routing = routing;
+    item.if_seq_no = g.seq_no;
+    item.if_primary_term = g.primary_term;
+    Ok(match op {
+        UpdateOp::Index => {
+            item.source = source;
+            Prepared::Index(item)
+        }
+        UpdateOp::Delete => {
+            item.delete = true;
+            Prepared::Delete { item, source }
+        }
+        UpdateOp::Noop => {
+            // the get result: the source as read, or the script's filtered
+            let get = get_result(r, g.seq_no, g.primary_term, &g.source, &source)?;
+            Prepared::Noop { version: g.version, seq_no: g.seq_no, primary_term: g.primary_term, get }
+        }
+    })
 }
 
 impl UpdateRequest {
@@ -606,7 +679,8 @@ fn shard_operation(
         Prepared::Noop { version, seq_no, primary_term, get } => {
             let shard = svc.id_shard(&r.id, r.routing.as_deref()).map_err(Failure::Get)?;
             svc.shard_metrics(shard).map_err(Failure::Get)?.noop_update();
-            // a noop's UpdateResponse has an empty ShardInfo
+            // a noop's UpdateResponse has an empty ShardInfo (and the
+            // unassigned sequence number of a document that was not there)
             let mut body = format!(
                 r#"{{"_index":{},"_id":{},"_version":{version},"result":"noop","_shards":{{"total":0,"successful":0,"failed":0}},"_seq_no":{seq_no},"_primary_term":{primary_term}"#,
                 string(svc.name()),
@@ -622,7 +696,12 @@ fn shard_operation(
             // the get result reads the source written back as an ordered map
             let source = item.source.clone();
             let outcome = write(node, item, refresh, wait)?;
-            respond(r, outcome, &source)
+            respond(r, outcome, Some(&source), &source)
+        }
+        Prepared::Delete { item, source } => {
+            // the get result of a delete has no source bytes, only the map
+            let outcome = write(node, item, refresh, wait)?;
+            respond(r, outcome, None, &source)
         }
     }
 }
@@ -645,9 +724,9 @@ fn write(node: &Node, item: WriteItem, refresh: RefreshPolicy, wait: &ActiveShar
 /// The UpdateResponse of a write: DocWriteResponse's fields and the get
 /// result over the source written; 201 with a Location header for a
 /// created document.
-fn respond(r: &UpdateRequest, outcome: ItemOutcome, source: &[u8]) -> Result<Response, Failure> {
+fn respond(r: &UpdateRequest, outcome: ItemOutcome, raw: Option<&[u8]>, as_map: &[u8]) -> Result<Response, Failure> {
     let Ok((w, total)) = &outcome.result else { unreachable!("checked by write") };
-    let get = get_result(r, w.seq_no, w.primary_term, source, source).map_err(Failure::Get)?;
+    let get = get_result_of(r, w.seq_no, w.primary_term, raw, as_map).map_err(Failure::Get)?;
     let mut body = format!("{{{}", outcome.response_fields(w, *total));
     if let Some(get) = get {
         body.push_str(&format!(r#","get":{get}"#));
@@ -671,14 +750,18 @@ fn respond(r: &UpdateRequest, outcome: ItemOutcome, source: &[u8]) -> Result<Res
 /// (`raw`); filtered, the map (`as_map`, written in its iteration order)
 /// through SourceFilter.filterMap.
 pub(crate) fn get_result(r: &UpdateRequest, seq_no: i64, primary_term: i64, raw: &[u8], as_map: &[u8]) -> Result<Option<String>, EsException> {
+    get_result_of(r, seq_no, primary_term, Some(raw), as_map)
+}
+
+/// get_result where the source bytes may be missing (a delete's): then
+/// unfiltered, the get result has no `_source`.
+pub(crate) fn get_result_of(r: &UpdateRequest, seq_no: i64, primary_term: i64, raw: Option<&[u8]>, as_map: &[u8]) -> Result<Option<String>, EsException> {
     let Some(fetch) = r.fetch.as_ref().filter(|f| f.fetch) else {
         return Ok(None);
     };
-    let source = if fetch.has_filter() { fetch.filter().filter_map_bytes(as_map)? } else { raw.to_vec() };
-    Ok(Some(format!(
-        r#"{{"_seq_no":{seq_no},"_primary_term":{primary_term},"found":true,"_source":{}}}"#,
-        String::from_utf8_lossy(&source)
-    )))
+    let source = if fetch.has_filter() { Some(fetch.filter().filter_map_bytes(as_map)?) } else { raw.map(<[u8]>::to_vec) };
+    let source = source.map(|s| format!(r#","_source":{}"#, String::from_utf8_lossy(&s))).unwrap_or_default();
+    Ok(Some(format!(r#"{{"_seq_no":{seq_no},"_primary_term":{primary_term},"found":true{source}}}"#)))
 }
 
 // ------------------------------------------------------------- Java maps

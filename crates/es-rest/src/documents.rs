@@ -1081,6 +1081,20 @@ fn execute_update(
                     }
                 }
             }
+            Prepared::Delete { item: translated, source } => {
+                let op = write_op(&translated, UNSET_AUTO_GENERATED_TIMESTAMP);
+                let result = indices.write_ops(svc, shard, std::slice::from_ref(&op))?.pop().expect("one operation");
+                match result {
+                    Err(e) if e.error_type == "version_conflict_engine_exception" && retries < update.retry_on_conflict => {
+                        retries += 1;
+                    }
+                    Err(e) => return Err(e),
+                    Ok(w) => {
+                        let get = crate::update::get_result_of(&update, w.seq_no, w.primary_term, None, &source)?;
+                        return Ok((w, get));
+                    }
+                }
+            }
         }
     }
 }

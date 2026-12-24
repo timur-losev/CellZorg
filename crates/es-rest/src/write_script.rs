@@ -9,17 +9,24 @@
 //   UpdateByQueryMetadata.java, ReindexMetadata.java (the properties
 //     without the slice indexing feature, getVersion, versionChanged,
 //     indexChanged, idChanged, routingChanged),
-//   WriteScript.java, UpdateByQueryScript.java, ReindexScript.java
+//   WriteScript.java, UpdateByQueryScript.java, ReindexScript.java,
+//   UpdateCtxMap.java, UpsertCtxMap.java, UpdateMetadata.java,
+//   UpsertMetadata.java, UpdateScript.java
 // under modules/reindex/src/main/java/org/elasticsearch/reindex/:
 //   AbstractAsyncBulkByPaginatedSearchAction.java (ScriptApplier.apply,
 //     requestFromOp; IndexRequestWrapper.getSource / setSource),
 //   TransportUpdateByQueryAction.java (UpdateByQueryScriptApplier),
 //   Reindexer.java (ReindexScriptApplier.updateRequest)
 // under server/src/main/java/org/elasticsearch/: action/index/IndexSource.java
-//   (sourceAsMap: XContentParser.map, a HashMap of the source)
+//   (sourceAsMap: XContentParser.map, a HashMap of the source),
+//   action/update/UpdateHelper.java (executeScript, executeScriptedUpsert,
+//   prepareUpdateScriptRequest, UpdateOpType.lenientFromString)
+// libs/x-content/src/main/java/org/elasticsearch/xcontent/XContentBuilder.java
+//   (ensureNoSelfReferences)
 // and under modules/lang-painless/src/main/resources/org/elasticsearch/painless/:
 //   org.elasticsearch.script.update_by_query.txt,
-//   org.elasticsearch.script.reindex.txt (the Metadata methods each serves)
+//   org.elasticsearch.script.reindex.txt, org.elasticsearch.script.update.txt
+//   (the Metadata methods each serves)
 //
 // The script of an update by query or a reindex: run on each hit before
 // its write, it reads and changes `ctx`, a map of the hit's source (under
@@ -58,6 +65,10 @@ use crate::documents::WriteItem;
 pub(crate) enum Flavor {
     UpdateByQuery,
     Reindex,
+    /// UpdateScript over an UpdateCtxMap (the update API on a document)
+    Update,
+    /// UpdateScript over an UpsertCtxMap (a scripted upsert)
+    Upsert,
 }
 
 impl Flavor {
@@ -65,6 +76,7 @@ impl Flavor {
         match self {
             Flavor::UpdateByQuery => "_update_by_query",
             Flavor::Reindex => "_reindex",
+            Flavor::Update | Flavor::Upsert => "_update",
         }
     }
 
@@ -72,6 +84,16 @@ impl Flavor {
         match self {
             Flavor::UpdateByQuery => "org.elasticsearch.script.UpdateByQueryMetadata",
             Flavor::Reindex => "org.elasticsearch.script.ReindexMetadata",
+            Flavor::Update => "org.elasticsearch.script.UpdateMetadata",
+            Flavor::Upsert => "org.elasticsearch.script.UpsertMetadata",
+        }
+    }
+
+    fn ctx_class(self) -> &'static str {
+        match self {
+            Flavor::UpdateByQuery | Flavor::Reindex => "org.elasticsearch.script.CtxMap",
+            Flavor::Update => "org.elasticsearch.script.UpdateCtxMap",
+            Flavor::Upsert => "org.elasticsearch.script.UpsertCtxMap",
         }
     }
 }
@@ -82,6 +104,7 @@ const VERSION: &str = "_version";
 const ROUTING: &str = "_routing";
 const OP: &str = "op";
 const NOW: &str = "_now";
+const TYPE: &str = "_type";
 const SOURCE: &str = "_source";
 /// the ops a write script may set, sorted (stringSetValidator's message)
 const OPS: [&str; 3] = ["delete", "index", "noop"];
@@ -109,13 +132,20 @@ const fn prop(kind: Kind, nullable: bool, writable: bool) -> Property {
     Property { kind, nullable, writable, ops: false }
 }
 
-/// UpdateByQueryMetadata.PROPERTIES and ReindexMetadata.PROPERTIES (the
-/// slice indexing feature off): None for a key that is no metadata
+/// UpdateByQueryMetadata.PROPERTIES, ReindexMetadata.PROPERTIES (the
+/// slice indexing feature off), UpdateMetadata.PROPERTIES and
+/// UpsertMetadata.PROPERTIES: None for a key that is no metadata
 fn property(flavor: Flavor, key: &str) -> Option<Property> {
     use Kind::*;
     Some(match (flavor, key) {
+        // the update contexts validate op in setOp only (UpdateMetadata's
+        // leniency)
+        (Flavor::Update | Flavor::Upsert, OP) => prop(String, true, true),
         (_, OP) => Property { kind: String, nullable: false, writable: true, ops: true },
         (_, NOW) => prop(Long, false, false),
+        (Flavor::Update, INDEX | ID | ROUTING | TYPE) => prop(String, true, false),
+        (Flavor::Update, VERSION) => prop(Long, false, false),
+        (Flavor::Upsert, INDEX | ID) => prop(String, false, false),
         (Flavor::UpdateByQuery, INDEX) => prop(String, false, false),
         (Flavor::UpdateByQuery, ID) => prop(String, false, false),
         (Flavor::UpdateByQuery, VERSION) => prop(Long, false, false),
@@ -274,7 +304,7 @@ impl Metadata {
             let c = with_frames(c, &["Metadata.put(Metadata.java:218)"]);
             return Err(match self.flavor {
                 Flavor::Reindex => with_frames(c, &["ReindexMetadata.put(ReindexMetadata.java:108)"]),
-                Flavor::UpdateByQuery => c,
+                _ => c,
             });
         }
         Ok(match self.map.iter_mut().find(|(k, _)| k == key) {
@@ -295,7 +325,7 @@ impl Metadata {
             let c = with_frames(c, &["Metadata.remove(Metadata.java:255)"]);
             return Err(match self.flavor {
                 Flavor::Reindex => with_frames(c, &["ReindexMetadata.remove(ReindexMetadata.java:119)"]),
-                Flavor::UpdateByQuery => c,
+                _ => c,
             });
         }
         Ok(match self.map.iter().position(|(k, _)| k == key) {
@@ -502,6 +532,50 @@ impl CtxMap {
         })
     }
 
+    /// The Metadata methods of the update context's whitelist, as
+    /// UpdateMetadata and UpsertMetadata serve them
+    fn update_metadata_call(&self, flavor: Flavor, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        let upsert = flavor == Flavor::Upsert;
+        let string = |key: &str| Ok(self.metadata.borrow().get_string(key).map(|s| PValue::str(&s)).unwrap_or(PValue::Null));
+        let unavailable = |what: &str, line: u32| {
+            let c = Cause::new("unsupported_operation_exception", format!("{what} is unavailable for insert"));
+            let method = if what == "routing" { "getRouting" } else { "getVersion" };
+            Err(with_frames(c, &[&format!("UpsertMetadata.{method}(UpsertMetadata.java:{line})")]))
+        };
+        Some(match (name, args.len()) {
+            ("getIndex", 0) => string(INDEX),
+            ("getId", 0) => string(ID),
+            ("getRouting", 0) if upsert => unavailable("routing", 44),
+            ("getRouting", 0) => string(ROUTING),
+            ("getVersion", 0) if upsert => unavailable("version", 49),
+            ("getVersion", 0) => match self.metadata.borrow().get_number(VERSION) {
+                Ok(v) => Ok(PValue::Long(v.unwrap_or(0))),
+                Err(e) => Err(e),
+            },
+            ("getOp", 0) => Ok(PValue::str(&update_op(flavor, &self.metadata.borrow()))),
+            ("setOp", 1) => {
+                // UpdateMetadata.setOp: validated here, for the map is lenient
+                let valid: &[&str] = if upsert { &["create", "noop"] } else { &["delete", "index", "noop"] };
+                match &args[0] {
+                    PValue::Str(s) if &**s == "none" => Err(with_frames(
+                        illegal("'none' is not allowed, use 'noop' instead"),
+                        &["UpdateMetadata.setOp(UpdateMetadata.java:90)"],
+                    )),
+                    PValue::Str(s) if valid.contains(&&**s) => {
+                        let put = self.metadata.borrow_mut().put(OP, args[0].clone());
+                        through(put, &["Metadata.setOp(Metadata.java:164)", "UpdateMetadata.setOp(UpdateMetadata.java:96)"]).map(|_| PValue::Null)
+                    }
+                    other => Err(with_frames(
+                        illegal(format!("op must be one of [{}], not [{}]", valid.join(", "), other.to_java_string())),
+                        &["UpdateMetadata.setOp(UpdateMetadata.java:93)"],
+                    )),
+                }
+            }
+            ("getNow", 0) => Err(not_supported("metadata().getNow() (a ZonedDateTime) in an update script")),
+            _ => return None,
+        })
+    }
+
     /// A Metadata setter: put, through the setter's frame
     fn set(&self, key: &str, value: PValue, frame: &str) -> Result<PValue, Cause> {
         let put = self.metadata.borrow_mut().put(key, value);
@@ -510,7 +584,11 @@ impl CtxMap {
 
     /// The Metadata methods the context's whitelist serves
     fn metadata_call(&self, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
-        let reindex = self.metadata.borrow().flavor == Flavor::Reindex;
+        let flavor = self.metadata.borrow().flavor;
+        if matches!(flavor, Flavor::Update | Flavor::Upsert) {
+            return self.update_metadata_call(flavor, name, args);
+        }
+        let reindex = flavor == Flavor::Reindex;
         let string = |key: &str| Ok(self.metadata.borrow().get_string(key).map(|s| PValue::str(&s)).unwrap_or(PValue::Null));
         Some(match (name, args.len()) {
             ("getIndex", 0) => string(INDEX),
@@ -615,29 +693,14 @@ impl Applier {
         Ok(Applier { flavor, script: compiled, params })
     }
 
-    /// ScriptApplier.apply on the write built for a hit: the script run
-    /// over its source and metadata, the write changed as the metadata
-    /// says; None when the script made it a noop.
-    pub(crate) fn apply(&self, hit: &HitMeta, mut item: WriteItem) -> Result<Option<WriteItem>, EsException> {
-        let source = source_as_map(&item.source)?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        // UpdateByQueryMetadata / ReindexMetadata.metadataMap
-        let routing = hit.routing.map(PValue::str).unwrap_or(PValue::Null);
-        let map = vec![
-            (INDEX.to_string(), PValue::str(hit.index)),
-            (ID.to_string(), PValue::str(hit.id)),
-            (VERSION.to_string(), PValue::Long(hit.version)),
-            (ROUTING.to_string(), routing),
-            (OP.to_string(), PValue::str("index")),
-            (NOW.to_string(), PValue::Long(now)),
-        ];
+    /// The script run over a ctx map of the source and this metadata
+    /// (validated first, as Metadata's constructor does): the metadata
+    /// and the source it leaves. `linked`: the maps of an ordered source.
+    fn run(&self, map: Vec<(String, PValue)>, source: PValue) -> Result<(Metadata, PValue), Ran> {
         // Metadata.validateMetadata: each property's initial value
         for (key, value) in &map {
             if let Some(p) = property(self.flavor, key) {
-                check(p, MapOp::Init, key, value).map_err(|c| crate::script_score::cause_exception(&c))?;
+                check(p, MapOp::Init, key, value).map_err(|c| Ran::Before(crate::script_score::cause_exception(&c)))?;
             }
         }
         // CtxMap: no metadata key may stand in the source
@@ -653,19 +716,38 @@ impl Applier {
             if !bad.is_empty() {
                 bad.sort();
                 let listed: Vec<String> = bad.iter().map(|(k, v)| format!("{k}:{v}")).collect();
-                return Err(EsException::illegal_argument(format!("unexpected metadata [{}] in source", listed.join(", "))));
+                return Err(Ran::Before(EsException::illegal_argument(format!("unexpected metadata [{}] in source", listed.join(", ")))));
             }
         }
         let ctx = CtxMap { metadata: RefCell::new(Metadata { flavor: self.flavor, map }), source: RefCell::new(source) };
-        let ctx_value = PValue::Host(Rc::new(Handle { handle: CTX_HANDLE, class: "org.elasticsearch.script.CtxMap" }));
+        let ctx_value = PValue::Host(Rc::new(Handle { handle: CTX_HANDLE, class: self.flavor.ctx_class() }));
         self.script
             .execute(&[self.params.clone(), ctx_value], &ctx)
-            .map_err(crate::script_score::script_exception)?;
+            .map_err(|e| Ran::Script(crate::script_score::script_exception(e)))?;
+        Ok((ctx.metadata.into_inner(), ctx.source.into_inner()))
+    }
+
+    /// ScriptApplier.apply on the write built for a hit: the script run
+    /// over its source and metadata, the write changed as the metadata
+    /// says; None when the script made it a noop.
+    pub(crate) fn apply(&self, hit: &HitMeta, mut item: WriteItem) -> Result<Option<WriteItem>, EsException> {
+        let (source, _) = source_as_map(&item.source, false)?;
+        // UpdateByQueryMetadata / ReindexMetadata.metadataMap
+        let routing = hit.routing.map(PValue::str).unwrap_or(PValue::Null);
+        let map = vec![
+            (INDEX.to_string(), PValue::str(hit.index)),
+            (ID.to_string(), PValue::str(hit.id)),
+            (VERSION.to_string(), PValue::Long(hit.version)),
+            (ROUTING.to_string(), routing),
+            (OP.to_string(), PValue::str("index")),
+            (NOW.to_string(), PValue::Long(now_millis())),
+        ];
+        let (metadata, source) = self.run(map, source).map_err(Ran::into_exception)?;
         // request.setSource(ctxMap.getSource())
+        ensure_no_self_references(&source, &metadata)?;
         let mut out = String::new();
-        write_value(&ctx.source.borrow(), &mut out).map_err(EsException::illegal_argument)?;
+        write_value(&source, &[], &mut out).map_err(EsException::illegal_argument)?;
         item.source = out.into_bytes();
-        let metadata = ctx.metadata.into_inner();
         if self.flavor == Flavor::Reindex {
             update_reindex_request(hit, &metadata, &mut item).map_err(|c| crate::script_score::cause_exception(&c))?;
         }
@@ -686,6 +768,109 @@ impl Applier {
             other => Err(EsException::illegal_argument(format!("Unsupported operation type change from [index] to [{other}]"))),
         }
     }
+
+    /// UpdateHelper.prepareUpdateScriptRequest's script: run over an
+    /// UpdateCtxMap of the stored source (an ordered map) and the
+    /// document's metadata; the operation it leaves and the source
+    /// written back in its maps' iteration order.
+    pub(crate) fn update(&self, doc: &UpdateDoc, stored: &[u8]) -> Result<(UpdateOp, Vec<u8>), Ran> {
+        let (source, linked) = source_as_map(stored, true).map_err(Ran::Before)?;
+        let string_or_null = |s: Option<&str>| s.map(PValue::str).unwrap_or(PValue::Null);
+        // UpdateMetadata.metadataMap
+        let map = vec![
+            (INDEX.to_string(), PValue::str(doc.index)),
+            (ID.to_string(), PValue::str(doc.id)),
+            (VERSION.to_string(), PValue::Long(doc.version)),
+            (ROUTING.to_string(), string_or_null(doc.routing)),
+            (TYPE.to_string(), PValue::str("_doc")),
+            (OP.to_string(), PValue::str("index")),
+            (NOW.to_string(), PValue::Long(now_millis())),
+        ];
+        let (metadata, source) = self.run(map, source)?;
+        // indexRequest.source(updatedSourceAsMap): after executeScript
+        ensure_no_self_references(&source, &metadata).map_err(Ran::Write)?;
+        let mut out = String::new();
+        write_value(&source, &linked, &mut out).map_err(|e| Ran::Write(EsException::illegal_argument(e)))?;
+        // UpdateOpType.lenientFromString(UpdateMetadata.getOp())
+        let op = match update_op(self.flavor, &metadata).as_str() {
+            "index" => UpdateOp::Index,
+            "delete" => UpdateOp::Delete,
+            _ => UpdateOp::Noop,
+        };
+        Ok((op, out.into_bytes()))
+    }
+
+    /// UpdateHelper.executeScriptedUpsert: the script run over an
+    /// UpsertCtxMap of the upsert document (an unordered map); whether it
+    /// creates the document (op create, else none: nothing done), and the
+    /// source it leaves.
+    pub(crate) fn upsert(&self, index: &str, id: &str, upsert: &[u8]) -> Result<(bool, Vec<u8>), Ran> {
+        let (source, _) = source_as_map(upsert, false).map_err(Ran::Before)?;
+        // UpsertMetadata.metadataMap
+        let map = vec![
+            (INDEX.to_string(), PValue::str(index)),
+            (ID.to_string(), PValue::str(id)),
+            (OP.to_string(), PValue::str("create")),
+            (NOW.to_string(), PValue::Long(now_millis())),
+        ];
+        let (metadata, source) = self.run(map, source)?;
+        ensure_no_self_references(&source, &metadata).map_err(Ran::Write)?;
+        let mut out = String::new();
+        write_value(&source, &[], &mut out).map_err(|e| Ran::Write(EsException::illegal_argument(e)))?;
+        Ok((update_op(self.flavor, &metadata) == "create", out.into_bytes()))
+    }
+}
+
+/// How a script run failed: before the script ran (building its ctx map),
+/// in it (UpdateHelper.executeScript wraps only these), or after it, in
+/// writing the source it left.
+pub(crate) enum Ran {
+    Before(EsException),
+    Script(EsException),
+    Write(EsException),
+}
+
+impl Ran {
+    pub(crate) fn into_exception(self) -> EsException {
+        match self {
+            Ran::Before(e) | Ran::Script(e) | Ran::Write(e) => e,
+        }
+    }
+}
+
+/// The operation an update script leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpdateOp {
+    Index,
+    Delete,
+    Noop,
+}
+
+/// The document an update script runs on.
+pub(crate) struct UpdateDoc<'a> {
+    pub(crate) index: &'a str,
+    pub(crate) id: &'a str,
+    pub(crate) version: i64,
+    pub(crate) routing: Option<&'a str>,
+}
+
+/// UpdateMetadata.getOp: an op the context does not take (or none, or
+/// the legacy `none`) reads as noop
+fn update_op(flavor: Flavor, metadata: &Metadata) -> String {
+    let valid: &[&str] = match flavor {
+        Flavor::Upsert => &["create", "noop"],
+        Flavor::Update => &["delete", "index", "noop"],
+        _ => return metadata.get_string(OP).unwrap_or_default(),
+    };
+    match metadata.get_string(OP) {
+        Some(op) if valid.contains(&op.as_str()) => op,
+        _ => "noop".to_string(),
+    }
+}
+
+/// ThreadPool.absoluteTimeInMillis
+fn now_millis() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// ReindexScriptApplier.updateRequest: what the script changed of the
@@ -719,15 +904,22 @@ fn update_reindex_request(hit: &HitMeta, metadata: &Metadata, item: &mut WriteIt
     Ok(())
 }
 
-/// IndexSource.sourceAsMap: the source read as XContentParser.map reads
-/// it (objects as HashMaps, later keys replacing earlier ones; whole
-/// numbers as Integer or Long, others as Double).
-fn source_as_map(source: &[u8]) -> Result<PValue, EsException> {
+/// The maps of an ordered source (LinkedHashMaps, which iterate in
+/// insertion order), by identity; every other map is a HashMap.
+type Linked = Vec<Rc<RefCell<painless::value::JMap>>>;
+
+/// IndexSource.sourceAsMap / XContentHelper.convertToMap: the source read
+/// as XContentParser.map (objects as HashMaps) or mapOrdered (as
+/// LinkedHashMaps, returned in `Linked`) reads it: later keys replacing
+/// earlier ones, whole numbers as Integer or Long, others as Double.
+fn source_as_map(source: &[u8], ordered: bool) -> Result<(PValue, Linked), EsException> {
     let root = es_data::json::parse(source).map_err(|e| EsException::internal(format!("an unreadable source: {e:?}")))?;
-    from_json(&root.val)
+    let mut linked = Vec::new();
+    let value = from_json(&root.val, ordered.then_some(&mut linked))?;
+    Ok((value, linked))
 }
 
-fn from_json(v: &JVal) -> Result<PValue, EsException> {
+fn from_json(v: &JVal, mut linked: Option<&mut Linked>) -> Result<PValue, EsException> {
     Ok(match v {
         JVal::Null => PValue::Null,
         JVal::Bool(b) => PValue::Bool(*b),
@@ -744,17 +936,27 @@ fn from_json(v: &JVal) -> Result<PValue, EsException> {
         },
         JVal::Num { raw, .. } => PValue::Double(raw.parse::<f64>().unwrap_or(0.0)),
         JVal::Str(s) => PValue::str(s),
-        JVal::Arr(items) => PValue::list(items.iter().map(|n| from_json(&n.val)).collect::<Result<_, _>>()?),
+        JVal::Arr(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for n in items {
+                out.push(from_json(&n.val, linked.as_deref_mut())?);
+            }
+            PValue::list(out)
+        }
         JVal::Obj(entries) => {
             let mut map: painless::value::JMap = Vec::with_capacity(entries.len());
             for (k, n) in entries {
-                let value = from_json(&n.val)?;
+                let value = from_json(&n.val, linked.as_deref_mut())?;
                 match map.iter_mut().find(|(key, _)| matches!(key, PValue::Str(s) if &**s == k.as_str())) {
                     Some((_, v)) => *v = value,
                     None => map.push((PValue::str(k), value)),
                 }
             }
-            PValue::map(map)
+            let map = PValue::map(map);
+            if let (Some(linked), PValue::Map(m)) = (linked, &map) {
+                linked.push(m.clone());
+            }
+            map
         }
     })
 }
@@ -786,9 +988,38 @@ fn java_hash_code(v: &PValue) -> i32 {
     }
 }
 
+/// XContentBuilder.ensureNoSelfReferences, run on the source before it is
+/// written: each map's values, list and array walked, with the objects
+/// on the path from the root compared by identity. The ctx map stands
+/// for its values, the metadata and the source (so a source holding ctx
+/// always refers to itself).
+fn ensure_no_self_references(source: &PValue, metadata: &Metadata) -> Result<(), EsException> {
+    fn walk(v: &PValue, source: &PValue, metadata: &Metadata, ancestors: &mut Vec<usize>) -> Result<(), EsException> {
+        let (identity, values): (usize, Vec<PValue>) = match v {
+            PValue::Map(m) => (Rc::as_ptr(m) as *const u8 as usize, m.borrow().iter().map(|(_, v)| v.clone()).collect()),
+            PValue::List(items) | PValue::PrimArray(_, items) => (Rc::as_ptr(items) as *const u8 as usize, items.borrow().clone()),
+            // no pointer is 0
+            PValue::Host(h) if h.handle() == CTX_HANDLE => {
+                (0, metadata.map.iter().map(|(_, v)| v.clone()).chain(std::iter::once(source.clone())).collect())
+            }
+            _ => return Ok(()),
+        };
+        if ancestors.contains(&identity) {
+            return Err(EsException::illegal_argument("Iterable object is self-referencing itself"));
+        }
+        ancestors.push(identity);
+        for value in &values {
+            walk(value, source, metadata, ancestors)?;
+        }
+        ancestors.pop();
+        Ok(())
+    }
+    walk(source, source, metadata, &mut Vec::new())
+}
+
 /// XContentBuilder.map of the source as IndexRequest.source(Map) writes
 /// it, as JSON: each map in its HashMap order, keys by toString.
-fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
+fn write_value(v: &PValue, linked: &[Rc<RefCell<painless::value::JMap>>], out: &mut String) -> Result<(), String> {
     match v {
         PValue::Null => out.push_str("null"),
         PValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -804,15 +1035,20 @@ fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
                 if i > 0 {
                     out.push(',');
                 }
-                write_value(item, out)?;
+                write_value(item, linked, out)?;
             }
             out.push(']');
         }
-        PValue::Map(entries) => {
-            let entries = entries.borrow();
-            let hashes: Vec<i32> = entries.iter().map(|(k, _)| java_hash_code(k)).collect();
+        PValue::Map(map) => {
+            let entries = map.borrow();
+            let order: Vec<usize> = if linked.iter().any(|l| Rc::ptr_eq(l, map)) {
+                (0..entries.len()).collect()
+            } else {
+                let hashes: Vec<i32> = entries.iter().map(|(k, _)| java_hash_code(k)).collect();
+                hash_code_order(&hashes)
+            };
             out.push('{');
-            for (i, at) in hash_code_order(&hashes).into_iter().enumerate() {
+            for (i, at) in order.into_iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
@@ -822,7 +1058,7 @@ fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
                 }
                 out.push_str(&crate::json::string(&k.to_java_string()));
                 out.push(':');
-                write_value(v, out)?;
+                write_value(v, linked, out)?;
             }
             out.push('}');
         }
@@ -897,6 +1133,56 @@ mod tests {
         // untouched metadata keeps the destination's write
         let kept = applier(Flavor::Reindex, "ctx._source.x = 1").apply(&HIT, item("{}")).expect("runs").expect("an index");
         assert_eq!((kept.index.as_str(), kept.id.as_deref()), ("dest", Some("1")));
+    }
+
+    fn run_update(script: &str, source: &str) -> Result<(UpdateOp, String), String> {
+        let doc = UpdateDoc { index: "i", id: "1", version: 2, routing: None };
+        applier(Flavor::Update, script)
+            .update(&doc, source.as_bytes())
+            .map(|(op, s)| (op, String::from_utf8(s).expect("utf8")))
+            .map_err(|e| {
+                let e = e.into_exception();
+                e.caused_by.map(|c| c.reason).unwrap_or(e.reason)
+            })
+    }
+
+    #[test]
+    fn update_scripts_keep_the_source_order_and_read_ops_leniently() {
+        // the stored source is ordered; maps the script makes are HashMaps
+        let (op, source) = run_update("ctx._source.z = 1; ctx._source.m = ['b': 1, 'a': 2]", r#"{"y":1,"x":{"q":1,"p":2}}"#).expect("runs");
+        assert_eq!((op, source.as_str()), (UpdateOp::Index, r#"{"y":1,"x":{"q":1,"p":2},"z":1,"m":{"a":2,"b":1}}"#));
+        assert_eq!(run_update("ctx.op = 'junk'", "{}").expect("runs").0, UpdateOp::Noop);
+        assert_eq!(run_update("ctx.op = 'none'", "{}").expect("runs").0, UpdateOp::Noop);
+        assert_eq!(run_update("ctx.op = 'delete'", "{}").expect("runs").0, UpdateOp::Delete);
+        assert_eq!(run_update("ctx.op = 'create'", "{}").expect("runs").0, UpdateOp::Noop);
+        assert_eq!(run_update("metadata().setOp('none')", "{}").unwrap_err(), "'none' is not allowed, use 'noop' instead");
+        assert_eq!(run_update("metadata().setOp('junk')", "{}").unwrap_err(), "op must be one of [delete, index, noop], not [junk]");
+        assert_eq!(run_update("ctx._id = 'x'", "{}").unwrap_err(), "_id cannot be updated");
+        let (_, source) = run_update("ctx._source.t = ctx._type; ctx._source.o = metadata().getOp()", "{}").expect("runs");
+        assert_eq!(source, r#"{"t":"_doc","o":"index"}"#);
+        // upserts: create or nothing; no routing or version
+        let upsert = applier(Flavor::Upsert, "ctx._source.n = 1");
+        let (create, source) = upsert.upsert("i", "1", br#"{"a":1}"#).map_err(|e| e.into_exception().reason).expect("runs");
+        assert!(create);
+        assert_eq!(String::from_utf8(source).expect("utf8"), r#"{"a":1,"n":1}"#);
+        let none = applier(Flavor::Upsert, "ctx.op = 'index'");
+        assert!(!none.upsert("i", "1", b"{}").map_err(|e| e.into_exception().reason).expect("runs").0);
+        let routing = applier(Flavor::Upsert, "metadata().getRouting()").upsert("i", "1", b"{}").err().expect("fails").into_exception();
+        assert_eq!(routing.caused_by.map(|c| c.reason).unwrap_or_default(), "routing is unavailable for insert");
+    }
+
+    #[test]
+    fn a_source_that_refers_to_itself_is_not_written() {
+        let cycle = "Iterable object is self-referencing itself";
+        for script in ["ctx._source.ctx = ctx", "def m = [:]; m.m = [m]; ctx._source.m = m"] {
+            let ran = applier(Flavor::Update, script).update(&UpdateDoc { index: "i", id: "1", version: 2, routing: None }, b"{}").err().expect("fails");
+            assert!(matches!(&ran, Ran::Write(_)));
+            assert_eq!(ran.into_exception().reason, cycle);
+            assert_eq!(applier(Flavor::UpdateByQuery, script).apply(&HIT, item("{}")).err().expect("fails").reason, cycle);
+        }
+        // a map met twice, not on its own path, is written twice
+        let (_, source) = run_update("def m = ['a': 1]; ctx._source.x = m; ctx._source.y = [m]", "{}").expect("runs");
+        assert_eq!(source, r#"{"x":{"a":1},"y":[{"a":1}]}"#);
     }
 
     #[test]
