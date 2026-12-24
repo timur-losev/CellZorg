@@ -496,7 +496,7 @@ pub(crate) fn resolve_mapping_fields(
 /// queries do not serve them yet.
 fn refuse_runtime_fields(query: &str, types: &FieldTypes, fields: &[(String, f32)]) -> Result<(), DslError> {
     match fields.iter().find(|(f, _)| matches!(types.kind(f), FieldKind::Runtime(_))) {
-        Some((f, _)) => Err(crate::runtime_fields::not_supported(&format!("a [{query}] query"), f)),
+        Some((f, _)) => Err(crate::runtime_fields::query_not_supported(&format!("a [{query}] query"), f, types)),
         None => Ok(()),
     }
 }

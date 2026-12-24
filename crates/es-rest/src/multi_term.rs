@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/mapper/{StringFieldType,TextFamilyFieldType,MappedFieldType}.java (the allowExpensiveQueries refusals)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
 //     (prefixQuery of the root, ShingleFieldType and PrefixFieldType)
 //   index/mapper/{AbstractScriptFieldType,KeywordScriptFieldType}.java
@@ -43,7 +44,7 @@
 // Not modeled: the request circuit breaker's accounting of automata
 // (CircuitBreakingOperations, the SharedAutomaton cache): the same
 // determinization work limit applies, no memory estimate trips; and
-// search.allow_expensive_queries (only its default, true, is served).
+// search.allow_expensive_queries (StringFieldType's refusals).
 
 use std::sync::Arc;
 
@@ -319,7 +320,11 @@ pub(crate) fn field_lookup(field: &str, types: &FieldTypes) -> Result<Lookup, Ds
         // TextFamilyFieldType.*QueryFromValues: the query built over the
         // tokens, answered from the values (from_values)
         Some(m) if m.values.is_some() => Ok(Lookup::Terms),
-        Some(m) if !m.indexed && m.doc_values => Ok(Lookup::DocValues(m.binary_split)),
+        Some(m) if !m.indexed && m.doc_values => {
+            // a query only the doc values answer reads every document
+            types.check_expensive(|| crate::dsl::expensive::not_indexed(field))?;
+            Ok(Lookup::DocValues(m.binary_split))
+        }
         Some(m) if !m.indexed => {
             Err(failed(format!("Cannot search on field [{field}] since it is not indexed nor has doc values.")))
         }
@@ -340,18 +345,44 @@ pub(crate) fn string_terms_query(field: &str, mut terms: Vec<Vec<u8>>, single: b
         Lookup::Terms => Query::TermSet { field: field.into(), terms },
         Lookup::DocValues(split) => doc_values_query(field, DvMatcher::Terms(terms), split),
     };
-    Ok(from_values(field, types, q))
+    from_values(field, types, q)
 }
 
 /// TextFamilyFieldType.toReanalyzingQuery for a text field that indexes no
-/// terms in a strictly columnar index (`search.allow_expensive_queries`
-/// is always true here: failIfExpensiveQueriesDisallowed never fails);
-/// any other field's query as it is.
-pub(crate) fn from_values(field: &str, types: &FieldTypes, q: Query) -> Query {
-    match types.mapped(field).and_then(|m| m.values.as_ref()) {
-        Some(values) => crate::reanalyzing::reading_values(field, q, values),
+/// terms in a strictly columnar index (failIfExpensiveQueriesDisallowed
+/// first); any other field's query as it is.
+pub(crate) fn from_values(field: &str, types: &FieldTypes, q: Query) -> Result<Query, DslError> {
+    Ok(match types.mapped(field).and_then(|m| m.values.as_ref()) {
+        Some(values) => {
+            types.check_expensive(|| crate::dsl::expensive::not_indexed(field))?;
+            crate::reanalyzing::reading_values(field, q, values)
+        }
         None => q,
+    })
+}
+
+/// When a query over a string field's terms is StringFieldType's
+/// (KeywordFieldType and TextFieldType run it for a field indexing terms),
+/// its search.allow_expensive_queries refusal: for a field that indexes
+/// terms, and for one that does not when `unindexed_too` (the types whose
+/// query is StringFieldType's own, which refuses before failIfNotIndexed).
+/// A field answered from its values refuses in from_values, one with only
+/// doc values in field_lookup.
+pub(crate) fn check_string_query(
+    field: &str,
+    types: &FieldTypes,
+    unindexed_too: impl FnOnce(&crate::dsl::MappedField) -> bool,
+    refusal: impl FnOnce() -> String,
+) -> Result<(), DslError> {
+    match types.mapped(field) {
+        Some(m) if m.values.is_none() && (m.indexed || unindexed_too(m)) => types.check_expensive(refusal),
+        _ => Ok(()),
     }
+}
+
+/// A flattened root's queries are StringFieldType's
+fn is_flattened(m: &crate::dsl::MappedField) -> bool {
+    m.type_name == "flattened"
 }
 
 /// The field a prefix, wildcard or regexp query runs against: a string
@@ -364,7 +395,7 @@ fn multi_term_lookup(kind: MultiTerm, field: &str, types: &FieldTypes) -> Result
         // AbstractScriptFieldType's refusal; a keyword runtime field's
         // queries are built by to_query alone
         FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) => {
-            Err(crate::runtime_fields::not_supported(&format!("a [{q}] query from this query"), field))
+            Err(crate::runtime_fields::query_not_supported(&format!("a [{q}] query from this query"), field, types))
         }
         FieldKind::Runtime(_) => Err(match kind {
             MultiTerm::Regexp => crate::runtime_fields::not_on_runtime("regexp", "keyword and text", field, types),
@@ -425,9 +456,10 @@ pub(crate) fn field_prefix_query_with(field: &str, value: &str, method: RewriteM
     if let Some(q) = indexed_prefix_query(field, value, false, method, types)? {
         return Ok(q);
     }
+    check_string_query(field, types, is_flattened, crate::dsl::expensive::prefix)?;
     let lookup = multi_term_lookup(MultiTerm::Prefix, field, types)?;
     let value = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
-    Ok(from_values(field, types, automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method)))
+    from_values(field, types, automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method))
 }
 
 /// The prefix queries a prefix sub-field answers: a search_as_you_type
@@ -524,6 +556,7 @@ pub(crate) fn normalized_wildcard_query(field: &str, value: &str, method: Rewrit
         return types.constant_query(field, value, false);
     }
     let lookup = multi_term_lookup(MultiTerm::Wildcard, field, types)?;
+    check_string_query(field, types, |_| false, || crate::dsl::expensive::queries("wildcard"))?;
     let normalizer = match types.kind(field) {
         FieldKind::Text => types.mapped(field).and_then(|m| m.search_named.clone()),
         _ => types.mapped(field).and_then(|m| m.keyword_search.clone()),
@@ -533,7 +566,7 @@ pub(crate) fn normalized_wildcard_query(field: &str, value: &str, method: Rewrit
         None => value.to_string(),
     };
     let automaton = ops::wildcard_automaton(&pattern, DEFAULT_DETERMINIZE_WORK_LIMIT).map_err(automaton_error)?;
-    Ok(from_values(field, types, automaton_query(field, lookup, automaton, false, method)))
+    from_values(field, types, automaton_query(field, lookup, automaton, false, method))
 }
 
 /// MappedFieldType.regexpQuery(value, syntaxFlags, 0, maxDeterminizedStates,
@@ -551,10 +584,11 @@ pub(crate) fn field_regexp_query(
     if types.flattened_key(field).is_some() {
         return Err(crate::flattened_query::unsupported_on_keyed("regexp"));
     }
+    check_string_query(field, types, is_flattened, || crate::dsl::expensive::queries("regexp"))?;
     let lookup = multi_term_lookup(MultiTerm::Regexp, field, types)?;
     let pattern = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
     let automaton = regexp::regexp_automaton(&pattern, syntax_flags, 0, max_determinized_states).map_err(automaton_error)?;
-    Ok(from_values(field, types, automaton_query(field, lookup, automaton, false, method)))
+    from_values(field, types, automaton_query(field, lookup, automaton, false, method))
 }
 
 /// StringFieldType.rangeQuery (KeywordFieldType's over doc values when
@@ -570,6 +604,9 @@ pub(crate) fn string_range_query(
     include_upper: bool,
     types: &FieldTypes,
 ) -> Result<Query, DslError> {
+    // StringFieldType.rangeQuery refuses before failIfNotIndexed;
+    // KeywordFieldType's falls back to the doc values first
+    check_string_query(field, types, |m| m.type_name != "keyword", crate::dsl::expensive::range)?;
     let lookup = match types.kind(field) {
         FieldKind::Text if types.mapped(field).is_some_and(|m| !m.indexed) => {
             return Err(failed(format!("Cannot search on field [{field}] since it is not indexed.")));
@@ -667,6 +704,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             if let Some(q) = indexed_prefix_query(field, &p.value, p.case_insensitive, method, types)? {
                 return Ok(q);
             }
+            check_string_query(field, types, is_flattened, crate::dsl::expensive::prefix)?;
             let lookup = multi_term_lookup(p.kind, field, types)?;
             let value = crate::dsl::indexed_value_for_search(field, p.value.clone(), types);
             let q = match (lookup, p.case_insensitive) {
@@ -679,7 +717,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
                 // StringScriptFieldPrefixQuery over the doc values
                 (Lookup::DocValues(split), true) => doc_values_query(field, DvMatcher::StartsWithIgnoreCase(value), split),
             };
-            Ok(from_values(field, types, q))
+            from_values(field, types, q)
         }
         MultiTerm::Wildcard => {
             if unmapped {
@@ -687,6 +725,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             }
             let method = method_of(p)?;
             let lookup = multi_term_lookup(p.kind, field, types)?;
+            check_string_query(field, types, |_| false, || crate::dsl::expensive::queries("wildcard"))?;
             // a keyword field's pattern goes through its search analyzer
             // (normalizeWildcardPattern); with the keyword analyzer that
             // leaves what the pattern matches as it is
@@ -701,7 +740,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
                 ops::wildcard_automaton(&pattern, DEFAULT_DETERMINIZE_WORK_LIMIT)
             };
             let automaton = automaton.map_err(automaton_error)?;
-            Ok(from_values(field, types, automaton_query(field, lookup, automaton, false, method)))
+            from_values(field, types, automaton_query(field, lookup, automaton, false, method))
         }
         MultiTerm::Regexp => {
             check_length(p.kind, &p.value, types)?;
@@ -710,6 +749,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             // for BWC the irrelevant bits are masked, the deprecated
             // complement kept
             let syntax_flags = p.flags & (regexp::ALL | (p.flags & regexp::DEPRECATED_COMPLEMENT));
+            check_string_query(field, types, is_flattened, || crate::dsl::expensive::queries("regexp"))?;
             let lookup = if unmapped { None } else { Some(multi_term_lookup(p.kind, field, types)?) };
             // StringFieldType.regexpQuery: the collapsed pattern through
             // indexedValueForSearch (a keyword field's normalizer)
@@ -719,7 +759,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             Ok(match lookup {
                 // an AutomatonQuery over a field with no terms
                 None => Query::MatchNone,
-                Some(lookup) => from_values(field, types, automaton_query(field, lookup, automaton, false, method)),
+                Some(lookup) => from_values(field, types, automaton_query(field, lookup, automaton, false, method))?,
             })
         }
     }

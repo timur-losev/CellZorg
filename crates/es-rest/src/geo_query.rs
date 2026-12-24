@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/mapper/MappedFieldType.java (failIfNotIndexedNorDocValuesFallback: allowExpensiveQueries)
 //   index/query/GeoBoundingBoxQueryBuilder.java (fromXContent, setCorners,
 //     checkLatLon, doToQuery)
 //   index/query/GeoDistanceQueryBuilder.java (fromXContent, distance,
@@ -531,6 +532,9 @@ fn geo_field(query: &str, field_name: &str, ignore_unmapped: bool, types: &Field
                     "Cannot search on field [{field}] since it is not indexed nor has doc values."
                 ))
                 .with_cause("illegal_argument_exception"));
+            }
+            if !f.indexed {
+                types.check_expensive(|| crate::dsl::expensive::not_indexed(field))?;
             }
             Ok(Some(GeoField { name: field.to_string(), points: f.indexed, doc_values: f.doc_values }))
         }

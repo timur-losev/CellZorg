@@ -147,6 +147,9 @@ fn to_query(field: &str, origin: &Origin, pivot: &str, types: &FieldTypes) -> Re
         if !f.indexed && !f.doc_values {
             return Err(crate::multi_term::failed(format!("Cannot search on field [{field}] since it is not indexed nor has doc values.")));
         }
+        if !f.indexed {
+            types.check_expensive(|| crate::dsl::expensive::not_indexed(field))?;
+        }
         Ok(f.indexed)
     };
     match (types.kind(field), mapped) {
@@ -205,7 +208,7 @@ fn to_query(field: &str, origin: &Origin, pivot: &str, types: &FieldTypes) -> Re
         }
         // DateScriptFieldType.distanceFeatureQuery
         (FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Date), _) => {
-            Err(crate::runtime_fields::not_supported("a distance_feature query", field))
+            Err(crate::runtime_fields::query_not_supported("a distance_feature query", field, types))
         }
         (_, Some(f)) => Err(illegal_type(f.type_name)),
         (FieldKind::Id, None) => Err(illegal_type("_id")),

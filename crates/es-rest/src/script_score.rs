@@ -189,6 +189,9 @@ pub(crate) fn parse(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Que
     let mut min_score = None;
     let mut boost = 1.0f32;
     let mut query_name = None;
+    // doToQuery refuses before it builds the inner query (the shard's
+    // parse; the coordinator's reported the body's failures)
+    types.check_expensive(crate::dsl::expensive::script_score)?;
     for (k, v) in obj {
         let ty = match k.as_str() {
             "query" | "script" => crate::dsl::ValueType::Object,

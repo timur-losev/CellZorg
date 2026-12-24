@@ -740,6 +740,11 @@ impl Target<'_> {
                     version_created: get("index.version.created")
                         .and_then(|v| v.parse().ok())
                         .unwrap_or(es_codec::index_metadata::INDEX_VERSION_CURRENT),
+                    allow_expensive_queries: self
+                        .client
+                        .node()
+                        .and_then(|n| n.indices.as_ref().map(|i| i.cluster_settings().allow_expensive_queries()))
+                        .unwrap_or(true),
                 };
                 Ok(kinds)
             }

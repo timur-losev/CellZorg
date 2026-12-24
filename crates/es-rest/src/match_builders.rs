@@ -30,8 +30,7 @@
 // gives, so that rewrite is not a separate path here.
 //
 // Not modeled: the request circuit breaker's accounting of fuzzy queries
-// (FuzzyQueries.estimateBytes); search.allow_expensive_queries (always
-// true here); the location of a parser's failures (DIVERGENCES D-0001):
+// (FuzzyQueries.estimateBytes); the location of a parser's failures (DIVERGENCES D-0001):
 // a value that is an array, which the parser fails on with its location,
 // answers unsupported_query_exception.
 
@@ -771,6 +770,14 @@ fn fuzzy_field_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTy
 
 fn field_fuzzy_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTypes) -> Result<Query, DslError> {
     let kind = types.kind(field);
+    // StringFieldType.fuzzyQuery refuses first; KeywordFieldType's falls
+    // back to the doc values (field_lookup) before it
+    if kind == FieldKind::Text
+        || is_unindexed_text(field, types)
+        || (kind == FieldKind::Keyword && types.mapped(field).is_some_and(|m| m.indexed || m.type_name != "keyword"))
+    {
+        types.check_expensive(|| crate::dsl::expensive::queries("fuzzy"))?;
+    }
     let lookup = match kind {
         FieldKind::Keyword => field_lookup(field, types)?,
         // StringFieldType.failIfNotIndexed
@@ -788,7 +795,7 @@ fn field_fuzzy_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTy
         FieldKind::Unmapped => return Ok(Query::MatchNone),
         // StringScriptFieldFuzzyQuery; AbstractScriptFieldType's refusal
         FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) => {
-            return Err(crate::runtime_fields::not_supported("a fuzzy query", field));
+            return Err(crate::runtime_fields::query_not_supported("a fuzzy query", field, types));
         }
         FieldKind::Runtime(_) => return Err(crate::runtime_fields::not_on_runtime("fuzzy", "keyword and text", field, types)),
         k => {

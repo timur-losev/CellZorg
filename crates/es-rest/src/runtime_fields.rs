@@ -760,6 +760,7 @@ fn field_type(field: &str, types: &FieldTypes) -> Arc<RuntimeFieldType> {
 /// The query of `test` over the field (applyScriptContext, then the
 /// query over the field's LeafFactory).
 fn query(field: &str, types: &FieldTypes, test: Test) -> Result<Query, DslError> {
+    types.check_expensive(crate::dsl::expensive::runtime)?;
     let FieldTypes::Mapping(map) = types;
     let compiled = Compiled::new(field_type(field, types), map)?;
     Ok(Query::Custom(CustomQuery(Arc::new(RuntimeQuery { compiled: Arc::new(compiled), test }))))
@@ -1045,6 +1046,16 @@ pub(crate) fn not_on_runtime(query: &str, serving: &str, field: &str, types: &Fi
 /// A use of a runtime field this node does not serve yet.
 pub(crate) fn not_supported(what: &str, field: &str) -> DslError {
     unsupported(format!("{what} on runtime field [{field}] is not supported yet"))
+}
+
+/// A query on a runtime field this node does not build: when the cluster
+/// disallows expensive queries, applyScriptContext's refusal, which every
+/// query of the field's type meets first; else not supported.
+pub(crate) fn query_not_supported(what: &str, field: &str, types: &FieldTypes) -> DslError {
+    match types.check_expensive(crate::dsl::expensive::runtime) {
+        Err(refused) => refused,
+        Ok(()) => not_supported(what, field),
+    }
 }
 
 

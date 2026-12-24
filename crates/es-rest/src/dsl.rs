@@ -3,6 +3,9 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/search/SearchService.java (ALLOW_EXPENSIVE_QUERIES), index/mapper/
+//     {StringFieldType,MappedFieldType,TextFamilyFieldType}.java and index/query/{NestedQueryBuilder,
+//     SearchExecutionContext}.java (allowExpensiveQueries and its refusals)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
 //     (Builder.build: the subfields' search analyzers)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/{RankFeatureFieldMapper,
@@ -496,6 +499,9 @@ pub struct QueryLimits {
     pub max_rescore_window: usize,
     /// index.version.created (IndexSettings.getIndexVersionCreated)
     pub version_created: i32,
+    /// search.allow_expensive_queries, the cluster's
+    /// (SearchExecutionContext.allowExpensiveQueries)
+    pub allow_expensive_queries: bool,
 }
 
 impl Default for QueryLimits {
@@ -513,6 +519,7 @@ impl Default for QueryLimits {
             max_slices_per_scroll: 1_024,
             max_rescore_window: 10_000,
             version_created: es_codec::index_metadata::INDEX_VERSION_CURRENT,
+            allow_expensive_queries: true,
         }
     }
 }
@@ -608,6 +615,7 @@ impl FieldTypes<'_> {
                 indexed: f.indexed,
                 doc_values: f.doc_values,
                 split: f.flattened.and_then(crate::flattened_query::keyed_split),
+                expensive_refused: !(m.parse_only || m.coordinator || m.limits.allow_expensive_queries),
             })
         })
     }
@@ -615,6 +623,18 @@ impl FieldTypes<'_> {
     pub fn limits(&self) -> QueryLimits {
         let FieldTypes::Mapping(m) = self;
         m.limits
+    }
+
+    /// SearchExecutionContext.allowExpensiveQueries: `refusal`'s
+    /// ElasticsearchException when the cluster disallows the queries that
+    /// read every document (none for a body parsed on the coordinator,
+    /// which builds no query).
+    pub(crate) fn check_expensive(&self, refusal: impl FnOnce() -> String) -> Result<(), DslError> {
+        let FieldTypes::Mapping(m) = self;
+        if m.parse_only || m.coordinator || m.limits.allow_expensive_queries {
+            return Ok(());
+        }
+        Err(expensive::refused(refusal()))
     }
 
     /// SearchExecutionContext.getClient
@@ -1541,7 +1561,9 @@ impl DslError {
                 reason: self.reason.strip_prefix("failed to create query: ").unwrap_or(&self.reason).to_string(),
                 to_query_cause: None,
                 caused_by: self.caused_by,
-                exception: None,
+                // the whole exception a QueryShardException wraps (a
+                // search.allow_expensive_queries refusal) as it is
+                exception: self.exception.filter(|w| w.error_type == "query_shard_exception").and_then(|w| w.caused_by),
             },
             None => self,
         }
@@ -2408,14 +2430,18 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     let to = bounds.to.map(|(v, incl)| value_to_string(v).map(|s| (s, incl))).transpose()?;
                     match (&from, &to) {
                         (None, None) => exists_query(field, types)?,
-                        _ => crate::flattened_query::root_range(
-                            field,
-                            indexed,
-                            from.as_ref().map(|(s, _)| s.as_str()),
-                            to.as_ref().map(|(s, _)| s.as_str()),
-                            from.as_ref().is_none_or(|(_, incl)| *incl),
-                            to.as_ref().is_none_or(|(_, incl)| *incl),
-                        )?,
+                        _ => {
+                            // StringFieldType.rangeQuery
+                            crate::multi_term::check_string_query(field, types, |_| true, expensive::range)?;
+                            crate::flattened_query::root_range(
+                                field,
+                                indexed,
+                                from.as_ref().map(|(s, _)| s.as_str()),
+                                to.as_ref().map(|(s, _)| s.as_str()),
+                                from.as_ref().is_none_or(|(_, incl)| *incl),
+                                to.as_ref().is_none_or(|(_, incl)| *incl),
+                            )?
+                        }
                     }
                 }
                 // StringFieldType.rangeQuery: a TermRangeQuery over the
@@ -2856,6 +2882,9 @@ fn parse_nested(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, 
     let Some(query) = query else {
         return Err(err("illegal_argument_exception", "[nested] requires 'query' field"));
     };
+    // NestedQueryBuilder.toQuery refuses before it builds the inner query
+    // (whose parse failures the coordinator's parse already reported)
+    types.check_expensive(expensive::joining)?;
     // NestedScope.nearestAncestorOf, taken before the path becomes the level
     let ancestor = crate::nested_helper::nearest_ancestor_of(&cx.nested_scope, &path).map(str::to_string);
     // the inner hits under the query: this one's children, or lost when
@@ -3173,6 +3202,65 @@ fn boolean_value(value: &Value) -> Result<bool, DslError> {
     }
 }
 
+/// The messages of the search.allow_expensive_queries refusals
+/// (SearchService.ALLOW_EXPENSIVE_QUERIES' key in each).
+pub(crate) mod expensive {
+    use super::DslError;
+
+    /// The ElasticsearchException a field type or query builder throws,
+    /// under SearchExecutionContext.toQuery's QueryShardException: the
+    /// root cause a response names (a plain Java exception of the same
+    /// type name would not be)
+    pub(crate) fn refused(message: String) -> DslError {
+        let mut thrown = es_index::errors::EsException::new("exception", message.clone(), 500);
+        thrown.is_elasticsearch = true;
+        let failed = crate::multi_term::failed(message);
+        let mut whole = es_index::errors::EsException::new("query_shard_exception", failed.reason.clone(), 400);
+        whole.caused_by = Some(Box::new(thrown));
+        DslError { to_query_cause: Some("exception"), exception: Some(Box::new(whole)), ..failed }
+    }
+
+    /// StringFieldType.fuzzyQuery, wildcardQuery, regexpQuery: `kind` is
+    /// fuzzy, wildcard or regexp
+    pub(crate) fn queries(kind: &str) -> String {
+        format!("[{kind}] queries cannot be executed when 'search.allow_expensive_queries' is set to false.")
+    }
+
+    /// StringFieldType.prefixQuery
+    pub(crate) fn prefix() -> String {
+        "[prefix] queries cannot be executed when 'search.allow_expensive_queries' is set to false. For optimised prefix \
+         queries on text fields please enable [index_prefixes]."
+            .to_string()
+    }
+
+    /// StringFieldType.rangeQuery
+    pub(crate) fn range() -> String {
+        "[range] queries on [text] or [keyword] fields cannot be executed when 'search.allow_expensive_queries' is set to false."
+            .to_string()
+    }
+
+    /// MappedFieldType.failIfNotIndexedNorDocValuesFallback (a field with
+    /// only doc values) and TextFamilyFieldType.failIfExpensiveQueriesDisallowed
+    pub(crate) fn not_indexed(field: &str) -> String {
+        format!("Cannot search on field [{field}] since it is not indexed and 'search.allow_expensive_queries' is set to false.")
+    }
+
+    /// AbstractScriptFieldType.applyScriptContext
+    pub(crate) fn runtime() -> String {
+        "queries cannot be executed against runtime fields while [search.allow_expensive_queries] is set to [false].".to_string()
+    }
+
+    /// NestedQueryBuilder.toQuery
+    pub(crate) fn joining() -> String {
+        queries("joining")
+    }
+
+    /// ScriptScoreQueryBuilder.doToQuery
+    pub(crate) fn script_score() -> String {
+        queries("script score")
+    }
+}
+
 /// SearchExecutionContext.toQuery: a failure other than a
 /// QueryShardException or a ParsingException while a field type builds
 /// its query becomes "failed to create query: {message}"; an
@@ -3410,6 +3498,7 @@ pub(crate) fn text_range_query(
         }
         FieldKind::Keyword if types.mapped(field).is_some_and(|m| m.type_name == "flattened") => {
             let indexed = types.mapped(field).is_some_and(|m| m.indexed);
+            crate::multi_term::check_string_query(field, types, |_| true, expensive::range)?;
             crate::flattened_query::root_range(field, indexed, lower, upper, include_lower || lower.is_none(), include_upper || upper.is_none())
         }
         FieldKind::Keyword | FieldKind::Text => {
@@ -3843,6 +3932,59 @@ mod tests {
             fail(json!({"distance_feature": {"field": "d", "origin": true, "pivot": "1h"}})).reason,
             "[distance_feature] origin doesn't support values of type: VALUE_BOOLEAN"
         );
+    }
+
+    #[test]
+    fn disallowed_expensive_queries_are_refused() {
+        let mut m = FieldMap::new();
+        let props = json!({
+            "k": {"type": "keyword"},
+            "kdv": {"type": "keyword", "index": false},
+            "t": {"type": "text"},
+            "tp": {"type": "text", "index_prefixes": {}},
+            "n": {"type": "long", "index": false},
+            "nested1": {"type": "nested", "properties": {"foo": {"type": "keyword"}}},
+        });
+        flatten_props("", props.as_object().unwrap(), &IndexAnalyzers::none(), &mut m);
+        m.limits.allow_expensive_queries = false;
+        let types = FieldTypes::Mapping(&m);
+        let refusal = |v: Value| {
+            let e = parse_query(&v, &types).unwrap_err();
+            assert_eq!((e.kind, e.to_query_cause), ("query_shard_exception", Some("exception")), "{v}");
+            e.reason.strip_prefix("failed to create query: ").expect("wrapped").to_string()
+        };
+        let key = "'search.allow_expensive_queries' is set to false.";
+        assert!(refusal(json!({"prefix": {"k": "o"}})).starts_with(&format!("[prefix] queries cannot be executed when {key} For")));
+        assert_eq!(refusal(json!({"wildcard": {"t": "o?"}})), format!("[wildcard] queries cannot be executed when {key}"));
+        assert_eq!(refusal(json!({"regexp": {"k": "o.*"}})), format!("[regexp] queries cannot be executed when {key}"));
+        assert_eq!(refusal(json!({"fuzzy": {"t": "ox"}})), format!("[fuzzy] queries cannot be executed when {key}"));
+        assert_eq!(
+            refusal(json!({"range": {"k": {"gte": "a"}}})),
+            format!("[range] queries on [text] or [keyword] fields cannot be executed when {key}")
+        );
+        // a field with only doc values, whichever query reads them
+        for q in [json!({"term": {"kdv": "a"}}), json!({"prefix": {"kdv": "a"}}), json!({"term": {"n": 1}})] {
+            let field = q.as_object().unwrap().values().next().unwrap().as_object().unwrap().keys().next().unwrap().clone();
+            assert_eq!(refusal(q), format!("Cannot search on field [{field}] since it is not indexed and {key}"));
+        }
+        assert_eq!(
+            refusal(json!({"nested": {"path": "nested1", "query": {"match_all": {}}}})),
+            format!("[joining] queries cannot be executed when {key}")
+        );
+        // what the index answers stays allowed: terms, and a prefix the
+        // index_prefixes sub-field holds
+        assert!(parse_query(&json!({"term": {"k": "a"}}), &types).is_ok());
+        assert!(parse_query(&json!({"prefix": {"tp": "ab"}}), &types).is_ok());
+        // the refusal a response names as its root cause, bare where the
+        // query is built without toQuery's wrapping (an aggregation's filter)
+        let e = parse_query(&json!({"prefix": {"k": "o"}}), &types).unwrap_err();
+        let whole = crate::action::dsl_exception(e.clone());
+        assert_eq!((whole.root_cause().error_type.as_str(), whole.status), ("exception", 400));
+        let bare = crate::action::dsl_exception(e.without_to_query_wrapping());
+        assert_eq!((bare.error_type.as_str(), bare.status, bare.caused_by.is_none()), ("exception", 500, true));
+        // the coordinator's parse builds no query
+        let coordinator = FieldMap { limits: m.limits, ..FieldMap::coordinator() };
+        assert!(parse_query(&json!({"prefix": {"k": "o"}}), &FieldTypes::Mapping(&coordinator)).is_ok());
     }
 
     #[test]

@@ -31,7 +31,6 @@
 // KeyedArrayOrderInlineNull slots of a strictly columnar index, a null
 // slot matching nothing).
 //
-// Not modeled: search.allow_expensive_queries (always true here).
 
 use std::sync::Arc;
 
@@ -77,6 +76,9 @@ pub(crate) struct KeyedField<'a> {
     /// how the keyed field's binary doc values read as its keyed values
     /// (None: SORTED_SET doc values)
     pub split: Option<BinarySplit>,
+    /// search.allow_expensive_queries is false (the context's
+    /// allowExpensiveQueries; FieldTypes::check_expensive)
+    pub expensive_refused: bool,
 }
 
 /// How a flattened field's keyed binary doc values read as its keyed
@@ -236,6 +238,9 @@ impl KeyedField<'_> {
                 "[range] queries on keyed [flattened] fields must specify at least one of the upper or lower bounds.",
             ));
         }
+        // KeyedFlattenedFieldType.rangeQuery: a range reads the key's
+        // whole slice of the terms
+        self.check_expensive(crate::dsl::expensive::range)?;
         self.fail_if_not_indexed()?;
         let (lower, include_lower) = match lower {
             Some(l) => (self.indexed_value_for_search(l), include_lower),
@@ -253,6 +258,9 @@ impl KeyedField<'_> {
     /// unless case-insensitive or over doc values only: then the key, then
     /// the prefix (any case), then anything
     pub fn prefix(&self, value: &str, case_insensitive: bool) -> Result<Query, DslError> {
+        // StringFieldType's refusal on the indexed path, the keyed type's
+        // own (the same message) on the other
+        self.check_expensive(crate::dsl::expensive::prefix)?;
         if !case_insensitive && !self.only_doc_values() {
             self.fail_if_not_indexed()?;
             let prefix = ops::prefix_automaton(&self.indexed_value_for_search(value));
@@ -276,6 +284,13 @@ impl KeyedField<'_> {
             ops::concatenate(&[&ops::make_string(&code_points), &ops::make_any_string()]).map_err(automaton_failure)?
         };
         self.keyed_query(prefix)
+    }
+
+    fn check_expensive(&self, refusal: fn() -> String) -> Result<(), DslError> {
+        if self.expensive_refused {
+            return Err(crate::dsl::expensive::refused(refusal()));
+        }
+        Ok(())
     }
 
     /// termQueryCaseInsensitive: the key, then the value in any case
@@ -326,7 +341,7 @@ pub(crate) fn root_range(
 mod tests {
     use super::*;
 
-    const K: KeyedField = KeyedField { root: "f", key: "k", indexed: true, doc_values: true, split: None };
+    const K: KeyedField = KeyedField { root: "f", key: "k", indexed: true, doc_values: true, split: None, expensive_refused: false };
 
     fn accepts(q: &Query, term: &str) -> bool {
         match q {

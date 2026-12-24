@@ -392,6 +392,13 @@ fn script_rescorer(node: &JNode, types: &dsl::FieldTypes) -> Result<QueryRescore
     let compiled = if map.parse_only || map.coordinator {
         None
     } else {
+        // innerBuildContext: an ElasticsearchException of its own, outside
+        // SearchExecutionContext.toQuery
+        if !map.limits.allow_expensive_queries {
+            let mut refused = EsException::new("exception", crate::dsl::expensive::queries("script"), 500);
+            refused.is_elasticsearch = true;
+            return Err(refused);
+        }
         let built = crate::script_score::compile("script_score", &script, map, |cause| {
             let mut out = EsException::new("query_shard_exception", format!("failed to create query: {}", cause.reason), 400);
             out.caused_by = Some(Box::new(cause));

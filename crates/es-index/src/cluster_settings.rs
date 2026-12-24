@@ -87,9 +87,8 @@ const MAX_KEEPALIVE_DEFAULT: &str = "24h";
 pub const DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS: &str = "search.default_allow_partial_results";
 
 /// SearchService.ALLOW_EXPENSIVE_QUERIES (boolean, default true, Dynamic,
-/// NodeScope): whether the queries that read every document may run. Only
-/// its default is served: `false` would have to be honoured by every query
-/// that checks it, which this node does not do yet, so it is refused.
+/// NodeScope): whether the queries that read every document may run
+/// (SearchExecutionContext.allowExpensiveQueries).
 pub const ALLOW_EXPENSIVE_QUERIES: &str = "search.allow_expensive_queries";
 
 /// RepositoriesService.DEFAULT_REPOSITORY_SETTING (simpleString, Dynamic,
@@ -169,11 +168,9 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         MAX_SYNONYM_RULES | MAX_SHARDS_PER_NODE | MAX_VOTING_CONFIG_EXCLUSIONS => {
             parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ())
         }
-        DESTRUCTIVE_REQUIRES_NAME | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS => parse_bool_setting(text).map(|_| ()),
-        ALLOW_EXPENSIVE_QUERIES => match parse_bool_setting(text)? {
-            true => Ok(()),
-            false => Err(EsException::not_supported(format!("[{ALLOW_EXPENSIVE_QUERIES}] set to [false] is not supported yet"))),
-        },
+        DESTRUCTIVE_REQUIRES_NAME | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS | ALLOW_EXPENSIVE_QUERIES => {
+            parse_bool_setting(text).map(|_| ())
+        }
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
         MAX_OPEN_SCROLL_CONTEXT => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
@@ -255,6 +252,12 @@ impl ClusterSettings {
     /// the metadata settings over the node's).
     pub fn destructive_requires_name(&self) -> Option<bool> {
         self.get(DESTRUCTIVE_REQUIRES_NAME).and_then(|t| parse_bool_setting(&t).ok())
+    }
+
+    /// search.allow_expensive_queries (SearchService's consumer of it;
+    /// default true)
+    pub fn allow_expensive_queries(&self) -> bool {
+        self.get(ALLOW_EXPENSIVE_QUERIES).and_then(|t| parse_bool_setting(&t).ok()).unwrap_or(true)
     }
 
     /// The text of a keep alive setting (its default's when unset).
@@ -453,6 +456,18 @@ mod tests {
         let ok = update(&ClusterSettings::default(), &none, &raw(&[("archived.foo", None)])).unwrap();
         assert!(!ok.changed);
         assert_eq!(parse_allocation("New_Primaries").unwrap(), Allocation::NewPrimaries);
+    }
+
+    #[test]
+    fn expensive_queries_may_be_disallowed() {
+        let none = BTreeMap::new();
+        assert!(ClusterSettings::default().allow_expensive_queries());
+        let u = update(&ClusterSettings::default(), &none, &raw(&[(ALLOW_EXPENSIVE_QUERIES, Some("false"))])).unwrap();
+        assert!(!u.settings.allow_expensive_queries());
+        let reset = update(&u.settings, &none, &raw(&[(ALLOW_EXPENSIVE_QUERIES, None)])).unwrap();
+        assert!(reset.settings.allow_expensive_queries());
+        let e = update(&ClusterSettings::default(), &none, &raw(&[(ALLOW_EXPENSIVE_QUERIES, Some("nope"))])).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [nope] as only [true] or [false] are allowed.");
     }
 
     #[test]
