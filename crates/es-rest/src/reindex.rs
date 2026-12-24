@@ -595,8 +595,10 @@ pub fn reindex(node: &Node, req: &RestRequest) -> Result<Response, EsException> 
     let project = Project::from_node(node)?;
     let dest_index = parsed.dest_index.clone().expect("validated");
     let indices = parsed.indices.clone();
-    // ReindexRequest.toString
-    let description = format!("reindex from {} to [{dest_index}]", indices_string(&indices));
+    // ReindexRequest.toString, with AbstractBulkIndexByPaginatedSearchRequest
+    // .searchToString's script
+    let script = r.script.as_ref().map(|s| format!(" updated with {}", s.description_string())).unwrap_or_default();
+    let description = format!("reindex from {}{script} to [{dest_index}]", indices_string(&indices));
     r.index = Some(indices.join(","));
     r.dest = Some(Dest {
         drop_id: drops_id(node, &project, &dest_index)?,

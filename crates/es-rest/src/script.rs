@@ -2,6 +2,8 @@
 // Derived from: elastic/elasticsearch v9.6.0
 //   server/src/main/java/org/elasticsearch/script/Script.java (parse, parse(Object), PARSER, Builder, toString)
 //   server/src/main/java/org/elasticsearch/script/ScriptType.java (field names)
+//   server/src/main/java/org/elasticsearch/index/reindex/AbstractBulkIndexByPaginatedSearchRequest.java (appendScript)
+//   server/src/main/java/org/elasticsearch/common/TruncatedAppender.java
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -58,6 +60,37 @@ impl Script {
             self.lang.as_deref().unwrap_or("null"),
             self.id_or_code,
             json_map_string(&self.params)
+        )
+    }
+
+    /// AbstractBulkIndexByPaginatedSearchRequest.appendScript: the text of
+    /// Script.toString with the params cut after 1024 characters
+    /// (TruncatedAppender, never leaving half a surrogate pair), then
+    /// "..." when cut.
+    pub(crate) fn description_string(&self) -> String {
+        const MAX_DESCRIPTION_PARAMS_LENGTH: usize = 1024;
+        let script_type = match self.script_type {
+            ScriptType::Inline => "inline",
+            ScriptType::Stored => "stored",
+        };
+        let options = match &self.options {
+            Some(o) => hash_map_string(o),
+            None => "null".to_string(),
+        };
+        let params: Vec<u16> = json_map_string(&self.params).encode_utf16().collect();
+        let shown = if params.len() <= MAX_DESCRIPTION_PARAMS_LENGTH {
+            String::from_utf16_lossy(&params)
+        } else {
+            let mut room = MAX_DESCRIPTION_PARAMS_LENGTH;
+            if (0xD800..0xDC00).contains(&params[room - 1]) {
+                room -= 1;
+            }
+            format!("{}...", String::from_utf16_lossy(&params[..room]))
+        };
+        format!(
+            "Script{{type={script_type}, lang='{}', idOrCode='{}', options={options}, params={shown}}}",
+            self.lang.as_deref().unwrap_or("null"),
+            self.id_or_code
         )
     }
 }

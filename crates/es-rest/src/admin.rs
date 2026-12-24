@@ -88,10 +88,15 @@ pub(crate) fn reject_indices_options(req: &RestRequest) -> Result<(), EsExceptio
 /// default options, data streams included); indices given as name=dir are
 /// named exactly (all of them for none or `_all`).
 fn resolve_names<'n>(node: &'n Node, expr: Option<&str>) -> Result<Vec<Resolved<'n>>, EsException> {
+    resolve_names_with(node, expr, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED)
+}
+
+/// resolve_names with the request's indices options.
+fn resolve_names_with<'n>(node: &'n Node, expr: Option<&str>, options: IndicesOptions) -> Result<Vec<Resolved<'n>>, EsException> {
     if node.indices.is_some() {
         let project = Project::from_node(node)?;
         let expressions = split_string_by_comma(expr.unwrap_or(""));
-        let names = concrete_index_names(&project, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED, true, &expressions)?;
+        let names = concrete_index_names(&project, options, true, &expressions)?;
         return names.iter().map(|n| node.resolve(n).ok_or_else(|| EsException::index_not_found(n))).collect();
     }
     let names: Vec<&str> = match expr {
@@ -297,7 +302,12 @@ fn shards_body(total: u32, successful: u32) -> String {
 /// replicas counted in the total but unassigned.
 pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<Response, EsException> {
     let expr = req.param("index");
-    reject_indices_options(req)?;
+    // RefreshRequest / FlushRequest: BroadcastRequest's default options
+    // (indices named as directories take none)
+    if node.indices.is_none() {
+        reject_indices_options(req)?;
+    }
+    let options = IndicesOptions::from_request(req, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED)?;
     let force = if flush { req.param_as_bool("force", false)? } else { false };
     // wait_if_ongoing=false lets InternalEngine.flush skip when another
     // flush holds its lock. Here a flush runs under the shard mutex, so a
@@ -309,7 +319,7 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
     if force && !wait_if_ongoing {
         return Err(EsException::validation(&["wait_if_ongoing must be true for a force flush".to_string()]));
     }
-    let targets = resolve_names(node, expr.as_deref())?;
+    let targets = resolve_names_with(node, expr.as_deref(), options)?;
     let (mut total, mut successful) = (0u32, 0u32);
     for t in targets {
         match t {

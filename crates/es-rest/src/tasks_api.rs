@@ -23,11 +23,9 @@
 // GET /_tasks, GET /_tasks/{task_id}, POST /_tasks[/{task_id}]/_cancel and
 // GET /_cat/tasks over this node's task manager.
 //
-// Completed tasks are not stored: this node never writes the `.tasks`
-// index (no API here runs with wait_for_completion=false), so a task that
-// is not running is looked up there the way Elasticsearch looks it up, and
-// a stored result in a `.tasks` index brought over from Elasticsearch is an
-// explicit error.
+// A task that is not running is looked up in the `.tasks` index, where
+// the tasks run with wait_for_completion=false store their results
+// (task_results.rs).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -494,11 +492,13 @@ pub fn get_task(node: &Node, req: &RestRequest) -> Result<Response, EsException>
         return Err(EsException::validation(&["task id is required".to_string()]));
     }
     // TransportGetTaskAction.doExecute
+    let human = req.human();
     if task_id.node_id != node.local.id {
         // the node is not part of the cluster: look the task up in the
         // results index
-        return Err(match finished_task(node, &task_id) {
-            Err(e) if e.error_type == "resource_not_found_exception" => EsException::new(
+        return match crate::task_results::finished_task(node, &task_id, human) {
+            Ok(body) => Ok(Response::json(200, body)),
+            Err(e) if e.error_type == "resource_not_found_exception" => Err(EsException::new(
                 "resource_not_found_exception",
                 format!(
                     "task [{task_id}] belongs to the node [{}] which isn't part of the cluster and there is no record of the task",
@@ -506,26 +506,26 @@ pub fn get_task(node: &Node, req: &RestRequest) -> Result<Response, EsException>
                 ),
                 404,
             )
-            .with_cause(e),
-            Err(e) => e,
-            Ok(never) => match never {},
-        });
+            .with_cause(e)),
+            Err(e) => Err(e),
+        };
     }
     let Some(running) = node.tasks.get(task_id.id) else {
-        return Err(match finished_task(node, &task_id) {
-            Err(e) => e,
-            Ok(never) => match never {},
-        });
+        return crate::task_results::finished_task(node, &task_id, human).map(|body| Response::json(200, body));
     };
     if wait_for_completion {
         let timeout = timeout.unwrap_or(DEFAULT_WAIT_TIMEOUT);
         if !node.tasks.wait_removed(&[running.id], timeout) {
             return Err(timed_out(timeout));
         }
-        // waitedForCompletion: no stored result, so the snapshot taken
+        // waitedForCompletion: the stored result, else the snapshot taken
         // when the wait ended, completed
         let info = running.info(&node.local.id, true);
-        return Ok(Response::json(200, task_result(true, &info, req.human())));
+        return match crate::task_results::finished_task(node, &task_id, human) {
+            Ok(body) => Ok(Response::json(200, body)),
+            Err(e) if e.error_type == "resource_not_found_exception" => Ok(Response::json(200, task_result(true, &info, human))),
+            Err(e) => Err(e),
+        };
     }
     let info = running.info(&node.local.id, true);
     Ok(Response::json(200, task_result(false, &info, req.human())))
@@ -541,24 +541,6 @@ fn task_result(completed: bool, info: &TaskInfo, human: bool) -> String {
     b.end_object();
     b.end_object();
     b.into_string()
-}
-
-/// TaskResultsService.TASK_INDEX
-const TASK_INDEX: &str = ".tasks";
-
-/// TransportGetTaskAction.getFinishedTaskFromIndex: this node stores no
-/// results; a `.tasks` index carried over from Elasticsearch is not read.
-fn finished_task(node: &Node, task_id: &TaskId) -> Result<std::convert::Infallible, EsException> {
-    let exists = node.indices_service()?.get(TASK_INDEX).is_some();
-    if !exists {
-        return Err(EsException::new(
-            "resource_not_found_exception",
-            format!("task [{task_id}] isn't running and hasn't stored its results"),
-            404,
-        )
-        .with_cause(EsException::index_not_found(TASK_INDEX)));
-    }
-    Err(EsException::not_supported(format!("task results stored in the [{TASK_INDEX}] index are not read yet")))
 }
 
 // ---------------------------------------------------------- cat

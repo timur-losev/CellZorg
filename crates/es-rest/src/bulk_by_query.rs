@@ -5,7 +5,8 @@
 // Sources, under modules/reindex/src/main/java/org/elasticsearch/reindex/:
 //   RestDeleteByQueryAction.java, RestUpdateByQueryAction.java,
 //   AbstractBulkByQueryRestHandler.java,
-//   AbstractBaseReindexRestHandler.java (setCommonOptions, parseSlices,
+//   AbstractBaseReindexRestHandler.java (doPrepareRequest with
+//     wait_for_completion=false, sendTask, setCommonOptions, parseSlices,
 //     parseRequestsPerSecond, setMaxDocsValidateIdentical),
 //   AbstractAsyncBulkByPaginatedSearchAction.java (prepareSearchRequest,
 //     onPaginatedSearchResponse, prepareBulkRequest, onBulkResponse,
@@ -100,6 +101,15 @@ impl Kind {
             Kind::DeleteByQuery => "delete-by-query",
             Kind::UpdateByQuery => "update-by-query",
             Kind::Reindex => "reindex",
+        }
+    }
+
+    /// DeleteByQueryAction / UpdateByQueryAction / ReindexAction.NAME
+    fn action(self) -> &'static str {
+        match self {
+            Kind::DeleteByQuery => "indices:data/write/delete/byquery",
+            Kind::UpdateByQuery => "indices:data/write/update/byquery",
+            Kind::Reindex => "indices:data/write/reindex",
         }
     }
 
@@ -1208,12 +1218,12 @@ fn bulk_failure(o: &ItemOutcome, e: &EsException) -> String {
 /// BulkByPaginatedSearchResponse.toXContent with Status.innerXContent
 /// (include_created false, include_updated for update-by-query only:
 /// AbstractBaseReindexRestHandler.doPrepareRequest's arguments).
-fn render(kind: Kind, took_ms: u128, status: &Status, finish: &Finish, human: bool) -> String {
+fn render(took_ms: u128, status: &Status, finish: &Finish, human: bool, include_updated: bool, include_created: bool) -> String {
     let mut b = XContentBuilder::new(human);
     b.start_object(None);
     b.field_i64("took", took_ms.min(i64::MAX as u128) as i64);
     b.field_bool("timed_out", finish.timed_out);
-    status_fields(&mut b, status, status.canceled.as_deref(), Duration::ZERO, kind != Kind::DeleteByQuery, kind == Kind::Reindex);
+    status_fields(&mut b, status, status.canceled.as_deref(), Duration::ZERO, include_updated, include_created);
     b.start_array("failures");
     for f in finish.bulk_failures.iter().chain(&finish.search_failures) {
         b.value_raw(f);
@@ -1264,7 +1274,11 @@ fn by_query(node: &Node, req: &RestRequest, kind: Kind) -> Result<Response, EsEx
     r.validate()?;
     // DeleteByQueryRequest.toString / UpdateByQueryRequest.toString
     let indices = crate::indices_options::split_string_by_comma(r.index.as_deref().unwrap_or(""));
-    let description = format!("{} {}", kind.name(), indices_string(&indices));
+    let mut description = format!("{} {}", kind.name(), indices_string(&indices));
+    // AbstractBulkIndexByPaginatedSearchRequest.searchToString
+    if let Some(script) = &r.script {
+        description.push_str(&format!(" updated with {}", script.description_string()));
+    }
     execute(node, req, r, &search_req, wait_for_completion, description)
 }
 
@@ -1284,29 +1298,104 @@ pub(crate) fn indices_string(indices: &[String]) -> String {
 pub(crate) fn execute(
     node: &Node,
     req: &RestRequest,
-    mut r: Request,
+    r: Request,
     search_req: &RestRequest,
     wait_for_completion: bool,
     description: String,
 ) -> Result<Response, EsException> {
-    let api = r.kind.api();
     let kind = r.kind;
     if !wait_for_completion {
-        return Err(EsException::not_supported(format!(
-            "[wait_for_completion=false] on [{api}] is not supported yet: task results are not stored"
-        )));
+        return execute_in_background(node, r, search_req, description);
+    }
+    let outcome = run(node, r, search_req, description, crate::tasks::current())?;
+    // BulkIndexByPaginatedSearchResponseContentListener: the response with
+    // the counts the API reports, its HTTP status the highest failure
+    // status (408 for a timeout)
+    let mut http_status = if outcome.finish.timed_out { 408 } else { 200 };
+    http_status = http_status.max(outcome.finish.failure_status);
+    let body = render(
+        outcome.took.as_millis(),
+        &outcome.status,
+        &outcome.finish,
+        req.human(),
+        kind != Kind::DeleteByQuery,
+        kind == Kind::Reindex,
+    );
+    Ok(Response::json(http_status, body))
+}
+
+/// AbstractBaseReindexRestHandler.doPrepareRequest with
+/// wait_for_completion=false: the request (validated already) runs as a
+/// task of its own, which stores its result in `.tasks` when it ends
+/// (setShouldStoreResult); the response names the task.
+fn execute_in_background(node: &Node, r: Request, search_req: &RestRequest, description: String) -> Result<Response, EsException> {
+    let shared = node.this.client().node().ok_or_else(|| {
+        EsException::not_supported(format!("[wait_for_completion=false] on [{}] where the node is not shared", r.kind.api()))
+    })?;
+    // the task the action runs as: the request's action and headers
+    let request_task = crate::tasks::current();
+    let action = request_task.as_ref().map(|t| t.action.clone()).unwrap_or_else(|| r.kind.action().to_string());
+    let headers = request_task.as_ref().map(|t| t.headers.clone()).unwrap_or_default();
+    let search_req = search_req.detached();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name(format!("{}-task", r.kind.api().trim_start_matches('_')))
+        .stack_size(crate::http::CONNECTION_STACK_SIZE)
+        .spawn(move || {
+            let node = shared;
+            let guard = node.tasks.register(crate::tasks::NewTask {
+                kind: "transport",
+                action: &action,
+                description: String::new(),
+                parent: crate::tasks::TaskId::empty(),
+                headers,
+                cancellable: true,
+            });
+            let _ = sender.send(guard.task.id);
+            let _current = crate::tasks::enter(Some(guard.task.clone()));
+            // TaskResultStoringActionListener: the response as
+            // XContentHelper.toXContent writes it (human readable, every
+            // count), or the failure, stored before the task unregisters
+            let outcome = run(&node, r, &search_req, description, Some(guard.task.clone()))
+                .map(|o| render(o.took.as_millis(), &o.status, &o.finish, true, true, true));
+            if let Err(e) = crate::task_results::store(&node, &guard.task, &outcome) {
+                eprintln!("couldn't store the result of task [{}:{}]: {}", node.local.id, guard.task.id, e.reason);
+            }
+            drop(guard);
+        })
+        .map_err(|e| EsException::internal(format!("could not start the task's thread: {e}")))?;
+    let id = receiver.recv().map_err(|_| EsException::internal("the task's thread ended before it registered"))?;
+    // sendTask
+    let body = format!(r#"{{"task":{}}}"#, crate::json::string(&format!("{}:{id}", node.local.id)));
+    Ok(Response::json(200, body))
+}
+
+/// What a request leaves: its run time, status and failures.
+struct Outcome {
+    took: Duration,
+    status: Status,
+    finish: Finish,
+}
+
+/// The validated request run as the transport action runs it: the task's
+/// description and status, then one worker or, sliced, a worker per slice.
+fn run(
+    node: &Node,
+    mut r: Request,
+    search_req: &RestRequest,
+    description: String,
+    task: Option<Arc<crate::tasks::Task>>,
+) -> Result<Outcome, EsException> {
+    // the task's description (the request's toString)
+    if let Some(task) = &task {
+        task.set_description(description);
     }
     // BulkByPaginatedSearchParallelizationHelper.initTaskState
     if r.slices == AUTO_SLICES {
         r.slices = auto_slices(node, &r)?;
     }
-    // the task's description (the request's toString)
-    let task = crate::tasks::current();
-    if let Some(task) = &task {
-        task.set_description(description);
-    }
     if r.slices > 1 {
-        return execute_sliced(node, req, r, search_req, task);
+        return execute_sliced(node, r, search_req, task);
     }
     // the worker's status
     let status = Status { requests_per_second: r.requests_per_second, slice_id: r.slice_id, ..Status::default() };
@@ -1322,15 +1411,7 @@ pub(crate) fn execute(
         None => None,
     };
     let worker = run_worker(node, r, search_req, &shared, pit, true)?;
-    Ok(respond(kind, req.human(), started.elapsed(), &worker.status, &worker.finish))
-}
-
-/// BulkIndexByPaginatedSearchResponseContentListener: the response, its
-/// HTTP status the highest failure status (408 for a timeout).
-fn respond(kind: Kind, human: bool, took: Duration, status: &Status, finish: &Finish) -> Response {
-    let mut http_status = if finish.timed_out { 408 } else { 200 };
-    http_status = http_status.max(finish.failure_status);
-    Response::json(http_status, render(kind, took.as_millis(), status, finish, human))
+    Ok(Outcome { took: started.elapsed(), status: worker.status, finish: worker.finish })
 }
 
 /// What a worker leaves: its status, failures and run time, and the
@@ -1407,11 +1488,10 @@ fn run_worker(
 /// slice's failure with the others' suppressed.
 fn execute_sliced(
     node: &Node,
-    req: &RestRequest,
     r: Request,
     search_req: &RestRequest,
     task: Option<Arc<crate::tasks::Task>>,
-) -> Result<Response, EsException> {
+) -> Result<Outcome, EsException> {
     let total = r.slices;
     let leader = Arc::new(LeaderStatus {
         task: task.clone(),
@@ -1474,7 +1554,7 @@ fn execute_sliced(
     }
     let canceled = task.as_ref().and_then(|t| t.reason_cancelled()).map(str::to_string);
     let status = merged_status(statuses, canceled, r.requests_per_second);
-    Ok(respond(r.kind, req.human(), took, &status, &finish))
+    Ok(Outcome { took, status, finish })
 }
 
 /// TransportOpenPointInTimeAction over the source indices (their indices
@@ -1506,7 +1586,7 @@ mod tests {
         let status = Status { total: 3, deleted: 2, batches: 1, version_conflicts: 1, requests_per_second: f32::INFINITY, ..Status::default() };
         let finish = Finish { bulk_failures: Vec::new(), search_failures: Vec::new(), failure_status: 0, timed_out: false };
         assert_eq!(
-            render(Kind::DeleteByQuery, 5, &status, &finish, false),
+            render(5, &status, &finish, false, false, false),
             r#"{"took":5,"timed_out":false,"total":3,"deleted":2,"batches":1,"version_conflicts":1,"noops":0,"retries":{"bulk":0,"search":0},"throttled_millis":0,"requests_per_second":-1.0,"throttled_until_millis":0,"failures":[]}"#
         );
     }
@@ -1529,7 +1609,7 @@ mod tests {
         let merged = merged_status(vec![Some(Ok(slice(0, 2))), Some(Ok(slice(1, 1)))], None, f32::INFINITY);
         let finish = Finish { bulk_failures: Vec::new(), search_failures: Vec::new(), failure_status: 0, timed_out: false };
         assert_eq!(
-            render(Kind::DeleteByQuery, 1, &merged, &finish, false),
+            render(1, &merged, &finish, false, false, false),
             concat!(
                 r#"{"took":1,"timed_out":false,"total":3,"deleted":3,"batches":2,"version_conflicts":0,"noops":0,"retries":{"bulk":0,"search":0},"#,
                 r#""throttled_millis":0,"requests_per_second":-1.0,"throttled_until_millis":0,"slices":["#,

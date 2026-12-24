@@ -274,6 +274,16 @@ impl RestRequest {
         }
     }
 
+    /// A copy of the request, its parameters, headers and body, for work
+    /// that goes on after the response is sent (a task run with
+    /// wait_for_completion=false).
+    pub(crate) fn detached(&self) -> RestRequest {
+        let mut copy = self.item(self.params.clone(), self.body.clone());
+        copy.param_order = self.param_order.clone();
+        copy.headers = self.headers.clone();
+        copy
+    }
+
     /// A request a node service sends itself on behalf of `origin`
     /// (OriginSettingClient): a JSON body, if any, the URI's query
     /// parameters, read as a channel reads them, and the path parameters
