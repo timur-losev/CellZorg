@@ -23,13 +23,19 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataUpdateSettingsService.java
 //     (the translog retention settings validated over the updated settings)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS_SETTING: final)
+//   server/src/main/java/org/elasticsearch/indices/IndicesService.java (verifyIndexMetadata)
+//   server/src/main/java/org/elasticsearch/cluster/routing/ShardRouting.java (moveToUnassigned, INDEX_REOPENED)
 //
 // The update index settings task over concrete indices. The registry here
 // knows the settings this node honours (number_of_replicas,
 // refresh_interval, the translog settings), the ones it stores and protects (number_of_shards,
 // the private ones) and the index blocks (which the index's cluster blocks
 // follow, as maybeUpdateClusterBlock keeps them in step); any other key is
-// feature_not_supported (DIVERGENCES D-0004), as at index creation.
+// feature_not_supported (DIVERGENCES D-0004), as at index creation. A
+// closed index takes static settings too (its analysis, codec, mapping
+// parameter defaults), verified by building its mapping anew with them,
+// and `?reopen=true` unassigns the shards of an open index to assign them
+// again under its new static settings.
 
 use super::index_blocks::VERIFIED_READ_ONLY;
 use super::*;
@@ -182,6 +188,8 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         INDEX_NUMBER_OF_REPLICAS => parse_int_setting(&text, 0, i32::MAX as i64, key).map(|_| ()),
         INDEX_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
         crate::settings::INDEX_STORE_STATS_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
+        crate::settings::INDEX_CODEC => crate::settings::parse_codec(&text).map(|_| ()),
+        NUMBER_OF_ROUTING_SHARDS => parse_int_setting(&text, 1, i32::MAX as i64, key).map(|_| ()),
         crate::settings::INDEX_QUERY_STRING_LENIENT => parse_bool_setting(&text).map(|_| ()),
         crate::settings::INDEX_HIGHLIGHT_WEIGHT_MATCHES => parse_bool_setting(&text).map(|_| ()),
         crate::settings::INDEX_REQUESTS_CACHE_ENABLE => parse_bool_setting(&text).map(|_| ()),
@@ -343,6 +351,7 @@ impl IndicesService {
             let hashes: Vec<i32> = all.iter().map(|k| string_hash_code(k)).collect();
             hash_code_order(&hashes).into_iter().map(|i| all[i].clone()).collect()
         };
+        let mut reopened: Vec<usize> = Vec::new();
         if !skipped.is_empty() && !open.is_empty() {
             if req.reopen {
                 for p in index_set_order(&metas, &open) {
@@ -350,17 +359,13 @@ impl IndicesService {
                     let existing = &metas[p].settings;
                     let reopen = skipped.iter().any(|s| req.settings.get(s).and_then(SettingRaw::as_text) != text_of(existing.get(s)));
                     if reopen {
-                        // the shards are unassigned and the index is updated as a
-                        // closed one; nothing this registry would store survives
-                        // that (a final setting fails it below)
-                        if skipped.iter().any(|s| kind(s) == Some(Kind::Static)) {
-                            return Err(EsException::not_supported(format!(
-                                "updating static index settings {} with reopen is not supported yet",
-                                set_string(&non_final_skipped)
-                            )));
-                        }
+                        // the shards are unassigned (INDEX_REOPENED) and the
+                        // index is updated as a closed one (a final setting
+                        // fails it below); they are assigned again with the
+                        // new settings
                         open.retain(|&o| o != p);
                         closed.push(p);
+                        reopened.push(p);
                     }
                 }
             } else {
@@ -410,15 +415,10 @@ impl IndicesService {
         for (positions, to_apply, only_dynamic) in [(&open, &open_settings, true), (&closed, &closed_settings, false)] {
             for p in index_set_order(&metas, positions) {
                 // a closed index takes its static settings when it opens
-                // again; index.query_string.lenient is read from the
-                // metadata at each search, so the open index sees it as
-                // Elasticsearch's reopened one does
-                let reopen_needed = |k: &str| kind(k) == Some(Kind::Static) && k != crate::settings::INDEX_QUERY_STRING_LENIENT;
-                if !only_dynamic && to_apply.iter().any(|(k, v)| reopen_needed(k) && *v != SettingRaw::Null) {
-                    return Err(EsException::not_supported(format!(
-                        "updating static index settings {} is not supported yet",
-                        set_string(&non_final_skipped)
-                    )));
+                // again (its mapping is built anew below); reading the
+                // routing shards warns before they are validated
+                if !only_dynamic && to_apply.contains_key(NUMBER_OF_ROUTING_SHARDS) {
+                    crate::settings::warn_routing_shards_deprecated();
                 }
                 let before = metas[p].settings.clone();
                 let mut target = before.clone();
@@ -461,6 +461,13 @@ impl IndicesService {
                     // indexScopedSettings.validate(finalSettings, true): the
                     // end time's validator reads the start time
                     let get = |k: &str| text_of(target.get(k));
+                    // the routing shards' validator reads number_of_shards
+                    // (the index's routing keeps the number it was created
+                    // with: IndexMetadata.routingNumShards)
+                    if let Some(text) = get(NUMBER_OF_ROUTING_SHARDS) {
+                        let routing = parse_int_setting(&text, 1, i32::MAX as i64, NUMBER_OF_ROUTING_SHARDS)? as i32;
+                        crate::settings::validate_routing_shards(routing, metas[p].number_of_shards() as i32)?;
+                    }
                     if let Some(text) = get(crate::time_series::INDEX_TIME_SERIES_END_TIME) {
                         let end = crate::time_series::parse_date_setting(crate::time_series::INDEX_TIME_SERIES_END_TIME, &text)?;
                         crate::time_series::validate_end_time(end, &get)?;
@@ -499,6 +506,19 @@ impl IndicesService {
         if !changed.contains(&true) {
             return Ok(false);
         }
+        // IndicesService.verifyIndexMetadata(updated, updated) for each
+        // closed index: an index service is built with the updated settings
+        // (its analyzers) and the mapping merged into it (MAPPING_RECOVERY);
+        // its failure fails the update. The closed indices and those to
+        // reopen keep what was built: their shards start with it.
+        let mut rebuilt: Vec<Option<Arc<Mapping>>> = vec![None; metas.len()];
+        for &p in &closed {
+            let mapping = super::build_mapping(&metas[p]).map_err(|(e, _)| e)?;
+            super::index_engine_settings(&metas[p], &mapping)?;
+            if changed[p] || reopened.contains(&p) {
+                rebuilt[p] = Some(Arc::new(mapping));
+            }
+        }
         // verifyIndexMetadata(current, updated): a time_series index's
         // settings update consumer takes the new end time
         for (i, meta) in metas.iter().enumerate() {
@@ -526,9 +546,31 @@ impl IndicesService {
         for meta in changed_metas {
             self.record_and_apply(&services, meta)?;
         }
+        for (p, mapping) in rebuilt.into_iter().enumerate() {
+            if let Some(mapping) = mapping {
+                if reopened.contains(&p) {
+                    self.unassign_shards(&services[p])?;
+                }
+                services[p].replace_mapping(mapping);
+            }
+        }
+        if reopened.is_empty() {
+            return Ok(true);
+        }
+        // the reroute assigns the unassigned shards again
+        let targets: Vec<Arc<IndexService>> = reopened.iter().map(|&p| services[p].clone()).collect();
+        let current: Vec<IndexMetadata> = targets.iter().map(|s| s.metadata()).collect();
+        self.reassign(&mut gateway, &targets, current)?;
+        drop(gateway);
+        for target in &targets {
+            if let Some(svc) = self.get(target.name()) {
+                self.run_shard_start_hook(&svc).map_err(|e| Self::shards_failed_to_start(target.name(), e))?;
+            }
+        }
         Ok(true)
     }
 }
+
 
 /// maybeUpdateClusterBlock for each APIBlock whose setting the request
 /// names (a wildcard reset names none, and leaves the blocks as they were):

@@ -3,18 +3,21 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
-//   rest/action/admin/cluster/RestResetFeatureStateAction.java
+//   rest/action/admin/cluster/RestResetFeatureStateAction.java, RestSnapshottableFeaturesAction.java
+//   action/admin/cluster/snapshots/features/{TransportSnapshottableFeaturesAction,GetSnapshottableFeaturesResponse}.java
 //   action/admin/cluster/snapshots/features/{TransportResetFeatureStateAction,ResetFeatureStateResponse}.java
 //   indices/SystemIndices.java (SERVER_SYSTEM_FEATURE_DESCRIPTORS, Feature.cleanUpFeature)
 //   tasks/TaskResultsService.java (TASKS_DESCRIPTOR), synonyms/SynonymsManagementAPIService.java
 //     (SYNONYMS_DESCRIPTOR)
 //
+// GET /_features lists the features with their descriptions, and
 // POST /_features/_reset: each feature's clean-up deletes the indices its
 // system index descriptors match. The features are the server's own
 // (tasks, synonyms); the modules' (geoip, kibana) are not served here
-// (DIVERGENCES D-0037). Elasticsearch lists the features in the order
-// their clean-ups complete, which follows an immutable map's per-JVM
-// iteration order; here they come in name order.
+// (DIVERGENCES D-0037). Elasticsearch lists the features of a reset in the
+// order their clean-ups complete, and those of GET /_features in an
+// immutable map's per-JVM iteration order (SystemIndices.getFeatures);
+// here both come in name order.
 
 use es_index::errors::EsException;
 
@@ -27,6 +30,27 @@ use crate::rest::RestRequest;
 /// SystemIndices.SERVER_SYSTEM_FEATURE_DESCRIPTORS: each feature with its
 /// system index descriptors' patterns.
 pub(crate) const FEATURES: &[(&str, &str)] = &[("synonyms", ".synonyms-*"), ("tasks", ".tasks*")];
+
+/// Feature.getDescription of each of FEATURES.
+fn description(feature: &str) -> &'static str {
+    match feature {
+        "synonyms" => "Manages synonyms",
+        "tasks" => "Manages task results",
+        other => unreachable!("not a feature: {other}"),
+    }
+}
+
+/// RestSnapshottableFeaturesAction, TransportSnapshottableFeaturesAction:
+/// each feature's name and description (GetSnapshottableFeaturesResponse).
+pub fn get_features(_node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let _master_timeout = req.param_as_time("master_timeout")?;
+    req.finish_prepare()?;
+    let features: Vec<String> = FEATURES
+        .iter()
+        .map(|(name, _)| format!(r#"{{"name":{},"description":{}}}"#, string(name), string(description(name))))
+        .collect();
+    Ok(Response::json(200, format!(r#"{{"features":[{}]}}"#, features.join(","))))
+}
 
 /// SystemIndices.isSystemName for the server's descriptors: a name their
 /// patterns (simple patterns: `*` stands for any characters) or the

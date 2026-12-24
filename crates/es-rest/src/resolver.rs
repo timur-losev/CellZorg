@@ -13,6 +13,9 @@
 //     resolveExpressions, indexAliases / filteringAliases, isAllIndices,
 //     resolveSearchRouting, collectRoutings)
 //   transport/RemoteClusterAware.java (isRemoteIndexName, getRemoteIndexExpressions)
+//   rest/RestController.java (dispatchRequest: the system index access header),
+//     rest/RestHandler.java and the handlers overriding allowSystemIndexAccessByDefault,
+//     indices/SystemIndices.java (getSystemIndexAccessLevel)
 //   action/support/IndexComponentSelector.java
 //   cluster/metadata/ProjectMetadata.java (getConcrete*Indices, findDataStreams,
 //     hasAlias, resolveWriteIndexRouting, resolveIndexRouting, resolveRouting,
@@ -93,8 +96,49 @@ pub struct Project {
     /// the historic system indices the server's descriptors define (with a
     /// deprecation warning); system data streams
     /// and net-new system indices, which no descriptor here creates, are
-    /// refused
+    /// refused. A REST handler that allows system index access by default
+    /// gives its requests level ALL (`set_handler_system_access`).
     pub system_access: bool,
+}
+
+thread_local! {
+    /// The thread context's _system_index_access_allowed header of the
+    /// request this thread serves, as RestController.dispatchRequest puts
+    /// it: true for a handler whose allowSystemIndexAccessByDefault holds.
+    static HANDLER_SYSTEM_ACCESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RestController.dispatchRequest: the request's system index access, as
+/// its handler allows it.
+pub(crate) fn set_handler_system_access(allowed: bool) {
+    HANDLER_SYSTEM_ACCESS.with(|c| c.set(allowed));
+}
+
+/// RestHandler.allowSystemIndexAccessByDefault of the handler serving
+/// `api` (the server's handlers that override it, and the data streams
+/// module's).
+pub(crate) fn allows_system_index_access_by_default(api: &str) -> bool {
+    matches!(
+        api,
+        "cluster.allocation_explain"
+            | "cluster.health"
+            | "cluster.reroute"
+            | "cluster.state"
+            | "features.reset_features"
+            | "indices.shard_stores"
+            | "indices.stats"
+            | "indices.recovery"
+            | "cat.aliases"
+            | "cat.health"
+            | "cat.indices"
+            | "cat.segments"
+            | "cat.shards"
+            | "indices.explain_data_lifecycle"
+            | "indices.get_data_lifecycle"
+            | "indices.get_data_stream_options"
+            | "indices.data_streams_stats"
+            | "indices.get_data_stream"
+    )
 }
 
 fn setting_is_true(settings: &Settings, key: &str) -> bool {
@@ -138,7 +182,7 @@ impl Project {
             .indices
             .as_ref()
             .ok_or_else(|| EsException::not_supported("index metadata needs a node started with --data"))?;
-        let mut project = Project::default();
+        let mut project = Project { system_access: HANDLER_SYSTEM_ACCESS.with(|c| c.get()), ..Project::default() };
         for svc in indices.all() {
             let md = svc.metadata();
             let mapping = match &md.mapping {

@@ -1731,12 +1731,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     out.refresh_interval = Some(text);
                 }
                 INDEX_NUMBER_OF_ROUTING_SHARDS => {
-                    // Property.DeprecatedWarning: Setting.get warns
-                    // (checkDeprecation) before it parses
-                    es_data::header_warning::add_warning(&format!(
-                        "[{INDEX_NUMBER_OF_ROUTING_SHARDS}] setting was deprecated in Elasticsearch and will be removed in a \
-                         future release. See the deprecation documentation for the next major version."
-                    ));
+                    warn_routing_shards_deprecated();
                     // an int setting falling back to number_of_shards (its
                     // text, parsed under this key), at least 1; its validator
                     // reads number_of_shards again
@@ -1746,12 +1741,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     };
                     let routing = parse_int_setting(&text, 1, i32::MAX as i64, key)? as i32;
                     let shards = read_shards()? as i32;
-                    if routing < shards {
-                        return Err(EsException::illegal_argument(format!(
-                            "index.number_of_routing_shards [{routing}] must be >= index.number_of_shards [{shards}]"
-                        )));
-                    }
-                    routing_factor(shards, routing)?;
+                    validate_routing_shards(routing, shards)?;
                     // MetadataCreateIndexService.getIndexNumberOfRoutingShards:
                     // only a value given (not null) replaces the computed one
                     if *raw != SettingRaw::Null {
@@ -2041,6 +2031,26 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
 }
 
 /// IndexMetadata.getRoutingFactor
+/// Property.DeprecatedWarning of index.number_of_routing_shards:
+/// Setting.get warns (checkDeprecation) before it parses.
+pub fn warn_routing_shards_deprecated() {
+    es_data::header_warning::add_warning(&format!(
+        "[{INDEX_NUMBER_OF_ROUTING_SHARDS}] setting was deprecated in Elasticsearch and will be removed in a \
+         future release. See the deprecation documentation for the next major version."
+    ));
+}
+
+/// The validator of index.number_of_routing_shards over an index's
+/// settings: at least the number of shards, of which it is a multiple.
+pub fn validate_routing_shards(routing: i32, shards: i32) -> Result<(), EsException> {
+    if routing < shards {
+        return Err(EsException::illegal_argument(format!(
+            "index.number_of_routing_shards [{routing}] must be >= index.number_of_shards [{shards}]"
+        )));
+    }
+    routing_factor(shards, routing).map(|_| ())
+}
+
 pub fn routing_factor(source_shards: i32, target_shards: i32) -> Result<i32, EsException> {
     if source_shards < target_shards {
         let factor = target_shards / source_shards;

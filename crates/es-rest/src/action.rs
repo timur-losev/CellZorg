@@ -422,7 +422,7 @@ const SERVED_APIS: &[&str] = &[
     "_internal.get_desired_balance", "_internal.delete_desired_balance",
     "field_caps", "cluster.get_settings", "cluster.put_settings", "synonyms.put_synonym", "synonyms.get_synonym",
     "synonyms.delete_synonym", "synonyms.get_synonyms_sets", "synonyms.put_synonym_rule", "synonyms.get_synonym_rule",
-    "synonyms.delete_synonym_rule", "features.reset_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
+    "synonyms.delete_synonym_rule", "features.reset_features", "features.get_features", "indices.stats", "cat.help", "cat.aliases", "cat.count",
     "cat.health", "cat.templates", "cat.component_templates", "cat.indices", "indices.clear_cache", "cat.fielddata",
     "cat.shards", "cat.segments", "cat.master", "cat.nodeattrs", "cat.plugins", "cat.pending_tasks",
     "cat.repositories", "cat.snapshots", "cluster.pending_tasks", "cat.allocation", "indices.recovery",
@@ -524,6 +524,7 @@ impl Node {
         es_data::header_warning::set_build(crate::root::VERSION_NUMBER, crate::root::BUILD_HASH);
         // a fresh thread context for the request
         let _ = es_data::header_warning::take_warnings();
+        crate::resolver::set_handler_system_access(false);
         let mut resp = self.handle_request(req);
         let warnings = es_data::header_warning::take_warnings();
         if resp.close_without_reply {
@@ -853,6 +854,8 @@ impl Node {
                 bind(r, &[("set_id", set_id), ("rule_id", rule_id)]);
                 ("synonyms.delete_synonym_rule", Box::new(|r| crate::synonyms::delete_synonym_rule(self, r)))
             }
+            // RestSnapshottableFeaturesAction
+            ("GET", ["_features"]) => ("features.get_features", Box::new(|r| crate::features::get_features(self, r))),
             // RestResetFeatureStateAction
             ("POST", ["_features", "_reset"]) => {
                 ("features.reset_features", Box::new(|r| crate::features::reset_features(self, r)))
@@ -1472,6 +1475,7 @@ impl Node {
         let _current = crate::tasks::enter(registered.as_ref().map(|g| g.task.clone()));
         // the work is counted under the pool Elasticsearch runs it on
         let _work = crate::thread_pool::rest_pool(api).and_then(|pool| self.thread_pools.run_on(pool));
+        crate::resolver::set_handler_system_access(crate::resolver::allows_system_index_access_by_default(api));
         handler(r)
     }
 }

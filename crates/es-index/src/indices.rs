@@ -612,6 +612,13 @@ impl IndexService {
         self.mapping.read().unwrap().0.clone()
     }
 
+    /// The mapping built anew for changed static settings, which no shard
+    /// holds: the index is closed, or its shards were unassigned to be
+    /// assigned again with it.
+    pub(crate) fn replace_mapping(&self, mapping: Arc<Mapping>) {
+        self.mapping.write().unwrap().0 = mapping;
+    }
+
     /// The stored mapping source (`{"_doc":{...}}`), if the index has one.
     pub fn mapping_source(&self) -> Option<Value> {
         self.mapping.read().unwrap().1.clone()
@@ -3050,6 +3057,26 @@ fn publish_failed(e: BoxErr) -> EsException {
 impl IndicesService {
     /// The data node applying the published metadata of one of `services`:
     /// recorded with the index (its state file), then applied to it.
+    /// ShardRouting.moveToUnassigned of every shard of an open index (to
+    /// update its static settings): the data node removes each shard, its
+    /// engine closed (the translog synced, nothing flushed) and its stats
+    /// kept as a removed shard's.
+    fn unassign_shards(&self, svc: &IndexService) -> Result<(), EsException> {
+        let mut closing = Vec::new();
+        for (id, cell) in svc.shards.iter().enumerate() {
+            let mut guard = cell.shard.lock().unwrap();
+            if let Some(shard) = guard.as_mut() {
+                shard.engine.sync_translog().map_err(|e| svc.engine_error(id as u32, e))?;
+                closing.extend(svc.closing_shard_stats(id, shard));
+            }
+            *guard = None;
+            drop(guard);
+            cell.refreshed.notify_all();
+        }
+        self.record_closed_copies(closing);
+        Ok(())
+    }
+
     fn record_and_apply(&self, services: &[Arc<IndexService>], meta: IndexMetadata) -> Result<(), EsException> {
         let svc = services.iter().find(|s| s.name() == meta.name).expect("an index of the request");
         let applied = (|| -> Result<(), BoxErr> {
@@ -3326,35 +3353,43 @@ fn check_sort_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), EsE
 
 /// The mapping an index was created with (empty when it has none).
 fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
+    build_mapping(meta).map_err(|(e, part)| format!("index [{}] {part}: {}", meta.name, e.reason).into())
+}
+
+/// IndicesService.createIndexService + MapperService.merge(metadata,
+/// MAPPING_RECOVERY): the index's analyzers built from its settings, then
+/// its mapping parsed with them and the settings the mappers read (a
+/// failure with the part that failed: analysis, settings or mapping).
+pub(crate) fn build_mapping(meta: &IndexMetadata) -> Result<Mapping, (EsException, &'static str)> {
     let v: Value = match &meta.mapping {
-        Some(bytes) => serde_json::from_slice(bytes)?,
+        Some(bytes) => serde_json::from_slice(bytes).map_err(|e| (EsException::internal(e.to_string()), "mapping"))?,
         None => serde_json::json!({}),
     };
     let analysis = crate::settings::index_analyzers(&meta.settings, &meta.name)
-        .map_err(|e| format!("index [{}] analysis: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "analysis"))?;
     let columnar = crate::settings::columnar_defaults(&|k| meta.setting(k).map(str::to_string))
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
-    let mut mapping =
-        Mapping::parse_in(&v, &analysis, columnar).map_err(|e| format!("index [{}] mapping: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
+    let mut mapping = Mapping::parse_in(&v, &analysis, columnar)
+        .map_err(|e| (mapping_exception(e), "mapping"))?;
     mapping.source = crate::settings::source_config(&|k| meta.setting(k).map(str::to_string))
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
     mapping.doc_values_skipper = crate::settings::doc_values_skipper(&|k| meta.setting(k).map(str::to_string))
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
     mapping.seq_no_doc_values_only = crate::settings::seq_no_doc_values_only(&|k| meta.setting(k).map(str::to_string))
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
     mapping.seq_no_disabled = crate::settings::sequence_numbers_disabled(&|k| meta.setting(k).map(str::to_string))
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
     mapping.time_series = time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string), meta_routing_paths(meta))
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
     mapping.field_limits = crate::settings::field_limits(&|k| meta.setting(k).map(str::to_string))
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
     mapping.dynamic_strings = crate::settings::dynamic_strings(&|k| meta.setting(k).map(str::to_string))
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
     mapping.param_defaults = crate::settings::param_defaults(&|k| meta.setting(k).map(str::to_string))
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
-    let sort = index_sort_specs(meta).map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
+    let sort = index_sort_specs(meta).map_err(|e| (e, "settings"))?;
     mapping.mode = crate::settings::mode_defaults(&|k| meta.setting(k).map(str::to_string), &sort)
-        .map_err(|e| format!("index [{}] settings: {}", meta.name, e.reason))?;
+        .map_err(|e| (e, "settings"))?;
     mapping.apply_index_defaults();
     Ok(mapping)
 }
@@ -3909,6 +3944,54 @@ mod tests {
         drop(o);
         svc.delete_index("c2").unwrap();
         assert!(!path.exists());
+        drop(svc);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn static_settings_on_closed_and_reopened_indices() {
+        use super::update_settings::SettingsUpdate;
+        let data = std::env::temp_dir().join(format!("cz-static-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let req = CreateIndexRequest {
+            name: "s1".into(),
+            settings: BTreeMap::from([
+                ("number_of_shards".into(), SettingRaw::Str("1".into())),
+                ("number_of_replicas".into(), SettingRaw::Str("0".into())),
+            ]),
+            ..Default::default()
+        };
+        svc.create_index(&req, &no_filters, &same_name).unwrap();
+        let update = |pairs: &[(&str, &str)], reopen: bool| SettingsUpdate {
+            settings: pairs.iter().map(|(k, v)| (k.to_string(), SettingRaw::Str(v.to_string()))).collect(),
+            preserve_existing: false,
+            reopen,
+        };
+        let analyzer = [("index.analysis.analyzer.my.type", "custom"), ("index.analysis.analyzer.my.tokenizer", "keyword")];
+        // an open index takes no static setting
+        let e = svc.update_settings(&["s1".into()], &update(&analyzer, false)).unwrap_err();
+        assert!(e.reason.starts_with("Can't update non dynamic setting(s)"), "{}", e.reason);
+        // a closed one takes it, its index service verified first
+        svc.close_indices(&["s1".into()]).unwrap();
+        let bad = [("index.analysis.filter.f.type", "nosuchfilter")];
+        let e = svc.update_settings(&["s1".into()], &update(&bad, false)).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.reason.as_str()), ("illegal_argument_exception", "Unknown filter type [nosuchfilter] for [f]"));
+        assert!(svc.update_settings(&["s1".into()], &update(&analyzer, false)).unwrap());
+        svc.open_indices(&["s1".into()]).unwrap();
+        assert!(svc.get("s1").unwrap().mapping().analysis.configures("my"));
+        // ?reopen=true: the shards are unassigned and assigned again with it
+        let term = svc.get("s1").unwrap().metadata().primary_terms[0];
+        assert!(svc.update_settings(&["s1".into()], &update(&[("index.codec", "best_compression")], true)).unwrap());
+        let o = svc.get("s1").unwrap();
+        assert!(!o.is_closed());
+        assert_eq!(o.metadata().setting("index.codec"), Some("best_compression"));
+        assert_eq!(o.metadata().primary_terms[0], term + 1);
+        assert!(o.shard(0).is_ok());
+        // the same value again reopens nothing
+        assert!(!svc.update_settings(&["s1".into()], &update(&[("index.codec", "best_compression")], true)).unwrap());
+        assert_eq!(svc.get("s1").unwrap().metadata().primary_terms[0], term + 1);
+        drop(o);
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

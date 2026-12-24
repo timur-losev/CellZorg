@@ -24,6 +24,7 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "_internal.delete_desired_nodes" => Some(("cluster:admin/desired_nodes/delete", false)),
         "_internal.get_desired_nodes" => Some(("cluster:admin/desired_nodes/get", false)),
         "_internal.update_desired_nodes" => Some(("cluster:admin/desired_nodes/update", false)),
+        "features.get_features" => Some(("cluster:admin/features/get", false)),
         "features.reset_features" => Some(("cluster:admin/features/reset", false)),
         "snapshot.cleanup_repository" => Some(("cluster:admin/repository/_cleanup", false)),
         "snapshot.delete_repository" => Some(("cluster:admin/repository/delete", false)),
