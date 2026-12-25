@@ -601,9 +601,13 @@ fn cardinality(kind: &AggKind) -> Cardinality {
         AggKind::Terms { .. } | AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::GeoGrid(_) => Cardinality::Many,
         // CompositeAggregationBuilder: its buckets cannot be used by
         // pipelines
-        AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) | AggKind::Nested(_) | AggKind::ReverseNested(_) => {
-            Cardinality::One
-        }
+        AggKind::Filter(_)
+        | AggKind::Global
+        | AggKind::Missing(_)
+        | AggKind::Nested(_)
+        | AggKind::ReverseNested(_)
+        | AggKind::Sampler(_)
+        | AggKind::Diversified(_) => Cardinality::One,
         AggKind::Filters(_) | AggKind::Range(_) | AggKind::IpRange(_) | AggKind::GeoDistance(_) | AggKind::IpPrefix(_) => {
             Cardinality::Many
         }
@@ -646,6 +650,8 @@ fn builder_class(kind: &AggKind) -> &'static str {
         AggKind::IpPrefix(_) => "org.elasticsearch.search.aggregations.bucket.prefix.IpPrefixAggregationBuilder",
         AggKind::Nested(_) => "org.elasticsearch.search.aggregations.bucket.nested.NestedAggregationBuilder",
         AggKind::ReverseNested(_) => "org.elasticsearch.search.aggregations.bucket.nested.ReverseNestedAggregationBuilder",
+        AggKind::Sampler(_) => "org.elasticsearch.search.aggregations.bucket.sampler.SamplerAggregationBuilder",
+        AggKind::Diversified(_) => "org.elasticsearch.search.aggregations.bucket.sampler.DiversifiedAggregationBuilder",
     }
 }
 

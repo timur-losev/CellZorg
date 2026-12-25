@@ -2604,6 +2604,7 @@ impl Node {
                         Some(crate::aggs::collect(
                             &mut *reader,
                             &matching,
+                            Some(collected.agg_docs()),
                             specs,
                             &types,
                             query.rewrites_to_match_all(),
@@ -2646,11 +2647,24 @@ impl Node {
                     aggs = if specs.is_empty() {
                         None
                     } else {
-                        let matching = matching_docs(&mut *reader, query).map_err(search_failure(query))?;
+                        // a sampler ranks the matches by score (ScoreMode.COMPLETE)
+                        let scored = if crate::aggs::needs_scores(specs) {
+                            Some(
+                                core_codec_lucene::search::live_matches_by_leaf(&mut *reader, query, ES_DEFAULT_SIMILARITY)
+                                    .map_err(search_failure(query))?,
+                            )
+                        } else {
+                            None
+                        };
+                        let matching = match &scored {
+                            Some(leaves) => leaves.iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect(),
+                            None => matching_docs(&mut *reader, query).map_err(search_failure(query))?,
+                        };
                         let types = dsl::FieldTypes::Mapping(kinds);
                         Some(crate::aggs::collect(
                             &mut *reader,
                             &matching,
+                            scored.as_deref(),
                             specs,
                             &types,
                             query.rewrites_to_match_all(),

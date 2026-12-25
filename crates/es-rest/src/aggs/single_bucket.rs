@@ -360,6 +360,7 @@ fn single_class(kind: &AggKind) -> (&'static str, &'static str) {
         AggKind::Global => ("InternalGlobal", GLOBAL),
         AggKind::Nested(_) => ("InternalNested", super::nested::NESTED),
         AggKind::ReverseNested(_) => ("InternalReverseNested", super::nested::REVERSE_NESTED),
+        AggKind::Sampler(_) => ("InternalSampler", super::sampler::SAMPLER),
         _ => ("InternalMissing", MISSING),
     }
 }

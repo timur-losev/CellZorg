@@ -110,6 +110,7 @@ mod ip_range;
 mod pipeline;
 mod range;
 mod reduced;
+mod sampler;
 mod single_bucket;
 mod value_type;
 mod weighted_avg;
@@ -164,6 +165,10 @@ pub enum AggKind {
     Nested(String),
     /// reverse_nested (aggs/nested.rs): its path, None for the root
     ReverseNested(Option<String>),
+    /// sampler (aggs/sampler.rs): its shard size
+    Sampler(i32),
+    /// diversified_sampler (aggs/sampler.rs)
+    Diversified(Box<sampler::DiversifiedSpec>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -546,6 +551,8 @@ impl AggKind {
             AggKind::Missing(_) => single_bucket::MISSING,
             AggKind::Nested(_) => nested::NESTED,
             AggKind::ReverseNested(_) => nested::REVERSE_NESTED,
+            AggKind::Sampler(_) => sampler::SAMPLER,
+            AggKind::Diversified(_) => sampler::DIVERSIFIED,
         }
     }
 
@@ -569,6 +576,8 @@ impl AggKind {
                 | AggKind::IpPrefix(_)
                 | AggKind::Nested(_)
                 | AggKind::ReverseNested(_)
+                | AggKind::Sampler(_)
+                | AggKind::Diversified(_)
         )
     }
 }
@@ -790,6 +799,8 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         single_bucket::MISSING => return single_bucket::parse_missing(name, b),
         nested::NESTED => return nested::parse_nested(name, b),
         nested::REVERSE_NESTED => return nested::parse_reverse_nested(name, b),
+        sampler::SAMPLER => return sampler::parse_sampler(name, b),
+        sampler::DIVERSIFIED => return sampler::parse_diversified(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -1368,6 +1379,8 @@ struct Resolved {
     ip_ranges: Option<Vec<ip_range::BinaryRange>>,
     /// a metric's requested format, resolved (resolve_format)
     format: Option<Format>,
+    /// a sampler's: the request's matching docs with their scores
+    scores: Option<sampler::Scores>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
@@ -1395,7 +1408,10 @@ fn resolve_all<'a>(
                 AggKind::ReverseNested(path) => nested::reverse_nested_queries(&spec.name, path.as_deref(), ancestors, types)?,
                 kind => queries.filters.drain(..single_bucket::query_count(kind)).collect(),
             };
-            if !own.is_empty() || matches!(spec.kind, AggKind::Global | AggKind::Nested(_) | AggKind::ReverseNested(_)) {
+            sampler::check_ancestors(spec, ancestors)?;
+            if !own.is_empty()
+                || matches!(spec.kind, AggKind::Global | AggKind::Nested(_) | AggKind::ReverseNested(_) | AggKind::Sampler(_))
+            {
                 let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
                 return Ok(Resolved {
                     source: Source::Unmapped,
@@ -1409,6 +1425,7 @@ fn resolve_all<'a>(
                     ranges: None,
                     ip_ranges: None,
                     format: None,
+                    scores: None,
                 });
             }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1429,6 +1446,7 @@ fn resolve_all<'a>(
                     ranges: None,
                     ip_ranges: None,
                     format,
+                    scores: None,
                 });
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
@@ -1448,6 +1466,7 @@ fn resolve_all<'a>(
                     ranges: None,
                     ip_ranges: None,
                     format: None,
+                    scores: None,
                 });
             }
             let source = resolve(spec, types, index)?;
@@ -1501,6 +1520,7 @@ fn resolve_all<'a>(
                 ranges,
                 ip_ranges,
                 format,
+                scores: None,
             })
         })
         .collect()
@@ -1720,6 +1740,8 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         AggKind::Range(_) => true,
         // the percentiles aggregations register BOOLEAN too
         AggKind::Percentiles(p) => p.kind != percentiles::Kind::Mad,
+        // DiversifiedAggregatorFactory: NUMERIC, DATE and BOOLEAN
+        AggKind::Diversified(_) => true,
         _ => false,
     };
     if kind == FieldKind::Boolean && boolean_source {
@@ -1727,6 +1749,16 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     }
     match (&spec.kind, bytes_source) {
         (AggKind::Terms { .. }, Some((_, format))) => Ok(Source::Bytes(format)),
+        // DiversifiedAggregatorFactory: KEYWORD (not IP)
+        (AggKind::Diversified(_), Some((type_name, format))) => {
+            if format == KeyFormat::Ip {
+                return Err(unregistered(format!("Field [{}] of type [{type_name}]", spec.field)));
+            }
+            Ok(Source::Bytes(format))
+        }
+        (AggKind::Diversified(_), None) => numeric(kind).ok_or_else(|| {
+            unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))
+        }),
         (AggKind::Terms { .. }, None) => numeric(kind).ok_or_else(|| {
             unsupported(format!("terms aggregation on [{}] ({kind:?}) is not supported yet", spec.field))
         }),
@@ -1817,9 +1849,16 @@ fn double_to_sortable_long(d: f64) -> i64 {
 /// MatchNoDocsQuery. `field_data`: the shard's field data cache, which
 /// keeps the global ordinals the terms aggregations load.
 #[allow(clippy::too_many_arguments)]
+pub use sampler::needs_scores;
+
+/// The shard's aggregations over the request's matching docs; `scores`,
+/// the matches with their scores, where a sampler ranks them
+/// (needs_scores).
+#[allow(clippy::too_many_arguments)]
 pub fn collect(
     reader: &mut IndexReader,
     matching: &[Vec<i32>],
+    scores: Option<&[Vec<(i32, f32)>]>,
     specs: &[AggSpec],
     types: &FieldTypes,
     match_all: bool,
@@ -1847,6 +1886,11 @@ pub fn collect(
         load_global_ordinals(reader, specs, &resolved, types, cache, match_none)?;
     }
     run_queries(reader, &mut resolved)?;
+    sampler::check_children(reader, specs)?;
+    if needs_scores(specs) {
+        let scores = scores.ok_or_else(|| internal("a sampler without the request's scores".into()))?;
+        sampler::attach_scores(specs, &mut resolved, &std::sync::Arc::new(scores.to_vec()));
+    }
     collect_level(reader, matching, specs, &resolved, types, Some(match_all))
 }
 
@@ -2098,6 +2142,8 @@ fn collect_level(
             AggKind::Missing(m) => single_bucket::collect_missing(reader, matching, spec, m.as_deref(), r, types)?,
             AggKind::Nested(_) => nested::collect_nested(reader, matching, spec, r, types)?,
             AggKind::ReverseNested(_) => nested::collect_reverse_nested(reader, matching, spec, r, types)?,
+            AggKind::Sampler(size) => sampler::collect_sampler(reader, matching, spec, *size, r, types)?,
+            AggKind::Diversified(d) => sampler::collect_diversified(reader, matching, spec, d, r, types)?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -2807,9 +2853,15 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
                 Reduced::leaf(name, cardinality::NAME, "InternalCardinality", json, Prop::Single(value))
             }
             AggKind::Percentiles(p) => percentiles::reduce(name, p, &aggs)?,
-            AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) | AggKind::Nested(_) | AggKind::ReverseNested(_) => {
+            AggKind::Filter(_)
+            | AggKind::Global
+            | AggKind::Missing(_)
+            | AggKind::Nested(_)
+            | AggKind::ReverseNested(_)
+            | AggKind::Sampler(_) => {
                 single_bucket::reduce_single(spec, &aggs)?
             }
+            AggKind::Diversified(_) => sampler::reduce_diversified(spec, &aggs)?,
             AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
             AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
             AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
@@ -3090,7 +3142,9 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::GeoDistance(_)
         | AggKind::IpPrefix(_)
         | AggKind::Nested(_)
-        | AggKind::ReverseNested(_) => unreachable!("not a numeric metric"),
+        | AggKind::ReverseNested(_)
+        | AggKind::Sampler(_)
+        | AggKind::Diversified(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -3317,7 +3371,9 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::GeoDistance(_)
         | AggKind::IpPrefix(_)
         | AggKind::Nested(_)
-        | AggKind::ReverseNested(_) => unreachable!(),
+        | AggKind::ReverseNested(_)
+        | AggKind::Sampler(_)
+        | AggKind::Diversified(_) => unreachable!(),
     };
     Ok((json, prop))
 }
