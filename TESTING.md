@@ -400,6 +400,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-25 | data stream rollover (bf24f7a) | 2488 (95.9%): no regressions, no new passes (the data streams module suite, outside the count, passes 47 of 177) |
 | 2026-12-25 | lazy data stream rollover (3acc5b6) | 2488 (95.9%): no regressions, no new passes |
 | 2026-12-25 | data stream options (c598927) | 2490 (96.0%): no regressions, 2 new passes (the failure store lifecycle's frozen_after refused in component and index templates) |
+| 2026-12-25 | failure store indices (a193883) | 2490 (96.0%): no regressions, no new passes |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
