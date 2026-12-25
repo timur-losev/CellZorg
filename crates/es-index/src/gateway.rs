@@ -185,6 +185,13 @@ pub struct DataStreamInfo {
     pub failure_indices: Vec<String>,
     /// allow_custom_routing (what search routing honours)
     pub allow_custom_routing: bool,
+    /// index_mode ("time_series", "logsdb", ...), None for standard
+    pub index_mode: Option<String>,
+    /// rollover_on_write: the next write rolls the data stream over first
+    pub rollover_on_write: bool,
+    /// options.failure_store.enabled is true (the cluster setting that
+    /// enables failure stores by name is refused on this node)
+    pub failure_store_enabled: bool,
 }
 
 /// The data streams and data stream alias names of the default project.
@@ -766,6 +773,14 @@ pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
                 indices: names(ds.get("indices"), "indices")?,
                 failure_indices: names(ds.get("failure_indices"), "failure_indices")?,
                 allow_custom_routing: ds.get("allow_custom_routing").and_then(Value::as_bool).unwrap_or(false),
+                index_mode: ds.get("index_mode").and_then(Value::as_str).map(str::to_string),
+                rollover_on_write: ds.get("rollover_on_write").and_then(Value::as_bool).unwrap_or(false),
+                failure_store_enabled: ds
+                    .get("options")
+                    .and_then(|o| o.get("failure_store"))
+                    .and_then(|f| f.get("enabled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             });
         }
     }

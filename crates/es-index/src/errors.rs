@@ -48,6 +48,10 @@ pub struct EsException {
     /// guessRootCauses gives none: a SearchPhaseExecutionException without
     /// shard failures (a failure of the coordinating node's reduce)
     pub no_root_cause: bool,
+    /// IndexDocFailureStoreStatus of a failed write the document APIs
+    /// answer (ExceptionWithFailureStoreStatus): rendered last, never in
+    /// the root causes; None for NOT_APPLICABLE_OR_UNKNOWN
+    pub failure_store: Option<&'static str>,
 }
 
 impl std::fmt::Display for EsException {
@@ -72,6 +76,7 @@ impl EsException {
             null_reason: false,
             suppressed: Vec::new(),
             no_root_cause: false,
+            failure_store: None,
         }
     }
 

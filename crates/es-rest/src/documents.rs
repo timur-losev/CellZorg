@@ -41,7 +41,13 @@
 //   server/src/main/java/org/elasticsearch/action/index/IndexRequest.java, DeleteRequest.java,
 //     update/UpdateRequest.java (routing: an empty routing is none)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkOperation.java (a missing required routing
-//     fails the item under the index as requested)
+//     fails the item under the index as requested; ConcreteIndices, validateWriteIndex,
+//     addFailureIfRequiresDataStreamAndNoParentDataStream, processFailure)
+//   server/src/main/java/org/elasticsearch/action/bulk/TransportBulkAction.java
+//     (prohibitCustomRoutingOnDataStream, prohibitAppendWritesInBackingIndices, resolveFailureStore)
+//   server/src/main/java/org/elasticsearch/action/bulk/TransportAbstractBulkAction.java (the ingest
+//     failure handler), BulkRequestModifier.java (markItemAsFailed),
+//     IndexDocFailureStoreStatus.java (toXContent)
 //   server/src/main/java/org/elasticsearch/action/support/single/shard/TransportSingleShardAction.java
 //     (checkRequestBlock: READ)
 //   server/src/main/java/org/elasticsearch/action/support/WriteRequest.java (RefreshPolicy.parse)
@@ -208,6 +214,11 @@ impl WriteItem {
         }
     }
 
+    /// DocWriteRequest.isRequireDataStream: false for deletes and updates
+    fn requires_data_stream(&self) -> bool {
+        self.require_data_stream && !self.delete && self.update.is_none()
+    }
+
     fn op_name(&self) -> &'static str {
         if self.update.is_some() {
             "update"
@@ -344,12 +355,15 @@ impl ItemOutcome {
                 self.get.as_ref().map(|g| format!(r#","get":{g}"#)).unwrap_or_default(),
                 r.result.status()
             ),
+            // the failure store status goes before the error, which
+            // renders the cause itself
             Err(e) => format!(
-                r#""_index":{},"_id":{},"status":{},"error":{{{}}}"#,
+                r#""_index":{},"_id":{},"status":{},{}"error":{{{}}}"#,
                 string(&self.index),
                 self.id.as_deref().map(string).unwrap_or_else(|| "null".into()),
                 e.status,
-                exception_fields(e, false)
+                e.failure_store.map(|s| format!(r#""failure_store":"{s}","#)).unwrap_or_default(),
+                exception_fields(&EsException { failure_store: None, ..e.clone() }, false)
             ),
         };
         format!(r#"{{"{}":{{{inner}}}}}"#, self.op)
@@ -483,13 +497,7 @@ fn unsupported_reason(item: &WriteItem) -> Option<&'static str> {
             None
         };
     }
-    if item.delete {
-        None
-    } else if item.require_data_stream {
-        Some("[require_data_stream] is not supported yet")
-    } else {
-        None
-    }
+    None
 }
 
 /// XContentParser.mapStrings: each value's text() (a string, number or
@@ -547,7 +555,7 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
         if item.delete || exists(target) {
             continue;
         }
-        if unsupported_reason(item).is_some() && !item.require_data_stream {
+        if unsupported_reason(item).is_some() {
             continue;
         }
         if item.require_alias {
@@ -557,8 +565,8 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
             }
         } else if !require_alias.contains(&item.index) {
             match to_create.iter_mut().find(|(n, _, _)| n == &item.index) {
-                Some(entry) => entry.1 |= item.require_data_stream,
-                None => to_create.push((item.index.clone(), item.require_data_stream, target.clone())),
+                Some(entry) => entry.1 |= item.requires_data_stream(),
+                None => to_create.push((item.index.clone(), item.requires_data_stream(), target.clone())),
             }
         }
     }
@@ -575,17 +583,17 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
             continue;
         }
         // AutoCreateAction, against the composable template that matches
+        // (a data stream template only ever reaches it for a data stream:
+        // IndicesService::auto_create creates the index otherwise)
         let check = |template: Option<(&str, &ComposableIndexTemplate)>| -> Result<(), EsException> {
-            if let Some((t_name, t)) = template.filter(|(_, t)| t.data_stream.is_some()) {
+            if let Some((_, t)) = template.filter(|(_, t)| t.data_stream.is_some()) {
                 if t.allow_auto_create == Some(false) {
                     return Err(index_not_found_because(
-                        name,
+                        requested,
                         &format!("composable template {} forbids index auto creation", patterns_string(t)),
                     ));
                 }
-                return Err(EsException::not_supported(format!(
-                    "auto-creating data stream [{name}], which index template [{t_name}] matches, is not supported yet"
-                )));
+                return Ok(());
             }
             if *require_data_stream {
                 return Err(index_not_found_because(
@@ -605,7 +613,7 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
         };
         let request = CreateIndexRequest { name: name.clone(), ..Default::default() };
         let created =
-            match indices.auto_create_index(&request, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math, &check) {
+            match indices.auto_create(requested, &request, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math, &check) {
                 // created meanwhile by another request
                 Err(e) if e.error_type == "resource_already_exists_exception" => Ok(()),
                 r => r.map(|_| ()),
@@ -615,6 +623,74 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
         }
     }
     failures
+}
+
+/// TransportBulkAction.prohibitAppendWritesInBackingIndices: an index or
+/// create item that names a data stream's backing index itself may only
+/// overwrite a document it read (if_seq_no and if_primary_term), unless the
+/// index keeps no sequence numbers and the item has an id.
+fn prohibit_append_writes_in_backing_indices(project: &Project, item: &WriteItem, svc: &IndexService) -> Result<(), EsException> {
+    if item.delete || item.update.is_some() {
+        return Ok(());
+    }
+    let Some(data_stream) = crate::resolver::data_stream_of(project, svc.name()) else {
+        return Ok(());
+    };
+    if item.create {
+        return Err(EsException::illegal_argument(format!(
+            "index request with op_type=create targeting backing indices is disallowed, target corresponding data stream [{data_stream}] instead"
+        )));
+    }
+    if item.id.is_some() && svc.mapping().seq_no_disabled {
+        return Ok(());
+    }
+    if item.if_primary_term == UNASSIGNED_PRIMARY_TERM && item.if_seq_no == UNASSIGNED_SEQ_NO {
+        return Err(EsException::illegal_argument(format!(
+            "index request with op_type=index and no if_primary_term and if_seq_no set targeting backing indices is disallowed, target corresponding data stream [{data_stream}] instead"
+        )));
+    }
+    Ok(())
+}
+
+/// IndexDocFailureStoreStatus.NOT_ENABLED's label
+const NOT_ENABLED: &str = "not_enabled";
+
+/// TransportAbstractBulkAction's ingest failure handler with
+/// TransportBulkAction.resolveFailureStore: a document whose pipeline
+/// failed, written to a data stream (the name's date math resolved) or to a
+/// name a data stream template matches, is NOT_ENABLED; a data stream with
+/// a failure store would take it, which this node does not do.
+fn ingest_failure_store_status(node: &Node, project: Option<&Project>, index: &str, now: i64, e: EsException) -> EsException {
+    let Ok(resolved) = crate::resolver::resolve_date_math_at(index, now) else {
+        return e;
+    };
+    if let Some(ds) = project.and_then(|p| p.data_streams.get(&resolved)) {
+        if ds.failure_store_enabled {
+            return EsException::not_supported(format!(
+                "storing a document that failed its pipeline in the failure store of data stream [{}] is not supported yet",
+                ds.name
+            ))
+            .with_cause(e);
+        }
+        return EsException { failure_store: Some(NOT_ENABLED), ..e };
+    }
+    if project.is_some_and(|p| p.has_abstraction(&resolved)) {
+        return e;
+    }
+    // resolveFailureStoreFromTemplate: data stream options in a template
+    // are refused here, so a data stream template never enables one
+    let data_stream_template = std::cell::Cell::new(false);
+    if let Some(indices) = node.indices.as_ref() {
+        let _ = indices.check_auto_create(&resolved, &|t| {
+            data_stream_template.set(t.is_some_and(|(_, t)| t.data_stream.is_some()));
+            Ok(())
+        });
+    }
+    if data_stream_template.get() {
+        EsException { failure_store: Some(NOT_ENABLED), ..e }
+    } else {
+        e
+    }
 }
 
 /// The failure of an index or create item whose index is still missing
@@ -679,6 +755,9 @@ pub fn execute_writes_with_ingest(
     let mut project: Option<Option<Project>> = None;
     let mut project = move || -> Option<Project> { project.get_or_insert_with(|| Project::from_node(node).ok()).clone() };
     let mut outcomes: Vec<Option<ItemOutcome>> = Vec::new();
+    // BulkOperation.ConcreteIndices: the requested names a create resolved
+    // to a data stream (resolveIfAbsent caches the abstraction)
+    let mut cached_data_streams: std::collections::HashSet<String> = std::collections::HashSet::new();
     // shard requests: (service, shard id, [(item position, item, generated
     // timestamp, the index as requested)])
     let mut groups: Vec<(Arc<IndexService>, u32, Vec<(usize, WriteItem, i64, String)>)> = Vec::new();
@@ -699,7 +778,11 @@ pub fn execute_writes_with_ingest(
         };
         // BulkRequestModifier.markItemAsFailed: failed in the ingest phase
         if let Some(e) = ingest_failures[i].take() {
-            outcomes.push(Some(fail(&item, e)));
+            let e = ingest_failure_store_status(node, project().as_ref(), &item.index, now, e);
+            let mut failed = fail(&item, e);
+            // DROPPED_OR_FAILED_ITEM_WITH_AUTO_GENERATED_ID
+            failed.id = failed.id.or_else(|| Some("auto-generated".to_string()));
+            outcomes.push(Some(failed));
             continue;
         }
         let read_only = |name: &str| {
@@ -714,9 +797,27 @@ pub fn execute_writes_with_ingest(
                     &format!("[require_alias] request flag is [true] and [{}] is not an alias", item.index),
                 ));
             }
+            // BulkOperation.addFailureIfRequiresDataStreamAndNoParentDataStream
+            // (ProjectMetadata.indexIsADataStream of the name as requested),
+            // after a failed creation has failed the item
+            if item.requires_data_stream() && !project().is_some_and(|p| p.data_streams.contains_key(&item.index)) {
+                if let Some((_, e)) = creation_failures.iter().find(|(n, _)| n == &item.index) {
+                    return Err(e.clone());
+                }
+                return Err(EsException::new(
+                    "resource_not_found_exception",
+                    format!("[require_data_stream] request flag is [true] and [{}] is not a data stream", item.index),
+                    404,
+                ));
+            }
             // resolveWriteIndexAbstraction resolves the name's date math
             match node.resolve(&target_name) {
-                Some(Resolved::Managed(svc)) => return Ok((svc, item.routing.clone())),
+                Some(Resolved::Managed(svc)) => {
+                    if let Some(p) = project() {
+                        prohibit_append_writes_in_backing_indices(&p, &item, &svc)?;
+                    }
+                    return Ok((svc, item.routing.clone()));
+                }
                 Some(Resolved::Static(_)) => return Err(read_only(&target_name)),
                 None => {}
             }
@@ -724,13 +825,34 @@ pub fn execute_writes_with_ingest(
             // resolveWriteIndexRouting (of the name as requested, so not of
             // a date math alias), getConcreteWriteIndex
             if let Some(p) = project().filter(|p| p.has_abstraction(&target_name)) {
-                let write_index = resolve_write_index(&p, &target_name, item.create).map_err(|e| {
+                const CREATE_ONLY: &str = "only write ops with an op_type of create are allowed in data streams";
+                // a name a create already resolved fails validateWriteIndex,
+                // without a cause; a fresh one fails resolveIfAbsent
+                if !item.create && cached_data_streams.contains(&item.index) {
+                    return Err(EsException::illegal_argument(CREATE_ONLY));
+                }
+                let excluded = |e: EsException| {
                     if e.metadata.iter().any(|(k, _)| k == "excluded_ds") {
-                        EsException::illegal_argument("only write ops with an op_type of create are allowed in data streams").with_cause(e)
+                        EsException::illegal_argument(CREATE_ONLY).with_cause(e)
                     } else {
                         e
                     }
-                })?;
+                };
+                if item.create && p.data_streams.contains_key(&target_name) {
+                    cached_data_streams.insert(item.index.clone());
+                }
+                // TransportBulkAction.prohibitCustomRoutingOnDataStream, once
+                // the abstraction resolved (which only a create does for a
+                // data stream)
+                if let Some(ds) = p.data_streams.get(&target_name).filter(|_| item.create) {
+                    if item.routing.is_some() && !ds.allow_custom_routing {
+                        return Err(EsException::illegal_argument(format!(
+                            "index request targeting data stream [{}] specifies a custom routing but the [allow_custom_routing] setting was not enabled in the data stream's template.",
+                            ds.name
+                        )));
+                    }
+                }
+                let write_index = resolve_write_index(&p, &target_name, item.create).map_err(excluded)?;
                 let routing = resolve_write_index_routing(&p, item.routing.clone(), &item.index)?;
                 return match node.resolve(&write_index) {
                     Some(Resolved::Managed(svc)) => Ok((svc, routing)),
@@ -864,6 +986,19 @@ pub fn execute_writes_with_ingest(
     if wait.timeout_ms > 0 && checks.iter().any(|(_, short)| short.is_some()) {
         std::thread::sleep(std::time::Duration::from_millis(wait.timeout_ms as u64));
     }
+    // BulkOperation.processFailure: a shard-level failure of an item that
+    // names a data stream (getRedirectTargetCandidate, the name as
+    // requested) is NOT_ENABLED, no failure store taking it here (a data
+    // stream with one refuses writes)
+    let mut data_streams: Option<std::collections::HashSet<String>> = None;
+    let mut failure_store_status = |requested: &str, e: EsException| -> EsException {
+        let names = data_streams.get_or_insert_with(|| project().map(|p| p.data_streams.into_keys().collect()).unwrap_or_default());
+        if names.contains(requested) {
+            EsException { failure_store: Some(NOT_ENABLED), ..e }
+        } else {
+            e
+        }
+    };
     // Elasticsearch runs the shard requests concurrently; here they run
     // one after the other, in the order their first item came
     for ((svc, shard, list), (blocked, short)) in groups.into_iter().zip(checks) {
@@ -900,12 +1035,13 @@ pub fn execute_writes_with_ingest(
         });
         if let Some(e) = failure {
             for (pos, item, _, requested) in list {
+                let e = failure_store_status(&requested, e.clone());
                 outcomes[pos] = Some(ItemOutcome {
                     op: item.op_name(),
                     index: requested,
                     id: item.id,
                     routing: item.routing,
-                    result: Err(e.clone()),
+                    result: Err(e),
                     forced_refresh: false,
                     get: None,
                     executed_pipelines: None,
@@ -987,7 +1123,7 @@ pub fn execute_writes_with_ingest(
             Err(e) => (false, Some(e)),
         };
         let seq_no_disabled = svc.mapping().seq_no_disabled;
-        for (((pos, item, _, _), result), parsed_id) in list.into_iter().zip(results).zip(parsed_ids) {
+        for (((pos, item, _, requested), result), parsed_id) in list.into_iter().zip(results).zip(parsed_ids) {
             // Engine.IndexResult's id: the request's, else the one the
             // document's parse derived (a failure after the parse names it)
             let id = item.id.clone().or(parsed_id);
@@ -1005,6 +1141,7 @@ pub fn execute_writes_with_ingest(
                 }
                 (_, Err(e)) => (Err(e), None),
             };
+            let result = result.map_err(|e| failure_store_status(&requested, e));
             let executed_pipelines =
                 (item.list_executed_pipelines && item.update.is_none() && !item.delete).then(|| item.executed_pipelines.clone());
             outcomes[pos] = Some(ItemOutcome {

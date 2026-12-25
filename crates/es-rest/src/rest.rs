@@ -18,6 +18,8 @@
 //   server/src/main/java/org/elasticsearch/rest/RestController.java (error_trace, no handler found)
 //   server/src/main/java/org/elasticsearch/ElasticsearchException.java
 //     (generateFailureXContent, generateThrowableXContent, innerToXContent)
+//   server/src/main/java/org/elasticsearch/action/bulk/IndexDocFailureStoreStatus.java
+//     (ExceptionWithFailureStoreStatus: toXContent, guessRootCauses)
 //   libs/core/src/main/java/org/elasticsearch/core/Booleans.java, Strings.java (truncateForError)
 //
 // A request as REST handlers see it: decoded path components, query
@@ -612,6 +614,10 @@ pub fn exception_fields(e: &EsException, skip_cause: bool) -> String {
         let all: Vec<String> = e.suppressed.iter().map(|x| format!("{{{}}}", exception_fields(x, skip_cause))).collect();
         s.push_str(&format!(r#","suppressed":[{}]"#, all.join(",")));
     }
+    // ExceptionWithFailureStoreStatus.toXContent: the cause, then the status
+    if let Some(status) = e.failure_store {
+        s.push_str(&format!(r#","failure_store":"{status}""#));
+    }
     s
 }
 
@@ -661,7 +667,24 @@ pub fn failure_xcontent(e: &EsException) -> String {
     if e.no_root_cause {
         return format!(r#""error":{{"root_cause":[],{}}}"#, exception_fields(e, false));
     }
-    let root = e.root_cause();
+    // ExceptionWithFailureStoreStatus.guessRootCauses: the root causes of
+    // an ElasticsearchException cause, which carry no status; otherwise
+    // the wrapper itself (the cause, then the status)
+    if let Some(status) = e.failure_store.filter(|_| !e.is_elasticsearch) {
+        return format!(
+            r#""error":{{"root_cause":[{{{},"failure_store":"{status}"}}],{}}}"#,
+            exception_head(e, true),
+            exception_fields(e, false)
+        );
+    }
+    let unwrapped;
+    let root = match e.root_cause() {
+        r if r.failure_store.is_some() => {
+            unwrapped = EsException { failure_store: None, ..r.clone() };
+            &unwrapped
+        }
+        r => r,
+    };
     let root_json = if root.is_elasticsearch { exception_fields(root, true) } else { exception_head(root, true) };
     format!(r#""error":{{"root_cause":[{{{}}}],{}}}"#, root_json, exception_fields(e, false))
 }

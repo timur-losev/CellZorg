@@ -12,6 +12,8 @@
 //   cluster/metadata/ProjectMetadata.java (retrieveIndexModeFromTemplate)
 //   action/admin/indices/rollover/MetadataRolloverService.java
 //     (HIDDEN_INDEX_SETTINGS)
+//   action/admin/indices/create/AutoCreateAction.java (resolveTemplate, the
+//     data stream branch of CreateIndexTask.execute)
 //
 // Data streams in the default project's "data_stream" custom:
 // {"data_stream": {name: DataStream}, "data_stream_aliases": {name:
@@ -47,6 +49,13 @@ pub const DATA_STREAM_CUSTOM: &str = "data_stream";
 const DATA_STREAM_ALIASES: &str = "data_stream_aliases";
 /// DataStream.TIMESTAMP_FIELD_NAME
 pub const TIMESTAMP_FIELD_NAME: &str = "@timestamp";
+
+/// What IndicesService::auto_create made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoCreated {
+    Index,
+    DataStream,
+}
 
 /// DataStream.getDefaultBackingIndexName(dataStreamName, generation, epochMillis):
 /// `.ds-<name>-<uuuu.MM.dd>-<generation, 6 digits>` for the UTC day of
@@ -268,6 +277,47 @@ impl crate::indices::IndicesService {
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
     ) -> Result<(), EsException> {
         let gateway = self.gateway.lock().unwrap();
+        self.create_data_stream_locked(gateway, name, validate_filter, resolve_alias_name)
+    }
+
+    /// AutoCreateAction's execute for a missing write target: when the
+    /// composable template the name matches (its date math resolved, the
+    /// name `req` carries) has a data stream template and `check` lets it,
+    /// a data stream named `requested` (the name as the request gives it,
+    /// date math and all) is created; otherwise the index `req` names,
+    /// subject to `check` as auto_create_index does. Both run under one
+    /// look at the cluster state.
+    pub fn auto_create(
+        &self,
+        requested: &str,
+        req: &crate::indices::CreateIndexRequest,
+        validate_filter: &crate::indices::FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+        check: &crate::indices::AutoCreateCheck,
+    ) -> Result<AutoCreated, EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        // resolveTemplate: findV2Template(request.index(), false), which
+        // resolves the name's date math itself
+        let templates = gateway.templates();
+        if let Some(winner) = find_v2_template(&templates, &templates.index, &req.name, false)? {
+            let template = templates.index_template(&winner).expect("the winner is a template");
+            if template.data_stream.is_some() {
+                check(Some((&winner, template)))?;
+                self.create_data_stream_locked(gateway, requested, validate_filter, resolve_alias_name)?;
+                return Ok(AutoCreated::DataStream);
+            }
+        }
+        self.create_index_locked(gateway, req, validate_filter, resolve_alias_name, Some(check), None)?;
+        Ok(AutoCreated::Index)
+    }
+
+    fn create_data_stream_locked(
+        &self,
+        gateway: std::sync::MutexGuard<'_, crate::gateway::GatewayState>,
+        name: &str,
+        validate_filter: &crate::indices::FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<(), EsException> {
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         check_new_data_stream_name(name, &streams)?;
         // the template is looked up again with the backing index's creation;

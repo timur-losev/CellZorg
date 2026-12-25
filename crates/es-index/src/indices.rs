@@ -3801,6 +3801,29 @@ mod tests {
             "cannot create index with name [ds-1], because it matches with template [ds] that creates data streams only, use create data stream api instead"
         );
         assert!(svc.get("ds-1").is_none());
+        // auto-create makes a data stream of the name as requested when its
+        // template has a data stream template, an index otherwise
+        let refuse = |_: Option<(&str, &ComposableIndexTemplate)>| Err(EsException::illegal_argument("refused"));
+        let e = svc.auto_create("ds-2", &CreateIndexRequest { name: "ds-2".into(), ..Default::default() }, &no_filters, &same_name, &refuse);
+        assert_eq!(e.unwrap_err().reason, "refused");
+        let made = svc
+            .auto_create("ds-2", &CreateIndexRequest { name: "ds-2".into(), ..Default::default() }, &no_filters, &same_name, &|t| {
+                assert_eq!(t.map(|(n, _)| n), Some("ds"));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(made, crate::data_streams::AutoCreated::DataStream);
+        let streams = svc.gateway.lock().unwrap().data_streams().unwrap();
+        assert_eq!(streams.streams.len(), 1);
+        assert_eq!(streams.streams[0].name, "ds-2");
+        let backing = &streams.streams[0].indices[0];
+        assert!(backing.starts_with(".ds-ds-2-") && backing.ends_with("-000001"), "{backing}");
+        assert!(svc.get(backing).is_some());
+        let made = svc
+            .auto_create("t-5", &CreateIndexRequest { name: "t-5".into(), ..Default::default() }, &no_filters, &same_name, &|_| Ok(()))
+            .unwrap();
+        assert_eq!(made, crate::data_streams::AutoCreated::Index);
+        assert!(svc.get("t-5").is_some());
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

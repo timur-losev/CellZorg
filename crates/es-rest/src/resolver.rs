@@ -23,6 +23,7 @@
 //   cluster/metadata/IndexAbstraction.java (isDataStreamRelated, Alias)
 //   cluster/block/ClusterBlocks.java (indicesBlockedException and
 //     indicesAllowReleaseResources over index names)
+//   cluster/metadata/DataStream.java (getWriteIndex, getWriteIndex(IndexRequest, project))
 //
 // Index expressions to concrete index names, against the project view this
 // node holds: the indices it serves (writable and read-only) and the data
@@ -1258,15 +1259,45 @@ pub fn resolve_write_index(project: &Project, name: &str, include_data_streams: 
         Abstraction::Index(meta) => meta.name.clone(),
         Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
         Abstraction::Alias(a) => a.write_index.clone().ok_or_else(|| no_write_index(&a.name))?,
-        Abstraction::DataStream(ds) => {
-            return Err(EsException::not_supported(format!("writing to data stream [{}] is not supported yet", ds.name)))
-        }
+        // reached by create requests only (the others exclude data streams)
+        Abstraction::DataStream(ds) => data_stream_write_index_for_create(ds)?,
     };
     // SystemResourceAccess.checkSystemIndexAccess
     if !project.system_access && project.indices.get(&write_index).is_some_and(is_system_data_stream_index) {
         return Err(system_not_supported(&write_index));
     }
     Ok(write_index)
+}
+
+/// DataStream.getWriteIndex(): the newest backing index.
+fn data_stream_write_index(ds: &DataStreamInfo) -> Result<String, EsException> {
+    ds.indices.last().cloned().ok_or_else(|| EsException::internal(format!("data stream [{}] has no backing index", ds.name)))
+}
+
+/// DataStream.getWriteIndex(IndexRequest, project) for a create request
+/// (IndexRequest.getConcreteWriteIndex), after TransportBulkAction's lazy
+/// rollover: a time_series data stream picks the backing index by the
+/// document's timestamp, a data stream marked rollover_on_write rolls over
+/// before the write, and one with a failure store takes the documents that
+/// fail. None of these is done here.
+fn data_stream_write_index_for_create(ds: &DataStreamInfo) -> Result<String, EsException> {
+    if ds.index_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
+        return Err(EsException::not_supported(format!("writing to time_series data stream [{}] is not supported yet", ds.name)));
+    }
+    // BulkOperation redirects a failed document to the failure store
+    if ds.failure_store_enabled {
+        return Err(EsException::not_supported(format!(
+            "writing to data stream [{}], which has its failure store enabled, is not supported yet",
+            ds.name
+        )));
+    }
+    if ds.rollover_on_write {
+        return Err(EsException::not_supported(format!(
+            "writing to data stream [{}], which is marked to roll over on write, is not supported yet",
+            ds.name
+        )));
+    }
+    data_stream_write_index(ds)
 }
 
 /// IndexNameExpressionResolver.concreteWriteIndex(project, options, index,
@@ -1287,12 +1318,8 @@ pub fn concrete_write_index(
             Abstraction::Index(meta) => meta.name.clone(),
             Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
             Abstraction::Alias(a) => a.write_index.clone().ok_or_else(|| no_write_index(&a.name))?,
-            Abstraction::DataStream(ds) => {
-                return Err(EsException::not_supported(format!(
-                    "resolving the write index of data stream [{}] is not supported yet",
-                    ds.name
-                )))
-            }
+            // DataStream.getWriteIndex(): the newest backing index
+            Abstraction::DataStream(ds) => data_stream_write_index(ds)?,
         };
         if !result.contains(&write_index) {
             result.push(write_index);
@@ -1442,7 +1469,7 @@ mod tests {
         p.indices.get_mut(".ds-ilm-1").unwrap().data_stream = Some("ilm".into());
         p.data_streams.insert(
             "ilm".into(),
-            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![], allow_custom_routing: false },
+            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![], allow_custom_routing: false, index_mode: None, rollover_on_write: false, failure_store_enabled: false },
         );
         p
     }
