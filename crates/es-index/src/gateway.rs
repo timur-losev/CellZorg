@@ -189,6 +189,9 @@ pub struct DataStreamInfo {
     pub index_mode: Option<String>,
     /// rollover_on_write: the next write rolls the data stream over first
     pub rollover_on_write: bool,
+    /// failure_rollover_on_write: the next write to the failure store rolls
+    /// it over first (a failure store without indices is marked)
+    pub failure_rollover_on_write: bool,
     /// options.failure_store.enabled is true (the cluster setting that
     /// enables failure stores by name is refused on this node)
     pub failure_store_enabled: bool,
@@ -781,6 +784,7 @@ pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
                 allow_custom_routing: ds.get("allow_custom_routing").and_then(Value::as_bool).unwrap_or(false),
                 index_mode: ds.get("index_mode").and_then(Value::as_str).map(str::to_string),
                 rollover_on_write: ds.get("rollover_on_write").and_then(Value::as_bool).unwrap_or(false),
+                failure_rollover_on_write: ds.get("failure_rollover_on_write").and_then(Value::as_bool).unwrap_or(false),
                 failure_store_enabled: ds
                     .get("options")
                     .and_then(|o| o.get("failure_store"))

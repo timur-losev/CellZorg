@@ -1281,19 +1281,12 @@ fn data_stream_write_index(ds: &DataStreamInfo) -> Result<String, EsException> {
 /// DataStream.getWriteIndex(IndexRequest, project) for a create request
 /// (IndexRequest.getConcreteWriteIndex), after TransportBulkAction's lazy
 /// rollover: a time_series data stream picks the backing index by the
-/// document's timestamp and one with a failure store takes the documents
-/// that fail; neither is done here. (A data stream marked rollover_on_write
-/// has rolled over before: documents.rs lazy_rollovers.)
+/// document's timestamp, which is not done here. (A data stream marked
+/// rollover_on_write has rolled over before: documents.rs lazy_rollovers;
+/// documents that fail go to its failure store there.)
 fn data_stream_write_index_for_create(ds: &DataStreamInfo) -> Result<String, EsException> {
     if ds.index_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
         return Err(EsException::not_supported(format!("writing to time_series data stream [{}] is not supported yet", ds.name)));
-    }
-    // BulkOperation redirects a failed document to the failure store
-    if ds.failure_store_enabled {
-        return Err(EsException::not_supported(format!(
-            "writing to data stream [{}], which has its failure store enabled, is not supported yet",
-            ds.name
-        )));
     }
     data_stream_write_index(ds)
 }
@@ -1467,7 +1460,7 @@ mod tests {
         p.indices.get_mut(".ds-ilm-1").unwrap().data_stream = Some("ilm".into());
         p.data_streams.insert(
             "ilm".into(),
-            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![], allow_custom_routing: false, index_mode: None, rollover_on_write: false, failure_store_enabled: false, generation: 1, replicated: false, has_overrides: false },
+            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![], allow_custom_routing: false, index_mode: None, rollover_on_write: false, failure_rollover_on_write: false, failure_store_enabled: false, generation: 1, replicated: false, has_overrides: false },
         );
         p
     }

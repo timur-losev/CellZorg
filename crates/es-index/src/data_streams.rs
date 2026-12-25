@@ -501,7 +501,7 @@ impl crate::indices::IndicesService {
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
     ) -> Result<(), EsException> {
         let gateway = self.gateway.lock().unwrap();
-        self.create_data_stream_locked(gateway, name, validate_filter, resolve_alias_name)
+        self.create_data_stream_locked(gateway, name, false, validate_filter, resolve_alias_name)
     }
 
     /// AutoCreateAction's execute for a missing write target: when the
@@ -527,7 +527,7 @@ impl crate::indices::IndicesService {
             let template = templates.index_template(&winner).expect("the winner is a template");
             if template.data_stream.is_some() {
                 check(Some((&winner, template)))?;
-                self.create_data_stream_locked(gateway, requested, validate_filter, resolve_alias_name)?;
+                self.create_data_stream_locked(gateway, requested, req.initialize_failure_store, validate_filter, resolve_alias_name)?;
                 return Ok(AutoCreated::DataStream);
             }
         }
@@ -535,10 +535,37 @@ impl crate::indices::IndicesService {
         Ok(AutoCreated::Index)
     }
 
+    /// TransportBulkAction.resolveFailureStoreFromTemplate: for a name no
+    /// data stream holds, whether the data stream template it matches
+    /// (findV2Template, its date math resolved) enables the failure store
+    /// (its composed data stream options); None when no template matches
+    /// or the one that does is not a data stream template.
+    pub fn template_failure_store(&self, index: &str) -> Result<Option<bool>, EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        let templates = gateway.templates();
+        let Some(winner) = find_v2_template(&templates, &templates.index, index, false)? else {
+            return Ok(None);
+        };
+        let template = templates.index_template(&winner).expect("the winner is a template");
+        if template.data_stream.is_none() {
+            return Ok(None);
+        }
+        let options = crate::index_templates::resolve_data_stream_options(template, &templates).and_then(|b| b.build());
+        Ok(Some(crate::data_stream_options::failure_store_effectively_enabled(options.as_ref())))
+    }
+
+    /// MetadataCreateDataStreamService.createDataStream; with
+    /// `initialize_failure_store` (a document headed for the failure store
+    /// creates the data stream) the failure store gets its first index,
+    /// `.fs-<name>-<day>-000001`, too. Elasticsearch creates the failure
+    /// index first, in the same cluster state update; here the backing
+    /// index creates the data stream and the failure index follows in a
+    /// second publication, to the same data stream.
     fn create_data_stream_locked(
         &self,
         gateway: std::sync::MutexGuard<'_, crate::gateway::GatewayState>,
         name: &str,
+        initialize_failure_store: bool,
         validate_filter: &crate::indices::FilterValidator,
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
     ) -> Result<(), EsException> {
@@ -554,7 +581,8 @@ impl crate::indices::IndicesService {
                 "creating data stream [{name}], whose template defines aliases (data stream aliases), is not supported yet"
             )));
         }
-        let backing = default_backing_index_name(name, 1, crate::shard::now_millis() as i64);
+        let start_time = crate::shard::now_millis() as i64;
+        let backing = default_backing_index_name(name, 1, start_time);
         let mut settings = std::collections::BTreeMap::new();
         settings.insert(crate::settings::INDEX_HIDDEN.to_string(), crate::settings::SettingRaw::Str("true".into()));
         let req = crate::indices::CreateIndexRequest {
@@ -564,6 +592,18 @@ impl crate::indices::IndicesService {
             ..Default::default()
         };
         match self.create_index_locked(gateway, &req, validate_filter, resolve_alias_name, None, None) {
+            Ok(_) if initialize_failure_store => {
+                let failure_index = default_failure_store_name(name, 1, start_time);
+                let req = crate::indices::CreateIndexRequest {
+                    name: failure_index,
+                    settings: failure_store_index_settings(),
+                    data_stream: Some(name.to_string()),
+                    data_stream_generation: Some(1),
+                    failure_index: true,
+                    ..Default::default()
+                };
+                self.create_index_locked(self.gateway.lock().unwrap(), &req, validate_filter, resolve_alias_name, None, None).map(|_| ())
+            }
             Ok(_) => Ok(()),
             // createBackingIndex: rethrown so that a bulk request does not
             // take it for an index another request created

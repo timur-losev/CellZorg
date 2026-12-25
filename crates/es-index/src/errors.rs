@@ -52,6 +52,11 @@ pub struct EsException {
     /// answer (ExceptionWithFailureStoreStatus): rendered last, never in
     /// the root causes; None for NOT_APPLICABLE_OR_UNKNOWN
     pub failure_store: Option<&'static str>,
+    /// BulkItemResponse.Failure.failureStoreCause: why a document that
+    /// failed could not be stored in its failure store; rendered after the
+    /// suppressed exceptions as one of them (additionalSuppressed), never
+    /// in the root causes
+    pub failure_store_cause: Option<Box<EsException>>,
 }
 
 impl std::fmt::Display for EsException {
@@ -77,6 +82,7 @@ impl EsException {
             suppressed: Vec::new(),
             no_root_cause: false,
             failure_store: None,
+            failure_store_cause: None,
         }
     }
 

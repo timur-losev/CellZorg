@@ -245,7 +245,7 @@ impl IndicesService {
             ));
         }
         if req.failure_store {
-            return self.rollover_failure_store(gateway, req, ds, streams, validate_filter, resolve_date_math);
+            return self.rollover_failure_store(gateway, req, ds, streams, validate_filter, resolve_date_math, false);
         }
         let Some(source_name) = ds.indices.last().cloned() else {
             return Err(EsException::illegal_argument(format!("rollover target [{}] does not point to a write index", ds.name)));
@@ -394,6 +394,7 @@ impl IndicesService {
         streams: &DataStreams,
         validate_filter: &FilterValidator,
         resolve_date_math: &dyn Fn(&str) -> Result<String, EsException>,
+        on_write: bool,
     ) -> Result<RolloverOutcome, EsException> {
         // resolveDataStreamRolloverNames: nextWriteIndexAndGeneration
         if ds.replicated {
@@ -441,7 +442,10 @@ impl IndicesService {
             return Ok(outcome);
         }
         let initializing = ds.failure_indices.is_empty();
-        let (results, index_stats) = if initializing {
+        let (results, index_stats) = if on_write {
+            // LazyRolloverExecutor: no conditions, no stats
+            (ConditionResults::default(), None)
+        } else if initializing {
             // initializeFailureStore
             if req.conditions.has_conditions() {
                 return Err(EsException::new(
@@ -507,6 +511,31 @@ impl IndicesService {
         let outcome = trial(results);
         let conditions = outcome.conditions.copied();
         Ok(RolloverOutcome { rolled_over: true, created: Some(created), dry_run: false, conditions, ..outcome })
+    }
+
+    /// LazyRolloverAction for `<name>::failures`, as BulkOperation and
+    /// TransportBulkAction send it before documents go to a failure store
+    /// marked rollover_on_write (one without indices is): a failure store
+    /// not marked is left as it is; a marked one rolls over (or is
+    /// initialized) without conditions or stats. Some(the new failure
+    /// write index) when it rolled over.
+    pub fn lazy_rollover_failure_store(
+        &self,
+        name: &str,
+        validate_filter: &FilterValidator,
+        resolve_date_math: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<Option<String>, EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        let Some(ds) = streams.streams.iter().find(|s| s.name == name).cloned() else {
+            return Ok(None);
+        };
+        if !ds.failure_rollover_on_write {
+            return Ok(None);
+        }
+        let req = RolloverRequest { target: name.to_string(), failure_store: true, ..Default::default() };
+        let outcome = self.rollover_failure_store(gateway, &req, &ds, &streams, validate_filter, resolve_date_math, true)?;
+        Ok(outcome.rolled_over.then_some(outcome.new_index))
     }
 
     /// MetadataDataStreamsService.setRolloverOnWrite(true) for the data

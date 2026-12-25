@@ -188,6 +188,9 @@ pub struct WriteItem {
     /// IndexRequest.executedPipelines: the pipelines that ran on the
     /// document, noted when list_executed_pipelines asks for them
     pub(crate) executed_pipelines: Vec<String>,
+    /// IndexRequest.isWriteToFailureStore: a failure document, written to
+    /// the failure store of the data stream `index` names
+    pub(crate) write_to_failure_store: bool,
 }
 
 impl WriteItem {
@@ -211,6 +214,7 @@ impl WriteItem {
             index_missing: false,
             update: None,
             executed_pipelines: Vec::new(),
+            write_to_failure_store: false,
         }
     }
 
@@ -325,6 +329,9 @@ pub struct ItemOutcome {
     /// IndexResponse.executedPipelines (IndexRequest.getExecutedPipelines:
     /// none unless list_executed_pipelines asked for them)
     executed_pipelines: Option<Vec<String>>,
+    /// the document went to a failure store (IndexDocFailureStoreStatus
+    /// .USED on the IndexResponse)
+    failure_store_used: bool,
 }
 
 impl ItemOutcome {
@@ -344,6 +351,7 @@ impl ItemOutcome {
             .as_ref()
             .map(|p| format!(r#","executed_pipelines":[{}]"#, p.iter().map(|x| string(x)).collect::<Vec<_>>().join(",")))
             .unwrap_or_default()
+            + if self.failure_store_used { r#","failure_store":"used""# } else { "" }
     }
 
     /// BulkItemResponse.toXContent
@@ -546,8 +554,8 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
         project.as_ref().is_some_and(|p| p.has_abstraction(name))
     };
     // (index as requested, requireDataStream, the name its date math
-    // resolves to)
-    let mut to_create: Vec<(String, bool, String)> = Vec::new();
+    // resolves to, a failure store request names it)
+    let mut to_create: Vec<(String, bool, String, bool)> = Vec::new();
     let mut require_alias: Vec<String> = Vec::new();
     for ((item, target), _) in items.iter().zip(targets).zip(ingest_failed).filter(|(_, failed)| !**failed) {
         // deletes never create their index (external versioning would);
@@ -561,20 +569,26 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
         if item.require_alias {
             if !require_alias.contains(&item.index) {
                 require_alias.push(item.index.clone());
-                to_create.retain(|(n, _, _)| n != &item.index);
+                to_create.retain(|(n, _, _, _)| n != &item.index);
             }
         } else if !require_alias.contains(&item.index) {
-            match to_create.iter_mut().find(|(n, _, _)| n == &item.index) {
-                Some(entry) => entry.1 |= item.requires_data_stream(),
-                None => to_create.push((item.index.clone(), item.requires_data_stream(), target.clone())),
+            // TransportBulkAction.populateMissingTargets: a failure store
+            // request initializes the failure store of the data stream
+            // its creation makes
+            match to_create.iter_mut().find(|(n, _, _, _)| n == &item.index) {
+                Some(entry) => {
+                    entry.1 |= item.requires_data_stream();
+                    entry.3 |= item.write_to_failure_store;
+                }
+                None => to_create.push((item.index.clone(), item.requires_data_stream(), target.clone(), item.write_to_failure_store)),
             }
         }
     }
-    let names: Vec<&str> = to_create.iter().map(|(n, _, _)| n.as_str()).collect();
+    let names: Vec<&str> = to_create.iter().map(|(n, _, _, _)| n.as_str()).collect();
     let mut failures = Vec::new();
     for i in hash_map_order(&names) {
         // AutoCreateAction creates the index its date math resolves to
-        let (requested, require_data_stream, name) = &to_create[i];
+        let (requested, require_data_stream, name, initialize_failure_store) = &to_create[i];
         // the dot-prefix validation module's filter on AutoCreateAction
         crate::dot_prefix::validate_index(None, requested);
         // AutoCreateAction builds a system index from its descriptor
@@ -611,7 +625,7 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
                 None => node.settings.auto_create_index.check(name),
             }
         };
-        let request = CreateIndexRequest { name: name.clone(), ..Default::default() };
+        let request = CreateIndexRequest { name: name.clone(), initialize_failure_store: *initialize_failure_store, ..Default::default() };
         let created =
             match indices.auto_create(requested, &request, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math, &check) {
                 // created meanwhile by another request
@@ -629,21 +643,32 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
 /// data stream an item names (as requested, not through its date math)
 /// that is marked rollover_on_write rolls over once before the items run
 /// (LazyRolloverAction); deletes without external versioning take no part.
-/// The data streams whose rollover failed, with the failure.
-fn lazy_rollovers(node: &Node, items: &[WriteItem], ingest_failed: &[bool]) -> Vec<(String, EsException)> {
+/// A failure store request rolls over the failure store instead, when it
+/// is marked. The data streams whose rollover failed, with the failure,
+/// then those whose failure store's rollover failed.
+fn lazy_rollovers(node: &Node, items: &[WriteItem], ingest_failed: &[bool]) -> (Vec<(String, EsException)>, Vec<(String, EsException)>) {
     let Some(indices) = node.indices.as_ref() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let Ok(streams) = indices.data_streams() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut marked: Vec<String> = Vec::new();
+    let mut failure_stores: Vec<String> = Vec::new();
     for (item, _) in items.iter().zip(ingest_failed).filter(|(_, failed)| !**failed) {
         let external = matches!(item.version_type, VersionType::External | VersionType::ExternalGte);
         if item.delete && !external {
             continue;
         }
-        if !marked.contains(&item.index) && streams.streams.iter().any(|s| s.name == item.index && s.rollover_on_write) {
+        let Some(ds) = streams.streams.iter().find(|s| s.name == item.index) else {
+            continue;
+        };
+        // only rolling over applies to a failure store
+        if item.write_to_failure_store {
+            if ds.failure_rollover_on_write && !failure_stores.contains(&item.index) {
+                failure_stores.push(item.index.clone());
+            }
+        } else if ds.rollover_on_write && !marked.contains(&item.index) {
             marked.push(item.index.clone());
         }
     }
@@ -653,7 +678,15 @@ fn lazy_rollovers(node: &Node, items: &[WriteItem], ingest_failed: &[bool]) -> V
             failures.push((name, e));
         }
     }
-    failures
+    let mut failure_store_failures = Vec::new();
+    for name in failure_stores {
+        if let Err(e) =
+            indices.lazy_rollover_failure_store(&name, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)
+        {
+            failure_store_failures.push((name, e));
+        }
+    }
+    (failures, failure_store_failures)
 }
 
 /// TransportBulkAction.prohibitAppendWritesInBackingIndices: an index or
@@ -685,43 +718,24 @@ fn prohibit_append_writes_in_backing_indices(project: &Project, item: &WriteItem
 
 /// IndexDocFailureStoreStatus.NOT_ENABLED's label
 const NOT_ENABLED: &str = "not_enabled";
+/// IndexDocFailureStoreStatus.FAILED's label
+const FAILED: &str = "failed";
+/// IndexDocFailureStoreStatus.USED's label
+const USED: &str = "used";
 
-/// TransportAbstractBulkAction's ingest failure handler with
-/// TransportBulkAction.resolveFailureStore: a document whose pipeline
-/// failed, written to a data stream (the name's date math resolved) or to a
-/// name a data stream template matches, is NOT_ENABLED; a data stream with
-/// a failure store would take it, which this node does not do.
-fn ingest_failure_store_status(node: &Node, project: Option<&Project>, index: &str, now: i64, e: EsException) -> EsException {
-    let Ok(resolved) = crate::resolver::resolve_date_math_at(index, now) else {
-        return e;
-    };
+/// TransportBulkAction.resolveFailureStore: for a name that is a data
+/// stream (its date math resolved), whether its failure store is enabled;
+/// for a name nothing holds, whether the data stream template it matches
+/// enables one (resolveFailureStoreFromTemplate); None otherwise.
+fn resolve_failure_store(node: &Node, project: Option<&Project>, index: &str, now: i64) -> Option<bool> {
+    let resolved = crate::resolver::resolve_date_math_at(index, now).ok()?;
     if let Some(ds) = project.and_then(|p| p.data_streams.get(&resolved)) {
-        if ds.failure_store_enabled {
-            return EsException::not_supported(format!(
-                "storing a document that failed its pipeline in the failure store of data stream [{}] is not supported yet",
-                ds.name
-            ))
-            .with_cause(e);
-        }
-        return EsException { failure_store: Some(NOT_ENABLED), ..e };
+        return Some(ds.failure_store_enabled);
     }
     if project.is_some_and(|p| p.has_abstraction(&resolved)) {
-        return e;
+        return None;
     }
-    // resolveFailureStoreFromTemplate: data stream options in a template
-    // are refused here, so a data stream template never enables one
-    let data_stream_template = std::cell::Cell::new(false);
-    if let Some(indices) = node.indices.as_ref() {
-        let _ = indices.check_auto_create(&resolved, &|t| {
-            data_stream_template.set(t.is_some_and(|(_, t)| t.data_stream.is_some()));
-            Ok(())
-        });
-    }
-    if data_stream_template.get() {
-        EsException { failure_store: Some(NOT_ENABLED), ..e }
-    } else {
-        e
-    }
+    node.indices.as_ref()?.template_failure_store(&resolved).ok().flatten()
 }
 
 /// The failure of an index or create item whose index is still missing
@@ -771,17 +785,73 @@ pub fn execute_writes_with_ingest(
 ) -> Result<(Vec<ItemOutcome>, Option<u128>), EsException> {
     let _coordinating = crate::write_pressure::mark_coordinating(node, &items, charge)?;
     let ingest = crate::ingest::run_pipelines(node, &mut items)?;
+    let now = crate::resolver::now_millis();
     let mut ingest_failures = ingest.failures;
+    redirect_ingest_failures(node, &mut items, &mut ingest_failures, now);
+    let outcomes = write_items(node, items, ingest_failures, now, refresh, wait)?;
+    Ok((outcomes, ingest.took_millis))
+}
+
+/// TransportAbstractBulkAction's ingest failure handler with
+/// TransportBulkAction.resolveFailureStore: a document whose pipeline
+/// failed, headed for a data stream (the name's date math resolved) or a
+/// name a data stream template matches, becomes a failure store document
+/// when that failure store is enabled (BulkRequestModifier
+/// .markItemForFailureStore: a create request for the same name, its
+/// pipelines resolved to none), else fails NOT_ENABLED. A failure this
+/// node raises for want of a feature is not redirected.
+fn redirect_ingest_failures(node: &Node, items: &mut [WriteItem], failures: &mut [Option<EsException>], now: i64) {
+    if failures.iter().all(Option::is_none) {
+        return;
+    }
+    let project = Project::from_node(node).ok();
+    for (item, failure) in items.iter_mut().zip(failures.iter_mut()) {
+        let Some(e) = failure.take() else {
+            continue;
+        };
+        *failure = Some(match resolve_failure_store(node, project.as_ref(), &item.index, now) {
+            Some(true) if e.error_type != "feature_not_supported" => {
+                match crate::failure_store_docs::failure_store_item(item, &item.index, &item.index, &e, crate::cached_time::absolute_time_in_millis()) {
+                    Ok(redirected) => {
+                        *item = redirected;
+                        continue;
+                    }
+                    // the conversion's exception is suppressed by the original
+                    Err(conversion) => {
+                        let mut e = EsException { failure_store: Some(FAILED), ..e };
+                        e.suppressed.push(conversion);
+                        e
+                    }
+                }
+            }
+            Some(false) => EsException { failure_store: Some(NOT_ENABLED), ..e },
+            _ => e,
+        });
+    }
+}
+
+/// TransportBulkAction (create the missing indices, roll over the data
+/// streams and failure stores marked for it) and BulkOperation (the items
+/// grouped into shard requests, a document that fails on its shard
+/// redirected to its data stream's failure store) for items past the
+/// ingest phase; an item with an ingest failure takes no further part.
+fn write_items(
+    node: &Node,
+    items: Vec<WriteItem>,
+    mut ingest_failures: Vec<Option<EsException>>,
+    now: i64,
+    refresh: RefreshPolicy,
+    wait: &ActiveShardWait,
+) -> Result<Vec<ItemOutcome>, EsException> {
     let ingest_failed: Vec<bool> = ingest_failures.iter().map(Option::is_some).collect();
     // TransportBulkAction.preprocessBulkRequest: the date math of every
     // item's index resolves (an invalid expression fails the request)
-    let now = crate::resolver::now_millis();
     let mut targets = Vec::with_capacity(items.len());
     for (item, failed) in items.iter().zip(&ingest_failed) {
         targets.push(if *failed { item.index.clone() } else { crate::resolver::resolve_date_math_at(&item.index, now)? });
     }
     let creation_failures = auto_create_missing(node, &items, &targets, &ingest_failed);
-    let rollover_failures = lazy_rollovers(node, &items, &ingest_failed);
+    let (rollover_failures, failure_store_rollover_failures) = lazy_rollovers(node, &items, &ingest_failed);
     // the cluster state the items resolve against, once created indices
     // are in it (read when an item needs aliases or data streams)
     let mut project: Option<Option<Project>> = None;
@@ -798,19 +868,25 @@ pub fn execute_writes_with_ingest(
         // routing is none
         item.routing = item.routing.filter(|r| !r.is_empty());
         let pos = outcomes.len();
+        // BulkOperation.processFailure: a failure store request that fails
+        // is FAILED
         let fail = |item: &WriteItem, e: EsException| ItemOutcome {
             op: item.op_name(),
             index: item.index.clone(),
             id: item.id.clone(),
             routing: item.routing.clone(),
-            result: Err(e),
+            result: Err(if item.write_to_failure_store && e.failure_store.is_none() {
+                EsException { failure_store: Some(FAILED), ..e }
+            } else {
+                e
+            }),
             forced_refresh: false,
             get: None,
             executed_pipelines: None,
+            failure_store_used: false,
         };
         // BulkRequestModifier.markItemAsFailed: failed in the ingest phase
         if let Some(e) = ingest_failures[i].take() {
-            let e = ingest_failure_store_status(node, project().as_ref(), &item.index, now, e);
             let mut failed = fail(&item, e);
             // DROPPED_OR_FAILED_ITEM_WITH_AUTO_GENERATED_ID
             failed.id = failed.id.or_else(|| Some("auto-generated".to_string()));
@@ -824,6 +900,7 @@ pub fn execute_writes_with_ingest(
             // TransportBulkAction.failRequestsWhenPrerequisiteActionFailed:
             // the lazy rollover of the data stream the item names failed
             if !creation_failures.iter().any(|(n, _)| n == &item.index) {
+                let rollover_failures = if item.write_to_failure_store { &failure_store_rollover_failures } else { &rollover_failures };
                 if let Some((_, e)) = rollover_failures.iter().find(|(n, _)| n == &item.index) {
                     return Err(e.clone());
                 }
@@ -891,7 +968,16 @@ pub fn execute_writes_with_ingest(
                         )));
                     }
                 }
-                let write_index = resolve_write_index(&p, &target_name, item.create).map_err(excluded)?;
+                let write_index = if item.write_to_failure_store {
+                    // IndexRequest.getConcreteWriteIndex: the failure store's
+                    // write index
+                    p.data_streams
+                        .get(&target_name)
+                        .and_then(|ds| ds.failure_indices.last().cloned())
+                        .ok_or_else(|| EsException::index_not_found(&target_name))?
+                } else {
+                    resolve_write_index(&p, &target_name, item.create).map_err(excluded)?
+                };
                 let routing = resolve_write_index_routing(&p, item.routing.clone(), &item.index)?;
                 return match node.resolve(&write_index) {
                     Some(Resolved::Managed(svc)) => Ok((svc, routing)),
@@ -996,6 +1082,7 @@ pub fn execute_writes_with_ingest(
                             forced_refresh: false,
                             get: None,
                             executed_pipelines: None,
+            failure_store_used: false,
                         });
                         continue;
                     }
@@ -1025,17 +1112,40 @@ pub fn execute_writes_with_ingest(
     if wait.timeout_ms > 0 && checks.iter().any(|(_, short)| short.is_some()) {
         std::thread::sleep(std::time::Duration::from_millis(wait.timeout_ms as u64));
     }
-    // BulkOperation.processFailure: a shard-level failure of an item that
-    // names a data stream (getRedirectTargetCandidate, the name as
-    // requested) is NOT_ENABLED, no failure store taking it here (a data
-    // stream with one refuses writes)
-    let mut data_streams: Option<std::collections::HashSet<String>> = None;
-    let mut failure_store_status = |requested: &str, e: EsException| -> EsException {
-        let names = data_streams.get_or_insert_with(|| project().map(|p| p.data_streams.into_keys().collect()).unwrap_or_default());
-        if names.contains(requested) {
-            EsException { failure_store: Some(NOT_ENABLED), ..e }
-        } else {
-            e
+    // BulkOperation.processFailure for a shard-level failure: a failure
+    // store request is FAILED; an item that names a data stream
+    // (getRedirectTargetCandidate, the name as requested) whose failure
+    // store is enabled is redirected to it when the error allows
+    // (shouldRedirectRequestToFailureStore), converted now and written in
+    // the second round (USED once it is); a data stream without one is
+    // NOT_ENABLED
+    let mut data_streams: Option<std::collections::BTreeMap<String, es_index::gateway::DataStreamInfo>> = None;
+    // (item position, the failure document, the data stream)
+    let mut redirects: Vec<(usize, WriteItem, String)> = Vec::new();
+    let mut process_failure = |pos: usize, item: &WriteItem, requested: &str, e: EsException| -> EsException {
+        if item.write_to_failure_store {
+            return EsException { failure_store: Some(FAILED), ..e };
+        }
+        let streams = data_streams.get_or_insert_with(|| project().map(|p| p.data_streams).unwrap_or_default());
+        let Some(ds) = streams.get(requested) else {
+            return e;
+        };
+        if !ds.failure_store_enabled {
+            return EsException { failure_store: Some(NOT_ENABLED), ..e };
+        }
+        if !crate::failure_store_docs::redirectable(&e) {
+            return e;
+        }
+        // the document as it reached the shard, under the name requested
+        let mut document = item.clone();
+        document.index = requested.to_string();
+        match crate::failure_store_docs::failure_store_item(&document, requested, &ds.name, &e, crate::cached_time::absolute_time_in_millis()) {
+            Ok(redirected) => {
+                redirects.push((pos, redirected, ds.name.clone()));
+                EsException { failure_store: Some(USED), ..e }
+            }
+            // addFailureStoreFailure
+            Err(conversion) => EsException { failure_store: Some(FAILED), failure_store_cause: Some(Box::new(conversion)), ..e },
         }
     };
     // Elasticsearch runs the shard requests concurrently; here they run
@@ -1074,7 +1184,7 @@ pub fn execute_writes_with_ingest(
         });
         if let Some(e) = failure {
             for (pos, item, _, requested) in list {
-                let e = failure_store_status(&requested, e.clone());
+                let e = process_failure(pos, &item, &requested, e.clone());
                 outcomes[pos] = Some(ItemOutcome {
                     op: item.op_name(),
                     index: requested,
@@ -1084,6 +1194,7 @@ pub fn execute_writes_with_ingest(
                     forced_refresh: false,
                     get: None,
                     executed_pipelines: None,
+            failure_store_used: false,
                 });
             }
             continue;
@@ -1180,7 +1291,8 @@ pub fn execute_writes_with_ingest(
                 }
                 (_, Err(e)) => (Err(e), None),
             };
-            let result = result.map_err(|e| failure_store_status(&requested, e));
+            let result = result.map_err(|e| process_failure(pos, &item, &requested, e));
+            let failure_store_used = item.write_to_failure_store && result.is_ok();
             let executed_pipelines =
                 (item.list_executed_pipelines && item.update.is_none() && !item.delete).then(|| item.executed_pipelines.clone());
             outcomes[pos] = Some(ItemOutcome {
@@ -1192,10 +1304,70 @@ pub fn execute_writes_with_ingest(
                 forced_refresh: forced,
                 get,
                 executed_pipelines,
+                failure_store_used,
             });
         }
     }
-    Ok((outcomes.into_iter().map(|o| o.expect("every item answered")).collect(), ingest.took_millis))
+    if !redirects.is_empty() {
+        redirect_failures(node, &mut outcomes, redirects, now, refresh, wait)?;
+    }
+    Ok(outcomes.into_iter().map(|o| o.expect("every item answered")).collect())
+}
+
+/// BulkOperation.doRedirectFailures: the failure stores marked
+/// rollover_on_write roll over first (LazyRolloverAction on
+/// `<data stream>::failures`; one that fails fails its documents), then
+/// the failure documents run as a second round of shard requests. A
+/// document stored answers for the item; one that fails again leaves the
+/// original failure, FAILED, with the second failure suppressed by it
+/// (addFailureStoreFailure).
+fn redirect_failures(
+    node: &Node,
+    outcomes: &mut [Option<ItemOutcome>],
+    redirects: Vec<(usize, WriteItem, String)>,
+    now: i64,
+    refresh: RefreshPolicy,
+    wait: &ActiveShardWait,
+) -> Result<(), EsException> {
+    let add_failure_store_failure = |outcome: &mut Option<ItemOutcome>, failure: EsException| {
+        if let Some(ItemOutcome { result: Err(e), .. }) = outcome {
+            e.failure_store = Some(FAILED);
+            e.failure_store_cause = Some(Box::new(EsException { failure_store: None, ..failure }));
+        }
+    };
+    let indices = node.indices_service()?;
+    let mut names: Vec<&str> = Vec::new();
+    for (_, _, ds) in &redirects {
+        if !names.contains(&ds.as_str()) {
+            names.push(ds);
+        }
+    }
+    let mut rollover_failures: Vec<(String, EsException)> = Vec::new();
+    for name in names {
+        if let Err(e) =
+            indices.lazy_rollover_failure_store(name, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)
+        {
+            rollover_failures.push((name.to_string(), e));
+        }
+    }
+    let mut positions = Vec::new();
+    let mut round = Vec::new();
+    for (pos, item, ds) in redirects {
+        if let Some((_, e)) = rollover_failures.iter().find(|(n, _)| *n == ds) {
+            add_failure_store_failure(&mut outcomes[pos], e.clone());
+            continue;
+        }
+        positions.push(pos);
+        round.push(item);
+    }
+    let failures = vec![None; round.len()];
+    for (pos, outcome) in positions.into_iter().zip(write_items(node, round, failures, now, refresh, wait)?) {
+        match outcome.result {
+            Ok(_) => outcomes[pos] = Some(outcome),
+            Err(e) => add_failure_store_failure(&mut outcomes[pos], e),
+        }
+    }
+    Ok(())
 }
 
 /// The engine operation of an index, create or delete item.

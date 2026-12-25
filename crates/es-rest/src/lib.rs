@@ -39,6 +39,8 @@ pub mod desired_nodes;
 pub mod voting_exclusions;
 pub mod disk_watermarks;
 pub mod documents;
+pub mod failure_store_docs;
+pub mod cached_time;
 mod dot_prefix;
 pub mod explain;
 pub mod profile;

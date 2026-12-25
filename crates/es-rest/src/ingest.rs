@@ -461,7 +461,7 @@ fn run_pipelines_with(
 /// XContentBuilder.map over the map XContentParser.map() read: every
 /// object a HashMap (its keys in that map's iteration order), numbers as
 /// Integer, Long, BigInteger or Double, written back as JSON.
-fn write_as_map(n: &JNode, out: &mut String) -> Result<(), EsException> {
+pub(crate) fn write_as_map(n: &JNode, out: &mut String) -> Result<(), EsException> {
     match &n.val {
         JVal::Obj(fields) => {
             let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();

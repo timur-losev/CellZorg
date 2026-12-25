@@ -1357,6 +1357,10 @@ pub struct CreateIndexRequest {
     /// filterUserDefinedSettings, its mappings are the failure store's,
     /// and the index joins the data stream's failure indices
     pub failure_index: bool,
+    /// a data stream this request auto-creates initializes its failure
+    /// store (CreateIndexRequest.initializeFailureStore: a document headed
+    /// for the failure store creates it)
+    pub initialize_failure_store: bool,
 }
 
 /// A change create_index_locked publishes with the new index: given the
@@ -3630,6 +3634,7 @@ mod tests {
             data_stream: None,
             data_stream_generation: None,
             failure_index: false,
+            initialize_failure_store: false,
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let e = svc.create_index(&req, &no_filters, &same_name).unwrap_err();
@@ -3701,6 +3706,7 @@ mod tests {
             data_stream: None,
             data_stream_generation: None,
             failure_index: false,
+            initialize_failure_store: false,
         };
         let t2 = svc.create_index(&req, &no_filters, &same_name).unwrap();
         assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
@@ -3979,6 +3985,7 @@ mod tests {
             data_stream: None,
             data_stream_generation: None,
             failure_index: false,
+            initialize_failure_store: false,
         };
         let uuid = svc.create_index(&req, &no_filters, &same_name).unwrap().uuid().to_string();
         drop(svc);

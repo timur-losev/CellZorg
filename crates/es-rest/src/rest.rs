@@ -610,8 +610,13 @@ pub fn number_format(s: &str) -> EsException {
 /// skip their causes too).
 pub fn exception_fields(e: &EsException, skip_cause: bool) -> String {
     let mut s = exception_head(e, skip_cause);
-    if !e.suppressed.is_empty() {
-        let all: Vec<String> = e.suppressed.iter().map(|x| format!("{{{}}}", exception_fields(x, skip_cause))).collect();
+    if !e.suppressed.is_empty() || e.failure_store_cause.is_some() {
+        let all: Vec<String> = e
+            .suppressed
+            .iter()
+            .chain(e.failure_store_cause.as_deref())
+            .map(|x| format!("{{{}}}", exception_fields(x, skip_cause)))
+            .collect();
         s.push_str(&format!(r#","suppressed":[{}]"#, all.join(",")));
     }
     // ExceptionWithFailureStoreStatus.toXContent: the cause, then the status
@@ -679,8 +684,8 @@ pub fn failure_xcontent(e: &EsException) -> String {
     }
     let unwrapped;
     let root = match e.root_cause() {
-        r if r.failure_store.is_some() => {
-            unwrapped = EsException { failure_store: None, ..r.clone() };
+        r if r.failure_store.is_some() || r.failure_store_cause.is_some() => {
+            unwrapped = EsException { failure_store: None, failure_store_cause: None, ..r.clone() };
             &unwrapped
         }
         r => r,
