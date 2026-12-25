@@ -9,6 +9,8 @@
 //   server/src/main/java/org/elasticsearch/common/settings/Settings.java
 //     (Builder.loadFromMap flattening, normalizePrefix)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStreamFailureStoreDefinition.java
+//     (FAILURE_STORE_DEFINITION_VERSION_SETTING)
 //     (number_of_shards 1..1024, number_of_replicas >= 0, number_of_routing_shards
 //     and getRoutingFactor)
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java
@@ -402,14 +404,17 @@ pub const INDEX_HIDDEN: &str = "index.hidden";
 pub const INDEX_FORMAT: &str = "index.format";
 /// The index metadata settings above, carried into the index's settings as
 /// given once they parse.
-pub const METADATA_SETTINGS: [&str; 2] = [INDEX_HIDDEN, INDEX_FORMAT];
+/// DataStreamFailureStoreDefinition.FAILURE_STORE_DEFINITION_VERSION_SETTING:
+/// an int, 0 by default, IndexScope (neither dynamic nor final)
+pub const INDEX_FAILURE_STORE_VERSION: &str = "index.failure_store.version";
+pub const METADATA_SETTINGS: [&str; 3] = [INDEX_HIDDEN, INDEX_FORMAT, INDEX_FAILURE_STORE_VERSION];
 
 /// Setting.get for a metadata setting's text: INDEX_HIDDEN_SETTING's
 /// boolean, INDEX_FORMAT_SETTING's int (Setting.intSetting without bounds).
 pub fn parse_metadata_setting(key: &str, text: &str) -> Result<(), EsException> {
     match key {
         INDEX_HIDDEN => parse_bool_setting(text).map(|_| ()),
-        INDEX_FORMAT => parse_int_setting(text, i32::MIN as i64, i32::MAX as i64, key).map(|_| ()),
+        INDEX_FORMAT | INDEX_FAILURE_STORE_VERSION => parse_int_setting(text, i32::MIN as i64, i32::MAX as i64, key).map(|_| ()),
         _ => unreachable!("a metadata setting"),
     }
 }

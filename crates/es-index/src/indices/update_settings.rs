@@ -11,7 +11,8 @@
 //   server/src/main/java/org/elasticsearch/common/settings/IndexScopedSettings.java (isPrivateSetting)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadata.java,
 //     index/IndexSettings.java, cluster/routing/allocation/DataTier.java,
-//     cluster/metadata/MetadataIndexStateService.java (the properties of the settings named here)
+//     cluster/metadata/MetadataIndexStateService.java,
+//     cluster/metadata/DataStreamFailureStoreDefinition.java (the properties of the settings named here)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/ProjectMetadata.java
 //     (Builder.updateNumberOfReplicas, Builder.put: each put bumps the version)
 //   server/src/main/java/org/elasticsearch/indices/ShardLimitValidator.java
@@ -91,6 +92,8 @@ fn kind(key: &str) -> Option<Kind> {
         // IndexMetadata.INDEX_HIDDEN_SETTING: Dynamic; INDEX_FORMAT_SETTING: Final
         crate::settings::INDEX_HIDDEN => Some(Kind::Dynamic),
         crate::settings::INDEX_FORMAT => Some(Kind::Final),
+        // DataStreamFailureStoreDefinition.FAILURE_STORE_DEFINITION_VERSION_SETTING: IndexScope only
+        crate::settings::INDEX_FAILURE_STORE_VERSION => Some(Kind::Static),
         INDEX_NUMBER_OF_SHARDS => Some(Kind::Final),
         // IndexSortConfig, IndexSettings.MODE: Property.Final
         k if crate::index_sort::SORT_SETTINGS.contains(&k) => Some(Kind::Final),

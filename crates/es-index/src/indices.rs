@@ -1351,6 +1351,12 @@ pub struct CreateIndexRequest {
     /// data stream a rollover gives it (MetadataRolloverService.
     /// rolloverDataStream) rather than a new data stream's first index
     pub data_stream_generation: Option<u64>,
+    /// with `data_stream` and `data_stream_generation`, the new index is a
+    /// failure store index (CreateIndexClusterStateUpdateRequest
+    /// .isFailureIndex): the template's settings pass
+    /// filterUserDefinedSettings, its mappings are the failure store's,
+    /// and the index joins the data stream's failure indices
+    pub failure_index: bool,
 }
 
 /// A change create_index_locked publishes with the new index: given the
@@ -2013,9 +2019,21 @@ impl IndicesService {
             None => self.validate_shard_limit(settings.shards, settings.replicas)?,
             Some(template_settings) => {
                 let mut combined = aggregate_settings(&template_settings, &request_settings);
-                // the index setting providers of a data stream's index: their
-                // settings are defaults under the template's and the request's
-                if let (Some(_), Some((name, _))) = (&req.data_stream, creation.composable()) {
+                if req.failure_index {
+                    // aggregateIndexSettings for a failure index: the
+                    // template's settings filtered, the provider (no index
+                    // mode: only the tier preference) filtered too, the
+                    // request's settings over them
+                    combined.retain(|k, _| crate::data_streams::failure_store_setting_supported(k));
+                    for (k, v) in crate::simulate_templates::default_hot_allocation(&template_settings, true) {
+                        if let (true, Some(SettingValue::Str(v))) = (crate::data_streams::failure_store_setting_supported(&k), v) {
+                            combined.entry(k).or_insert(SettingRaw::Str(v));
+                        }
+                    }
+                    combined.extend(request_settings.iter().map(|(k, v)| (k.clone(), v.clone())));
+                } else if let (Some(_), Some((name, _))) = (&req.data_stream, creation.composable()) {
+                    // the index setting providers of a data stream's index: their
+                    // settings are defaults under the template's and the request's
                     for (k, v) in crate::index_templates::data_stream_creation_defaults(name, &template_settings)? {
                         combined.entry(k).or_insert(v);
                     }
@@ -2261,7 +2279,10 @@ impl IndicesService {
             }
             meta.aliases.insert(alias.clone(), alias_meta.clone());
         }
-        if templated {
+        // applyCreateIndexRequestWithV2Template: a data stream's index takes
+        // neither the request's nor the template's aliases (the data stream
+        // aliases are createDataStream's)
+        if templated && req.data_stream.is_none() {
             let request_names: Vec<String> = req.aliases.iter().map(|(n, _)| n.clone()).collect();
             let checked = meta.clone();
             let mut validate = |alias: &str, alias_meta: &AliasMetadata| -> Result<(), EsException> {
@@ -2314,8 +2335,12 @@ impl IndicesService {
                         .and_then(|s| s.get(ds))
                         .cloned()
                         .ok_or_else(|| EsException::internal(format!("data stream [{ds}] is gone")))?;
-                    let mode = crate::data_streams::template_index_mode(template, templates)?;
-                    crate::data_streams::rolled_over_data_stream(&current, (&req.name, &uuid), generation, mode)
+                    if req.failure_index {
+                        crate::data_streams::rolled_over_failure_store(&current, (&req.name, &uuid), generation)
+                    } else {
+                        let mode = crate::data_streams::template_index_mode(template, templates)?;
+                        crate::data_streams::rolled_over_data_stream(&current, (&req.name, &uuid), generation, mode)
+                    }
                 }
             };
             crate::data_streams::put_data_stream(&mut gateway, ds, entry)?;
@@ -3604,6 +3629,7 @@ mod tests {
             system: false,
             data_stream: None,
             data_stream_generation: None,
+            failure_index: false,
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let e = svc.create_index(&req, &no_filters, &same_name).unwrap_err();
@@ -3674,6 +3700,7 @@ mod tests {
             system: false,
             data_stream: None,
             data_stream_generation: None,
+            failure_index: false,
         };
         let t2 = svc.create_index(&req, &no_filters, &same_name).unwrap();
         assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
@@ -3951,6 +3978,7 @@ mod tests {
             system: false,
             data_stream: None,
             data_stream_generation: None,
+            failure_index: false,
         };
         let uuid = svc.create_index(&req, &no_filters, &same_name).unwrap().uuid().to_string();
         drop(svc);

@@ -4,7 +4,9 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Also: action/admin/indices/stats/CommonStats.java (getTotalMemory) and the
-// getters of the stats it holds (GetStats.getCount/getTime, QueryCacheStats.getEvictions).
+// getters of the stats it holds (GetStats.getCount/getTime, QueryCacheStats.getEvictions);
+// action/admin/cluster/state/TransportClusterStateAction.java (buildResponse: the
+// metadata of the indices named).
 //
 // GET /_cat/indices[/{index}]: one row per index the get-settings request
 // resolves (in its HashMap's order), with the index's health, state and
@@ -351,6 +353,15 @@ pub fn cat_indices(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
         let indices = node.indices_service()?;
         for name in order.iter() {
             let meta = &project.indices[name];
+            // the cluster state sub-request with indices puts a data
+            // stream's backing indices only (TransportClusterStateAction
+            // .buildResponse): a failure store index named or matched has
+            // no metadata there and is skipped
+            if !expressions.is_empty()
+                && meta.data_stream.as_ref().and_then(|ds| project.data_streams.get(ds)).is_some_and(|ds| ds.failure_indices.iter().any(|f| f == name))
+            {
+                continue;
+            }
             let Some(svc) = indices.get(name) else {
                 return Err(EsException::not_supported(format!(
                     "statistics of index [{name}], served read-only from its directory, are not supported yet"

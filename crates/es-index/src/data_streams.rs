@@ -10,6 +10,8 @@
 //     getDefaultBackingIndexName)
 //   cluster/metadata/DataStreamMetadata.java (toXContentChunked)
 //   cluster/metadata/DataStreamLifecycle.java (toXContent)
+//   cluster/metadata/DataStreamFailureStoreDefinition.java (DATA_STREAM_FAILURE_STORE_SETTINGS,
+//     SUPPORTED_USER_SETTINGS, SUPPORTED_USER_SETTINGS_PREFIXES, filterUserDefinedSettings)
 //   cluster/metadata/ProjectMetadata.java (retrieveIndexModeFromTemplate)
 //   action/admin/indices/rollover/MetadataRolloverService.java
 //     (HIDDEN_INDEX_SETTINGS)
@@ -69,6 +71,93 @@ pub fn default_backing_index_name(data_stream: &str, generation: u64, epoch_mill
         .format_millis(epoch_millis)
         .expect("a current time prints");
     format!("{}{data_stream}-{day}-{generation:06}", crate::index_templates::BACKING_INDEX_PREFIX)
+}
+
+/// DataStream.getDefaultFailureStoreName(dataStreamName, generation,
+/// epochMillis): `.fs-<name>-<uuuu.MM.dd>-<generation, 6 digits>`.
+pub fn default_failure_store_name(data_stream: &str, generation: u64, epoch_millis: i64) -> String {
+    let backing = default_backing_index_name(data_stream, generation, epoch_millis);
+    format!("{}{}", crate::index_templates::FAILURE_STORE_PREFIX, &backing[crate::index_templates::BACKING_INDEX_PREFIX.len()..])
+}
+
+/// DataStreamFailureStoreDefinition.DATA_STREAM_FAILURE_STORE_SETTINGS (the
+/// node setting data_streams.failure_store.refresh_interval is not
+/// supported here, so no refresh interval is added): a hidden index of
+/// failure store version 1 with zero or one replica.
+pub(crate) fn failure_store_index_settings() -> std::collections::BTreeMap<String, crate::settings::SettingRaw> {
+    use crate::settings::SettingRaw;
+    std::collections::BTreeMap::from([
+        (crate::settings::INDEX_HIDDEN.to_string(), SettingRaw::Str("true".into())),
+        (crate::settings::INDEX_FAILURE_STORE_VERSION.to_string(), SettingRaw::Str(FAILURE_STORE_DEFINITION_VERSION.to_string())),
+        (crate::settings::INDEX_AUTO_EXPAND_REPLICAS.to_string(), SettingRaw::Str("0-1".into())),
+    ])
+}
+
+/// DataStreamFailureStoreDefinition.FAILURE_STORE_DEFINITION_VERSION
+pub const FAILURE_STORE_DEFINITION_VERSION: i32 = 1;
+
+/// DataStreamFailureStoreDefinition.filterUserDefinedSettings: whether a
+/// template's or provider's setting reaches a failure index
+/// (SUPPORTED_USER_SETTINGS and SUPPORTED_USER_SETTINGS_PREFIXES).
+pub(crate) fn failure_store_setting_supported(key: &str) -> bool {
+    const SUPPORTED: [&str; 6] = [
+        "index.routing.allocation.include._tier_preference",
+        crate::settings::INDEX_HIDDEN,
+        crate::settings::INDEX_FAILURE_STORE_VERSION,
+        "index.number_of_shards",
+        "index.refresh_interval",
+        "index.allocation.existing_shards_allocator",
+    ];
+    const PREFIXES: [&str; 3] = ["index.routing.allocation.require.", "index.routing.allocation.include.", "index.routing.allocation.exclude."];
+    SUPPORTED.contains(&key) || PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+/// DataStream.rolloverFailureStore, then
+/// MetadataDataStreamsService.setRolloverOnWrite(false) for the failure
+/// store, in the stored form: the new failure index appended to
+/// failure_indices (which DataStream.toXContent writes after
+/// allow_custom_routing once there is one), the generation given and
+/// failure_rollover_on_write false; every other member as it was.
+pub(crate) fn rolled_over_failure_store(ds: &SmileValue, write_index: (&str, &str), generation: u64) -> SmileValue {
+    let SmileValue::Object(fields) = ds else { return ds.clone() };
+    let entry = SmileValue::Object(vec![
+        ("index_name".into(), SmileValue::String(write_index.0.to_string())),
+        ("index_uuid".into(), SmileValue::String(write_index.1.to_string())),
+    ]);
+    let has_list = fields.iter().any(|(k, _)| k == "failure_indices");
+    let mut out: Vec<(String, SmileValue)> = Vec::with_capacity(fields.len() + 1);
+    for (k, v) in fields {
+        match k.as_str() {
+            "failure_indices" => {
+                let mut list = match v {
+                    SmileValue::Array(list) => list.clone(),
+                    _ => Vec::new(),
+                };
+                list.push(entry.clone());
+                out.push((k.clone(), SmileValue::Array(list)));
+            }
+            "generation" => out.push((k.clone(), SmileValue::Long(generation as i64))),
+            "failure_rollover_on_write" => out.push((k.clone(), SmileValue::Bool(false))),
+            "allow_custom_routing" if !has_list => {
+                out.push((k.clone(), v.clone()));
+                out.push(("failure_indices".into(), SmileValue::Array(vec![entry.clone()])));
+            }
+            _ => out.push((k.clone(), v.clone())),
+        }
+    }
+    SmileValue::Object(out)
+}
+
+/// The data stream with its failure store marked rollover_on_write
+/// (DataStreamIndices.setRolloverOnWrite for the failure indices).
+pub(crate) fn with_failure_rollover_on_write(ds: &SmileValue) -> SmileValue {
+    let SmileValue::Object(fields) = ds else { return ds.clone() };
+    SmileValue::Object(
+        fields
+            .iter()
+            .map(|(k, v)| if k == "failure_rollover_on_write" { (k.clone(), SmileValue::Bool(true)) } else { (k.clone(), v.clone()) })
+            .collect(),
+    )
 }
 
 /// The resource_already_exists_exception of a data stream name.
@@ -457,7 +546,14 @@ impl crate::indices::IndicesService {
         check_new_data_stream_name(name, &streams)?;
         // the template is looked up again with the backing index's creation;
         // here it decides the failures before a name is taken
-        lookup_template_for_data_stream(&gateway.templates(), name)?;
+        let templates = gateway.templates();
+        let (_, template) = lookup_template_for_data_stream(&templates, name)?;
+        // createDataStream: the template's aliases become data stream aliases
+        if crate::index_templates::resolve_aliases(&template, &templates)?.iter().any(|m| !m.is_empty()) {
+            return Err(EsException::not_supported(format!(
+                "creating data stream [{name}], whose template defines aliases (data stream aliases), is not supported yet"
+            )));
+        }
         let backing = default_backing_index_name(name, 1, crate::shard::now_millis() as i64);
         let mut settings = std::collections::BTreeMap::new();
         settings.insert(crate::settings::INDEX_HIDDEN.to_string(), crate::settings::SettingRaw::Str("true".into()));
@@ -525,6 +621,39 @@ mod tests {
         let rolled = rolled_over_data_stream(&marked, (".ds-d-2", "u"), 2, None);
         assert_eq!(rolled.get("rollover_on_write"), Some(&SmileValue::Bool(false)));
         assert_eq!(rolled.get("generation"), Some(&SmileValue::Long(2)));
+    }
+
+    #[test]
+    fn a_failure_store_rollover_appends_after_allow_custom_routing() {
+        let ds = SmileValue::Object(vec![
+            ("name".into(), SmileValue::String("d".into())),
+            ("generation".into(), SmileValue::Long(1)),
+            ("allow_custom_routing".into(), SmileValue::Bool(false)),
+            ("failure_rollover_on_write".into(), SmileValue::Bool(false)),
+            ("rollover_on_write".into(), SmileValue::Bool(false)),
+        ]);
+        let keys = |v: &SmileValue| match v {
+            SmileValue::Object(f) => f.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+            _ => panic!("not an object"),
+        };
+        let marked = with_failure_rollover_on_write(&ds);
+        assert_eq!(marked.get("failure_rollover_on_write"), Some(&SmileValue::Bool(true)));
+        let first = rolled_over_failure_store(&marked, (".fs-d-2", "u2"), 2);
+        assert_eq!(
+            keys(&first),
+            ["name", "generation", "allow_custom_routing", "failure_indices", "failure_rollover_on_write", "rollover_on_write"]
+        );
+        assert_eq!(first.get("failure_rollover_on_write"), Some(&SmileValue::Bool(false)));
+        assert_eq!(first.get("generation"), Some(&SmileValue::Long(2)));
+        let second = rolled_over_failure_store(&first, (".fs-d-3", "u3"), 3);
+        assert_eq!(keys(&second), keys(&first));
+        match second.get("failure_indices") {
+            Some(SmileValue::Array(list)) => assert_eq!(list.len(), 2),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(default_failure_store_name("logs-a", 2, 1_798_192_800_000), ".fs-logs-a-2026.12.25-000002");
+        assert!(failure_store_setting_supported("index.routing.allocation.require.zone"));
+        assert!(!failure_store_setting_supported("index.codec"));
     }
 
     #[test]

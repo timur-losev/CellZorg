@@ -6,6 +6,7 @@
 //   cluster/metadata/ComposableIndexTemplate.java (fields, equals,
 //     componentTemplatesEquals, priorityOrZero, toXContent, DataStreamTemplate)
 //   cluster/metadata/ComposableIndexTemplateMetadata.java
+//   cluster/metadata/DataStreamFailureStoreDefinition.java (DATA_STREAM_FAILURE_STORE_MAPPING)
 //   cluster/metadata/ProjectMetadata.java (Builder.put(String, ComposableIndexTemplate),
 //     Builder.removeIndexTemplate)
 //   cluster/metadata/MetadataIndexTemplateService.java (validateV2TemplateRequest,
@@ -389,13 +390,41 @@ fn default_timestamp_mapping(allow_custom_routing: bool) -> Vec<u8> {
 /// ComposableIndexTemplate.DataStreamTemplate.DATA_STREAM_MAPPING_SNIPPET
 const DATA_STREAM_MAPPING_SNIPPET: &[u8] = br#"{"_doc":{"_data_stream_timestamp":{"enabled":true}}}"#;
 
+/// DataStreamFailureStoreDefinition.DATA_STREAM_FAILURE_STORE_MAPPING: not
+/// dynamic, routing not required, @timestamp a date that is never
+/// malformed, the failed document's id, routing and index as keywords (its
+/// source unmapped) and the error's message, stack trace, type and
+/// pipeline details.
+pub(crate) fn failure_store_mapping() -> Vec<u8> {
+    let keyword = || serde_json::json!({"type": "keyword"});
+    serde_json::to_vec(&serde_json::json!({"_doc": {
+        "dynamic": false,
+        "_routing": {"required": false},
+        "properties": {
+            "@timestamp": {"type": "date", "ignore_malformed": false},
+            "document": {"properties": {"id": keyword(), "routing": keyword(), "index": keyword()}},
+            "error": {"properties": {
+                "message": {"type": "match_only_text"},
+                "stack_trace": {"type": "text"},
+                "type": keyword(),
+                "pipeline": keyword(),
+                "pipeline_trace": keyword(),
+                "processor_tag": keyword(),
+                "processor_type": keyword()
+            }}
+        }
+    }}))
+    .expect("JSON serializes")
+}
+
 /// MetadataIndexTemplateService.collectMappings(template, componentTemplates,
 /// indexName): the component templates' mappings in order, then the
 /// template's; for a data stream template and a backing index name, the
 /// default timestamp mapping first and the timestamp snippet last.
 pub(crate) fn collect_mappings(t: &ComposableIndexTemplate, templates: &Templates, index: &str) -> Result<Vec<Vec<u8>>, EsException> {
+    // a failure store index: its mappings are predefined
     if t.data_stream.is_some() && index.starts_with(FAILURE_STORE_PREFIX) {
-        return Err(EsException::not_supported(format!("the failure store index [{index}] is not supported yet")));
+        return Ok(vec![failure_store_mapping(), DATA_STREAM_MAPPING_SNIPPET.to_vec()]);
     }
     let mut out = Vec::new();
     for name in &t.composed_of {
@@ -1692,9 +1721,11 @@ mod tests {
         crate::time_series::validate_timestamp_mapping(&mapping).unwrap();
         // another index name takes the template's mappings only
         assert_eq!(collect_mappings(&t(false, own), &templates, "logs-a").unwrap().len(), 1);
-        // a failure store index is refused
-        let e = collect_mappings(&t(false, own), &templates, ".fs-logs-a-2026.12.25-000002").unwrap_err();
-        assert_eq!(e.reason, "the failure store index [.fs-logs-a-2026.12.25-000002] is not supported yet");
+        // a failure store index takes the failure store mapping, not the template's
+        let sources = collect_mappings(&t(true, own), &templates, ".fs-logs-a-2026.12.25-000002").unwrap();
+        assert_eq!(sources, [failure_store_mapping(), DATA_STREAM_MAPPING_SNIPPET.to_vec()]);
+        let mapping = compose_mappings_for_test(&sources).unwrap().unwrap();
+        crate::time_series::validate_timestamp_mapping(&mapping).unwrap();
         // a @timestamp of another type fails the timestamp field check
         let keyword = r#"{"_doc":{"properties":{"@timestamp":{"type":"keyword"}}}}"#;
         let sources = collect_mappings(&t(false, keyword), &templates, ".ds-x").unwrap();

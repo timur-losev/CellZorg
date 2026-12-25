@@ -17,6 +17,8 @@
 //   cluster/metadata/IndexMetadataStats.java (fromStatsResponse)
 //   action/admin/indices/rollover/LazyRolloverAction.java (masterOperation, LazyRolloverExecutor)
 //   cluster/metadata/MetadataDataStreamsService.java (setRolloverOnWrite)
+//   action/admin/indices/rollover/TransportRolloverAction.java (initializeFailureStore),
+//     MetadataRolloverService.java (NON_EXISTENT_SOURCE, the failure store rollover)
 //
 // A rollover over an alias: the alias's write index is the source, a new
 // index (the source's provided name with its counter incremented, or the
@@ -41,6 +43,10 @@ use super::*;
 use crate::aliases::{apply_alias_actions, AliasAction, AliasProject};
 use crate::rollover::{generate_rollover_index_name, ConditionResults, RolloverConditions, Stats};
 use crate::stats::{CommonStatsFlags, Flag};
+
+/// MetadataRolloverService.NON_EXISTENT_SOURCE: the source a rollover that
+/// initializes a failure store reports
+const NON_EXISTENT_SOURCE: &str = "_none_";
 
 /// RolloverRequest, its create index request without a name
 #[derive(Debug, Clone, Default)]
@@ -238,15 +244,12 @@ impl IndicesService {
                 "aliases, mappings, and index settings may not be specified when rolling over a data stream",
             ));
         }
+        if req.failure_store {
+            return self.rollover_failure_store(gateway, req, ds, streams, validate_filter, resolve_date_math);
+        }
         let Some(source_name) = ds.indices.last().cloned() else {
             return Err(EsException::illegal_argument(format!("rollover target [{}] does not point to a write index", ds.name)));
         };
-        if req.failure_store {
-            return Err(EsException::not_supported(format!(
-                "rolling over the failure store of data stream [{}] is not supported yet",
-                ds.name
-            )));
-        }
         // resolveDataStreamRolloverNames: nextWriteIndexAndGeneration
         if ds.replicated {
             return Err(EsException::illegal_argument(format!(
@@ -373,6 +376,160 @@ impl IndicesService {
         let created = self.create_index_locked(gateway, &create, validate_filter, resolve_date_math, None, Some(&also))?;
         let conditions = trial.conditions.copied();
         Ok(RolloverOutcome { rolled_over: true, created: Some(created), dry_run: false, conditions, ..trial })
+    }
+
+    /// The rollover of a data stream's failure store (the ::failures
+    /// selector): TransportRolloverAction.masterOperation (the lazy
+    /// marking; initializeFailureStore for a failure store without indices,
+    /// which takes no conditions and reads no stats) and
+    /// MetadataRolloverService.rolloverDataStream with isFailureStoreRollover
+    /// (createFailureStoreIndex, rolloverFailureStore, then the failure
+    /// store's rollover_on_write cleared). The source of a failure store
+    /// without indices is "_none_".
+    fn rollover_failure_store(
+        &self,
+        gateway: std::sync::MutexGuard<'_, GatewayState>,
+        req: &RolloverRequest,
+        ds: &crate::gateway::DataStreamInfo,
+        streams: &DataStreams,
+        validate_filter: &FilterValidator,
+        resolve_date_math: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<RolloverOutcome, EsException> {
+        // resolveDataStreamRolloverNames: nextWriteIndexAndGeneration
+        if ds.replicated {
+            return Err(EsException::illegal_argument(format!(
+                "data stream [{}] cannot be rolled over, because it is a replicated data stream",
+                ds.name
+            )));
+        }
+        let now = now_millis() as i64;
+        let taken = |name: &str| {
+            self.get(name).is_some()
+                || self.foreign.contains_key(name)
+                || self.has_alias(name, streams)
+                || streams.streams.iter().any(|s| s.name == name)
+        };
+        let mut generation = ds.generation;
+        let rollover_name = loop {
+            generation += 1;
+            let name = crate::data_streams::default_failure_store_name(&ds.name, generation, now);
+            if !taken(&name) {
+                break name;
+            }
+        };
+        self.check_new_index_name(&rollover_name, streams)?;
+        let source_name = ds.failure_indices.last().cloned().unwrap_or_else(|| NON_EXISTENT_SOURCE.to_string());
+        let trial = |conditions: ConditionResults| RolloverOutcome {
+            old_index: source_name.clone(),
+            new_index: rollover_name.clone(),
+            conditions,
+            dry_run: req.dry_run,
+            rolled_over: false,
+            created: None,
+            lazy: false,
+        };
+        if req.lazy {
+            if req.conditions.has_conditions() {
+                return Err(EsException::illegal_argument(
+                    "Lazy rollover can be used only without any conditions. Please remove the conditions from the request body or the query parameter 'lazy'.",
+                ));
+            }
+            let outcome = RolloverOutcome { lazy: true, ..trial(ConditionResults::default()) };
+            if !req.dry_run {
+                self.set_failure_rollover_on_write(gateway, &ds.name)?;
+            }
+            return Ok(outcome);
+        }
+        let initializing = ds.failure_indices.is_empty();
+        let (results, index_stats) = if initializing {
+            // initializeFailureStore
+            if req.conditions.has_conditions() {
+                return Err(EsException::new(
+                    "illegal_state_exception",
+                    "Rolling over/initializing an empty failure store is only supported without conditions.",
+                    500,
+                ));
+            }
+            (ConditionResults::default(), None)
+        } else {
+            let Some(source) = self.get(&source_name) else {
+                return Err(EsException::not_supported(format!(
+                    "rolling over data stream [{}], whose failure store write index [{source_name}] this node serves read-only, is not supported yet",
+                    ds.name
+                )));
+            };
+            let source_meta = source.metadata();
+            let (stats, index_stats) = rollover_stats_with_metadata_stats(&source, &source_meta)?;
+            (req.conditions.evaluate(Some(&stats), now_millis()), Some(index_stats))
+        };
+        if req.dry_run || !req.conditions.are_conditions_met(&results) {
+            return Ok(trial(results));
+        }
+        if ds.system {
+            return Err(EsException::illegal_argument(format!("no system data stream descriptor found for data stream [{}]", ds.name)));
+        }
+        if ds.has_overrides {
+            // getEffectiveIndexTemplate merges them into the template
+            return Err(EsException::not_supported(format!(
+                "rolling over data stream [{}], which has settings or mappings of its own, is not supported yet",
+                ds.name
+            )));
+        }
+        let met_conditions = req.conditions.met(&results);
+        // createFailureStoreIndex: DATA_STREAM_FAILURE_STORE_SETTINGS as
+        // the request's settings, the data stream's template as the
+        // matching one
+        let create = CreateIndexRequest {
+            name: rollover_name.clone(),
+            settings: crate::data_streams::failure_store_index_settings(),
+            data_stream: Some(ds.name.clone()),
+            data_stream_generation: Some(generation),
+            failure_index: true,
+            ..Default::default()
+        };
+        let ds_name = ds.name.clone();
+        let also = |_: &mut IndexMetadata, owned: &[IndexMetadata], _: &DataStreams| {
+            if initializing {
+                return Ok(Vec::new());
+            }
+            // the source: putRolloverInfo and its stats, put into the
+            // project (one version on)
+            let mut source = owned.iter().find(|m| m.name == source_name).expect("the source is served here").clone();
+            source.rollover_infos.insert(
+                ds_name.clone(),
+                RolloverInfo { alias: ds_name.clone(), met_conditions: met_conditions.clone(), time: now_millis() },
+            );
+            source.stats = index_stats.clone();
+            source.version += 1;
+            Ok(vec![source])
+        };
+        let created = self.create_index_locked(gateway, &create, validate_filter, resolve_date_math, None, Some(&also))?;
+        let outcome = trial(results);
+        let conditions = outcome.conditions.copied();
+        Ok(RolloverOutcome { rolled_over: true, created: Some(created), dry_run: false, conditions, ..outcome })
+    }
+
+    /// MetadataDataStreamsService.setRolloverOnWrite(true) for the data
+    /// stream's failure store: nothing is published when it is marked
+    /// already.
+    fn set_failure_rollover_on_write(&self, mut gateway: std::sync::MutexGuard<'_, GatewayState>, name: &str) -> Result<(), EsException> {
+        let custom = gateway.project().and_then(|p| p.get(crate::data_streams::DATA_STREAM_CUSTOM)).cloned();
+        let Some(ds) = custom.as_ref().and_then(|c| c.get(crate::data_streams::DATA_STREAM_CUSTOM)).and_then(|d| d.get(name)) else {
+            return Err(EsException::new("resource_not_found_exception", format!("data stream [{name}] not found"), 404));
+        };
+        if matches!(ds.get("failure_rollover_on_write"), Some(es_codec::smile::SmileValue::Bool(true))) {
+            return Ok(());
+        }
+        let marked = crate::data_streams::with_failure_rollover_on_write(ds);
+        let after = crate::data_streams::with_data_stream(custom.as_ref(), name, marked);
+        gateway.set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, after).map_err(|e| EsException::internal(e.to_string()))?;
+        if let Err(e) = gateway.publish(&self.owned_metadata(None, &[]), &[]) {
+            if let Some(before) = custom {
+                let _ = gateway.set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, before);
+            }
+            return Err(EsException::internal(format!("failed to publish the cluster state: {e}")));
+        }
+        Ok(())
     }
 
     /// MetadataDataStreamsService.setRolloverOnWrite(true) for the data
