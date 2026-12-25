@@ -97,6 +97,12 @@ yaml-rest-runner --target HOST:PORT [--reference HOST:PORT] [--filter TEXT]...
   partial nodes, a cleanup step answered with `feature_not_supported` or
   "no handler found" is skipped and counted, since the node cannot hold such
   objects. The index wipe has no such escape.
+- Tests that fail against Elasticsearch 9.6.0 itself stay in the count
+  and are listed here. `repositories/10_default_repository` (9 tests): its
+  teardown deletes `test_repo_1` and `test_repo_2` with `catch: missing`,
+  but no test removes both, and a delete of a repository that exists
+  answers 200 (checked on the reference node, 2026-12-25: the first delete
+  200, the second 404).
 - Regex assertions (`match: /.../`, `catch: /.../`) use Java's `find()`
   semantics on Rust's engine. COMMENTS becomes verbose mode. `$` also
   matches before a final line terminator, so cat output ending in `\n`
