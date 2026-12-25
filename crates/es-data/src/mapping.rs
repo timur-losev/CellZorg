@@ -7,7 +7,8 @@
 //     (Builder parameters and validators, getShingleFieldName, Defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (Subobjects.from, Builder.buildMappers, flattenBuildersIfNeeded,
 //     asFlattenedFieldBuilders, ensureBuilderFlattenable, the nested-prefix check)
-//   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (TypeParser, Builder.build, checkForDuplicatePriorities)
+//   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (TypeParser, Builder.add, Builder.build, checkForDuplicatePriorities)
+//   server/src/main/java/org/elasticsearch/index/mapper/MapperBuilderContext.java (parentObjectContainsDimensions)
 //   server/src/main/java/org/elasticsearch/index/mapper/PrefixProperties.java, RootObjectMapper.java (prefix_properties: processField,
 //     parsePrefixDynamic/Passthrough/Enabled, resolveDynamic, canRetainUnmappedFields)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughFieldSource.java, MappingLookup.java, FieldTypeLookup.java (the pass-through aliases)
@@ -549,6 +550,25 @@ impl FieldMapping {
     /// sub-parameters: `nullability`, or a null_value.
     pub fn is_nullable(&self) -> bool {
         self.columnar_doc_values().nullability || self.has_null_value()
+    }
+
+    /// FieldMapper.DimensionBuilder.setInheritDimensionParameterFromParentObject
+    /// and MapperBuilderContext.parentObjectContainsDimensions: a field
+    /// built below a pass-through object that contains dimensions is a
+    /// dimension when its builder is a DimensionBuilder (keyword, the
+    /// number types, ip, boolean), and so are its multi-fields (built in a
+    /// child context that keeps the flag); the parameter's validators do
+    /// not run on the inherited value.
+    pub fn inherit_dimension(&mut self) {
+        if matches!(
+            self.kind,
+            LeafKind::Keyword { .. } | LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } | LeafKind::Ip { .. } | LeafKind::Boolean { .. }
+        ) {
+            self.time_series_dimension = true;
+        }
+        for sub in &mut self.multi_fields {
+            sub.inherit_dimension();
+        }
     }
 
     /// FieldMapper.iterator: the field mappers below this one, its
@@ -2215,9 +2235,12 @@ impl Mapping {
     }
 
     /// The build steps a parsed or merged mapping goes through
-    /// (RootObjectMapper.Builder.build): the nested objects' includes.
+    /// (RootObjectMapper.Builder.build): the nested objects' includes, and
+    /// the dimensions the fields of a pass-through object that contains
+    /// dimensions inherit.
     pub fn build(&mut self) {
         resolve_nested_includes(&mut self.root, None);
+        inherit_passthrough_dimensions(&mut self.root, false);
     }
 
     /// NestedLookup: whether any object of the mapping is nested.
@@ -4052,10 +4075,6 @@ fn parse_passthrough(
     if !remaining.is_empty() {
         return Err(mpe(format!("Mapping definition for [{key}] has unsupported parameters: {}", remaining_fields(&remaining))));
     }
-    if pt.dimensions == Some(true) {
-        // Builder.add: setInheritDimensionParameterFromParentObject
-        pending.unsupported(format!("[time_series_dimension] on the pass-through object [{full}] is not supported yet"));
-    }
     // the PassThroughObjectMapper constructor
     if pt.priority < 0 {
         pending.build(failed(
@@ -4064,6 +4083,24 @@ fn parse_passthrough(
         ));
     }
     Ok(o)
+}
+
+/// The builder contexts of the mappers below `o`: a pass-through object's
+/// children are built in a context that contains dimensions when it does
+/// (PassThroughObjectMapper.Builder.build), any other object's in one that
+/// keeps its parent's (MapperBuilderContext.createChildContext).
+fn inherit_passthrough_dimensions(o: &mut ObjectMapping, contains_dimensions: bool) {
+    let contains_dimensions = match &o.passthrough {
+        Some(pt) => pt.dimensions == Some(true),
+        None => contains_dimensions,
+    };
+    for m in o.properties.values_mut() {
+        match m {
+            Mapper::Leaf(f) if contains_dimensions => f.inherit_dimension(),
+            Mapper::Object(child) => inherit_passthrough_dimensions(child, contains_dimensions),
+            _ => {}
+        }
+    }
 }
 
 /// NestedObjectMapper.Builder.build's adjustment of include_in_root, done
@@ -5435,6 +5472,28 @@ fn floating_null_value(v: &Value, ty: FloatType) -> Result<(), MappingError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pass_through_dimensions_are_inherited() {
+        let m = Mapping::parse(&json!({"properties": {
+            "attributes": {"type": "passthrough", "time_series_dimension": true, "priority": 0, "properties": {
+                "k": {"type": "keyword", "ignore_above": 2},
+                "n": {"type": "long", "ignore_malformed": true},
+                "t": {"type": "text", "fields": {"raw": {"type": "keyword"}}},
+                "d": {"type": "date"}
+            }},
+            "metrics": {"type": "passthrough", "priority": 1, "properties": {"k": {"type": "keyword"}}}
+        }}))
+        .unwrap();
+        let dim = |p: &str| m.lookup(p).unwrap().time_series_dimension;
+        assert!(dim("attributes.k") && dim("attributes.n") && dim("attributes.t.raw"));
+        assert!(!dim("attributes.t") && !dim("attributes.d") && !dim("metrics.k"));
+        // the inherited value shows in the mapping
+        let src = crate::mapping_source::mapping_source(&m);
+        assert_eq!(src["_doc"]["properties"]["attributes"]["time_series_dimension"], json!(true));
+        assert_eq!(src["_doc"]["properties"]["attributes"]["properties"]["k"]["time_series_dimension"], json!(true));
+        assert!(src["_doc"]["properties"]["attributes"]["properties"]["d"].get("time_series_dimension").is_none());
+    }
 
     #[test]
     fn parses_types_defaults_and_multi_fields() {

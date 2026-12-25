@@ -12,7 +12,8 @@
 //     (INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES_SETTING)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/DataStream.java (getCanonicalTimestampBound)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (fromMapping, collect, the
-//     field mappers' map)
+//     field and object mappers' maps)
+//   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (containsDimensions)
 //   server/src/main/java/org/elasticsearch/index/mapper/DynamicTemplate.java (isTimeSeriesDimension,
 //     pathMatch)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataMappingService.java (applyRequest:
@@ -237,8 +238,15 @@ fn hash_map_order(keys: Vec<String>, entries: usize) -> Vec<String> {
 /// dynamic template defines dimensions).
 pub fn find_dimension_fields(mapping: &Mapping) -> (Vec<String>, bool) {
     let mut dimensions: Vec<String> = Vec::new();
-    // pass-through objects that contain dimensions add "<path>.*" (no
-    // pass-through object here contains dimensions: the mapping refuses it)
+    // the pass-through objects that contain dimensions add "<path>.*", in
+    // the order of MappingLookup.objectMappers (a HashMap by full path)
+    let objects = mapping.object_paths();
+    let entries = objects.len();
+    for path in hash_map_order(objects.into_iter().map(str::to_string).collect(), entries) {
+        if mapping.object(&path).is_some_and(|o| o.passthrough.is_some_and(|pt| pt.dimensions == Some(true))) {
+            dimensions.push(format!("{path}.*"));
+        }
+    }
     let mut matches_all_dimensions = true;
     for template in mapping.dynamic_templates.iter().flatten() {
         if !template.is_time_series_dimension() {
@@ -286,6 +294,19 @@ mod tests {
 
     fn time_series(v: serde_json::Value) -> Mapping {
         Mapping::parse(&v).unwrap()
+    }
+
+    #[test]
+    fn pass_through_objects_list_their_dimensions_by_pattern() {
+        let m = time_series(json!({"properties": {
+            "@timestamp": {"type": "date"},
+            "attributes": {"type": "passthrough", "time_series_dimension": true, "priority": 0, "properties": {
+                "k": {"type": "keyword"}
+            }},
+            "metrics": {"type": "passthrough", "priority": 1, "properties": {"v": {"type": "keyword"}}},
+            "host": {"type": "keyword", "time_series_dimension": true}
+        }}));
+        assert_eq!(find_dimension_fields(&m), (vec!["attributes.*".to_string(), "host".into()], true));
     }
 
     #[test]

@@ -30,7 +30,9 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParserContext.java (ignored fields, _field_names,
 //   dynamic mappers: addDynamicMapper, getDynamicMapper; createNestedContext, addDoc's nested docs limit)
 //   server/src/main/java/org/elasticsearch/index/mapper/NestedPathFieldMapper.java (field)
-//   server/src/main/java/org/elasticsearch/index/mapper/DynamicFieldsBuilder.java
+//   server/src/main/java/org/elasticsearch/index/mapper/DynamicFieldsBuilder.java (newDynamicStringField:
+//     a keyword below a pass-through object that contains dimensions, as
+//     DocumentParserContext.createDynamicMapperBuilderContext tells)
 //   (DocumentParserContext.java also: findDynamicTemplate, getDynamicTemplateParams,
 //   createDynamicFieldBudget, fieldBudgetExhausted;
 //   DocumentParser.java: parseArrayDynamic, parseObjectDynamic, parseDynamicValue, failIfMatchesRoutingPath,
@@ -732,19 +734,45 @@ impl Ctx<'_> {
     /// strategy. Under dynamic runtime the Runtime strategy creates a
     /// script-less runtime field instead (None; Some(false) when the
     /// budget dropped it).
-    fn dynamic_leaf(&mut self, full: &str, name: &str, node: &Node, location: &str, dynamic: Dynamic) -> Result<Result<Mapper, bool>, DocError> {
+    /// The mapper a value gets dynamically below `parent`; under a
+    /// pass-through object that contains dimensions
+    /// (DocumentParserContext.createDynamicMapperBuilderContext) a string
+    /// without a template is a keyword (newDynamicStringField) and the
+    /// field built inherits the dimension.
+    fn dynamic_leaf(
+        &mut self,
+        full: &str,
+        name: &str,
+        node: &Node,
+        location: &str,
+        dynamic: Dynamic,
+        parent: &ObjectMapping,
+    ) -> Result<Result<Mapper, bool>, DocError> {
+        let contains_dimensions = parent.passthrough.is_some_and(|pt| pt.dimensions == Some(true));
+        let inherit = |mut m: Mapper| {
+            if contains_dimensions {
+                if let Mapper::Leaf(f) = &mut m {
+                    f.inherit_dimension();
+                }
+            }
+            m
+        };
         let (ty, date) = self.dynamic.value_type(node)?;
         if let Some(m) = self.template_mapper(full, name, ty, date, location)? {
             self.dynamic.from_template.insert(full.to_string());
-            return Ok(Ok(m));
+            return Ok(Ok(inherit(m)));
         }
         if dynamic == Dynamic::Runtime {
             return self.dynamic.add_runtime(runtime_source_only(full, ty, date), location).map(Err);
         }
-        let def = default_definition(ty, date, self.mapping.dynamic_strings);
+        let def = if contains_dimensions && matches!(ty, XContentFieldType::String) {
+            serde_json::json!({"type": "keyword"})
+        } else {
+            default_definition(ty, date, self.mapping.dynamic_strings)
+        };
         let mapper = crate::mapping::mapper_from_definition(full, &def, &self.mapping.analysis)
             .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
-        Ok(Ok(mapper))
+        Ok(Ok(inherit(mapper)))
     }
 }
 
@@ -2823,7 +2851,7 @@ fn parse_unmapped(
                     if dynamic == Dynamic::Runtime {
                         ctx.add_ignored_source(&full, offset_in(&obj.full_path), xcontent_data::encode_token(node));
                     }
-                    match ctx.dynamic_leaf(&full, name, node, &location, dynamic)? {
+                    match ctx.dynamic_leaf(&full, name, node, &location, dynamic, obj)? {
                         Ok(mapper) => match ctx.add_dynamic(&full, mapper, &location, &obj.full_path, node, rest)? {
                             Some(m) => m,
                             // createDynamicFieldFromValue false
@@ -6576,6 +6604,35 @@ mod tests {
             .synthesize(&crate::synthetic::DocView::from_fields(&parsed.fields))
             .unwrap();
         assert_eq!(String::from_utf8(source).unwrap(), r#"{"m":["p","q"]}"#);
+    }
+
+    #[test]
+    fn dynamic_fields_below_pass_through_dimensions() {
+        let m = mapping(json!({"properties": {
+            "attributes": {"type": "passthrough", "dynamic": true, "time_series_dimension": true, "priority": 0},
+            "metrics": {"type": "passthrough", "priority": 1}
+        }}));
+        let doc = br#"{"attributes.s": "x", "attributes.n": 1, "attributes.b": true, "attributes.another.d": 1.5, "metrics.s": "y"}"#;
+        let update = parse_document(&m, "1", doc, &SEQ).unwrap().dynamic_update.expect("a dynamic update");
+        let found: Vec<(String, String, bool)> = update
+            .mappers
+            .iter()
+            .map(|(n, mapper)| match mapper {
+                Mapper::Leaf(f) => (n.clone(), f.kind.type_name().to_string(), f.time_series_dimension),
+                _ => (n.clone(), "object".into(), false),
+            })
+            .collect();
+        let expect = |n: &str, t: &str, d: bool| (n.to_string(), t.to_string(), d);
+        // a string is a keyword below the dimensions, text elsewhere
+        for e in [
+            expect("attributes.s", "keyword", true),
+            expect("attributes.n", "long", true),
+            expect("attributes.b", "boolean", true),
+            expect("attributes.another.d", "float", true),
+            expect("metrics.s", "text", false),
+        ] {
+            assert!(found.contains(&e), "{e:?} in {found:?}");
+        }
     }
 
     #[test]
