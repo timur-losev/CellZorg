@@ -386,6 +386,12 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::nullable("similarity", e.similarity.clone()),
             Param::updateable("split_queries_on_whitespace"),
             Param::updateable("meta"),
+            // Parameter.stringArrayParam, printed by Objects::toString
+            Param::new(
+                "time_series_dimensions",
+                Equal,
+                format!("[{}]", fl.time_series_dimensions.join(", ")),
+            ),
             Param::new(
                 "preserve_leaf_arrays",
                 Equal,

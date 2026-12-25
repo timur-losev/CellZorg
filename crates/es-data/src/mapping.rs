@@ -351,6 +351,9 @@ pub struct Flattened {
     /// passthrough as given (an object with a priority), and that
     /// priority: a passthrough source when non-negative
     pub passthrough: Option<(serde_json::Map<String, Value>, i32)>,
+    /// time_series_dimensions: the keys whose values are dimensions of a
+    /// time_series index (the root a dimension when any is given)
+    pub time_series_dimensions: Vec<String>,
 }
 
 /// How a flattened field keeps its doc values (Mapping.flattened_layout).
@@ -401,6 +404,7 @@ impl Default for Flattened {
             preserve_leaf_arrays_exact: None,
             properties: Vec::new(),
             passthrough: None,
+            time_series_dimensions: Vec::new(),
         }
     }
 }
@@ -481,6 +485,12 @@ pub struct FieldMapping {
 }
 
 impl FieldMapping {
+    /// MappedFieldType.isDimension: time_series_dimension, or a flattened
+    /// root that lists dimension keys (RootFlattenedFieldType).
+    pub fn is_dimension(&self) -> bool {
+        self.time_series_dimension || matches!(&self.kind, LeafKind::Flattened(fl) if !fl.time_series_dimensions.is_empty())
+    }
+
     /// KeywordFieldMapper.columnarStringOptions: a keyword field with doc
     /// values in a strictly columnar index (whose doc values are always of
     /// high cardinality there) writes them to the ColumNAR codec, as raw
@@ -2591,7 +2601,7 @@ impl Mapping {
         for i in core_codec_lucene::java_hash::hash_map_order(&names) {
             for name in self.runtime[names[i]].field_type_names() {
                 let Some(shadowed) = self.lookup(&name) else { continue };
-                if shadowed.time_series_dimension {
+                if shadowed.is_dimension() {
                     return Some(format!("Field [{name}] attempted to shadow a time_series_dimension"));
                 }
                 if shadowed.time_series_metric.is_some() {
@@ -3059,7 +3069,7 @@ impl Mapping {
     /// aside), depth first in name order.
     pub fn field_dimensions(&self) -> Vec<(&str, bool)> {
         fn leaf<'m>(f: &'m FieldMapping, out: &mut Vec<(&'m str, bool)>) {
-            out.push((&f.full_path, f.time_series_dimension));
+            out.push((&f.full_path, f.is_dimension()));
             for sub in f.sub_fields() {
                 leaf(sub, out);
             }
@@ -4485,9 +4495,10 @@ fn parse_leaf(
             }
             // dimensions of a time_series index (routing on keys), the
             // mapped sub-fields (properties) and passthrough
-            ("time_series_dimensions", LeafKind::Flattened(_)) => {
-                if !matches!(v, Value::Array(a) if a.is_empty()) {
-                    pending.unsupported(unsupported(k));
+            ("time_series_dimensions", LeafKind::Flattened(fl)) => {
+                fl.time_series_dimensions = metadata_string_array(v)?;
+                if !fl.time_series_dimensions.is_empty() {
+                    configured.push("time_series_dimensions");
                 }
             }
             ("properties", LeafKind::Flattened(fl)) => fl.properties = parse_flattened_properties(full, name, v, pending)?,
@@ -4806,6 +4817,19 @@ fn parse_leaf(
                     if n < 0 {
                         return Err(iae(format!("[ignore_above] must be positive, got [{n}]")));
                     }
+                }
+            }
+            // FlattenedFieldMapper.Builder: dimensions need terms and doc
+            // values (the index default where `index` is not given), and
+            // preclude ignore_above (configured: given, and not the
+            // Integer.MAX_VALUE default)
+            "time_series_dimensions" if configured.contains(&"time_series_dimensions") => {
+                let disabled = pending.columnar.is_some_and(|c| c.index_disabled_by_default);
+                if !f.echo.index_given.unwrap_or(!disabled) || !f.doc_values {
+                    return Err(iae("Field [time_series_dimensions] requires that [index] and [doc_values] are true"));
+                }
+                if ignore_above.is_some_and(|n| n != i32::MAX) {
+                    return Err(iae("Field [ignore_above] cannot be set in conjunction with field [time_series_dimensions]"));
                 }
             }
             "depth_limit" => {
@@ -5490,6 +5514,34 @@ mod tests {
         ] {
             assert_eq!(geo(g).unwrap_err().cause_type, "feature_not_supported");
         }
+    }
+
+    #[test]
+    fn flattened_time_series_dimensions() {
+        let field = |f: serde_json::Value| Mapping::parse(&json!({"properties": {"d": f}}));
+        let m = field(json!({"type": "flattened", "time_series_dimensions": ["a.b", 1]})).unwrap();
+        let d = m.lookup("d").unwrap();
+        let LeafKind::Flattened(fl) = &d.kind else { panic!() };
+        assert_eq!(fl.time_series_dimensions, ["a.b", "1"]);
+        assert!(d.is_dimension() && !d.time_series_dimension);
+        assert_eq!(m.field_dimensions(), [("d", true)]);
+        let src = crate::mapping_source::mapping_source(&m);
+        assert_eq!(src["_doc"]["properties"]["d"]["time_series_dimensions"], json!(["a.b", "1"]));
+        // an empty list is the default: no dimension, not echoed
+        let m = field(json!({"type": "flattened", "time_series_dimensions": [], "ignore_above": 3})).unwrap();
+        assert!(!m.lookup("d").unwrap().is_dimension());
+        assert!(crate::mapping_source::mapping_source(&m)["_doc"]["properties"]["d"].get("time_series_dimensions").is_none());
+        for (f, reason) in [
+            (json!({"type": "flattened", "time_series_dimensions": ["a"], "index": false}),
+             "Field [time_series_dimensions] requires that [index] and [doc_values] are true"),
+            (json!({"type": "flattened", "time_series_dimensions": ["a"], "doc_values": false}),
+             "Field [time_series_dimensions] requires that [index] and [doc_values] are true"),
+            (json!({"type": "flattened", "time_series_dimensions": ["a"], "ignore_above": 10}),
+             "Field [ignore_above] cannot be set in conjunction with field [time_series_dimensions]"),
+        ] {
+            assert_eq!(field(f).unwrap_err().reason, format!("Failed to parse mapping: {reason}"));
+        }
+        assert_eq!(field(json!({"type": "flattened", "time_series_dimensions": "a"})).unwrap_err().cause_type, "class_cast_exception");
     }
 
     #[test]

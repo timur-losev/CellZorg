@@ -5202,7 +5202,7 @@ fn add_flattened_value(
             }
             ctx.fields.push(field);
         }
-        return Ok(());
+        return flattened_dimension(ctx, f, key, value);
     }
     if f.index {
         for (name, bytes) in [(root.to_string(), value.as_bytes().to_vec()), (keyed_name.clone(), keyed.clone())] {
@@ -5217,6 +5217,21 @@ fn add_flattened_value(
     match layout.array_order {
         true => ctx.record_keyed_slot(&keyed_name, keyed, false),
         false => ctx.add_separate_count_value_ordered(&keyed_name, keyed, ValueOrdering::SortedUnique),
+    }
+    flattened_dimension(ctx, f, key, value)
+}
+
+/// FlattenedFieldParser.addField's writeDimensionRouting: the value of a
+/// key the field lists in time_series_dimensions is a dimension of a
+/// time_series document, named <root>.<key>.
+fn flattened_dimension(ctx: &mut Ctx, f: &FieldMapping, key: &str, value: &str) -> Result<(), DocError> {
+    let LeafKind::Flattened(fl) = &f.kind else { return Ok(()) };
+    if !fl.time_series_dimensions.iter().any(|d| d == key) {
+        return Ok(());
+    }
+    if let Some(dims) = ctx.routing_fields.as_mut() {
+        let name = format!("{}.{key}", f.full_path);
+        dims.add_string(&name, value.as_bytes()).map_err(|e| DocError::new("feature_not_supported", e))?;
     }
     Ok(())
 }

@@ -303,7 +303,7 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
                 metadata: false,
                 searchable,
                 aggregatable,
-                dimension: time_series && f.time_series_dimension,
+                dimension: time_series && f.is_dimension(),
                 metric: if time_series { f.time_series_metric.map(str::to_string) } else { None },
                 // MappingLookup.isPassthrough: a PassThroughFieldSource
                 // (FlattenedFieldMapper) says whether it passes through
@@ -533,7 +533,7 @@ fn retrieve_field_caps(mapping: &Mapping, o: &Options, has_value: &dyn Fn(&str) 
     all.iter().for_each(|f| lookup.insert(&f.name));
     let by_name: BTreeMap<&str, &FieldType> = all.iter().map(|f| (f.name.as_str(), f)).collect();
     for ft in lookup.iter().map(|n| by_name[n]) {
-        if !(match_all || simple_match_any(o.fields, &ft.name)) && !(include_dimensions && ft.mapper.is_some_and(|m| m.time_series_dimension)) {
+        if !(match_all || simple_match_any(o.fields, &ft.name)) && !(include_dimensions && ft.mapper.is_some_and(|m| m.is_dimension())) {
             continue;
         }
         // MappedFieldType.name: an alias's field

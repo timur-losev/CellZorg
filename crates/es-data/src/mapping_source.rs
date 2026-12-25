@@ -684,6 +684,9 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("split_queries_on_whitespace", true.into());
             }
             meta(e, &mut put);
+            if !fl.time_series_dimensions.is_empty() {
+                put("time_series_dimensions", fl.time_series_dimensions.iter().map(|d| Value::from(d.as_str())).collect());
+            }
             // the map as given
             if let Some((given, _)) = &fl.passthrough {
                 put("passthrough", Value::Object(given.clone()));

@@ -459,7 +459,7 @@ pub(crate) fn apply_request(
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         for i in core_codec_lucene::java_hash::hash_map_order(&refs) {
             let Some(shadowed) = mapping.lookup(refs[i]) else { continue };
-            let what = if shadowed.time_series_dimension {
+            let what = if shadowed.is_dimension() {
                 "time_series_dimension"
             } else if shadowed.time_series_metric.is_some() {
                 "time_series_metric"

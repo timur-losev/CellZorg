@@ -935,6 +935,14 @@ impl Node {
                 bind(r, &[("nodeId", node_id), ("metric", metric), ("index_metric", index_metric)]);
                 ("nodes.stats", Box::new(|r| crate::nodes_stats::nodes_stats(self, r)))
             }
+            // RestNodesHotThreadsAction
+            ("GET", ["_nodes", "hot_threads"]) if route.api == "nodes.hot_threads" => {
+                ("nodes.hot_threads", Box::new(crate::hot_threads::hot_threads))
+            }
+            ("GET", ["_nodes", node_id, "hot_threads"]) if route.api == "nodes.hot_threads" => {
+                bind(r, &[("nodeId", node_id)]);
+                ("nodes.hot_threads", Box::new(crate::hot_threads::hot_threads))
+            }
             // RestNodesInfoAction (`/_nodes/{nodeId}` takes metrics too)
             ("GET", ["_nodes"]) if route.api == "nodes.info" => {
                 ("nodes.info", Box::new(|r| crate::nodes_info::nodes_info(self, r)))

@@ -74,6 +74,7 @@ pub mod get_field_mapping;
 pub mod get_index;
 pub use es_index::glob;
 pub mod health;
+pub mod hot_threads;
 pub mod inner_hits;
 pub mod ingest;
 pub(crate) mod highlight;

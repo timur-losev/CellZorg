@@ -412,9 +412,10 @@ pub fn validate_routing_paths(mapping: &Mapping, paths: &[String]) -> Result<(),
     fields.extend(METADATA_FIELD_TYPES.iter().map(|n| (*n, false)));
     // the runtime field types, which shadow the mapped fields (none is a
     // dimension)
-    let runtime: Vec<String> = mapping.runtime.values().flat_map(|f| f.field_type_names()).collect();
-    fields.retain(|(name, _)| !runtime.iter().any(|r| r == name));
-    fields.extend(runtime.iter().map(|r| (r.as_str(), false)));
+    let runtime: Vec<(String, es_data::mapping::runtime::RuntimeType)> =
+        mapping.runtime.values().flat_map(|f| f.field_types()).collect();
+    fields.retain(|(name, _)| !runtime.iter().any(|(r, _)| r == name));
+    fields.extend(runtime.iter().map(|(r, _)| (r.as_str(), false)));
     fields.sort();
     let objects = mapping.object_paths();
     for path in paths {
@@ -423,10 +424,27 @@ pub fn validate_routing_paths(mapping: &Mapping, paths: &[String]) -> Result<(),
         } else {
             fields.iter().filter(|(name, _)| name == path).collect()
         };
-        if let Some((name, _)) = matches.into_iter().find(|(_, dimension)| !dimension) {
-            return Err(EsException::illegal_argument(format!(
-                "All fields that match routing_path must be configured with [time_series_dimension: true] or flattened fields with a list of dimensions in [time_series_dimensions] and without the [script] parameter. [{name}] was not a dimension."
-            )));
+        if let Some((name, _)) = matches.iter().find(|(_, dimension)| !dimension) {
+            // AbstractScriptFieldType.validateMatchedRoutingPath names the
+            // runtime field's type
+            if let Some((_, ty)) = runtime.iter().find(|(r, _)| r == name) {
+                return Err(EsException::illegal_argument(format!(
+                    "All fields that match routing_path must be configured with [time_series_dimension: true] or flattened fields with a list of dimensions in [time_series_dimensions] and without the [script] parameter. [{name}] was a runtime [{}].",
+                    ty.name()
+                )));
+            }
+            return Err(not_a_dimension(name));
+        }
+        // FieldTypeLookup.get: a name below a flattened field is its keyed
+        // field type (named <root>._keyed), a dimension when the field
+        // lists the key in time_series_dimensions
+        if matches.is_empty() && !path.contains('*') {
+            if let Some((root, key)) = mapping.flattened_child(path) {
+                let es_data::mapping::LeafKind::Flattened(fl) = &root.kind else { unreachable!("a flattened root") };
+                if !fl.time_series_dimensions.iter().any(|d| d == key) {
+                    return Err(not_a_dimension(&format!("{}{}", root.full_path, es_data::document::FLATTENED_KEYED_SUFFIX)));
+                }
+            }
         }
         if objects.contains(&path.as_str()) {
             return Err(EsException::illegal_argument(format!(
@@ -435,6 +453,14 @@ pub fn validate_routing_paths(mapping: &Mapping, paths: &[String]) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// MappedFieldType.validateMatchedRoutingPath's refusal of a field that
+/// is not a dimension.
+fn not_a_dimension(name: &str) -> EsException {
+    EsException::illegal_argument(format!(
+        "All fields that match routing_path must be configured with [time_series_dimension: true] or flattened fields with a list of dimensions in [time_series_dimensions] and without the [script] parameter. [{name}] was not a dimension."
+    ))
 }
 
 /// MetadataCreateDataStreamService.validateTimestampFieldMapping, which
@@ -474,6 +500,28 @@ pub fn routing_error(index: &str, operation: &str) -> EsException {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routing_paths_reach_flattened_keys_and_runtime_fields() {
+        let mapping = Mapping::parse(&serde_json::json!({
+            "runtime": {"r": {"type": "long"}},
+            "properties": {
+                "k": {"type": "keyword", "time_series_dimension": true},
+                "d": {"type": "flattened", "time_series_dimensions": ["a.b"]},
+                "e": {"type": "flattened"}
+            }
+        }))
+        .unwrap();
+        let check = |p: &[&str]| {
+            validate_routing_paths(&mapping, &p.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map_err(|e| e.reason)
+        };
+        assert!(check(&["k", "d", "d.a.b", "d.*"]).is_ok());
+        let tail = |s: &str| check(&[s]).unwrap_err().rsplit(" [").next().unwrap().to_string();
+        assert_eq!(tail("d.a"), "d._keyed] was not a dimension.");
+        assert_eq!(tail("e"), "e] was not a dimension.");
+        assert_eq!(tail("e.x"), "e._keyed] was not a dimension.");
+        assert_eq!(check(&["r"]).unwrap_err().rsplit("parameter. ").next().unwrap(), "[r] was a runtime [long].");
+    }
 
     #[test]
     fn date_settings_parse_like_setting_get() {
