@@ -12,6 +12,7 @@
 //     findConflictingV2Templates(project, name, patterns))
 //   cluster/routing/allocation/DataTier.java (DefaultHotAllocationSettingProvider)
 //   index/IndexMode.java (IndexModeSettingsProvider)
+//   cluster/metadata/DataStream.java (getDefaultBackingIndexName)
 //   action/bulk/TransportSimulateBulkAction.java (validateMappings: the templates' mapping of a
 //     target that does not exist), cluster/metadata/MetadataCreateIndexService.java (parseV1Mappings)
 //
@@ -22,12 +23,16 @@
 // its settings, merged mapping and aliases are returned with the templates
 // whose patterns overlap its own.
 //
-// Index setting providers: of those a node registers, two add settings to
-// an index that is not in a data stream: DefaultHotAllocationSettingProvider
-// (the tier preference data_content) and IndexModeSettingsProvider (one
-// shard for a lookup index); the ES95 codec provider acts for time-series
-// indices only and the data stream module's provider for data streams,
-// neither of which is served here.
+// Index setting providers: of those a node registers, two add settings
+// here: DefaultHotAllocationSettingProvider (the tier preference,
+// data_content, or data_hot for a data stream template) and
+// IndexModeSettingsProvider (one shard for a lookup index; no sequence
+// numbers for a strictly columnar data stream). The ES95 codec provider
+// acts for time-series indices only and the data stream module's
+// time-series provider for time_series data streams, neither of which is
+// served here (a time_series data stream template is refused). A data
+// stream template is simulated for the first backing index of a data
+// stream of the given name, its lifecycle composed.
 
 use std::collections::BTreeMap;
 
@@ -71,6 +76,8 @@ pub struct ResolvedTemplate {
     /// template name and patterns, in the order of the HashMap the V1 then
     /// the V2 conflicts are put into
     pub overlapping: Vec<(String, Vec<String>)>,
+    /// the composed lifecycle of the matching template (resolveLifecycle)
+    pub lifecycle: Option<crate::lifecycle_template::LifecycleTemplate>,
 }
 
 impl IndicesService {
@@ -220,7 +227,7 @@ impl IndicesService {
                 (|| {
                     template.modelled(&name)?;
                     let template_settings = resolve_settings(&template, &templates)?;
-                    let mappings = collect_mappings(&template, &templates)?;
+                    let mappings = collect_mappings(&template, &templates, index)?;
                     let analysis_settings = template_settings
                         .iter()
                         .filter(|(k, _)| {
@@ -248,19 +255,36 @@ impl IndicesService {
     }
 }
 
+/// DataStream.getDefaultBackingIndexName(dataStreamName, generation) at
+/// this time: `.ds-<name>-<uuuu.MM.dd>-<generation, 6 digits>`.
+fn default_backing_index_name(data_stream: &str, generation: u64) -> String {
+    let day = es_data::date::DateFormatter::for_pattern("uuuu.MM.dd")
+        .expect("a valid pattern")
+        .format_millis(crate::shard::now_millis() as i64)
+        .expect("the current time prints");
+    format!("{}{data_stream}-{day}-{generation:06}", crate::index_templates::BACKING_INDEX_PREFIX)
+}
+
 /// TransportSimulateIndexTemplateAction.resolveTemplate for an index that is
-/// not in a data stream (the overlapping templates are left empty).
+/// not in a data stream (the overlapping templates are left empty). For a
+/// data stream template the index is the data stream's name: the mappings
+/// are collected for its first backing index, and the providers given it.
 fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: &TemplateChecks) -> Result<ResolvedTemplate, EsException> {
     let template = templates.index_template(matching).expect("the matched template exists");
     template.modelled(matching)?;
-    if template.data_stream.is_some() {
-        return Err(EsException::not_supported(format!("simulating data stream template [{matching}] is not supported yet")));
-    }
+    let data_stream = template.data_stream.is_some();
     let alias_maps = resolve_aliases(template, templates)?;
     let template_settings = resolve_settings(template, templates)?;
-    let mappings = collect_mappings(template, templates)?;
-    let mut additional = default_hot_allocation(&template_settings);
-    additional.extend(index_mode_provider(&template_settings)?);
+    let simulated_index = match data_stream && !index.starts_with(crate::index_templates::BACKING_INDEX_PREFIX) {
+        true => default_backing_index_name(index, 1),
+        false => index.to_string(),
+    };
+    let mappings = collect_mappings(template, templates, &simulated_index)?;
+    let mut additional = default_hot_allocation(&template_settings, data_stream);
+    additional.extend(match data_stream {
+        true => crate::index_templates::data_stream_providers(matching, &template_settings)?,
+        false => index_mode_provider(&template_settings)?,
+    });
     // the aliases are resolved and validated on an index without mappings
     let throwaway = throwaway_index(index);
     let mut validate = |alias: &str, meta: &AliasMetadata| -> Result<(), EsException> {
@@ -292,13 +316,15 @@ fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: 
         .map(|m| serde_json::from_slice::<Value>(&mapping_source_bytes(&m)).expect("a mapping source is JSON"));
     let mut settings = additional;
     settings.extend(template_settings);
-    Ok(ResolvedTemplate { settings, mapping, aliases, overlapping: Vec::new() })
+    let lifecycle = crate::index_templates::resolve_lifecycle(template, templates);
+    Ok(ResolvedTemplate { settings, mapping, aliases, overlapping: Vec::new(), lifecycle })
 }
 
-/// DataTier.DefaultHotAllocationSettingProvider for an index outside data
-/// streams: a null marker when the templates give the tier preference,
-/// nothing when they filter allocation otherwise, else data_content.
-fn default_hot_allocation(settings: &TemplateSettings) -> TemplateSettings {
+/// DataTier.DefaultHotAllocationSettingProvider: a null marker when the
+/// templates give the tier preference, nothing when they filter allocation
+/// otherwise, else data_hot for a data stream's index, data_content for
+/// another.
+fn default_hot_allocation(settings: &TemplateSettings, data_stream: bool) -> TemplateSettings {
     let mut out = BTreeMap::new();
     if settings.contains_key(TIER_PREFERENCE) {
         out.insert(TIER_PREFERENCE.to_string(), None);
@@ -307,7 +333,9 @@ fn default_hot_allocation(settings: &TemplateSettings) -> TemplateSettings {
             .iter()
             .any(|p| k.starts_with(p))
     }) {
-        out.insert(TIER_PREFERENCE.to_string(), Some(SettingValue::Str("data_content".into())));
+        // the hot tier for a data stream's index, else the content tier
+        let tier = if data_stream { "data_hot" } else { "data_content" };
+        out.insert(TIER_PREFERENCE.to_string(), Some(SettingValue::Str(tier.into())));
     }
     out
 }
@@ -351,9 +379,10 @@ mod tests {
     #[test]
     fn the_tier_preference_is_added_unless_allocation_is_filtered() {
         let s = |pairs: &[&str]| -> TemplateSettings { pairs.iter().map(|k| (k.to_string(), Some(SettingValue::Str("x".into())))).collect() };
-        assert_eq!(default_hot_allocation(&s(&[])).get(TIER_PREFERENCE), Some(&Some(SettingValue::Str("data_content".into()))));
-        assert_eq!(default_hot_allocation(&s(&[TIER_PREFERENCE])).get(TIER_PREFERENCE), Some(&None));
-        assert!(default_hot_allocation(&s(&["index.routing.allocation.require.box"])).is_empty());
-        assert_eq!(default_hot_allocation(&s(&["index.number_of_shards"])).len(), 1);
+        assert_eq!(default_hot_allocation(&s(&[]), false).get(TIER_PREFERENCE), Some(&Some(SettingValue::Str("data_content".into()))));
+        assert_eq!(default_hot_allocation(&s(&[]), true).get(TIER_PREFERENCE), Some(&Some(SettingValue::Str("data_hot".into()))));
+        assert_eq!(default_hot_allocation(&s(&[TIER_PREFERENCE]), false).get(TIER_PREFERENCE), Some(&None));
+        assert!(default_hot_allocation(&s(&["index.routing.allocation.require.box"]), false).is_empty());
+        assert_eq!(default_hot_allocation(&s(&["index.number_of_shards"]), false).len(), 1);
     }
 }

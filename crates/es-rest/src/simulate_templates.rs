@@ -17,7 +17,7 @@
 // es_index::simulate_templates. A body is read only when there is one, and
 // `create` and `cause` only with it: without a body they are unrecognized
 // parameters, as in Elasticsearch. `include_defaults` adds the default
-// rollover of a lifecycle, which no template here holds.
+// rollover to the lifecycle of a data stream template.
 
 use es_data::json::parse_prefix;
 use es_index::errors::EsException;
@@ -82,7 +82,7 @@ pub fn simulate_index_template(node: &Node, req: &RestRequest) -> Result<Respons
     if index.is_empty() {
         return Err(EsException::illegal_argument("index name cannot be null or empty"));
     }
-    let _include_defaults = req.param_as_bool("include_defaults", false)?;
+    let include_defaults = req.param_as_bool("include_defaults", false)?;
     let body = simulate_body(req)?;
     req.finish_prepare()?;
     // SimulateIndexTemplateRequest.validate
@@ -94,14 +94,14 @@ pub fn simulate_index_template(node: &Node, req: &RestRequest) -> Result<Respons
         return Err(EsException::validation(&errors));
     }
     let resolved = node.indices_service()?.simulate_index_template(&index, normalized(body)?, &validate_alias_filter, &resolve_date_math)?;
-    Ok(Response::json(200, response_xcontent(resolved.as_ref())))
+    Ok(Response::json(200, response_xcontent(resolved.as_ref(), include_defaults)))
 }
 
 /// RestSimulateTemplateAction: POST /_index_template/_simulate[/{name}]
 pub fn simulate_template(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let _master_timeout = req.param_as_time("master_timeout")?;
     let name = req.param("name");
-    let _include_defaults = req.param_as_bool("include_defaults", false)?;
+    let include_defaults = req.param_as_bool("include_defaults", false)?;
     let body = simulate_body(req)?;
     req.finish_prepare()?;
     // SimulateTemplateAction.Request.validate
@@ -116,13 +116,14 @@ pub fn simulate_template(node: &Node, req: &RestRequest) -> Result<Response, EsE
         return Err(EsException::validation(&errors));
     }
     let resolved = node.indices_service()?.simulate_template(name.as_deref(), normalized(body)?, &validate_alias_filter, &resolve_date_math)?;
-    Ok(Response::json(200, response_xcontent(Some(&resolved))))
+    Ok(Response::json(200, response_xcontent(Some(&resolved), include_defaults)))
 }
 
 /// SimulateIndexTemplateResponse.toXContent: the resolved template
-/// (Template.toXContent: settings, the mapping without its type, aliases),
-/// then the overlapping templates; `{}` when no template matched.
-fn response_xcontent(resolved: Option<&ResolvedTemplate>) -> String {
+/// (Template.toXContent: settings, the mapping without its type, aliases,
+/// the lifecycle with the default rollover under include_defaults), then
+/// the overlapping templates; `{}` when no template matched.
+fn response_xcontent(resolved: Option<&ResolvedTemplate>, include_defaults: bool) -> String {
     let Some(r) = resolved else { return "{}".into() };
     let mut template = vec![format!(r#""settings":{{{}}}"#, to_xcontent_nullable(r.settings.iter().map(|(k, v)| (k, v.as_ref())), false))];
     if let Some(serde_json::Value::Object(m)) = &r.mapping {
@@ -137,6 +138,10 @@ fn response_xcontent(resolved: Option<&ResolvedTemplate>) -> String {
     }
     let aliases: Vec<String> = r.aliases.iter().map(|(n, a)| alias_xcontent(n, a)).collect();
     template.push(format!(r#""aliases":{{{}}}"#, aliases.join(",")));
+    // the composed lifecycle with its reset values hidden
+    if let Some(l) = &r.lifecycle {
+        template.push(format!(r#""lifecycle":{}"#, json_value(&l.to_json(false, include_defaults))));
+    }
     let overlapping: Vec<String> = r
         .overlapping
         .iter()

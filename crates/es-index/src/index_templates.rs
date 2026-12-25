@@ -15,11 +15,16 @@
 //     findConflictingV2Templates, innerRemoveIndexTemplateV2,
 //     dataStreamsExclusivelyUsingTemplates, findV1Templates, findV2Template,
 //     findV2CandidateTemplates, isGlobalAndHasIndexHiddenSetting, collectMappings,
-//     resolveSettings, resolveAliases, validateCompositeTemplate, addComponentTemplate)
+//     resolveSettings, resolveAliases, validateCompositeTemplate, addComponentTemplate,
+//     isDataStreamIndex, DEFAULT_TIMESTAMP_MAPPING_WITHOUT_ROUTING/_WITH_ROUTING)
 //   cluster/metadata/MetadataCreateIndexService.java (resolveAndValidateAliases,
 //     applyCreateIndexRequest, applyCreateIndexRequestWithV2Template, collectV2Mappings,
 //     aggregateIndexSettings)
 //   index/IndexSettingProviders.java (AdditionalSettings.applyTo without providers)
+//   index/IndexMode.java (IndexModeSettingsProvider, VECTORDB_MODE_PRELOAD_EXTENSIONS)
+//   cluster/metadata/DataStream.java (BACKING_INDEX_PREFIX, FAILURE_STORE_PREFIX)
+//   cluster/metadata/MetadataCreateDataStreamService.java (validateTimestampFieldMapping)
+//   cluster/metadata/ProjectMetadata.java (retrieveIndexModeFromTemplate)
 //   indices/IndexNotFoundException.java (the one-argument form)
 //   index/mapper/MapperService.java (merge(String, List<CompressedXContent>, MergeReason),
 //     RawFieldMappingMerge)
@@ -47,11 +52,18 @@
 // templates' (indices.rs runs the creation). Without one, the legacy
 // templates that match apply (legacy_templates.rs).
 //
-// Not modelled here, each refused explicitly: data stream templates
-// (put: feature_not_supported; stored ones are kept and shown, and an index
-// they match is refused as Elasticsearch refuses it), data stream
-// lifecycles and options in templates (templates.rs), index setting
-// providers (they add settings for data streams and index modes only).
+// A data stream template (`data_stream`) is validated as Elasticsearch
+// validates it: the index setting providers given a data stream name, its
+// mappings with the default @timestamp mapping first and the
+// _data_stream_timestamp snippet last (a backing index name), the
+// timestamp field checked, a lifecycle allowed. An index it matches is
+// refused as Elasticsearch refuses it; creating its data stream is not
+// served (documents.rs refuses the auto-creation).
+//
+// Not modelled here, each refused explicitly: data stream options in
+// templates (templates.rs), the time_series data stream templates (the
+// data-streams module's TimeSeriesIndexSettingsProvider is not ported),
+// failure store indices.
 
 use crate::lifecycle_template::LifecycleTemplate;
 use std::collections::BTreeMap;
@@ -352,11 +364,39 @@ pub fn resolve_settings(t: &ComposableIndexTemplate, templates: &Templates) -> R
     Ok(out)
 }
 
-/// MetadataIndexTemplateService.collectMappings for a backing-index name:
-/// the component templates' mappings in order, then the template's. (A
-/// data stream template would add the timestamp mappings; those are not
-/// modelled and refused before.)
-pub(crate) fn collect_mappings(t: &ComposableIndexTemplate, templates: &Templates) -> Result<Vec<Vec<u8>>, EsException> {
+/// DataStream.BACKING_INDEX_PREFIX
+pub const BACKING_INDEX_PREFIX: &str = ".ds-";
+/// DataStream.FAILURE_STORE_PREFIX
+pub const FAILURE_STORE_PREFIX: &str = ".fs-";
+
+/// MetadataIndexTemplateService.isDataStreamIndex
+fn is_data_stream_index(index: &str) -> bool {
+    index.starts_with(BACKING_INDEX_PREFIX) || index.starts_with(FAILURE_STORE_PREFIX)
+}
+
+/// MetadataIndexTemplateService.DEFAULT_TIMESTAMP_MAPPING_WITHOUT_ROUTING and
+/// _WITH_ROUTING: `_routing.required` as the template allows custom
+/// routing, and @timestamp a date with ignore_malformed "false" (so the
+/// index's ignore_malformed setting does not reach it).
+fn default_timestamp_mapping(allow_custom_routing: bool) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({"_doc": {
+        "_routing": {"required": allow_custom_routing},
+        "properties": {"@timestamp": {"type": "date", "ignore_malformed": "false"}}
+    }}))
+    .expect("JSON serializes")
+}
+
+/// ComposableIndexTemplate.DataStreamTemplate.DATA_STREAM_MAPPING_SNIPPET
+const DATA_STREAM_MAPPING_SNIPPET: &[u8] = br#"{"_doc":{"_data_stream_timestamp":{"enabled":true}}}"#;
+
+/// MetadataIndexTemplateService.collectMappings(template, componentTemplates,
+/// indexName): the component templates' mappings in order, then the
+/// template's; for a data stream template and a backing index name, the
+/// default timestamp mapping first and the timestamp snippet last.
+pub(crate) fn collect_mappings(t: &ComposableIndexTemplate, templates: &Templates, index: &str) -> Result<Vec<Vec<u8>>, EsException> {
+    if t.data_stream.is_some() && index.starts_with(FAILURE_STORE_PREFIX) {
+        return Err(EsException::not_supported(format!("the failure store index [{index}] is not supported yet")));
+    }
     let mut out = Vec::new();
     for name in &t.composed_of {
         if let Some(m) = component_settings(templates, name)?.and_then(|c| c.template.mappings.as_ref()) {
@@ -365,6 +405,10 @@ pub(crate) fn collect_mappings(t: &ComposableIndexTemplate, templates: &Template
     }
     if let Some(m) = t.template.as_ref().and_then(|t| t.mappings.as_ref()) {
         out.push(m.clone());
+    }
+    if let (Some(ds), true) = (&t.data_stream, is_data_stream_index(index)) {
+        out.insert(0, default_timestamp_mapping(ds.allow_custom_routing));
+        out.push(DATA_STREAM_MAPPING_SNIPPET.to_vec());
     }
     Ok(out)
 }
@@ -587,9 +631,6 @@ pub(crate) fn add_index_template_v2(
     template: ComposableIndexTemplate,
     checks: &TemplateChecks,
 ) -> Result<Option<ComposableIndexTemplate>, EsException> {
-    if template.data_stream.is_some() {
-        return Err(EsException::not_supported(format!("data stream template [{name}] is not supported yet")));
-    }
     let existing = templates.index_template(name);
     if create && existing.is_some() {
         return Err(EsException::illegal_argument(format!("index template [{name}] already exists")));
@@ -633,18 +674,76 @@ pub(crate) fn add_index_template_v2(
     Ok(Some(t))
 }
 
+/// The index setting providers for an index of a data stream that
+/// `template` (named `name`) makes: IndexMode.IndexModeSettingsProvider
+/// with the template's index mode (ProjectMetadata
+/// .retrieveIndexModeFromTemplate: IndexMode.fromString of the resolved
+/// settings' mode), which also disables sequence numbers in a strictly
+/// columnar mode unless the settings give them; the
+/// TimeSeriesIndexSettingsProvider of the data-streams module, for a
+/// time_series template, is not ported.
+pub(crate) fn data_stream_providers(name: &str, settings: &TemplateSettings) -> Result<TemplateSettings, EsException> {
+    let mut out = index_mode_provider(settings)?;
+    let mode = match settings.get(crate::settings::INDEX_MODE) {
+        Some(Some(v)) => Some(crate::settings::index_mode_from_string(&setting_value_text(v))?),
+        _ => None,
+    };
+    if mode == Some(crate::settings::IndexMode::TimeSeries) {
+        return Err(EsException::not_supported(format!(
+            "data stream template [{name}] in the [time_series] index mode is not supported yet"
+        )));
+    }
+    if mode.is_some_and(|m| m.is_strict_columnar()) && !settings.contains_key(crate::settings::INDEX_DISABLE_SEQUENCE_NUMBERS) {
+        out.insert(crate::settings::INDEX_DISABLE_SEQUENCE_NUMBERS.to_string(), Some(SettingValue::Str("true".into())));
+    }
+    Ok(out)
+}
+
+/// IndexModeSettingsProvider.VECTORDB_MODE_PRELOAD_EXTENSIONS: the vector
+/// files a vectordb mode preloads (the graph, the quantized vectors, the
+/// IVF centroids; not the raw vectors nor the metadata files)
+const VECTORDB_MODE_PRELOAD_EXTENSIONS: [&str; 4] = ["vex", "veq", "veb", "cenivf"];
+
 /// IndexMode.IndexModeSettingsProvider outside data streams:
-/// IndexMode.fromString of the mode the settings give, and one shard for a
-/// lookup index.
+/// IndexMode.fromString of the mode the settings give, one shard for a
+/// lookup index, and for a vectordb mode the source vectors excluded (a
+/// request setting false is refused), the vector files preloaded,
+/// intra-merge parallelism on and merge auto-throttling off, each unless
+/// the settings give it.
 pub(crate) fn index_mode_provider(settings: &TemplateSettings) -> Result<TemplateSettings, EsException> {
+    use crate::settings::IndexMode;
     let mut out = TemplateSettings::new();
     if let Some(Some(v)) = settings.get(crate::settings::INDEX_MODE) {
         let text = match v {
             SettingValue::Str(s) => s.clone(),
             SettingValue::List(l) => format!("[{}]", l.join(", ")),
         };
-        if crate::settings::index_mode_from_string(&text)? == crate::settings::IndexMode::Lookup {
+        let mode = crate::settings::index_mode_from_string(&text)?;
+        if mode == IndexMode::Lookup {
             out.insert(crate::settings::INDEX_NUMBER_OF_SHARDS.to_string(), Some(SettingValue::Str("1".into())));
+        }
+        if matches!(mode, IndexMode::VectordbDocument | IndexMode::VectordbColumnar) {
+            let exclude = crate::settings::INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS;
+            if let Some(Some(v)) = settings.get(exclude) {
+                // Booleans.parseBoolean
+                if !crate::settings::parse_bool_setting(&setting_value_text(v))? {
+                    return Err(EsException::illegal_argument(format!(
+                        "[{exclude}] cannot be set to [false] when [{}={}]",
+                        crate::settings::INDEX_MODE,
+                        mode.name()
+                    )));
+                }
+            }
+            out.insert(exclude.to_string(), Some(SettingValue::Str("true".into())));
+            // Setting.exists: the key is given, even as null
+            let mut default = |key: &str, value: SettingValue| {
+                if !settings.contains_key(key) {
+                    out.insert(key.to_string(), Some(value));
+                }
+            };
+            default("index.store.preload", SettingValue::List(VECTORDB_MODE_PRELOAD_EXTENSIONS.map(String::from).to_vec()));
+            default("index.merge.intra_merge_parallelism_enabled", SettingValue::Str("true".into()));
+            default("index.merge.scheduler.auto_throttle", SettingValue::Str("false".into()));
         }
     }
     Ok(out)
@@ -653,9 +752,6 @@ pub(crate) fn index_mode_provider(settings: &TemplateSettings) -> Result<Templat
 /// MetadataIndexTemplateService.validateIndexTemplateV2
 fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableIndexTemplate, checks: &TemplateChecks) -> Result<(), EsException> {
     t.modelled(name)?;
-    if t.data_stream.is_some() {
-        return Err(EsException::not_supported(format!("data stream template [{name}] is not supported yet")));
-    }
     let combined = resolve_settings(t, templates)?;
     let combined_text = |key: &str| match combined.get(key) {
         Some(Some(v)) => Some(setting_value_text(v)),
@@ -664,7 +760,10 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     let pipelines = [combined_text("index.default_pipeline"), combined_text("index.final_pipeline")];
     // the index setting providers that act on a template making no data
     // stream (the tier preference is validated with no setting of its own)
-    let mut final_settings = index_mode_provider(&combined)?;
+    let mut final_settings = match t.data_stream {
+        Some(_) => data_stream_providers(name, &combined)?,
+        None => index_mode_provider(&combined)?,
+    };
     final_settings.extend(combined);
     if let Some(s) = t.template.as_ref().and_then(|t| t.settings.as_ref()) {
         final_settings.extend(s.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -675,10 +774,10 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     with_final.template = Some(to_validate.clone());
     validate(name, &to_validate, &t.index_patterns)?;
     maybe_validate_data_streams_still_referenced(templates, name, &with_final, checks.data_streams)?;
-    // validateLifecycle (data stream templates are refused above);
-    // validateDataStreamOptions: no options are modelled (a component
-    // template holding them is refused when its settings are resolved)
-    if resolve_lifecycle(t, templates).is_some() {
+    // validateLifecycle (no global retention is configured here, so no
+    // warning); validateDataStreamOptions: no options are modelled (a
+    // template holding them is refused when it is read)
+    if t.data_stream.is_none() && resolve_lifecycle(t, templates).is_some() {
         return Err(EsException::illegal_argument(format!(
             "index template [{name}] specifies lifecycle configuration that can only be used in combination with a data stream"
         )));
@@ -727,13 +826,21 @@ fn validate_composite_template(templates: &Templates, name: &str, t: &Composable
     let resolved = resolve_settings(t, templates)?;
     let settings = validate_template(Some(&resolved), None)?;
     resolve_and_validate_template_aliases(&temporary, &resolve_aliases(t, templates)?, checks)?;
-    let mappings = collect_mappings(t, templates)?;
+    // a backing index name, which takes the data stream mappings
+    let mappings = collect_mappings(t, templates, &format!("{BACKING_INDEX_PREFIX}{temporary}"))?;
     // merged into the throwaway index, in the index mode of its settings:
     // DocumentMapper.validate
     let mode = crate::indices::ModeContext::of(&settings);
     let analysis = settings.analyzers(&temporary)?;
     let composed = compose_mappings(&mappings, &analysis, mode.columnar).and_then(|m| match &m {
-        Some(m) => crate::indices::check_new_mapping(&mode, settings.source.mode, m),
+        Some(m) => {
+            crate::indices::check_new_mapping(&mode, settings.source.mode, m)?;
+            // MetadataCreateDataStreamService.validateTimestampFieldMapping
+            match t.data_stream {
+                Some(_) => crate::time_series::validate_timestamp_mapping(m),
+                None => Ok(()),
+            }
+        }
         None => Ok(()),
     });
     composed.map_err(|e| {
@@ -1316,9 +1423,11 @@ pub(crate) fn aggregate_settings(template: &TemplateSettings, request: &BTreeMap
 }
 
 /// MetadataCreateIndexService.collectV2Mappings: the template's mappings in
-/// order, then the request's when it holds any.
+/// order, then the request's when it holds any. (The index is not a
+/// backing index: an index a data stream template matches is refused
+/// before, check_not_data_stream_template.)
 pub(crate) fn creation_mappings(t: &ComposableIndexTemplate, templates: &Templates, request: Option<&Value>) -> Result<Vec<Vec<u8>>, EsException> {
-    let mut sources = collect_mappings(t, templates)?;
+    let mut sources = collect_mappings(t, templates, "")?;
     if let Some(def) = request.filter(|d| d.as_object().is_some_and(|m| !m.is_empty())) {
         sources.push(serde_json::to_vec(def).expect("JSON serializes"));
     }
@@ -1511,5 +1620,71 @@ mod tests {
         let e = compose_mappings_for_test(&[m(r#"{"_doc":{"a":1},"b":2}"#)]).unwrap_err();
         assert_eq!(e.reason, "cannot merge a map with multiple roots, one of which is [_doc]");
         assert!(compose_mappings_for_test(&[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn data_stream_templates_add_the_timestamp_mappings_to_backing_indices() {
+        let t = |routing: bool, mappings: &str| ComposableIndexTemplate {
+            index_patterns: pats(&["logs-*"]),
+            template: Some(Template { mappings: Some(mappings.as_bytes().to_vec()), ..Default::default() }),
+            data_stream: Some(DataStreamTemplate { hidden: false, allow_custom_routing: routing }),
+            ..Default::default()
+        };
+        let templates = Templates::default();
+        let own = r#"{"_doc":{"properties":{"message":{"type":"text"}}}}"#;
+        // a backing index: the default timestamp mapping first, the snippet last
+        let sources = collect_mappings(&t(true, own), &templates, ".ds-logs-a-2026.12.25-000001").unwrap();
+        assert_eq!(sources.len(), 3);
+        let first: Value = serde_json::from_slice(&sources[0]).unwrap();
+        assert_eq!(
+            first,
+            serde_json::json!({"_doc": {"_routing": {"required": true},
+                "properties": {"@timestamp": {"type": "date", "ignore_malformed": "false"}}}})
+        );
+        assert_eq!(sources[1], own.as_bytes());
+        assert_eq!(sources[2], DATA_STREAM_MAPPING_SNIPPET);
+        let mapping = compose_mappings_for_test(&sources).unwrap().unwrap();
+        crate::time_series::validate_timestamp_mapping(&mapping).unwrap();
+        // another index name takes the template's mappings only
+        assert_eq!(collect_mappings(&t(false, own), &templates, "logs-a").unwrap().len(), 1);
+        // a failure store index is refused
+        let e = collect_mappings(&t(false, own), &templates, ".fs-logs-a-2026.12.25-000002").unwrap_err();
+        assert_eq!(e.reason, "the failure store index [.fs-logs-a-2026.12.25-000002] is not supported yet");
+        // a @timestamp of another type fails the timestamp field check
+        let keyword = r#"{"_doc":{"properties":{"@timestamp":{"type":"keyword"}}}}"#;
+        let sources = collect_mappings(&t(false, keyword), &templates, ".ds-x").unwrap();
+        let mapping = compose_mappings_for_test(&sources).unwrap().unwrap();
+        assert!(crate::time_series::validate_timestamp_mapping(&mapping).is_err());
+    }
+
+    #[test]
+    fn data_stream_providers_follow_the_template_index_mode() {
+        let settings = |kv: &[(&str, &str)]| -> TemplateSettings {
+            kv.iter().map(|(k, v)| (k.to_string(), Some(SettingValue::Str(v.to_string())))).collect()
+        };
+        assert!(data_stream_providers("t", &settings(&[])).unwrap().is_empty());
+        let lookup = data_stream_providers("t", &settings(&[("index.mode", "lookup")])).unwrap();
+        assert_eq!(lookup.get("index.number_of_shards"), Some(&Some(SettingValue::Str("1".into()))));
+        let e = data_stream_providers("t", &settings(&[("index.mode", "time_series")])).unwrap_err();
+        assert_eq!(e.reason, "data stream template [t] in the [time_series] index mode is not supported yet");
+        // a strictly columnar data stream drops sequence numbers unless given
+        let columnar = data_stream_providers("t", &settings(&[("index.mode", "columnar")])).unwrap();
+        assert_eq!(columnar.get("index.disable_sequence_numbers"), Some(&Some(SettingValue::Str("true".into()))));
+        let given = data_stream_providers("t", &settings(&[("index.mode", "columnar"), ("index.disable_sequence_numbers", "false")]));
+        assert!(given.unwrap().get("index.disable_sequence_numbers").is_none());
+        // the vectordb modes: forced exclusion, the others unless given
+        let v = index_mode_provider(&settings(&[("index.mode", "vectordb_document"), ("index.merge.scheduler.auto_throttle", "true")])).unwrap();
+        assert_eq!(v.get("index.mapping.exclude_source_vectors"), Some(&Some(SettingValue::Str("true".into()))));
+        assert_eq!(v.get("index.merge.intra_merge_parallelism_enabled"), Some(&Some(SettingValue::Str("true".into()))));
+        assert!(v.get("index.merge.scheduler.auto_throttle").is_none());
+        assert_eq!(
+            v.get("index.store.preload"),
+            Some(&Some(SettingValue::List(["vex", "veq", "veb", "cenivf"].map(String::from).to_vec())))
+        );
+        let e = index_mode_provider(&settings(&[("index.mode", "vectordb_columnar"), ("index.mapping.exclude_source_vectors", "false")]));
+        assert_eq!(
+            e.unwrap_err().reason,
+            "[index.mapping.exclude_source_vectors] cannot be set to [false] when [index.mode=vectordb_columnar]"
+        );
     }
 }
