@@ -4,6 +4,11 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   search/rescore/RescorePhase.java (validateSort, rewriteTopFieldDocs)
+//   search/aggregations/metrics/TopHitsAggregator.java (buildAggregation:
+//     a bucket's top docs rescored and fetched on the shard),
+//     search/aggregations/metrics/TopHitsAggregationBuilder.java (doBuild),
+//     search/internal/SubSearchContext.java, search/SearchService.java
+//     (the aggregations' sub-search over the request's query and fields)
 //   index/IndexService.java (parseRuntimeMappings: the request's runtime
 //     fields over the index's)
 //   rest/action/search/{RestSearchAction,RestCountAction}.java
@@ -2546,6 +2551,7 @@ impl Node {
         // the search task: a shard's query phase starts only while it is
         // not cancelled (SearchService checks the task before each phase)
         let search_task = crate::tasks::current();
+        let has_top_hits = !crate::aggs::top_hits::specs(specs).is_empty();
         let query_phase = |s: usize, t: usize, mut reader: IndexReader| -> Result<ShardResult, EsException> {
             if let Some(task) = &search_task {
                 task.ensure_not_cancelled()?;
@@ -2772,7 +2778,7 @@ impl Node {
             // SearchService.loadOrExecuteQueryPhase: from the shard request
             // cache when the request may use it
             let executed = Instant::now();
-            let QueryPhaseResult { total, hits, sorted, groups, max_score, aggs, terminated_early, suggest, rescored } =
+            let QueryPhaseResult { total, hits, sorted, groups, max_score, mut aggs, terminated_early, suggest, rescored } =
                 match cache_entry(s, t, &reader) {
                     Some((shard, mapping, reader_key, key)) => {
                         let cached = self.request_cache.get_or_compute(&shard, &mapping, &reader_key, &key, || {
@@ -2786,7 +2792,7 @@ impl Node {
             // MatchedQueriesPhase: each named query's weight over the shard
             // (boost 1 around the query it registered)
             let mut named_scores = Vec::new();
-            if is_search && from + size > 0 {
+            if is_search && (from + size > 0 || has_top_hits) {
                 for (name, q) in &named {
                     named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(search_failure(q))?));
                 }
@@ -2795,6 +2801,24 @@ impl Node {
                 true => Some(profile_query_phase(&mut reader, query, translated, is_search, size, &rescored, knn_count > 0, collect_nanos)?),
                 false => None,
             };
+            // TopHitsAggregator.buildAggregation: each bucket's top docs
+            // fetched on the shard
+            if let (Some(shard_aggs), true) = (aggs.as_mut(), has_top_hits) {
+                let cx = TopHitsShard {
+                    target: &targets[t],
+                    translated,
+                    shard: s,
+                    shard_id: shards[s].0,
+                    query,
+                    named: &named_scores,
+                    named_scores: named_queries_score,
+                    request_fields: fetch_fields.as_deref(),
+                    field_data: metrics[s].as_ref().map(|m| &m.field_data),
+                    node_id: &self.local.id,
+                    total_as_int: total_hits_as_int,
+                };
+                cx.fetch(&mut reader, specs, shard_aggs)?;
+            }
             let explain = translated.explain.then(|| (query.clone(), rescored));
             Ok(ShardResult {
                 total,
@@ -3919,6 +3943,212 @@ impl SourcePhase {
 /// (the only multi-valued metadata field) before _routing, then _source,
 /// then the fetched fields, then the sort values.
 #[allow(clippy::too_many_arguments)]
+/// What a shard's top_hits aggregations read beside its reader
+/// (TopHitsAggregator's SubSearchContext: SearchService builds it over the
+/// request's context with its parsed query and its `fields`; it delegates
+/// the rescorers, the inner hits and the post filter to the request's).
+struct TopHitsShard<'a> {
+    target: &'a Target<'a>,
+    translated: &'a Translated,
+    /// the shard's place among the request's shards
+    shard: usize,
+    /// the shard's number in its index
+    shard_id: u32,
+    query: &'a Query,
+    named: &'a [(String, Vec<std::collections::BTreeMap<i32, f32>>)],
+    named_scores: bool,
+    /// the request's `fields`
+    request_fields: Option<&'a [FieldAndFormat]>,
+    field_data: Option<&'a es_index::fielddata::FieldDataCache>,
+    node_id: &'a str,
+    total_as_int: bool,
+}
+
+/// A top_hits aggregation's sub-search on a target
+/// (TopHitsAggregationBuilder.doBuild and TopHitsAggregatorFactory).
+struct TopHitsPlan {
+    fetch: FetchPlan,
+    highlight: Option<(crate::highlight::HighlightPlan, crate::highlight::HighlightQuery)>,
+    sort: Option<ShardSort>,
+}
+
+impl TopHitsShard<'_> {
+    /// doBuild and createInternal: the result window, the script fields
+    /// compiled, the sort built, the doc-value fields counted, the fetch
+    /// options and the highlighter.
+    fn plan(&self, name: &str, th: &crate::aggs::top_hits::TopHitsSpec) -> Result<TopHitsPlan, EsException> {
+        let (target, kinds) = (self.target, &self.translated.kinds);
+        th.check_window(name, target.setting_limit("index.max_inner_result_window"))?;
+        // the runtime field uses refuse_runtime_uses refuses in the request
+        if !kinds.runtime.is_empty() {
+            let refuse = |what: &str, field: &str| {
+                EsException::not_supported(format!("{what} on runtime field [{field}] is not supported yet"))
+            };
+            let matching = |pattern: &str| kinds.runtime.keys().find(|n| es_data::glob::glob_match(pattern, n)).cloned();
+            for s in th.sort.iter().flatten() {
+                if let sort::SortSpec::Field(f) = s {
+                    if kinds.runtime.contains_key(&f.field) {
+                        return Err(refuse("sorting", &f.field));
+                    }
+                }
+            }
+            if let Some(field) = th.highlight.as_ref().and_then(|h| h.field_patterns().into_iter().find_map(matching)) {
+                return Err(refuse("highlighting", &field));
+            }
+            if let Some(field) = th.docvalue_fields.iter().flatten().find_map(|f| matching(&f.field)) {
+                return Err(refuse("docvalue_fields", &field));
+            }
+        }
+        let mut script_fields = Vec::new();
+        for f in th.script_fields.iter().flatten() {
+            let compiled = crate::script_score::compile_for(
+                crate::script_score::ScriptContext::Field,
+                "script_fields",
+                &f.script,
+                kinds,
+                |e| DslError { exception: Some(Box::new(e)), ..dsl::err("script_exception", "compile error") },
+            )
+            .map_err(dsl_exception)?;
+            script_fields.push(ScriptFieldPlan { name: f.name.clone(), script: compiled, ignore_failure: f.ignore_failure });
+        }
+        let mapping = target.mapping();
+        let sort = match &th.sort {
+            Some(specs) => sort::build(specs, mapping.as_deref(), &target.name, &target.uuid())?,
+            None => None,
+        };
+        if let (Some(fields), Some(mapping)) = (&th.docvalue_fields, mapping.as_deref()) {
+            let count = crate::fetch_doc_fields::resolve_doc_values(mapping, fields).len();
+            crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
+        }
+        let fields = th.fields.as_deref().or(self.request_fields);
+        let fetch = target.fetch_plan(
+            th.source.as_ref(),
+            fields,
+            th.stored_fields.as_ref(),
+            th.docvalue_fields.as_deref(),
+            !script_fields.is_empty(),
+            kinds,
+        )?;
+        let fetch = FetchPlan { version: th.version, seq_no: th.seq_no_primary_term, script_fields, ..fetch };
+        // HighlightBuilder.build; the highlight query defaults to the
+        // request's query
+        let highlight = match &th.highlight {
+            Some(request) => {
+                let ctx = crate::highlight::build(request, &dsl::FieldTypes::Mapping(kinds), &kinds.limits)?;
+                let Some(mapping) = mapping.as_deref() else {
+                    return Err(EsException::not_supported("highlighting an index given by its directory is not supported yet"));
+                };
+                Some((crate::highlight::plan(&ctx, mapping, &target.name)?, self.translated.highlight_query()))
+            }
+            None => None,
+        };
+        Ok(TopHitsPlan { fetch, highlight, sort })
+    }
+
+    /// TopHitsAggregator.buildAggregation for each bucket of the shard's
+    /// aggregations: its top docs, rescored without a sort, and fetched.
+    fn fetch(&self, reader: &mut IndexReader, specs: &[AggSpec], aggs: &mut [ShardAgg]) -> Result<(), EsException> {
+        use crate::aggs::top_hits;
+        // every factory is built, whether a bucket collects or not
+        let plans = top_hits::specs(specs)
+            .into_iter()
+            .map(|(name, th)| self.plan(name, th))
+            .collect::<Result<Vec<_>, _>>()?;
+        let translated = self.translated;
+        let max_doc: usize = reader.leaves.iter().map(|l| l.seg.max_doc as usize).sum();
+        let mut stored: HashMap<usize, HashMap<(usize, usize), LeafFetch>> = HashMap::new();
+        let mut highlight_caches: HashMap<usize, SegmentDocsCache> = HashMap::new();
+        let mut inner_state = InnerHitsState::default();
+        crate::aggs::for_each_top_hits(specs, aggs, &mut |id, _, th, shard| {
+            let plan = &plans[id];
+            let from_size = th.from as usize + th.size as usize;
+            let top_n = match plan.sort {
+                // the rescore windows widen an unsorted bucket's top docs
+                None => crate::rescore::num_docs(from_size, &translated.rescore),
+                Some(_) => from_size,
+            }
+            .min(max_doc);
+            let sorted = match &plan.sort {
+                Some(sort) if !shard.collected.is_empty() => {
+                    sort.check_missing()?;
+                    let hits: Vec<Hit> = shard.collected.iter().map(|&(doc, score)| Hit { doc, score }).collect();
+                    Some(sort.top_docs(reader, self.field_data, &hits, None, None, self.shard, top_n)?)
+                }
+                Some(_) => Some(Vec::new()),
+                None => None,
+            };
+            let (mut docs, mut max_score) = top_hits::select(&shard.collected, top_n, sorted, th.track_scores)?;
+            let mut windows: Vec<Vec<i32>> = Vec::new();
+            if plan.sort.is_none() && !translated.rescore.is_empty() && !docs.is_empty() {
+                let hits = docs.iter().map(|d| Hit { doc: d.0, score: d.1 }).collect();
+                let (rescored, w) = crate::rescore::rescore(reader, hits, &translated.rescore, ES_DEFAULT_SIMILARITY)?;
+                windows = w;
+                docs = rescored.into_iter().map(|h| (h.doc, h.score, Vec::new())).collect();
+                max_score = docs.first().map_or(f32::NAN, |d| d.1);
+            }
+            let inner = InnerHitsCx {
+                plans: &translated.inner_hits,
+                knn_exact: &translated.knn_exact,
+                knn_in_query: translated.knn_in_query,
+                named_defs: &translated.named,
+                nested_parents: &translated.nested_parents,
+                named: self.named,
+                named_scores: self.named_scores,
+                total_as_int: self.total_as_int,
+                serialized: false,
+                seq_no_render: false,
+                field_data: self.field_data,
+            };
+            let mut hits = Vec::with_capacity(docs.len());
+            for (doc, score, values) in docs {
+                let explanation = match th.explain {
+                    true => {
+                        let e = crate::explain::explain_hit(reader, self.query, &translated.kinds, &translated.rescore, &windows, doc)?;
+                        let shard_name = crate::explain::shard_id(&self.target.name, self.shard_id);
+                        Some((shard_name, self.node_id.to_string(), crate::explain::render(&e)))
+                    }
+                    false => None,
+                };
+                let matched = matched_queries_in(self.named, &reader.leaves, doc, self.named_scores);
+                let extra = HitExtras {
+                    sort_values: plan.sort.is_some().then_some(top_hits::SORT_MARK),
+                    matched: matched.as_deref(),
+                    explanation: explanation.as_ref(),
+                    serialized: false,
+                };
+                let highlight = plan.highlight.as_ref().map(|(p, q)| (p, q, highlight_caches.entry(id).or_default()));
+                let json = fetch_hit(
+                    reader,
+                    stored.entry(id).or_default(),
+                    self.shard,
+                    doc,
+                    (!score.is_nan()).then_some(score),
+                    extra,
+                    &self.target.name,
+                    &plan.fetch,
+                    highlight,
+                    (&inner, &mut inner_state),
+                )?;
+                let (head, tail) = match json.split_once(&format!(",{}", top_hits::SORT_MARK)) {
+                    Some((h, t)) => (h.to_string(), t.to_string()),
+                    None => (json, String::new()),
+                };
+                let formatted = match &plan.sort {
+                    Some(sort) => sort::formatted(&values, sort)?,
+                    None => Vec::new(),
+                };
+                hits.push(top_hits::TopHit { doc, score, values, formatted, head, tail });
+            }
+            shard.hits = hits;
+            shard.max_score = max_score;
+            shard.sort = plan.sort.clone();
+            shard.total_as_int = self.total_as_int;
+            shard.collected = Vec::new();
+            Ok(())
+        })
+    }
+}
+
 /// What a hit renders after its fields: its sort values, its matched
 /// queries (rendered).
 struct HitExtras<'a> {
@@ -4098,10 +4328,11 @@ fn version_and_seq_no(plan: &FetchPlan, fetch: &LeafFetch, local: usize, seq_no_
 }
 
 /// A script field of the request (SearchSourceBuilder.ScriptField).
-struct ScriptFieldSpec {
-    name: String,
-    script: crate::script::Script,
-    ignore_failure: bool,
+#[derive(Clone, Debug)]
+pub(crate) struct ScriptFieldSpec {
+    pub(crate) name: String,
+    pub(crate) script: crate::script::Script,
+    pub(crate) ignore_failure: bool,
 }
 
 /// A script field compiled for an index (ScriptFieldsContext.ScriptField).
@@ -4114,7 +4345,7 @@ struct ScriptFieldPlan {
 
 /// The script_fields section: an object of named script fields, each an
 /// object with `script` and `ignore_failure` (ScriptField's parser).
-fn parse_script_fields(node: &JNode) -> Result<Vec<ScriptFieldSpec>, EsException> {
+pub(crate) fn parse_script_fields(node: &JNode) -> Result<Vec<ScriptFieldSpec>, EsException> {
     let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
     let mut out = Vec::with_capacity(fields.len());
     for (name, v) in fields {

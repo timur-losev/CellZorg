@@ -2384,13 +2384,21 @@ pub(crate) fn json_double(d: f64) -> String {
 /// entry's DocValueFormat.formatSortValue (the formats of the shard
 /// reduced last).
 pub fn render(values: &[SortValue], formats: &ShardSort) -> Result<String, EsException> {
-    let mut out = String::from("\"sort\":[");
+    Ok(render_formatted(&formatted(values, formats)?))
+}
+
+/// `"sort":[...]` of values already formatted.
+pub fn render_formatted(values: &[String]) -> String {
+    format!("\"sort\":[{}]", values.join(","))
+}
+
+/// Each sort value through its entry's DocValueFormat.formatSortValue,
+/// rendered as JSON.
+pub fn formatted(values: &[SortValue], formats: &ShardSort) -> Result<Vec<String>, EsException> {
+    let mut out = Vec::with_capacity(values.len());
     for (i, v) in values.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
         let format = formats.fields.get(i).map(|f| &f.format).unwrap_or(&ValueFormat::Raw);
-        out.push_str(&match v {
+        out.push(match v {
             SortValue::Int(x) => x.to_string(),
             SortValue::Long(x) => match format {
                 // DateTime.format: the missing values' extremes print null
@@ -2419,8 +2427,20 @@ pub fn render(values: &[SortValue], formats: &ShardSort) -> Result<String, EsExc
             },
         });
     }
-    out.push(']');
     Ok(out)
+}
+
+/// DocValueFormat.RAW.formatSortValue of a value that is no BytesRef,
+/// rendered as JSON (InternalTopHits re-renders the reduced numbers so).
+pub fn raw(v: &SortValue) -> String {
+    match v {
+        SortValue::Int(x) => x.to_string(),
+        SortValue::Long(x) => x.to_string(),
+        SortValue::Float(x) => json_float(*x),
+        SortValue::Double(x) => json_double(*x),
+        SortValue::Bytes(None) => "null".to_string(),
+        SortValue::Bytes(Some(b)) => string(&String::from_utf8_lossy(b)),
+    }
 }
 
 #[cfg(test)]

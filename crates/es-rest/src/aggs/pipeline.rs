@@ -659,6 +659,7 @@ fn builder_class(kind: &AggKind) -> &'static str {
         AggKind::Diversified(_) => "org.elasticsearch.search.aggregations.bucket.sampler.DiversifiedAggregationBuilder",
         AggKind::SignificantTerms(_) => "org.elasticsearch.search.aggregations.bucket.terms.SignificantTermsAggregationBuilder",
         AggKind::SignificantText(_) => "org.elasticsearch.search.aggregations.bucket.terms.SignificantTextAggregationBuilder",
+        AggKind::TopHits(_) => "org.elasticsearch.search.aggregations.metrics.TopHitsAggregationBuilder",
     }
 }
 

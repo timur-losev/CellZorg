@@ -114,6 +114,7 @@ mod sampler;
 mod dedup;
 mod significant;
 mod single_bucket;
+pub mod top_hits;
 mod value_type;
 mod weighted_avg;
 
@@ -175,6 +176,8 @@ pub enum AggKind {
     SignificantTerms(Box<significant::SigSpec>),
     /// SignificantTextAggregationBuilder (aggs/significant.rs)
     SignificantText(Box<significant::TextSpec>),
+    /// TopHitsAggregationBuilder (aggs/top_hits.rs)
+    TopHits(Box<top_hits::TopHitsSpec>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -561,6 +564,7 @@ impl AggKind {
             AggKind::Diversified(_) => sampler::DIVERSIFIED,
             AggKind::SignificantTerms(_) => significant::NAME,
             AggKind::SignificantText(_) => significant::TEXT_NAME,
+            AggKind::TopHits(_) => top_hits::NAME,
         }
     }
 
@@ -815,6 +819,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         sampler::DIVERSIFIED => return sampler::parse_diversified(name, b),
         significant::NAME => return significant::parse(name, b),
         significant::TEXT_NAME => return significant::parse_text(name, b),
+        top_hits::NAME => return top_hits::parse(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -1227,6 +1232,71 @@ pub enum ShardAgg {
     Digest { format: Format, digest: Option<Box<core_codec_lucene::tdigest::TDigest>> },
     /// InternalSignificantTerms (aggs/significant.rs)
     Significant(Box<significant::ShardSig>),
+    /// InternalTopHits (aggs/top_hits.rs)
+    TopHits(Box<top_hits::ShardTopHits>),
+}
+
+impl ShardAgg {
+    /// The sub-aggregation results of each of its buckets.
+    fn sub_lists_mut(&mut self) -> Vec<&mut Vec<ShardAgg>> {
+        match self {
+            ShardAgg::Terms { buckets, .. } => match buckets {
+                TermBuckets::Unmapped => Vec::new(),
+                TermBuckets::Bytes(_, b) => b.iter_mut().map(|b| &mut b.subs).collect(),
+                TermBuckets::Long(_, b) | TermBuckets::Double(_, b) => b.iter_mut().map(|b| &mut b.subs).collect(),
+            },
+            ShardAgg::Histogram { buckets, empty, .. } => buckets.iter_mut().map(|b| &mut b.subs).chain(empty.as_mut()).collect(),
+            ShardAgg::GeoGrid { buckets } => buckets.iter_mut().map(|b| &mut b.subs).collect(),
+            ShardAgg::Composite(c) => c.sub_lists_mut(),
+            ShardAgg::Single { aggs, .. } => vec![aggs],
+            ShardAgg::Filters(f) => f.iter_mut().map(|b| &mut b.1).collect(),
+            ShardAgg::Range(r) => r.buckets.iter_mut().map(|b| &mut b.1).collect(),
+            ShardAgg::IpRange(r) => r.buckets.iter_mut().map(|b| &mut b.1).collect(),
+            ShardAgg::IpPrefix(p) => p.buckets.iter_mut().map(|b| &mut b.2).collect(),
+            ShardAgg::Significant(s) => s.sub_lists_mut(),
+            ShardAgg::Metric { .. }
+            | ShardAgg::WeightedAvg { .. }
+            | ShardAgg::GeoBounds { .. }
+            | ShardAgg::GeoCentroid { .. }
+            | ShardAgg::Cardinality(_)
+            | ShardAgg::Digest { .. }
+            | ShardAgg::TopHits(_) => Vec::new(),
+        }
+    }
+}
+
+/// Each top_hits result of a shard's aggregations, with its number among
+/// the tree's top_hits aggregations (depth first, in request order:
+/// top_hits::specs) and its request.
+pub fn for_each_top_hits<E>(
+    specs: &[AggSpec],
+    aggs: &mut [ShardAgg],
+    f: &mut dyn FnMut(usize, &AggSpec, &top_hits::TopHitsSpec, &mut top_hits::ShardTopHits) -> Result<(), E>,
+) -> Result<(), E> {
+    fn count(specs: &[AggSpec]) -> usize {
+        specs.iter().map(|s| usize::from(matches!(s.kind, AggKind::TopHits(_))) + count(&s.subs)).sum()
+    }
+    fn visit<E>(
+        specs: &[AggSpec],
+        aggs: &mut [ShardAgg],
+        base: usize,
+        f: &mut dyn FnMut(usize, &AggSpec, &top_hits::TopHitsSpec, &mut top_hits::ShardTopHits) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut id = base;
+        for (spec, agg) in specs.iter().zip(aggs.iter_mut()) {
+            if let (AggKind::TopHits(t), ShardAgg::TopHits(shard)) = (&spec.kind, &mut *agg) {
+                f(id, spec, t, shard)?;
+                id += 1;
+                continue;
+            }
+            for list in agg.sub_lists_mut() {
+                visit(&spec.subs, list, id, f)?;
+            }
+            id += count(&spec.subs);
+        }
+        Ok(())
+    }
+    visit(specs, aggs, 0, f)
 }
 
 /// BucketUtils.suggestShardSideQueueSize: the shard_size of a terms
@@ -1432,7 +1502,10 @@ fn resolve_all<'a>(
             };
             sampler::check_ancestors(spec, ancestors)?;
             if !own.is_empty()
-                || matches!(spec.kind, AggKind::Global | AggKind::Nested(_) | AggKind::ReverseNested(_) | AggKind::Sampler(_))
+                || matches!(
+                    spec.kind,
+                    AggKind::Global | AggKind::Nested(_) | AggKind::ReverseNested(_) | AggKind::Sampler(_) | AggKind::TopHits(_)
+                )
             {
                 let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
                 return Ok(Resolved {
@@ -2214,6 +2287,7 @@ fn collect_level(
             AggKind::Diversified(d) => sampler::collect_diversified(reader, matching, spec, d, r, types)?,
             AggKind::SignificantTerms(s) => significant::collect(reader, matching, spec, s, r, types)?,
             AggKind::SignificantText(t) => significant::collect_text(reader, matching, spec, t, r, types)?,
+            AggKind::TopHits(_) => top_hits::collect(reader, matching, spec, r)?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -2934,6 +3008,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
             AggKind::Diversified(_) => sampler::reduce_diversified(spec, &aggs)?,
             AggKind::SignificantTerms(s) => significant::reduce(spec, s, &aggs)?,
             AggKind::SignificantText(t) => significant::reduce(spec, &t.sig, &aggs)?,
+            AggKind::TopHits(t) => top_hits::reduce(spec, t, &aggs)?,
             AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
             AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
             AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
@@ -3218,7 +3293,8 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Sampler(_)
         | AggKind::Diversified(_)
         | AggKind::SignificantTerms(_)
-        | AggKind::SignificantText(_) => unreachable!("not a numeric metric"),
+        | AggKind::SignificantText(_)
+        | AggKind::TopHits(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -3449,7 +3525,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Sampler(_)
         | AggKind::Diversified(_)
         | AggKind::SignificantTerms(_)
-        | AggKind::SignificantText(_) => unreachable!(),
+        | AggKind::SignificantText(_)
+        | AggKind::TopHits(_) => unreachable!(),
     };
     Ok((json, prop))
 }

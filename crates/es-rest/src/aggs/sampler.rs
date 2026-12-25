@@ -115,13 +115,20 @@ fn is_sampler(kind: &AggKind) -> bool {
 /// Whether a sampler ranks the docs of an aggregation tree (it needs the
 /// query's scores: ScoreMode.COMPLETE)
 pub fn needs_scores(specs: &[AggSpec]) -> bool {
-    specs.iter().any(|s| is_sampler(&s.kind) || needs_scores(&s.subs))
+    specs.iter().any(|s| scored(&s.kind) || needs_scores(&s.subs))
+}
+
+/// A sampler, or a top_hits aggregation, which keeps its buckets' best
+/// scored docs (TopHitsAggregator.scoreMode: COMPLETE, or for a sort
+/// that reads no score COMPLETE_NO_SCORES; the scores are taken anyway)
+fn scored(kind: &AggKind) -> bool {
+    is_sampler(kind) || matches!(kind, AggKind::TopHits(_))
 }
 
 /// A sampler below nested or reverse nested docs (which the scorer of the
 /// root docs scores) has no scores to rank by here.
 pub(super) fn check_ancestors(spec: &AggSpec, ancestors: &[&AggKind]) -> Result<(), DslError> {
-    if is_sampler(&spec.kind) && ancestors.iter().any(|a| matches!(a, AggKind::Nested(_) | AggKind::ReverseNested(_))) {
+    if scored(&spec.kind) && ancestors.iter().any(|a| matches!(a, AggKind::Nested(_) | AggKind::ReverseNested(_))) {
         return Err(super::unsupported(format!(
             "a [{}] aggregation [{}] below a [nested] or [reverse_nested] aggregation is not supported yet",
             spec.kind.name(),
@@ -136,7 +143,7 @@ pub(super) fn check_ancestors(spec: &AggSpec, ancestors: &[&AggKind]) -> Result<
 /// weight over match_all, filtered, with a boost of 1: each doc 1.0).
 pub(super) fn attach_scores(specs: &[AggSpec], resolved: &mut [Resolved], scores: &Scores) {
     for (spec, r) in specs.iter().zip(resolved) {
-        if is_sampler(&spec.kind) {
+        if scored(&spec.kind) {
             r.scores = Some(scores.clone());
         }
         let below = match spec.kind {

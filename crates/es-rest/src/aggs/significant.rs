@@ -906,6 +906,13 @@ pub struct ShardSig {
     buckets: Vec<SigBucket>,
 }
 
+impl ShardSig {
+    /// Each bucket's sub-aggregation results.
+    pub(super) fn sub_lists_mut(&mut self) -> Vec<&mut Vec<ShardAgg>> {
+        self.buckets.iter_mut().map(|b| &mut b.subs).collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Keys {
     /// SignificantStringTerms

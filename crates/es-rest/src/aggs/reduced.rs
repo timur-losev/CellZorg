@@ -54,6 +54,8 @@ pub(crate) enum Prop {
     Derivative { value: f64, normalized: f64 },
     /// NumericMetricsAggregation.MultiValue: value(name)
     Multi(ValueOf),
+    /// InternalTopHits (aggs/top_hits.rs)
+    TopHits(Arc<super::top_hits::Props>),
     /// any other aggregation
     Other,
 }
@@ -345,6 +347,7 @@ fn agg_property<'a>(agg: &'a Reduced, path: &[String]) -> Result<Property<'a>, P
                 },
                 _ => Err(unsupported()),
             },
+            Prop::TopHits(props) => super::top_hits::property(&agg.name, props, path),
             Prop::Other => match path {
                 [] => Ok(Property::Other(class)),
                 _ => Err(unsupported()),

@@ -1013,6 +1013,13 @@ pub struct ShardComposite {
     buckets: Vec<Bucket<Vec<Part>>>,
 }
 
+impl ShardComposite {
+    /// Each bucket's sub-aggregation results.
+    pub(super) fn sub_lists_mut(&mut self) -> Vec<&mut Vec<ShardAgg>> {
+        self.buckets.iter_mut().map(|b| &mut b.subs).collect()
+    }
+}
+
 /// CompositeAggregator: each matching doc's keys (the combinations of its
 /// sources' parts) past the after key, counted by `_doc_count`; the
 /// `size` smallest kept, each with the sub-aggregations of its docs.
