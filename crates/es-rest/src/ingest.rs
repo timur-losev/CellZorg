@@ -1348,7 +1348,7 @@ pub fn simulate_ingest(node: &Node, req: &RestRequest) -> Result<Response, EsExc
         }
     }
     let lines = simulate_bulk_lines(&mut body)?;
-    let mut items = crate::documents::simulate_items(&lines, default_index, default_pipeline)?;
+    let mut items = crate::documents::simulate_items(&lines, default_index, default_pipeline, req.media.rest_api_version == Some(8))?;
 
     // TransportAbstractBulkAction.applyPipelines, then doInternalExecute
     let phase = run_pipelines_with(node, &mut items, &substitutions)?;
@@ -1472,7 +1472,9 @@ fn validate_mapping(node: &Node, item: &WriteItem) -> Result<(Option<Value>, Res
             Ok(project) if project.has_abstraction(&item.index) => Some(
                 match item.create {
                     true => crate::resolver::resolve_create_write_index(&project, &item.index, &item.source),
-                    false => crate::resolver::resolve_write_index(&project, &item.index, false),
+                    // IndexAbstraction.getWriteIndex(request, project): a
+                    // data stream's write index whatever the op type
+                    false => crate::resolver::resolve_write_index(&project, &item.index, true),
                 }
                 .and_then(|w| match node.resolve(&w) {
                     Some(Resolved::Managed(index)) => Ok(index),

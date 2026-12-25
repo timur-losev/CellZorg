@@ -12,7 +12,10 @@
 //     IndexFeatureStats,FieldStats,DenseVectorFieldStats,RuntimeFieldStats,
 //     FieldScriptStats,SynonymsStats,CCSTelemetrySnapshot,LongMetric,
 //     RepositoryUsageStats}.java
-//   cluster/ClusterSnapshotStats.java (toXContent)
+//   cluster/ClusterSnapshotStats.java (of, toXContent, PerRepositoryStats.toXContent)
+//   cluster/SnapshotsInProgress.java (ShardState)
+//   repositories/RepositoriesService.java (getUsageStats)
+//   repositories/blobstore/BlobStoreRepository.java (getUsageFeatures)
 //   cluster/node/DiscoveryNodeRole.java (the built-in roles)
 //   index/stats/IndexingPressureStats.java (toXContent)
 //   monitor/os/OsStats.java (Mem.toXContent)
@@ -28,8 +31,10 @@
 // uptime), no plugins, no network module types (no transport layer; the
 // HTTP server is not a pluggable type), no ingest pipelines (none can be
 // stored), no indexing pressure accounting (zero, as for a node without
-// it). Snapshot repositories cannot be registered: no repository and no
-// snapshot in progress. Remote clusters cannot be configured: the
+// it). Snapshot operations run to their end within their request: each
+// registered repository is reported with no operation in progress (its
+// oldest start time the current time), and by its type's usage (read_only
+// or read_write, and count). Remote clusters cannot be configured: the
 // cross-cluster search telemetry counts nothing and `include_remotes`
 // lists no cluster.
 //
@@ -143,8 +148,10 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     b.start_object(Some("nodes"));
     nodes_section(&mut b, node, answers);
     b.end_object();
-    // ClusterSnapshotStats: no snapshot, deletion or cleanup in progress,
-    // no repository registered
+    // ClusterSnapshotStats: no snapshot, deletion or cleanup in progress;
+    // each registered repository in the metadata's order
+    let repositories = node.indices_service()?.repositories()?;
+    let now = now_millis();
     b.start_object(Some("snapshots"));
     b.start_object(Some("current_counts"));
     for k in ["snapshots", "shard_snapshots", "snapshot_deletions", "concurrent_operations", "cleanups"] {
@@ -152,10 +159,54 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     }
     b.end_object();
     b.start_object(Some("repositories"));
+    for repository in &repositories {
+        b.start_object(Some(&repository.name));
+        b.field_str("type", &repository.repo_type);
+        b.start_object(Some("current_counts"));
+        for k in ["snapshots", "clones", "finalizations", "deletions", "snapshot_deletions", "active_deletions"] {
+            b.field_i64(k, 0);
+        }
+        b.start_object(Some("shards"));
+        for k in ["total", "complete", "incomplete"] {
+            b.field_i64(k, 0);
+        }
+        // SnapshotsInProgress.ShardState, in declaration order (EnumMap)
+        b.start_object(Some("states"));
+        for k in ["INIT", "SUCCESS", "FAILED", "ABORTED", "MISSING", "WAITING", "QUEUED", "PAUSED_FOR_NODE_REMOVAL"] {
+            b.field_i64(k, 0);
+        }
+        b.end_object();
+        b.end_object();
+        b.end_object();
+        crate::recovery::timestamp_fields(&mut b, "oldest_start_time_millis", "oldest_start_time", now);
+        b.end_object();
+    }
     b.end_object();
     b.end_object();
-    // RepositoryUsageStats: the usage of each repository type
+    // RepositoryUsageStats: per type (a HashMap), the count and the
+    // read_only or read_write features (Map.copyOf: an order that varies
+    // per JVM; written here as the features, then the count)
     b.start_object(Some("repositories"));
+    let mut types: Vec<&str> = Vec::new();
+    for r in &repositories {
+        if !types.contains(&r.repo_type.as_str()) {
+            types.push(&r.repo_type);
+        }
+    }
+    for i in core_codec_lucene::java_hash::hash_map_order(&types) {
+        let of_type: Vec<_> = repositories.iter().filter(|r| r.repo_type == types[i]).collect();
+        let read_only = of_type.iter().filter(|r| es_index::repositories_metadata::is_read_only(&r.settings)).count() as i64;
+        let read_write = of_type.len() as i64 - read_only;
+        b.start_object(Some(types[i]));
+        if read_write > 0 {
+            b.field_i64("read_write", read_write);
+        }
+        if read_only > 0 {
+            b.field_i64("read_only", read_only);
+        }
+        b.field_i64("count", of_type.len() as i64);
+        b.end_object();
+    }
     b.end_object();
     b.start_object(Some("ccs"));
     if include_remotes {

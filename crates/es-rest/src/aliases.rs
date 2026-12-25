@@ -411,6 +411,9 @@ pub fn validate_alias_filter(meta: &IndexMetadata, alias: &str, filter: &[u8]) -
         None => dsl::FieldMap::default(),
     };
     kinds.time_series = meta.setting("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series"));
+    // newSearchExecutionContext(..., System::currentTimeMillis, ...): date
+    // math reads the current time
+    kinds.now_millis = Some(es_index::shard::now_millis());
     let failed = |cause: EsException| {
         EsException::illegal_argument(format!("failed to parse filter for alias [{alias}]")).with_cause(cause)
     };
@@ -1393,6 +1396,13 @@ pub fn get_alias(node: &Node, req: &RestRequest, head: bool) -> Result<Response,
     let indices = split_string_by_comma(&req.param("index").unwrap_or_default());
     let options = IndicesOptions::from_request(req, GET_ALIASES_OPTIONS)?;
     let _master_timeout = req.param_as_time("master_timeout")?;
+    // REST API version 8 still takes `local`, read for validation only
+    if req.media.rest_api_version == Some(8) && req.has_param("local") {
+        let local = req.param_as_bool("local", false)?;
+        es_data::header_warning::add_warning(&format!(
+            "the [?local={local}] query parameter to get-aliases requests has no effect and will be removed in a future version"
+        ));
+    }
     req.finish_prepare()?;
     let project = Project::from_node(node)?;
     let concrete = concrete_index_names(&project, options, true, &indices)?;

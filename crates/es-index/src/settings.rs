@@ -1654,6 +1654,54 @@ pub fn is_translog_setting(key: &str) -> bool {
 /// IndexSettings.DEFAULT_REFRESH_INTERVAL
 pub const DEFAULT_REFRESH_INTERVAL_MS: u64 = 1000;
 
+/// The settings validate_create_settings takes besides the shard counts,
+/// the replicas, the refresh interval, the blocks and the source settings.
+fn accepted_setting(key: &str) -> bool {
+    crate::index_sort::SORT_SETTINGS.contains(&key)
+        || key == INDEX_AUTO_EXPAND_REPLICAS
+        || key == INDEX_ROUTING_REBALANCE_ENABLE
+        || key == INDEX_MODE
+        || key == INDEX_ROUTING_PATH
+        || key == INDEX_DIMENSIONS
+        || key == INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED
+        || is_search_limit(key)
+        || CODEC_FORMAT_SETTINGS.contains(&key)
+        || key == INDEX_CODEC
+        || crate::time_series::SETTINGS.contains(&key)
+        || key == INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS
+        || COLUMNAR_MAPPING_SETTINGS.contains(&key)
+        || MAPPING_LIMIT_SETTINGS.contains(&key)
+        || MAPPING_PARAM_SETTINGS.contains(&key)
+        || key == INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS
+        || key == INDEX_DISABLE_SEQUENCE_NUMBERS
+        || key == INDEX_SEQ_NO_INDEX_OPTIONS
+        || METADATA_SETTINGS.contains(&key)
+        || is_translog_setting(key)
+        || crate::merge_scheduler::is_merge_scheduler_setting(key)
+        || key == INDEX_STORE_STATS_REFRESH_INTERVAL
+        || key == INDEX_QUERY_STRING_LENIENT
+        || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
+        || key == INDEX_REQUESTS_CACHE_ENABLE
+        || key == INDEX_SEARCH_IDLE_AFTER
+        || key == INDEX_PRIORITY
+        || key == crate::time_series_provider::INDEX_LOOK_AHEAD_TIME
+        || key == crate::time_series_provider::INDEX_LOOK_BACK_TIME
+        || key == crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES
+        || key == crate::ingest::DEFAULT_PIPELINE_SETTING
+        || key == crate::ingest::FINAL_PIPELINE_SETTING
+        || key.starts_with(INDEX_ANALYSIS_PREFIX)
+        || crate::allocation_filters::is_filter_setting(key)
+}
+
+/// Whether this node takes an index setting at index creation (and so in
+/// templates); others fail as feature_not_supported (D-0004).
+pub fn is_create_index_setting(key: &str) -> bool {
+    matches!(key, INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS | INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL)
+        || BLOCK_SETTINGS.contains(&key)
+        || SOURCE_SETTINGS.contains(&key)
+        || accepted_setting(key)
+}
+
 /// Validate the (normalized) settings of a create-index request, as
 /// IndexScopedSettings.validate does: every setting is read and checked,
 /// and the first failure is thrown with the others suppressed. ES visits
@@ -1685,40 +1733,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     };
     for (key, raw) in settings {
         let block = BLOCK_SETTINGS.contains(&key.as_str());
-        let sort = crate::index_sort::SORT_SETTINGS.contains(&key.as_str())
-            || key == INDEX_AUTO_EXPAND_REPLICAS
-            || key == INDEX_ROUTING_REBALANCE_ENABLE
-            || key == INDEX_MODE
-            || key == INDEX_ROUTING_PATH
-            || key == INDEX_DIMENSIONS
-            || key == INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED
-            || is_search_limit(key)
-            || CODEC_FORMAT_SETTINGS.contains(&key.as_str())
-            || key == INDEX_CODEC
-            || crate::time_series::SETTINGS.contains(&key.as_str())
-            || key == INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS
-            || COLUMNAR_MAPPING_SETTINGS.contains(&key.as_str())
-            || MAPPING_LIMIT_SETTINGS.contains(&key.as_str())
-            || MAPPING_PARAM_SETTINGS.contains(&key.as_str())
-            || key == INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS
-            || key == INDEX_DISABLE_SEQUENCE_NUMBERS
-            || key == INDEX_SEQ_NO_INDEX_OPTIONS
-            || METADATA_SETTINGS.contains(&key.as_str())
-            || is_translog_setting(key)
-            || crate::merge_scheduler::is_merge_scheduler_setting(key)
-            || key == INDEX_STORE_STATS_REFRESH_INTERVAL
-            || key == INDEX_QUERY_STRING_LENIENT
-            || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
-            || key == INDEX_REQUESTS_CACHE_ENABLE
-            || key == INDEX_SEARCH_IDLE_AFTER
-            || key == INDEX_PRIORITY
-            || key == crate::time_series_provider::INDEX_LOOK_AHEAD_TIME
-            || key == crate::time_series_provider::INDEX_LOOK_BACK_TIME
-            || key == crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES
-            || key == crate::ingest::DEFAULT_PIPELINE_SETTING
-            || key == crate::ingest::FINAL_PIPELINE_SETTING
-            || key.starts_with(INDEX_ANALYSIS_PREFIX)
-            || crate::allocation_filters::is_filter_setting(key);
+        let sort = accepted_setting(key);
         match key.as_str() {
             INDEX_NUMBER_OF_SHARDS | INDEX_NUMBER_OF_ROUTING_SHARDS => {}
             INDEX_NUMBER_OF_REPLICAS | INDEX_REFRESH_INTERVAL if *raw == SettingRaw::Null => {

@@ -1604,11 +1604,14 @@ impl Node {
                 return Err(EsException::not_supported(format!("{} request bodies are not supported yet", t.name())));
             }
         }
-        // a route kept for version 8 only (RestKnnSearchAction) is served to
-        // requests compatible with it
-        if r.media.rest_api_version.is_some_and(|v| v < crate::media_type::CURRENT_REST_API_VERSION) && api != "knn_search" {
-            return Err(EsException::not_supported("REST API compatibility with version 8 is not supported yet"));
+        // REST API version 8: the current handlers serve it
+        // (MethodHandlers.getHandler), with the differences each keeps for
+        // it; cluster reroute's (the cluster state in its response) is not
+        // served
+        if r.media.rest_api_version == Some(8) && api == "cluster.reroute" {
+            return Err(EsException::not_supported("REST API compatibility with version 8 for [cluster.reroute] is not supported yet"));
         }
+        let _version = crate::media_type::RestApiVersionScope::enter(r.media.rest_api_version);
         // RestController.dispatchRequest: the body is reserved on the
         // in-flight requests breaker until the response is sent
         // (ResourceHandlingHttpChannel); a handler that cannot trip the

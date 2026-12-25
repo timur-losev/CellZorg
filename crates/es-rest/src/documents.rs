@@ -2119,7 +2119,18 @@ struct BulkDefaults {
     list_executed_pipelines: bool,
     /// the REST `_source*` parameters (currentFetchSourceContext's reset)
     fetch: Option<FetchSourceContext>,
+    /// a request of REST API version 8, whose malformed action lines are
+    /// accepted with a deprecation warning
+    v8: bool,
 }
+
+/// BulkRequestParser.STRICT_ACTION_PARSING_WARNING_KEY's messages
+const UNCLOSED_ACTION_WARNING: &str =
+    "A bulk action wasn't closed properly with the closing brace. Malformed objects are currently accepted but will be rejected in a future version.";
+const MULTIPLE_KEYS_WARNING: &str =
+    "A bulk action object contained multiple keys. Additional keys are currently ignored but will be rejected in a future version.";
+const TRAILING_DATA_WARNING: &str =
+    "A bulk action contained trailing data after the closing brace. This is currently ignored but will be rejected in a future version.";
 
 /// FetchSourceContext.fromXContent on an action line's `_source`: a
 /// ParsingException is not an IllegalArgumentException, so
@@ -2141,13 +2152,57 @@ fn malformed(line: usize, what: String) -> EsException {
 /// BulkRequestParser.parseActionLine for one line; None for a blank line.
 /// An update item's request carries the line's FetchSourceContext, which
 /// its body line then overrides the body's `_source` with.
+/// The checks a streaming parser's nextToken makes on the first byte of
+/// what follows a root value at `at` (a further root value is a token);
+/// the messages are Jackson's main messages.
+fn trailing_token(bytes: &[u8], at: usize) -> Result<(), es_data::json::JsonError> {
+    let fail = |message: String| Err(es_data::json::JsonError { message, line: 1, column: at + 1, at_end: false });
+    let rest = &bytes[at..];
+    match rest[0] {
+        b'}' => fail("Unexpected close marker '}': no open Object to close".into()),
+        b']' => fail("Unexpected close marker ']': no open Array to close".into()),
+        b'{' | b'[' | b'"' | b'-' | b'0'..=b'9' => Ok(()),
+        _ if [&b"true"[..], b"false", b"null"].iter().any(|literal| rest.starts_with(literal)) => Ok(()),
+        c @ (b',' | b':') => fail(format!("Unexpected character ('{}' (code {c})): expected a value", c as char)),
+        _ => {
+            let token: String = String::from_utf8_lossy(rest)
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            let token = if token.is_empty() { String::from_utf8_lossy(&rest[..1]).into_owned() } else { token };
+            fail(format!(
+                "Unrecognized token '{token}': was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')"
+            ))
+        }
+    }
+}
+
 fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Option<WriteItem>, EsException> {
     if bytes.iter().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n')) {
         return Ok(None);
     }
     // An XContentParseException is an IllegalArgumentException, which
     // RestBulkAction.parseFailureException passes through unwrapped.
-    let (root, end) = parse_prefix(bytes).map_err(body_parse_error)?;
+    // Version 8 reads an action whose object ends with the line (its last
+    // brace missing) as closed: this parses the line with the brace put
+    // back, which needs the rest of the line to be whole JSON (Elasticsearch
+    // stops reading after the action's object)
+    let mut unclosed = false;
+    let (root, end) = match parse_prefix(bytes) {
+        Ok(parsed) => parsed,
+        Err(e) if d.v8 => {
+            let mut closed = bytes.to_vec();
+            closed.push(b'}');
+            match parse_prefix(&closed) {
+                Ok((root, end)) if end == closed.len() => {
+                    unclosed = true;
+                    (root, end)
+                }
+                _ => return Err(body_parse_error(e)),
+            }
+        }
+        Err(e) => return Err(body_parse_error(e)),
+    };
     let JVal::Obj(fields) = &root.val else {
         return Err(malformed(line, format!("expected START_OBJECT but found [{}]", root.val.token_name())));
     };
@@ -2247,13 +2302,25 @@ fn parse_action_line(bytes: &[u8], line: usize, d: &BulkDefaults) -> Result<Opti
             return Err(malformed(line, format!("expected START_OBJECT or END_OBJECT but found [{}]", other.token_name())));
         }
     }
-    // checkBulkActionIsProperlyClosed
+    // checkBulkActionIsProperlyClosed: version 8 warns where the current
+    // version fails, and stops checking at the first warning
     if fields.len() > 1 {
-        return Err(malformed(line, "expected END_OBJECT but found [FIELD_NAME]".into()));
-    }
-    // parser.nextToken() != null: comments are skipped, a broken one fails
-    if es_data::json::skip_insignificant(bytes, end).map_err(body_parse_error)? < bytes.len() {
-        return Err(malformed(line, "unexpected data after the closing brace".into()));
+        if !d.v8 {
+            return Err(malformed(line, "expected END_OBJECT but found [FIELD_NAME]".into()));
+        }
+        es_data::header_warning::add_warning(MULTIPLE_KEYS_WARNING);
+    } else if unclosed {
+        es_data::header_warning::add_warning(UNCLOSED_ACTION_WARNING);
+    } else if let Some(next) = Some(es_data::json::skip_insignificant(bytes, end).map_err(body_parse_error)?)
+        .filter(|&next| next < bytes.len())
+    {
+        // parser.nextToken() != null: comments are skipped, a broken one
+        // fails, and so does a byte no token starts with
+        trailing_token(bytes, next).map_err(body_parse_error)?;
+        if !d.v8 {
+            return Err(malformed(line, "unexpected data after the closing brace".into()));
+        }
+        es_data::header_warning::add_warning(TRAILING_DATA_WARNING);
     }
     let (dynamic_templates, dynamic_template_params) = (!templates.names.is_empty(), !templates.params.is_empty());
     let refuse_dynamic = |request: &str, field: &str| {
@@ -2356,7 +2423,7 @@ fn parse_bulk_lines(content: &[u8], defaults: &BulkDefaults) -> Result<Vec<Write
 /// SimulateBulkRequest.add over the bulk lines RestSimulateIngestAction
 /// builds: explicit indices allowed, the executed pipelines listed; then
 /// BulkRequest.validate.
-pub(crate) fn simulate_items(content: &[u8], index: Option<String>, pipeline: Option<String>) -> Result<Vec<WriteItem>, EsException> {
+pub(crate) fn simulate_items(content: &[u8], index: Option<String>, pipeline: Option<String>, v8: bool) -> Result<Vec<WriteItem>, EsException> {
     let defaults = BulkDefaults {
         index,
         routing: None,
@@ -2365,6 +2432,7 @@ pub(crate) fn simulate_items(content: &[u8], index: Option<String>, pipeline: Op
         require_data_stream: false,
         list_executed_pipelines: true,
         fetch: None,
+        v8,
     };
     let parsed = parse_bulk_lines(content, &defaults)?;
     let mut errors = Vec::new();
@@ -2406,6 +2474,7 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
         require_data_stream,
         list_executed_pipelines,
         fetch: default_fetch,
+        v8: req.media.rest_api_version == Some(8),
     };
 
     // BulkRequestParser over newline-delimited lines; RestBulkAction hands
@@ -2455,6 +2524,7 @@ mod tests {
             require_data_stream: false,
             list_executed_pipelines: false,
             fetch: None,
+            v8: false,
         }
     }
 
@@ -2470,7 +2540,12 @@ mod tests {
         assert_eq!(err(r#"{"bogus":{}}"#), "Malformed action/metadata line [1], expected field [create], [delete], [index] or [update] but found [bogus]");
         assert_eq!(err(r#"{"index":{"_id":[1]}}"#), "Malformed action/metadata line [1], expected a simple value for field [_id] but found [START_ARRAY]");
         assert_eq!(err(r#"{"index":{},"x":1}"#), "Malformed action/metadata line [1], expected END_OBJECT but found [FIELD_NAME]");
-        assert_eq!(err(r#"{"index":{}} x"#), "Malformed action/metadata line [1], unexpected data after the closing brace");
+        assert_eq!(err(r#"{"index":{}} {}"#), "Malformed action/metadata line [1], unexpected data after the closing brace");
+        assert_eq!(
+            err(r#"{"index":{}} x"#),
+            "[1:14] Unrecognized token 'x': was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')"
+        );
+        assert_eq!(err(r#"{"index":{}}}"#), "[1:13] Unexpected close marker '}': no open Object to close");
         assert_eq!(err(r#"{"index":{"_type":"t"}}"#), "Action/metadata line [1] contains an unknown parameter [_type]");
         assert_eq!(err(r#"{"index":5}"#), "Malformed action/metadata line [1], expected START_OBJECT or END_OBJECT but found [VALUE_NUMBER]");
         assert_eq!(err("[]"), "Malformed action/metadata line [1], expected START_OBJECT but found [START_ARRAY]");
@@ -2480,6 +2555,27 @@ mod tests {
             panic!()
         };
         assert_eq!((item.index.as_str(), item.id.as_deref(), item.create), ("d", Some("7"), true));
+    }
+
+    #[test]
+    fn version_8_action_lines_warn_where_the_current_version_fails() {
+        let v8 = BulkDefaults { v8: true, ..defaults() };
+        let warned = |line: &str| {
+            es_data::header_warning::take_warnings();
+            let parsed = parse_action_line(line.as_bytes(), 1, &v8).map(|item| item.map(|i| i.id));
+            (parsed.map_err(|e| e.reason), es_data::header_warning::take_warnings())
+        };
+        let warning = |message: &str| vec![es_data::header_warning::format_warning(message)];
+        assert_eq!(warned(r#"{"index":{"_id":"1"}"#), (Ok(Some(Some("1".into()))), warning(UNCLOSED_ACTION_WARNING)));
+        assert_eq!(warned(r#"{"index":{"_id":"2"},"delete":{}}"#), (Ok(Some(Some("2".into()))), warning(MULTIPLE_KEYS_WARNING)));
+        assert_eq!(warned(r#"{"index":{"_id":"3"}} {}"#), (Ok(Some(Some("3".into()))), warning(TRAILING_DATA_WARNING)));
+        // a byte no token starts with fails on either version
+        assert_eq!(
+            warned(r#"{"index":{}}}"#),
+            (Err("[1:13] Unexpected close marker '}': no open Object to close".into()), vec![])
+        );
+        // more than the last brace missing is still a parse failure
+        assert!(warned(r#"{"index":{"_id":"4""#).0.is_err());
     }
 
     #[test]

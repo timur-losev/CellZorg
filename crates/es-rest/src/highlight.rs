@@ -106,9 +106,8 @@ const TERM_VECTOR_MULTI_VALUE: bool = true;
 /// HighlightUtils.PARAGRAPH_SEPARATOR
 const PARAGRAPH_SEPARATOR: u16 = 0x2029;
 
-/// The fields AbstractHighlighterBuilder.setupParser declares (on the
-/// current REST API: `force_source` only on version 8's, which this node
-/// refuses whole).
+/// The fields AbstractHighlighterBuilder.setupParser declares on the
+/// current REST API (`force_source` is declared for version 8's only).
 const COMMON_FIELDS: &[&str] = &[
     "pre_tags",
     "post_tags",
@@ -332,6 +331,23 @@ fn parse_object(
         return Err(Fail { loc: at(node), e: xcp(at(node), reason) });
     };
     for (name, v) in fields {
+        // FORCE_SOURCE_FIELD: all deprecated, matched on REST API version 8
+        // alone, a boolean ignored; the match warns at the value, before
+        // the value's type is checked
+        if name == "force_source" && crate::media_type::is_rest_api_v8() {
+            let (line, column) = at(v);
+            es_data::header_warning::add_warning(&format!(
+                "[{parser}][{line}:{column}] Deprecated field [force_source] used, this field is unused and will be removed entirely"
+            ));
+            if !matches!(v.val, JVal::Bool(_) | JVal::Str(_)) {
+                let reason = format!("[{parser}] {name} doesn't support values of type: {}", v.val.token_name());
+                return Err(Fail { loc: at(v), e: xcp(at(v), reason) });
+            }
+            if let Err(Fail { loc, e }) = boolean(v) {
+                return Err(Fail { loc, e: xcp(loc, format!("[{parser}] failed to parse field [{name}]")).with_cause(e) });
+            }
+            continue;
+        }
         if !declared.contains(&name.as_str()) {
             // reported at the name; the parser stands on the value
             let key = v.key.unwrap_or(at(v));
@@ -1957,6 +1973,31 @@ mod tests {
             parse_str(r#"{"fields":[{"a":{},"b":{}}]}"#).unwrap_err(),
             "x_content_parse_exception: [1:20] [highlight] failed to parse field [fields] / x_content_parse_exception: [1:20] \
              [fields] can be a single object with any number of fields or an array where each entry is an object with a single field"
+        );
+    }
+
+    #[test]
+    fn force_source_is_declared_for_version_8_alone() {
+        let body = r#"{"force_source":true,"fields":{"f":{"force_source":"false"}}}"#;
+        assert_eq!(
+            parse_str(body).unwrap_err(),
+            "x_content_parse_exception: [1:2] [highlight] unknown field [force_source]"
+        );
+        let _version = crate::media_type::RestApiVersionScope::enter(Some(8));
+        es_data::header_warning::take_warnings();
+        let r = parse_str(body).unwrap();
+        assert_eq!(r.fields.len(), 1);
+        let unused = "Deprecated field [force_source] used, this field is unused and will be removed entirely";
+        assert_eq!(
+            es_data::header_warning::take_warnings(),
+            [
+                es_data::header_warning::format_warning(&format!("[highlight][1:17] {unused}")),
+                es_data::header_warning::format_warning(&format!("[highlight_field][1:52] {unused}")),
+            ]
+        );
+        assert_eq!(
+            parse_str(r#"{"force_source":{}}"#).unwrap_err(),
+            "x_content_parse_exception: [1:17] [highlight] force_source doesn't support values of type: START_OBJECT"
         );
     }
 

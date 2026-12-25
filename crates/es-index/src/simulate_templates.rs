@@ -218,10 +218,11 @@ impl IndicesService {
 /// What simulating ingest finds for a target that is not an index, alias
 /// or data stream (TransportSimulateBulkAction.validateMappings): the
 /// mapping source (`{"_doc": ...}`) a matching composable template resolves
-/// to, else the matching legacy templates' mappings merged as
+/// to (TransportSimulateIndexTemplateAction.resolveTemplate's mappings),
+/// else the matching legacy templates' mappings merged as
 /// MetadataCreateIndexService.parseV1Mappings merges them, else none. The
-/// outer error refuses the request (a data stream template, not served);
-/// the inner one is the document's validation failure.
+/// outer error refuses the request; the inner one is the document's
+/// validation failure.
 pub type TemplateMapping = Result<Option<Value>, EsException>;
 
 impl IndicesService {
@@ -234,15 +235,16 @@ impl IndicesService {
         Ok(match creation {
             crate::index_templates::CreationTemplates::None => Ok(None),
             crate::index_templates::CreationTemplates::Composable { name, template, templates } => {
-                if template.data_stream.is_some() {
-                    return Err(EsException::not_supported(format!(
-                        "simulating ingest through data stream template [{name}] is not supported yet"
-                    )));
-                }
                 (|| {
                     template.modelled(&name)?;
                     let template_settings = resolve_settings(&template, &templates)?;
-                    let mappings = collect_mappings(&template, &templates, index)?;
+                    // resolveTemplate: a data stream template's mappings are
+                    // collected for the data stream's first backing index
+                    let simulated_index = match template.data_stream.is_some() && !index.starts_with(crate::index_templates::BACKING_INDEX_PREFIX) {
+                        true => default_backing_index_name(index, 1),
+                        false => index.to_string(),
+                    };
+                    let mappings = collect_mappings(&template, &templates, &simulated_index)?;
                     let analysis_settings = template_settings
                         .iter()
                         .filter(|(k, _)| {

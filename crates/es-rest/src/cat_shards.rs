@@ -120,10 +120,15 @@ const HEADERS: &[(&str, &str)] = &[
     ("sparse_vector.value_count", "alias:svc,sparseVectorCount;default:false;text-align:right;desc:number of indexed sparse vectors in shard"),
 ];
 
-fn table_with_header(_: &RestRequest) -> Table {
+fn table_with_header(req: &RestRequest) -> Table {
     let mut table = Table::new();
     table.start_headers();
     for (name, attrs) in HEADERS {
+        // REST API version 8 keeps the sync_id column, before the
+        // unassigned ones
+        if *name == "unassigned.reason" && req.media.rest_api_version == Some(8) {
+            table.add_cell_attr("sync_id", "alias:sync_id;default:false;desc:sync id");
+        }
         table.add_cell_attr(*name, attrs);
     }
     table.end_headers();
@@ -192,6 +197,9 @@ pub fn cat_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
                     } else {
                         table.add_cell(Value::Null);
                         table.add_cell(Value::Null);
+                        table.add_cell(Value::Null);
+                    }
+                    if req.media.rest_api_version == Some(8) {
                         table.add_cell(Value::Null);
                     }
                     match replica {

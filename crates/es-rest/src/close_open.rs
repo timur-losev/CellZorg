@@ -75,6 +75,14 @@ pub fn close_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     let ack_timeout = req.param_as_time("timeout")?;
     let options = IndicesOptions::from_request(req, CLOSE_OPTIONS)?;
     let wait_for = match req.param("wait_for_active_shards") {
+        // REST API version 8: a deprecation, the default kept
+        Some(w) if w.eq_ignore_ascii_case("index-setting") && req.media.rest_api_version == Some(8) => {
+            es_data::header_warning::add_warning(
+                "?wait_for_active_shards=index-setting is now the default behaviour; the 'index-setting' value for this parameter \
+                 should no longer be used since it will become unsupported in version 9",
+            );
+            None
+        }
         Some(w) if w.eq_ignore_ascii_case("index-setting") => {
             return Err(EsException::illegal_argument(
                 "The 'index-setting' value for parameter 'wait_for_active_shards' is the default behaviour and this \

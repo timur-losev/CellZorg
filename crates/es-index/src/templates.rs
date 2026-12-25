@@ -399,7 +399,7 @@ pub fn validate_template(
         })
         .collect();
     for k in settings.keys().filter(|k| settings[*k].is_none()) {
-        if !crate::settings::is_supported_index_setting(k) {
+        if !crate::settings::is_create_index_setting(k) {
             return Err(EsException::not_supported(format!("index setting [{k}] is not supported yet")));
         }
     }
@@ -553,7 +553,7 @@ fn settings_validation_errors(settings: &TemplateSettings) -> Result<Vec<String>
 pub(crate) fn validate_template_settings(settings: &TemplateSettings) -> Result<(), EsException> {
     let mut given = BTreeMap::new();
     for (k, v) in settings {
-        if !crate::settings::is_supported_index_setting(k) {
+        if !crate::settings::is_create_index_setting(k) {
             return Err(EsException::not_supported(format!("index setting [{k}] is not supported yet")));
         }
         if let Some(v) = v {

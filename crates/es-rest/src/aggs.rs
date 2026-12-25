@@ -1566,6 +1566,9 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         // a key of a flattened field (KeyedFlattenedFieldData)
         FieldKind::FlattenedKeyed => Some(("flattened", KeyFormat::Raw)),
         FieldKind::Unsupported if spec.field == es_data::document::TSID_FIELD => Some(("_tsid", KeyFormat::Tsid)),
+        // IndexFieldType and IndexModeFieldType: ConstantIndexFieldData
+        FieldKind::Unsupported if spec.field == "_index" && types.is_constant("_index") => Some(("_index", KeyFormat::Raw)),
+        FieldKind::Unsupported if spec.field == "_index_mode" && types.is_constant("_index_mode") => Some(("_index_mode", KeyFormat::Raw)),
         FieldKind::Unsupported if spec.field == es_data::document::TS_ROUTING_HASH_FIELD => {
             Some(("_ts_routing_hash", KeyFormat::RoutingHash))
         }
@@ -1934,6 +1937,11 @@ fn load_text_field_data(
     cache: Option<&FieldDataCache>,
 ) -> Result<(), DslError> {
     for (spec, r) in specs.iter().zip(resolved.iter_mut()) {
+        if matches!(r.source, Source::Bytes(_)) && matches!(spec.field.as_str(), "_index" | "_index_mode") && types.is_constant(&spec.field) {
+            r.text = Some(constant_field_data(reader, &spec.field, types)?);
+            load_text_field_data(reader, &spec.subs, &mut r.subs, types, cache)?;
+            continue;
+        }
         if let (Source::Bytes(_), Some(filter)) =
             (r.source, types.mapped(&spec.field).filter(|m| !m.doc_values).and_then(|m| m.text_fielddata))
         {
@@ -1949,6 +1957,29 @@ fn load_text_field_data(
         load_text_field_data(reader, &spec.subs, &mut r.subs, types, cache)?;
     }
     Ok(())
+}
+
+/// ConstantIndexFieldData: every document of every leaf holds the one
+/// value, the index's name (`_index`, its fully qualified name, which is
+/// the name on the cluster holding it) or its mode's name (`_index_mode`),
+/// with ordinal 0; nothing is accounted.
+fn constant_field_data(reader: &IndexReader, field: &str, types: &FieldTypes) -> Result<Vec<Arc<es_index::fielddata::LeafOrdinals>>, DslError> {
+    let FieldTypes::Mapping(m) = types;
+    let value = match field {
+        "_index_mode" => m.index_mode.to_string(),
+        _ => m.index_name.clone(),
+    };
+    if value.is_empty() {
+        return Err(unsupported(format!("aggregating on the [{field}] field of this index is not supported yet")));
+    }
+    Ok(reader
+        .leaves
+        .iter()
+        .map(|leaf| {
+            let max_doc = leaf.seg.max_doc as usize;
+            Arc::new(es_index::fielddata::LeafOrdinals { ords: vec![vec![0]; max_doc], terms: vec![value.clone().into_bytes()], ram_bytes_used: 0 })
+        })
+        .collect())
 }
 
 /// A leaf's ordinals and terms of an aggregation's field: a text field's

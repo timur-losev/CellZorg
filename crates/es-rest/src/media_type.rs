@@ -274,6 +274,33 @@ pub struct RequestMediaTypes {
     pub rest_api_version: Option<i8>,
 }
 
+thread_local! {
+    /// The REST API version of the request this thread handles (its
+    /// parsers' XContentParserConfiguration.restApiVersion)
+    static REQUEST_REST_API_VERSION: std::cell::Cell<Option<i8>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets the REST API version this thread's parsers read while it lives.
+pub struct RestApiVersionScope(Option<i8>);
+
+impl RestApiVersionScope {
+    pub fn enter(version: Option<i8>) -> Self {
+        RestApiVersionScope(REQUEST_REST_API_VERSION.with(|v| v.replace(version)))
+    }
+}
+
+impl Drop for RestApiVersionScope {
+    fn drop(&mut self) {
+        REQUEST_REST_API_VERSION.with(|v| v.set(self.0));
+    }
+}
+
+/// Whether the request this thread handles asked for REST API version 8
+/// (ParseField.forRestApiVersion's compatible fields match then).
+pub fn is_rest_api_v8() -> bool {
+    REQUEST_REST_API_VERSION.with(|v| v.get()) == Some(8)
+}
+
 /// RestRequest.parseHeaderWithMediaType: header names compare without case
 fn parse_header_with_media_type(headers: &[(String, String)], name: &str) -> Result<Option<ParsedMediaType>, String> {
     let values: Vec<&str> =
