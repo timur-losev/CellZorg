@@ -872,6 +872,10 @@ fn write_items(
     // shard requests: (service, shard id, [(item position, item, generated
     // timestamp, the index as requested)])
     let mut groups: Vec<(Arc<IndexService>, u32, Vec<(usize, WriteItem, i64, String)>)> = Vec::new();
+    // the items whose time_series data stream found no backing index for
+    // their timestamp (a DataStream.TimestampError): processed as failures
+    // that may go to the failure store, before the shard requests
+    let mut timestamp_failures: Vec<(usize, WriteItem)> = Vec::new();
     for (i, (mut item, target_name)) in items.into_iter().zip(targets).enumerate() {
         // IndexRequest, DeleteRequest and UpdateRequest.routing: an empty
         // routing is none
@@ -985,7 +989,11 @@ fn write_items(
                         .and_then(|ds| ds.failure_indices.last().cloned())
                         .ok_or_else(|| EsException::index_not_found(&target_name))?
                 } else {
-                    resolve_write_index(&p, &target_name, item.create).map_err(excluded)?
+                    match item.create {
+                        true => crate::resolver::resolve_create_write_index(&p, &target_name, &item.source),
+                        false => resolve_write_index(&p, &target_name, false),
+                    }
+                    .map_err(excluded)?
                 };
                 let routing = resolve_write_index_routing(&p, item.routing.clone(), &item.index)?;
                 return match node.resolve(&write_index) {
@@ -1006,6 +1014,9 @@ fn write_items(
         let (svc, routing) = match target {
             Ok(t) => t,
             Err(e) => {
+                if e.error_type == "timestamp_error" && !item.write_to_failure_store {
+                    timestamp_failures.push((pos, item.clone()));
+                }
                 outcomes.push(Some(fail(&item, e)));
                 continue;
             }
@@ -1161,6 +1172,14 @@ fn write_items(
             Err(conversion) => EsException { failure_store: Some(FAILED), failure_store_cause: Some(Box::new(conversion)), ..e },
         }
     };
+    // BulkOperation.groupRequestsByShards: a TimestampError goes through
+    // processFailure (under the name as requested), before any shard
+    // request runs
+    for (pos, item) in timestamp_failures {
+        if let Some(ItemOutcome { result: Err(e), .. }) = &mut outcomes[pos] {
+            *e = process_failure(pos, &item, &item.index, e.clone());
+        }
+    }
     // Elasticsearch runs the shard requests concurrently; here they run
     // one after the other, in the order their first item came
     for ((svc, shard, list), (blocked, short)) in groups.into_iter().zip(checks) {

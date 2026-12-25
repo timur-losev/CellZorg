@@ -85,7 +85,7 @@ use crate::legacy_templates::{find_v1_templates, resolve_v1_aliases, resolve_v1_
 use crate::settings::SettingRaw;
 use crate::shard::now_millis;
 use crate::templates::{
-    invalid_index_template, java_hash_ordered, setting_value_text, validate, validate_template, ComponentTemplate, Template,
+    invalid_index_template, java_hash_ordered, setting_value_text, validate_template, ComponentTemplate, Template,
     TemplateSettings, Unmodelled,
     COMPONENT_TEMPLATE_CUSTOM, INDEX_HIDDEN, INDEX_TEMPLATE_CUSTOM,
 };
@@ -708,24 +708,71 @@ pub(crate) fn add_index_template_v2(
 /// with the template's index mode (ProjectMetadata
 /// .retrieveIndexModeFromTemplate: IndexMode.fromString of the resolved
 /// settings' mode), which also disables sequence numbers in a strictly
-/// columnar mode unless the settings give them; the
-/// TimeSeriesIndexSettingsProvider of the data-streams module, for a
-/// time_series template, is not ported.
-pub(crate) fn data_stream_providers(name: &str, settings: &TemplateSettings) -> Result<TemplateSettings, EsException> {
+/// columnar mode unless the settings give them; then, for a time_series
+/// template, the TimeSeriesIndexSettingsProvider of the data-streams
+/// module.
+pub(crate) fn data_stream_providers(settings: &TemplateSettings, inputs: &ProviderInputs) -> Result<TemplateSettings, EsException> {
     let mut out = index_mode_provider(settings)?;
     let mode = match settings.get(crate::settings::INDEX_MODE) {
         Some(Some(v)) => Some(crate::settings::index_mode_from_string(&setting_value_text(v))?),
         _ => None,
     };
     if mode == Some(crate::settings::IndexMode::TimeSeries) {
-        return Err(EsException::not_supported(format!(
-            "data stream template [{name}] in the [time_series] index mode is not supported yet"
-        )));
+        let raw = aggregate_settings(settings, &BTreeMap::new());
+        let get = |k: &str| raw.get(k).and_then(SettingRaw::as_text);
+        let mapping = time_series_dimension_mapping(inputs.index, &raw, inputs.mappings)?;
+        let provided = crate::time_series_provider::provide_additional_settings(
+            &inputs.existing,
+            inputs.resolved_at_ms,
+            &get,
+            mapping.as_ref(),
+            es_codec::index_metadata::INDEX_VERSION_CURRENT,
+        )?;
+        for (k, v) in provided {
+            let v = match v {
+                SettingRaw::Str(s) => SettingValue::Str(s),
+                SettingRaw::List(l) => SettingValue::List(l),
+                SettingRaw::Null => continue,
+            };
+            out.insert(k, Some(v));
+        }
     }
     if mode.is_some_and(|m| m.is_strict_columnar()) && !settings.contains_key(crate::settings::INDEX_DISABLE_SEQUENCE_NUMBERS) {
         out.insert(crate::settings::INDEX_DISABLE_SEQUENCE_NUMBERS.to_string(), Some(SettingValue::Str("true".into())));
     }
     Ok(out)
+}
+
+/// What the TimeSeriesIndexSettingsProvider reads besides the settings:
+/// the new index's name, the data stream of that name as the project has
+/// it, the instant the index name was resolved at and the template's
+/// mappings as collected for the index.
+pub(crate) struct ProviderInputs<'a> {
+    pub index: &'a str,
+    pub existing: crate::time_series_provider::ExistingDataStream,
+    pub resolved_at_ms: i64,
+    pub mappings: &'a [Vec<u8>],
+}
+
+/// TimeSeriesIndexSettingsProvider.findDimensionFields's throwaway index:
+/// the settings with the time_series mode and a placeholder routing path
+/// (so a missing one does not fail), the template's mappings merged into
+/// it. None without mappings.
+fn time_series_dimension_mapping(
+    index: &str,
+    settings: &BTreeMap<String, SettingRaw>,
+    sources: &[Vec<u8>],
+) -> Result<Option<Mapping>, EsException> {
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    let mut s = settings.clone();
+    s.insert(crate::settings::INDEX_MODE.to_string(), SettingRaw::Str("time_series".into()));
+    s.insert(crate::settings::INDEX_ROUTING_PATH.to_string(), SettingRaw::List(vec!["path".into()]));
+    let created = crate::settings::validate_create_settings(&s)?;
+    let mode = crate::indices::ModeContext::of(&created);
+    let analysis = created.analyzers(index)?;
+    compose_mappings(sources, &analysis, mode.columnar)
 }
 
 /// IndexModeSettingsProvider.VECTORDB_MODE_PRELOAD_EXTENSIONS: the vector
@@ -737,9 +784,9 @@ const VECTORDB_MODE_PRELOAD_EXTENSIONS: [&str; 4] = ["vex", "veq", "veb", "ceniv
 /// index made from the template `name` with `settings`: the hot tier
 /// preference (DefaultHotAllocationSettingProvider) and the index mode's
 /// (data_stream_providers), null markers left out.
-pub(crate) fn data_stream_creation_defaults(name: &str, settings: &TemplateSettings) -> Result<Vec<(String, SettingRaw)>, EsException> {
+pub(crate) fn data_stream_creation_defaults(settings: &TemplateSettings, inputs: &ProviderInputs) -> Result<Vec<(String, SettingRaw)>, EsException> {
     let mut provided = crate::simulate_templates::default_hot_allocation(settings, true);
-    provided.extend(data_stream_providers(name, settings)?);
+    provided.extend(data_stream_providers(settings, inputs)?);
     Ok(provided
         .into_iter()
         .filter_map(|(k, v)| {
@@ -808,10 +855,23 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     let pipelines = [combined_text("index.default_pipeline"), combined_text("index.final_pipeline")];
     // the index setting providers that act on a template making no data
     // stream (the tier preference is validated with no setting of its own)
-    let mut final_settings = match t.data_stream {
-        Some(_) => data_stream_providers(name, &combined)?,
+    let provided = match t.data_stream {
+        Some(_) => {
+            // the providers are given a placeholder index and data stream
+            // name, and the mappings collected for an index that is no
+            // backing index
+            let mappings = collect_mappings(t, templates, "tmp_idx")?;
+            let inputs = ProviderInputs {
+                index: "validate-index-name",
+                existing: crate::time_series_provider::ExistingDataStream::None,
+                resolved_at_ms: crate::shard::now_millis(),
+                mappings: &mappings,
+            };
+            data_stream_providers(&combined, &inputs)?
+        }
         None => index_mode_provider(&combined)?,
     };
+    let mut final_settings = provided.clone();
     final_settings.extend(combined);
     if let Some(s) = t.template.as_ref().and_then(|t| t.settings.as_ref()) {
         final_settings.extend(s.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -820,7 +880,7 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     to_validate.settings = Some(final_settings);
     let mut with_final = t.clone();
     with_final.template = Some(to_validate.clone());
-    validate(name, &to_validate, &t.index_patterns)?;
+    crate::templates::validate_with_provided(name, &to_validate, &t.index_patterns, Some(&provided))?;
     maybe_validate_data_streams_still_referenced(templates, name, &with_final, checks.data_streams)?;
     // validateLifecycle (no global retention is configured here, so no
     // warning)
@@ -1738,15 +1798,55 @@ mod tests {
         let settings = |kv: &[(&str, &str)]| -> TemplateSettings {
             kv.iter().map(|(k, v)| (k.to_string(), Some(SettingValue::Str(v.to_string())))).collect()
         };
-        assert!(data_stream_providers("t", &settings(&[])).unwrap().is_empty());
-        let lookup = data_stream_providers("t", &settings(&[("index.mode", "lookup")])).unwrap();
+        let mapping = br#"{"_doc":{"properties":{"@timestamp":{"type":"date"},"host":{"type":"keyword","time_series_dimension":true}}}}"#;
+        let mappings = vec![mapping.to_vec()];
+        let inputs = ProviderInputs {
+            index: ".ds-t-2023.11.14-000001",
+            existing: crate::time_series_provider::ExistingDataStream::None,
+            // 2023-11-14T22:13:20.123Z
+            resolved_at_ms: 1_700_000_000_123,
+            mappings: &mappings,
+        };
+        let providers = |s: &TemplateSettings| data_stream_providers(s, &inputs);
+        assert!(providers(&settings(&[])).unwrap().is_empty());
+        let lookup = providers(&settings(&[("index.mode", "lookup")])).unwrap();
         assert_eq!(lookup.get("index.number_of_shards"), Some(&Some(SettingValue::Str("1".into()))));
-        let e = data_stream_providers("t", &settings(&[("index.mode", "time_series")])).unwrap_err();
-        assert_eq!(e.reason, "data stream template [t] in the [time_series] index mode is not supported yet");
+        // the first time series index: two hours back, nine minutes ahead,
+        // to the second; the dimensions found in the mappings
+        let ts = providers(&settings(&[("index.mode", "time_series")])).unwrap();
+        let text = |m: &TemplateSettings, k: &str| m.get(k).cloned().flatten();
+        assert_eq!(text(&ts, "index.time_series.start_time"), Some(SettingValue::Str("2023-11-14T20:13:20.000Z".into())));
+        assert_eq!(text(&ts, "index.time_series.end_time"), Some(SettingValue::Str("2023-11-14T22:22:20.000Z".into())));
+        assert_eq!(text(&ts, "index.dimensions"), Some(SettingValue::List(vec!["host".into()])));
+        for key in ["index.disable_sequence_numbers", "index.mapping.synthetic_id", "index.mapping.combine_dynamic_updates"] {
+            assert_eq!(text(&ts, key), Some(SettingValue::Str("true".into())), "{key}");
+        }
+        // a routing path given, or the strategy off
+        let given = providers(&settings(&[("index.mode", "time_series"), ("index.routing_path", "host")])).unwrap();
+        assert!(given.get("index.dimensions").is_none() && given.get("index.routing_path").is_none());
+        let off = providers(&settings(&[("index.mode", "time_series"), ("index.dimensions_tsid_strategy_enabled", "false")])).unwrap();
+        assert_eq!(text(&off, "index.routing_path"), Some(SettingValue::List(vec!["host".into()])));
+        // a later index starts where the write index ends
+        let later = ProviderInputs {
+            existing: crate::time_series_provider::ExistingDataStream::TimeSeries {
+                write_index: ".ds-t-2023.11.14-000001".into(),
+                end_ms: Some(1_700_003_000_000),
+            },
+            ..inputs
+        };
+        let next = data_stream_providers(&settings(&[("index.mode", "time_series"), ("index.look_ahead_time", "1h")]), &later).unwrap();
+        assert_eq!(text(&next, "index.time_series.start_time"), Some(SettingValue::Str("2023-11-14T23:03:20.000Z".into())));
+        assert_eq!(text(&next, "index.time_series.end_time"), Some(SettingValue::Str("2023-11-15T00:03:20.000Z".into())));
+        let missing = ProviderInputs {
+            existing: crate::time_series_provider::ExistingDataStream::TimeSeries { write_index: "w".into(), end_ms: None },
+            ..later
+        };
+        let e = data_stream_providers(&settings(&[("index.mode", "time_series")]), &missing).unwrap_err();
+        assert_eq!(e.reason, "backing index [w] in tsdb mode doesn't have the [index.time_series.end_time] index setting");
         // a strictly columnar data stream drops sequence numbers unless given
-        let columnar = data_stream_providers("t", &settings(&[("index.mode", "columnar")])).unwrap();
+        let columnar = providers(&settings(&[("index.mode", "columnar")])).unwrap();
         assert_eq!(columnar.get("index.disable_sequence_numbers"), Some(&Some(SettingValue::Str("true".into()))));
-        let given = data_stream_providers("t", &settings(&[("index.mode", "columnar"), ("index.disable_sequence_numbers", "false")]));
+        let given = providers(&settings(&[("index.mode", "columnar"), ("index.disable_sequence_numbers", "false")]));
         assert!(given.unwrap().get("index.disable_sequence_numbers").is_none());
         // the vectordb modes: forced exclusion, the others unless given
         let v = index_mode_provider(&settings(&[("index.mode", "vectordb_document"), ("index.merge.scheduler.auto_throttle", "true")])).unwrap();

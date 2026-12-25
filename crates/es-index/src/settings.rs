@@ -1388,7 +1388,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 80] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 83] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1469,6 +1469,9 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 80] = [
     INDEX_PRIORITY,
     crate::ingest::DEFAULT_PIPELINE_SETTING,
     crate::ingest::FINAL_PIPELINE_SETTING,
+    crate::time_series_provider::INDEX_LOOK_AHEAD_TIME,
+    crate::time_series_provider::INDEX_LOOK_BACK_TIME,
+    crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES,
 ];
 
 /// AutoExpandReplicas when enabled: the replicas follow the number of data
@@ -1704,6 +1707,9 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_REQUESTS_CACHE_ENABLE
             || key == INDEX_SEARCH_IDLE_AFTER
             || key == INDEX_PRIORITY
+            || key == crate::time_series_provider::INDEX_LOOK_AHEAD_TIME
+            || key == crate::time_series_provider::INDEX_LOOK_BACK_TIME
+            || key == crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES
             || key == crate::ingest::DEFAULT_PIPELINE_SETTING
             || key == crate::ingest::FINAL_PIPELINE_SETTING
             || key.starts_with(INDEX_ANALYSIS_PREFIX)
@@ -1732,12 +1738,33 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
         None => Ok(1),
     };
     let text_of = |k: &str| settings.get(k).and_then(SettingRaw::as_text);
-    // the index mode a validator depending on index.mode reads (parsed)
-    let read_mode = || text_of(INDEX_MODE).map(|t| parse_index_mode(&t)).transpose().map(|m| m.unwrap_or(IndexMode::Standard));
     // INDEX_ROUTING_PARTITION_SIZE_SETTING: an int of at least 1, 1 by default
     let read_partition = || match text_of(crate::time_series::INDEX_ROUTING_PARTITION_SIZE) {
         Some(text) => parse_int_setting(&text, 1, i32::MAX as i64, crate::time_series::INDEX_ROUTING_PARTITION_SIZE),
         None => Ok(1),
+    };
+    // Setting.get of index.mode, as the setting itself and every validator
+    // depending on it read it: the parse, then its validator with the
+    // settings it depends on (VALIDATE_WITH_SETTINGS), each read first. A
+    // validator reading it repeats its failure. (Without the key: the
+    // default, standard.)
+    let read_mode = || -> Result<IndexMode, EsException> {
+        let Some(text) = text_of(INDEX_MODE) else { return Ok(IndexMode::Standard) };
+        let mode = parse_index_mode(&text)?;
+        let shards = read_shards()?;
+        let partition = read_partition()?;
+        let get = |k: &str| text_of(k);
+        crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_START_TIME, &get)?;
+        crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_END_TIME, &get)?;
+        if mode == IndexMode::Lookup && shards != 1 {
+            return Err(EsException::illegal_argument(format!(
+                "index with [lookup] mode must have [index.number_of_shards] set to 1 or unset; provided {shards}"
+            )));
+        }
+        if mode != IndexMode::VectordbColumnar {
+            crate::time_series::validate_mode_settings(mode, settings, partition)?;
+        }
+        Ok(mode)
     };
     let mut failures = Vec::new();
     for (key, raw) in settings {
@@ -1841,21 +1868,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_MODE => {
                     let text = raw.as_text().expect("not null");
                     // the validator, with the settings it depends on
-                    // (VALIDATE_WITH_SETTINGS), each read first
-                    let mode = parse_index_mode(&text)?;
-                    let shards = read_shards()?;
-                    let partition = read_partition()?;
-                    let get = |k: &str| text_of(k);
-                    crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_START_TIME, &get)?;
-                    crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_END_TIME, &get)?;
-                    if mode == IndexMode::Lookup && shards != 1 {
-                        return Err(EsException::illegal_argument(format!(
-                            "index with [lookup] mode must have [index.number_of_shards] set to 1 or unset; provided {shards}"
-                        )));
-                    }
-                    if mode != IndexMode::VectordbColumnar {
-                        crate::time_series::validate_mode_settings(mode, settings, partition)?;
-                    }
+                    read_mode()?;
                     out.mode = Some(text);
                 }
                 // Setting.stringListSetting: no parse failure
@@ -1964,6 +1977,18 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_PRIORITY => {
                     let text = raw.as_text().expect("not null");
                     parse_index_priority(&text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                // DataStreamsPlugin.LOOK_AHEAD_TIME, LOOK_BACK_TIME
+                crate::time_series_provider::INDEX_LOOK_AHEAD_TIME | crate::time_series_provider::INDEX_LOOK_BACK_TIME => {
+                    let text = raw.as_text().expect("not null");
+                    crate::time_series_provider::parse_look_time(key, &text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                // MapperService.INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES_SETTING
+                crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES => {
+                    let text = raw.as_text().expect("not null");
+                    parse_bool_setting(&text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 // IndexSettings.DEFAULT_PIPELINE, FINAL_PIPELINE:

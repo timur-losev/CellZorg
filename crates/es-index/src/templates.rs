@@ -440,6 +440,18 @@ pub fn validate_template(
 /// null): the name and pattern rules, collected into an
 /// InvalidIndexTemplateException; then each alias, standalone.
 pub fn validate(name: &str, template: &Template, index_patterns: &[String]) -> Result<(), EsException> {
+    validate_with_provided(name, template, index_patterns, None)
+}
+
+/// MetadataIndexTemplateService.validate with the settings the index
+/// setting providers gave (systemProvided): a private setting whose value
+/// is theirs is allowed (MetadataCreateIndexService.isSystemProvided).
+pub fn validate_with_provided(
+    name: &str,
+    template: &Template,
+    index_patterns: &[String],
+    system_provided: Option<&TemplateSettings>,
+) -> Result<(), EsException> {
     let mut errors = Vec::new();
     if name.contains(' ') {
         errors.push("name must not contain a space".to_string());
@@ -485,7 +497,11 @@ pub fn validate(name: &str, template: &Template, index_patterns: &[String]) -> R
     // failures it suppressed
     errors.extend(settings_validation_errors(settings)?);
     // getIndexSettingsValidationErrors(settings, systemProvided, true)
-    errors.extend(crate::settings::private_setting_errors(settings.keys()));
+    let provided_value = |k: &String| match (settings.get(k), system_provided.and_then(|p| p.get(k))) {
+        (Some(Some(v)), Some(Some(p))) => setting_value_text(v) == setting_value_text(p),
+        _ => false,
+    };
+    errors.extend(crate::settings::private_setting_errors(settings.keys().filter(|k| !provided_value(k))));
     if index_patterns.iter().any(|p| p == "*") && settings.contains_key(INDEX_HIDDEN) {
         errors.push(format!("global templates may not specify the setting {INDEX_HIDDEN}"));
     }

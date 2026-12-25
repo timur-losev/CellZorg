@@ -118,6 +118,7 @@ use crate::settings::{
 mod index_blocks;
 mod resize;
 mod rollover;
+mod time_series_range;
 mod update_settings;
 pub use index_blocks::{AddBlockResult, VERIFIED_READ_ONLY};
 pub use resize::ResizeRequest;
@@ -2001,6 +2002,26 @@ impl IndicesService {
     /// its primaries) and the metadata of the indices served here, changes
     /// the new index and returns the other indices it changes, all
     /// published with the new index (a rollover's alias swap).
+    /// The data stream `name` as TimeSeriesIndexSettingsProvider sees it:
+    /// absent or standard, time_series with its write index's end time, or
+    /// in another mode.
+    fn existing_data_stream(&self, streams: &DataStreams, name: &str) -> crate::time_series_provider::ExistingDataStream {
+        use crate::time_series_provider::ExistingDataStream;
+        let Some(ds) = streams.streams.iter().find(|s| s.name == name) else { return ExistingDataStream::None };
+        match ds.index_mode.as_deref() {
+            None | Some("standard") => ExistingDataStream::None,
+            Some("time_series") => {
+                let write_index = ds.indices.last().cloned().unwrap_or_default();
+                let end_ms = self
+                    .get(&write_index)
+                    .and_then(|svc| svc.setting_text(crate::time_series::INDEX_TIME_SERIES_END_TIME))
+                    .and_then(|t| crate::time_series::parse_date_setting(crate::time_series::INDEX_TIME_SERIES_END_TIME, &t).ok());
+                ExistingDataStream::TimeSeries { write_index, end_ms }
+            }
+            Some(_) => ExistingDataStream::Other,
+        }
+    }
+
     pub(crate) fn create_index_locked(
         &self,
         mut gateway: std::sync::MutexGuard<'_, GatewayState>,
@@ -2074,10 +2095,17 @@ impl IndicesService {
                         }
                     }
                     combined.extend(request_settings.iter().map(|(k, v)| (k.clone(), v.clone())));
-                } else if let (Some(_), Some((name, _))) = (&req.data_stream, creation.composable()) {
+                } else if let Some(ds) = &req.data_stream {
                     // the index setting providers of a data stream's index: their
                     // settings are defaults under the template's and the request's
-                    for (k, v) in crate::index_templates::data_stream_creation_defaults(name, &template_settings)? {
+                    let mappings = creation.mapping_sources(&req.name, req.mapping.as_ref())?;
+                    let inputs = crate::index_templates::ProviderInputs {
+                        index: &req.name,
+                        existing: self.existing_data_stream(&streams, ds),
+                        resolved_at_ms: crate::shard::now_millis(),
+                        mappings: &mappings,
+                    };
+                    for (k, v) in crate::index_templates::data_stream_creation_defaults(&template_settings, &inputs)? {
                         combined.entry(k).or_insert(v);
                     }
                 }
@@ -3163,6 +3191,9 @@ impl IndicesService {
     /// is dropped.
     pub fn start_scheduler(self: &Arc<Self>) -> std::thread::JoinHandle<()> {
         let weak: Weak<IndicesService> = Arc::downgrade(self);
+        // UpdateTimeSeriesRangeService.onMaster: once at once, then with a
+        // fixed delay of the poll interval
+        let mut next_range_update = Instant::now();
         std::thread::Builder::new()
             .name("cz-scheduler".into())
             .spawn(move || loop {
@@ -3176,6 +3207,13 @@ impl IndicesService {
                 let now = Instant::now();
                 for idx in svc.all() {
                     idx.tick(now);
+                }
+                if now >= next_range_update {
+                    if let Err(e) = svc.update_time_series_ranges(crate::shard::now_millis()) {
+                        eprintln!("failed to update tsdb data stream end times: {}", e.reason);
+                    }
+                    let interval = crate::time_series_provider::TIME_SERIES_POLL_INTERVAL_MS as u64;
+                    next_range_update = Instant::now() + Duration::from_millis(interval);
                 }
             })
             .expect("spawn scheduler")

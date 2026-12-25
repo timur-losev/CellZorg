@@ -320,12 +320,10 @@ impl IndicesService {
         if ds.system {
             return Err(EsException::illegal_argument(format!("no system data stream descriptor found for data stream [{}]", ds.name)));
         }
-        if ds.index_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
-            return Err(EsException::not_supported(format!(
-                "rolling over time_series data stream [{}] is not supported yet",
-                ds.name
-            )));
-        }
+        // a time_series data stream's new backing index starts where its
+        // write index ends (the provider reads it at creation);
+        // downgradeBrokenTsdbBackingIndices touches only indices created
+        // before FIRST_DETACHED_INDEX_VERSION, which this node never makes
         if ds.has_overrides {
             // getEffectiveIndexTemplate merges them into the template
             return Err(EsException::not_supported(format!(

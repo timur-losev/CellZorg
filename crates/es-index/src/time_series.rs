@@ -66,7 +66,7 @@ pub const DEFAULT_END_TIME_MS: i64 = 253_402_300_799_999;
 const TSDB_MODE: &str = "[index.mode=time_series]";
 
 /// A chain of (type, reason) as an exception and its causes.
-fn exception_chain(chain: &[(&str, String)]) -> EsException {
+pub fn exception_chain(chain: &[(&str, String)]) -> EsException {
     let mut it = chain.iter().rev();
     let (t, r) = it.next().expect("a chain has an exception");
     let mut e = EsException::java(t, r.clone());

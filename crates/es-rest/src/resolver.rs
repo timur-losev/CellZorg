@@ -1244,8 +1244,23 @@ pub fn resolve_search_routing(
 }
 
 /// IndexNameExpressionResolver.resolveWriteIndexAbstraction for a write
-/// request's index (no wildcards): the index a write to `name` goes to.
+/// request's index (no wildcards), then the index a write to `name` goes
+/// to: IndexRequest.getConcreteWriteIndex with `create` the source of a
+/// create request (which resolves data streams too), else
+/// IndexAbstraction.getWriteIndex() (with data streams resolved when
+/// `include_data_streams`).
 pub fn resolve_write_index(project: &Project, name: &str, include_data_streams: bool) -> Result<String, EsException> {
+    resolve_concrete_write_index(project, name, include_data_streams, None)
+}
+
+/// resolve_write_index for a create request whose source is `source`: a
+/// time_series data stream picks its backing index by the document's
+/// timestamp.
+pub fn resolve_create_write_index(project: &Project, name: &str, source: &[u8]) -> Result<String, EsException> {
+    resolve_concrete_write_index(project, name, true, Some(source))
+}
+
+fn resolve_concrete_write_index(project: &Project, name: &str, include_data_streams: bool, create: Option<&[u8]>) -> Result<String, EsException> {
     let ctx = Context {
         project,
         options: IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED,
@@ -1263,8 +1278,10 @@ pub fn resolve_write_index(project: &Project, name: &str, include_data_streams: 
         Abstraction::Index(meta) => meta.name.clone(),
         Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
         Abstraction::Alias(a) => a.write_index.clone().ok_or_else(|| no_write_index(&a.name))?,
-        // reached by create requests only (the others exclude data streams)
-        Abstraction::DataStream(ds) => data_stream_write_index_for_create(ds)?,
+        Abstraction::DataStream(ds) => match create {
+            Some(source) => data_stream_write_index_for_create(project, ds, source)?,
+            None => data_stream_write_index(ds)?,
+        },
     };
     // SystemResourceAccess.checkSystemIndexAccess
     if !project.system_access && project.indices.get(&write_index).is_some_and(is_system_data_stream_index) {
@@ -1280,15 +1297,59 @@ fn data_stream_write_index(ds: &DataStreamInfo) -> Result<String, EsException> {
 
 /// DataStream.getWriteIndex(IndexRequest, project) for a create request
 /// (IndexRequest.getConcreteWriteIndex), after TransportBulkAction's lazy
-/// rollover: a time_series data stream picks the backing index by the
-/// document's timestamp, which is not done here. (A data stream marked
-/// rollover_on_write has rolled over before: documents.rs lazy_rollovers;
-/// documents that fail go to its failure store there.)
-fn data_stream_write_index_for_create(ds: &DataStreamInfo) -> Result<String, EsException> {
-    if ds.index_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
-        return Err(EsException::not_supported(format!("writing to time_series data stream [{}] is not supported yet", ds.name)));
+/// rollover: a time_series data stream picks the backing index whose range
+/// holds the document's timestamp (selectTimeSeriesWriteIndex), else fails
+/// with a TimestampError. The timestamp is read from the source: an ingest
+/// pipeline's raw timestamp (IndexRequest.getRawTimestamp) is not kept.
+/// (A data stream marked rollover_on_write has rolled over before:
+/// documents.rs lazy_rollovers.)
+fn data_stream_write_index_for_create(project: &Project, ds: &DataStreamInfo, source: &[u8]) -> Result<String, EsException> {
+    if !ds.index_mode.as_deref().is_some_and(|m| m == "time_series") {
+        return data_stream_write_index(ds);
     }
-    data_stream_write_index(ds)
+    let timestamp = crate::ts_routing::time_series_timestamp(source)?;
+    if let Some(index) = select_time_series_write_index(project, ds, timestamp) {
+        return Ok(index);
+    }
+    let setting = |index: &str, key: &str| {
+        project
+            .indices
+            .get(index)
+            .and_then(|m| m.settings.get(key))
+            .map(es_index::templates::setting_value_text)
+            .unwrap_or_else(|| "null".to_string())
+    };
+    let ranges: String = ds
+        .indices
+        .iter()
+        .map(|i| {
+            format!(
+                "[{},{}]",
+                setting(i, es_index::time_series::INDEX_TIME_SERIES_START_TIME),
+                setting(i, es_index::time_series::INDEX_TIME_SERIES_END_TIME)
+            )
+        })
+        .collect();
+    Err(crate::ts_routing::timestamp_error(format!(
+        "the document timestamp [{}] is outside of ranges of currently writable indices [{ranges}]",
+        es_index::time_series_provider::format_bound(timestamp)
+    )))
+}
+
+/// DataStream.selectTimeSeriesWriteIndex: the newest time_series backing
+/// index with start <= timestamp < end.
+pub fn select_time_series_write_index(project: &Project, ds: &DataStreamInfo, timestamp: i64) -> Option<String> {
+    ds.indices.iter().rev().find_map(|index| {
+        let meta = project.indices.get(index)?;
+        let text = |key: &str| meta.settings.get(key).map(es_index::templates::setting_value_text);
+        if !text(es_index::settings::INDEX_MODE).is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
+            return None;
+        }
+        let bound = |key: &str| es_index::time_series::date_setting(key, &|k| text(k)).ok();
+        let start = bound(es_index::time_series::INDEX_TIME_SERIES_START_TIME)?;
+        let end = bound(es_index::time_series::INDEX_TIME_SERIES_END_TIME)?;
+        (start <= timestamp && timestamp < end).then(|| index.clone())
+    })
 }
 
 /// IndexNameExpressionResolver.concreteWriteIndex(project, options, index,

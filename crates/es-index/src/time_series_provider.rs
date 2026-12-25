@@ -4,7 +4,13 @@
 // Method: direct-port
 // Sources:
 //   modules/data-streams/src/main/java/org/elasticsearch/datastreams/TimeSeriesIndexSettingsProvider.java
-//     (onUpdateMappings, findDimensionFields, extractPath)
+//     (provideAdditionalSettings, onUpdateMappings, findDimensionFields, extractPath)
+//   modules/data-streams/src/main/java/org/elasticsearch/datastreams/DataStreamsPlugin.java
+//     (LOOK_AHEAD_TIME, LOOK_BACK_TIME, TIME_SERIES_POLL_INTERVAL, getLookAheadTime,
+//     additionalLookAheadTimeValidation)
+//   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java
+//     (INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES_SETTING)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStream.java (getCanonicalTimestampBound)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (fromMapping, collect, the
 //     field mappers' map)
 //   server/src/main/java/org/elasticsearch/index/mapper/DynamicTemplate.java (isTimeSeriesDimension,
@@ -12,8 +18,10 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataMappingService.java (applyRequest:
 //     the providers' settings on a mapping update)
 //
-// Which dimension paths a time_series data stream's backing index lists
-// in index.dimensions, and how a mapping update changes that list.
+// The settings a time_series data stream's backing index gets from its
+// template: its time range, the defaults of the time series indices of
+// this version, and which dimension paths it lists in index.dimensions;
+// and how a mapping update changes that list.
 //
 // The list's order is a contract (it shows in the index's settings) that
 // comes from a JVM artifact: findDimensionFields walks MappingLookup's
@@ -32,7 +40,163 @@
 use es_data::mapping::Mapping;
 
 use crate::errors::EsException;
-use crate::settings::INDEX_DIMENSIONS;
+use crate::settings::{SettingRaw, INDEX_DIMENSIONS};
+use crate::time_series::{INDEX_MAPPING_SYNTHETIC_ID, INDEX_TIME_SERIES_END_TIME, INDEX_TIME_SERIES_START_TIME};
+
+/// DataStreamsPlugin.LOOK_AHEAD_TIME (index scope, dynamic; 9m, between 1m
+/// and 7d, effectively at most 2h)
+pub const INDEX_LOOK_AHEAD_TIME: &str = "index.look_ahead_time";
+/// DataStreamsPlugin.LOOK_BACK_TIME (index scope, dynamic; 2h, between 1m
+/// and 7d)
+pub const INDEX_LOOK_BACK_TIME: &str = "index.look_back_time";
+/// MapperService.INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES_SETTING (index
+/// scope, dynamic, false)
+pub const INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES: &str = "index.mapping.combine_dynamic_updates";
+/// DataStreamsPlugin.MAX_LOOK_AHEAD_TIME
+const MAX_LOOK_AHEAD_MS: i64 = 2 * 3_600_000;
+const MINUTE_MS: i64 = 60_000;
+const SEVEN_DAYS_MS: i64 = 7 * 24 * 3_600_000;
+
+/// IndexVersions gating the provider's defaults
+const TSID_CREATED_DURING_ROUTING: i32 = es_data::tsid::TSID_CREATED_DURING_ROUTING;
+const TIME_SERIES_USE_SYNTHETIC_ID_DEFAULT_PROD: i32 = 9_093_000;
+const TIME_SERIES_DISABLE_SEQUENCE_NUMBERS_DEFAULT: i32 = 9_094_000;
+const TIME_SERIES_COMBINE_DYNAMIC_UPDATES_DEFAULT: i32 = 9_123_000;
+
+/// Setting.timeSetting's parser for the look-ahead and look-back times:
+/// the value in milliseconds, between 1m and 7d.
+pub fn parse_look_time(key: &str, text: &str) -> Result<i64, EsException> {
+    let ms = crate::settings::parse_time_value(text, key)?;
+    if ms < MINUTE_MS {
+        return Err(EsException::illegal_argument(format!("failed to parse value [{text}] for setting [{key}], must be >= [1m]")));
+    }
+    if ms > SEVEN_DAYS_MS {
+        return Err(EsException::illegal_argument(format!("failed to parse value [{text}] for setting [{key}], must be <= [7d]")));
+    }
+    Ok(ms)
+}
+
+/// DataStreamsPlugin.TIME_SERIES_POLL_INTERVAL's default: the node and
+/// cluster setting time_series.poll_interval is not taken by this node
+/// (refused as an unknown setting), so it is always 3m.
+pub const TIME_SERIES_POLL_INTERVAL_MS: i64 = 3 * MINUTE_MS;
+
+/// DataStreamsPlugin.additionalLookAheadTimeValidation, run when an index's
+/// look-ahead time is updated: it is at least the poll interval.
+pub fn validate_look_ahead_update(text: &str) -> Result<(), EsException> {
+    let ms = crate::settings::parse_time_value(text, INDEX_LOOK_AHEAD_TIME)?;
+    if ms < TIME_SERIES_POLL_INTERVAL_MS {
+        return Err(EsException::illegal_argument(format!(
+            "failed to parse value [{}] for setting [{INDEX_LOOK_AHEAD_TIME}], must be lower than setting [time_series.poll_interval] which is [3m]",
+            crate::settings::time_value_string(text, INDEX_LOOK_AHEAD_TIME)?
+        )));
+    }
+    Ok(())
+}
+
+/// DataStreamsPlugin.getLookAheadTime: the look-ahead time of settings,
+/// at most two hours.
+pub fn look_ahead_ms(get: &dyn Fn(&str) -> Option<String>) -> Result<i64, EsException> {
+    let ms = match get(INDEX_LOOK_AHEAD_TIME) {
+        Some(text) => parse_look_time(INDEX_LOOK_AHEAD_TIME, &text)?,
+        None => 9 * MINUTE_MS,
+    };
+    Ok(ms.min(MAX_LOOK_AHEAD_MS))
+}
+
+fn look_back_ms(get: &dyn Fn(&str) -> Option<String>) -> Result<i64, EsException> {
+    match get(INDEX_LOOK_BACK_TIME) {
+        Some(text) => parse_look_time(INDEX_LOOK_BACK_TIME, &text),
+        None => Ok(2 * 3_600_000),
+    }
+}
+
+/// DataStream.getCanonicalTimestampBound: truncated to the second.
+pub fn canonical_bound(ms: i64) -> i64 {
+    ms - ms.rem_euclid(1_000)
+}
+
+/// DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER.format of an instant.
+pub fn format_bound(ms: i64) -> String {
+    es_data::date::default_formatter().format_millis(ms).unwrap_or_else(|_| ms.to_string())
+}
+
+/// What the provider knows of the data stream a backing index is made for
+/// (ProjectMetadata.dataStreams().get(dataStreamName)).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExistingDataStream {
+    /// no such data stream yet (or a standard one): the first time series
+    /// index
+    None,
+    /// a time_series data stream: its write index and that index's end
+    /// time, if set
+    TimeSeries { write_index: String, end_ms: Option<i64> },
+    /// another index mode (an invalid migration the rollover refuses)
+    Other,
+}
+
+/// TimeSeriesIndexSettingsProvider.provideAdditionalSettings for a backing
+/// index of a data stream whose template is in the time_series mode:
+/// `settings` reads the template's and the request's settings, `mapping`
+/// is the template's mappings composed (None when there are none).
+pub fn provide_additional_settings(
+    existing: &ExistingDataStream,
+    resolved_at_ms: i64,
+    settings: &dyn Fn(&str) -> Option<String>,
+    mapping: Option<&Mapping>,
+    index_version: i32,
+) -> Result<Vec<(String, SettingRaw)>, EsException> {
+    let mut out: Vec<(String, SettingRaw)> = Vec::new();
+    let look_ahead = look_ahead_ms(settings)?;
+    let look_back = look_back_ms(settings)?;
+    let (start, end) = match existing {
+        ExistingDataStream::Other => return Ok(out),
+        ExistingDataStream::None => {
+            (canonical_bound(resolved_at_ms - look_back), canonical_bound(resolved_at_ms + look_ahead))
+        }
+        ExistingDataStream::TimeSeries { write_index, end_ms } => {
+            let Some(start) = *end_ms else {
+                return Err(EsException::new(
+                    "illegal_state_exception",
+                    format!("backing index [{write_index}] in tsdb mode doesn't have the [{INDEX_TIME_SERIES_END_TIME}] index setting"),
+                    500,
+                ));
+            };
+            let end = if start > resolved_at_ms { start + look_ahead } else { resolved_at_ms + look_ahead };
+            (start, canonical_bound(end))
+        }
+    };
+    out.push((INDEX_TIME_SERIES_START_TIME.into(), SettingRaw::Str(format_bound(start))));
+    out.push((INDEX_TIME_SERIES_END_TIME.into(), SettingRaw::Str(format_bound(end))));
+    let has = |k: &str| settings(k).is_some();
+    // SUPPORT_SEQ_NO_DISABLED and SUPPORT_SYNTHETIC_ID: true (node settings
+    // this node does not take)
+    if index_version >= TIME_SERIES_DISABLE_SEQUENCE_NUMBERS_DEFAULT && !has(crate::settings::INDEX_DISABLE_SEQUENCE_NUMBERS) {
+        out.push((crate::settings::INDEX_DISABLE_SEQUENCE_NUMBERS.into(), SettingRaw::Str("true".into())));
+    }
+    if index_version >= TIME_SERIES_USE_SYNTHETIC_ID_DEFAULT_PROD && !has(INDEX_MAPPING_SYNTHETIC_ID) {
+        out.push((INDEX_MAPPING_SYNTHETIC_ID.into(), SettingRaw::Str("true".into())));
+    }
+    if index_version >= TIME_SERIES_COMBINE_DYNAMIC_UPDATES_DEFAULT && !has(INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES) {
+        out.push((INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES.into(), SettingRaw::Str("true".into())));
+    }
+    if let (false, Some(mapping)) = (has(crate::settings::INDEX_ROUTING_PATH), mapping) {
+        let (dimensions, matches_all_dimensions) = find_dimension_fields(mapping);
+        if !dimensions.is_empty() {
+            let strategy_enabled = match settings(crate::settings::INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED) {
+                Some(text) => crate::settings::parse_bool_setting(&text)?,
+                None => true,
+            };
+            let key = if matches_all_dimensions && strategy_enabled && index_version >= TSID_CREATED_DURING_ROUTING {
+                INDEX_DIMENSIONS
+            } else {
+                crate::settings::INDEX_ROUTING_PATH
+            };
+            out.push((key.into(), SettingRaw::List(dimensions)));
+        }
+    }
+    Ok(out)
+}
 
 /// The metadata field mappers of a time_series index of a 9.6.0 node
 /// (default distribution), which share MappingLookup's map with the field

@@ -11,6 +11,9 @@
 //   server/src/main/java/org/elasticsearch/common/xcontent/XContentParserUtils.java (expectValueToken)
 //   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java
 //     (ForIndexDimensions.hashSource, buildTsid: its failures)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStream.java
+//     (getTimeSeriesTimestamp, TS_EXTRACT_CONFIG, TIMESTAMP_FORMATTER,
+//     getTimestampFromParser, getCanonicalTimestampBound, TimestampError)
 //
 // How the coordinating node routes a document into a time_series index.
 // The source is read through an include filter of the index's routing paths,
@@ -91,6 +94,59 @@ pub fn tsid_routing_hash(source: &[u8], dimensions: &[String], index_version: i3
             "routing a time_series document whose source is not a JSON object is not supported yet",
         )),
     }
+}
+
+/// DataStream.TimestampError: an IllegalArgumentException, so no
+/// ElasticsearchException (it is its own root cause)
+pub fn timestamp_error(reason: impl Into<String>) -> EsException {
+    EsException::java("timestamp_error", reason)
+}
+
+/// DataStream.TIMESTAMP_FORMATTER
+const TIMESTAMP_FORMAT: &str = "strict_date_optional_time_nanos||strict_date_optional_time||epoch_millis";
+
+/// DataStream.getTimeSeriesTimestamp of a request no ingest pipeline gave
+/// a raw timestamp: getTimestampFromParser over a JSON source read through
+/// the include filter of @timestamp (a dotted name does not match), then
+/// getCanonicalTimestampBound. Milliseconds since the epoch, to the second.
+pub fn time_series_timestamp(source: &[u8]) -> Result<i64, EsException> {
+    let wrap = |e: EsException| timestamp_error(format!("Error extracting data stream timestamp field: {}", e.reason)).with_cause(e);
+    let unsupported =
+        |what: &str| EsException::not_supported(format!("extracting the timestamp of a time_series document whose source {what} is not supported yet"));
+    let root = parse(source).map_err(|_| unsupported("does not parse"))?;
+    let JVal::Obj(entries) = &root.val else { return Err(unsupported("is not a JSON object")) };
+    // the filtered parser has no token when nothing matches:
+    // ensureExpectedToken(START_OBJECT, null)
+    let Some((_, value)) = entries.iter().find(|(k, _)| k == "@timestamp") else {
+        let message = "Failed to parse object: expecting token of type [START_OBJECT] but found [null]";
+        return Err(wrap(EsException::parsing(root.end.0, root.end.1, message)));
+    };
+    let millis = match &value.val {
+        JVal::Str(text) => {
+            let formatter = es_data::date::DateFormatter::for_pattern(TIMESTAMP_FORMAT).expect("a built-in format");
+            formatter.parse_millis(text).map_err(|e| {
+                let chain = e.chain();
+                if chain.is_empty() {
+                    return unsupported("has an unsupported @timestamp");
+                }
+                wrap(es_index::time_series::exception_chain(&chain))
+            })?
+        }
+        // parser.longValue()
+        JVal::Num { raw, is_int: true } => raw.parse::<i64>().map_err(|_| unsupported("has a @timestamp out of the range of a long"))?,
+        JVal::Num { raw, .. } => match raw.parse::<f64>() {
+            Ok(d) if d.is_finite() && d.abs() < 9.2e18 => d as i64,
+            _ => return Err(unsupported("has a @timestamp out of the range of a long")),
+        },
+        other => {
+            let message = format!(
+                "Failed to parse object: expecting token of type [VALUE_STRING] or [VALUE_NUMBER] but found [{}]",
+                other.token_name()
+            );
+            return Err(wrap(EsException::parsing(value.line, value.column, message)));
+        }
+    };
+    Ok(es_index::time_series_provider::canonical_bound(millis))
 }
 
 fn sub_path(path: Option<&str>, name: &str) -> String {
@@ -202,6 +258,35 @@ fn not_a_value(node: &Node, (line, column): (usize, usize)) -> EsException {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_series_timestamps_as_elasticsearch_reads_them() {
+        // to the second
+        assert_eq!(time_series_timestamp(br#"{"@timestamp":"2026-12-25T14:22:37.987Z","host":"a"}"#).unwrap(), 1_798_208_557_000);
+        assert_eq!(time_series_timestamp(br#"{"host":"a","@timestamp":1798208557987}"#).unwrap(), 1_798_208_557_000);
+        // a dotted name does not match; nothing matching fails at the end
+        let e = time_series_timestamp(b"{\"host\":\"a\",\n  \"v\":2}").unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.status, e.is_elasticsearch), ("timestamp_error", 400, false));
+        assert_eq!(
+            e.reason,
+            "Error extracting data stream timestamp field: Failed to parse object: expecting token of type [START_OBJECT] but found [null]"
+        );
+        assert_eq!(e.caused_by.as_ref().unwrap().parse_location, Some((2, 8)));
+        assert!(time_series_timestamp(br#"{"@timestamp.x":1}"#).is_err());
+        for (source, token) in [(r#"{"@timestamp":null,"host":"a"}"#, "VALUE_NULL"), (r#"{"@timestamp":{"x":1}}"#, "START_OBJECT"), (r#"{"@timestamp":true}"#, "VALUE_BOOLEAN")] {
+            let e = time_series_timestamp(source.as_bytes()).unwrap_err();
+            let message = format!("Failed to parse object: expecting token of type [VALUE_STRING] or [VALUE_NUMBER] but found [{token}]");
+            assert_eq!(e.reason, format!("Error extracting data stream timestamp field: {message}"));
+            let cause = e.caused_by.unwrap();
+            assert_eq!((cause.reason.as_str(), cause.parse_location), (message.as_str(), Some((1, 15))));
+        }
+        let e = time_series_timestamp(br#"{"@timestamp":"bad","host":"a"}"#).unwrap_err();
+        let format = "strict_date_optional_time_nanos||strict_date_optional_time||epoch_millis";
+        assert_eq!(e.reason, format!("Error extracting data stream timestamp field: failed to parse date field [bad] with format [{format}]"));
+        let cause = e.caused_by.unwrap();
+        assert_eq!(cause.error_type, "illegal_argument_exception");
+        assert_eq!(cause.caused_by.unwrap().reason, "Failed to parse with all enclosed parsers");
+    }
 
     fn paths(p: &[&str]) -> Vec<String> {
         p.iter().map(|s| s.to_string()).collect()

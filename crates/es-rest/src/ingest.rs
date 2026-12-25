@@ -1011,7 +1011,11 @@ fn validate_mapping(node: &Node, item: &WriteItem) -> Result<(Option<Value>, Res
         }
         None => match crate::resolver::Project::from_node(node) {
             Ok(project) if project.has_abstraction(&item.index) => Some(
-                crate::resolver::resolve_write_index(&project, &item.index, item.create).and_then(|w| match node.resolve(&w) {
+                match item.create {
+                    true => crate::resolver::resolve_create_write_index(&project, &item.index, &item.source),
+                    false => crate::resolver::resolve_write_index(&project, &item.index, false),
+                }
+                .and_then(|w| match node.resolve(&w) {
                     Some(Resolved::Managed(index)) => Ok(index),
                     _ => Err(EsException::not_supported(format!("simulating ingest into [{w}] is not supported yet"))),
                 }),

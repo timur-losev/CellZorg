@@ -285,7 +285,16 @@ fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: 
     let mappings = collect_mappings(template, templates, &simulated_index)?;
     let mut additional = default_hot_allocation(&template_settings, data_stream);
     additional.extend(match data_stream {
-        true => crate::index_templates::data_stream_providers(matching, &template_settings)?,
+        // the data stream of the simulated name is left out of the project
+        true => {
+            let inputs = crate::index_templates::ProviderInputs {
+                index,
+                existing: crate::time_series_provider::ExistingDataStream::None,
+                resolved_at_ms: crate::shard::now_millis(),
+                mappings: &mappings,
+            };
+            crate::index_templates::data_stream_providers(&template_settings, &inputs)?
+        }
         false => index_mode_provider(&template_settings)?,
     });
     // the aliases are resolved and validated on an index without mappings

@@ -121,6 +121,11 @@ fn kind(key: &str) -> Option<Kind> {
         crate::settings::INDEX_SEARCH_IDLE_AFTER => Some(Kind::Dynamic),
         // IndexMetadata.INDEX_PRIORITY_SETTING: Dynamic
         crate::settings::INDEX_PRIORITY => Some(Kind::Dynamic),
+        // DataStreamsPlugin.LOOK_AHEAD_TIME, LOOK_BACK_TIME and
+        // MapperService.INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES_SETTING: Dynamic
+        crate::time_series_provider::INDEX_LOOK_AHEAD_TIME
+        | crate::time_series_provider::INDEX_LOOK_BACK_TIME
+        | crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES => Some(Kind::Dynamic),
         // IndexSettings.DEFAULT_PIPELINE, FINAL_PIPELINE: Dynamic
         crate::ingest::DEFAULT_PIPELINE_SETTING | crate::ingest::FINAL_PIPELINE_SETTING => Some(Kind::Dynamic),
         k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => Some(Kind::Static),
@@ -202,6 +207,10 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         crate::settings::INDEX_REQUESTS_CACHE_ENABLE => parse_bool_setting(&text).map(|_| ()),
         crate::settings::INDEX_SEARCH_IDLE_AFTER => crate::settings::parse_search_idle_after(&text).map(|_| ()),
         crate::settings::INDEX_PRIORITY => crate::settings::parse_index_priority(&text).map(|_| ()),
+        crate::time_series_provider::INDEX_LOOK_AHEAD_TIME => crate::time_series_provider::parse_look_time(key, &text)
+            .and_then(|_| crate::time_series_provider::validate_look_ahead_update(&text)),
+        crate::time_series_provider::INDEX_LOOK_BACK_TIME => crate::time_series_provider::parse_look_time(key, &text).map(|_| ()),
+        crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES => parse_bool_setting(&text).map(|_| ()),
         crate::ingest::DEFAULT_PIPELINE_SETTING | crate::ingest::FINAL_PIPELINE_SETTING => Ok(()),
         k if BLOCK_SETTINGS.contains(&k) => parse_bool_setting(&text).map(|_| ()),
         k if crate::settings::METADATA_SETTINGS.contains(&k) => crate::settings::parse_metadata_setting(k, &text),
@@ -449,6 +458,9 @@ impl IndicesService {
                             || k == crate::settings::INDEX_REQUESTS_CACHE_ENABLE
                             || k == crate::settings::INDEX_SEARCH_IDLE_AFTER
                             || k == crate::settings::INDEX_PRIORITY
+                            || k == crate::time_series_provider::INDEX_LOOK_AHEAD_TIME
+                            || k == crate::time_series_provider::INDEX_LOOK_BACK_TIME
+                            || k == crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES
                             || k == crate::ingest::DEFAULT_PIPELINE_SETTING
                             || k == crate::ingest::FINAL_PIPELINE_SETTING
                             || crate::settings::is_search_limit(k)

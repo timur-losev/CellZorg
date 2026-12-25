@@ -7,7 +7,11 @@
 //   modules/data-streams/src/main/java/org/elasticsearch/datastreams/action/TransportCreateDataStreamAction.java
 //   modules/data-streams/src/main/java/org/elasticsearch/datastreams/rest/RestGetDataStreamsAction.java
 //   modules/data-streams/src/main/java/org/elasticsearch/datastreams/action/TransportGetDataStreamsAction.java
-//     (innerOperation, collectIndexSettingsValues, getDataStreams)
+//     (innerOperation: the temporal ranges; collectIndexSettingsValues, getDataStreams)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStream.java
+//     (isMinimumLifecycleApplicable, getEffectiveDataLifecycle)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStreamLifecycleSettings.java
+//     (minimumLifecycleEnabled)
 //   modules/data-streams/src/main/java/org/elasticsearch/datastreams/rest/RestDeleteDataStreamAction.java
 //   modules/data-streams/src/main/java/org/elasticsearch/datastreams/action/TransportDeleteDataStreamAction.java
 //     (removeDataStream)
@@ -38,8 +42,8 @@
 // The failure store shows as its options say, with the failures lifecycle
 // and the default failures retention. Refused explicitly: verbose (the
 // maximum timestamp comes from the data streams stats API), data streams
-// in the time_series mode (their temporal ranges), data streams with auto
-// sharding events.
+// with auto sharding events. A time_series data stream shows its temporal
+// ranges.
 // Deleting them: DELETE /_data_stream/{name}, the data streams removed with
 // their indices in one cluster state update.
 
@@ -204,6 +208,41 @@ fn lifecycle_xcontent(stored: &Map<String, Value>, include_defaults: bool, failu
     Ok(format!("{{{}}}", fields.join(",")))
 }
 
+/// TransportGetDataStreamsAction.innerOperation's temporal ranges of a
+/// time_series data stream: the ranges of its time_series backing indices,
+/// sorted by start then end, adjacent ones merged (a range overlapping the
+/// one before is left out).
+fn temporal_ranges(project: &Project, backing: &[(String, String)]) -> Vec<(i64, i64)> {
+    let mut sorted: Vec<(i64, i64)> = backing
+        .iter()
+        .filter_map(|(index, _)| {
+            let meta = project.indices.get(index)?;
+            let text = |key: &str| meta.settings.get(key).map(es_index::templates::setting_value_text);
+            if !text("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
+                return None;
+            }
+            let bound = |key: &str| es_index::time_series::date_setting(key, &|k| text(k)).ok();
+            Some((bound(es_index::time_series::INDEX_TIME_SERIES_START_TIME)?, bound(es_index::time_series::INDEX_TIME_SERIES_END_TIME)?))
+        })
+        .collect();
+    sorted.sort();
+    let mut merged: Vec<(i64, i64)> = Vec::new();
+    let mut current: Option<(i64, i64)> = None;
+    for (start, end) in sorted {
+        current = match current {
+            None => Some((start, end)),
+            Some((s, e)) if e == start => Some((s, end)),
+            Some(range) if range.1 < start => {
+                merged.push(range);
+                Some((start, end))
+            }
+            keep => keep,
+        };
+    }
+    merged.extend(current);
+    merged
+}
+
 /// GetDataStreamAction.Response.DataStreamInfo.toXContent of one data
 /// stream, with what TransportGetDataStreamsAction.innerOperation finds for
 /// it.
@@ -222,13 +261,15 @@ fn data_stream_info(
         }
     }
     let ds_index_mode = ds.get("index_mode").and_then(Value::as_str);
-    if ds_index_mode == Some("time_series") {
-        return Err(EsException::not_supported(format!(
-            "getting data stream [{name}] in the [time_series] index mode is not supported yet"
-        )));
-    }
     let lifecycle = ds.get("lifecycle").and_then(Value::as_object);
-    let lifecycle_enabled = lifecycle.is_some_and(|l| l.get("enabled").and_then(Value::as_bool).unwrap_or(true));
+    // DataStream.isMinimumLifecycleApplicable: a time_series data stream
+    // without a lifecycle of its own takes the default lifecycle when
+    // DataStreamLifecycleSettings.minimumLifecycleEnabled holds, which it
+    // does by default where ILM registers data_streams.lifecycle.minimum
+    // .enabled (the default distribution; the cluster setting is not taken
+    // here)
+    let minimum_lifecycle = lifecycle.is_none() && ds_index_mode == Some("time_series");
+    let lifecycle_enabled = minimum_lifecycle || lifecycle.is_some_and(|l| l.get("enabled").and_then(Value::as_bool).unwrap_or(true));
     // the template, and the index mode and prefer_ilm its settings give
     let template = indices.data_stream_template(name)?;
     let (template_mode, template_prefer_ilm) = match &template {
@@ -300,6 +341,8 @@ fn data_stream_info(
     }
     if let Some(l) = lifecycle {
         fields.push(format!(r#""lifecycle":{}"#, lifecycle_xcontent(l, include_defaults, false)?));
+    } else if minimum_lifecycle {
+        fields.push(r#""minimum_lifecycle_enabled":true"#.to_string());
     }
     // getNextGenerationManagedBy: the template's index mode decides lookup
     let next = if template_mode != "lookup" && lifecycle_enabled { MANAGED_BY_LIFECYCLE } else { MANAGED_BY_UNMANAGED };
@@ -312,6 +355,16 @@ fn data_stream_info(
     fields.push(format!(r#""replicated":{}"#, flag("replicated")));
     fields.push(format!(r#""rollover_on_write":{}"#, flag("rollover_on_write")));
     fields.push(format!(r#""index_mode":{}"#, string(&template_mode)));
+    if ds_index_mode == Some("time_series") {
+        let ranges: Vec<String> = temporal_ranges(project, &backing)
+            .into_iter()
+            .map(|(start, end)| {
+                let f = es_index::time_series_provider::format_bound;
+                format!(r#"{{"start":{},"end":{}}}"#, string(&f(start)), string(&f(end)))
+            })
+            .collect();
+        fields.push(format!(r#""time_series":{{"temporal_ranges":[{}]}}"#, ranges.join(",")));
+    }
     fields.push(format!(r#""settings":{}"#, json_value(ds.get("settings").unwrap_or(&Value::Object(Map::new())))));
     fields.push(format!(r#""mappings":{}"#, json_value(&stored_mappings(ds))));
     // the failure store: enabled as its options say, else as the cluster
