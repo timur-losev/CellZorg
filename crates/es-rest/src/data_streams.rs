@@ -22,6 +22,8 @@
 //     (getDataStreamNames, updateIndicesOptions)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/DataStream.java
 //     (lifecycleManagedBy, getFailuresLifecycle, isInternal)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStreamLifecycleSettings.java
+//     (FAILURES_DEFAULT_RETENTION)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/DataStreamLifecycle.java
 //     (toXContent with the effective retention, getEffectiveDataRetentionWithSource)
 //
@@ -33,9 +35,11 @@
 // properties. This node has no global retention, no minimum lifecycle and
 // no failure store enabled by cluster setting (their settings are not
 // supported here), and no ILM: no index or template holds an ILM policy.
-// Refused explicitly: verbose (the maximum timestamp comes from the data
-// streams stats API), data streams in the time_series mode (their
-// temporal ranges), data streams with options or auto sharding events.
+// The failure store shows as its options say, with the failures lifecycle
+// and the default failures retention. Refused explicitly: verbose (the
+// maximum timestamp comes from the data streams stats API), data streams
+// in the time_series mode (their temporal ranges), data streams with auto
+// sharding events.
 // Deleting them: DELETE /_data_stream/{name}, the data streams removed with
 // their indices in one cluster state update.
 
@@ -70,7 +74,7 @@ const GET_OPTIONS: IndicesOptions = IndicesOptions {
 /// DeleteDataStreamAction.Request's indices options: as the get request's,
 /// hidden ones excluded, with neither aliases to several indices nor
 /// selectors.
-const DELETE_OPTIONS: IndicesOptions = IndicesOptions {
+pub(crate) const DELETE_OPTIONS: IndicesOptions = IndicesOptions {
     allow_alias_to_multiple_indices: false,
     allow_selectors: false,
     ..GET_OPTIONS
@@ -83,7 +87,7 @@ const MANAGED_BY_UNMANAGED: &str = "Unmanaged";
 /// DataStreamsActionUtil.getDataStreamNames: the options matching open
 /// data streams whatever expand_wildcards says, then the data stream names
 /// the expressions resolve to.
-fn data_stream_names(project: &Project, mut options: IndicesOptions, names: &[String]) -> Result<Vec<String>, EsException> {
+pub(crate) fn data_stream_names(project: &Project, mut options: IndicesOptions, names: &[String]) -> Result<Vec<String>, EsException> {
     options.match_open = true;
     crate::resolver::data_stream_names(project, options, names)
 }
@@ -156,11 +160,19 @@ fn stored_indices(ds: &Value, field: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// DataStreamLifecycleSettings.FAILURES_DEFAULT_RETENTION: the default
+/// retention of the failures global retention (its setting is not
+/// supported here, and no maximum retention is configured)
+const FAILURES_DEFAULT_RETENTION_DAYS: i64 = 30;
+
 /// DataStreamLifecycle.toXContent with the effective retention parameter
-/// (no global retention here: the configured retention of an enabled
-/// lifecycle, from the data stream configuration) and, with
-/// include_defaults, the default rollover evaluated for that retention.
-fn lifecycle_xcontent(stored: &Map<String, Value>, include_defaults: bool) -> Result<String, EsException> {
+/// (getEffectiveDataRetentionWithSource: no global retention for data
+/// here, so the configured retention of an enabled lifecycle, from the
+/// data stream configuration; a failures lifecycle of a data stream that is
+/// not internal without a retention of its own takes the default failures
+/// retention) and, with include_defaults, the default rollover evaluated
+/// for that retention.
+fn lifecycle_xcontent(stored: &Map<String, Value>, include_defaults: bool, failures_global: bool) -> Result<String, EsException> {
     let enabled = stored.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     let retention = stored.get("data_retention").and_then(Value::as_str);
     let mut fields = vec![format!(r#""enabled":{enabled}"#)];
@@ -168,13 +180,18 @@ fn lifecycle_xcontent(stored: &Map<String, Value>, include_defaults: bool) -> Re
         fields.push(format!(r#""data_retention":{}"#, string(r)));
     }
     let effective = match (enabled, retention) {
-        (true, Some(r)) => Some(es_index::rollover::TimeValue::parse(r, "data_retention")?),
+        (true, Some(r)) => Some((es_index::rollover::TimeValue::parse(r, "data_retention")?, "data_stream_configuration")),
+        (true, None) if failures_global => Some((
+            es_index::rollover::TimeValue { duration: FAILURES_DEFAULT_RETENTION_DAYS, nanos_per_unit: 86_400_000_000_000 },
+            "default_failures_retention",
+        )),
         _ => None,
     };
-    if let Some(e) = &effective {
+    if let Some((e, source)) = &effective {
         fields.push(format!(r#""effective_retention":{}"#, string(&e.string_rep())));
-        fields.push(r#""retention_determined_by":"data_stream_configuration""#.to_string());
+        fields.push(format!(r#""retention_determined_by":{}"#, string(source)));
     }
+    let effective = effective.map(|(e, _)| e);
     for key in ["downsampling", "downsampling_method", "frozen_after"] {
         if let Some(v) = stored.get(key) {
             fields.push(format!("{}:{}", string(key), json_value(v)));
@@ -197,7 +214,7 @@ fn data_stream_info(
     ds: &Value,
     include_defaults: bool,
 ) -> Result<String, EsException> {
-    for unmodelled in ["options", "auto_sharding", "failure_auto_sharding"] {
+    for unmodelled in ["auto_sharding", "failure_auto_sharding"] {
         if ds.get(unmodelled).is_some() {
             return Err(EsException::not_supported(format!(
                 "getting data stream [{name}], which has [{unmodelled}], is not supported yet"
@@ -282,7 +299,7 @@ fn data_stream_info(
         fields.push(format!(r#""template":{}"#, string(t)));
     }
     if let Some(l) = lifecycle {
-        fields.push(format!(r#""lifecycle":{}"#, lifecycle_xcontent(l, include_defaults)?));
+        fields.push(format!(r#""lifecycle":{}"#, lifecycle_xcontent(l, include_defaults, false)?));
     }
     // getNextGenerationManagedBy: the template's index mode decides lookup
     let next = if template_mode != "lookup" && lifecycle_enabled { MANAGED_BY_LIFECYCLE } else { MANAGED_BY_UNMANAGED };
@@ -297,17 +314,30 @@ fn data_stream_info(
     fields.push(format!(r#""index_mode":{}"#, string(&template_mode)));
     fields.push(format!(r#""settings":{}"#, json_value(ds.get("settings").unwrap_or(&Value::Object(Map::new())))));
     fields.push(format!(r#""mappings":{}"#, json_value(&stored_mappings(ds))));
-    // the failure store: not enabled by options (none here) nor by cluster
-    // setting; its lifecycle the default one once it has indices
+    // the failure store: enabled as its options say (the cluster setting
+    // that enables it by name is not supported here); its lifecycle the
+    // configured one, else the default one when it is enabled or has
+    // indices (getFailuresLifecycle)
+    let options = crate::data_stream_options::data_stream_failure_store(ds);
+    let enabled = es_index::data_stream_options::failure_store_effectively_enabled(options.as_ref());
     let mut failure_store = vec![
-        r#""enabled":false"#.to_string(),
+        format!(r#""enabled":{enabled}"#),
         format!(r#""rollover_on_write":{}"#, ds.get("failure_rollover_on_write").and_then(Value::as_bool).unwrap_or(failures.is_empty())),
         format!(r#""indices":{}"#, index_entries(&failures, true)),
     ];
-    if !failures.is_empty() {
-        let mut l = Map::new();
-        l.insert("enabled".into(), Value::Bool(true));
-        failure_store.push(format!(r#""lifecycle":{}"#, lifecycle_xcontent(&l, include_defaults)?));
+    let failures_lifecycle = match options.as_ref().and_then(|f| f.lifecycle.as_ref()) {
+        Some(l) => l.to_json(false, false).as_object().cloned(),
+        None if enabled || !failures.is_empty() => {
+            let mut l = Map::new();
+            l.insert("enabled".into(), Value::Bool(true));
+            Some(l)
+        }
+        None => None,
+    };
+    if let Some(l) = failures_lifecycle {
+        // DataStream.isInternal: a system or dot-prefixed data stream
+        let internal = flag("system") || name.starts_with('.');
+        failure_store.push(format!(r#""lifecycle":{}"#, lifecycle_xcontent(&l, include_defaults, !internal)?));
     }
     fields.push(format!(r#""failure_store":{{{}}}"#, failure_store.join(",")));
     Ok(format!("{{{}}}", fields.join(",")))

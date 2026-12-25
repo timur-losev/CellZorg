@@ -427,6 +427,7 @@ const SERVED_APIS: &[&str] = &[
     "ingest.put_pipeline", "ingest.get_pipeline", "ingest.delete_pipeline", "simulate.ingest",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.create_data_stream", "indices.get_data_stream", "indices.delete_data_stream",
+    "indices.get_data_stream_options", "indices.put_data_stream_options", "indices.delete_data_stream_options",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
     "nodes.info", "nodes.stats", "cluster.stats", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
@@ -952,6 +953,20 @@ impl Node {
             ("DELETE", ["_data_stream", name]) if route.api == "indices.delete_data_stream" => {
                 bind(r, &[("name", name)]);
                 ("indices.delete_data_stream", Box::new(|r| crate::data_streams::delete_data_streams(self, r)))
+            }
+            // RestGetDataStreamOptionsAction, RestPutDataStreamOptionsAction,
+            // RestDeleteDataStreamOptionsAction
+            ("GET", ["_data_stream", name, "_options"]) if route.api == "indices.get_data_stream_options" => {
+                bind(r, &[("name", name)]);
+                ("indices.get_data_stream_options", Box::new(|r| crate::data_stream_options::get_data_stream_options(self, r)))
+            }
+            ("PUT", ["_data_stream", name, "_options"]) if route.api == "indices.put_data_stream_options" => {
+                bind(r, &[("name", name)]);
+                ("indices.put_data_stream_options", Box::new(|r| crate::data_stream_options::put_data_stream_options(self, r)))
+            }
+            ("DELETE", ["_data_stream", name, "_options"]) if route.api == "indices.delete_data_stream_options" => {
+                bind(r, &[("name", name)]);
+                ("indices.delete_data_stream_options", Box::new(|r| crate::data_stream_options::delete_data_stream_options(self, r)))
             }
             // RestNodesHotThreadsAction
             ("GET", ["_nodes", "hot_threads"]) if route.api == "nodes.hot_threads" => {

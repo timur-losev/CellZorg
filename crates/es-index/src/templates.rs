@@ -44,7 +44,8 @@ use crate::errors::EsException;
 use crate::gateway::GatewayState;
 use crate::shard::now_millis;
 use crate::index_templates::{check_global_users_hidden, component_users};
-use crate::lifecycle_template::LifecycleTemplate;
+use crate::data_stream_options::OptionsTemplate;
+use crate::lifecycle_template::{LifecycleTemplate, Resettable};
 use crate::indices::{mapping_exception, FilterValidator, IndicesService, INVALID_FILENAME_CHARS};
 use crate::settings::{
     parse_int_setting, validate_create_settings, SettingRaw, INDEX_NUMBER_OF_REPLICAS, INDEX_NUMBER_OF_SHARDS, MAX_NUMBER_OF_SHARDS,
@@ -74,6 +75,8 @@ pub struct Template {
     /// HashMap<String, AliasMetadata>, in iteration order
     pub aliases: Option<Vec<(String, AliasMetadata)>>,
     pub lifecycle: Option<LifecycleTemplate>,
+    /// ResettableValue<DataStreamOptions.Template>
+    pub data_stream_options: Resettable<OptionsTemplate>,
 }
 
 impl Template {
@@ -87,6 +90,7 @@ impl Template {
                 _ => false,
             }
             && self.lifecycle == other.lifecycle
+            && self.data_stream_options == other.data_stream_options
     }
 
     /// The mappings as Template.toXContent prints them outside the
@@ -126,6 +130,9 @@ impl Template {
         if let Some(l) = &self.lifecycle {
             g.field_name("lifecycle").json(&l.to_json(true, false));
         }
+        if let Some(o) = OptionsTemplate::member_json(&self.data_stream_options, true) {
+            g.field_name("data_stream_options").json(&o);
+        }
         g.end_object();
     }
 
@@ -161,6 +168,10 @@ impl Template {
                 }
                 "lifecycle" => {
                     t.lifecycle = Some(LifecycleTemplate::from_json(&x.to_json()).ok_or_else(|| Unmodelled("lifecycle".into()))?)
+                }
+                "data_stream_options" => {
+                    t.data_stream_options =
+                        OptionsTemplate::member_from_json(&x.to_json()).ok_or_else(|| Unmodelled("data_stream_options".into()))?
                 }
                 other => return Err(Unmodelled(other.to_string())),
             }
@@ -826,6 +837,7 @@ mod tests {
                 aliases: Some(vec![("a1".into(), AliasMetadata { filter: Some(br#"{"term":{"x":1}}"#.to_vec()), ..Default::default() })]),
                 mappings_compressed: None,
                 lifecycle: None,
+                data_stream_options: Resettable::Reset,
             },
             version: Some(3),
             meta: Some(serde_json::json!({"b": 1, "a": {"z": [1, 2]}})),
@@ -848,9 +860,13 @@ mod tests {
             f.push(("lifecycle".into(), SmileValue::Object(vec![("enabled".into(), SmileValue::Bool(true))])));
         }
         assert!(ComponentTemplate::from_gateway(&with_lifecycle).unwrap().template.lifecycle.is_some());
+        // the explicit null of the options is stored and read back
+        assert_eq!(stored.get("template").and_then(|t| t.get("data_stream_options")), Some(&SmileValue::Null));
+        // a failure store with no value is not one the parser reads
         let mut with_options = stored.clone();
         if let SmileValue::Object(f) = with_options.get_mut("template").unwrap() {
-            f.push(("data_stream_options".into(), SmileValue::Object(vec![])));
+            f.retain(|(k, _)| k != "data_stream_options");
+            f.push(("data_stream_options".into(), SmileValue::Object(vec![("failure_store".into(), SmileValue::Object(vec![]))])));
         }
         assert_eq!(ComponentTemplate::from_gateway(&with_options), Err(Unmodelled("data_stream_options".into())));
     }

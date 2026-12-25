@@ -366,7 +366,9 @@ fn parse_template(c: &mut Cursor) -> Result<Template, EsException> {
                     t.lifecycle = Some(l);
                 }
                 "data_stream_options" => {
-                    return Err(EsException::not_supported("[data_stream_options] in templates is not supported yet"))
+                    let o = crate::data_stream_options::parse_options_template(c)?;
+                    repeat_check(&seen, field)?;
+                    t.data_stream_options = o;
                 }
                 _ => unreachable!("declared fields only"),
             }
@@ -581,6 +583,7 @@ pub fn put_component_template(node: &Node, req: &RestRequest) -> Result<Response
     if template.modified_date_millis.is_some() {
         errors.push("Provided a template property which is managed by the system: modified_date_millis".into());
     }
+    crate::data_stream_options::validate_template_options(&template.template.data_stream_options, &mut errors);
     if !errors.is_empty() {
         return Err(EsException::validation(&errors));
     }
@@ -619,6 +622,9 @@ pub fn put_index_template(node: &Node, req: &RestRequest) -> Result<Response, Es
     }
     if template.priority.is_some_and(|p| p < 0) {
         errors.push("index template priority must be >= 0".into());
+    }
+    if let Some(t) = &template.template {
+        crate::data_stream_options::validate_template_options(&t.data_stream_options, &mut errors);
     }
     if !errors.is_empty() {
         return Err(EsException::validation(&errors));
@@ -890,7 +896,8 @@ pub(crate) fn component_template_xcontent(t: &ComponentTemplate, flat: bool, hum
 
 /// Template.toXContent (API context): mappings reduced, printed when not
 /// empty; aliases with their filters as maps; the lifecycle with its
-/// explicit nulls, and with `rollover` the default rollover configuration.
+/// explicit nulls, and with `rollover` the default rollover configuration;
+/// the data stream options with their explicit nulls.
 pub fn template_xcontent(t: &Template, flat: bool, rollover: bool) -> String {
     let mut fields = Vec::new();
     if let Some(s) = &t.settings {
@@ -905,6 +912,9 @@ pub fn template_xcontent(t: &Template, flat: bool, rollover: bool) -> String {
     }
     if let Some(l) = &t.lifecycle {
         fields.push(format!(r#""lifecycle":{}"#, json_value(&l.to_json(true, rollover))));
+    }
+    if let Some(o) = es_index::data_stream_options::OptionsTemplate::member_json(&t.data_stream_options, true) {
+        fields.push(format!(r#""data_stream_options":{}"#, json_value(&o)));
     }
     format!("{{{}}}", fields.join(","))
 }

@@ -78,6 +78,9 @@ pub struct ResolvedTemplate {
     pub overlapping: Vec<(String, Vec<String>)>,
     /// the composed lifecycle of the matching template (resolveLifecycle)
     pub lifecycle: Option<crate::lifecycle_template::LifecycleTemplate>,
+    /// the composed data stream options of the matching template
+    /// (resolveDataStreamOptions, then buildTemplate)
+    pub data_stream_options: Option<crate::data_stream_options::OptionsTemplate>,
 }
 
 impl IndicesService {
@@ -317,7 +320,8 @@ fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: 
     let mut settings = additional;
     settings.extend(template_settings);
     let lifecycle = crate::index_templates::resolve_lifecycle(template, templates);
-    Ok(ResolvedTemplate { settings, mapping, aliases, overlapping: Vec::new(), lifecycle })
+    let data_stream_options = crate::index_templates::resolve_data_stream_options(template, templates).map(|b| b.build_template());
+    Ok(ResolvedTemplate { settings, mapping, aliases, overlapping: Vec::new(), lifecycle, data_stream_options })
 }
 
 /// DataTier.DefaultHotAllocationSettingProvider: a null marker when the

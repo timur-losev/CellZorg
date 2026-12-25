@@ -61,6 +61,9 @@ fn validate_index_template(body: &SimulateBody, errors: &mut Vec<String>) {
     if t.priority.is_some_and(|p| p < 0) {
         errors.push("index template priority must be >= 0".into());
     }
+    if let Some(x) = &t.template {
+        crate::data_stream_options::validate_template_options(&x.data_stream_options, errors);
+    }
 }
 
 /// The body's template with settings and mappings normalized, as
@@ -141,6 +144,10 @@ fn response_xcontent(resolved: Option<&ResolvedTemplate>, include_defaults: bool
     // the composed lifecycle with its reset values hidden
     if let Some(l) = &r.lifecycle {
         template.push(format!(r#""lifecycle":{}"#, json_value(&l.to_json(false, include_defaults))));
+    }
+    // the composed data stream options (a template without reset values)
+    if let Some(o) = &r.data_stream_options {
+        template.push(format!(r#""data_stream_options":{}"#, json_value(&o.to_json(true))));
     }
     let overlapping: Vec<String> = r
         .overlapping

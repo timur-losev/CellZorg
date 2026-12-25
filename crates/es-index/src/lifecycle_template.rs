@@ -190,6 +190,12 @@ pub struct LifecycleTemplate {
 /// DOWNSAMPLING_METHOD_WITHOUT_ROUNDS_ERROR
 const DOWNSAMPLING_METHOD_WITHOUT_ROUNDS_ERROR: &str =
     "Downsampling method can only be set when there is at least one downsampling round.";
+/// DOWNSAMPLING_NOT_SUPPORTED_ERROR_MESSAGE
+pub const FAILURES_DOWNSAMPLING_NOT_SUPPORTED: &str =
+    "Failure store lifecycle does not support downsampling, please remove the downsampling configuration.";
+/// FROZEN_AFTER_NOT_SUPPORTED_ON_FAILURES_ERROR_MESSAGE
+pub const FAILURES_FROZEN_AFTER_NOT_SUPPORTED: &str =
+    "Failure store lifecycle does not support freezing, please remove the frozen_after configuration.";
 
 impl LifecycleTemplate {
     /// The record's constructor checks.
@@ -206,6 +212,22 @@ impl LifecycleTemplate {
             return Err(EsException::illegal_argument(DOWNSAMPLING_METHOD_WITHOUT_ROUNDS_ERROR));
         }
         Ok(LifecycleTemplate { enabled, data_retention, downsampling, downsampling_method, frozen_after })
+    }
+
+    /// The constructor checks of a lifecycle of the failures type (the
+    /// failure store's): no downsampling rounds, before the checks every
+    /// lifecycle takes.
+    pub fn new_failures(
+        enabled: bool,
+        data_retention: Resettable<TimeValue>,
+        downsampling: Resettable<Vec<DownsamplingRound>>,
+        downsampling_method: Resettable<SamplingMethod>,
+        frozen_after: Resettable<TimeValue>,
+    ) -> Result<LifecycleTemplate, EsException> {
+        if downsampling.get().is_some() {
+            return Err(EsException::illegal_argument(FAILURES_DOWNSAMPLING_NOT_SUPPORTED));
+        }
+        LifecycleTemplate::new(enabled, data_retention, downsampling, downsampling_method, frozen_after)
     }
 
     /// Template.toXContent: `display_reset` false hides the explicit nulls

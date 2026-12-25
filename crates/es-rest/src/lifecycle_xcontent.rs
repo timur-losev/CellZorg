@@ -3,7 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
-//   cluster/metadata/DataStreamLifecycle.java (Template.PARSER, DownsamplingRound.PARSER),
+//   cluster/metadata/DataStreamLifecycle.java (PARSER, its constructor's checks, Template.PARSER,
+//     failuresLifecycleTemplatefromXContent, failureLifecycleFromXContent, DownsamplingRound.PARSER),
 //   action/downsample/DownsampleConfig.java (SamplingMethod.fromString)
 // and libs/x-content/src/main/java/org/elasticsearch/xcontent/ (ConstructingObjectParser: optional
 // and required constructor arguments, the target built once all of them have arrived, else when
@@ -11,7 +12,9 @@
 // ObjectParser.parseValue, parseSub, assertSupports; AbstractObjectParser.parseArray).
 //
 // The `lifecycle` of a template's body, read token by token as
-// DataStreamLifecycle.Template.PARSER reads it.
+// DataStreamLifecycle.Template.PARSER reads it; the failure store's
+// lifecycle, of a template or of the data stream options API, as the
+// parsers of the failures type read it.
 
 use es_index::errors::EsException;
 use es_index::lifecycle_template::{DownsamplingRound, LifecycleTemplate, Resettable, SamplingMethod};
@@ -24,11 +27,34 @@ const FIELDS: [&str; 5] = ["enabled", "data_retention", "downsampling", "downsam
 /// DownsamplingRound.PARSER's fields, in declaration order
 const ROUND_FIELDS: [&str; 2] = ["after", "fixed_interval"];
 
+/// Which of DataStreamLifecycle's parsers reads the object, and for which
+/// lifecycle type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LifecycleParser {
+    /// Template.PARSER for the data type
+    DataTemplate,
+    /// Template.failuresLifecycleTemplatefromXContent
+    FailuresTemplate,
+    /// PARSER for the failures type (failureLifecycleFromXContent)
+    Failures,
+}
+
+impl LifecycleParser {
+    fn name(self) -> &'static str {
+        match self {
+            LifecycleParser::Failures => "lifecycle",
+            _ => "lifecycle_template",
+        }
+    }
+}
+
 /// ObjectParser.ValueType of each field: BOOLEAN, STRING_OR_NULL,
-/// OBJECT_ARRAY_OR_NULL, STRING
-fn supports(field: &str, kind: Option<Kind>) -> bool {
+/// OBJECT_ARRAY_OR_NULL, STRING (downsampling_method STRING_OR_NULL in a
+/// template)
+fn supports(field: &str, kind: Option<Kind>, parser: LifecycleParser) -> bool {
     match field {
         "enabled" => matches!(kind, Some(Kind::Boolean | Kind::String)),
+        "downsampling_method" if parser == LifecycleParser::Failures => kind == Some(Kind::String),
         "data_retention" | "downsampling_method" | "frozen_after" => matches!(kind, Some(Kind::String | Kind::Null)),
         "downsampling" => matches!(kind, Some(Kind::StartObject | Kind::StartArray | Kind::Null)),
         "after" | "fixed_interval" => kind == Some(Kind::String),
@@ -59,8 +85,15 @@ fn time_or_reset(c: &Cursor, name: &str) -> Result<Resettable<TimeValue>, EsExce
 /// DataStreamLifecycle.Template.PARSER (the data lifecycle), the parser
 /// on the field's START_OBJECT.
 pub(crate) fn parse_lifecycle(c: &mut Cursor) -> Result<LifecycleTemplate, EsException> {
-    const P: &str = "lifecycle_template";
-    expect_start_object(c, P)?;
+    parse_lifecycle_with(c, LifecycleParser::DataTemplate)
+}
+
+/// One of DataStreamLifecycle's parsers on the field's START_OBJECT. The
+/// lifecycle parser (not a template's) reads an explicit null as no value
+/// and gives a lifecycle without reset values.
+pub(crate) fn parse_lifecycle_with(c: &mut Cursor, parser: LifecycleParser) -> Result<LifecycleTemplate, EsException> {
+    let p = parser.name();
+    expect_start_object(c, p)?;
     let mut enabled = None;
     let mut data_retention = Resettable::Undefined;
     let mut downsampling = Resettable::Undefined;
@@ -71,10 +104,10 @@ pub(crate) fn parse_lifecycle(c: &mut Cursor) -> Result<LifecycleTemplate, EsExc
     while let Some((name, name_loc)) = c.next_field_name() {
         let kind = c.next().map(|t| t.kind);
         let Some(field) = FIELDS.iter().copied().find(|f| *f == name) else {
-            return Err(xcp(name_loc, unknown_field(P, &name, &FIELDS)));
+            return Err(xcp(name_loc, unknown_field(p, &name, &FIELDS)));
         };
-        if !supports(field, kind) {
-            return Err(type_error(c, P, &name, kind));
+        if !supports(field, kind, parser) {
+            return Err(type_error(c, p, &name, kind));
         }
         let parsed = (|| -> Result<(), EsException> {
             match field {
@@ -112,7 +145,7 @@ pub(crate) fn parse_lifecycle(c: &mut Cursor) -> Result<LifecycleTemplate, EsExc
             // constructorArg: the target is built once every argument
             // has arrived
             if seen.len() + 1 == FIELDS.len() {
-                let t = build(enabled, &data_retention, &downsampling, &downsampling_method, &frozen_after)?;
+                let t = build(parser, enabled, &data_retention, &downsampling, &downsampling_method, &frozen_after)?;
                 built = Some(t);
             }
             Ok(())
@@ -121,7 +154,7 @@ pub(crate) fn parse_lifecycle(c: &mut Cursor) -> Result<LifecycleTemplate, EsExc
             if e.error_type == "feature_not_supported" {
                 return Err(e);
             }
-            return Err(xcp(c.loc(), format!("[{P}] failed to parse field [{name}]")).with_cause(e));
+            return Err(xcp(c.loc(), format!("[{p}] failed to parse field [{name}]")).with_cause(e));
         }
         seen.push(field);
     }
@@ -129,26 +162,60 @@ pub(crate) fn parse_lifecycle(c: &mut Cursor) -> Result<LifecycleTemplate, EsExc
         return Ok(t);
     }
     // finish: built when the object ends (no argument is required)
-    build(enabled, &data_retention, &downsampling, &downsampling_method, &frozen_after)
+    build(parser, enabled, &data_retention, &downsampling, &downsampling_method, &frozen_after)
 }
 
-/// buildTarget of DataStreamLifecycle.Template.PARSER
+/// buildTarget of the parser: the Template record's constructor, or the
+/// DataStreamLifecycle constructor (explicit nulls as no value, and a
+/// positive frozen_after).
 fn build(
+    parser: LifecycleParser,
     enabled: Option<bool>,
     data_retention: &Resettable<TimeValue>,
     downsampling: &Resettable<Vec<DownsamplingRound>>,
     downsampling_method: &Resettable<SamplingMethod>,
     frozen_after: &Resettable<TimeValue>,
 ) -> Result<LifecycleTemplate, EsException> {
-    LifecycleTemplate::new(
-        enabled.unwrap_or(true),
-        data_retention.clone(),
-        downsampling.clone(),
-        downsampling_method.clone(),
-        frozen_after.clone(),
-    )
-    .map_err(|e| {
-        EsException::java("x_content_parse_exception", "Failed to build [lifecycle_template] after last required field arrived").with_cause(e)
+    let no_reset = |v: &Resettable<TimeValue>| match v {
+        Resettable::Reset => Resettable::Undefined,
+        other => other.clone(),
+    };
+    let built = match parser {
+        LifecycleParser::DataTemplate => LifecycleTemplate::new(
+            enabled.unwrap_or(true),
+            data_retention.clone(),
+            downsampling.clone(),
+            downsampling_method.clone(),
+            frozen_after.clone(),
+        ),
+        LifecycleParser::FailuresTemplate => LifecycleTemplate::new_failures(
+            enabled.unwrap_or(true),
+            data_retention.clone(),
+            downsampling.clone(),
+            downsampling_method.clone(),
+            frozen_after.clone(),
+        ),
+        LifecycleParser::Failures => {
+            let rounds = match downsampling {
+                Resettable::Reset => Resettable::Undefined,
+                other => other.clone(),
+            };
+            LifecycleTemplate::new_failures(
+                enabled.unwrap_or(true),
+                no_reset(data_retention),
+                rounds,
+                downsampling_method.clone(),
+                no_reset(frozen_after),
+            )
+            .and_then(|l| match l.frozen_after.get() {
+                Some(f) if f.duration <= 0 => Err(EsException::illegal_argument("frozen_after must be a positive time value")),
+                _ => Ok(l),
+            })
+        }
+    };
+    built.map_err(|e| {
+        EsException::java("x_content_parse_exception", format!("Failed to build [{}] after last required field arrived", parser.name()))
+            .with_cause(e)
     })
 }
 
@@ -181,7 +248,7 @@ fn parse_round(c: &mut Cursor) -> Result<DownsamplingRound, EsException> {
         let Some(field) = ROUND_FIELDS.iter().copied().find(|f| *f == name) else {
             return Err(xcp(name_loc, unknown_field(P, &name, &ROUND_FIELDS)));
         };
-        if !supports(field, kind) {
+        if !supports(field, kind, LifecycleParser::DataTemplate) {
             return Err(type_error(c, P, &name, kind));
         }
         let parsed = (|| -> Result<(), EsException> {

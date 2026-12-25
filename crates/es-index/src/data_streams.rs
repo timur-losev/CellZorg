@@ -4,7 +4,8 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   cluster/metadata/MetadataCreateDataStreamService.java (createDataStream,
-//     createBackingIndex, lookupTemplateForDataStream, resolveDataStreamLifecycle)
+//     createBackingIndex, lookupTemplateForDataStream, resolveDataStreamLifecycle,
+//     resolveDataStreamOptions)
 //   cluster/metadata/DataStream.java (the constructor's defaults, toXContent,
 //     getDefaultBackingIndexName)
 //   cluster/metadata/DataStreamMetadata.java (toXContentChunked)
@@ -40,7 +41,9 @@ use es_codec::smile_gen::SmileGenerator;
 
 use crate::errors::EsException;
 use crate::gateway::GatewayState;
-use crate::index_templates::{find_v2_template, resolve_lifecycle, resolve_settings, ComposableIndexTemplate, Templates};
+use crate::index_templates::{
+    find_v2_template, resolve_data_stream_options, resolve_lifecycle, resolve_settings, ComposableIndexTemplate, Templates,
+};
 use crate::templates::setting_value_text;
 
 /// DataStreamMetadata.TYPE, the project custom
@@ -116,8 +119,8 @@ pub(crate) fn lookup_template_for_data_stream(templates: &Templates, name: &str)
 /// data stream template says, the template's index mode
 /// (retrieveIndexModeFromTemplate), its composed lifecycle, no settings or
 /// mappings of its own, no failure indices (the failure store marked for a
-/// rollover on its first write) and no options (no template holds any
-/// here).
+/// rollover on its first write) and the options its templates compose to
+/// (resolveDataStreamOptions, built; left out when empty).
 pub(crate) fn new_data_stream(
     name: &str,
     template: &ComposableIndexTemplate,
@@ -127,6 +130,7 @@ pub(crate) fn new_data_stream(
     let ds = template.data_stream.as_ref().expect("a data stream template");
     let index_mode = template_index_mode(template, templates)?;
     let lifecycle = resolve_lifecycle(template, templates);
+    let failure_store = resolve_data_stream_options(template, templates).and_then(|b| b.build());
     let mut g = SmileGenerator::new();
     g.start_object();
     g.field_string("name", name);
@@ -150,6 +154,9 @@ pub(crate) fn new_data_stream(
     g.field_bool("allow_custom_routing", ds.allow_custom_routing);
     // the failure store's indices are created on its first write
     g.field_bool("failure_rollover_on_write", true);
+    if let Some(f) = &failure_store {
+        g.field_name("options").json(&crate::data_stream_options::options_json(f));
+    }
     if let Some(mode) = index_mode {
         g.field_string("index_mode", mode);
     }
@@ -236,6 +243,39 @@ pub(crate) fn with_rollover_on_write(ds: &SmileValue) -> SmileValue {
     )
 }
 
+/// DataStream.copy().setDataStreamOptions(...) in the stored form: the
+/// options replaced, or removed for none, in DataStream.toXContent's place
+/// for them (after the failure store's members, before index_mode); every
+/// other member as it was.
+pub(crate) fn with_options(ds: &SmileValue, failure_store: Option<&crate::data_stream_options::FailureStore>) -> SmileValue {
+    let SmileValue::Object(fields) = ds else { return ds.clone() };
+    let mut out: Vec<(String, SmileValue)> = fields.iter().filter(|(k, _)| k != "options").cloned().collect();
+    if let Some(f) = failure_store {
+        let mut g = SmileGenerator::new();
+        g.json(&crate::data_stream_options::options_json(f));
+        let value = smile::decode_tree(&g.finish()).expect("generated smile decodes");
+        // DataStream.toXContent's members before the options
+        const BEFORE: [&str; 13] = [
+            "name",
+            "timestamp_field",
+            "indices",
+            "generation",
+            "_meta",
+            "hidden",
+            "replicated",
+            "system",
+            "allow_custom_routing",
+            "failure_indices",
+            "failure_rollover_on_write",
+            "failure_auto_sharding",
+            "options",
+        ];
+        let at = out.iter().rposition(|(k, _)| BEFORE.contains(&k.as_str())).map_or(0, |i| i + 1);
+        out.insert(at, ("options".to_string(), value));
+    }
+    SmileValue::Object(out)
+}
+
 /// DataStreamMetadata with a data stream put: the project's custom (or an
 /// empty one) with `ds` under its name, the other entries unchanged.
 pub(crate) fn with_data_stream(custom: Option<&SmileValue>, name: &str, ds: SmileValue) -> SmileValue {
@@ -310,6 +350,36 @@ impl crate::indices::IndicesService {
     /// The project's DataStreamMetadata custom as stored, if any.
     pub fn data_stream_custom(&self) -> Option<SmileValue> {
         self.gateway.lock().unwrap().project().and_then(|p| p.get(DATA_STREAM_CUSTOM)).cloned()
+    }
+
+    /// MetadataDataStreamsService.updateDataStreamOptions: each named data
+    /// stream (validateDataStream: it must exist) takes the options, or
+    /// loses its own for none, in one published cluster state. No warning
+    /// is added: the failures global retention here is the default
+    /// failures retention alone, which never warns.
+    pub fn set_data_stream_options(&self, names: &[String], failure_store: Option<&crate::data_stream_options::FailureStore>) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        let before = gateway.project().and_then(|p| p.get(DATA_STREAM_CUSTOM)).cloned();
+        let mut custom = before.clone();
+        for name in names {
+            let Some(ds) = custom.as_ref().and_then(|c| c.get(DATA_STREAM_CUSTOM)).and_then(|d| d.get(name)) else {
+                return Err(EsException::illegal_argument(format!("data stream [{name}] not found")));
+            };
+            let updated = with_options(ds, failure_store);
+            custom = Some(with_data_stream(custom.as_ref(), name, updated));
+        }
+        let Some(after) = custom else { return Ok(()) };
+        if names.is_empty() {
+            return Ok(());
+        }
+        gateway.set_project_custom(DATA_STREAM_CUSTOM, after).map_err(|e| EsException::internal(e.to_string()))?;
+        if let Err(e) = gateway.publish(&self.owned_metadata(None, &[]), &[]) {
+            if let Some(before) = before {
+                let _ = gateway.set_project_custom(DATA_STREAM_CUSTOM, before);
+            }
+            return Err(EsException::internal(format!("failed to publish the cluster state: {e}")));
+        }
+        Ok(())
     }
 
     /// TransportGetDataStreamsAction.innerOperation's template step for a

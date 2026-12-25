@@ -10,7 +10,7 @@
 //     Builder.removeIndexTemplate)
 //   cluster/metadata/MetadataIndexTemplateService.java (validateV2TemplateRequest,
 //     addIndexTemplateV2, v2TemplateOverlaps, validateIndexTemplateV2, validateLifecycle,
-//     resolveLifecycle,
+//     resolveLifecycle, validateDataStreamOptions, resolveDataStreamOptions,
 //     maybeValidateDataStreamsStillReferenced, validateDataStreamsStillReferenced,
 //     findConflictingV2Templates, innerRemoveIndexTemplateV2,
 //     dataStreamsExclusivelyUsingTemplates, findV1Templates, findV2Template,
@@ -794,11 +794,18 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     validate(name, &to_validate, &t.index_patterns)?;
     maybe_validate_data_streams_still_referenced(templates, name, &with_final, checks.data_streams)?;
     // validateLifecycle (no global retention is configured here, so no
-    // warning); validateDataStreamOptions: no options are modelled (a
-    // template holding them is refused when it is read)
+    // warning)
     if t.data_stream.is_none() && resolve_lifecycle(t, templates).is_some() {
         return Err(EsException::illegal_argument(format!(
             "index template [{name}] specifies lifecycle configuration that can only be used in combination with a data stream"
+        )));
+    }
+    // validateDataStreamOptions: the failures global retention is the
+    // default failures retention alone (no maximum retention is configured
+    // here), which never warns
+    if t.data_stream.is_none() && resolve_data_stream_options(t, templates).is_some() {
+        return Err(EsException::illegal_argument(format!(
+            "index template [{name}] specifies data stream options that can only be used in combination with a data stream"
         )));
     }
     // validateUseOfDeprecatedComponentTemplates and
@@ -835,6 +842,18 @@ pub fn resolve_lifecycle(t: &ComposableIndexTemplate, templates: &Templates) -> 
     });
     let own = t.template.as_ref().and_then(|x| x.lifecycle.as_ref());
     crate::lifecycle_template::compose(components.chain(own))
+}
+
+/// MetadataIndexTemplateService.resolveDataStreamOptions: the defined
+/// options of the component templates that exist, then the template's own,
+/// composed.
+pub fn resolve_data_stream_options(t: &ComposableIndexTemplate, templates: &Templates) -> Option<crate::data_stream_options::OptionsBuilder> {
+    let components = t.composed_of.iter().filter_map(|n| match templates.component(n) {
+        Some(Ok(c)) => Some(&c.template.data_stream_options),
+        _ => None,
+    });
+    let own = t.template.as_ref().map(|x| &x.data_stream_options);
+    crate::data_stream_options::compose_options(components.chain(own))
 }
 
 /// MetadataIndexTemplateService.validateCompositeTemplate: the composed

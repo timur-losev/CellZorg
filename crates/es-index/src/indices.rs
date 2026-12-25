@@ -3756,6 +3756,7 @@ mod tests {
                     ("t-shared".into(), AliasMetadata { index_routing: Some("tpl".into()), ..Default::default() }),
                 ]),
                 lifecycle: None,
+                data_stream_options: Default::default(),
             }),
             ..Default::default()
         };
