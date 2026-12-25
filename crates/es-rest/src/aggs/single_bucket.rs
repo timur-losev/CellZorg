@@ -166,6 +166,12 @@ fn walk<Q>(
                     out.push(translate(q, scope).map_err(DslError::without_to_query_wrapping)?);
                 }
             }
+            // SignificantTermsAggregationBuilder's background filter
+            AggKind::SignificantTerms(s) => {
+                if let Some(q) = s.background() {
+                    out.push(translate(q, scope).map_err(DslError::without_to_query_wrapping)?);
+                }
+            }
             _ => {}
         }
         // the level the sub-aggregations are built at (none for an

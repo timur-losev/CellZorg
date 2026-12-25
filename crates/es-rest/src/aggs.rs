@@ -111,6 +111,7 @@ mod pipeline;
 mod range;
 mod reduced;
 mod sampler;
+mod significant;
 mod single_bucket;
 mod value_type;
 mod weighted_avg;
@@ -169,6 +170,8 @@ pub enum AggKind {
     Sampler(i32),
     /// diversified_sampler (aggs/sampler.rs)
     Diversified(Box<sampler::DiversifiedSpec>),
+    /// significant_terms (aggs/significant.rs)
+    SignificantTerms(Box<significant::SigSpec>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -553,6 +556,7 @@ impl AggKind {
             AggKind::ReverseNested(_) => nested::REVERSE_NESTED,
             AggKind::Sampler(_) => sampler::SAMPLER,
             AggKind::Diversified(_) => sampler::DIVERSIFIED,
+            AggKind::SignificantTerms(_) => significant::NAME,
         }
     }
 
@@ -578,6 +582,7 @@ impl AggKind {
                 | AggKind::ReverseNested(_)
                 | AggKind::Sampler(_)
                 | AggKind::Diversified(_)
+                | AggKind::SignificantTerms(_)
         )
     }
 }
@@ -761,7 +766,7 @@ fn metric_missing(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> R
 /// (ValuesSourceAggregationBuilder.format and that of
 /// MultiValuesSourceAggregationBuilder: a string)
 fn metric_format(ty: &str, b: &serde_json::Map<String, Value>) -> Result<Option<String>, DslError> {
-    const FORMATTED: [&str; 12] = [
+    const FORMATTED: [&str; 13] = [
         "terms",
         "min",
         "max",
@@ -774,6 +779,7 @@ fn metric_format(ty: &str, b: &serde_json::Map<String, Value>) -> Result<Option<
         percentiles::RANKS,
         percentiles::MAD,
         weighted_avg::NAME,
+        significant::NAME,
     ];
     if !FORMATTED.contains(&ty) {
         return Ok(None);
@@ -801,6 +807,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         nested::REVERSE_NESTED => return nested::parse_reverse_nested(name, b),
         sampler::SAMPLER => return sampler::parse_sampler(name, b),
         sampler::DIVERSIFIED => return sampler::parse_diversified(name, b),
+        significant::NAME => return significant::parse(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -1037,7 +1044,9 @@ fn resolve_format(spec: &AggSpec, types: &FieldTypes) -> Result<Option<Format>, 
         return decimal_format(pattern).map(Some);
     }
     Ok(Some(match types.kind(&spec.field) {
-        FieldKind::Unmapped if matches!(spec.kind, AggKind::ValueCount | AggKind::Terms { .. }) => Format::Raw,
+        FieldKind::Unmapped if matches!(spec.kind, AggKind::ValueCount | AggKind::Terms { .. } | AggKind::SignificantTerms(_)) => {
+            Format::Raw
+        }
         FieldKind::Unmapped | FieldKind::Number(_) => decimal_format(pattern)?,
         FieldKind::Date(f, _) => Format::Date(es_data::date::mapped_formatter(pattern, f.locale()).map_err(|e| match e {
             es_data::date::FormatError::Invalid(reason, _) => {
@@ -1209,6 +1218,8 @@ pub enum ShardAgg {
     /// InternalMedianAbsoluteDeviation: the shard's digest (none when no
     /// value reached it) and the field's format
     Digest { format: Format, digest: Option<Box<core_codec_lucene::tdigest::TDigest>> },
+    /// InternalSignificantTerms (aggs/significant.rs)
+    Significant(Box<significant::ShardSig>),
 }
 
 /// BucketUtils.suggestShardSideQueueSize: the shard_size of a terms
@@ -1381,6 +1392,8 @@ struct Resolved {
     format: Option<Format>,
     /// a sampler's: the request's matching docs with their scores
     scores: Option<sampler::Scores>,
+    /// a significant_terms aggregation's factory and lookup
+    sig: Option<Box<significant::Built>>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
@@ -1406,6 +1419,8 @@ fn resolve_all<'a>(
                 AggKind::Global => vec![queries.global.clone()],
                 AggKind::Nested(path) => nested::nested_queries(path, ancestors, types),
                 AggKind::ReverseNested(path) => nested::reverse_nested_queries(&spec.name, path.as_deref(), ancestors, types)?,
+                // its background filter is no bucket's query (below)
+                AggKind::SignificantTerms(_) => Vec::new(),
                 kind => queries.filters.drain(..single_bucket::query_count(kind)).collect(),
             };
             sampler::check_ancestors(spec, ancestors)?;
@@ -1426,6 +1441,7 @@ fn resolve_all<'a>(
                     ip_ranges: None,
                     format: None,
                     scores: None,
+                    sig: None,
                 });
             }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1447,6 +1463,7 @@ fn resolve_all<'a>(
                     ip_ranges: None,
                     format,
                     scores: None,
+                    sig: None,
                 });
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
@@ -1467,6 +1484,7 @@ fn resolve_all<'a>(
                     ip_ranges: None,
                     format: None,
                     scores: None,
+                    sig: None,
                 });
             }
             let source = resolve(spec, types, index)?;
@@ -1482,6 +1500,10 @@ fn resolve_all<'a>(
                     let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
                     value_type::apply(opts.value_type, opts.missing.is_some(), source, type_name)?
                 }
+                AggKind::SignificantTerms(s) => {
+                    let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
+                    value_type::apply(s.value_type, s.missing.is_some(), source, type_name)?
+                }
                 _ => source,
             };
             // CardinalityAggregatorFactory's constructor
@@ -1496,6 +1518,15 @@ fn resolve_all<'a>(
             };
             let ip_ranges = match &spec.kind {
                 AggKind::IpRange(r) => Some(ip_range::build(spec, r)?),
+                _ => None,
+            };
+            // SignificantTermsAggregatorFactory: its background filter, built
+            // before the sub-aggregations' factories
+            let sig = match &spec.kind {
+                AggKind::SignificantTerms(s) => {
+                    let background = s.background().map(|_| queries.filters.remove(0));
+                    Some(Box::new(significant::Built::new(ancestors, background)))
+                }
                 _ => None,
             };
             let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
@@ -1521,6 +1552,7 @@ fn resolve_all<'a>(
                 ip_ranges,
                 format,
                 scores: None,
+                sig,
             })
         })
         .collect()
@@ -1742,13 +1774,19 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         AggKind::Percentiles(p) => p.kind != percentiles::Kind::Mad,
         // DiversifiedAggregatorFactory: NUMERIC, DATE and BOOLEAN
         AggKind::Diversified(_) => true,
+        // SignificantTermsAggregatorFactory's numeric supplier: NUMERIC,
+        // DATE and BOOLEAN
+        AggKind::SignificantTerms(_) => true,
         _ => false,
     };
     if kind == FieldKind::Boolean && boolean_source {
         return Ok(Source::Long { format: Format::Boolean, nanos: false });
     }
     match (&spec.kind, bytes_source) {
-        (AggKind::Terms { .. }, Some((_, format))) => Ok(Source::Bytes(format)),
+        (AggKind::Terms { .. } | AggKind::SignificantTerms(_), Some((_, format))) => Ok(Source::Bytes(format)),
+        (AggKind::SignificantTerms(_), None) => numeric(kind).ok_or_else(|| {
+            unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))
+        }),
         // DiversifiedAggregatorFactory: KEYWORD (not IP)
         (AggKind::Diversified(_), Some((type_name, format))) => {
             if format == KeyFormat::Ip {
@@ -1886,6 +1924,7 @@ pub fn collect(
         load_global_ordinals(reader, specs, &resolved, types, cache, match_none)?;
     }
     run_queries(reader, &mut resolved)?;
+    significant::prepare(reader, specs, &mut resolved, types, &queries.global, match_none)?;
     sampler::check_children(reader, specs)?;
     if needs_scores(specs) {
         let scores = scores.ok_or_else(|| internal("a sampler without the request's scores".into()))?;
@@ -2144,6 +2183,7 @@ fn collect_level(
             AggKind::ReverseNested(_) => nested::collect_reverse_nested(reader, matching, spec, r, types)?,
             AggKind::Sampler(size) => sampler::collect_sampler(reader, matching, spec, *size, r, types)?,
             AggKind::Diversified(d) => sampler::collect_diversified(reader, matching, spec, d, r, types)?,
+            AggKind::SignificantTerms(s) => significant::collect(reader, matching, spec, s, r, types)?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -2862,6 +2902,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
                 single_bucket::reduce_single(spec, &aggs)?
             }
             AggKind::Diversified(_) => sampler::reduce_diversified(spec, &aggs)?,
+            AggKind::SignificantTerms(s) => significant::reduce(spec, s, &aggs)?,
             AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
             AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
             AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
@@ -3144,7 +3185,8 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Nested(_)
         | AggKind::ReverseNested(_)
         | AggKind::Sampler(_)
-        | AggKind::Diversified(_) => unreachable!("not a numeric metric"),
+        | AggKind::Diversified(_)
+        | AggKind::SignificantTerms(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -3373,7 +3415,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Nested(_)
         | AggKind::ReverseNested(_)
         | AggKind::Sampler(_)
-        | AggKind::Diversified(_) => unreachable!(),
+        | AggKind::Diversified(_)
+        | AggKind::SignificantTerms(_) => unreachable!(),
     };
     Ok((json, prop))
 }
