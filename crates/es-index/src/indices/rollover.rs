@@ -91,6 +91,9 @@ impl IndicesService {
         if let Some(ds) = streams.streams.iter().find(|s| s.name == req.target).cloned() {
             return self.rollover_data_stream(gateway, req, &ds, &streams, validate_filter, resolve_date_math, false);
         }
+        if let Some(alias) = streams.aliases.iter().find(|a| a.name == req.target) {
+            return self.refuse_data_stream_alias_rollover(req, alias, &streams, resolve_date_math);
+        }
         if req.failure_store {
             // TransportRolloverAction.masterOperation, past the validation
             self.rollover_write_index(&req.target, &streams)?;
@@ -606,6 +609,52 @@ impl IndicesService {
         Ok(outcome.rolled_over.then_some(outcome.new_index))
     }
 
+    /// TransportRolloverAction.masterOperation for a data stream alias:
+    /// resolveRolloverNames (validate: the alias needs a write index; the
+    /// name after that of its write data stream's write index, which must
+    /// not exist), a lazy rollover refused as for any alias, then the
+    /// refusal of every other one.
+    fn refuse_data_stream_alias_rollover(
+        &self,
+        req: &RolloverRequest,
+        alias: &crate::gateway::DataStreamAliasInfo,
+        streams: &DataStreams,
+        resolve_date_math: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<RolloverOutcome, EsException> {
+        let write = alias
+            .write_data_stream
+            .as_ref()
+            .and_then(|w| streams.streams.iter().find(|s| &s.name == w))
+            .and_then(|ds| ds.indices.last())
+            .ok_or_else(|| EsException::illegal_argument(format!("rollover target [{}] does not point to a write index", alias.name)))?;
+        let source_provided = match self.get(write) {
+            Some(svc) => {
+                let meta = svc.metadata();
+                meta.setting("index.provided_name").unwrap_or(&meta.name).to_string()
+            }
+            None => write.clone(),
+        };
+        let unresolved = match &req.new_index_name {
+            Some(name) => name.clone(),
+            None => generate_rollover_index_name(&source_provided, resolve_date_math)?,
+        };
+        let rollover_name = resolve_date_math(&unresolved)?;
+        self.check_new_index_name(&rollover_name, streams)?;
+        if req.lazy {
+            let message = if req.conditions.has_conditions() {
+                "Lazy rollover can be applied only on a data stream with no conditions. Please remove the query parameter 'lazy'."
+            } else {
+                "Lazy rollover can be applied only on a data stream. Please remove the query parameter 'lazy'."
+            };
+            return Err(EsException::illegal_argument(message));
+        }
+        Err(EsException::new(
+            "illegal_state_exception",
+            "Aliases to data streams cannot be rolled over. Please rollover the data stream itself.",
+            500,
+        ))
+    }
+
     /// MetadataRolloverService.validate for the target, then the alias's
     /// write index (IndexAbstraction.Alias: the index the alias marks as
     /// its write index, else its only index unless that one says it is
@@ -613,11 +662,6 @@ impl IndicesService {
     fn rollover_write_index(&self, target: &str, streams: &DataStreams) -> Result<(Arc<IndexService>, AliasMetadata), EsException> {
         if streams.streams.iter().any(|s| s.name == target) {
             return Err(EsException::not_supported(format!("rolling over data stream [{target}] is not supported yet")));
-        }
-        if streams.aliases.iter().any(|a| a == target) {
-            return Err(EsException::not_supported(format!(
-                "rolling over data stream alias [{target}] is not supported yet"
-            )));
         }
         let holders: Vec<(Arc<IndexService>, AliasMetadata)> = self
             .all()

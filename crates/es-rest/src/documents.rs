@@ -14,6 +14,7 @@
 //   server/src/main/java/org/elasticsearch/action/admin/indices/create/AutoCreateAction.java
 //     (the data stream template check, resolveTemplate)
 //   server/src/main/java/org/elasticsearch/action/support/AutoCreateIndex.java
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStream.java (resolveDataStream)
 //     (shouldAutoCreate: a template's allow_auto_create)
 //   server/src/main/java/org/elasticsearch/action/bulk/BulkRequestParser.java (action/metadata lines,
 //     update body lines, the per-line FetchSourceContext)
@@ -967,7 +968,7 @@ fn write_items(
                         e
                     }
                 };
-                if item.create && p.data_streams.contains_key(&target_name) {
+                if item.create && (p.data_streams.contains_key(&target_name) || p.aliases.get(&target_name).is_some_and(|a| a.data_stream)) {
                     cached_data_streams.insert(item.index.clone());
                 }
                 // TransportBulkAction.prohibitCustomRoutingOnDataStream, once
@@ -1143,16 +1144,34 @@ fn write_items(
     // (shouldRedirectRequestToFailureStore), converted now and written in
     // the second round (USED once it is); a data stream without one is
     // NOT_ENABLED
-    let mut data_streams: Option<std::collections::BTreeMap<String, es_index::gateway::DataStreamInfo>> = None;
+    let mut redirect_project: Option<Option<crate::resolver::Project>> = None;
     // (item position, the failure document, the data stream)
     let mut redirects: Vec<(usize, WriteItem, String)> = Vec::new();
     let mut process_failure = |pos: usize, item: &WriteItem, requested: &str, e: EsException| -> EsException {
         if item.write_to_failure_store {
             return EsException { failure_store: Some(FAILED), ..e };
         }
-        let streams = data_streams.get_or_insert_with(|| project().map(|p| p.data_streams).unwrap_or_default());
-        let Some(ds) = streams.get(requested) else {
+        // DataStream.resolveDataStream: a data stream, or the parent data
+        // stream of a data stream alias's write index
+        let Some(p) = redirect_project.get_or_insert_with(|| project()) else {
             return e;
+        };
+        let ds = match p.data_streams.get(requested) {
+            Some(ds) => ds,
+            None => {
+                let parent = p
+                    .aliases
+                    .get(requested)
+                    .filter(|a| a.data_stream)
+                    .and_then(|a| a.write_index.as_ref())
+                    .and_then(|w| p.indices.get(w))
+                    .and_then(|m| m.data_stream.as_ref())
+                    .and_then(|d| p.data_streams.get(d));
+                let Some(ds) = parent else {
+                    return e;
+                };
+                ds
+            }
         };
         if !failure_store_effectively_enabled(node, ds) {
             return EsException { failure_store: Some(NOT_ENABLED), ..e };

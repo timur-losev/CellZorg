@@ -19,7 +19,7 @@
 //   action/support/IndexComponentSelector.java
 //   cluster/metadata/ProjectMetadata.java (getConcrete*Indices, findDataStreams,
 //     hasAlias, resolveWriteIndexRouting, resolveIndexRouting, resolveRouting,
-//     rejectSingleIndexOperation)
+//     rejectSingleIndexOperation, Builder.makeDsAliasAbstraction)
 //   cluster/metadata/IndexAbstraction.java (isDataStreamRelated, Alias)
 //   cluster/block/ClusterBlocks.java (indicesBlockedException and
 //     indicesAllowReleaseResources over index names)
@@ -80,8 +80,26 @@ pub struct AliasInfo {
     pub hidden: bool,
     /// all its indices are system indices
     pub system: bool,
-    /// a data stream alias (its data streams are not tracked here)
+    /// a data stream alias (IndexAbstraction.Alias of a DataStreamAlias:
+    /// its indices are the backing indices of its data streams, its write
+    /// index that of its write data stream)
     pub data_stream: bool,
+    /// a data stream alias: its data streams, in its order
+    pub data_streams: Vec<String>,
+    /// a data stream alias: each data stream's filter (JSON)
+    pub filters: Vec<(String, Vec<u8>)>,
+}
+
+impl AliasInfo {
+    /// DataStreamAlias.getFilter
+    pub fn data_stream_filter(&self, data_stream: &str) -> Option<&[u8]> {
+        self.filters.iter().find(|(ds, _)| ds == data_stream).map(|(_, f)| f.as_slice())
+    }
+
+    /// DataStreamAlias.filteringRequired
+    pub fn filtering_required(&self) -> bool {
+        !self.filters.is_empty()
+    }
 }
 
 /// ProjectMetadata as far as index expressions need it.
@@ -250,8 +268,9 @@ impl Project {
     }
 
     /// ProjectMetadata.buildIndicesLookup for aliases: IndexAbstraction.Alias
-    /// of each index alias, and the data stream aliases by name.
-    pub fn build_aliases(&mut self, data_stream_aliases: &[String]) {
+    /// of each index alias, and of each data stream alias
+    /// (makeDsAliasAbstraction).
+    pub fn build_aliases(&mut self, data_stream_aliases: &[es_index::gateway::DataStreamAliasInfo]) {
         let mut aliases: BTreeMap<String, AliasInfo> = BTreeMap::new();
         // indices in name order: each alias lists them sorted
         for meta in self.indices.values() {
@@ -263,6 +282,8 @@ impl Project {
                     hidden: am.is_hidden == Some(true),
                     system: true,
                     data_stream: false,
+                    data_streams: Vec::new(),
+                    filters: Vec::new(),
                 });
                 info.indices.push(meta.name.clone());
                 if am.write_index == Some(true) {
@@ -279,14 +300,20 @@ impl Project {
                 }
             }
         }
-        for name in data_stream_aliases {
-            aliases.entry(name.clone()).or_insert_with(|| AliasInfo {
-                name: name.clone(),
-                indices: Vec::new(),
-                write_index: None,
+        for a in data_stream_aliases {
+            let indices: Vec<String> =
+                a.data_streams.iter().filter_map(|d| self.data_streams.get(d)).flat_map(|ds| ds.indices.iter().cloned()).collect();
+            let write_index =
+                a.write_data_stream.as_ref().and_then(|w| self.data_streams.get(w)).and_then(|ds| ds.indices.last().cloned());
+            aliases.entry(a.name.clone()).or_insert_with(|| AliasInfo {
+                name: a.name.clone(),
+                indices,
+                write_index,
                 hidden: false,
                 system: false,
                 data_stream: true,
+                data_streams: a.data_streams.clone(),
+                filters: a.filters.clone(),
             });
         }
         self.aliases = aliases;
@@ -317,6 +344,12 @@ impl Project {
             return Some(Abstraction::DataStream(ds));
         }
         self.aliases.get(name).map(Abstraction::Alias)
+    }
+
+    /// IndexAbstraction.Alias.getFailureIndices: the failure indices of a
+    /// data stream alias's data streams (an index alias has none)
+    pub(crate) fn alias_failure_indices(&self, alias: &AliasInfo) -> Vec<String> {
+        alias.data_streams.iter().filter_map(|d| self.data_streams.get(d)).flat_map(|ds| ds.failure_indices.iter().cloned()).collect()
     }
 
     /// getIndicesLookup().values(), in name order
@@ -370,10 +403,6 @@ impl Abstraction<'_> {
             Abstraction::Index(_) => false,
         }
     }
-}
-
-fn data_stream_alias_not_supported(name: &str) -> EsException {
-    EsException::not_supported(format!("[{name}] is a data stream alias; data stream aliases are not supported yet"))
 }
 
 /// The message of resolveWriteIndexAbstraction and concreteIndices
@@ -556,7 +585,24 @@ pub fn concrete_index_names(
         // resolvesToMoreThanOneIndex
         if !options.allow_alias_to_multiple_indices {
             let indices: Vec<&str> = match abstraction {
-                Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
+                Abstraction::Alias(a) if a.data_stream => {
+                    let mut count = 0;
+                    for ds in a.data_streams.iter().filter_map(|d| project.data_streams.get(d)) {
+                        if ctx.include_regular(*selector) {
+                            count += ds.indices.len();
+                        }
+                        if ctx.include_failures(*selector) {
+                            count += ds.failure_indices.len();
+                        }
+                    }
+                    if count > 1 {
+                        return Err(EsException::illegal_argument(format!(
+                            "alias [{resource}] has more than one index associated with it [{}], can't execute a single index op",
+                            a.indices.join(", ")
+                        )));
+                    }
+                    Vec::new()
+                }
                 Abstraction::Alias(a) => a.indices.iter().map(String::as_str).collect(),
                 Abstraction::DataStream(ds) => {
                     let mut count = 0;
@@ -584,7 +630,23 @@ pub fn concrete_index_names(
             }
         }
         match abstraction {
-            Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
+            // resolveIndicesForDataStreamRelatedAbstraction
+            Abstraction::Alias(a) if a.data_stream => {
+                if ctx.include_regular(*selector) {
+                    for i in &a.indices {
+                        if should_track_concrete_index(&ctx, i)? {
+                            add(i, &mut result);
+                        }
+                    }
+                }
+                if ctx.include_failures(*selector) {
+                    for i in &project.alias_failure_indices(a) {
+                        if should_track_concrete_index(&ctx, i)? {
+                            add(i, &mut result);
+                        }
+                    }
+                }
+            }
             Abstraction::Alias(a) => {
                 for i in &a.indices {
                     if should_track_concrete_index(&ctx, i)? {
@@ -914,11 +976,16 @@ fn expand_to_open_closed(ctx: &Context, a: Abstraction, selector: Option<Selecto
     match a {
         Abstraction::Alias(alias) if ctx.preserve_aliases => out.push((alias.name.clone(), selector)),
         Abstraction::DataStream(ds) if ctx.preserve_data_streams => out.push((ds.name.clone(), selector)),
-        Abstraction::Alias(alias) if alias.data_stream => return Err(data_stream_alias_not_supported(&alias.name)),
-        // an index alias has no failure indices
+        // a data stream alias's failure indices are its data streams'; an
+        // index alias has none
         Abstraction::Alias(alias) => {
             if ctx.include_regular(selector) {
                 for i in &alias.indices {
+                    push(i, &mut out)?;
+                }
+            }
+            if alias.data_stream && ctx.include_failures(selector) {
+                for i in &ctx.project.alias_failure_indices(alias) {
                     push(i, &mut out)?;
                 }
             }
@@ -1132,13 +1199,22 @@ pub fn filtering_aliases(project: &Project, index: &str, resolved: &BTreeSet<Str
         return Ok(None);
     }
     if let Some(ds) = &meta.data_stream {
+        // the request names the data stream itself (selectors are not
+        // told apart here)
         if resolved.contains(ds) {
             return Ok(None);
         }
-        if let Some(alias) = project.aliases.values().find(|a| a.data_stream && resolved.contains(&a.name)) {
-            return Err(data_stream_alias_not_supported(&alias.name));
+        // ONLY_FILTERING_DATA_STREAM_ALIASES: alias filters never apply to
+        // a failure index
+        let is_data = project.data_streams.get(ds).is_none_or(|d| !d.failure_indices.iter().any(|f| f == index));
+        let mut required = Vec::new();
+        for a in project.aliases.values().filter(|a| a.data_stream && resolved.contains(&a.name) && a.data_streams.contains(ds)) {
+            if !(a.filtering_required() && is_data) {
+                return Ok(None);
+            }
+            required.push(a.name.clone());
         }
-        return Ok(None);
+        return Ok((!required.is_empty()).then_some(required));
     }
     if meta.aliases.is_empty() {
         return Ok(None);
@@ -1192,12 +1268,13 @@ pub fn resolve_search_routing(
     for (resource, selector) in &resolved {
         match project.lookup(resource) {
             Some(Abstraction::Alias(alias)) => {
-                if alias.data_stream {
-                    return Err(data_stream_alias_not_supported(&alias.name));
+                // a data stream alias's failure indices are its data
+                // streams'; an index alias has none
+                let mut indices: Vec<String> = if ctx.include_regular(*selector) { alias.indices.clone() } else { Vec::new() };
+                if alias.data_stream && ctx.include_failures(*selector) {
+                    indices.extend(project.alias_failure_indices(alias));
                 }
-                // an index alias has no failure indices
-                let indices: &[String] = if ctx.include_regular(*selector) { &alias.indices } else { &[] };
-                for index in indices {
+                for index in &indices {
                     if norouting.contains(index) {
                         continue;
                     }
@@ -1276,7 +1353,15 @@ fn resolve_concrete_write_index(project: &Project, name: &str, include_data_stre
     };
     let write_index = match project.lookup(resource).expect("resolved resources exist") {
         Abstraction::Index(meta) => meta.name.clone(),
-        Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
+        // IndexAbstraction.Alias.getWriteIndex(request, project): the write
+        // index of the write data stream, as it picks it
+        Abstraction::Alias(a) if a.data_stream => {
+            let write = a.write_index.clone().ok_or_else(|| no_write_index(&a.name))?;
+            match (create, project.indices.get(&write).and_then(|m| m.data_stream.as_ref()).and_then(|d| project.data_streams.get(d))) {
+                (Some(source), Some(ds)) => data_stream_write_index_for_create(project, ds, source)?,
+                _ => write,
+            }
+        }
         Abstraction::Alias(a) => a.write_index.clone().ok_or_else(|| no_write_index(&a.name))?,
         Abstraction::DataStream(ds) => match create {
             Some(source) => data_stream_write_index_for_create(project, ds, source)?,
@@ -1368,7 +1453,6 @@ pub fn concrete_write_index(
     for (resource, _) in &resources {
         let write_index = match project.lookup(resource).expect("resolved resources exist") {
             Abstraction::Index(meta) => meta.name.clone(),
-            Abstraction::Alias(a) if a.data_stream => return Err(data_stream_alias_not_supported(&a.name)),
             Abstraction::Alias(a) => a.write_index.clone().ok_or_else(|| no_write_index(&a.name))?,
             // DataStream.getWriteIndex(): the newest backing index
             Abstraction::DataStream(ds) => data_stream_write_index(ds)?,
@@ -1408,9 +1492,6 @@ pub fn resolve_index_routing(project: &Project, routing: Option<String>, alias_o
     let Some(alias) = project.aliases.get(alias_or_index) else {
         return Ok(routing);
     };
-    if alias.data_stream {
-        return Err(data_stream_alias_not_supported(&alias.name));
-    }
     if alias.indices.len() > 1 {
         // rejectSingleIndexOperation: Arrays.toString inside brackets
         return Err(EsException::illegal_argument(format!(
@@ -1418,8 +1499,14 @@ pub fn resolve_index_routing(project: &Project, routing: Option<String>, alias_o
             alias.indices.join(", ")
         )));
     }
-    // AliasMetadata.getFirstAliasMetadata
-    let am = &project.indices[&alias.indices[0]].aliases[&alias.name];
+    // AliasMetadata.getFirstAliasMetadata: a backing index holds no
+    // metadata of a data stream alias, which Elasticsearch then reads
+    // (the requests that get here exclude data streams before)
+    let Some(am) = project.indices.get(&alias.indices[0]).and_then(|m| m.aliases.get(&alias.name)) else {
+        return Err(EsException::not_supported(format!(
+            "index routing through data stream alias [{alias_or_index}] is not supported yet"
+        )));
+    };
     resolve_routing(routing, alias_or_index, am)
 }
 

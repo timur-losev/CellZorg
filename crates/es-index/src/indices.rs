@@ -10,6 +10,10 @@
 //     (validateIndexName, validateIndexOrAliasName, aggregateIndexSettings, calculateNumRoutingShards,
 //      applyCreateIndexRequest, buildAndValidateTemporaryIndexMetadata, validateActiveShardCount)
 //   server/src/main/java/org/elasticsearch/action/support/ActiveShardCount.java (validate)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataCreateDataStreamService.java
+//     (createDataStream: the template's aliases put as data stream aliases)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataIndexAliasesService.java
+//     (applyAliasActions: the data stream aliases published with the indices)
 //   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex, stats,
 //     statsByIndex, statsByShard, OldShardsStats.beforeIndexShardClosed)
 //   server/src/main/java/org/elasticsearch/indices/PostRecoveryMerger.java (index version gate)
@@ -1864,7 +1868,7 @@ impl IndicesService {
     fn has_alias(&self, name: &str, streams: &DataStreams) -> bool {
         self.all().iter().any(|s| s.metadata.lock().unwrap().aliases.contains_key(name))
             || self.foreign.values().any(|f| f.aliases.contains_key(name))
-            || streams.aliases.iter().any(|a| a == name)
+            || streams.has_alias(name)
     }
 
     /// An index or a data stream of that name exists (AliasValidator's lookup).
@@ -2387,7 +2391,32 @@ impl IndicesService {
         let changed_names: Vec<&str> = changed.iter().map(|m| m.name.as_str()).collect();
         let mut first_state = self.owned_metadata(Some(&meta), &changed_names);
         first_state.extend(changed.iter().cloned());
-        validate_project(&self.alias_holders(&first_state), &streams)?;
+        // createDataStream: the template's aliases become data stream
+        // aliases of the new data stream (ProjectMetadata.Builder.put, no
+        // validation beyond the project's)
+        let mut streams_after = streams.clone();
+        let mut new_ds_aliases = None;
+        if let (Some(ds), None, Some((_, template))) = (&req.data_stream, req.data_stream_generation, creation.composable()) {
+            let CreationTemplates::Composable { templates, .. } = &creation else { unreachable!("a composable template") };
+            let mut aliases = streams.aliases.clone();
+            for map in crate::index_templates::resolve_aliases(template, templates)? {
+                for (alias, alias_meta) in map {
+                    let at = aliases.iter().position(|a| a.name == alias);
+                    let updated =
+                        crate::data_streams::alias_with(at.map(|i| &aliases[i]), &alias, ds, alias_meta.write_index, alias_meta.filter.as_deref());
+                    match (at, updated) {
+                        (Some(i), Some(u)) => aliases[i] = u,
+                        (None, Some(u)) => aliases.push(u),
+                        (_, None) => {}
+                    }
+                }
+            }
+            if aliases != streams.aliases {
+                streams_after.aliases = aliases.clone();
+                new_ds_aliases = Some(aliases);
+            }
+        }
+        validate_project(&self.alias_holders(&first_state), &streams_after)?;
         // EnableAllocationDecider: under `none` the new primaries (an empty
         // store each) stay unassigned, which this node does not model
         if self.cluster_settings().allocation_enable() == Allocation::None {
@@ -2421,6 +2450,15 @@ impl IndicesService {
                 }
             };
             crate::data_streams::put_data_stream(&mut gateway, ds, entry)?;
+            if let Some(aliases) = &new_ds_aliases {
+                let custom = crate::data_streams::with_data_stream_aliases(
+                    gateway.project().and_then(|p| p.get(crate::data_streams::DATA_STREAM_CUSTOM)),
+                    aliases,
+                );
+                gateway
+                    .set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, custom)
+                    .map_err(|e| EsException::internal(e.to_string()))?;
+            }
         }
         // the master publishes the new index (3) before any shard exists
         gateway.publish(&first_state, &[]).map_err(publish_failed)?;
@@ -2674,10 +2712,24 @@ impl IndicesService {
         without.extend(update.changed.iter().map(|m| m.name.as_str()));
         let mut owned = self.owned_metadata(None, &without);
         owned.extend(update.changed.iter().cloned());
-        validate_project(&self.alias_holders(&owned), &streams)?;
-        gateway
-            .publish(&owned, &tombstones(&targets))
-            .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
+        let mut after = streams.clone();
+        if let Some(aliases) = &update.data_stream_aliases {
+            after.aliases = aliases.clone();
+        }
+        validate_project(&self.alias_holders(&owned), &after)?;
+        let before = gateway.project().and_then(|p| p.get(crate::data_streams::DATA_STREAM_CUSTOM)).cloned();
+        if let Some(aliases) = &update.data_stream_aliases {
+            let custom = crate::data_streams::with_data_stream_aliases(before.as_ref(), aliases);
+            gateway
+                .set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, custom)
+                .map_err(|e| EsException::internal(e.to_string()))?;
+        }
+        if let Err(e) = gateway.publish(&owned, &tombstones(&targets)) {
+            if let (Some(before), Some(_)) = (before, &update.data_stream_aliases) {
+                let _ = gateway.set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, before);
+            }
+            return Err(EsException::internal(format!("failed to publish the cluster state: {e}")));
+        }
         self.remove_indices(targets)?;
         // the data node records the new metadata with each index (dangling
         // indices info)

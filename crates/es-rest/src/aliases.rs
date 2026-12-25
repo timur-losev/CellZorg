@@ -9,12 +9,13 @@
 //     setters, validate, INDICES_OPTIONS, PARSER)
 //   action/admin/indices/alias/IndicesAliasesResponse.java (AliasActionResult)
 //   action/admin/indices/alias/TransportIndicesAliasesAction.java (masterOperation,
-//     concreteAliases)
+//     concreteAliases, concreteDataStreamAliases)
 //   action/admin/indices/alias/get/GetAliasesRequest.java,
 //     action/admin/indices/alias/get/TransportGetAliasesAction.java (postProcess)
 //   rest/action/admin/indices/RestIndicesAliasesAction.java, RestIndexPutAliasAction.java,
 //     RestIndexDeleteAliasesAction.java, RestGetAliasesAction.java
-//   cluster/metadata/ProjectMetadata.java (findAliases, findAliasInfo)
+//   cluster/metadata/ProjectMetadata.java (findAliases, findDataStreamAliases, findAliasInfo)
+//   indices/IndicesService.java (buildAliasFilter)
 //   cluster/metadata/AliasMetadata.java (Builder.toXContent)
 //   cluster/metadata/AliasValidator.java (validateAliasFilter)
 //   search/internal/ShardSearchRequest.java (parseAliasFilter)
@@ -48,7 +49,7 @@ use crate::glob::{glob_match, is_simple_match_pattern};
 use crate::http::Response;
 use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::json::{string, value as json_value};
-use crate::resolver::{concrete_index_names, resolve_date_math, Project};
+use crate::resolver::{concrete_index_names, data_stream_names, resolve_date_math, Project};
 use crate::rest::{parse_boolean, suggestions, RestRequest};
 
 // ------------------------------------------------------------- tokens
@@ -433,6 +434,21 @@ pub fn validate_alias_filter(meta: &IndexMetadata, alias: &str, filter: &[u8]) -
 pub fn alias_filter(project: &Project, index: &str, aliases: &[String], types: &dsl::FieldTypes) -> Result<Option<Query>, EsException> {
     let meta = &project.indices[index];
     let mut filters = Vec::new();
+    if meta.data_stream.is_some() {
+        for (alias, query) in data_stream_alias_filters(project, index, aliases)? {
+            let parsed = dsl::parse_alias_filter(&query, types).map_err(|e| {
+                EsException::new("alias_filter_parsing_exception", format!("[{alias}], Invalid alias filter"), 400)
+                    .with_index(index, &meta.uuid)
+                    .with_cause(crate::action::dsl_exception(e))
+            })?;
+            filters.push(parsed);
+        }
+        return Ok(match filters.len() {
+            0 => None,
+            1 => filters.pop(),
+            _ => Some(Query::Bool { must: Vec::new(), should: filters, must_not: Vec::new(), filter: Vec::new(), minimum_should_match: 0 }),
+        });
+    }
     for alias in aliases {
         let am = meta.aliases.get(alias).ok_or_else(|| {
             es_index::aliases::invalid_alias_name(alias, "Unknown alias name was passed to alias Filter")
@@ -461,6 +477,10 @@ pub fn alias_filter(project: &Project, index: &str, aliases: &[String], types: &
 /// unfiltered).
 pub fn alias_filter_sources(project: &Project, index: &str, aliases: &[String]) -> Result<Option<Vec<Value>>, EsException> {
     let meta = &project.indices[index];
+    if meta.data_stream.is_some() {
+        let filters: Vec<Value> = data_stream_alias_filters(project, index, aliases)?.into_iter().map(|(_, f)| f).collect();
+        return Ok((!filters.is_empty()).then_some(filters));
+    }
     let mut filters = Vec::new();
     for alias in aliases {
         let am = meta.aliases.get(alias).ok_or_else(|| {
@@ -472,6 +492,23 @@ pub fn alias_filter_sources(project: &Project, index: &str, aliases: &[String]) 
         filters.push(serde_json::from_slice(filter).map_err(|e| EsException::internal(e.to_string()))?);
     }
     Ok((!filters.is_empty()).then_some(filters))
+}
+
+/// IndicesService.buildAliasFilter for a backing index: each data stream
+/// alias's filter for the index's data stream, an alias without one for
+/// it left out.
+fn data_stream_alias_filters(project: &Project, index: &str, aliases: &[String]) -> Result<Vec<(String, Value)>, EsException> {
+    let ds = project.indices[index].data_stream.as_deref().unwrap_or_default();
+    let mut out = Vec::new();
+    for alias in aliases {
+        let Some(a) = project.aliases.get(alias).filter(|a| a.data_stream) else {
+            return Err(EsException::internal(format!("[{alias}] is not a data stream alias")));
+        };
+        if let Some(f) = a.data_stream_filter(ds) {
+            out.push((alias.clone(), serde_json::from_slice(f).map_err(|e| EsException::internal(e.to_string()))?));
+        }
+    }
+    Ok(out)
 }
 
 /// AliasMetadata.Builder.toXContent (not binary): the stored filter is
@@ -932,31 +969,24 @@ const UPDATE_ALIASES_OPTIONS: IndicesOptions = IndicesOptions {
     ignore_aliases: true,
 };
 
-/// IndexNameExpressionResolver.dataStreamNames, as far as deciding that an
-/// action names data streams.
-fn names_data_stream(project: &Project, expressions: &[String]) -> Option<String> {
-    for e in expressions {
-        if e.starts_with('-') {
-            continue;
-        }
-        if project.data_streams.contains_key(e) {
-            return Some(e.clone());
-        }
-        if is_simple_match_pattern(e) {
-            let hit = project
-                .data_streams
-                .values()
-                .find(|ds| glob_match(e, &ds.name) && (!ds.hidden || (e.starts_with('.') && ds.name.starts_with('.'))));
-            if let Some(ds) = hit {
-                return Some(ds.name.clone());
-            }
-        }
+/// TransportIndicesAliasesAction.concreteDataStreamAliases: an add names
+/// its aliases as given; a remove expands them among the data stream
+/// aliases of the data stream (every one for `*` or `_all`).
+fn concrete_data_stream_aliases(action: &AliasActions, project: &Project, data_stream: &str) -> Vec<String> {
+    if action.kind != ActionType::Remove {
+        return action.aliases.clone();
     }
-    None
+    let all = action.aliases.is_empty() || (action.aliases.len() == 1 && (action.aliases[0] == "_all" || action.aliases[0] == "*"));
+    // project.dataStreamAliases() values: names in order here
+    project
+        .aliases
+        .values()
+        .filter(|a| a.data_stream && a.data_streams.iter().any(|d| d == data_stream))
+        .filter(|a| all || action.aliases.iter().any(|p| glob_match(p, &a.name)))
+        .map(|a| a.name.clone())
+        .collect()
 }
 
-/// ProjectMetadata.findAliases for one index: the aliases matching the
-/// patterns (`-` excludes), by name.
 fn find_aliases<'p>(project: &'p Project, patterns: &[String], index: &str) -> Vec<(&'p String, &'p AliasMetadata)> {
     let parsed: Vec<(&str, bool)> = patterns
         .iter()
@@ -1012,12 +1042,76 @@ fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>, ack_timeout: O
     let mut aliases = JavaHashSet::new();
     for action in actions {
         let indices = action.indices.clone().expect("validated");
-        if let Some(ds) = names_data_stream(&project, &indices) {
-            return Err(EsException::not_supported(format!(
-                "alias actions on data stream [{ds}] are not supported yet (data stream aliases)"
-            )));
-        }
-        let concrete = concrete_index_names(&project, UPDATE_ALIASES_OPTIONS, false, &indices)?;
+        let mut removed = 0usize;
+        let mut resolved_indices: Vec<String> = Vec::new();
+        let data_streams = data_stream_names(&project, UPDATE_ALIASES_OPTIONS, &indices)?;
+        let concrete = if !data_streams.is_empty() {
+            let non_backing: Vec<String> = concrete_index_names(&project, UPDATE_ALIASES_OPTIONS, true, &indices)?
+                .into_iter()
+                .filter(|i| project.indices.get(i).is_none_or(|m| m.data_stream.is_none()))
+                .collect();
+            match action.kind {
+                ActionType::Add => {
+                    // parameters data stream aliases don't support
+                    for (set, name) in [
+                        (action.routing.is_some(), "routing"),
+                        (action.index_routing().is_some(), "index_routing"),
+                        (action.search_routing().is_some(), "search_routing"),
+                        (action.is_hidden.is_some(), "is_hidden"),
+                    ] {
+                        if set {
+                            return Err(EsException::illegal_argument(format!(
+                                "aliases that point to data streams don't support {name}"
+                            )));
+                        }
+                    }
+                    if !non_backing.is_empty() {
+                        return Err(EsException::illegal_argument(format!(
+                            "expressions [{}] that match with both data streams and regular indices are disallowed",
+                            indices.join(", ")
+                        )));
+                    }
+                    for ds in &data_streams {
+                        for alias in concrete_data_stream_aliases(&action, &project, ds) {
+                            final_actions.push(AliasAction::AddDataStreamAlias {
+                                alias,
+                                data_stream: ds.clone(),
+                                write_data_stream: action.write_index,
+                                filter: action.filter.clone(),
+                            });
+                        }
+                    }
+                    results.push(ActionResult { indices: data_streams, action, error: None });
+                    continue;
+                }
+                ActionType::Remove => {
+                    for ds in &data_streams {
+                        for alias in concrete_data_stream_aliases(&action, &project, ds) {
+                            final_actions.push(AliasAction::RemoveDataStreamAlias {
+                                alias,
+                                data_stream: ds.clone(),
+                                must_exist: action.must_exist,
+                            });
+                            removed += 1;
+                        }
+                    }
+                    if non_backing.is_empty() {
+                        let error = (removed == 0).then(|| aliases_not_found(&action.original_aliases));
+                        results.push(ActionResult { indices: data_streams, action, error });
+                        continue;
+                    }
+                    // regular indices match as well: removing from both
+                    // is allowed
+                    resolved_indices.extend(data_streams);
+                }
+                ActionType::RemoveIndex => {
+                    return Err(EsException::illegal_argument(format!("Unsupported action [{}]", action.kind.constant())));
+                }
+            }
+            non_backing
+        } else {
+            concrete_index_names(&project, UPDATE_ALIASES_OPTIONS, false, &indices)?
+        };
         for index in &concrete {
             if let Some(ds) = project.indices[index].data_stream.as_deref() {
                 return Err(EsException::illegal_argument(format!(
@@ -1029,7 +1123,6 @@ fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>, ack_timeout: O
         for a in &action.original_aliases {
             aliases.insert(a);
         }
-        let mut removed = 0usize;
         for index in &concrete {
             match action.kind {
                 ActionType::Add => {
@@ -1065,7 +1158,8 @@ fn execute_alias_actions(node: &Node, actions: Vec<AliasActions>, ack_timeout: O
         }
         let error = (action.kind == ActionType::Remove && removed == 0)
             .then(|| aliases_not_found(&action.original_aliases));
-        results.push(ActionResult { indices: concrete, action, error });
+        resolved_indices.extend(concrete);
+        results.push(ActionResult { indices: resolved_indices, action, error });
     }
     if final_actions.is_empty() && !results.is_empty() {
         let names: Vec<String> = aliases.iter().map(str::to_string).collect();
@@ -1301,20 +1395,27 @@ pub fn get_alias(node: &Node, req: &RestRequest, head: bool) -> Result<Response,
     let _master_timeout = req.param_as_time("master_timeout")?;
     req.finish_prepare()?;
     let project = Project::from_node(node)?;
-    if let Some(ds_alias) = project
-        .aliases
-        .values()
-        .find(|a| a.data_stream && find_alias_name_matches(&aliases, &a.name))
-    {
-        return Err(EsException::not_supported(format!(
-            "[{}] is a data stream alias; data stream aliases are not supported yet",
-            ds_alias.name
-        )));
-    }
     let concrete = concrete_index_names(&project, options, true, &indices)?;
     // TransportGetAliasesAction.checkBlock
     project.check_blocks(BlockLevel::MetadataRead, &concrete)?;
     let found = aliases_by_index(&project, &aliases, &concrete);
+    // postProcess -> findDataStreamAliases: the requested data streams with
+    // the data stream aliases pointing to them that the names match, each
+    // list sorted by name (the data streams in name order: an
+    // ImmutableOpenMap, whose order is the JVM's)
+    let mut requested_streams = data_stream_names(&project, options, &indices)?;
+    requested_streams.sort();
+    let mut ds_found: Vec<(String, Vec<&crate::resolver::AliasInfo>)> = Vec::new();
+    for ds in requested_streams {
+        let matched: Vec<&crate::resolver::AliasInfo> = project
+            .aliases
+            .values()
+            .filter(|a| a.data_stream && a.data_streams.contains(&ds) && find_alias_name_matches(&aliases, &a.name))
+            .collect();
+        if !matched.is_empty() {
+            ds_found.push((ds, matched));
+        }
+    }
     let mut displayed: BTreeSet<&str> = BTreeSet::new();
     let mut returned: BTreeSet<String> = BTreeSet::new();
     if names_provided {
@@ -1323,6 +1424,9 @@ pub fn get_alias(node: &Node, req: &RestRequest, head: bool) -> Result<Response,
                 displayed.insert(index);
                 returned.extend(list.iter().map(|(a, _)| (*a).clone()));
             }
+        }
+        for (_, list) in &ds_found {
+            returned.extend(list.iter().map(|a| a.name.clone()));
         }
     }
     let missing = missing_aliases(&aliases, &returned);
@@ -1346,6 +1450,24 @@ pub fn get_alias(node: &Node, req: &RestRequest, head: bool) -> Result<Response,
         }
         let rendered: Vec<String> = list.iter().map(|(a, am)| alias_xcontent(a, am)).collect();
         fields.push(format!(r#"{}:{{"aliases":{{{}}}}}"#, string(index), rendered.join(",")));
+    }
+    for (ds, list) in &ds_found {
+        let rendered: Vec<String> = list
+            .iter()
+            .map(|a| {
+                let mut members = Vec::new();
+                if project.aliases[&a.name].write_index.as_ref().and_then(|w| project.indices.get(w)).and_then(|m| m.data_stream.as_ref())
+                    == Some(ds)
+                {
+                    members.push(r#""is_write_index":true"#.to_string());
+                }
+                if let Some(f) = a.data_stream_filter(ds) {
+                    members.push(format!(r#""filter":{}"#, String::from_utf8_lossy(f)));
+                }
+                format!("{}:{{{}}}", string(&a.name), members.join(","))
+            })
+            .collect();
+        fields.push(format!(r#"{}:{{"aliases":{{{}}}}}"#, string(ds), rendered.join(",")));
     }
     let body = if head { String::new() } else { format!("{{{}}}", fields.join(",")) };
     Ok(Response::json(status, body))

@@ -150,14 +150,13 @@ pub fn resolve_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
                     mode: mode_of(&project, &resource),
                 });
             } else if let Some(alias) = project.aliases.get(&resource) {
-                // the project model does not track the data streams of a
-                // data stream alias, whose backing indices it would list
-                if alias.data_stream {
-                    return Err(EsException::not_supported(format!(
-                        "resolving the data stream alias [{resource}] is not supported yet"
-                    )));
-                }
-                let mut members: Vec<String> = alias.indices.iter().filter(|i| wanted(i)).cloned().collect();
+                // getAliasIndexStream: the indices, or a data stream
+                // alias's failure indices for the failures selector
+                let indices = match selector {
+                    Some(Selector::Failures) => project.alias_failure_indices(alias),
+                    _ => alias.indices.clone(),
+                };
+                let mut members: Vec<String> = indices.into_iter().filter(|i| wanted(i)).collect();
                 if modes.is_some() && members.is_empty() {
                     continue;
                 }

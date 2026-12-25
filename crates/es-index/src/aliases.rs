@@ -3,7 +3,9 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
-//   cluster/metadata/AliasAction.java (Add, Remove, RemoveIndex: apply)
+//   cluster/metadata/AliasAction.java (Add, Remove, RemoveIndex,
+//     AddDataStreamAlias, RemoveDataStreamAlias: apply)
+//   cluster/metadata/DataStreamMetadata.java (withAlias, withRemovedAlias)
 //   cluster/metadata/MetadataIndexAliasesService.java (applyAliasActions,
 //     validateAliasTargetIsNotDSBackingIndex)
 //   cluster/metadata/AliasValidator.java (validateAlias, validateAliasStandalone)
@@ -31,7 +33,8 @@ use core_codec_lucene::java_hash::{hash_code_order, string_hash_code};
 use es_codec::index_metadata::{AliasMetadata, IndexMetadata};
 
 use crate::errors::EsException;
-use crate::gateway::DataStreams;
+use crate::data_streams::{alias_with, alias_without, AliasRemoval};
+use crate::gateway::{DataStreamAliasInfo, DataStreams};
 use crate::indices::{INVALID_FILENAME_CHARS, MAX_INDEX_NAME_BYTES as MAX_NAME_BYTES};
 
 /// AliasAction, after the transport action resolved indices and names.
@@ -40,12 +43,18 @@ pub enum AliasAction {
     Add { index: String, alias: String, metadata: AliasMetadata },
     Remove { index: String, alias: String, must_exist: Option<bool> },
     RemoveIndex { index: String },
+    /// a data stream alias for one data stream (`filter`: its JSON)
+    AddDataStreamAlias { alias: String, data_stream: String, write_data_stream: Option<bool>, filter: Option<String> },
+    RemoveDataStreamAlias { alias: String, data_stream: String, must_exist: Option<bool> },
 }
 
 impl AliasAction {
+    /// AliasAction.getIndex: the index, or the data stream of a data
+    /// stream alias action
     pub fn index(&self) -> &str {
         match self {
             AliasAction::Add { index, .. } | AliasAction::Remove { index, .. } | AliasAction::RemoveIndex { index } => index,
+            AliasAction::AddDataStreamAlias { data_stream, .. } | AliasAction::RemoveDataStreamAlias { data_stream, .. } => data_stream,
         }
     }
 }
@@ -200,7 +209,7 @@ pub fn validate_project(holders: &[AliasHolder], streams: &DataStreams) -> Resul
     let mut duplicates: Vec<String> = Vec::new();
     let mut with_indices: Vec<&str> = Vec::new();
     let mut with_streams: Vec<&str> = Vec::new();
-    for ds_alias in &streams.aliases {
+    for ds_alias in streams.aliases.iter().map(|a| &a.name) {
         if by_alias.contains_key(ds_alias.as_str()) {
             duplicates.push(format!("data stream alias and indices alias have the same name ({ds_alias})"));
         }
@@ -296,11 +305,13 @@ pub struct AliasUpdate {
     pub removed: Vec<String>,
     /// the new metadata of every index whose aliases changed
     pub changed: Vec<IndexMetadata>,
+    /// the project's data stream aliases, when they changed
+    pub data_stream_aliases: Option<Vec<DataStreamAliasInfo>>,
 }
 
 impl AliasUpdate {
     pub fn is_noop(&self) -> bool {
-        self.removed.is_empty() && self.changed.is_empty()
+        self.removed.is_empty() && self.changed.is_empty() && self.data_stream_aliases.is_none()
     }
 }
 
@@ -364,13 +375,68 @@ pub fn apply_alias_actions(
             || streams.streams.iter().any(|s| s.name == name)
     };
     let mut puts: BTreeMap<String, i64> = BTreeMap::new();
+    let mut ds_aliases: Vec<DataStreamAliasInfo> = streams.aliases.clone();
     for action in actions {
         let index = action.index();
         if matches!(action, AliasAction::RemoveIndex { .. }) {
             continue;
         }
-        if streams.streams.iter().any(|s| s.name == index) {
-            return Err(EsException::not_supported(format!("[{index}] is a data stream; data stream aliases are not supported yet")));
+        // the actions on data stream aliases
+        if let Some(ds) = streams.streams.iter().find(|s| s.name == index) {
+            match action {
+                AliasAction::AddDataStreamAlias { alias, data_stream, write_data_stream, filter } => {
+                    validate_alias(alias, data_stream, None, |n| taken(n, &working))?;
+                    if let Some(filter) = filter.as_deref().filter(|f| !f.is_empty()) {
+                        for backing in &ds.indices {
+                            let Some(meta) = working.get(backing) else {
+                                if project.read_only.contains(backing) {
+                                    return Err(EsException::not_supported(format!(
+                                        "validating the filter of data stream alias [{alias}] against index [{backing}], which this node serves read-only, is not supported yet"
+                                    )));
+                                }
+                                return Err(EsException::index_not_found(data_stream));
+                            };
+                            // IndexMode.validateAlias(null, null) has
+                            // nothing to check
+                            validate_filter(meta, alias, filter.as_bytes())?;
+                        }
+                    }
+                    // ProjectMetadata.Builder.put -> DataStreamMetadata.withAlias
+                    let at = ds_aliases.iter().position(|a| &a.name == alias);
+                    let existing = at.map(|i| &ds_aliases[i]);
+                    if let Some(updated) = alias_with(existing, alias, data_stream, *write_data_stream, filter.as_deref().map(str::as_bytes)) {
+                        match at {
+                            Some(i) => ds_aliases[i] = updated,
+                            None => ds_aliases.push(updated),
+                        }
+                    }
+                }
+                AliasAction::RemoveDataStreamAlias { alias, data_stream, must_exist } => {
+                    // DataStreamMetadata.withRemovedAlias
+                    match ds_aliases.iter().position(|a| &a.name == alias) {
+                        None if *must_exist == Some(true) => {
+                            return Err(EsException::new("resource_not_found_exception", format!("alias [{alias}] doesn't exist"), 404));
+                        }
+                        None => {}
+                        Some(i) => match alias_without(&ds_aliases[i], data_stream) {
+                            AliasRemoval::Unchanged => {}
+                            AliasRemoval::Updated(u) => ds_aliases[i] = u,
+                            AliasRemoval::Deleted => {
+                                ds_aliases.remove(i);
+                            }
+                        },
+                    }
+                }
+                _ => return Err(EsException::internal(format!("an index alias action on data stream [{index}]"))),
+            }
+            continue;
+        }
+        if matches!(action, AliasAction::AddDataStreamAlias { .. } | AliasAction::RemoveDataStreamAlias { .. }) {
+            // not a data stream: the index lookup that follows fails
+            if !working.contains_key(index) {
+                return Err(EsException::index_not_found(index));
+            }
+            return Err(EsException::internal(format!("a data stream alias action on index [{index}]")));
         }
         if !working.contains_key(index) {
             if project.read_only.contains(index) && !removed.iter().any(|r| r == index) {
@@ -412,15 +478,19 @@ pub fn apply_alias_actions(
                 }
                 *puts.entry(index.to_string()).or_default() += 1;
             }
-            AliasAction::RemoveIndex { .. } => unreachable!(),
+            AliasAction::RemoveIndex { .. } | AliasAction::AddDataStreamAlias { .. } | AliasAction::RemoveDataStreamAlias { .. } => {
+                unreachable!("handled above")
+            }
         }
     }
+    let ds_changed = ds_aliases != streams.aliases;
+    let data_stream_aliases = ds_changed.then_some(ds_aliases);
     // updatedMetadata.equalsAliases(current): when no index's aliases
     // differ, the state stays as it was (after any removal); otherwise the
     // whole builder is published, indices put to no net effect included
     let differs = |name: &str, working: &BTreeMap<String, IndexMetadata>| working[name].aliases != project.indices[name].aliases;
-    if !puts.keys().any(|n| differs(n, &working)) {
-        return Ok(AliasUpdate { removed, changed: Vec::new() });
+    if !ds_changed && !puts.keys().any(|n| differs(n, &working)) {
+        return Ok(AliasUpdate { removed, changed: Vec::new(), data_stream_aliases: None });
     }
     let mut changed = Vec::new();
     for (name, n) in puts {
@@ -434,7 +504,7 @@ pub fn apply_alias_actions(
         }
         changed.push(meta);
     }
-    Ok(AliasUpdate { removed, changed })
+    Ok(AliasUpdate { removed, changed, data_stream_aliases })
 }
 
 /// ProjectMetadata.withAddedIndex for a new index's aliases: no index or
@@ -447,7 +517,7 @@ pub fn check_new_index_aliases(meta: &IndexMetadata, taken_by_index: impl Fn(&st
         if streams.streams.iter().any(|s| &s.name == alias) {
             return Err(EsException::illegal_argument(format!("data stream with name [{alias}] already exists")));
         }
-        if streams.aliases.iter().any(|a| a == alias) {
+        if streams.has_alias(alias) {
             return Err(illegal_state(format!("data stream alias and indices alias have the same name ({alias})")));
         }
     }

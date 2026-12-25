@@ -8,7 +8,9 @@
 //     resolveDataStreamOptions)
 //   cluster/metadata/DataStream.java (the constructor's defaults, toXContent,
 //     getDefaultBackingIndexName)
-//   cluster/metadata/DataStreamMetadata.java (toXContentChunked)
+//   cluster/metadata/DataStreamMetadata.java (toXContentChunked, withAlias,
+//     withRemovedDataStream, withRemovedAlias)
+//   cluster/metadata/DataStreamAlias.java (update, removeDataStream, toXContent)
 //   cluster/metadata/DataStreamLifecycle.java (toXContent)
 //   cluster/metadata/DataStreamFailureStoreDefinition.java (DATA_STREAM_FAILURE_STORE_SETTINGS,
 //     SUPPORTED_USER_SETTINGS, SUPPORTED_USER_SETTINGS_PREFIXES, filterUserDefinedSettings)
@@ -42,7 +44,8 @@ use es_codec::smile::{self, SmileValue};
 use es_codec::smile_gen::SmileGenerator;
 
 use crate::errors::EsException;
-use crate::gateway::GatewayState;
+use crate::gateway::{DataStreamAliasInfo, GatewayState};
+use core_codec_lucene::java_hash::JavaHashSet;
 use crate::index_templates::{
     find_v2_template, resolve_data_stream_options, resolve_lifecycle, resolve_settings, ComposableIndexTemplate, Templates,
 };
@@ -395,28 +398,24 @@ pub(crate) fn with_data_stream(custom: Option<&SmileValue>, name: &str, ds: Smil
 }
 
 /// DataStreamMetadata.withRemovedDataStream for each name: the entries
-/// removed, the rest unchanged. A data stream alias pointing to one of them
-/// is refused (feature_not_supported).
+/// removed, each data stream alias without them (DataStreamAlias.
+/// removeDataStream; an alias left with no data stream is removed), the
+/// rest unchanged.
 pub(crate) fn without_data_streams(custom: Option<&SmileValue>, names: &[String]) -> Result<SmileValue, EsException> {
     let Some(SmileValue::Object(fields)) = custom else {
         return Ok(SmileValue::Object(Vec::new()));
     };
-    if let Some(SmileValue::Object(aliases)) = custom.and_then(|c| c.get(DATA_STREAM_ALIASES)) {
-        for (alias, a) in aliases {
-            let points = match a.get("data_streams") {
-                Some(SmileValue::Array(list)) => list.iter().any(|v| matches!(v, SmileValue::String(s) if names.contains(s))),
-                _ => false,
-            };
-            let filtered = match a.get("filters") {
-                Some(SmileValue::Object(f)) => f.iter().any(|(k, _)| names.contains(k)),
-                _ => false,
-            };
-            if points || filtered {
-                return Err(EsException::not_supported(format!(
-                    "deleting a data stream that data stream alias [{alias}] points to is not supported yet"
-                )));
-            }
-        }
+    let mut aliases = stored_aliases(custom)?;
+    let before = aliases.clone();
+    for name in names {
+        aliases = aliases
+            .into_iter()
+            .filter_map(|a| match alias_without(&a, name) {
+                AliasRemoval::Unchanged => Some(a),
+                AliasRemoval::Updated(u) => Some(u),
+                AliasRemoval::Deleted => None,
+            })
+            .collect();
     }
     let mut fields = fields.clone();
     for (k, v) in fields.iter_mut() {
@@ -426,7 +425,191 @@ pub(crate) fn without_data_streams(custom: Option<&SmileValue>, names: &[String]
             }
         }
     }
-    Ok(SmileValue::Object(fields))
+    let out = SmileValue::Object(fields);
+    if aliases == before {
+        return Ok(out);
+    }
+    Ok(with_data_stream_aliases(Some(&out), &aliases))
+}
+
+/// The data stream aliases of a DataStreamMetadata custom, as stored.
+pub(crate) fn stored_aliases(custom: Option<&SmileValue>) -> Result<Vec<DataStreamAliasInfo>, EsException> {
+    match custom {
+        Some(c) => crate::gateway::data_stream_aliases(&c.to_json()).map_err(|e| EsException::internal(e.to_string())),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// DataStreamAlias.toXContent as the gateway writes it (binary): its data
+/// streams, its write data stream when set, and each data stream's filter
+/// compressed.
+fn alias_entry(a: &DataStreamAliasInfo) -> SmileValue {
+    let mut fields = vec![(
+        "data_streams".to_string(),
+        SmileValue::Array(a.data_streams.iter().map(|d| SmileValue::String(d.clone())).collect()),
+    )];
+    if let Some(w) = &a.write_data_stream {
+        fields.push(("write_data_stream".to_string(), SmileValue::String(w.clone())));
+    }
+    let filters = a.filters.iter().map(|(ds, f)| (ds.clone(), SmileValue::Binary(compress(f)))).collect();
+    fields.push(("filters".to_string(), SmileValue::Object(filters)));
+    SmileValue::Object(fields)
+}
+
+/// DataStreamMetadata with these data stream aliases: an entry that stays
+/// keeps its place (rewritten only when it changed), a new one goes in by
+/// name, the others are removed.
+pub(crate) fn with_data_stream_aliases(custom: Option<&SmileValue>, aliases: &[DataStreamAliasInfo]) -> SmileValue {
+    let mut fields = match custom {
+        Some(SmileValue::Object(fields)) => fields.clone(),
+        _ => Vec::new(),
+    };
+    let previous = stored_aliases(custom).unwrap_or_default();
+    let at = match fields.iter().position(|(k, _)| k == DATA_STREAM_ALIASES) {
+        Some(at) => at,
+        None => {
+            fields.push((DATA_STREAM_ALIASES.to_string(), SmileValue::Object(Vec::new())));
+            fields.len() - 1
+        }
+    };
+    let SmileValue::Object(entries) = &mut fields[at].1 else {
+        fields[at].1 = SmileValue::Object(aliases.iter().map(|a| (a.name.clone(), alias_entry(a))).collect());
+        return SmileValue::Object(fields);
+    };
+    entries.retain(|(n, _)| aliases.iter().any(|a| &a.name == n));
+    for a in aliases {
+        match entries.iter_mut().find(|(n, _)| n == &a.name) {
+            Some((_, slot)) => {
+                if previous.iter().find(|p| p.name == a.name) != Some(a) {
+                    *slot = alias_entry(a);
+                }
+            }
+            None => {
+                let at = entries.iter().position(|(k, _)| k.as_str() > a.name.as_str()).unwrap_or(entries.len());
+                entries.insert(at, (a.name.clone(), alias_entry(a)));
+            }
+        }
+    }
+    SmileValue::Object(fields)
+}
+
+/// Two filters as maps (DataStreamAlias.update compares the parsed maps).
+fn same_filter(a: &[u8], b: &[u8]) -> bool {
+    match (serde_json::from_slice::<serde_json::Value>(a), serde_json::from_slice::<serde_json::Value>(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// The keys of `new HashMap<>(map)` after a put or a remove, in its
+/// iteration order.
+fn filter_keys_after(filters: &[(String, Vec<u8>)], put: Option<(&str, &[u8])>, remove: Option<&str>) -> Vec<(String, Vec<u8>)> {
+    let mut keys = JavaHashSet::from_collection(filters.iter().map(|(k, _)| k.as_str()));
+    if let Some((k, _)) = put {
+        keys.insert(k);
+    }
+    if let Some(k) = remove {
+        keys.remove(k);
+    }
+    keys.copy_of_map()
+        .iter()
+        .map(|k| {
+            let value = match put {
+                Some((p, f)) if p == k => f.to_vec(),
+                _ => filters.iter().find(|(n, _)| n == k).map(|(_, f)| f.clone()).unwrap_or_default(),
+            };
+            (k.to_string(), value)
+        })
+        .collect()
+}
+
+/// DataStreamMetadata.withAlias's DataStreamAlias: a new alias of one data
+/// stream, or DataStreamAlias.update of the existing one; None when the
+/// alias stays as it is. `filter` is the filter's JSON.
+pub(crate) fn alias_with(
+    existing: Option<&DataStreamAliasInfo>,
+    name: &str,
+    data_stream: &str,
+    write: Option<bool>,
+    filter: Option<&[u8]>,
+) -> Option<DataStreamAliasInfo> {
+    // the filter as XContentHelper.convertToMap then jsonBuilder().map
+    // write it back
+    let filter = filter.map(|f| match serde_json::from_slice::<serde_json::Value>(f) {
+        Ok(v) => serde_json::to_vec(&v).unwrap_or_else(|_| f.to_vec()),
+        Err(_) => f.to_vec(),
+    });
+    let Some(alias) = existing else {
+        return Some(DataStreamAliasInfo {
+            name: name.to_string(),
+            data_streams: vec![data_stream.to_string()],
+            write_data_stream: (write == Some(true)).then(|| data_stream.to_string()),
+            filters: filter.map(|f| vec![(data_stream.to_string(), f)]).unwrap_or_default(),
+        });
+    };
+    let mut write_data_stream = alias.write_data_stream.clone();
+    match write {
+        Some(true) => write_data_stream = Some(data_stream.to_string()),
+        Some(false) if write_data_stream.as_deref() == Some(data_stream) => write_data_stream = None,
+        _ => {}
+    }
+    let orphaned = alias.filter(data_stream).is_some() && !alias.data_streams.iter().any(|d| d == data_stream);
+    let filter_updated = match &filter {
+        Some(f) => alias.filter(data_stream).is_none_or(|previous| !same_filter(f, previous)),
+        // an orphaned filter is reset, any other one kept
+        None => orphaned,
+    };
+    let mut streams = JavaHashSet::from_collection(alias.data_streams.iter().map(String::as_str));
+    let added = !streams.contains(data_stream);
+    streams.insert(data_stream);
+    if !added && write_data_stream == alias.write_data_stream && !filter_updated {
+        return None;
+    }
+    let filters = match &filter {
+        Some(f) => filter_keys_after(&alias.filters, Some((data_stream, f)), None),
+        None if filter_updated => filter_keys_after(&alias.filters, None, Some(data_stream)),
+        None => filter_keys_after(&alias.filters, None, None),
+    };
+    Some(DataStreamAliasInfo {
+        name: alias.name.clone(),
+        data_streams: streams.iter().map(str::to_string).collect(),
+        write_data_stream,
+        filters,
+    })
+}
+
+/// What DataStreamAlias.removeDataStream leaves.
+#[derive(Debug, PartialEq)]
+pub(crate) enum AliasRemoval {
+    Unchanged,
+    Updated(DataStreamAliasInfo),
+    /// the alias pointed to that data stream only
+    Deleted,
+}
+
+/// DataStreamAlias.removeDataStream (an orphaned filter of that data
+/// stream is removed too)
+pub(crate) fn alias_without(alias: &DataStreamAliasInfo, data_stream: &str) -> AliasRemoval {
+    let mut streams = JavaHashSet::from_collection(alias.data_streams.iter().map(String::as_str));
+    let removed = streams.remove(data_stream);
+    if !removed && alias.filter(data_stream).is_none() {
+        return AliasRemoval::Unchanged;
+    }
+    if streams.is_empty() {
+        return AliasRemoval::Deleted;
+    }
+    let write_data_stream = alias.write_data_stream.clone().filter(|w| w != data_stream);
+    let filters = if alias.filter(data_stream).is_some() {
+        filter_keys_after(&alias.filters, None, Some(data_stream))
+    } else {
+        alias.filters.clone()
+    };
+    AliasRemoval::Updated(DataStreamAliasInfo {
+        name: alias.name.clone(),
+        data_streams: streams.iter().map(str::to_string).collect(),
+        write_data_stream,
+        filters,
+    })
 }
 
 /// Put a new data stream into the project the gateway publishes next.
@@ -576,13 +759,7 @@ impl crate::indices::IndicesService {
         // the template is looked up again with the backing index's creation;
         // here it decides the failures before a name is taken
         let templates = gateway.templates();
-        let (_, template) = lookup_template_for_data_stream(&templates, name)?;
-        // createDataStream: the template's aliases become data stream aliases
-        if crate::index_templates::resolve_aliases(&template, &templates)?.iter().any(|m| !m.is_empty()) {
-            return Err(EsException::not_supported(format!(
-                "creating data stream [{name}], whose template defines aliases (data stream aliases), is not supported yet"
-            )));
-        }
+        lookup_template_for_data_stream(&templates, name)?;
         let start_time = crate::shard::now_millis() as i64;
         let backing = default_backing_index_name(name, 1, start_time);
         let mut settings = std::collections::BTreeMap::new();
@@ -717,18 +894,63 @@ mod tests {
             _ => panic!("no data streams"),
         };
         assert_eq!(names, ["a", "c"]);
-        // an alias pointing to one is refused
+        // an alias pointing to it alone goes with it; one pointing to
+        // others too loses it
         let with_alias = SmileValue::Object(vec![
-            (DATA_STREAM_CUSTOM.into(), SmileValue::Object(vec![("a".into(), entry("a"))])),
+            (DATA_STREAM_CUSTOM.into(), SmileValue::Object(vec![("a".into(), entry("a")), ("b".into(), entry("b"))])),
             (
                 DATA_STREAM_ALIASES.into(),
-                SmileValue::Object(vec![(
-                    "al".into(),
-                    SmileValue::Object(vec![("data_streams".into(), SmileValue::Array(vec![SmileValue::String("a".into())]))]),
-                )]),
+                SmileValue::Object(vec![
+                    (
+                        "al".into(),
+                        SmileValue::Object(vec![("data_streams".into(), SmileValue::Array(vec![SmileValue::String("a".into())]))]),
+                    ),
+                    (
+                        "both".into(),
+                        SmileValue::Object(vec![
+                            (
+                                "data_streams".into(),
+                                SmileValue::Array(vec![SmileValue::String("a".into()), SmileValue::String("b".into())]),
+                            ),
+                            ("write_data_stream".into(), SmileValue::String("a".into())),
+                        ]),
+                    ),
+                ]),
             ),
         ]);
-        let e = without_data_streams(Some(&with_alias), &["a".to_string()]).unwrap_err();
-        assert_eq!(e.reason, "deleting a data stream that data stream alias [al] points to is not supported yet");
+        let removed = without_data_streams(Some(&with_alias), &["a".to_string()]).unwrap();
+        let aliases = stored_aliases(Some(&removed)).unwrap();
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].name, "both");
+        assert_eq!(aliases[0].data_streams, ["b"]);
+        assert_eq!(aliases[0].write_data_stream, None);
+    }
+
+    #[test]
+    fn data_stream_aliases_update_as_elasticsearch_updates_them() {
+        let f = br#"{"term":{"env":"production"}}"#;
+        let new = alias_with(None, "al", "a", Some(true), Some(f)).unwrap();
+        assert_eq!(new.data_streams, ["a"]);
+        assert_eq!(new.write_data_stream.as_deref(), Some("a"));
+        assert_eq!(new.filter("a"), Some(&f[..]));
+        // the same again (the filter written otherwise) changes nothing
+        assert_eq!(alias_with(Some(&new), "al", "a", Some(true), Some(br#"{ "term" : {"env":"production"}}"#)), None);
+        assert_eq!(alias_with(Some(&new), "al", "a", None, None), None);
+        // write_data_stream false clears it only for that data stream
+        let b = alias_with(Some(&new), "al", "b", Some(false), None).unwrap();
+        assert_eq!(b.data_streams, ["a", "b"]);
+        assert_eq!(b.write_data_stream.as_deref(), Some("a"));
+        let cleared = alias_with(Some(&b), "al", "a", Some(false), None).unwrap();
+        assert_eq!(cleared.write_data_stream, None);
+        assert_eq!(cleared.filter("a"), Some(&f[..]));
+        // removing the data stream drops its filter
+        let AliasRemoval::Updated(without) = alias_without(&b, "a") else { panic!("updated") };
+        assert_eq!(without.data_streams, ["b"]);
+        assert_eq!(without.filters, Vec::<(String, Vec<u8>)>::new());
+        assert_eq!(alias_without(&without, "a"), AliasRemoval::Unchanged);
+        assert_eq!(alias_without(&without, "b"), AliasRemoval::Deleted);
+        // written back with the filters compressed, read back the same
+        let custom = with_data_stream_aliases(None, &[b.clone()]);
+        assert_eq!(stored_aliases(Some(&custom)).unwrap(), [b]);
     }
 }

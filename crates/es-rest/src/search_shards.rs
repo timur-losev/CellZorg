@@ -90,8 +90,21 @@ pub fn search_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
             // allIndexAliases: the index's aliases among the resolved
             // expressions, sorted
             let meta = project.indices.get(name).ok_or_else(|| EsException::index_not_found(name))?;
-            let mut aliases: Vec<&String> =
-                if all_indices { Vec::new() } else { meta.aliases.keys().filter(|a| resolved.contains(*a)).collect() };
+            // (of a backing index: the data stream aliases of its data
+            // stream among them, `::failures` added for a failure index)
+            let mut aliases: Vec<String> = if all_indices {
+                Vec::new()
+            } else if let Some(ds) = &meta.data_stream {
+                let failure = project.data_streams.get(ds).is_some_and(|d| d.failure_indices.contains(name));
+                project
+                    .aliases
+                    .values()
+                    .filter(|a| a.data_stream && resolved.contains(&a.name) && a.data_streams.contains(ds))
+                    .map(|a| if failure { format!("{}::failures", a.name) } else { a.name.clone() })
+                    .collect()
+            } else {
+                meta.aliases.keys().filter(|a| resolved.contains(*a)).cloned().collect()
+            };
             aliases.sort();
             if !aliases.is_empty() {
                 let listed: Vec<String> = aliases.iter().map(|a| string(a)).collect();

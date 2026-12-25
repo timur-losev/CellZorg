@@ -12,6 +12,7 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/Metadata.java
 //     (toXContentChunkedWithMultiProjectFormat, oldestIndexVersionAllProjects)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/ProjectMetadata.java (toXContentChunked)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStreamAlias.java (PARSER)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexGraveyard.java
 //     (Tombstone toXContent, addTombstone, purge, cluster.indices.tombstones.size)
 //   server/src/main/java/org/elasticsearch/cluster/coordination/CoordinationMetadata.java
@@ -202,11 +203,36 @@ pub struct DataStreamInfo {
     pub has_overrides: bool,
 }
 
-/// The data streams and data stream alias names of the default project.
+/// DataStreamAlias as stored: the data streams it points to (in the
+/// stored order, a java.util.HashSet's), its write data stream, and each
+/// data stream's filter (uncompressed JSON) in the stored order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DataStreamAliasInfo {
+    pub name: String,
+    pub data_streams: Vec<String>,
+    pub write_data_stream: Option<String>,
+    pub filters: Vec<(String, Vec<u8>)>,
+}
+
+impl DataStreamAliasInfo {
+    /// DataStreamAlias.getFilter
+    pub fn filter(&self, data_stream: &str) -> Option<&[u8]> {
+        self.filters.iter().find(|(ds, _)| ds == data_stream).map(|(_, f)| f.as_slice())
+    }
+}
+
+/// The data streams and data stream aliases of the default project.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DataStreams {
     pub streams: Vec<DataStreamInfo>,
-    pub aliases: Vec<String>,
+    pub aliases: Vec<DataStreamAliasInfo>,
+}
+
+impl DataStreams {
+    /// A data stream alias of that name exists.
+    pub fn has_alias(&self, name: &str) -> bool {
+        self.aliases.iter().any(|a| a.name == name)
+    }
 }
 
 /// The node's view of the persisted cluster state and its writer.
@@ -796,10 +822,67 @@ pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
             });
         }
     }
+    out.aliases = data_stream_aliases(&custom)?;
+    Ok(out)
+}
+
+/// The DataStreamAlias entries of a DataStreamMetadata custom (as its
+/// decoded tree), in their stored order.
+pub fn data_stream_aliases(custom: &Value) -> Result<Vec<DataStreamAliasInfo>, BoxErr> {
+    let mut out = Vec::new();
     if let Some(aliases) = custom.get("data_stream_aliases").and_then(Value::as_object) {
-        out.aliases = aliases.keys().cloned().collect();
+        for (name, a) in aliases {
+            let data_streams: Vec<String> = a
+                .get("data_streams")
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("data stream alias [{name}] without [data_streams]"))?
+                .iter()
+                .map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("data stream alias [{name}]: a data stream name is not a string")))
+                .collect::<Result<_, _>>()?;
+            let mut filters = Vec::new();
+            match a.get("filters").or_else(|| a.get("filter")) {
+                // DataStreamAlias.PARSER: before 8.7.0 one filter applied to
+                // every data stream of the alias
+                Some(one) if a.get("filters").is_none() => {
+                    let raw = stored_filter(one).ok_or_else(|| format!("data stream alias [{name}]: unreadable [filter]"))?;
+                    for ds in &data_streams {
+                        filters.push((ds.clone(), raw.clone()));
+                    }
+                }
+                Some(Value::Object(map)) => {
+                    for (ds, f) in map {
+                        let raw = stored_filter(f).ok_or_else(|| format!("data stream alias [{name}]: unreadable filter of [{ds}]"))?;
+                        filters.push((ds.clone(), raw));
+                    }
+                }
+                _ => {}
+            }
+            out.push(DataStreamAliasInfo {
+                name: name.clone(),
+                data_streams,
+                write_data_stream: a.get("write_data_stream").and_then(Value::as_str).map(str::to_string),
+                filters,
+            });
+        }
     }
     Ok(out)
+}
+
+/// A data stream alias filter as stored: compressed bytes (base64 in the
+/// decoded tree, the gateway form) or the filter object (the API form).
+fn stored_filter(v: &Value) -> Option<Vec<u8>> {
+    match v {
+        Value::Object(_) => serde_json::to_vec(v).ok(),
+        Value::String(b64) => {
+            let bytes = cluster_state::base64_std_decode(b64).ok()?;
+            if bytes.starts_with(cluster_state::DEFLATE_HEADER) {
+                cluster_state::uncompress(&bytes).ok()
+            } else {
+                Some(bytes)
+            }
+        }
+        _ => None,
+    }
 }
 
 /// A stored data stream's mappings beyond EMPTY_MAPPINGS: the binary

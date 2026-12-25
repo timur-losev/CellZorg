@@ -14,6 +14,7 @@
 //   cluster/metadata/Metadata.java, cluster/metadata/ProjectMetadata.java
 //     (toXContentChunked in the API context, single-project format)
 //   cluster/metadata/IndexMetadata.java (Builder.toXContent, API context)
+//   cluster/metadata/DataStreamAlias.java (toXContent, not binary)
 //   cluster/metadata/IndexTemplateMetadata.java (Builder.toXContentWithTypes)
 //   cluster/routing/ShardRouting.java, UnassignedInfo.java, AllocationId.java,
 //     RelocationFailureInfo.java, RecoverySource.java (toXContent)
@@ -384,9 +385,23 @@ fn metadata_xcontent(
 
 /// DataStreamMetadata in the API context: each data stream as stored, its
 /// mappings (DataStream.toXContent, CONTEXT_MODE_API) uncompressed into a
-/// map, left out when empty.
+/// map, left out when empty; each data stream alias's filters as maps
+/// (DataStreamAlias.toXContent, not binary).
 fn data_streams_api_form(custom: &SmileValue) -> Value {
     let mut out = custom.to_json();
+    if let Some(Value::Object(aliases)) = out.get_mut("data_stream_aliases") {
+        let parsed = es_index::gateway::data_stream_aliases(&Value::Object(
+            [("data_stream_aliases".to_string(), Value::Object(aliases.clone()))].into_iter().collect(),
+        ))
+        .unwrap_or_default();
+        for a in parsed {
+            let Some(Value::Object(fields)) = aliases.get_mut(&a.name) else { continue };
+            let filters: serde_json::Map<String, Value> =
+                a.filters.iter().filter_map(|(ds, f)| serde_json::from_slice(f).ok().map(|v| (ds.clone(), v))).collect();
+            fields.remove("filter");
+            fields.insert("filters".into(), Value::Object(filters));
+        }
+    }
     let stored = custom.get("data_stream");
     if let Some(Value::Object(streams)) = out.get_mut("data_stream") {
         for (name, ds) in streams.iter_mut() {
