@@ -1460,7 +1460,7 @@ mod tests {
         p.indices.get_mut(".ds-ilm-1").unwrap().data_stream = Some("ilm".into());
         p.data_streams.insert(
             "ilm".into(),
-            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![], allow_custom_routing: false, index_mode: None, rollover_on_write: false, failure_rollover_on_write: false, failure_store_enabled: false, generation: 1, replicated: false, has_overrides: false },
+            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![], allow_custom_routing: false, index_mode: None, rollover_on_write: false, failure_rollover_on_write: false, failure_store_option: None, generation: 1, replicated: false, has_overrides: false },
         );
         p
     }

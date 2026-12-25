@@ -314,12 +314,13 @@ fn data_stream_info(
     fields.push(format!(r#""index_mode":{}"#, string(&template_mode)));
     fields.push(format!(r#""settings":{}"#, json_value(ds.get("settings").unwrap_or(&Value::Object(Map::new())))));
     fields.push(format!(r#""mappings":{}"#, json_value(&stored_mappings(ds))));
-    // the failure store: enabled as its options say (the cluster setting
-    // that enables it by name is not supported here); its lifecycle the
-    // configured one, else the default one when it is enabled or has
-    // indices (getFailuresLifecycle)
+    // the failure store: enabled as its options say, else as the cluster
+    // setting's name patterns say (isFailureStoreEffectivelyEnabled); its
+    // lifecycle the configured one, else the default one when it is
+    // enabled or has indices (getFailuresLifecycle)
     let options = crate::data_stream_options::data_stream_failure_store(ds);
-    let enabled = es_index::data_stream_options::failure_store_effectively_enabled(options.as_ref());
+    let internal = flag("system") || name.starts_with('.');
+    let enabled = es_index::data_stream_options::failure_store_effectively_enabled(options.as_ref(), name, internal, &indices.cluster_settings().failure_store_enabled_patterns());
     let mut failure_store = vec![
         format!(r#""enabled":{enabled}"#),
         format!(r#""rollover_on_write":{}"#, ds.get("failure_rollover_on_write").and_then(Value::as_bool).unwrap_or(failures.is_empty())),

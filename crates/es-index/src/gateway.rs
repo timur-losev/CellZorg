@@ -192,9 +192,8 @@ pub struct DataStreamInfo {
     /// failure_rollover_on_write: the next write to the failure store rolls
     /// it over first (a failure store without indices is marked)
     pub failure_rollover_on_write: bool,
-    /// options.failure_store.enabled is true (the cluster setting that
-    /// enables failure stores by name is refused on this node)
-    pub failure_store_enabled: bool,
+    /// options.failure_store.enabled, when the options set it
+    pub failure_store_option: Option<bool>,
     pub generation: u64,
     /// a replicated (CCR follower) data stream, which never rolls over
     pub replicated: bool,
@@ -785,12 +784,11 @@ pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
                 index_mode: ds.get("index_mode").and_then(Value::as_str).map(str::to_string),
                 rollover_on_write: ds.get("rollover_on_write").and_then(Value::as_bool).unwrap_or(false),
                 failure_rollover_on_write: ds.get("failure_rollover_on_write").and_then(Value::as_bool).unwrap_or(false),
-                failure_store_enabled: ds
+                failure_store_option: ds
                     .get("options")
                     .and_then(|o| o.get("failure_store"))
                     .and_then(|f| f.get("enabled"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                    .and_then(Value::as_bool),
                 generation: ds.get("generation").and_then(Value::as_u64).unwrap_or(1),
                 replicated: ds.get("replicated").and_then(Value::as_bool).unwrap_or(false),
                 has_overrides: ds.get("settings").and_then(Value::as_object).is_some_and(|s| !s.is_empty())

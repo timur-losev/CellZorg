@@ -106,8 +106,14 @@ pub const DEFAULT_REPOSITORY: &str = "repositories.default_repository";
 pub const REINDEX_PIT_KEEP_ALIVE: &str = "cluster.reindex.pit.keep_alive";
 const REINDEX_PIT_KEEP_ALIVE_DEFAULT_MS: i64 = 15 * 60_000;
 
+/// DataStreamFailureStoreSettings.DATA_STREAM_FAILURE_STORED_ENABLED_SETTING
+/// (a list of strings, empty by default, Dynamic, NodeScope): the name
+/// patterns (Regex.simpleMatch) of the data streams whose failure store is
+/// enabled when their options leave it unset.
+pub const FAILURE_STORE_ENABLED: &str = "data_streams.failure_store.enabled";
+
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 15] = [
+const MODELLED: [&str; 16] = [
     MAX_SYNONYM_RULES,
     MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
@@ -123,6 +129,7 @@ const MODELLED: [&str; 15] = [
     crate::ingest::MAX_TOTAL_METADATA_SIZE,
     DEFAULT_REPOSITORY,
     REINDEX_PIT_KEEP_ALIVE,
+    FAILURE_STORE_ENABLED,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -203,6 +210,8 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         // the validator's RepositoryException as it is (a 9.6.0 node answers
         // it unwrapped, with its 500)
         DEFAULT_REPOSITORY => crate::repositories_metadata::validate_default_repository_name(text),
+        // Setting.stringListSetting: any list of strings
+        FAILURE_STORE_ENABLED => Ok(()),
         k if crate::breaker::DYNAMIC_SETTINGS.contains(&k) => crate::breaker::validate_value(key, text),
         _ => unreachable!("not a modelled cluster setting: {key}"),
     }
@@ -331,6 +340,24 @@ impl ClusterSettings {
     }
 
     /// search.max_open_scroll_context
+    /// DataStreamFailureStoreSettings.setEnabledByNamePatterns: the
+    /// setting's patterns (Settings.getAsList: a string is split at its
+    /// commas as String.split does, which drops trailing empty parts, and
+    /// the parts are trimmed).
+    pub fn failure_store_enabled_patterns(&self) -> Vec<String> {
+        match self.transient.get(FAILURE_STORE_ENABLED).or_else(|| self.persistent.get(FAILURE_STORE_ENABLED)) {
+            Some(SettingValue::List(l)) => l.clone(),
+            Some(SettingValue::Str(s)) => {
+                let mut parts: Vec<&str> = s.split(',').collect();
+                while parts.last().is_some_and(|p| p.is_empty()) {
+                    parts.pop();
+                }
+                parts.into_iter().map(|p| p.trim().to_string()).collect()
+            }
+            None => Vec::new(),
+        }
+    }
+
     pub fn max_open_scroll_context(&self) -> i64 {
         self.get(MAX_OPEN_SCROLL_CONTEXT)
             .and_then(|t| parse_int_setting(&t, 0, i32::MAX as i64, MAX_OPEN_SCROLL_CONTEXT).ok())
@@ -440,6 +467,18 @@ pub fn update(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failure_store_enabled_patterns_split_as_get_as_list() {
+        let mut c = ClusterSettings::default();
+        assert!(c.failure_store_enabled_patterns().is_empty());
+        c.persistent.insert(FAILURE_STORE_ENABLED.into(), SettingValue::Str("a-*, ,b,,".into()));
+        assert_eq!(c.failure_store_enabled_patterns(), vec!["a-*", "", "b"]);
+        c.transient.insert(FAILURE_STORE_ENABLED.into(), SettingValue::List(vec!["x".into()]));
+        assert_eq!(c.failure_store_enabled_patterns(), vec!["x"]);
+        assert!(is_modelled(FAILURE_STORE_ENABLED));
+        assert!(validate_value(FAILURE_STORE_ENABLED, "anything").is_ok());
+    }
+
     use super::*;
 
     fn raw(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, SettingRaw> {

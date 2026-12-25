@@ -322,11 +322,15 @@ pub fn compose_options<'a>(list: impl IntoIterator<Item = &'a Resettable<Options
     builder
 }
 
-/// DataStream.isFailureStoreEffectivelyEnabled: as the options say, else
-/// the cluster setting's data stream name patterns (none here: the setting
-/// is not supported on this node).
-pub fn failure_store_effectively_enabled(options: Option<&FailureStore>) -> bool {
-    options.and_then(|f| f.enabled).unwrap_or(false)
+/// DataStream.isFailureStoreEffectivelyEnabled: as the options say, else,
+/// for a data stream that is not internal (a system one or one whose name
+/// starts with a dot), as the data_streams.failure_store.enabled name
+/// patterns say (`enabled_by_name`).
+pub fn failure_store_effectively_enabled(options: Option<&FailureStore>, name: &str, internal: bool, enabled_by_name: &[String]) -> bool {
+    match options.and_then(|f| f.enabled) {
+        Some(enabled) => enabled,
+        None => !internal && es_data::glob::simple_match_any(enabled_by_name, name),
+    }
 }
 
 #[cfg(test)]
@@ -392,8 +396,16 @@ mod tests {
         let f = stored_failure_store(&stored).unwrap();
         assert_eq!(f.enabled, Some(false));
         assert_eq!(f.to_json(), stored["failure_store"]);
-        assert!(!failure_store_effectively_enabled(Some(&f)));
-        assert!(failure_store_effectively_enabled(Some(&FailureStore { enabled: Some(true), lifecycle: None })));
+        assert!(!failure_store_effectively_enabled(Some(&f), "logs-a", false, &[]));
+        let on = FailureStore { enabled: Some(true), lifecycle: None };
+        assert!(failure_store_effectively_enabled(Some(&on), "logs-a", false, &[]));
+        // the cluster setting, when the options leave it unset
+        let patterns = vec!["logs-*".to_string()];
+        assert!(failure_store_effectively_enabled(None, "logs-a", false, &patterns));
+        assert!(!failure_store_effectively_enabled(None, "logs-a", true, &patterns));
+        assert!(!failure_store_effectively_enabled(None, "metrics-a", false, &patterns));
+        let off = FailureStore { enabled: Some(false), lifecycle: None };
+        assert!(!failure_store_effectively_enabled(Some(&off), "logs-a", false, &patterns));
         assert_eq!(stored_failure_store(&serde_json::json!({})), None);
     }
 }

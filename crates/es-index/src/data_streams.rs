@@ -551,7 +551,9 @@ impl crate::indices::IndicesService {
             return Ok(None);
         }
         let options = crate::index_templates::resolve_data_stream_options(template, &templates).and_then(|b| b.build());
-        Ok(Some(crate::data_stream_options::failure_store_effectively_enabled(options.as_ref())))
+        // isInternalName: a dot prefix (no system data stream is registered)
+        let patterns = self.cluster_settings().failure_store_enabled_patterns();
+        Ok(Some(crate::data_stream_options::failure_store_effectively_enabled(options.as_ref(), index, index.starts_with('.'), &patterns)))
     }
 
     /// MetadataCreateDataStreamService.createDataStream; with

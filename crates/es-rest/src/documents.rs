@@ -723,6 +723,15 @@ const FAILED: &str = "failed";
 /// IndexDocFailureStoreStatus.USED's label
 const USED: &str = "used";
 
+/// DataStream.isFailureStoreEffectivelyEnabled with the node's
+/// DataStreamFailureStoreSettings
+fn failure_store_effectively_enabled(node: &Node, ds: &es_index::gateway::DataStreamInfo) -> bool {
+    let patterns = node.indices.as_ref().map(|i| i.cluster_settings().failure_store_enabled_patterns()).unwrap_or_default();
+    let options = es_index::data_stream_options::FailureStore { enabled: ds.failure_store_option, lifecycle: None };
+    let internal = ds.system || ds.name.starts_with('.');
+    es_index::data_stream_options::failure_store_effectively_enabled(Some(&options), &ds.name, internal, &patterns)
+}
+
 /// TransportBulkAction.resolveFailureStore: for a name that is a data
 /// stream (its date math resolved), whether its failure store is enabled;
 /// for a name nothing holds, whether the data stream template it matches
@@ -730,7 +739,7 @@ const USED: &str = "used";
 fn resolve_failure_store(node: &Node, project: Option<&Project>, index: &str, now: i64) -> Option<bool> {
     let resolved = crate::resolver::resolve_date_math_at(index, now).ok()?;
     if let Some(ds) = project.and_then(|p| p.data_streams.get(&resolved)) {
-        return Some(ds.failure_store_enabled);
+        return Some(failure_store_effectively_enabled(node, ds));
     }
     if project.is_some_and(|p| p.has_abstraction(&resolved)) {
         return None;
@@ -1130,7 +1139,7 @@ fn write_items(
         let Some(ds) = streams.get(requested) else {
             return e;
         };
-        if !ds.failure_store_enabled {
+        if !failure_store_effectively_enabled(node, ds) {
             return EsException { failure_store: Some(NOT_ENABLED), ..e };
         }
         if !crate::failure_store_docs::redirectable(&e) {
