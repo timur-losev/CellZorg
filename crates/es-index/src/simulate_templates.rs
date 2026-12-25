@@ -324,7 +324,7 @@ fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: 
 /// templates give the tier preference, nothing when they filter allocation
 /// otherwise, else data_hot for a data stream's index, data_content for
 /// another.
-fn default_hot_allocation(settings: &TemplateSettings, data_stream: bool) -> TemplateSettings {
+pub(crate) fn default_hot_allocation(settings: &TemplateSettings, data_stream: bool) -> TemplateSettings {
     let mut out = BTreeMap::new();
     if settings.contains_key(TIER_PREFERENCE) {
         out.insert(TIER_PREFERENCE.to_string(), None);

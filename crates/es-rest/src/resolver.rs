@@ -1085,6 +1085,20 @@ pub fn resolve_expressions(project: &Project, expressions: &[String]) -> Result<
     Ok(resolve_expressions_to_resources(&ctx, expressions)?.into_iter().map(|(name, _)| name).collect())
 }
 
+/// IndexNameExpressionResolver.dataStreamNames: the data streams the
+/// expressions resolve to (data streams included and kept, aliases not
+/// kept), in resolution order without duplicates.
+pub fn data_stream_names(project: &Project, options: IndicesOptions, expressions: &[String]) -> Result<Vec<String>, EsException> {
+    let ctx = Context { project, options, include_data_streams: true, preserve_aliases: false, preserve_data_streams: true };
+    let mut out: Vec<String> = Vec::new();
+    for (name, _) in resolve_expressions_to_resources(&ctx, expressions)? {
+        if matches!(project.lookup(&name), Some(Abstraction::DataStream(_))) && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
 /// IndexNameExpressionResolver.resolveExpressions(project, options,
 /// preserveDataStreams = true, allowRemoteIndices = false, expressions),
 /// as the resolve index API calls it: the names and selectors the

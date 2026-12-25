@@ -22,6 +22,13 @@
 // feature_not_supported, or the endpoint has no handler, the node cannot
 // hold objects of that kind and the step is skipped; the skip is counted.
 // The index wipe has no such escape, since indices always exist.
+//
+// A second rule: the data stream wipe runs on every target, not on the
+// x-pack path only. A target without x-pack modules that serves the data
+// streams module keeps a data stream a test leaves behind, and its write
+// index then fails the index wipe of every later test (a wildcard expands
+// to backing indices, and a write index cannot be deleted). A target
+// without the module answers 400, 404 or 405, which skips the step.
 
 use crate::http::{self, form_encode, Response};
 use crate::value::{parse_json, Value};
@@ -208,7 +215,8 @@ impl Cleanup<'_> {
         }
         // wipeDataStreams: before the indices, so backing indices go with
         // their data stream. A 400 means the data streams module is absent.
-        if self.features.xpack {
+        // Run on every target (the second rule above).
+        {
             let r = self.req("DELETE", &format!("/_data_stream/*?expand_wildcards={}", form_encode("all")), None)?;
             if r.status >= 300 {
                 let r2 = self.req("DELETE", "/_data_stream/*", None)?;

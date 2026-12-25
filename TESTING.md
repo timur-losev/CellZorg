@@ -89,9 +89,12 @@ yaml-rest-runner --target HOST:PORT [--reference HOST:PORT] [--filter TEXT]...
   differential reference (:9200): its cleanup wipes every index.
 - Cleanup after every test is ESRestTestCase's (`cleanUpCluster`). Like
   ESRestTestCase, it takes the x-pack path when a node of the target reports
-  an `x-pack*` module. The reference is a default distribution, and only
-  that path removes data streams: on a cluster without x-pack the 9.6.0
-  cleanup cannot remove them, and `simulate.ingest/10_basic` leaves one. The
+  an `x-pack*` module. The reference is a default distribution, and in
+  9.6.0 only that path removes data streams. The runner removes them on
+  every target: a target that serves the data streams module but reports no
+  x-pack module would keep a data stream a test leaves behind
+  (`simulate.ingest/10_basic` leaves one), and its write index would then
+  fail the index wipe of every later test. The
   ILM, SLM, rollup, CCR and searchable snapshot wipes are not ported; the
   runner names them at start when the target has those features. For
   partial nodes, a cleanup step answered with `feature_not_supported` or

@@ -348,7 +348,7 @@ fn java_parse_int(s: &str) -> Option<i64> {
 }
 
 /// Settings.get of a stored value (a list reads as List.toString).
-pub(crate) fn setting_value_text(v: &SettingValue) -> String {
+pub fn setting_value_text(v: &SettingValue) -> String {
     match v {
         SettingValue::Str(s) => s.clone(),
         SettingValue::List(l) => format!("[{}]", l.join(", ")),

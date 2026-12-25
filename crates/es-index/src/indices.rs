@@ -1341,6 +1341,12 @@ pub struct CreateIndexRequest {
     /// template applies (the descriptor does not allow templates) and the
     /// index metadata is flagged system
     pub system: bool,
+    /// the data stream whose backing index this is
+    /// (CreateIndexClusterStateUpdateRequest.dataStreamName): its template
+    /// applies (lookupTemplateForDataStream, by the data stream's name), the
+    /// index setting providers run for a data stream, and the data stream
+    /// is published with the index
+    pub data_stream: Option<String>,
 }
 
 /// A change create_index_locked publishes with the new index: given the
@@ -1964,7 +1970,16 @@ impl IndicesService {
         // findV2Template, else findV1Templates
         // applyCreateIndexRequestForSystemIndex: a descriptor that does not
         // allow templates ignores them all
-        let creation = if req.system { CreationTemplates::None } else { creation_templates(&gateway, &req.name)? };
+        let creation = match &req.data_stream {
+            _ if req.system => CreationTemplates::None,
+            // setMatchingTemplate: the data stream's template
+            Some(ds) => {
+                let templates = gateway.templates();
+                let (name, template) = crate::data_streams::lookup_template_for_data_stream(&templates, ds)?;
+                CreationTemplates::Composable { name, template, templates }
+            }
+            None => creation_templates(&gateway, &req.name)?,
+        };
         // applyCreateIndexRequest: several legacy templates matching is a
         // deprecation warning
         if let CreationTemplates::Legacy(legacy) = &creation {
@@ -1982,7 +1997,9 @@ impl IndicesService {
             check(creation.composable())?;
         }
         if let CreationTemplates::Composable { name, template, .. } = &creation {
-            check_not_data_stream_template(&req.name, name, template)?;
+            if req.data_stream.is_none() {
+                check_not_data_stream_template(&req.name, name, template)?;
+            }
             template.modelled(name)?;
         }
         let templated = !matches!(creation, CreationTemplates::None);
@@ -1991,7 +2008,14 @@ impl IndicesService {
             // parsed
             None => self.validate_shard_limit(settings.shards, settings.replicas)?,
             Some(template_settings) => {
-                let combined = aggregate_settings(&template_settings, &request_settings);
+                let mut combined = aggregate_settings(&template_settings, &request_settings);
+                // the index setting providers of a data stream's index: their
+                // settings are defaults under the template's and the request's
+                if let (Some(_), Some((name, _))) = (&req.data_stream, creation.composable()) {
+                    for (k, v) in crate::index_templates::data_stream_creation_defaults(name, &template_settings)? {
+                        combined.entry(k).or_insert(v);
+                    }
+                }
                 // the shard limit, then getIndexNumberOfRoutingShards reads
                 // the routing shards (validating them against the shards)
                 let mut without_routing = combined.clone();
@@ -2058,13 +2082,13 @@ impl IndicesService {
                 let temporality = if time_series { mode.temporality.as_deref() } else { None };
                 let mut sources = vec![crate::time_series::default_mapping(temporality)];
                 if templated {
-                    sources.extend(creation.mapping_sources(req.mapping.as_ref())?);
+                    sources.extend(creation.mapping_sources(&req.name, req.mapping.as_ref())?);
                 } else if let Some(def) = &req.mapping {
                     sources.push(serde_json::to_vec(def).expect("a JSON value always serializes"));
                 }
                 compose_mappings(&sources, &analysis, mode.columnar)?
             }
-            (true, _) => compose_mappings(&creation.mapping_sources(req.mapping.as_ref())?, &analysis, mode.columnar)?,
+            (true, _) => compose_mappings(&creation.mapping_sources(&req.name, req.mapping.as_ref())?, &analysis, mode.columnar)?,
             (false, Some(def)) => {
                 let mut m = Mapping::parse_in(def, &analysis, mode.columnar).map_err(mapping_exception)?;
                 m.merge_dynamic_templates_by_name();
@@ -2131,7 +2155,9 @@ impl IndicesService {
         if mapping_bytes.is_some() {
             check_partitioned_mapping(&req.name, settings.routing_partition_size(), &mapping)?;
         }
-        if time_series {
+        // a data stream's index: MetadataCreateDataStreamService
+        // .validateTimestampFieldMapping
+        if time_series || req.data_stream.is_some() {
             crate::time_series::validate_timestamp_mapping(&mapping)?;
         }
         crate::index_sort::validate_sort_mapping(&settings.index_sort, &mapping)?;
@@ -2267,6 +2293,12 @@ impl IndicesService {
         }
         let path = self.env.index_path(&uuid);
         let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
+        // createDataStream puts the data stream with its first backing index
+        if let (Some(ds), Some((_, template))) = (&req.data_stream, creation.composable()) {
+            let CreationTemplates::Composable { templates, .. } = &creation else { unreachable!("a composable template") };
+            let new = crate::data_streams::new_data_stream(ds, template, templates, (&req.name, &uuid))?;
+            crate::data_streams::put_data_stream(&mut gateway, ds, new)?;
+        }
         // the master publishes the new index (3) before any shard exists
         gateway.publish(&first_state, &[]).map_err(publish_failed)?;
         // the data node applies the other indices' changes
@@ -2371,6 +2403,45 @@ impl IndicesService {
             .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
         self.remove_indices(targets)?;
         Ok(true)
+    }
+
+    /// MetadataDataStreamsService.deleteDataStreams: each data stream
+    /// removed from the project, then its backing and failure indices
+    /// deleted (MetadataDeleteIndexService.deleteIndices), all in one
+    /// cluster state update. A data stream alias that points to one of them
+    /// is refused explicitly: rewriting the alias (DataStreamAlias
+    /// .removeDataStream) is not modelled.
+    pub fn delete_data_streams(&self, names: &[String]) -> Result<(), EsException> {
+        let mut gateway = self.gateway.lock().unwrap();
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        let mut backing: Vec<String> = Vec::new();
+        for name in names {
+            let Some(ds) = streams.streams.iter().find(|s| &s.name == name) else {
+                return Err(EsException::new("resource_not_found_exception", format!("data stream [{name}] not found"), 404));
+            };
+            backing.extend(ds.indices.iter().chain(&ds.failure_indices).cloned());
+        }
+        let before = gateway.project().and_then(|p| p.get(crate::data_streams::DATA_STREAM_CUSTOM)).cloned();
+        let after = crate::data_streams::without_data_streams(before.as_ref(), names)?;
+        let restore = |gateway: &mut GatewayState| {
+            if let Some(before) = &before {
+                let _ = gateway.set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, before.clone());
+            }
+        };
+        gateway.set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, after).map_err(|e| EsException::internal(e.to_string()))?;
+        let targets = match self.deletion_targets(&gateway, &backing) {
+            Ok(t) => t,
+            Err(e) => {
+                restore(&mut gateway);
+                return Err(e);
+            }
+        };
+        let without: Vec<&str> = targets.iter().map(|t| t.0.as_str()).collect();
+        if let Err(e) = gateway.publish(&self.owned_metadata(None, &without), &tombstones(&targets)) {
+            restore(&mut gateway);
+            return Err(EsException::internal(format!("failed to publish the cluster state: {e}")));
+        }
+        self.remove_indices(targets)
     }
 
     /// The checks of MetadataDeleteIndexService.deleteIndices: the indices
@@ -3510,6 +3581,7 @@ mod tests {
             wait_for_active_shards: None,
             ack_timeout: None,
             system: false,
+            data_stream: None,
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let e = svc.create_index(&req, &no_filters, &same_name).unwrap_err();
@@ -3578,6 +3650,7 @@ mod tests {
             wait_for_active_shards: None,
             ack_timeout: None,
             system: false,
+            data_stream: None,
         };
         let t2 = svc.create_index(&req, &no_filters, &same_name).unwrap();
         assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
@@ -3829,6 +3902,7 @@ mod tests {
             wait_for_active_shards: None,
             ack_timeout: None,
             system: false,
+            data_stream: None,
         };
         let uuid = svc.create_index(&req, &no_filters, &same_name).unwrap().uuid().to_string();
         drop(svc);

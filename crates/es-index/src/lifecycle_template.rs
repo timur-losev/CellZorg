@@ -341,7 +341,7 @@ fn evaluate_max_age(retention: Option<&TimeValue>) -> TimeValue {
 /// cluster.lifecycle.default.rollover
 /// ("max_age=auto,max_primary_shard_size=50gb,min_docs=1,max_primary_shard_docs=200000000"):
 /// the concrete conditions in their HashMap's order, then max_age.
-fn default_rollover_json(retention: Option<&TimeValue>) -> Value {
+pub fn default_rollover_json(retention: Option<&TimeValue>) -> Value {
     let concrete: [(&str, Value); 3] = [
         ("max_primary_shard_size", Value::String("50gb".into())),
         ("min_docs", Value::from(1)),

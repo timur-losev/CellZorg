@@ -302,6 +302,7 @@ fn metadata_xcontent(
                     "templates" => {}
                     "component_template" => fields.push(component_templates_xcontent(svc, flat, human)?),
                     "index_template" => fields.push(index_templates_xcontent(svc, flat, human)?),
+                    "data_stream" => fields.push(format!("{}:{}", string(name), json_value(&data_streams_api_form(v)))),
                     // Metadata.toXContentChunked reports the project's
                     // persistent tasks with the cluster's (combined)
                     _ => fields.push(format!("{}:{}", string(name), json_value(&v.to_json()))),
@@ -379,6 +380,37 @@ fn metadata_xcontent(
         }
     }
     Ok(format!("{{{}}}", fields.join(",")))
+}
+
+/// DataStreamMetadata in the API context: each data stream as stored, its
+/// mappings (DataStream.toXContent, CONTEXT_MODE_API) uncompressed into a
+/// map, left out when empty.
+fn data_streams_api_form(custom: &SmileValue) -> Value {
+    let mut out = custom.to_json();
+    let stored = custom.get("data_stream");
+    if let Some(Value::Object(streams)) = out.get_mut("data_stream") {
+        for (name, ds) in streams.iter_mut() {
+            let Value::Object(fields) = ds else { continue };
+            let Some(SmileValue::Binary(bytes)) = stored.and_then(|s| s.get(name)).and_then(|d| d.get("mappings")) else {
+                continue;
+            };
+            let raw = if bytes.starts_with(es_codec::cluster_state::DEFLATE_HEADER) {
+                es_codec::cluster_state::uncompress(bytes).unwrap_or_default()
+            } else {
+                bytes.clone()
+            };
+            match serde_json::from_slice::<Value>(&raw) {
+                Ok(Value::Object(m)) if m.is_empty() => {
+                    fields.remove("mappings");
+                }
+                Ok(m) => {
+                    fields.insert("mappings".into(), m);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    out
 }
 
 /// ComponentTemplateMetadata.toXContentChunked

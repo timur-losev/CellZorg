@@ -704,6 +704,25 @@ pub(crate) fn data_stream_providers(name: &str, settings: &TemplateSettings) -> 
 /// IVF centroids; not the raw vectors nor the metadata files)
 const VECTORDB_MODE_PRELOAD_EXTENSIONS: [&str; 4] = ["vex", "veq", "veb", "cenivf"];
 
+/// The settings the index setting providers give a data stream's backing
+/// index made from the template `name` with `settings`: the hot tier
+/// preference (DefaultHotAllocationSettingProvider) and the index mode's
+/// (data_stream_providers), null markers left out.
+pub(crate) fn data_stream_creation_defaults(name: &str, settings: &TemplateSettings) -> Result<Vec<(String, SettingRaw)>, EsException> {
+    let mut provided = crate::simulate_templates::default_hot_allocation(settings, true);
+    provided.extend(data_stream_providers(name, settings)?);
+    Ok(provided
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let raw = match v? {
+                SettingValue::Str(s) => SettingRaw::Str(s),
+                SettingValue::List(l) => SettingRaw::List(l),
+            };
+            Some((k, raw))
+        })
+        .collect())
+}
+
 /// IndexMode.IndexModeSettingsProvider outside data streams:
 /// IndexMode.fromString of the mode the settings give, one shard for a
 /// lookup index, and for a vectordb mode the source vectors excluded (a
@@ -1360,10 +1379,10 @@ impl CreationTemplates {
     /// The mapping sources MapperService merges for the new index: the
     /// composable template's and the request's (collectV2Mappings), or the
     /// request's with the legacy templates' merged in (parseV1Mappings).
-    pub(crate) fn mapping_sources(&self, request: Option<&Value>) -> Result<Vec<Vec<u8>>, EsException> {
+    pub(crate) fn mapping_sources(&self, index: &str, request: Option<&Value>) -> Result<Vec<Vec<u8>>, EsException> {
         match self {
             CreationTemplates::None => Ok(request.map(|r| serde_json::to_vec(r).expect("JSON serializes")).into_iter().collect()),
-            CreationTemplates::Composable { template, templates, .. } => creation_mappings(template, templates, request),
+            CreationTemplates::Composable { template, templates, .. } => creation_mappings(template, templates, index, request),
             CreationTemplates::Legacy(list) => Ok(v1_mapping_sources(request, list)),
         }
     }
@@ -1423,11 +1442,15 @@ pub(crate) fn aggregate_settings(template: &TemplateSettings, request: &BTreeMap
 }
 
 /// MetadataCreateIndexService.collectV2Mappings: the template's mappings in
-/// order, then the request's when it holds any. (The index is not a
-/// backing index: an index a data stream template matches is refused
-/// before, check_not_data_stream_template.)
-pub(crate) fn creation_mappings(t: &ComposableIndexTemplate, templates: &Templates, request: Option<&Value>) -> Result<Vec<Vec<u8>>, EsException> {
-    let mut sources = collect_mappings(t, templates, "")?;
+/// order (with the data stream mappings for a data stream's backing
+/// index), then the request's when it holds any.
+pub(crate) fn creation_mappings(
+    t: &ComposableIndexTemplate,
+    templates: &Templates,
+    index: &str,
+    request: Option<&Value>,
+) -> Result<Vec<Vec<u8>>, EsException> {
+    let mut sources = collect_mappings(t, templates, index)?;
     if let Some(def) = request.filter(|d| d.as_object().is_some_and(|m| !m.is_empty())) {
         sources.push(serde_json::to_vec(def).expect("JSON serializes"));
     }

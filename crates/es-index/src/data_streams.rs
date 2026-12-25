@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   cluster/metadata/MetadataCreateDataStreamService.java (createDataStream,
+//     createBackingIndex, lookupTemplateForDataStream, resolveDataStreamLifecycle)
+//   cluster/metadata/DataStream.java (the constructor's defaults, toXContent,
+//     getDefaultBackingIndexName)
+//   cluster/metadata/DataStreamMetadata.java (toXContentChunked)
+//   cluster/metadata/DataStreamLifecycle.java (toXContent)
+//   cluster/metadata/ProjectMetadata.java (retrieveIndexModeFromTemplate)
+//   action/admin/indices/rollover/MetadataRolloverService.java
+//     (HIDDEN_INDEX_SETTINGS)
+//
+// Data streams in the default project's "data_stream" custom:
+// {"data_stream": {name: DataStream}, "data_stream_aliases": {name:
+// DataStreamAlias}}. A data stream created here is put into that tree with
+// the gateway form DataStream.toXContent writes (mappings compressed);
+// the entries already there, Elasticsearch's included, are kept as they
+// are. The map is an ImmutableOpenMap in Elasticsearch, written in the
+// order of an HPPC hash map with per-JVM hashing; here a new entry goes in
+// by name, as index metadata writes its aliases.
+//
+// Creating one: the name checks in Elasticsearch's order, the matching
+// composable template (which must be a data stream template), then the
+// first backing index .ds-<name>-<uuuu.MM.dd>-000001 created hidden from
+// that template (create_index_locked with the data stream's name), and the
+// data stream published with it. Not modelled, each refused explicitly or
+// absent from this node: system data streams (no system data stream
+// descriptor is registered here), the failure store (its indices are
+// created on first failure, never at creation here), the data stream
+// lifecycle only mode (data_streams.lifecycle_only.mode, unset).
+
+use es_codec::index_metadata::compress;
+use es_codec::smile::{self, SmileValue};
+use es_codec::smile_gen::SmileGenerator;
+
+use crate::errors::EsException;
+use crate::gateway::GatewayState;
+use crate::index_templates::{find_v2_template, resolve_lifecycle, resolve_settings, ComposableIndexTemplate, Templates};
+use crate::templates::setting_value_text;
+
+/// DataStreamMetadata.TYPE, the project custom
+pub const DATA_STREAM_CUSTOM: &str = "data_stream";
+/// DataStreamMetadata.DATA_STREAM_ALIASES
+const DATA_STREAM_ALIASES: &str = "data_stream_aliases";
+/// DataStream.TIMESTAMP_FIELD_NAME
+pub const TIMESTAMP_FIELD_NAME: &str = "@timestamp";
+
+/// DataStream.getDefaultBackingIndexName(dataStreamName, generation, epochMillis):
+/// `.ds-<name>-<uuuu.MM.dd>-<generation, 6 digits>` for the UTC day of
+/// `epoch_millis`.
+pub fn default_backing_index_name(data_stream: &str, generation: u64, epoch_millis: i64) -> String {
+    let day = es_data::date::DateFormatter::for_pattern("uuuu.MM.dd")
+        .expect("a valid pattern")
+        .format_millis(epoch_millis)
+        .expect("a current time prints");
+    format!("{}{data_stream}-{day}-{generation:06}", crate::index_templates::BACKING_INDEX_PREFIX)
+}
+
+/// The resource_already_exists_exception of a data stream name.
+fn already_exists(name: &str) -> EsException {
+    EsException::new("resource_already_exists_exception", format!("data_stream [{name}] already exists"), 400)
+}
+
+/// The checks createDataStream makes on the name before it looks up the
+/// template: not a data stream yet, a valid index or alias name, lower
+/// case, neither backing nor failure store prefix.
+pub(crate) fn check_new_data_stream_name(name: &str, existing: &crate::gateway::DataStreams) -> Result<(), EsException> {
+    if existing.streams.iter().any(|s| s.name == name) {
+        return Err(already_exists(name));
+    }
+    // MetadataCreateIndexService.validateIndexOrAliasName
+    crate::aliases::validate_index_or_alias_name(name)
+        .map_err(|description| EsException::illegal_argument(format!("data_stream [{name}] {description}")))?;
+    if name.to_lowercase() != name {
+        return Err(EsException::illegal_argument(format!("data_stream [{name}] must be lowercase")));
+    }
+    for prefix in [crate::index_templates::BACKING_INDEX_PREFIX, crate::index_templates::FAILURE_STORE_PREFIX] {
+        if name.starts_with(prefix) {
+            return Err(EsException::illegal_argument(format!("data_stream [{name}] must not start with '{prefix}'")));
+        }
+    }
+    Ok(())
+}
+
+/// MetadataCreateDataStreamService.lookupTemplateForDataStream: the
+/// composable template findV2Template picks for the name, which must be a
+/// data stream template.
+pub(crate) fn lookup_template_for_data_stream(templates: &Templates, name: &str) -> Result<(String, ComposableIndexTemplate), EsException> {
+    let Some(winner) = find_v2_template(templates, &templates.index, name, false)? else {
+        return Err(EsException::illegal_argument(format!("no matching index template found for data stream [{name}]")));
+    };
+    let template = templates.index_template(&winner).expect("the winner is a template").clone();
+    if template.data_stream.is_none() {
+        return Err(EsException::illegal_argument(format!(
+            "matching index template [{winner}] for data stream [{name}] has no data stream template"
+        )));
+    }
+    Ok((winner, template))
+}
+
+/// The DataStream createDataStream builds for a new data stream with its
+/// first backing index, in DataStream.toXContent's gateway form: generation
+/// 1, the template's _meta, hidden and custom routing as the template's
+/// data stream template says, the template's index mode
+/// (retrieveIndexModeFromTemplate), its composed lifecycle, no settings or
+/// mappings of its own, no failure indices (the failure store marked for a
+/// rollover on its first write) and no options (no template holds any
+/// here).
+pub(crate) fn new_data_stream(
+    name: &str,
+    template: &ComposableIndexTemplate,
+    templates: &Templates,
+    backing_index: (&str, &str),
+) -> Result<SmileValue, EsException> {
+    let ds = template.data_stream.as_ref().expect("a data stream template");
+    let settings = resolve_settings(template, templates)?;
+    let index_mode = match settings.get(crate::settings::INDEX_MODE) {
+        Some(Some(v)) => Some(crate::settings::index_mode_from_string(&setting_value_text(v))?.name()),
+        _ => None,
+    };
+    let lifecycle = resolve_lifecycle(template, templates);
+    let mut g = SmileGenerator::new();
+    g.start_object();
+    g.field_string("name", name);
+    g.field_name("timestamp_field").start_object();
+    g.field_string("name", TIMESTAMP_FIELD_NAME);
+    g.end_object();
+    g.field_name("indices").start_array();
+    // Index.toXContent
+    g.start_object();
+    g.field_string("index_name", backing_index.0);
+    g.field_string("index_uuid", backing_index.1);
+    g.end_object();
+    g.end_array();
+    g.field_long("generation", 1);
+    if let Some(meta) = &template.meta {
+        g.field_name("_meta").json(meta);
+    }
+    g.field_bool("hidden", ds.hidden);
+    g.field_bool("replicated", false);
+    g.field_bool("system", false);
+    g.field_bool("allow_custom_routing", ds.allow_custom_routing);
+    // the failure store's indices are created on its first write
+    g.field_bool("failure_rollover_on_write", true);
+    if let Some(mode) = index_mode {
+        g.field_string("index_mode", mode);
+    }
+    if let Some(l) = &lifecycle {
+        // DataStreamLifecycle.toXContent without rollover or effective
+        // retention: the reset values of the composition are gone
+        g.field_name("lifecycle").json(&l.to_json(false, false));
+    }
+    g.field_bool("rollover_on_write", false);
+    g.field_name("settings").start_object();
+    g.end_object();
+    // ComposableIndexTemplate.EMPTY_MAPPINGS, compressed (binary gateway form)
+    g.field_name("mappings").binary(&compress(b"{}"));
+    g.end_object();
+    Ok(smile::decode_tree(&g.finish()).expect("generated smile decodes"))
+}
+
+/// DataStreamMetadata with a data stream put: the project's custom (or an
+/// empty one) with `ds` under its name, the other entries unchanged.
+pub(crate) fn with_data_stream(custom: Option<&SmileValue>, name: &str, ds: SmileValue) -> SmileValue {
+    let mut fields = match custom {
+        Some(SmileValue::Object(fields)) => fields.clone(),
+        _ => Vec::new(),
+    };
+    let streams_at = match fields.iter().position(|(k, _)| k == DATA_STREAM_CUSTOM) {
+        Some(at) => at,
+        None => {
+            fields.insert(0, (DATA_STREAM_CUSTOM.to_string(), SmileValue::Object(Vec::new())));
+            0
+        }
+    };
+    if let SmileValue::Object(streams) = &mut fields[streams_at].1 {
+        match streams.iter_mut().find(|(k, _)| k == name) {
+            Some((_, slot)) => *slot = ds,
+            None => {
+                let at = streams.iter().position(|(k, _)| k.as_str() > name).unwrap_or(streams.len());
+                streams.insert(at, (name.to_string(), ds));
+            }
+        }
+    }
+    if !fields.iter().any(|(k, _)| k == DATA_STREAM_ALIASES) {
+        fields.push((DATA_STREAM_ALIASES.to_string(), SmileValue::Object(Vec::new())));
+    }
+    SmileValue::Object(fields)
+}
+
+/// DataStreamMetadata.withRemovedDataStream for each name: the entries
+/// removed, the rest unchanged. A data stream alias pointing to one of them
+/// is refused (feature_not_supported).
+pub(crate) fn without_data_streams(custom: Option<&SmileValue>, names: &[String]) -> Result<SmileValue, EsException> {
+    let Some(SmileValue::Object(fields)) = custom else {
+        return Ok(SmileValue::Object(Vec::new()));
+    };
+    if let Some(SmileValue::Object(aliases)) = custom.and_then(|c| c.get(DATA_STREAM_ALIASES)) {
+        for (alias, a) in aliases {
+            let points = match a.get("data_streams") {
+                Some(SmileValue::Array(list)) => list.iter().any(|v| matches!(v, SmileValue::String(s) if names.contains(s))),
+                _ => false,
+            };
+            let filtered = match a.get("filters") {
+                Some(SmileValue::Object(f)) => f.iter().any(|(k, _)| names.contains(k)),
+                _ => false,
+            };
+            if points || filtered {
+                return Err(EsException::not_supported(format!(
+                    "deleting a data stream that data stream alias [{alias}] points to is not supported yet"
+                )));
+            }
+        }
+    }
+    let mut fields = fields.clone();
+    for (k, v) in fields.iter_mut() {
+        if k == DATA_STREAM_CUSTOM {
+            if let SmileValue::Object(streams) = v {
+                streams.retain(|(n, _)| !names.contains(n));
+            }
+        }
+    }
+    Ok(SmileValue::Object(fields))
+}
+
+/// Put a new data stream into the project the gateway publishes next.
+pub(crate) fn put_data_stream(gateway: &mut GatewayState, name: &str, ds: SmileValue) -> Result<(), EsException> {
+    let custom = with_data_stream(gateway.project().and_then(|p| p.get(DATA_STREAM_CUSTOM)), name, ds);
+    gateway.set_project_custom(DATA_STREAM_CUSTOM, custom).map_err(|e| EsException::internal(e.to_string()))
+}
+
+impl crate::indices::IndicesService {
+    /// The project's DataStreamMetadata custom as stored, if any.
+    pub fn data_stream_custom(&self) -> Option<SmileValue> {
+        self.gateway.lock().unwrap().project().and_then(|p| p.get(DATA_STREAM_CUSTOM)).cloned()
+    }
+
+    /// TransportGetDataStreamsAction.innerOperation's template step for a
+    /// data stream that is not a system one: the composable template
+    /// findV2Template picks for its name and that template's resolved
+    /// settings (lookupTemplateForDataStream's failures included). The
+    /// index setting providers' settings are left out: none of the settings
+    /// read from them (the ILM policy, prefer_ilm, the index mode) comes
+    /// from a provider here.
+    pub fn data_stream_template(&self, name: &str) -> Result<Option<(String, crate::templates::TemplateSettings)>, EsException> {
+        let templates = self.gateway.lock().unwrap().templates();
+        if find_v2_template(&templates, &templates.index, name, false)?.is_none() {
+            return Ok(None);
+        }
+        let (winner, template) = lookup_template_for_data_stream(&templates, name)?;
+        template.modelled(&winner)?;
+        Ok(Some((winner.clone(), resolve_settings(&template, &templates)?)))
+    }
+
+    /// MetadataCreateDataStreamService.createDataStream (a data stream that
+    /// is not a system one, without a failure store index): the name
+    /// checks, the matching data stream template, then its first backing
+    /// index, created hidden (MetadataRolloverService.HIDDEN_INDEX_SETTINGS)
+    /// and published with the data stream. The backing index's primaries
+    /// are active when this returns (ActiveShardCount.DEFAULT).
+    pub fn create_data_stream(
+        &self,
+        name: &str,
+        validate_filter: &crate::indices::FilterValidator,
+        resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<(), EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        check_new_data_stream_name(name, &streams)?;
+        // the template is looked up again with the backing index's creation;
+        // here it decides the failures before a name is taken
+        lookup_template_for_data_stream(&gateway.templates(), name)?;
+        let backing = default_backing_index_name(name, 1, crate::shard::now_millis() as i64);
+        let mut settings = std::collections::BTreeMap::new();
+        settings.insert(crate::settings::INDEX_HIDDEN.to_string(), crate::settings::SettingRaw::Str("true".into()));
+        let req = crate::indices::CreateIndexRequest {
+            name: backing.clone(),
+            settings,
+            data_stream: Some(name.to_string()),
+            ..Default::default()
+        };
+        match self.create_index_locked(gateway, &req, validate_filter, resolve_alias_name, None, None) {
+            Ok(_) => Ok(()),
+            // createBackingIndex: rethrown so that a bulk request does not
+            // take it for an index another request created
+            Err(e) if e.error_type == "resource_already_exists_exception" => Err(EsException {
+                caused_by: Some(Box::new(e)),
+                ..EsException::new(
+                    "status_exception",
+                    format!("data stream could not be created because backing index [{backing}] already exists"),
+                    400,
+                )
+            }),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backing_index_names_carry_the_day_and_generation() {
+        // 2026-12-25T10:00:00Z
+        assert_eq!(default_backing_index_name("logs-a", 1, 1_798_192_800_000), ".ds-logs-a-2026.12.25-000001");
+        assert_eq!(default_backing_index_name("x", 1234567, 0), ".ds-x-1970.01.01-1234567");
+    }
+
+    #[test]
+    fn data_stream_names_are_checked_in_order() {
+        let none = crate::gateway::DataStreams::default();
+        let e = |n: &str| check_new_data_stream_name(n, &none).unwrap_err().reason;
+        assert_eq!(e("Logs"), "data_stream [Logs] must be lowercase");
+        assert_eq!(e(".ds-x"), "data_stream [.ds-x] must not start with '.ds-'");
+        assert_eq!(e(".fs-x"), "data_stream [.fs-x] must not start with '.fs-'");
+        assert!(e("a,b").starts_with("data_stream [a,b] must not contain the following characters"));
+        assert!(check_new_data_stream_name("logs-a", &none).is_ok());
+    }
+
+    #[test]
+    fn a_new_data_stream_goes_in_by_name() {
+        let entry = |n: &str| SmileValue::String(n.into());
+        let custom = with_data_stream(None, "b", entry("b"));
+        let custom = with_data_stream(Some(&custom), "a", entry("a"));
+        let custom = with_data_stream(Some(&custom), "c", entry("c"));
+        let names: Vec<&str> = match custom.get(DATA_STREAM_CUSTOM) {
+            Some(SmileValue::Object(f)) => f.iter().map(|(k, _)| k.as_str()).collect(),
+            _ => panic!("no data streams"),
+        };
+        assert_eq!(names, ["a", "b", "c"]);
+        assert!(custom.get(DATA_STREAM_ALIASES).is_some());
+        // removing keeps the others in place
+        let removed = without_data_streams(Some(&custom), &["b".to_string()]).unwrap();
+        let names: Vec<&str> = match removed.get(DATA_STREAM_CUSTOM) {
+            Some(SmileValue::Object(f)) => f.iter().map(|(k, _)| k.as_str()).collect(),
+            _ => panic!("no data streams"),
+        };
+        assert_eq!(names, ["a", "c"]);
+        // an alias pointing to one is refused
+        let with_alias = SmileValue::Object(vec![
+            (DATA_STREAM_CUSTOM.into(), SmileValue::Object(vec![("a".into(), entry("a"))])),
+            (
+                DATA_STREAM_ALIASES.into(),
+                SmileValue::Object(vec![(
+                    "al".into(),
+                    SmileValue::Object(vec![("data_streams".into(), SmileValue::Array(vec![SmileValue::String("a".into())]))]),
+                )]),
+            ),
+        ]);
+        let e = without_data_streams(Some(&with_alias), &["a".to_string()]).unwrap_err();
+        assert_eq!(e.reason, "deleting a data stream that data stream alias [al] points to is not supported yet");
+    }
+}
