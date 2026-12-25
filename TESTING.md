@@ -413,6 +413,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-25 | migrate to data stream and verbose data streams (9fa3641) | 2490 (96.0%): no regressions, no new passes |
 | 2026-12-25 | index disk usage API, remote info (13ffaef) | 2497 (96.2%): no regressions, 7 new passes (disk usage, its synthetic source cases, remote info) |
 | 2026-12-25 | data stream settings API (656b4e8) | 2498 (96.3%): no regressions, 1 new pass (simulate index template with data stream overrides) |
+| 2026-12-25 | REST API version 8 compatibility, small fixes (fc784c1) | 2506 (96.6%): no regressions, 8 new passes (the deprecated `local` parameter of three template APIs in v8 compatibility mode, snapshot stats in cluster stats, a filtered alias with a date_nanos range, two simulate ingest mapping validations through templates, aggregations by `_index_mode`) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
