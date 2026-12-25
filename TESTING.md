@@ -396,6 +396,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-25 | time_series_dimensions on flattened fields, routing_path naming runtime fields, hot threads parameters (f912482) | 2482 (95.6%): +5 (tsdb flattened dimensions and a runtime routing_path, the hot threads parameter errors), no regressions |
 | 2026-12-25 | data stream templates: put, validated and simulated as for a backing index (f0d3337) | 2488 (95.9%): +6 (data stream lifecycles in index templates and their simulation), no regressions |
 | 2026-12-25 | data streams: create, get and delete (720d0c4) | 2488 (95.9%): no regressions, no new passes (the main suite does not use the data stream APIs; the data streams module suite, outside the count, passes 22 of 176) |
+| 2026-12-25 | writes to data streams (bba2ca9) | 2488 (95.9%): no regressions, no new passes (the data streams module suite, outside the count, passes 40 of 176) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
