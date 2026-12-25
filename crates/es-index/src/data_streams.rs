@@ -224,6 +224,18 @@ pub(crate) fn rolled_over_data_stream(ds: &SmileValue, write_index: (&str, &str)
     SmileValue::Object(out)
 }
 
+/// The data stream with its backing indices marked rollover_on_write
+/// (DataStreamIndices.setRolloverOnWrite), every other member as it was.
+pub(crate) fn with_rollover_on_write(ds: &SmileValue) -> SmileValue {
+    let SmileValue::Object(fields) = ds else { return ds.clone() };
+    SmileValue::Object(
+        fields
+            .iter()
+            .map(|(k, v)| if k == "rollover_on_write" { (k.clone(), SmileValue::Bool(true)) } else { (k.clone(), v.clone()) })
+            .collect(),
+    )
+}
+
 /// DataStreamMetadata with a data stream put: the project's custom (or an
 /// empty one) with `ds` under its name, the other entries unchanged.
 pub(crate) fn with_data_stream(custom: Option<&SmileValue>, name: &str, ds: SmileValue) -> SmileValue {
@@ -422,6 +434,27 @@ mod tests {
         assert_eq!(e(".fs-x"), "data_stream [.fs-x] must not start with '.fs-'");
         assert!(e("a,b").starts_with("data_stream [a,b] must not contain the following characters"));
         assert!(check_new_data_stream_name("logs-a", &none).is_ok());
+    }
+
+    #[test]
+    fn marking_and_rolling_over_flip_rollover_on_write_in_place() {
+        let ds = SmileValue::Object(vec![
+            ("name".into(), SmileValue::String("d".into())),
+            ("indices".into(), SmileValue::Array(vec![])),
+            ("generation".into(), SmileValue::Long(1)),
+            ("rollover_on_write".into(), SmileValue::Bool(false)),
+            ("settings".into(), SmileValue::Object(vec![])),
+        ]);
+        let marked = with_rollover_on_write(&ds);
+        let keys = |v: &SmileValue| match v {
+            SmileValue::Object(f) => f.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+            _ => panic!("not an object"),
+        };
+        assert_eq!(keys(&marked), keys(&ds));
+        assert_eq!(marked.get("rollover_on_write"), Some(&SmileValue::Bool(true)));
+        let rolled = rolled_over_data_stream(&marked, (".ds-d-2", "u"), 2, None);
+        assert_eq!(rolled.get("rollover_on_write"), Some(&SmileValue::Bool(false)));
+        assert_eq!(rolled.get("generation"), Some(&SmileValue::Long(2)));
     }
 
     #[test]

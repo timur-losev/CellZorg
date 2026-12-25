@@ -218,6 +218,8 @@ pub fn rollover(node: &Node, req: &RestRequest) -> Result<Response, EsException>
     project.check_blocks(BlockLevel::MetadataWrite, &names)?;
     let outcome = indices.rollover(&request, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)?;
     let (acknowledged, shards_acknowledged) = match &outcome.created {
+        // markForLazyRollover: the marking acknowledged, no shards waited for
+        None if outcome.lazy => (!outcome.dry_run, false),
         None => (false, false),
         Some(svc) => {
             // ActiveShardsObserver.waitForActiveShards for the new index,
@@ -237,11 +239,12 @@ pub fn rollover(node: &Node, req: &RestRequest) -> Result<Response, EsException>
         }
     };
     let mut body = format!(
-        r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{shards_acknowledged},"old_index":{},"new_index":{},"rolled_over":{},"dry_run":{},"lazy":false,"conditions":{{"#,
+        r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{shards_acknowledged},"old_index":{},"new_index":{},"rolled_over":{},"dry_run":{},"lazy":{},"conditions":{{"#,
         string(&outcome.old_index),
         string(&outcome.new_index),
         outcome.rolled_over,
         outcome.dry_run,
+        outcome.lazy,
     );
     for (i, (key, met)) in outcome.conditions.0.iter().enumerate() {
         if i > 0 {

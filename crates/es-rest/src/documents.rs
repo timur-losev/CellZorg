@@ -625,6 +625,37 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
     failures
 }
 
+/// TransportBulkAction.populateMissingTargets and rollOverDataStreams: each
+/// data stream an item names (as requested, not through its date math)
+/// that is marked rollover_on_write rolls over once before the items run
+/// (LazyRolloverAction); deletes without external versioning take no part.
+/// The data streams whose rollover failed, with the failure.
+fn lazy_rollovers(node: &Node, items: &[WriteItem], ingest_failed: &[bool]) -> Vec<(String, EsException)> {
+    let Some(indices) = node.indices.as_ref() else {
+        return Vec::new();
+    };
+    let Ok(streams) = indices.data_streams() else {
+        return Vec::new();
+    };
+    let mut marked: Vec<String> = Vec::new();
+    for (item, _) in items.iter().zip(ingest_failed).filter(|(_, failed)| !**failed) {
+        let external = matches!(item.version_type, VersionType::External | VersionType::ExternalGte);
+        if item.delete && !external {
+            continue;
+        }
+        if !marked.contains(&item.index) && streams.streams.iter().any(|s| s.name == item.index && s.rollover_on_write) {
+            marked.push(item.index.clone());
+        }
+    }
+    let mut failures = Vec::new();
+    for name in marked {
+        if let Err(e) = indices.lazy_rollover(&name, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math) {
+            failures.push((name, e));
+        }
+    }
+    failures
+}
+
 /// TransportBulkAction.prohibitAppendWritesInBackingIndices: an index or
 /// create item that names a data stream's backing index itself may only
 /// overwrite a document it read (if_seq_no and if_primary_term), unless the
@@ -750,6 +781,7 @@ pub fn execute_writes_with_ingest(
         targets.push(if *failed { item.index.clone() } else { crate::resolver::resolve_date_math_at(&item.index, now)? });
     }
     let creation_failures = auto_create_missing(node, &items, &targets, &ingest_failed);
+    let rollover_failures = lazy_rollovers(node, &items, &ingest_failed);
     // the cluster state the items resolve against, once created indices
     // are in it (read when an item needs aliases or data streams)
     let mut project: Option<Option<Project>> = None;
@@ -789,6 +821,13 @@ pub fn execute_writes_with_ingest(
             EsException::not_supported(format!("writing to index [{name}], which this node serves read-only, is not supported yet"))
         };
         let target = (|| -> Result<(Arc<IndexService>, Option<String>), EsException> {
+            // TransportBulkAction.failRequestsWhenPrerequisiteActionFailed:
+            // the lazy rollover of the data stream the item names failed
+            if !creation_failures.iter().any(|(n, _)| n == &item.index) {
+                if let Some((_, e)) = rollover_failures.iter().find(|(n, _)| n == &item.index) {
+                    return Err(e.clone());
+                }
+            }
             // BulkOperation.addFailureIfRequiresAliasAndAliasIsMissing
             // (DeleteRequest.isRequireAlias() is false)
             if item.require_alias && !item.delete && !project().is_some_and(|p| p.has_alias(&item.index)) {

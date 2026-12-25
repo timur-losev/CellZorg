@@ -15,6 +15,8 @@
 //     withShardSizeForecastForWriteIndex)
 //   cluster/metadata/DataStream.java (nextWriteIndexAndGeneration, ensureNotReplicated)
 //   cluster/metadata/IndexMetadataStats.java (fromStatsResponse)
+//   action/admin/indices/rollover/LazyRolloverAction.java (masterOperation, LazyRolloverExecutor)
+//   cluster/metadata/MetadataDataStreamsService.java (setRolloverOnWrite)
 //
 // A rollover over an alias: the alias's write index is the source, a new
 // index (the source's provided name with its counter incremented, or the
@@ -63,6 +65,9 @@ pub struct RolloverOutcome {
     pub dry_run: bool,
     pub rolled_over: bool,
     pub created: Option<Arc<IndexService>>,
+    /// a lazy rollover: the data stream marked to roll over on its next
+    /// write (or, with dry_run, what that would name)
+    pub lazy: bool,
 }
 
 impl IndicesService {
@@ -78,7 +83,7 @@ impl IndicesService {
         let gateway = self.gateway.lock().unwrap();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         if let Some(ds) = streams.streams.iter().find(|s| s.name == req.target).cloned() {
-            return self.rollover_data_stream(gateway, req, &ds, &streams, validate_filter, resolve_date_math);
+            return self.rollover_data_stream(gateway, req, &ds, &streams, validate_filter, resolve_date_math, false);
         }
         if req.failure_store {
             // TransportRolloverAction.masterOperation, past the validation
@@ -117,6 +122,7 @@ impl IndicesService {
             dry_run: req.dry_run,
             rolled_over: false,
             created: None,
+            lazy: false,
         };
         if req.dry_run || !req.conditions.are_conditions_met(&results) {
             return Ok(trial);
@@ -221,6 +227,7 @@ impl IndicesService {
         streams: &DataStreams,
         validate_filter: &FilterValidator,
         resolve_date_math: &dyn Fn(&str) -> Result<String, EsException>,
+        on_write: bool,
     ) -> Result<RolloverOutcome, EsException> {
         // validate
         if req.new_index_name.as_deref().is_some_and(|n| !n.is_empty()) {
@@ -269,7 +276,21 @@ impl IndicesService {
                     "Lazy rollover can be used only without any conditions. Please remove the conditions from the request body or the query parameter 'lazy'.",
                 ));
             }
-            return Err(EsException::not_supported(format!("a lazy rollover of data stream [{}] is not supported yet", ds.name)));
+            // markForLazyRollover: a dry run names what the rollover would
+            // do; otherwise MetadataDataStreamsService.setRolloverOnWrite
+            let outcome = RolloverOutcome {
+                old_index: source_name,
+                new_index: rollover_name,
+                conditions: ConditionResults::default(),
+                dry_run: req.dry_run,
+                rolled_over: false,
+                created: None,
+                lazy: true,
+            };
+            if !req.dry_run {
+                self.set_rollover_on_write(gateway, &ds.name)?;
+            }
+            return Ok(outcome);
         }
         let Some(source) = self.get(&source_name) else {
             return Err(EsException::not_supported(format!(
@@ -287,6 +308,7 @@ impl IndicesService {
             dry_run: req.dry_run,
             rolled_over: false,
             created: None,
+            lazy: false,
         };
         if req.dry_run || !req.conditions.are_conditions_met(&results) {
             return Ok(trial);
@@ -330,7 +352,8 @@ impl IndicesService {
                 ds_name.clone(),
                 RolloverInfo { alias: ds_name.clone(), met_conditions: met_conditions.clone(), time: now_millis() },
             );
-            source.stats = Some(index_stats.clone());
+            // LazyRolloverExecutor passes no stats: the source's are cleared
+            source.stats = (!on_write).then(|| index_stats.clone());
             source.version += 1;
             // withShardSizeForecastForWriteIndex over the backing indices
             // with stats (the read-only ones' are not read)
@@ -350,6 +373,53 @@ impl IndicesService {
         let created = self.create_index_locked(gateway, &create, validate_filter, resolve_date_math, None, Some(&also))?;
         let conditions = trial.conditions.copied();
         Ok(RolloverOutcome { rolled_over: true, created: Some(created), dry_run: false, conditions, ..trial })
+    }
+
+    /// MetadataDataStreamsService.setRolloverOnWrite(true) for the data
+    /// stream's backing indices: nothing is published when it is marked
+    /// already.
+    fn set_rollover_on_write(&self, mut gateway: std::sync::MutexGuard<'_, GatewayState>, name: &str) -> Result<(), EsException> {
+        let custom = gateway.project().and_then(|p| p.get(crate::data_streams::DATA_STREAM_CUSTOM)).cloned();
+        let Some(ds) = custom.as_ref().and_then(|c| c.get(crate::data_streams::DATA_STREAM_CUSTOM)).and_then(|d| d.get(name)) else {
+            return Err(EsException::new("resource_not_found_exception", format!("data stream [{name}] not found"), 404));
+        };
+        if matches!(ds.get("rollover_on_write"), Some(es_codec::smile::SmileValue::Bool(true))) {
+            return Ok(());
+        }
+        let marked = crate::data_streams::with_rollover_on_write(ds);
+        let after = crate::data_streams::with_data_stream(custom.as_ref(), name, marked);
+        gateway.set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, after).map_err(|e| EsException::internal(e.to_string()))?;
+        if let Err(e) = gateway.publish(&self.owned_metadata(None, &[]), &[]) {
+            if let Some(before) = custom {
+                let _ = gateway.set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, before);
+            }
+            return Err(EsException::internal(format!("failed to publish the cluster state: {e}")));
+        }
+        Ok(())
+    }
+
+    /// LazyRolloverAction for a data stream a write is about to reach
+    /// (TransportBulkAction.rollOverDataStreams): a data stream no longer
+    /// marked rollover_on_write is left as it is; one marked rolls over
+    /// without conditions or stats. Some(the new write index) when it
+    /// rolled over.
+    pub fn lazy_rollover(
+        &self,
+        name: &str,
+        validate_filter: &FilterValidator,
+        resolve_date_math: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<Option<String>, EsException> {
+        let gateway = self.gateway.lock().unwrap();
+        let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        let Some(ds) = streams.streams.iter().find(|s| s.name == name).cloned() else {
+            return Ok(None);
+        };
+        if !ds.rollover_on_write {
+            return Ok(None);
+        }
+        let req = RolloverRequest { target: name.to_string(), ..Default::default() };
+        let outcome = self.rollover_data_stream(gateway, &req, &ds, &streams, validate_filter, resolve_date_math, true)?;
+        Ok(outcome.rolled_over.then_some(outcome.new_index))
     }
 
     /// MetadataRolloverService.validate for the target, then the alias's

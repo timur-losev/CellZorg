@@ -1281,9 +1281,9 @@ fn data_stream_write_index(ds: &DataStreamInfo) -> Result<String, EsException> {
 /// DataStream.getWriteIndex(IndexRequest, project) for a create request
 /// (IndexRequest.getConcreteWriteIndex), after TransportBulkAction's lazy
 /// rollover: a time_series data stream picks the backing index by the
-/// document's timestamp, a data stream marked rollover_on_write rolls over
-/// before the write, and one with a failure store takes the documents that
-/// fail. None of these is done here.
+/// document's timestamp and one with a failure store takes the documents
+/// that fail; neither is done here. (A data stream marked rollover_on_write
+/// has rolled over before: documents.rs lazy_rollovers.)
 fn data_stream_write_index_for_create(ds: &DataStreamInfo) -> Result<String, EsException> {
     if ds.index_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
         return Err(EsException::not_supported(format!("writing to time_series data stream [{}] is not supported yet", ds.name)));
@@ -1292,12 +1292,6 @@ fn data_stream_write_index_for_create(ds: &DataStreamInfo) -> Result<String, EsE
     if ds.failure_store_enabled {
         return Err(EsException::not_supported(format!(
             "writing to data stream [{}], which has its failure store enabled, is not supported yet",
-            ds.name
-        )));
-    }
-    if ds.rollover_on_write {
-        return Err(EsException::not_supported(format!(
-            "writing to data stream [{}], which is marked to roll over on write, is not supported yet",
             ds.name
         )));
     }
