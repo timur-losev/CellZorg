@@ -423,7 +423,7 @@ impl RecoveryState {
 /// Lucene.files(SegmentInfos) of the latest commit: its segments file, then
 /// each segment's SegmentCommitInfo.files() (a HashSet) in iteration order;
 /// a name two segments share comes once.
-fn commit_files(index_dir: &Path) -> Result<Vec<String>, BoxErr> {
+pub(crate) fn commit_files(index_dir: &Path) -> Result<Vec<String>, BoxErr> {
     use core_codec_lucene::segment_infos;
     let names: Vec<String> =
         std::fs::read_dir(index_dir)?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();

@@ -452,6 +452,8 @@ const SERVED_APIS: &[&str] = &[
     "cluster.reroute",
     "indices.resolve_index",
     "indices.resolve_cluster",
+    "cluster.remote_info",
+    "indices.disk_usage",
     "delete_by_query",
     "update_by_query",
     "reindex",
@@ -1014,6 +1016,15 @@ impl Node {
             ("PUT", ["_data_stream", name, "_mappings"]) if route.api == "indices.put_data_stream_mappings" => {
                 bind(r, &[("name", name)]);
                 ("indices.put_data_stream_mappings", Box::new(|r| crate::data_stream_mappings::put_data_stream_mappings(self, r)))
+            }
+            // RestAnalyzeIndexDiskUsageAction
+            ("POST", [index, "_disk_usage"]) if route.api == "indices.disk_usage" => {
+                bind(r, &[("index", index)]);
+                ("indices.disk_usage", Box::new(|r| crate::disk_usage::analyze_disk_usage(self, r)))
+            }
+            // RestRemoteClusterInfoAction
+            ("GET", ["_remote", "info"]) if route.api == "cluster.remote_info" => {
+                ("cluster.remote_info", Box::new(|r| crate::remote_info::remote_info(self, r)))
             }
             // RestNodesHotThreadsAction
             ("GET", ["_nodes", "hot_threads"]) if route.api == "nodes.hot_threads" => {

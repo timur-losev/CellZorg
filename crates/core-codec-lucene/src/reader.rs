@@ -949,7 +949,9 @@ impl SegmentHandle {
             return Ok((self.load(&format!("_{suffix}.{ext}"))?, suffix));
         }
         let g = to_base36(info.dv_gen as u64);
-        let bytes = std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.{ext}", self.seg_name)))?;
+        let file = format!("{}_{g}_{suffix}.{ext}", self.seg_name);
+        let bytes = std::fs::read(self.dir.join(&file))?;
+        crate::input::observe::loaded(&file, &bytes);
         Ok((bytes, format!("{g}_{suffix}")))
     }
 
@@ -1069,6 +1071,7 @@ impl SegmentHandle {
                 }
             };
             let value = data.get(start..end).ok_or_else(|| format!("binary doc value of {name} past its data"))?;
+            crate::input::observe::read(value);
             out[*d as usize] = Some(value.to_vec());
         }
         Ok(Some(out))
@@ -1359,7 +1362,9 @@ fn load_virtual(
 ) -> Result<Vec<u8>, BoxErr> {
     let direct = dir.join(format!("{segment}{ext}"));
     if direct.exists() {
-        return Ok(std::fs::read(direct)?);
+        let bytes = std::fs::read(direct)?;
+        crate::input::observe::loaded(&format!("{segment}{ext}"), &bytes);
+        return Ok(bytes);
     }
     if !is_compound {
         return Err(format!("{segment}{ext}: not found and segment is not compound").into());
@@ -1370,7 +1375,9 @@ fn load_virtual(
     let cfs = std::fs::read(dir.join(format!("{segment}.cfs")))?;
     let start = entry.offset as usize;
     let end = start + entry.length as usize;
-    Ok(cfs.get(start..end).ok_or("cfs slice out of range")?.to_vec())
+    let bytes = cfs.get(start..end).ok_or("cfs slice out of range")?.to_vec();
+    crate::input::observe::loaded(&format!("{segment}{ext}"), &bytes);
+    Ok(bytes)
 }
 
 /// The docs of a per-doc table that hold at least one value.

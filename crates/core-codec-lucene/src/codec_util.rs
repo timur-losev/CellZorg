@@ -19,6 +19,7 @@ pub fn check_header(
     min_version: i32,
     max_version: i32,
 ) -> Result<i32> {
+    let _quiet = crate::input::observe::Quiet::new();
     let magic = input.read_be_u32()?;
     if magic != CODEC_MAGIC {
         return Err(CorruptIndex::msg(
@@ -35,6 +36,7 @@ pub fn check_header_no_magic(
     min_version: i32,
     max_version: i32,
 ) -> Result<i32> {
+    let _quiet = crate::input::observe::Quiet::new();
     let actual_codec = input.read_string()?;
     if actual_codec != codec {
         return Err(CorruptIndex::msg(
@@ -61,6 +63,7 @@ pub fn check_index_header(
     expected_id: Option<&[u8; ID_LENGTH]>,
     expected_suffix: &str,
 ) -> Result<i32> {
+    let _quiet = crate::input::observe::Quiet::new();
     let version = check_header(input, codec, min_version, max_version)?;
     let id: [u8; ID_LENGTH] = input.read_bytes(ID_LENGTH)?.try_into().expect("len checked");
     if let Some(expected) = expected_id {
@@ -91,6 +94,7 @@ pub fn check_index_header(
 /// The object id of an index header (CodecUtil.verifyAndCopyIndexHeader
 /// reads it without knowing the codec): magic, codec name, version, id.
 pub fn read_index_header_id(file: &[u8]) -> Result<[u8; ID_LENGTH]> {
+    let _quiet = crate::input::observe::Quiet::new();
     let mut input = ByteSliceInput::new(file);
     let magic = input.read_be_i32()? as u32;
     if magic != CODEC_MAGIC {
@@ -105,6 +109,7 @@ pub fn read_index_header_id(file: &[u8]) -> Result<[u8; ID_LENGTH]> {
 /// CodecUtil footer: BE FOOTER_MAGIC, BE 0 (algorithm id), BE i64 CRC32 of
 /// file[0 .. len-8]. Validates against the whole file buffer.
 pub fn check_footer(file: &[u8]) -> Result<u32> {
+    let _quiet = crate::input::observe::Quiet::new();
     if file.len() < FOOTER_LENGTH {
         return Err(CorruptIndex::msg(0, "file too small for codec footer"));
     }

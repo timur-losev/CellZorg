@@ -239,6 +239,25 @@ pub fn dv_merge_state(
     Ok((!reader.always_matches && !reader.bytes.is_empty()).then_some(reader.bytes))
 }
 
+/// BloomFilter.sizeInBytes of a field's binary doc values: the filter's
+/// bitset size (BloomFilterFieldReader, and AlwaysMatchingBloomFilter with
+/// the size its metadata records), None for a field of another format.
+pub fn filter_size_in_bytes(
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    info: &core_codec_lucene::field_infos::FieldInfo,
+) -> std::result::Result<Option<u64>, core_codec_lucene::reader::BoxErr> {
+    if info.attributes.get("PerFieldDocValuesFormat.format").map(String::as_str) != Some(FORMAT_NAME) {
+        return Ok(None);
+    }
+    let suffix = format!(
+        "{FORMAT_NAME}_{}",
+        info.attributes.get("PerFieldDocValuesFormat.suffix").ok_or("no doc-values format suffix")?
+    );
+    let meta = seg.load(&format!("_{suffix}.{META_EXTENSION}"))?;
+    let data = seg.load(&format!("_{suffix}.{DATA_EXTENSION}"))?;
+    Ok(Some(BloomReader::read(&meta, &data, &seg.seg_id, &suffix)?.bytes.len() as u64))
+}
+
 /// The merged filter (Writer.merge): mergeOptimized over the inputs'
 /// filters when every input offers one, None when one does not (the merge
 /// would rebuild the filter from the merged _id terms: not ported).

@@ -40,6 +40,7 @@ pub fn direct_read(data: &[u8], offset: u64, bpv: u8, index: u64) -> Result<u64>
             .ok_or_else(|| CorruptIndex::msg(byte as usize + k, "DirectReader out of range"))?;
         v |= (b as u128) << (8 * k);
     }
+    crate::input::observe::read(&data[byte as usize..byte as usize + need]);
     let mask: u128 = if bpv >= 64 { u64::MAX as u128 } else { (1u128 << bpv) - 1 };
     Ok(((v >> shift) & mask) as u64)
 }

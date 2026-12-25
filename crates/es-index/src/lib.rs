@@ -19,6 +19,7 @@ pub mod indexing_pressure;
 pub mod byte_size;
 pub mod cluster_settings;
 pub mod desired_balance;
+pub mod disk_usage;
 pub mod desired_nodes;
 pub mod voting_exclusions;
 pub mod engine;

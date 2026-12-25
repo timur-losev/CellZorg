@@ -101,6 +101,7 @@ fn mode_for(format_name: &str) -> Result<StoredFieldsMode> {
 /// The codec name of a file's index header (CodecUtil.writeIndexHeader:
 /// magic, then the name as a string).
 fn header_codec_name(file: &[u8]) -> Result<String> {
+    let _quiet = crate::input::observe::Quiet::new();
     let mut input = ByteSliceInput::new(file);
     input.read_be_i32()?;
     input.read_string()

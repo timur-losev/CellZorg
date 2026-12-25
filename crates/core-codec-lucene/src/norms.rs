@@ -136,6 +136,7 @@ pub fn read_norms(nvd: &[u8], e: &NormsEntry, max_doc: i32) -> Result<Vec<(i32, 
             let bytes = nvd
                 .get(at..at + w)
                 .ok_or_else(|| CorruptIndex::msg(at, "norms out of range"))?;
+            crate::input::observe::read(bytes);
             // signed little-endian of width w
             let mut buf = [0u8; 8];
             buf[..w].copy_from_slice(bytes);

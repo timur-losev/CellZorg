@@ -1217,6 +1217,36 @@ impl IndexService {
         f(&dir, checkpoint)
     }
 
+    /// TransportAnalyzeIndexDiskUsageAction.shardOperation on every copy
+    /// this node holds: IndexShard.acquireLastIndexCommit (flushed first
+    /// when `flush`), its commit analyzed while the copy stays locked, so
+    /// no write or merge changes its files meanwhile. A closed copy's
+    /// NoOpEngine serves its last commit, which does not change (its flush
+    /// does nothing).
+    pub fn analyze_disk_usage(&self, flush: bool) -> Result<Vec<(u32, crate::disk_usage::IndexDiskUsageStats)>, EsException> {
+        if self.is_closed() {
+            let copies = self.closed_shards.lock().unwrap();
+            return copies
+                .iter()
+                .enumerate()
+                .map(|(id, c)| {
+                    let stats = crate::disk_usage::analyze(&c.index_dir()).map_err(|e| EsException::internal(e.to_string()))?;
+                    Ok((id as u32, stats))
+                })
+                .collect();
+        }
+        let mut out = Vec::new();
+        for id in 0..self.number_of_shards() {
+            let mut shard = self.shard(id)?;
+            if flush {
+                shard.flush(false).map_err(|e| self.engine_error(id, e))?;
+            }
+            let stats = crate::disk_usage::analyze(shard.engine.index_dir()).map_err(|e| EsException::internal(e.to_string()))?;
+            out.push((id, stats));
+        }
+        Ok(out)
+    }
+
     /// The force merge API on every shard (TransportForceMergeAction's
     /// shard operation, IndexShard.forceMerge), one shard after the other
     /// as on the force_merge thread pool of one thread.
