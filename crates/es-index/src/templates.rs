@@ -783,6 +783,13 @@ impl IndicesService {
         }
         validate(name, &t.template, &[])?;
         self.validate_component_users(&gateway, name, &t, &users, validate_filter, resolve_alias_name)?;
+        // the template's lifecycle warns when the global retention overrides
+        // it (not known to belong to an internal data stream)
+        if let Some(l) = &t.template.lifecycle {
+            if let Some(w) = l.retention_warning(self.cluster_settings().global_retention(false).as_ref(), false, false) {
+                es_data::header_warning::add_warning(&w);
+            }
+        }
         gateway.put_component_template(name, t.to_gateway())?;
         gateway.publish(&self.owned_metadata(None, &[]), &[]).map_err(publish_failed)?;
         Ok(())

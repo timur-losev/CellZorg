@@ -49,6 +49,7 @@
 
 use es_codec::index_metadata::SettingValue;
 use es_index::errors::EsException;
+use es_index::lifecycle_template::{effective_retention, GlobalRetention};
 use serde_json::{Map, Value};
 
 use crate::action::Node;
@@ -164,38 +165,29 @@ fn stored_indices(ds: &Value, field: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// DataStreamLifecycleSettings.FAILURES_DEFAULT_RETENTION: the default
-/// retention of the failures global retention (its setting is not
-/// supported here, and no maximum retention is configured)
-const FAILURES_DEFAULT_RETENTION_DAYS: i64 = 30;
-
 /// DataStreamLifecycle.toXContent with the effective retention parameter
-/// (getEffectiveDataRetentionWithSource: no global retention for data
-/// here, so the configured retention of an enabled lifecycle, from the
-/// data stream configuration; a failures lifecycle of a data stream that is
-/// not internal without a retention of its own takes the default failures
-/// retention) and, with include_defaults, the default rollover evaluated
-/// for that retention.
-fn lifecycle_xcontent(stored: &Map<String, Value>, include_defaults: bool, failures_global: bool) -> Result<String, EsException> {
+/// (getEffectiveDataRetentionWithSource under the global retention, which
+/// an internal data stream ignores) and, with include_defaults, the
+/// default rollover evaluated for that retention.
+pub(crate) fn lifecycle_xcontent(
+    stored: &Map<String, Value>,
+    include_defaults: bool,
+    global: Option<&GlobalRetention>,
+    internal: bool,
+    failures: bool,
+) -> Result<String, EsException> {
     let enabled = stored.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     let retention = stored.get("data_retention").and_then(Value::as_str);
     let mut fields = vec![format!(r#""enabled":{enabled}"#)];
     if let Some(r) = retention {
         fields.push(format!(r#""data_retention":{}"#, string(r)));
     }
-    let effective = match (enabled, retention) {
-        (true, Some(r)) => Some((es_index::rollover::TimeValue::parse(r, "data_retention")?, "data_stream_configuration")),
-        (true, None) if failures_global => Some((
-            es_index::rollover::TimeValue { duration: FAILURES_DEFAULT_RETENTION_DAYS, nanos_per_unit: 86_400_000_000_000 },
-            "default_failures_retention",
-        )),
-        _ => None,
-    };
-    if let Some((e, source)) = &effective {
+    let own = retention.map(|r| es_index::rollover::TimeValue::parse(r, "data_retention")).transpose()?;
+    let (effective, source) = effective_retention(enabled, own.as_ref(), global, internal, failures);
+    if let Some(e) = &effective {
         fields.push(format!(r#""effective_retention":{}"#, string(&e.string_rep())));
-        fields.push(format!(r#""retention_determined_by":{}"#, string(source)));
+        fields.push(format!(r#""retention_determined_by":{}"#, string(source.display_name())));
     }
-    let effective = effective.map(|(e, _)| e);
     for key in ["downsampling", "downsampling_method", "frozen_after"] {
         if let Some(v) = stored.get(key) {
             fields.push(format!("{}:{}", string(key), json_value(v)));
@@ -340,7 +332,8 @@ fn data_stream_info(
         fields.push(format!(r#""template":{}"#, string(t)));
     }
     if let Some(l) = lifecycle {
-        fields.push(format!(r#""lifecycle":{}"#, lifecycle_xcontent(l, include_defaults, false)?));
+        let global = indices.cluster_settings().global_retention(false);
+        fields.push(format!(r#""lifecycle":{}"#, lifecycle_xcontent(l, include_defaults, global.as_ref(), internal_data_stream(name, ds), false)?));
     } else if minimum_lifecycle {
         fields.push(r#""minimum_lifecycle_enabled":true"#.to_string());
     }
@@ -389,12 +382,16 @@ fn data_stream_info(
         None => None,
     };
     if let Some(l) = failures_lifecycle {
-        // DataStream.isInternal: a system or dot-prefixed data stream
-        let internal = flag("system") || name.starts_with('.');
-        failure_store.push(format!(r#""lifecycle":{}"#, lifecycle_xcontent(&l, include_defaults, !internal)?));
+        let global = indices.cluster_settings().global_retention(true);
+        failure_store.push(format!(r#""lifecycle":{}"#, lifecycle_xcontent(&l, include_defaults, global.as_ref(), internal, true)?));
     }
     fields.push(format!(r#""failure_store":{{{}}}"#, failure_store.join(",")));
     Ok(format!("{{{}}}", fields.join(",")))
+}
+
+/// DataStream.isInternal: a system or dot-prefixed data stream.
+pub(crate) fn internal_data_stream(name: &str, ds: &Value) -> bool {
+    ds.get("system").and_then(Value::as_bool).unwrap_or(false) || name.starts_with('.')
 }
 
 /// The data stream's own mappings as a map: stored compressed (the

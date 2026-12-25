@@ -14,7 +14,10 @@
 //   common/Rounding.java (DateTimeUnit fields),
 //   action/admin/indices/rollover/RolloverConfiguration.java (evaluateAndConvertToXContent,
 //     evaluateMaxAgeCondition), action/admin/indices/rollover/RolloverConditions.java
-//     (toXContentFragment)
+//     (toXContentFragment),
+//   cluster/metadata/DataStreamLifecycle.java (getEffectiveDataRetentionWithSource,
+//     addWarningHeaderIfDataRetentionNotEffective, RetentionSource, DownsamplingRound.validateRounds),
+//   cluster/metadata/DataStreamGlobalRetention.java
 //
 // The data stream lifecycle of a template (DataStreamLifecycle.Template of
 // the data type): enabled, and the retention, downsampling rounds, sampling
@@ -156,6 +159,32 @@ fn validate_rounds_incorrectly(rounds: &[DownsamplingRound]) -> Result<(), EsExc
             )));
         }
         validate_source_and_target_intervals(&first.fixed_interval, &round.fixed_interval)?;
+    }
+    Ok(())
+}
+
+/// DownsamplingRound.validateRounds: the check a lifecycle given through
+/// the REST layer gets, each round against the one before it.
+pub fn validate_rounds(rounds: &[DownsamplingRound]) -> Result<(), EsException> {
+    if rounds.is_empty() {
+        return Err(EsException::illegal_argument("Downsampling configuration should have at least one round configured."));
+    }
+    if rounds.len() > 10 {
+        return Err(EsException::illegal_argument(format!(
+            "Downsampling configuration supports maximum 10 configured rounds. Found: {}",
+            rounds.len()
+        )));
+    }
+    for pair in rounds.windows(2) {
+        let (previous, round) = (&pair[0], &pair[1]);
+        if compare_time(&round.after, &previous.after).is_lt() {
+            return Err(EsException::illegal_argument(format!(
+                "A downsampling round must have a later 'after' value than the proceeding, {} is not after {}.",
+                round.after.string_rep(),
+                previous.after.string_rep()
+            )));
+        }
+        validate_source_and_target_intervals(&previous.fixed_interval, &round.fixed_interval)?;
     }
     Ok(())
 }
@@ -315,6 +344,110 @@ impl LifecycleTemplate {
     }
 }
 
+/// DataStreamGlobalRetention: the default and the maximum retention the
+/// cluster settings give the data streams (or their failure stores).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalRetention {
+    pub default_retention: Option<TimeValue>,
+    pub max_retention: Option<TimeValue>,
+}
+
+/// DataStreamLifecycle.RetentionSource
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionSource {
+    DataStreamConfiguration,
+    DefaultGlobalRetention,
+    MaxGlobalRetention,
+    DefaultFailuresRetention,
+}
+
+impl RetentionSource {
+    /// displayName: the constant's name in lower case
+    pub fn display_name(self) -> &'static str {
+        match self {
+            RetentionSource::DataStreamConfiguration => "data_stream_configuration",
+            RetentionSource::DefaultGlobalRetention => "default_global_retention",
+            RetentionSource::MaxGlobalRetention => "max_global_retention",
+            RetentionSource::DefaultFailuresRetention => "default_failures_retention",
+        }
+    }
+}
+
+/// DataStreamLifecycle.getEffectiveDataRetentionWithSource: the retention
+/// a lifecycle (`enabled`, its own `data_retention`, of the failures type
+/// when `failures`) keeps data for under the global retention, None for
+/// ever, and where it comes from. A disabled lifecycle keeps data for
+/// ever; an internal data stream ignores the global retention.
+pub fn effective_retention(
+    enabled: bool,
+    data_retention: Option<&TimeValue>,
+    global: Option<&GlobalRetention>,
+    internal: bool,
+    failures: bool,
+) -> (Option<TimeValue>, RetentionSource) {
+    if !enabled {
+        return (None, RetentionSource::DataStreamConfiguration);
+    }
+    let Some(global) = global.filter(|_| !internal) else {
+        return (data_retention.copied(), RetentionSource::DataStreamConfiguration);
+    };
+    let Some(own) = data_retention else {
+        return match global.default_retention {
+            Some(d) => (
+                Some(d),
+                if failures { RetentionSource::DefaultFailuresRetention } else { RetentionSource::DefaultGlobalRetention },
+            ),
+            None => (global.max_retention, RetentionSource::MaxGlobalRetention),
+        };
+    };
+    match global.max_retention {
+        Some(max) if max.millis() < own.millis() => (Some(max), RetentionSource::MaxGlobalRetention),
+        _ => (Some(*own), RetentionSource::DataStreamConfiguration),
+    }
+}
+
+/// DataStreamLifecycle.addWarningHeaderIfDataRetentionNotEffective: the
+/// warning a lifecycle gets when the global retention overrides its own
+/// (none for an internal data stream, nor when no global retention is
+/// configured).
+pub fn retention_warning(
+    enabled: bool,
+    data_retention: Option<&TimeValue>,
+    global: Option<&GlobalRetention>,
+    internal: bool,
+    failures: bool,
+) -> Option<String> {
+    if global.is_none() || internal {
+        return None;
+    }
+    let (effective, source) = effective_retention(enabled, data_retention, global, internal, failures);
+    let effective = effective?.string_rep();
+    match source {
+        RetentionSource::DefaultGlobalRetention => Some(format!(
+            "Not providing a retention is not allowed for this project. The default retention of [{effective}] will be applied."
+        )),
+        RetentionSource::MaxGlobalRetention => {
+            let provided = match data_retention {
+                None => "Not providing a retention is not allowed for this project.".to_string(),
+                Some(r) => format!(
+                    "The retention provided [{}] is exceeding the max allowed data retention of this project [{effective}].",
+                    r.string_rep()
+                ),
+            };
+            Some(format!("{provided} The max retention of [{effective}] will be applied"))
+        }
+        _ => None,
+    }
+}
+
+impl LifecycleTemplate {
+    /// The warning of addWarningHeaderIfDataRetentionNotEffective for this
+    /// lifecycle (a template's: its reset values as none).
+    pub fn retention_warning(&self, global: Option<&GlobalRetention>, internal: bool, failures: bool) -> Option<String> {
+        retention_warning(self.enabled, self.data_retention.get(), global, internal, failures)
+    }
+}
+
 /// MetadataIndexTemplateService.composeDataLifecycles: each template's
 /// defined values replace the earlier ones, `enabled` always.
 pub fn compose<'a>(lifecycles: impl IntoIterator<Item = &'a LifecycleTemplate>) -> Option<LifecycleTemplate> {
@@ -443,5 +576,49 @@ mod tests {
         assert_eq!(max_age(Some("10d")), "1d [automatic]");
         assert_eq!(max_age(Some("30d")), "7d [automatic]");
         assert_eq!(max_age(Some("365d")), "30d [automatic]");
+    }
+
+    #[test]
+    fn rest_rounds_are_checked_against_the_one_before() {
+        let rounds = [round("1d", "1h"), round("10d", "4h"), round("5d", "8h")];
+        let e = validate_rounds(&rounds).unwrap_err();
+        assert_eq!(e.reason, "A downsampling round must have a later 'after' value than the proceeding, 5d is not after 10d.");
+        let e = validate_rounds(&[round("1d", "1h"), round("2d", "4h"), round("5d", "6h")]).unwrap_err();
+        assert_eq!(e.reason, "Downsampling interval [6h] must be a multiple of the source index interval [4h].");
+        assert!(validate_rounds(&[round("1d", "1h"), round("2d", "4h"), round("5d", "8h")]).is_ok());
+    }
+
+    #[test]
+    fn the_global_retention_decides_the_effective_retention() {
+        let g = |d: Option<&str>, m: Option<&str>| GlobalRetention { default_retention: d.map(tv), max_retention: m.map(tv) };
+        let both = g(Some("7d"), Some("9d"));
+        let show = |r: (Option<TimeValue>, RetentionSource)| (r.0.map(|t| t.string_rep()), r.1.display_name());
+        // no global retention, or an internal data stream: the configured one
+        assert_eq!(show(effective_retention(true, Some(&tv("10d")), None, false, false)), (Some("10d".into()), "data_stream_configuration"));
+        assert_eq!(show(effective_retention(true, None, Some(&both), true, false)), (None, "data_stream_configuration"));
+        // a disabled lifecycle keeps data for ever
+        assert_eq!(show(effective_retention(false, Some(&tv("10d")), Some(&both), false, false)), (None, "data_stream_configuration"));
+        assert_eq!(show(effective_retention(true, None, Some(&both), false, false)), (Some("7d".into()), "default_global_retention"));
+        assert_eq!(show(effective_retention(true, None, Some(&both), false, true)), (Some("7d".into()), "default_failures_retention"));
+        assert_eq!(show(effective_retention(true, Some(&tv("10d")), Some(&both), false, false)), (Some("9d".into()), "max_global_retention"));
+        assert_eq!(show(effective_retention(true, Some(&tv("8d")), Some(&both), false, false)), (Some("8d".into()), "data_stream_configuration"));
+        assert_eq!(show(effective_retention(true, None, Some(&g(None, Some("9d"))), false, false)), (Some("9d".into()), "max_global_retention"));
+        // the warnings
+        assert_eq!(
+            retention_warning(true, Some(&tv("30d")), Some(&both), false, false).unwrap(),
+            "The retention provided [30d] is exceeding the max allowed data retention of this project [9d]. The max retention of [9d] will be applied"
+        );
+        assert_eq!(
+            retention_warning(true, None, Some(&both), false, false).unwrap(),
+            "Not providing a retention is not allowed for this project. The default retention of [7d] will be applied."
+        );
+        assert_eq!(
+            retention_warning(true, None, Some(&g(None, Some("9d"))), false, true).unwrap(),
+            "Not providing a retention is not allowed for this project. The max retention of [9d] will be applied"
+        );
+        // the default failures retention never warns
+        assert_eq!(retention_warning(true, None, Some(&g(Some("30d"), None)), false, true), None);
+        assert_eq!(retention_warning(true, Some(&tv("8d")), Some(&both), false, false), None);
+        assert_eq!(retention_warning(true, None, Some(&both), true, false), None);
     }
 }

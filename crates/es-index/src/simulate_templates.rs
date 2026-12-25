@@ -113,6 +113,8 @@ impl IndicesService {
                     data_streams: &streams,
                     legacy: &legacy,
                     deprecated_pipelines: &deprecated_pipelines,
+                    global_retention: self.cluster_settings().global_retention(false),
+                    failures_global_retention: self.cluster_settings().global_retention(true),
                 };
                 match add_index_template_v2(&templates, body.create, &name, body.template, &checks)? {
                     Some(t) => templates.with_index_template(&name, t),
@@ -133,6 +135,8 @@ impl IndicesService {
             data_streams: &streams,
             legacy: &legacy,
             deprecated_pipelines: &deprecated_pipelines,
+            global_retention: self.cluster_settings().global_retention(false),
+            failures_global_retention: self.cluster_settings().global_retention(true),
         };
         let mut resolved = resolve_template(&simulated, &matching, index, &checks)?;
         let template = simulated.index_template(&matching).expect("the matched template exists");
@@ -165,6 +169,8 @@ impl IndicesService {
             data_streams: &streams,
             legacy: &legacy,
             deprecated_pipelines: &deprecated_pipelines,
+            global_retention: self.cluster_settings().global_retention(false),
+            failures_global_retention: self.cluster_settings().global_retention(true),
         };
         let (simulated, added) = match body {
             None => (templates, None),
@@ -196,6 +202,8 @@ impl IndicesService {
             data_streams: &streams,
             legacy: &legacy,
             deprecated_pipelines: &deprecated_pipelines,
+            global_retention: self.cluster_settings().global_retention(false),
+            failures_global_retention: self.cluster_settings().global_retention(true),
         };
         let mut resolved = resolve_template(&simulated, &matching, &temporary_index, &checks)?;
         resolved.overlapping = overlaps;

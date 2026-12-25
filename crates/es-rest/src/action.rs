@@ -428,6 +428,7 @@ const SERVED_APIS: &[&str] = &[
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.create_data_stream", "indices.get_data_stream", "indices.delete_data_stream", "indices.data_streams_stats", "indices.modify_data_stream",
     "indices.get_data_stream_options", "indices.put_data_stream_options", "indices.delete_data_stream_options",
+    "indices.get_data_lifecycle", "indices.put_data_lifecycle", "indices.delete_data_lifecycle", "indices.explain_data_lifecycle",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
     "nodes.info", "nodes.stats", "cluster.stats", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
@@ -979,6 +980,24 @@ impl Node {
             ("DELETE", ["_data_stream", name, "_options"]) if route.api == "indices.delete_data_stream_options" => {
                 bind(r, &[("name", name)]);
                 ("indices.delete_data_stream_options", Box::new(|r| crate::data_stream_options::delete_data_stream_options(self, r)))
+            }
+            // RestGetDataStreamLifecycleAction, RestPutDataStreamLifecycleAction,
+            // RestDeleteDataStreamLifecycleAction, RestExplainDataStreamLifecycleAction
+            ("GET", ["_data_stream", name, "_lifecycle"]) if route.api == "indices.get_data_lifecycle" => {
+                bind(r, &[("name", name)]);
+                ("indices.get_data_lifecycle", Box::new(|r| crate::data_stream_lifecycle::get_data_lifecycle(self, r)))
+            }
+            ("PUT", ["_data_stream", name, "_lifecycle"]) if route.api == "indices.put_data_lifecycle" => {
+                bind(r, &[("name", name)]);
+                ("indices.put_data_lifecycle", Box::new(|r| crate::data_stream_lifecycle::put_data_lifecycle(self, r)))
+            }
+            ("DELETE", ["_data_stream", name, "_lifecycle"]) if route.api == "indices.delete_data_lifecycle" => {
+                bind(r, &[("name", name)]);
+                ("indices.delete_data_lifecycle", Box::new(|r| crate::data_stream_lifecycle::delete_data_lifecycle(self, r)))
+            }
+            ("GET", [index, "_lifecycle", "explain"]) if route.api == "indices.explain_data_lifecycle" => {
+                bind(r, &[("index", index)]);
+                ("indices.explain_data_lifecycle", Box::new(|r| crate::data_stream_lifecycle::explain_data_lifecycle(self, r)))
             }
             // RestNodesHotThreadsAction
             ("GET", ["_nodes", "hot_threads"]) if route.api == "nodes.hot_threads" => {

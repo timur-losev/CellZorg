@@ -30,6 +30,9 @@
 //     (Updater.getValue: a consumer's validator failure wrapped)
 //   modules/reindex/src/main/java/org/elasticsearch/reindex/ReindexSettings.java
 //     (REINDEX_PIT_KEEP_ALIVE_SETTING)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/DataStreamLifecycleSettings.java
+//     (DATA_STREAMS_DEFAULT_RETENTION_SETTING, DATA_STREAMS_MAX_RETENTION_SETTING,
+//      FAILURE_STORE_DEFAULT_RETENTION_SETTING, their validators, createDataStreamGlobalRetention)
 //   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
 //     env/Environment.java (the static node settings named here)
 //
@@ -50,6 +53,8 @@ use es_codec::index_metadata::SettingValue;
 
 use crate::byte_size::ByteSizeValue;
 use crate::errors::EsException;
+use crate::lifecycle_template::GlobalRetention;
+use crate::rollover::TimeValue;
 use crate::settings::{parse_bool_setting, parse_int_setting, parse_time_value, time_value_string, SettingRaw};
 
 /// SynonymsManagementAPIService.MAX_SYNONYM_RULES_SETTING (Dynamic, NodeScope)
@@ -112,8 +117,27 @@ const REINDEX_PIT_KEEP_ALIVE_DEFAULT_MS: i64 = 15 * 60_000;
 /// enabled when their options leave it unset.
 pub const FAILURE_STORE_ENABLED: &str = "data_streams.failure_store.enabled";
 
+/// DataStreamLifecycleSettings.DATA_STREAMS_DEFAULT_RETENTION_SETTING
+/// (time, -1 for none by default, Dynamic, NodeScope): the retention of a
+/// data stream lifecycle that gives none.
+pub const DATA_STREAMS_DEFAULT_RETENTION: &str = "data_streams.lifecycle.retention.default";
+/// DataStreamLifecycleSettings.DATA_STREAMS_MAX_RETENTION_SETTING (time,
+/// -1 for none by default, Dynamic, NodeScope): the longest retention any
+/// data stream lifecycle keeps data for.
+pub const DATA_STREAMS_MAX_RETENTION: &str = "data_streams.lifecycle.retention.max";
+/// DataStreamLifecycleSettings.FAILURE_STORE_DEFAULT_RETENTION_SETTING
+/// (time, 30d by default, Dynamic, NodeScope): the retention of a failure
+/// store lifecycle that gives none.
+pub const FAILURES_DEFAULT_RETENTION: &str = "data_streams.lifecycle.retention.failures_default";
+/// DataStreamLifecycleSettings.FAILURES_DEFAULT_RETENTION
+const FAILURES_DEFAULT_RETENTION_DEFAULT: &str = "30d";
+/// DataStreamLifecycleSettings.MIN_RETENTION_VALUE (10s)
+const MIN_RETENTION_MILLIS: i64 = 10_000;
+/// TimeValue.MINUS_ONE: a retention setting's "none"
+const MINUS_ONE: TimeValue = TimeValue { duration: -1, nanos_per_unit: 1_000_000 };
+
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 16] = [
+const MODELLED: [&str; 19] = [
     MAX_SYNONYM_RULES,
     MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
@@ -130,6 +154,9 @@ const MODELLED: [&str; 16] = [
     DEFAULT_REPOSITORY,
     REINDEX_PIT_KEEP_ALIVE,
     FAILURE_STORE_ENABLED,
+    DATA_STREAMS_DEFAULT_RETENTION,
+    DATA_STREAMS_MAX_RETENTION,
+    FAILURES_DEFAULT_RETENTION,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -212,6 +239,17 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         DEFAULT_REPOSITORY => crate::repositories_metadata::validate_default_repository_name(text),
         // Setting.stringListSetting: any list of strings
         FAILURE_STORE_ENABLED => Ok(()),
+        // Setting.timeSetting: TimeValue.parseTimeValue, then the
+        // validator's validateIsolatedRetentionValue (a set value of at
+        // least 10s; -1 is none); the default-against-maximum check runs over
+        // the merged settings (validate_update)
+        DATA_STREAMS_DEFAULT_RETENTION | DATA_STREAMS_MAX_RETENTION | FAILURES_DEFAULT_RETENTION => {
+            let t = TimeValue::parse(text, key)?;
+            if t != MINUS_ONE && t.millis() < MIN_RETENTION_MILLIS {
+                return Err(EsException::illegal_argument(format!("Setting '{key}' should be greater than 10s")));
+            }
+            Ok(())
+        }
         k if crate::breaker::DYNAMIC_SETTINGS.contains(&k) => crate::breaker::validate_value(key, text),
         _ => unreachable!("not a modelled cluster setting: {key}"),
     }
@@ -364,10 +402,56 @@ impl ClusterSettings {
             .unwrap_or(DEFAULT_MAX_OPEN_SCROLL_CONTEXT)
     }
 
+    /// A retention setting's value: getSettingValueOrNull, -1 being none.
+    fn retention(&self, key: &str) -> Option<TimeValue> {
+        let text = self.get(key).or_else(|| (key == FAILURES_DEFAULT_RETENTION).then(|| FAILURES_DEFAULT_RETENTION_DEFAULT.to_string()))?;
+        TimeValue::parse(&text, key).ok().filter(|t| *t != MINUS_ONE)
+    }
+
+    /// DataStreamLifecycleSettings.getGlobalRetention(failureStore): none
+    /// when neither the default (the failures default for the failure
+    /// store) nor the maximum retention is set; a default greater than the
+    /// maximum is left out.
+    pub fn global_retention(&self, failure_store: bool) -> Option<GlobalRetention> {
+        let default = self.retention(if failure_store { FAILURES_DEFAULT_RETENTION } else { DATA_STREAMS_DEFAULT_RETENTION });
+        let max = self.retention(DATA_STREAMS_MAX_RETENTION);
+        if default.is_none() && max.is_none() {
+            return None;
+        }
+        if let (Some(d), Some(m)) = (default, max) {
+            if d.millis() > m.millis() {
+                return Some(GlobalRetention { default_retention: None, max_retention: max });
+            }
+        }
+        Some(GlobalRetention { default_retention: default, max_retention: max })
+    }
+
+    /// validateGlobalRetentionConfiguration over the merged settings: the
+    /// default not greater than the maximum. The default's and the
+    /// maximum's updaters both run it, so the failure comes twice, the
+    /// second suppressed (ExceptionsHelper.rethrowAndSuppress).
+    fn validate_retention(&self) -> Result<(), EsException> {
+        if let (Some(d), Some(m)) = (self.retention(DATA_STREAMS_DEFAULT_RETENTION), self.retention(DATA_STREAMS_MAX_RETENTION)) {
+            if d.millis() > m.millis() {
+                let failure = || {
+                    EsException::illegal_argument(format!(
+                        "Setting [{DATA_STREAMS_DEFAULT_RETENTION}={}] cannot be greater than [{DATA_STREAMS_MAX_RETENTION}={}].",
+                        d.string_rep(),
+                        m.string_rep()
+                    ))
+                };
+                return Err(EsException::first_suppressing_others(vec![failure(), failure()]).expect("two failures"));
+            }
+        }
+        Ok(())
+    }
+
     /// AbstractScopedSettings.validateUpdate over the merged settings: the
     /// update consumers' validators, here SearchService.validateKeepAlives
-    /// (the values render as their TimeValues do).
+    /// (the values render as their TimeValues do) and the retention
+    /// settings' validators.
     pub(crate) fn validate_update(&self) -> Result<(), EsException> {
+        self.validate_retention()?;
         if self.default_keep_alive_ms() > self.max_keep_alive_ms() {
             let render = |key: &str| {
                 let text = self.keep_alive_text(key);
@@ -523,6 +607,30 @@ mod tests {
         let ok = update(&ClusterSettings::default(), &none, &raw(&[("archived.foo", None)])).unwrap();
         assert!(!ok.changed);
         assert_eq!(parse_allocation("New_Primaries").unwrap(), Allocation::NewPrimaries);
+    }
+
+    #[test]
+    fn retention_settings_validate_and_make_the_global_retention() {
+        let none = BTreeMap::new();
+        let d = ClusterSettings::default();
+        assert_eq!(d.global_retention(false), None);
+        let failures = d.global_retention(true).unwrap();
+        assert_eq!((failures.default_retention.map(|t| t.string_rep()), failures.max_retention), (Some("30d".into()), None));
+        let e = update(&d, &none, &raw(&[(DATA_STREAMS_DEFAULT_RETENTION, Some("5s"))])).unwrap_err();
+        assert_eq!(e.reason, "Setting 'data_streams.lifecycle.retention.default' should be greater than 10s");
+        assert!(e.suppressed.is_empty());
+        let e = update(&d, &none, &raw(&[(DATA_STREAMS_DEFAULT_RETENTION, Some("-5s"))])).unwrap_err();
+        assert!(e.reason.ends_with("as a time value: negative durations are not supported"));
+        let e = update(&d, &none, &raw(&[(DATA_STREAMS_DEFAULT_RETENTION, Some("10d")), (DATA_STREAMS_MAX_RETENTION, Some("5d"))])).unwrap_err();
+        assert_eq!(e.reason, "Setting [data_streams.lifecycle.retention.default=10d] cannot be greater than [data_streams.lifecycle.retention.max=5d].");
+        assert_eq!(e.suppressed.len(), 1);
+        assert!(update(&d, &none, &raw(&[(DATA_STREAMS_DEFAULT_RETENTION, Some("-1"))])).unwrap().settings.global_retention(false).is_none());
+        let u = update(&d, &none, &raw(&[(DATA_STREAMS_DEFAULT_RETENTION, Some("7d")), (DATA_STREAMS_MAX_RETENTION, Some("9d"))])).unwrap();
+        let g = u.settings.global_retention(false).unwrap();
+        assert_eq!((g.default_retention.unwrap().string_rep(), g.max_retention.unwrap().string_rep()), ("7d".into(), "9d".into()));
+        // the failures default above the maximum is left out
+        let f = u.settings.global_retention(true).unwrap();
+        assert_eq!((f.default_retention, f.max_retention.unwrap().string_rep()), (None, "9d".into()));
     }
 
     #[test]

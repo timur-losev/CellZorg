@@ -130,6 +130,11 @@ pub fn time_value_string(value: &str, setting: &str) -> Result<String, EsExcepti
 /// TimeValue.toHumanReadableString(1) of `duration` units of
 /// `nanos_per_unit` nanoseconds each.
 pub fn human_readable_time(duration: i64, nanos_per_unit: i128) -> String {
+    human_readable_time_pieces(duration, nanos_per_unit, 1)
+}
+
+/// TimeValue.toHumanReadableString(fractionPieces)
+pub fn human_readable_time_pieces(duration: i64, nanos_per_unit: i128, fraction_pieces: usize) -> String {
     if duration < 0 {
         return duration.to_string();
     }
@@ -148,7 +153,7 @@ pub fn human_readable_time(duration: i64, nanos_per_unit: i128) -> String {
         .into_iter()
         .find(|(c, _)| nanos >= *c)
         .unwrap_or((1, "nanos"));
-    format_decimal(nanos as f64 / divisor as f64, 1) + suffix
+    format_decimal(nanos as f64 / divisor as f64, fraction_pieces) + suffix
 }
 
 /// TimeValue.formatDecimal: Double.toString's digits cut to

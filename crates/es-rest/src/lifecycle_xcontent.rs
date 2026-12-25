@@ -37,12 +37,14 @@ pub(crate) enum LifecycleParser {
     FailuresTemplate,
     /// PARSER for the failures type (failureLifecycleFromXContent)
     Failures,
+    /// PARSER for the data type (dataLifecycleFromXContent)
+    Data,
 }
 
 impl LifecycleParser {
     fn name(self) -> &'static str {
         match self {
-            LifecycleParser::Failures => "lifecycle",
+            LifecycleParser::Failures | LifecycleParser::Data => "lifecycle",
             _ => "lifecycle_template",
         }
     }
@@ -54,7 +56,7 @@ impl LifecycleParser {
 fn supports(field: &str, kind: Option<Kind>, parser: LifecycleParser) -> bool {
     match field {
         "enabled" => matches!(kind, Some(Kind::Boolean | Kind::String)),
-        "downsampling_method" if parser == LifecycleParser::Failures => kind == Some(Kind::String),
+        "downsampling_method" if matches!(parser, LifecycleParser::Failures | LifecycleParser::Data) => kind == Some(Kind::String),
         "data_retention" | "downsampling_method" | "frozen_after" => matches!(kind, Some(Kind::String | Kind::Null)),
         "downsampling" => matches!(kind, Some(Kind::StartObject | Kind::StartArray | Kind::Null)),
         "after" | "fixed_interval" => kind == Some(Kind::String),
@@ -195,18 +197,13 @@ fn build(
             downsampling_method.clone(),
             frozen_after.clone(),
         ),
-        LifecycleParser::Failures => {
+        LifecycleParser::Failures | LifecycleParser::Data => {
             let rounds = match downsampling {
                 Resettable::Reset => Resettable::Undefined,
                 other => other.clone(),
             };
-            LifecycleTemplate::new_failures(
-                enabled.unwrap_or(true),
-                no_reset(data_retention),
-                rounds,
-                downsampling_method.clone(),
-                no_reset(frozen_after),
-            )
+            let new = if parser == LifecycleParser::Data { LifecycleTemplate::new } else { LifecycleTemplate::new_failures };
+            new(enabled.unwrap_or(true), no_reset(data_retention), rounds, downsampling_method.clone(), no_reset(frozen_after))
             .and_then(|l| match l.frozen_after.get() {
                 Some(f) if f.duration <= 0 => Err(EsException::illegal_argument("frozen_after must be a positive time value")),
                 _ => Ok(l),

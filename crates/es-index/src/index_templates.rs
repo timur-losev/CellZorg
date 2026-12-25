@@ -609,6 +609,9 @@ pub struct TemplateChecks<'a> {
     /// the ids of the pipelines whose configuration sets `deprecated: true`
     /// (validateUseOfDeprecatedIngestPipelines)
     pub deprecated_pipelines: &'a [String],
+    /// DataStreamLifecycleSettings.getGlobalRetention(false) and (true)
+    pub global_retention: Option<crate::lifecycle_template::GlobalRetention>,
+    pub failures_global_retention: Option<crate::lifecycle_template::GlobalRetention>,
 }
 
 /// MetadataIndexTemplateService.validateV2TemplateRequest
@@ -882,20 +885,32 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     with_final.template = Some(to_validate.clone());
     crate::templates::validate_with_provided(name, &to_validate, &t.index_patterns, Some(&provided))?;
     maybe_validate_data_streams_still_referenced(templates, name, &with_final, checks.data_streams)?;
-    // validateLifecycle (no global retention is configured here, so no
-    // warning)
-    if t.data_stream.is_none() && resolve_lifecycle(t, templates).is_some() {
-        return Err(EsException::illegal_argument(format!(
-            "index template [{name}] specifies lifecycle configuration that can only be used in combination with a data stream"
-        )));
+    // validateLifecycle and validateDataStreamOptions: only a data stream
+    // template takes them; a retention the global retention overrides
+    // warns, unless every index pattern starts with a dot (taken as the
+    // patterns of internal data streams)
+    let internal = t.index_patterns.iter().all(|p| p.starts_with('.'));
+    if let Some(l) = resolve_lifecycle(t, templates) {
+        if t.data_stream.is_none() {
+            return Err(EsException::illegal_argument(format!(
+                "index template [{name}] specifies lifecycle configuration that can only be used in combination with a data stream"
+            )));
+        }
+        if let Some(w) = l.retention_warning(checks.global_retention.as_ref(), internal, false) {
+            es_data::header_warning::add_warning(&w);
+        }
     }
-    // validateDataStreamOptions: the failures global retention is the
-    // default failures retention alone (no maximum retention is configured
-    // here), which never warns
-    if t.data_stream.is_none() && resolve_data_stream_options(t, templates).is_some() {
-        return Err(EsException::illegal_argument(format!(
-            "index template [{name}] specifies data stream options that can only be used in combination with a data stream"
-        )));
+    if let Some(options) = resolve_data_stream_options(t, templates) {
+        if t.data_stream.is_none() {
+            return Err(EsException::illegal_argument(format!(
+                "index template [{name}] specifies data stream options that can only be used in combination with a data stream"
+            )));
+        }
+        if let Some(l) = options.build().and_then(|f| f.lifecycle) {
+            if let Some(w) = l.retention_warning(checks.failures_global_retention.as_ref(), internal, true) {
+                es_data::header_warning::add_warning(&w);
+            }
+        }
     }
     // validateUseOfDeprecatedComponentTemplates and
     // validateUseOfDeprecatedIngestPipelines (the default, then the final
@@ -1347,6 +1362,8 @@ impl IndicesService {
             data_streams: &streams,
             legacy: &legacy,
             deprecated_pipelines: &deprecated_pipelines,
+            global_retention: self.cluster_settings().global_retention(false),
+            failures_global_retention: self.cluster_settings().global_retention(true),
         };
         let Some(t) = add_index_template_v2(&templates, create, name, template, &checks)? else { return Ok(()) };
         gateway.put_template_entry(INDEX_TEMPLATE_CUSTOM, name, t.to_gateway())?;
@@ -1431,6 +1448,8 @@ impl IndicesService {
             data_streams: &streams,
             legacy: &legacy,
             deprecated_pipelines: &deprecated_pipelines,
+            global_retention: self.cluster_settings().global_retention(false),
+            failures_global_retention: self.cluster_settings().global_retention(true),
         };
         let mut failure: Option<EsException> = None;
         for (user, t) in users {
