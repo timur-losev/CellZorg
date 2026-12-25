@@ -66,7 +66,10 @@ impl IndicesService {
         let templates = gateway.templates();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         let effective = self.effective_mappings(&templates, &streams, name, overrides)?;
-        self.validate_effective_mappings(&templates, &streams, name, &effective)?;
+        let Some(ds) = streams.streams.iter().find(|s| s.name == name) else {
+            return Err(EsException::illegal_argument(format!("data stream [{name}] not found")));
+        };
+        self.validate_effective_template(&templates, &streams, name, &ds.settings, &effective)?;
         if dry_run {
             return Ok(effective);
         }
@@ -95,7 +98,7 @@ impl IndicesService {
     /// `overrides` merged in, its mappings collected for the write index,
     /// then merged (MergeReason.INDEX_TEMPLATE) in an index of the write
     /// index's settings and analyzers; the `_doc` root taken off.
-    fn effective_mappings(&self, templates: &Templates, streams: &DataStreams, name: &str, overrides: &[u8]) -> Result<Value, EsException> {
+    pub(crate) fn effective_mappings(&self, templates: &Templates, streams: &DataStreams, name: &str, overrides: &[u8]) -> Result<Value, EsException> {
         let Some(ds) = streams.streams.iter().find(|s| s.name == name) else {
             return Err(EsException::illegal_argument(format!("data stream [{name}] not found")));
         };
@@ -150,22 +153,22 @@ impl IndicesService {
         })
     }
 
-    /// createDataStreamForUpdatedDataStreamMappings's
+    /// createDataStreamForUpdatedDataStreamMappings's (and
+    /// createDataStreamForUpdatedDataStreamSettings's)
     /// MetadataIndexTemplateService.validateTemplate: the effective mappings
     /// merged into a throwaway index of the data stream's effective settings
-    /// (getEffectiveSettings: the template's, the data stream's own over
-    /// them, and the index setting providers' for the data stream's name).
-    fn validate_effective_mappings(&self, templates: &Templates, streams: &DataStreams, name: &str, effective: &Value) -> Result<(), EsException> {
-        let Some(ds) = streams.streams.iter().find(|s| s.name == name) else {
-            return Err(EsException::illegal_argument(format!("data stream [{name}] not found")));
-        };
-        if ds.has_overrides {
-            return Err(EsException::not_supported(format!(
-                "updating the mappings of data stream [{name}], which has settings of its own, is not supported yet"
-            )));
-        }
+    /// (the template's, the data stream's own `ds_settings` over them, and
+    /// the index setting providers' for the data stream's name).
+    pub(crate) fn validate_effective_template(
+        &self,
+        templates: &Templates,
+        streams: &DataStreams,
+        name: &str,
+        ds_settings: &crate::templates::TemplateSettings,
+        effective: &Value,
+    ) -> Result<(), EsException> {
         let (_, template) = lookup_template_for_data_stream(templates, name)?;
-        let template_settings = resolve_settings(&template, templates)?;
+        let template_settings = crate::index_templates::merge_template_settings(&resolve_settings(&template, templates)?, ds_settings);
         let effective_source = serde_json::to_vec(effective).expect("a map writes");
         let sources = [effective_source];
         let inputs = ProviderInputs {

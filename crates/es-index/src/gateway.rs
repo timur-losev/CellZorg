@@ -198,9 +198,9 @@ pub struct DataStreamInfo {
     pub generation: u64,
     /// a replicated (CCR follower) data stream, which never rolls over
     pub replicated: bool,
-    /// settings of the data stream's own (the data stream settings API),
-    /// which its effective template applies
-    pub has_overrides: bool,
+    /// the data stream's own settings (the data stream settings API),
+    /// flat, which its effective template applies over the template's
+    pub settings: crate::templates::TemplateSettings,
     /// the data stream's own mappings (the data stream mappings API), as
     /// JSON, when they are not empty: its effective template merges them
     pub mappings: Option<Vec<u8>>,
@@ -820,7 +820,10 @@ pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
                     .and_then(Value::as_bool),
                 generation: ds.get("generation").and_then(Value::as_u64).unwrap_or(1),
                 replicated: ds.get("replicated").and_then(Value::as_bool).unwrap_or(false),
-                has_overrides: ds.get("settings").and_then(Value::as_object).is_some_and(|s| !s.is_empty()),
+                settings: match ds.get("settings") {
+                    None | Some(Value::Null) => Default::default(),
+                    Some(s) => es_codec::settings_tree::flatten(s).ok_or_else(|| format!("data stream [{name}]: unreadable [settings]"))?,
+                },
                 mappings: ds.get("mappings").and_then(stored_mappings),
             });
         }

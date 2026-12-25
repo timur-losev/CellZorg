@@ -938,6 +938,39 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     })
 }
 
+/// Settings.merge: `over`'s values replace `base`'s, a null removes the
+/// setting.
+pub(crate) fn merge_template_settings(base: &crate::templates::TemplateSettings, over: &crate::templates::TemplateSettings) -> crate::templates::TemplateSettings {
+    let mut out = base.clone();
+    for (k, v) in over {
+        match v {
+            None => {
+                out.remove(k);
+            }
+            Some(v) => {
+                out.insert(k.clone(), Some(v.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// ComposableIndexTemplate.mergeSettings: the template with a data
+/// stream's own settings merged over its own (Settings.merge); empty
+/// settings leave it as it is.
+pub(crate) fn merge_settings(t: &ComposableIndexTemplate, settings: &crate::templates::TemplateSettings) -> ComposableIndexTemplate {
+    if settings.is_empty() {
+        return t.clone();
+    }
+    let mut out = t.clone();
+    let template = out.template.get_or_insert_with(Template::default);
+    template.settings = Some(match &template.settings {
+        None => settings.clone(),
+        Some(own) => merge_template_settings(own, settings),
+    });
+    out
+}
+
 /// ComposableIndexTemplate.mergeMappings: the template with a data
 /// stream's own mappings merged over its own (the effective template of
 /// DataStream.getEffectiveIndexTemplate). Mapping.EMPTY's source over a

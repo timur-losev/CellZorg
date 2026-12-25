@@ -2121,9 +2121,13 @@ impl IndicesService {
                 let templates = gateway.templates();
                 let (name, mut template) = crate::data_streams::lookup_template_for_data_stream(&templates, ds)?;
                 // DataStream.getEffectiveIndexTemplate: the data stream's own
-                // mappings merged into it (a new data stream has none)
-                if let Some(own) = streams.streams.iter().find(|s| &s.name == ds).and_then(|s| s.mappings.as_ref()) {
-                    template = crate::index_templates::merge_mappings(&template, own)?;
+                // settings, then mappings, merged into it (a new data stream
+                // has none)
+                if let Some(stream) = streams.streams.iter().find(|s| &s.name == ds) {
+                    template = crate::index_templates::merge_settings(&template, &stream.settings);
+                    if let Some(own) = stream.mappings.as_ref() {
+                        template = crate::index_templates::merge_mappings(&template, own)?;
+                    }
                 }
                 CreationTemplates::Composable { name, template, templates }
             }

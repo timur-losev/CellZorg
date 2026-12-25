@@ -327,13 +327,6 @@ impl IndicesService {
         // write index ends (the provider reads it at creation);
         // downgradeBrokenTsdbBackingIndices touches only indices created
         // before FIRST_DETACHED_INDEX_VERSION, which this node never makes
-        if ds.has_overrides {
-            // getEffectiveIndexTemplate merges them into the template
-            return Err(EsException::not_supported(format!(
-                "rolling over data stream [{}], which has settings of its own, is not supported yet",
-                ds.name
-            )));
-        }
         let met_conditions = req.conditions.met(&results);
         // prepareDataStreamCreateIndexRequest: HIDDEN_INDEX_SETTINGS, the
         // data stream's template as the matching one; no wait for shards
@@ -472,13 +465,6 @@ impl IndicesService {
         }
         if ds.system {
             return Err(EsException::illegal_argument(format!("no system data stream descriptor found for data stream [{}]", ds.name)));
-        }
-        if ds.has_overrides {
-            // getEffectiveIndexTemplate merges them into the template
-            return Err(EsException::not_supported(format!(
-                "rolling over data stream [{}], which has settings of its own, is not supported yet",
-                ds.name
-            )));
         }
         let met_conditions = req.conditions.met(&results);
         // createFailureStoreIndex: DATA_STREAM_FAILURE_STORE_SETTINGS as

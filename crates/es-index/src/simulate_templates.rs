@@ -138,7 +138,10 @@ impl IndicesService {
             global_retention: self.cluster_settings().global_retention(false),
             failures_global_retention: self.cluster_settings().global_retention(true),
         };
-        let mut resolved = resolve_template(&simulated, &matching, index, &checks)?;
+        // the data stream of this name, whose own settings and mappings
+        // are merged in
+        let data_stream = streams.streams.iter().find(|s| s.name == index);
+        let mut resolved = resolve_template(&simulated, &matching, index, data_stream, &checks)?;
         let template = simulated.index_template(&matching).expect("the matched template exists");
         resolved.overlapping = overlapping(&gateway.parsed_legacy_templates(), &simulated, &matching, template)?;
         Ok(Some(resolved))
@@ -205,7 +208,8 @@ impl IndicesService {
             global_retention: self.cluster_settings().global_retention(false),
             failures_global_retention: self.cluster_settings().global_retention(true),
         };
-        let mut resolved = resolve_template(&simulated, &matching, &temporary_index, &checks)?;
+        // a temporary index never matches a data stream
+        let mut resolved = resolve_template(&simulated, &matching, &temporary_index, None, &checks)?;
         resolved.overlapping = overlaps;
         Ok(resolved)
     }
@@ -280,17 +284,36 @@ fn default_backing_index_name(data_stream: &str, generation: u64) -> String {
 /// not in a data stream (the overlapping templates are left empty). For a
 /// data stream template the index is the data stream's name: the mappings
 /// are collected for its first backing index, and the providers given it.
-fn resolve_template(templates: &Templates, matching: &str, index: &str, checks: &TemplateChecks) -> Result<ResolvedTemplate, EsException> {
+fn resolve_template(
+    templates: &Templates,
+    matching: &str,
+    index: &str,
+    stream: Option<&crate::gateway::DataStreamInfo>,
+    checks: &TemplateChecks,
+) -> Result<ResolvedTemplate, EsException> {
     let template = templates.index_template(matching).expect("the matched template exists");
     template.modelled(matching)?;
     let data_stream = template.data_stream.is_some();
     let alias_maps = resolve_aliases(template, templates)?;
-    let template_settings = resolve_settings(template, templates)?;
+    // collectSettings: a data stream's own settings merged over the
+    // template's
+    let template_settings = match (data_stream, stream) {
+        (true, Some(s)) => crate::index_templates::merge_template_settings(&resolve_settings(template, templates)?, &s.settings),
+        _ => resolve_settings(template, templates)?,
+    };
     let simulated_index = match data_stream && !index.starts_with(crate::index_templates::BACKING_INDEX_PREFIX) {
         true => default_backing_index_name(index, 1),
         false => index.to_string(),
     };
-    let mappings = collect_mappings(template, templates, &simulated_index)?;
+    let mut mappings = collect_mappings(template, templates, &simulated_index)?;
+    // collectMappings: a data stream's own mappings, unless EMPTY_MAPPINGS
+    if data_stream {
+        if let Some(own) = stream.and_then(|s| s.mappings.as_ref()) {
+            if serde_json::from_slice::<Value>(own).ok() != Some(serde_json::json!({})) {
+                mappings.push(own.clone());
+            }
+        }
+    }
     let mut additional = default_hot_allocation(&template_settings, data_stream);
     additional.extend(match data_stream {
         // the data stream of the simulated name is left out of the project

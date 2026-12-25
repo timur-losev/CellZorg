@@ -431,6 +431,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.get_data_stream_options", "indices.put_data_stream_options", "indices.delete_data_stream_options",
     "indices.get_data_lifecycle", "indices.put_data_lifecycle", "indices.delete_data_lifecycle", "indices.explain_data_lifecycle",
     "indices.get_data_stream_mappings", "indices.put_data_stream_mappings",
+    "indices.get_data_stream_settings", "indices.put_data_stream_settings",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
     "nodes.info", "nodes.stats", "cluster.stats", "_internal.update_desired_nodes", "_internal.get_desired_nodes", "_internal.delete_desired_nodes",
@@ -1016,6 +1017,15 @@ impl Node {
             ("PUT", ["_data_stream", name, "_mappings"]) if route.api == "indices.put_data_stream_mappings" => {
                 bind(r, &[("name", name)]);
                 ("indices.put_data_stream_mappings", Box::new(|r| crate::data_stream_mappings::put_data_stream_mappings(self, r)))
+            }
+            // RestGetDataStreamSettingsAction, RestUpdateDataStreamSettingsAction
+            ("GET", ["_data_stream", name, "_settings"]) if route.api == "indices.get_data_stream_settings" => {
+                bind(r, &[("name", name)]);
+                ("indices.get_data_stream_settings", Box::new(|r| crate::data_stream_settings::get_data_stream_settings(self, r)))
+            }
+            ("PUT", ["_data_stream", name, "_settings"]) if route.api == "indices.put_data_stream_settings" => {
+                bind(r, &[("name", name)]);
+                ("indices.put_data_stream_settings", Box::new(|r| crate::data_stream_settings::put_data_stream_settings(self, r)))
             }
             // RestAnalyzeIndexDiskUsageAction
             ("POST", [index, "_disk_usage"]) if route.api == "indices.disk_usage" => {
