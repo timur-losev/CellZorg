@@ -25,9 +25,9 @@
 // `_shard_doc` unless it sorts; the batches are bulk_by_query.rs's, a
 // script's applier write_script.rs's.
 //
-// Not served: a remote source (with the remote whitelist empty, as this
-// node always has it, Elasticsearch refuses every remote host), slice
-// indexing's `_slice` (this node has no slice indexing).
+// A `remote` source (allowed by reindex.remote.whitelist) is read over
+// HTTP by remote_reindex.rs. Not served: slice indexing's `_slice` (this
+// node has no slice indexing).
 
 use std::collections::BTreeMap;
 
@@ -35,7 +35,7 @@ use core_codec_lucene::java_hash::hash_map_order;
 use es_data::json::{JVal, Node as JNode};
 use es_index::errors::EsException;
 use es_index::index_templates::{index_not_found_named, patterns_string, ComposableIndexTemplate};
-use es_index::settings::parse_time_value;
+use es_index::rollover::TimeValue;
 use es_index::version_type::VersionType;
 use serde_json::Value;
 
@@ -50,6 +50,7 @@ use crate::documents::request_timeout;
 use crate::http::Response;
 use crate::indices_options::{split_string_by_comma, IndicesOptions};
 use crate::ingest::java_to_string;
+use crate::remote_reindex::{RemoteInfo, RemoteRequest};
 use crate::resolver::Project;
 use crate::rest::RestRequest;
 use crate::search_params::{read_search_params, SearchParams};
@@ -67,21 +68,13 @@ const SLICE_FIELD: &str = "_slice";
 const SORT_DEPRECATED_MESSAGE: &str =
     "The sort option in reindex is deprecated. Instead consider using query filtering to find the desired subset of data.";
 
-/// TransportReindexAction.REMOTE_CLUSTER_WHITELIST's key
-const REMOTE_WHITELIST_KEY: &str = "reindex.remote.whitelist";
-
-/// RemoteInfo, as far as the validation reads it.
-struct Remote {
-    host: String,
-    port: i32,
-    username: bool,
-    password: bool,
-}
+/// AbstractBulkByPaginatedSearchRequest.DEFAULT_SCROLL_TIMEOUT: 5m
+const DEFAULT_SCROLL: TimeValue = TimeValue { duration: 5, nanos_per_unit: 60_000_000_000 };
 
 /// What the body parse leaves for the request.
 struct Parsed {
     indices: Vec<String>,
-    remote: Option<Remote>,
+    remote: Option<RemoteInfo>,
     /// the source map written back, which the search parses
     search_body: Vec<u8>,
     search: SearchParams,
@@ -182,7 +175,7 @@ fn uri_port(host: &str) -> Result<Option<i32>, ()> {
 
 /// ReindexRequest.buildRemoteInfo: the source's `remote` taken out and
 /// read, then RemoteInfo.queryForRemote's `query` taken out.
-fn build_remote_info(source: &mut Vec<(String, JNode)>) -> Result<Option<Remote>, EsException> {
+fn build_remote_info(source: &mut Vec<(String, JNode)>) -> Result<Option<RemoteInfo>, EsException> {
     let Some(remote) = take(source, "remote") else {
         return Ok(None);
     };
@@ -212,12 +205,16 @@ fn build_remote_info(source: &mut Vec<(String, JNode)>) -> Result<Option<Remote>
         }
         Err(()) => return Err(malformed()),
     };
-    let host = host_in_request.split_once("://").map_or("", |(_, r)| r);
-    let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+    let (scheme, rest) = host_in_request.split_once("://").unwrap_or(("", ""));
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..authority_end];
     let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
     let host = host.rsplit_once(':').map_or(host, |(h, _)| h).to_string();
+    // URI.getPath: the path, without query or fragment
+    let path = rest[authority_end..].split(['?', '#']).next().unwrap_or_default();
+    let path_prefix = (!path.is_empty()).then(|| path.to_string());
     // extractStringStringMap
-    let mut headers: Vec<String> = Vec::new();
+    let mut headers: Vec<(String, String)> = Vec::new();
     if let Some(v) = take(&mut remote, "headers") {
         let JVal::Obj(entries) = &v.val else {
             return Err(EsException::illegal_argument(format!(
@@ -228,21 +225,28 @@ fn build_remote_info(source: &mut Vec<(String, JNode)>) -> Result<Option<Remote>
         let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
         for i in hash_map_order(&keys) {
             let (k, value) = &entries[i];
-            if !matches!(value.val, JVal::Str(_)) {
+            let JVal::Str(v) = &value.val else {
                 return Err(EsException::illegal_argument(format!(
                     "Expected [headers] to be an object containing strings but has [{k}={}]",
                     java_to_string(value)
                 )));
-            }
-            headers.push(k.clone());
+            };
+            headers.push((k.clone(), v.clone()));
         }
     }
-    if extract_string(&mut remote, "api_key")?.is_some() && headers.iter().any(|k| k.eq_ignore_ascii_case("Authorization")) {
-        return Err(EsException::illegal_argument("Cannot specify both [api_key] and [headers] including [Authorization] key"));
+    if let Some(api_key) = extract_string(&mut remote, "api_key")? {
+        // headersWithApiKey
+        if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("Authorization")) {
+            return Err(EsException::illegal_argument("Cannot specify both [api_key] and [headers] including [Authorization] key"));
+        }
+        headers.push(("Authorization".to_string(), format!("ApiKey {api_key}")));
+        let keys: Vec<&str> = headers.iter().map(|(k, _)| k.as_str()).collect();
+        headers = hash_map_order(&keys).into_iter().map(|i| headers[i].clone()).collect();
     }
-    for name in ["socket_timeout", "connect_timeout"] {
+    let mut timeouts = [RemoteInfo::default_timeout(); 2];
+    for (i, name) in ["socket_timeout", "connect_timeout"].into_iter().enumerate() {
         if let Some(text) = extract_string(&mut remote, name)? {
-            parse_time_value(&text, name)?;
+            timeouts[i] = TimeValue::parse(&text, name)?;
         }
     }
     if !remote.is_empty() {
@@ -251,15 +255,27 @@ fn build_remote_info(source: &mut Vec<(String, JNode)>) -> Result<Option<Remote>
         return Err(EsException::illegal_argument(format!("Unsupported fields in [remote]: [{}]", names.join(","))));
     }
     // RemoteInfo.queryForRemote
-    if let Some(query) = take(source, "query") {
+    let query = take(source, "query");
+    if let Some(query) = &query {
         if !matches!(query.val, JVal::Obj(_)) {
             return Err(EsException::illegal_argument(format!(
                 "Expected [query] to be an object but was [{}]",
-                java_to_string(&query)
+                java_to_string(query)
             )));
         }
     }
-    Ok(Some(Remote { host, port, username: username.is_some(), password: password.is_some() }))
+    Ok(Some(RemoteInfo {
+        scheme: scheme.to_string(),
+        host,
+        port,
+        path_prefix,
+        query: crate::remote_reindex::query_for_remote(query.as_ref()),
+        username,
+        password,
+        headers,
+        socket_timeout: timeouts[0],
+        connect_timeout: timeouts[1],
+    }))
 }
 
 /// The sourceParser: the map's index, _slice and remote taken out, the
@@ -437,10 +453,10 @@ fn validate(r: &Request, parsed: &Parsed) -> Result<(), EsException> {
         if r.slices == AUTO_SLICES || r.slices > 1 {
             errors.push(format!("reindex from remote sources doesn't support slices > 1 but was [{}]", r.slices));
         }
-        if remote.username && !remote.password {
+        if remote.username.is_some() && remote.password.is_none() {
             errors.push("reindex from remote source included username but not password".to_string());
         }
-        if remote.password && !remote.username {
+        if remote.password.is_some() && remote.username.is_none() {
             errors.push("reindex from remote source included password but not username".to_string());
         }
     }
@@ -476,12 +492,17 @@ fn should_auto_create(node: &Node, project: &Project, index: &str) -> Result<boo
 /// deprecation.
 fn initial_validation(node: &Node, parsed: &Parsed, require_alias: bool, sorts: bool) -> Result<(), EsException> {
     if let Some(remote) = &parsed.remote {
-        // checkAllowedRemote: reindex.remote.whitelist is empty on this
-        // node (an unknown setting at startup), which allows no host
-        return Err(EsException::illegal_argument(format!(
-            "[{}:{}] not whitelisted in {REMOTE_WHITELIST_KEY}",
-            remote.host, remote.port
-        )));
+        crate::remote_reindex::check_allowed_remote(
+            &node.settings.reindex_remote_whitelist,
+            &node.settings.reindex_remote_blocklist,
+            &remote.host,
+            remote.port,
+        )?;
+        // validateAgainstAliases: nothing to check against a remote source
+        if sorts {
+            es_data::header_warning::add_warning(SORT_DEPRECATED_MESSAGE);
+        }
+        return Ok(());
     }
     let project = Project::from_node(node)?;
     let mut target = parsed.dest_index.clone().expect("validated");
@@ -556,9 +577,11 @@ pub fn reindex(node: &Node, req: &RestRequest) -> Result<Response, EsException> 
         query: None,
     };
     parse_body(req, &mut r, &mut parsed)?;
-    if let Some(scroll) = req.param("scroll") {
-        parse_time_value(&scroll, "scroll")?;
-    }
+    // setScroll: the scroll a remote before 7.10 is read with
+    let scroll = match req.param("scroll") {
+        Some(scroll) => TimeValue::parse(&scroll, "scroll")?,
+        None => DEFAULT_SCROLL,
+    };
     let require_alias = req.has_param("require_alias") && req.param_as_bool("require_alias", false)?;
     // setCommonOptions
     r.refresh = req.param_as_bool("refresh", false)?;
@@ -598,7 +621,8 @@ pub fn reindex(node: &Node, req: &RestRequest) -> Result<Response, EsException> 
     // ReindexRequest.toString, with AbstractBulkIndexByPaginatedSearchRequest
     // .searchToString's script
     let script = r.script.as_ref().map(|s| format!(" updated with {}", s.description_string())).unwrap_or_default();
-    let description = format!("reindex from {}{script} to [{dest_index}]", indices_string(&indices));
+    let remote = parsed.remote.as_ref().map(|i| format!("[{}]", i.description())).unwrap_or_default();
+    let description = format!("reindex from {remote}{}{script} to [{dest_index}]", indices_string(&indices));
     r.index = Some(indices.join(","));
     r.dest = Some(Dest {
         drop_id: drops_id(node, &project, &dest_index)?,
@@ -632,7 +656,33 @@ pub fn reindex(node: &Node, req: &RestRequest) -> Result<Response, EsException> 
     r.search = p;
     r.body_has_query = parsed.query.is_some();
     r.index_filter = parsed.query.clone();
-    r.pit_keep_alive_ms = Some(node.indices.as_ref().map(|i| i.cluster_settings()).unwrap_or_default().reindex_pit_keep_alive_ms());
+    let cluster_settings = node.indices.as_ref().map(|i| i.cluster_settings()).unwrap_or_default();
+    r.pit_keep_alive_ms = Some(cluster_settings.reindex_pit_keep_alive_ms());
+    if let Some(info) = parsed.remote.take() {
+        // the search's sorts and track_total_hits, as the remote's search
+        // writes them
+        let sorts = match es_data::json::parse(&parsed.search_body).ok().and_then(|b| match b.val {
+            JVal::Obj(entries) => entries.into_iter().rev().find(|(k, _)| k == "sort").map(|(_, v)| v),
+            _ => None,
+        }) {
+            Some(sort) => crate::sort::parse_body(&sort)?,
+            None => Vec::new(),
+        };
+        let pit_keep_alive = cluster_settings
+            .get(es_index::cluster_settings::REINDEX_PIT_KEEP_ALIVE)
+            .and_then(|t| TimeValue::parse(&t, es_index::cluster_settings::REINDEX_PIT_KEEP_ALIVE).ok())
+            .unwrap_or(TimeValue { duration: 15, nanos_per_unit: 60_000_000_000 });
+        r.remote = Some(std::sync::Arc::new(RemoteRequest {
+            info,
+            indices: indices.clone(),
+            sorts,
+            track_total_hits: r.search.track_total_hits_up_to,
+            scroll,
+            pit_keep_alive,
+            retry_backoff_initial_ms: 500,
+            max_retries: 11,
+        }));
+    }
     let search_req = req.item(BTreeMap::new(), parsed.search_body.clone());
     execute(node, req, r, &search_req, wait_for_completion, description)
 }

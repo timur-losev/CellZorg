@@ -173,7 +173,7 @@ impl FieldSort {
         FieldSort { unmapped_type: Some("long".to_string()), ..FieldSort::new(SHARD_DOC) }
     }
 
-    fn new(field: &str) -> FieldSort {
+    pub(crate) fn new(field: &str) -> FieldSort {
         FieldSort {
             field: field.to_string(),
             order: Order::Asc,

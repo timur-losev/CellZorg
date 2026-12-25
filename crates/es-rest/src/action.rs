@@ -200,6 +200,10 @@ pub struct NodeSettings {
     /// the indexing_pressure.memory.* limits (IndexingPressure), against
     /// the heap the breakers also share out
     pub indexing_pressure: es_index::indexing_pressure::Limits,
+    /// reindex.remote.whitelist and reindex.remote.blocklist
+    /// (TransportReindexAction): the remote hosts a reindex may read from
+    pub reindex_remote_whitelist: Vec<String>,
+    pub reindex_remote_blocklist: Vec<String>,
 }
 
 impl NodeSettings {
@@ -216,6 +220,8 @@ impl NodeSettings {
         let mut disk_watermarks = crate::disk_watermarks::DiskWatermarks::default();
         let mut repo_dirs = Vec::new();
         let mut indexing_pressure: Vec<(&str, &str)> = Vec::new();
+        let mut reindex_remote_whitelist = Vec::new();
+        let mut reindex_remote_blocklist = Vec::new();
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
             given.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string()));
@@ -244,6 +250,9 @@ impl NodeSettings {
                     disk_watermarks.set(k, v)?
                 }
                 _ if es_index::indexing_pressure::SETTINGS.contains(&k) => indexing_pressure.push((k, v)),
+                // Setting.stringListSetting: a comma separated value
+                crate::remote_reindex::WHITELIST_KEY => reindex_remote_whitelist = crate::remote_reindex::parse_list_setting(v),
+                crate::remote_reindex::BLOCKLIST_KEY => reindex_remote_blocklist = crate::remote_reindex::parse_list_setting(v),
                 _ => return Err(format!("setting [{k}] is not supported yet")),
             }
         }
@@ -267,6 +276,8 @@ impl NodeSettings {
             disk_watermarks,
             repo_dirs,
             indexing_pressure,
+            reindex_remote_whitelist,
+            reindex_remote_blocklist,
         })
     }
 }

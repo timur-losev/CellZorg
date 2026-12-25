@@ -149,6 +149,8 @@ pub(crate) enum Pager {
     /// the point in time's id and keep alive, the total of the first
     /// batch (PitPaginatedHitSource caches it), the next search_after
     Pit { id: String, keep_alive_ms: i64, total: Option<i64>, search_after: Option<Value> },
+    /// a reindex from a remote cluster (remote_reindex.rs)
+    Remote(Box<crate::remote_reindex::RemoteSource>),
 }
 
 impl Pager {
@@ -157,6 +159,7 @@ impl Pager {
         match self {
             Pager::Scroll { id } => id.is_some(),
             Pager::Pit { search_after, .. } => search_after.is_some(),
+            Pager::Remote(source) => source.has_more(),
         }
     }
 }
@@ -198,6 +201,8 @@ pub(crate) struct Request {
     /// this keep alive, opened with this index filter (the query)
     pub(crate) pit_keep_alive_ms: Option<i64>,
     pub(crate) index_filter: Option<Value>,
+    /// ReindexRequest.getRemoteInfo: the source is a remote cluster
+    pub(crate) remote: Option<Arc<crate::remote_reindex::RemoteRequest>>,
 }
 
 impl Request {
@@ -226,6 +231,7 @@ impl Request {
             dest: None,
             pit_keep_alive_ms: None,
             index_filter: None,
+            remote: None,
         }
     }
 
@@ -651,6 +657,8 @@ struct Status {
     version_conflicts: i64,
     noops: i64,
     throttled: Duration,
+    /// the searches retried after a rejection
+    search_retries: i64,
     requests_per_second: f32,
     canceled: Option<String>,
     /// what is left of the throttle delay (a slice's, in a leader's status)
@@ -695,7 +703,7 @@ fn status_fields(
     b.field_i64("noops", s.noops);
     b.start_object(Some("retries"));
     b.field_i64("bulk", 0);
-    b.field_i64("search", 0);
+    b.field_i64("search", s.search_retries);
     b.end_object();
     b.human_readable_time_nanos("throttled_millis", "throttled", s.throttled.as_nanos().min(i64::MAX as u128) as i64);
     // WorkerBulkByPaginatedSearchTaskState.handleCancel rethrottles a
@@ -750,6 +758,7 @@ fn merged_status(slices: Vec<Option<Result<Status, String>>>, canceled: Option<S
         merged.version_conflicts += status.version_conflicts;
         merged.noops += status.noops;
         merged.throttled += status.throttled;
+        merged.search_retries += status.search_retries;
     }
     merged.slices = Some(slices);
     merged
@@ -940,18 +949,18 @@ pub(crate) fn rethrottle_task(
 }
 
 /// A hit of a search response.
-struct Hit {
-    index: String,
-    id: String,
-    routing: Option<String>,
-    seq_no: i64,
-    primary_term: i64,
+pub(crate) struct Hit {
+    pub(crate) index: String,
+    pub(crate) id: String,
+    pub(crate) routing: Option<String>,
+    pub(crate) seq_no: i64,
+    pub(crate) primary_term: i64,
     /// the hit's version (asked for when the writes use it)
-    version: i64,
+    pub(crate) version: i64,
     /// the hit's sort values (a point in time's search_after)
-    sort: Option<Value>,
+    pub(crate) sort: Option<Value>,
     /// the hit's _source as the response holds it (None without one)
-    source: Option<String>,
+    pub(crate) source: Option<String>,
 }
 
 /// The `_source` of each hit of a search response, as its bytes stand in
@@ -985,17 +994,18 @@ fn raw_sources(body: &str) -> Vec<Option<String>> {
 
 /// ClientScrollablePaginatedHitSource.wrapSearchResponse: the hits, the
 /// total, the shard failures, whether it timed out, the scroll id.
-struct Page {
-    hits: Vec<Hit>,
-    total: i64,
-    failures: Vec<String>,
-    failure_status: u16,
-    timed_out: bool,
-    scroll_id: Option<String>,
+pub(crate) struct Page {
+    pub(crate) hits: Vec<Hit>,
+    pub(crate) total: i64,
+    /// each failure as PaginatedSearchFailure.toXContent writes it
+    pub(crate) failures: Vec<String>,
+    pub(crate) failure_status: u16,
+    pub(crate) timed_out: bool,
+    pub(crate) scroll_id: Option<String>,
     /// ClientPitPaginatedHitSource: the point in time's id the response
     /// returns, the last hit's sort values
-    pit_id: Option<String>,
-    last_sort: Option<Value>,
+    pub(crate) pit_id: Option<String>,
+    pub(crate) last_sort: Option<Value>,
 }
 
 fn read_page(response: &Response) -> Result<Page, EsException> {
@@ -1096,8 +1106,8 @@ fn run_batches(
         timed_out: false,
     };
     let scroll_ms = r.search.scroll;
-    let mut response = match pager {
-        Pager::Scroll { .. } => node.run_search_or_count(search_req, true, r.index.clone(), r.search.clone(), Instant::now())?,
+    let first = match pager {
+        Pager::Scroll { .. } => read_page(&node.run_search_or_count(search_req, true, r.index.clone(), r.search.clone(), Instant::now())?),
         Pager::Pit { id, keep_alive_ms, .. } => {
             // prepareSearchRequest: an accurate total for the first batch
             let mut p = r.search.clone();
@@ -1105,14 +1115,20 @@ fn run_batches(
             if p.track_total_hits_up_to.is_none() {
                 p.track_total_hits_up_to = Some(TRACK_TOTAL_HITS_ACCURATE);
             }
-            node.run_search_or_count(search_req, true, None, p, Instant::now())?
+            read_page(&node.run_search_or_count(search_req, true, None, p, Instant::now())?)
+        }
+        Pager::Remote(source) => {
+            let page = source.first_page();
+            status.search_retries = source.search_retries;
+            page
         }
     };
+    let mut next_page = Some(first);
     let mut last_batch_size = 0usize;
     // the script applier, its script compiled for the first hit it reads
     let mut applier: Option<crate::write_script::Applier> = None;
     loop {
-        let mut page = read_page(&response)?;
+        let mut page = next_page.take().expect("a page")?;
         match pager {
             Pager::Scroll { id } => {
                 if page.scroll_id.is_some() {
@@ -1127,6 +1143,8 @@ fn run_batches(
                 // later batches report the first batch's total
                 page.total = *total.get_or_insert(page.total);
             }
+            // the remote source keeps its own cursor
+            Pager::Remote(_) => {}
         }
         // onPaginatedSearchResponse
         if let Some(reason) = cancelled() {
@@ -1286,13 +1304,14 @@ fn run_batches(
         }
         // the next page, the search context kept alive through the
         // throttle delay
-        let extra = shared.throttle.wait_time(response_batch_size).as_millis() as i64;
-        response = match pager {
+        let wait = shared.throttle.wait_time(response_batch_size);
+        let extra = wait.as_millis() as i64;
+        next_page = Some(match pager {
             Pager::Scroll { id: None } | Pager::Pit { search_after: None, .. } => return Ok(done(Vec::new(), 0)),
             Pager::Scroll { id: Some(id) } => {
                 let keep_alive = scroll_ms.unwrap_or(DEFAULT_SCROLL_TIMEOUT_MS) + extra;
                 let body = serde_json::json!({ "scroll_id": id, "scroll": format!("{keep_alive}ms") }).to_string();
-                node.search_scroll(&search_req.item(BTreeMap::new(), body.into_bytes()))?
+                read_page(&node.search_scroll(&search_req.item(BTreeMap::new(), body.into_bytes()))?)
             }
             Pager::Pit { id, keep_alive_ms, search_after: Some(after), .. } => {
                 // ClientPitPaginatedHitSource.doNextPitSearch: the cached
@@ -1300,9 +1319,15 @@ fn run_batches(
                 let mut p = r.search.clone();
                 p.body = pit_body(&r.search.body, id, *keep_alive_ms + extra, Some(after));
                 p.track_total_hits_up_to = Some(TRACK_TOTAL_HITS_DISABLED);
-                node.run_search_or_count(search_req, true, None, p, Instant::now())?
+                read_page(&node.run_search_or_count(search_req, true, None, p, Instant::now())?)
             }
-        };
+            Pager::Remote(source) if !source.has_more() => return Ok(done(Vec::new(), 0)),
+            Pager::Remote(source) => {
+                let page = source.next_page(wait);
+                status.search_retries = source.search_retries;
+                page
+            }
+        });
     }
 }
 
@@ -1571,13 +1596,21 @@ fn run(
         TaskState::Worker(shared) => shared,
     };
     let started = Instant::now();
+    if let Some(remote) = r.remote.clone() {
+        // Reindexer.lookupRemoteVersionAndExecute: the remote's version
+        // decides how it is read
+        let client = crate::remote_reindex::Client::new(Arc::new(remote.info.clone()));
+        let version = crate::remote_reindex::lookup_version(&client, &remote)?;
+        let worker = run_worker(node, r, search_req, &shared, None, true, Some((client, version)))?;
+        return Ok(Outcome { took: started.elapsed(), status: worker.status, finish: worker.finish });
+    }
     // Reindexer.openPitAndExecute: a point in time over the source
     // indices, pruned by the query
     let pit = match r.pit_keep_alive_ms {
         Some(keep_alive_ms) => Some(open_pit(node, search_req, &r, keep_alive_ms)?),
         None => None,
     };
-    let worker = run_worker(node, r, search_req, &shared, pit, true)?;
+    let worker = run_worker(node, r, search_req, &shared, pit, true, None)?;
     Ok(Outcome { took: started.elapsed(), status: worker.status, finish: worker.finish })
 }
 
@@ -1601,6 +1634,7 @@ fn run_worker(
     shared: &SharedStatus,
     pit: Option<String>,
     owns_pit: bool,
+    remote: Option<(crate::remote_reindex::Client, crate::remote_reindex::Version)>,
 ) -> Result<Worker, EsException> {
     // prepareSearchRequest: no scroll when the first batch holds every
     // document to process
@@ -1614,8 +1648,26 @@ fn run_worker(
     }
     let started = Instant::now();
     let mut status = Status { requests_per_second: r.requests_per_second, slice_id: r.slice_id, ..Status::default() };
-    let mut pager = match (pit, r.pit_keep_alive_ms) {
-        (Some(id), Some(keep_alive_ms)) => Pager::Pit { id, keep_alive_ms, total: None, search_after: None },
+    let mut pager = match (remote, pit, r.pit_keep_alive_ms) {
+        (Some((client, version)), _, _) => {
+            // the remote's scroll, unless its first batch holds every
+            // document to process
+            let scroll = !(!r.has_slice
+                && r.max_docs != MAX_DOCS_ALL_MATCHES
+                && r.max_docs <= r.batch_size
+                && r.abort_on_version_conflict);
+            let request = r.remote.clone().expect("a remote request");
+            Pager::Remote(Box::new(crate::remote_reindex::RemoteSource::open(
+                client,
+                request,
+                version,
+                r.batch_size,
+                r.search.version.unwrap_or(false),
+                r.search.fetch_source.clone(),
+                scroll,
+            )?))
+        }
+        (None, Some(id), Some(keep_alive_ms)) => Pager::Pit { id, keep_alive_ms, total: None, search_after: None },
         _ => Pager::Scroll { id: None },
     };
     let mut destinations = BTreeSet::new();
@@ -1633,6 +1685,7 @@ fn run_worker(
             let _ = node.close_point_in_time(&search_req.item(BTreeMap::new(), body.into_bytes()));
         }
         Pager::Pit { id, .. } => last_pit = Some(id),
+        Pager::Remote(source) => source.release(),
         Pager::Scroll { id: None } => {}
     }
     let finish = result?;
@@ -1679,7 +1732,7 @@ fn execute_sliced(
             state.running = Some((slice as usize, shared.clone()));
             shared
         };
-        let result = run_worker(node, worker_request, search_req, &shared, pit.clone(), false);
+        let result = run_worker(node, worker_request, search_req, &shared, pit.clone(), false, None);
         let outcome = match result {
             Ok(worker) => {
                 if worker.pit.is_some() {
