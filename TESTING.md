@@ -409,6 +409,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-25 | pass-through dimensions (c03f383) | 2490 (96.0%): no regressions, no new passes |
 | 2026-12-25 | data stream stats and modify (7edc356) | 2490 (96.0%): no regressions, no new passes |
 | 2026-12-25 | data stream lifecycle API (34bf375) | 2490 (96.0%): no regressions, no new passes |
+| 2026-12-25 | data stream mappings API (18b57c4) | 2490 (96.0%): no regressions, no new passes |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
