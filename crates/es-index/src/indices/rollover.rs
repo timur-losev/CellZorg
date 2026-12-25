@@ -10,6 +10,11 @@
 //     checkNoDuplicatedAliasInIndexTemplate)
 //   cluster/metadata/IndexAbstraction.java (Alias: the write index, Type display names)
 //   cluster/metadata/ProjectMetadata.java (Builder.put(IndexMetadata.Builder): the version)
+//   action/admin/indices/rollover/MetadataRolloverService.java (rolloverDataStream,
+//     resolveDataStreamRolloverNames, prepareDataStreamCreateIndexRequest,
+//     withShardSizeForecastForWriteIndex)
+//   cluster/metadata/DataStream.java (nextWriteIndexAndGeneration, ensureNotReplicated)
+//   cluster/metadata/IndexMetadataStats.java (fromStatsResponse)
 //
 // A rollover over an alias: the alias's write index is the source, a new
 // index (the source's provided name with its counter incremented, or the
@@ -21,8 +26,10 @@
 // first did. The new index, the alias swap and the source's rollover info
 // go out in one publication, as the task's one cluster state.
 //
-// Data streams (and aliases of data streams) are not rolled over here:
-// this node creates no data stream indices.
+// A rollover over a data stream (MetadataRolloverService.rolloverDataStream)
+// creates the next generation's backing index from the data stream's
+// template and makes it the write index; aliases of data streams are not
+// rolled over here.
 
 use std::collections::BTreeSet;
 
@@ -44,6 +51,8 @@ pub struct RolloverRequest {
     pub create: CreateIndexRequest,
     pub dry_run: bool,
     pub lazy: bool,
+    /// the target's ::failures selector (a data stream's failure store)
+    pub failure_store: bool,
 }
 
 /// What RolloverResponse reports, and the index a rollover created.
@@ -68,6 +77,18 @@ impl IndicesService {
     ) -> Result<RolloverOutcome, EsException> {
         let gateway = self.gateway.lock().unwrap();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+        if let Some(ds) = streams.streams.iter().find(|s| s.name == req.target).cloned() {
+            return self.rollover_data_stream(gateway, req, &ds, &streams, validate_filter, resolve_date_math);
+        }
+        if req.failure_store {
+            // TransportRolloverAction.masterOperation, past the validation
+            self.rollover_write_index(&req.target, &streams)?;
+            return Err(EsException::new(
+                "illegal_state_exception",
+                "Rolling over failure stores is only possible on data streams.",
+                500,
+            ));
+        }
         // resolveRolloverNames: validate, then resolveAliasRolloverNames
         let (source, alias_meta) = self.rollover_write_index(&req.target, &streams)?;
         let source_meta = source.metadata();
@@ -187,6 +208,150 @@ impl IndicesService {
         Ok(RolloverOutcome { rolled_over: true, created: Some(created), dry_run: false, conditions, ..trial })
     }
 
+    /// TransportRolloverAction.masterOperation and MetadataRolloverService.
+    /// rolloverDataStream for a data stream: the next generation's backing
+    /// index, created from the data stream's template, becomes its write
+    /// index; the old write index records the rollover and its stats, the
+    /// new one the shard size forecast, all in one publication.
+    fn rollover_data_stream(
+        &self,
+        gateway: std::sync::MutexGuard<'_, GatewayState>,
+        req: &RolloverRequest,
+        ds: &crate::gateway::DataStreamInfo,
+        streams: &DataStreams,
+        validate_filter: &FilterValidator,
+        resolve_date_math: &dyn Fn(&str) -> Result<String, EsException>,
+    ) -> Result<RolloverOutcome, EsException> {
+        // validate
+        if req.new_index_name.as_deref().is_some_and(|n| !n.is_empty()) {
+            return Err(EsException::illegal_argument("new index name may not be specified when rolling over a data stream"));
+        }
+        if !req.create.settings.is_empty() || !req.create.aliases.is_empty() || req.create.mapping.is_some() {
+            return Err(EsException::illegal_argument(
+                "aliases, mappings, and index settings may not be specified when rolling over a data stream",
+            ));
+        }
+        let Some(source_name) = ds.indices.last().cloned() else {
+            return Err(EsException::illegal_argument(format!("rollover target [{}] does not point to a write index", ds.name)));
+        };
+        if req.failure_store {
+            return Err(EsException::not_supported(format!(
+                "rolling over the failure store of data stream [{}] is not supported yet",
+                ds.name
+            )));
+        }
+        // resolveDataStreamRolloverNames: nextWriteIndexAndGeneration
+        if ds.replicated {
+            return Err(EsException::illegal_argument(format!(
+                "data stream [{}] cannot be rolled over, because it is a replicated data stream",
+                ds.name
+            )));
+        }
+        let now = now_millis() as i64;
+        let taken = |name: &str| {
+            self.get(name).is_some()
+                || self.foreign.contains_key(name)
+                || self.has_alias(name, streams)
+                || streams.streams.iter().any(|s| s.name == name)
+        };
+        let mut generation = ds.generation;
+        let rollover_name = loop {
+            generation += 1;
+            let name = crate::data_streams::default_backing_index_name(&ds.name, generation, now);
+            if !taken(&name) {
+                break name;
+            }
+        };
+        self.check_new_index_name(&rollover_name, streams)?;
+        if req.lazy {
+            if req.conditions.has_conditions() {
+                return Err(EsException::illegal_argument(
+                    "Lazy rollover can be used only without any conditions. Please remove the conditions from the request body or the query parameter 'lazy'.",
+                ));
+            }
+            return Err(EsException::not_supported(format!("a lazy rollover of data stream [{}] is not supported yet", ds.name)));
+        }
+        let Some(source) = self.get(&source_name) else {
+            return Err(EsException::not_supported(format!(
+                "rolling over data stream [{}], whose write index [{source_name}] this node serves read-only, is not supported yet",
+                ds.name
+            )));
+        };
+        let source_meta = source.metadata();
+        let (stats, index_stats) = rollover_stats_with_metadata_stats(&source, &source_meta)?;
+        let results = req.conditions.evaluate(Some(&stats), now_millis());
+        let trial = RolloverOutcome {
+            old_index: source_name.clone(),
+            new_index: rollover_name.clone(),
+            conditions: results.clone(),
+            dry_run: req.dry_run,
+            rolled_over: false,
+            created: None,
+        };
+        if req.dry_run || !req.conditions.are_conditions_met(&results) {
+            return Ok(trial);
+        }
+        // rolloverDataStream
+        if ds.system {
+            return Err(EsException::illegal_argument(format!("no system data stream descriptor found for data stream [{}]", ds.name)));
+        }
+        if ds.index_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
+            return Err(EsException::not_supported(format!(
+                "rolling over time_series data stream [{}] is not supported yet",
+                ds.name
+            )));
+        }
+        if ds.has_overrides {
+            // getEffectiveIndexTemplate merges them into the template
+            return Err(EsException::not_supported(format!(
+                "rolling over data stream [{}], which has settings or mappings of its own, is not supported yet",
+                ds.name
+            )));
+        }
+        let met_conditions = req.conditions.met(&results);
+        // prepareDataStreamCreateIndexRequest: HIDDEN_INDEX_SETTINGS, the
+        // data stream's template as the matching one; no wait for shards
+        let mut settings = BTreeMap::new();
+        settings.insert(crate::settings::INDEX_HIDDEN.to_string(), crate::settings::SettingRaw::Str("true".into()));
+        let create = CreateIndexRequest {
+            name: rollover_name,
+            settings,
+            data_stream: Some(ds.name.clone()),
+            data_stream_generation: Some(generation),
+            ..Default::default()
+        };
+        let backing: Vec<String> = ds.indices.clone();
+        let ds_name = ds.name.clone();
+        let also = |new: &mut IndexMetadata, owned: &[IndexMetadata], _: &DataStreams| {
+            // the source: putRolloverInfo and its stats, put into the
+            // project (one version on)
+            let mut source = owned.iter().find(|m| m.name == source_name).expect("the source is served here").clone();
+            source.rollover_infos.insert(
+                ds_name.clone(),
+                RolloverInfo { alias: ds_name.clone(), met_conditions: met_conditions.clone(), time: now_millis() },
+            );
+            source.stats = Some(index_stats.clone());
+            source.version += 1;
+            // withShardSizeForecastForWriteIndex over the backing indices
+            // with stats (the read-only ones' are not read)
+            let (mut total, mut shards) = (0i64, 0i64);
+            for name in &backing {
+                let stats = if *name == source.name { source.stats.as_ref() } else { owned.iter().find(|m| m.name == *name).and_then(|m| m.stats.as_ref()) };
+                if let Some(s) = stats {
+                    total += s.total_size_in_bytes;
+                    shards += s.shard_count as i64;
+                }
+            }
+            if shards > 0 {
+                new.shard_size_forecast = Some(total / shards);
+            }
+            Ok(vec![source])
+        };
+        let created = self.create_index_locked(gateway, &create, validate_filter, resolve_date_math, None, Some(&also))?;
+        let conditions = trial.conditions.copied();
+        Ok(RolloverOutcome { rolled_over: true, created: Some(created), dry_run: false, conditions, ..trial })
+    }
+
     /// MetadataRolloverService.validate for the target, then the alias's
     /// write index (IndexAbstraction.Alias: the index the alias marks as
     /// its write index, else its only index unless that one says it is
@@ -237,6 +402,39 @@ impl IndicesService {
             EsException::illegal_argument(format!("rollover target [{target}] does not point to a write index"))
         })
     }
+}
+
+/// rollover_stats, with IndexMetadataStats.fromStatsResponse of the same
+/// shard stats (each shard's primary: its write loads, active time and
+/// document size).
+fn rollover_stats_with_metadata_stats(
+    source: &IndexService,
+    meta: &IndexMetadata,
+) -> Result<(Stats, es_codec::index_metadata::IndexMetadataStats), EsException> {
+    let stats = rollover_stats(source, meta)?;
+    let shards = source.shard_stats(&CommonStatsFlags::from_flags(&[Flag::Docs, Flag::Indexing]))?;
+    let n = source.number_of_shards() as usize;
+    let mut out = es_codec::index_metadata::IndexMetadataStats {
+        loads: vec![-1.0; n],
+        uptimes: vec![-1; n],
+        recent_loads: vec![-1.0; n],
+        peak_loads: vec![-1.0; n],
+        total_size_in_bytes: 0,
+        shard_count: 0,
+    };
+    for (id, shard) in &shards {
+        let indexing = shard.common_stats.indexing.clone().unwrap_or_default().total;
+        let at = *id as usize;
+        if at < n {
+            out.loads[at] = indexing.write_load();
+            out.recent_loads[at] = indexing.recent_write_load();
+            out.peak_loads[at] = indexing.peak_write_load();
+            out.uptimes[at] = indexing.total_active_time_in_millis();
+        }
+        out.total_size_in_bytes += shard.common_stats.docs.as_ref().map_or(0, |d| d.total_size_in_bytes);
+        out.shard_count += 1;
+    }
+    Ok((stats, out))
 }
 
 /// TransportRolloverAction.buildStats over the source's shards (each a

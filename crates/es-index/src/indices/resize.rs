@@ -278,6 +278,9 @@ impl IndicesService {
             mappings_updated_version: INDEX_VERSION_CURRENT,
             system: false,
             rollover_infos: BTreeMap::new(),
+            stats: None,
+            write_load_forecast: None,
+            shard_size_forecast: None,
         };
         adapt_auto_expand_replicas(&mut meta, &self.local_node());
         self.check_allocation_filters(&req.target, &meta.settings)?;

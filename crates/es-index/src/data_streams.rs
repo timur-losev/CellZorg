@@ -125,11 +125,7 @@ pub(crate) fn new_data_stream(
     backing_index: (&str, &str),
 ) -> Result<SmileValue, EsException> {
     let ds = template.data_stream.as_ref().expect("a data stream template");
-    let settings = resolve_settings(template, templates)?;
-    let index_mode = match settings.get(crate::settings::INDEX_MODE) {
-        Some(Some(v)) => Some(crate::settings::index_mode_from_string(&setting_value_text(v))?.name()),
-        _ => None,
-    };
+    let index_mode = template_index_mode(template, templates)?;
     let lifecycle = resolve_lifecycle(template, templates);
     let mut g = SmileGenerator::new();
     g.start_object();
@@ -169,6 +165,63 @@ pub(crate) fn new_data_stream(
     g.field_name("mappings").binary(&compress(b"{}"));
     g.end_object();
     Ok(smile::decode_tree(&g.finish()).expect("generated smile decodes"))
+}
+
+/// ProjectMetadata.retrieveIndexModeFromTemplate: the index mode the
+/// template's resolved settings name, None for none.
+pub(crate) fn template_index_mode(template: &ComposableIndexTemplate, templates: &Templates) -> Result<Option<&'static str>, EsException> {
+    let settings = resolve_settings(template, templates)?;
+    Ok(match settings.get(crate::settings::INDEX_MODE) {
+        Some(Some(v)) => Some(crate::settings::index_mode_from_string(&setting_value_text(v))?.name()),
+        _ => None,
+    })
+}
+
+/// DataStream.unsafeRollover in the stored form: the new write index
+/// appended, the generation given, the template's index mode (none when
+/// it names none), no auto sharding event (auto sharding is not applicable
+/// here) and rollover_on_write false; every other member as it was, in
+/// DataStream.toXContent's order.
+pub(crate) fn rolled_over_data_stream(ds: &SmileValue, write_index: (&str, &str), generation: u64, index_mode: Option<&str>) -> SmileValue {
+    let SmileValue::Object(fields) = ds else { return ds.clone() };
+    let mut out: Vec<(String, SmileValue)> = Vec::with_capacity(fields.len() + 1);
+    let mut mode_written = false;
+    let put_mode = |out: &mut Vec<(String, SmileValue)>, written: &mut bool| {
+        if !*written {
+            if let Some(mode) = index_mode {
+                out.push(("index_mode".into(), SmileValue::String(mode.to_string())));
+            }
+            *written = true;
+        }
+    };
+    for (k, v) in fields {
+        match k.as_str() {
+            "indices" => {
+                let mut list = match v {
+                    SmileValue::Array(list) => list.clone(),
+                    _ => Vec::new(),
+                };
+                list.push(SmileValue::Object(vec![
+                    ("index_name".into(), SmileValue::String(write_index.0.to_string())),
+                    ("index_uuid".into(), SmileValue::String(write_index.1.to_string())),
+                ]));
+                out.push((k.clone(), SmileValue::Array(list)));
+            }
+            "generation" => out.push((k.clone(), SmileValue::Long(generation as i64))),
+            "index_mode" => put_mode(&mut out, &mut mode_written),
+            // the members after index_mode
+            "lifecycle" | "rollover_on_write" | "auto_sharding" | "settings" | "mappings" => {
+                put_mode(&mut out, &mut mode_written);
+                match k.as_str() {
+                    "rollover_on_write" => out.push((k.clone(), SmileValue::Bool(false))),
+                    "auto_sharding" => {}
+                    _ => out.push((k.clone(), v.clone())),
+                }
+            }
+            _ => out.push((k.clone(), v.clone())),
+        }
+    }
+    SmileValue::Object(out)
 }
 
 /// DataStreamMetadata with a data stream put: the project's custom (or an

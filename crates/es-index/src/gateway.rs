@@ -192,6 +192,12 @@ pub struct DataStreamInfo {
     /// options.failure_store.enabled is true (the cluster setting that
     /// enables failure stores by name is refused on this node)
     pub failure_store_enabled: bool,
+    pub generation: u64,
+    /// a replicated (CCR follower) data stream, which never rolls over
+    pub replicated: bool,
+    /// settings or mappings of the data stream's own (the data stream
+    /// settings and mappings APIs), which its effective template applies
+    pub has_overrides: bool,
 }
 
 /// The data streams and data stream alias names of the default project.
@@ -781,6 +787,10 @@ pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
                     .and_then(|f| f.get("enabled"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                generation: ds.get("generation").and_then(Value::as_u64).unwrap_or(1),
+                replicated: ds.get("replicated").and_then(Value::as_bool).unwrap_or(false),
+                has_overrides: ds.get("settings").and_then(Value::as_object).is_some_and(|s| !s.is_empty())
+                    || ds.get("mappings").is_some_and(stored_mappings_present),
             });
         }
     }
@@ -788,6 +798,21 @@ pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
         out.aliases = aliases.keys().cloned().collect();
     }
     Ok(out)
+}
+
+/// A stored data stream's mappings beyond EMPTY_MAPPINGS: the binary
+/// (base64 in the decoded tree) or object form of anything but `{}`.
+fn stored_mappings_present(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => !o.is_empty(),
+        Value::String(b64) => {
+            let bytes = cluster_state::base64_std_decode(b64).unwrap_or_default();
+            let raw =
+                if bytes.starts_with(cluster_state::DEFLATE_HEADER) { cluster_state::uncompress(&bytes).unwrap_or_default() } else { bytes };
+            serde_json::from_slice::<Value>(&raw).map_or(true, |m| m.as_object().map_or(true, |o| !o.is_empty()))
+        }
+        _ => false,
+    }
 }
 
 /// IndexGraveyard.Builder.addTombstone + build(settings): append, then purge

@@ -1347,6 +1347,10 @@ pub struct CreateIndexRequest {
     /// index setting providers run for a data stream, and the data stream
     /// is published with the index
     pub data_stream: Option<String>,
+    /// with `data_stream`, the new index is the generation of an existing
+    /// data stream a rollover gives it (MetadataRolloverService.
+    /// rolloverDataStream) rather than a new data stream's first index
+    pub data_stream_generation: Option<u64>,
 }
 
 /// A change create_index_locked publishes with the new index: given the
@@ -2237,6 +2241,9 @@ impl IndicesService {
             mappings_updated_version: INDEX_VERSION_CURRENT,
             system: req.system,
             rollover_infos: BTreeMap::new(),
+            stats: None,
+            write_load_forecast: None,
+            shard_size_forecast: None,
         };
         // the creation's reroute adapts the replicas before it assigns
         // the primaries
@@ -2293,11 +2300,25 @@ impl IndicesService {
         }
         let path = self.env.index_path(&uuid);
         let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
-        // createDataStream puts the data stream with its first backing index
+        // createDataStream puts the data stream with its first backing
+        // index; a rollover puts it with its new write index
         if let (Some(ds), Some((_, template))) = (&req.data_stream, creation.composable()) {
             let CreationTemplates::Composable { templates, .. } = &creation else { unreachable!("a composable template") };
-            let new = crate::data_streams::new_data_stream(ds, template, templates, (&req.name, &uuid))?;
-            crate::data_streams::put_data_stream(&mut gateway, ds, new)?;
+            let entry = match req.data_stream_generation {
+                None => crate::data_streams::new_data_stream(ds, template, templates, (&req.name, &uuid))?,
+                Some(generation) => {
+                    let current = gateway
+                        .project()
+                        .and_then(|p| p.get(crate::data_streams::DATA_STREAM_CUSTOM))
+                        .and_then(|c| c.get(crate::data_streams::DATA_STREAM_CUSTOM))
+                        .and_then(|s| s.get(ds))
+                        .cloned()
+                        .ok_or_else(|| EsException::internal(format!("data stream [{ds}] is gone")))?;
+                    let mode = crate::data_streams::template_index_mode(template, templates)?;
+                    crate::data_streams::rolled_over_data_stream(&current, (&req.name, &uuid), generation, mode)
+                }
+            };
+            crate::data_streams::put_data_stream(&mut gateway, ds, entry)?;
         }
         // the master publishes the new index (3) before any shard exists
         gateway.publish(&first_state, &[]).map_err(publish_failed)?;
@@ -3582,6 +3603,7 @@ mod tests {
             ack_timeout: None,
             system: false,
             data_stream: None,
+            data_stream_generation: None,
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let e = svc.create_index(&req, &no_filters, &same_name).unwrap_err();
@@ -3651,6 +3673,7 @@ mod tests {
             ack_timeout: None,
             system: false,
             data_stream: None,
+            data_stream_generation: None,
         };
         let t2 = svc.create_index(&req, &no_filters, &same_name).unwrap();
         assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
@@ -3926,6 +3949,7 @@ mod tests {
             ack_timeout: None,
             system: false,
             data_stream: None,
+            data_stream_generation: None,
         };
         let uuid = svc.create_index(&req, &no_filters, &same_name).unwrap().uuid().to_string();
         drop(svc);

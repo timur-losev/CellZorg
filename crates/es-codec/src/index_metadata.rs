@@ -13,6 +13,8 @@
 //   server/src/main/java/org/elasticsearch/env/NodeMetadata.java (FORMAT, toXContent)
 //   server/src/main/java/org/elasticsearch/common/compress/CompressedXContent.java (getSha256)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/rollover/RolloverInfo.java
+//   server/src/main/java/org/elasticsearch/cluster/metadata/IndexMetadataStats.java,
+//     IndexWriteLoad.java (toXContent, PARSER)
 //     (toXContent, PARSER) and the conditions' toXContent
 //
 // The per-index state file `indices/<uuid>/_state/state-N.st`
@@ -249,6 +251,100 @@ pub struct IndexMetadata {
     pub system: bool,
     /// alias name -> the rollover of this index through it
     pub rollover_infos: BTreeMap<String, RolloverInfo>,
+    /// IndexMetadataStats: what a data stream rollover recorded of this
+    /// index when it stopped being the write index
+    pub stats: Option<IndexMetadataStats>,
+    /// the write load forecast (the license-gated forecaster's; carried)
+    pub write_load_forecast: Option<f64>,
+    /// the shard size forecast a data stream rollover gives its new write
+    /// index
+    pub shard_size_forecast: Option<i64>,
+}
+
+/// IndexMetadataStats: IndexWriteLoad per shard (unknown loads and
+/// uptimes -1) and AverageShardSize.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexMetadataStats {
+    pub loads: Vec<f64>,
+    pub uptimes: Vec<i64>,
+    pub recent_loads: Vec<f64>,
+    pub peak_loads: Vec<f64>,
+    pub total_size_in_bytes: i64,
+    pub shard_count: i32,
+}
+
+impl IndexMetadataStats {
+    /// IndexMetadataStats.PARSER (IndexWriteLoad.create: missing recent and
+    /// peak loads are unknown)
+    fn from_value(v: &Value) -> Result<IndexMetadataStats, BoxErr> {
+        let doubles = |v: &Value, what: &str| -> Result<Vec<f64>, BoxErr> {
+            v.as_array()
+                .ok_or_else(|| format!("[{what}] must be an array"))?
+                .iter()
+                .map(|x| x.as_f64().ok_or_else(|| BoxErr::from(format!("[{what}] must hold numbers"))))
+                .collect()
+        };
+        let load = v.get("write_load").ok_or("[stats] needs [write_load]")?;
+        let loads = doubles(load.get("loads").ok_or("[write_load] needs [loads]")?, "loads")?;
+        let uptimes = load
+            .get("uptimes")
+            .and_then(Value::as_array)
+            .ok_or("[write_load] needs [uptimes]")?
+            .iter()
+            .map(|x| x.as_i64().ok_or("[uptimes] must hold longs"))
+            .collect::<Result<Vec<i64>, _>>()?;
+        if loads.len() != uptimes.len() || loads.is_empty() {
+            return Err("[write_load] needs as many loads as uptimes, at least one".into());
+        }
+        let optional = |key: &str| -> Result<Vec<f64>, BoxErr> {
+            match load.get(key) {
+                Some(v) => {
+                    let out = doubles(v, key)?;
+                    if out.len() != uptimes.len() {
+                        return Err(format!("[{key}] needs as many entries as [uptimes]").into());
+                    }
+                    Ok(out)
+                }
+                None => Ok(vec![-1.0; uptimes.len()]),
+            }
+        };
+        let recent_loads = optional("recent_loads")?;
+        let peak_loads = optional("peak_loads")?;
+        let size = v.get("avg_size").ok_or("[stats] needs [avg_size]")?;
+        Ok(IndexMetadataStats {
+            loads,
+            uptimes,
+            recent_loads,
+            peak_loads,
+            total_size_in_bytes: size.get("total_size_in_bytes").and_then(Value::as_i64).ok_or("[avg_size] needs [total_size_in_bytes]")?,
+            shard_count: size.get("shard_count").and_then(Value::as_i64).ok_or("[avg_size] needs [shard_count]")? as i32,
+        })
+    }
+
+    /// IndexMetadataStats.toXContent
+    fn to_xcontent(&self, g: &mut SmileGenerator) {
+        fn doubles(g: &mut SmileGenerator, name: &str, values: &[f64]) {
+            g.field_name(name).start_array();
+            for v in values {
+                g.double(*v);
+            }
+            g.end_array();
+        }
+        g.field_name("write_load").start_object();
+        doubles(g, "loads", &self.loads);
+        g.field_name("uptimes").start_array();
+        for u in &self.uptimes {
+            g.long(*u);
+        }
+        g.end_array();
+        doubles(g, "recent_loads", &self.recent_loads);
+        doubles(g, "peak_loads", &self.peak_loads);
+        g.end_object();
+        g.field_name("avg_size").start_object();
+        g.field_long("total_size_in_bytes", self.total_size_in_bytes);
+        g.field_name("shard_count").int(self.shard_count);
+        g.end_object();
+    }
 }
 
 /// A met condition's value as its toXContent writes it: a time or a byte
@@ -442,6 +538,17 @@ impl IndexMetadata {
             g.field_name("event_ingested_range").start_object();
             g.field_bool("unknown", true);
             g.end_object();
+            if let Some(stats) = &self.stats {
+                g.field_name("stats").start_object();
+                stats.to_xcontent(g);
+                g.end_object();
+            }
+            if let Some(f) = self.write_load_forecast {
+                g.field_name("write_load_forecast").double(f);
+            }
+            if let Some(f) = self.shard_size_forecast {
+                g.field_long("shard_size_forecast", f);
+            }
             g.end_object();
         }
     }
@@ -490,6 +597,9 @@ impl IndexMetadata {
             mappings_updated_version: INDEX_VERSION_CURRENT,
             system: false,
             rollover_infos: BTreeMap::new(),
+            stats: None,
+            write_load_forecast: None,
+            shard_size_forecast: None,
         };
         let long = |k: &str, v: &Value| v.as_i64().ok_or_else(|| format!("[{k}] must be a number"));
         let unsupported = |k: &str| -> BoxErr { format!("index metadata [{name}] has [{k}] content, which is not supported yet").into() };
@@ -577,6 +687,9 @@ impl IndexMetadata {
                 }
                 "mappings_updated_version" => md.mappings_updated_version = long(k, v)? as i32,
                 "system" => md.system = v.as_bool().ok_or("[system] must be a boolean")?,
+                "stats" => md.stats = Some(IndexMetadataStats::from_value(v)?),
+                "write_load_forecast" => md.write_load_forecast = Some(v.as_f64().ok_or("[write_load_forecast] must be a number")?),
+                "shard_size_forecast" => md.shard_size_forecast = Some(long(k, v)?),
                 "timestamp_range" | "event_ingested_range" => {
                     if v.get("unknown") != Some(&Value::Bool(true)) {
                         return Err(unsupported(k));
@@ -715,6 +828,51 @@ mod tests {
             serde_json::json!({"logs": {"met_conditions": {"max_docs": 1, "max_age": "90s"}, "time": 1_766_400_000_123i64}})
         );
         assert_eq!(IndexMetadata::from_document(&doc).unwrap(), md);
+    }
+
+    #[test]
+    fn stats_and_forecasts_round_trip() {
+        let es = std::fs::read(format!("{FIXTURES}/index-state-1.st")).unwrap();
+        let mut md = IndexMetadata::from_document(&state_format::decode(&es).unwrap()).unwrap();
+        md.stats = Some(IndexMetadataStats {
+            loads: vec![0.25],
+            uptimes: vec![110],
+            recent_loads: vec![0.5],
+            peak_loads: vec![0.75],
+            total_size_in_bytes: 3850,
+            shard_count: 1,
+        });
+        md.write_load_forecast = Some(1.5);
+        md.shard_size_forecast = Some(3850);
+        let doc = state_format::decode(&md.to_state_bytes()).unwrap();
+        let name = md.name.clone();
+        let written = &doc[&name];
+        assert_eq!(
+            written["stats"],
+            serde_json::json!({
+                "write_load": {"loads": [0.25], "uptimes": [110], "recent_loads": [0.5], "peak_loads": [0.75]},
+                "avg_size": {"total_size_in_bytes": 3850, "shard_count": 1}
+            })
+        );
+        assert_eq!(written["write_load_forecast"], serde_json::json!(1.5));
+        assert_eq!(written["shard_size_forecast"], serde_json::json!(3850));
+        // IndexMetadata.toXContent: the three come last, in this order
+        let keys: Vec<&str> = written.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys[keys.len() - 3..], ["stats", "write_load_forecast", "shard_size_forecast"]);
+        assert_eq!(IndexMetadata::from_document(&doc).unwrap(), md);
+    }
+
+    #[test]
+    fn stats_without_recent_and_peak_loads_read_them_as_unknown() {
+        let v = serde_json::json!({
+            "write_load": {"loads": [0.5, 1.0], "uptimes": [10, 20]},
+            "avg_size": {"total_size_in_bytes": 10, "shard_count": 2}
+        });
+        let stats = IndexMetadataStats::from_value(&v).unwrap();
+        assert_eq!(stats.recent_loads, [-1.0, -1.0]);
+        assert_eq!(stats.peak_loads, [-1.0, -1.0]);
+        let short = serde_json::json!({"write_load": {"loads": [0.5], "uptimes": [10, 20]}, "avg_size": {"total_size_in_bytes": 1, "shard_count": 1}});
+        assert!(IndexMetadataStats::from_value(&short).is_err());
     }
 
     #[test]

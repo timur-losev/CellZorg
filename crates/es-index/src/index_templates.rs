@@ -922,6 +922,9 @@ pub(crate) fn throwaway_index(name: &str) -> IndexMetadata {
         mappings_updated_version: 0,
         system: false,
         rollover_infos: BTreeMap::new(),
+        stats: None,
+        write_load_forecast: None,
+        shard_size_forecast: None,
     }
 }
 

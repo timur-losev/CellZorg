@@ -167,8 +167,12 @@ fn long_value(text: &str) -> Result<ConditionInput<'static>, EsException> {
 /// RestRolloverIndexAction.prepareRequest, then TransportRolloverAction
 pub fn rollover(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let target = req.param("index").unwrap_or_default();
+    // SelectorResolver.parseExpression: the rollover's indices options
+    // allow selectors; ::data is the data stream itself
+    let (resource, selector) = crate::resolver::split_selector(&target)?;
     let mut request = RolloverRequest {
-        target: target.clone(),
+        target: resource,
+        failure_store: selector.is_some_and(|s| s.is_failures()),
         new_index_name: req.param("new_index"),
         create: CreateIndexRequest { name: "_na_".into(), ..Default::default() },
         ..Default::default()
@@ -210,7 +214,7 @@ pub fn rollover(node: &Node, req: &RestRequest) -> Result<Response, EsException>
         allow_alias_to_multiple_indices: true,
         ..IndicesOptions::STRICT_SINGLE_INDEX_NO_EXPAND_FORBID_CLOSED
     };
-    let names = concrete_index_names(&project, options, true, std::slice::from_ref(&target))?;
+    let names = concrete_index_names(&project, options, true, std::slice::from_ref(&request.target))?;
     project.check_blocks(BlockLevel::MetadataWrite, &names)?;
     let outcome = indices.rollover(&request, &crate::aliases::validate_alias_filter, &crate::resolver::resolve_date_math)?;
     let (acknowledged, shards_acknowledged) = match &outcome.created {

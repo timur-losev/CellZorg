@@ -401,6 +401,10 @@ pub enum Selector {
 }
 
 impl Selector {
+    pub(crate) fn is_failures(self) -> bool {
+        self == Selector::Failures
+    }
+
     fn by_key(key: &str) -> Option<Selector> {
         match key {
             "data" => Some(Selector::Data),
@@ -428,7 +432,7 @@ fn combine_selector(base: &str, selector: Option<Selector>) -> String {
 }
 
 /// SelectorResolver.splitSelectorExpression + resolveAndValidateSelectorString.
-fn split_selector(expression: &str) -> Result<(String, Option<Selector>), EsException> {
+pub(crate) fn split_selector(expression: &str) -> Result<(String, Option<Selector>), EsException> {
     let Some(pos) = expression.rfind(SELECTOR_SEPARATOR) else {
         return Ok((expression.to_string(), None));
     };
@@ -1469,7 +1473,7 @@ mod tests {
         p.indices.get_mut(".ds-ilm-1").unwrap().data_stream = Some("ilm".into());
         p.data_streams.insert(
             "ilm".into(),
-            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![], allow_custom_routing: false, index_mode: None, rollover_on_write: false, failure_store_enabled: false },
+            DataStreamInfo { name: "ilm".into(), hidden: true, system: false, indices: vec![".ds-ilm-1".into()], failure_indices: vec![], allow_custom_routing: false, index_mode: None, rollover_on_write: false, failure_store_enabled: false, generation: 1, replicated: false, has_overrides: false },
         );
         p
     }

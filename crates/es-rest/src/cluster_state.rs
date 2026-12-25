@@ -368,7 +368,7 @@ fn metadata_xcontent(
             fields.push(r#""index-graveyard":{"tombstones":[]}"#.into());
             if !streams.is_empty() {
                 streams.sort();
-                let stored = view.project.iter().find(|(k, _)| k == "data_stream").map(|(_, v)| v.to_json());
+                let stored = view.project.iter().find(|(k, _)| k == "data_stream").map(|(_, v)| data_streams_api_form(v));
                 let defs = stored.as_ref().and_then(|v| v.get("data_stream"));
                 let members: Vec<String> = streams
                     .iter()
