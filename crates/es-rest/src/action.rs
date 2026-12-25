@@ -426,7 +426,7 @@ const SERVED_APIS: &[&str] = &[
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
     "ingest.put_pipeline", "ingest.get_pipeline", "ingest.delete_pipeline", "simulate.ingest",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
-    "indices.create_data_stream", "indices.get_data_stream", "indices.delete_data_stream",
+    "indices.create_data_stream", "indices.get_data_stream", "indices.delete_data_stream", "indices.data_streams_stats", "indices.modify_data_stream",
     "indices.get_data_stream_options", "indices.put_data_stream_options", "indices.delete_data_stream_options",
     "indices.exists_index_template", "indices.delete_index_template", "mget", "get_source", "exists_source", "update",
     "indices.put_settings", "indices.add_block", "indices.remove_block", "indices.get_field_mapping", "cluster.state",
@@ -941,6 +941,18 @@ impl Node {
             ("PUT", ["_data_stream", name]) if route.api == "indices.create_data_stream" => {
                 bind(r, &[("name", name)]);
                 ("indices.create_data_stream", Box::new(|r| crate::data_streams::create_data_stream(self, r)))
+            }
+            // RestModifyDataStreamsAction
+            ("POST", ["_data_stream", "_modify"]) if route.api == "indices.modify_data_stream" => {
+                ("indices.modify_data_stream", Box::new(|r| crate::modify_data_stream::modify_data_stream(self, r)))
+            }
+            // RestDataStreamsStatsAction
+            ("GET", ["_data_stream", "_stats"]) if route.api == "indices.data_streams_stats" => {
+                ("indices.data_streams_stats", Box::new(|r| crate::data_streams_stats::data_streams_stats(self, r)))
+            }
+            ("GET", ["_data_stream", name, "_stats"]) if route.api == "indices.data_streams_stats" => {
+                bind(r, &[("name", name)]);
+                ("indices.data_streams_stats", Box::new(|r| crate::data_streams_stats::data_streams_stats(self, r)))
             }
             // RestGetDataStreamsAction, RestDeleteDataStreamAction
             ("GET", ["_data_stream"]) if route.api == "indices.get_data_stream" => {

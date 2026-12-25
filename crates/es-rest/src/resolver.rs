@@ -336,6 +336,11 @@ impl Project {
         self.lookup(name).map(|a| a.is_system())
     }
 
+    /// The data stream of that name, if there is one.
+    pub(crate) fn data_stream(&self, name: &str) -> Option<&DataStreamInfo> {
+        self.data_streams.get(name)
+    }
+
     fn lookup(&self, name: &str) -> Option<Abstraction<'_>> {
         if let Some(i) = self.indices.get(name) {
             return Some(Abstraction::Index(i));

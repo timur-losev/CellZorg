@@ -7,7 +7,9 @@
 //     createBackingIndex, lookupTemplateForDataStream, resolveDataStreamLifecycle,
 //     resolveDataStreamOptions)
 //   cluster/metadata/DataStream.java (the constructor's defaults, toXContent,
-//     getDefaultBackingIndexName)
+//     getDefaultBackingIndexName, addBackingIndex, addFailureStoreIndex,
+//     removeBackingIndex, removeFailureStoreIndex)
+//   cluster/metadata/DataStreamAction.java (Type)
 //   cluster/metadata/DataStreamMetadata.java (toXContentChunked, withAlias,
 //     withRemovedDataStream, withRemovedAlias)
 //   cluster/metadata/DataStreamAlias.java (update, removeDataStream, toXContent)
@@ -151,6 +153,87 @@ pub(crate) fn rolled_over_failure_store(ds: &SmileValue, write_index: (&str, &st
     SmileValue::Object(out)
 }
 
+/// DataStream.removeBackingIndex and removeFailureStoreIndex in the stored
+/// form, the caller having checked the index is one of the list's and (for
+/// the backing indices) not the write index: the index taken out of
+/// `indices` or `failure_indices` (which is not written once empty), the
+/// generation incremented, and the failure store's rollover_on_write set
+/// to whether its write index was the one removed.
+pub(crate) fn without_index(ds: &SmileValue, index: &str, failure_store: bool) -> SmileValue {
+    let SmileValue::Object(fields) = ds else { return ds.clone() };
+    let list_key = if failure_store { "failure_indices" } else { "indices" };
+    let named = |e: &SmileValue| e.get("index_name").and_then(SmileValue::as_str) == Some(index);
+    let was_write = fields
+        .iter()
+        .find(|(k, _)| k == list_key)
+        .and_then(|(_, v)| match v {
+            SmileValue::Array(list) => list.last().map(named),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let mut out: Vec<(String, SmileValue)> = Vec::with_capacity(fields.len());
+    for (k, v) in fields {
+        match k.as_str() {
+            key if key == list_key => {
+                let list: Vec<SmileValue> = match v {
+                    SmileValue::Array(list) => list.iter().filter(|e| !named(e)).cloned().collect(),
+                    _ => Vec::new(),
+                };
+                if !(failure_store && list.is_empty()) {
+                    out.push((k.clone(), SmileValue::Array(list)));
+                }
+            }
+            "generation" => out.push((k.clone(), SmileValue::Long(stored_generation(v) + 1))),
+            // setRolloverOnWrite(the write index was removed)
+            "failure_rollover_on_write" if failure_store => out.push((k.clone(), SmileValue::Bool(was_write))),
+            _ => out.push((k.clone(), v.clone())),
+        }
+    }
+    SmileValue::Object(out)
+}
+
+/// DataStream.unsafeAddBackingIndex and addFailureStoreIndex in the stored
+/// form: the index put first in `indices` or `failure_indices` (written
+/// after allow_custom_routing once there is one), the generation
+/// incremented.
+pub(crate) fn with_index_added(ds: &SmileValue, index: (&str, &str), failure_store: bool) -> SmileValue {
+    let SmileValue::Object(fields) = ds else { return ds.clone() };
+    let entry = SmileValue::Object(vec![
+        ("index_name".into(), SmileValue::String(index.0.to_string())),
+        ("index_uuid".into(), SmileValue::String(index.1.to_string())),
+    ]);
+    let list_key = if failure_store { "failure_indices" } else { "indices" };
+    let has_list = fields.iter().any(|(k, _)| k == list_key);
+    let mut out: Vec<(String, SmileValue)> = Vec::with_capacity(fields.len() + 1);
+    for (k, v) in fields {
+        match k.as_str() {
+            key if key == list_key => {
+                let mut list = vec![entry.clone()];
+                if let SmileValue::Array(existing) = v {
+                    list.extend(existing.iter().cloned());
+                }
+                out.push((k.clone(), SmileValue::Array(list)));
+            }
+            "generation" => out.push((k.clone(), SmileValue::Long(stored_generation(v) + 1))),
+            "allow_custom_routing" if failure_store && !has_list => {
+                out.push((k.clone(), v.clone()));
+                out.push(("failure_indices".into(), SmileValue::Array(vec![entry.clone()])));
+            }
+            _ => out.push((k.clone(), v.clone())),
+        }
+    }
+    SmileValue::Object(out)
+}
+
+/// A stored generation (an int or a long in the Smile form).
+fn stored_generation(v: &SmileValue) -> i64 {
+    match v {
+        SmileValue::Int(i) => i64::from(*i),
+        SmileValue::Long(l) => *l,
+        _ => 0,
+    }
+}
+
 /// The data stream with its failure store marked rollover_on_write
 /// (DataStreamIndices.setRolloverOnWrite for the failure indices).
 pub(crate) fn with_failure_rollover_on_write(ds: &SmileValue) -> SmileValue {
@@ -161,6 +244,37 @@ pub(crate) fn with_failure_rollover_on_write(ds: &SmileValue) -> SmileValue {
             .map(|(k, v)| if k == "failure_rollover_on_write" { (k.clone(), SmileValue::Bool(true)) } else { (k.clone(), v.clone()) })
             .collect(),
     )
+}
+
+/// DataStreamAction.Type: what a modify data stream action does with the
+/// index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataStreamActionType {
+    AddBackingIndex,
+    RemoveBackingIndex,
+    DeleteBackingIndex,
+}
+
+/// DataStreamAction: one action of a modify data stream request, on the
+/// backing indices or (failure_store) the failure store indices; a data
+/// stream the request did not give is null.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataStreamAction {
+    pub kind: DataStreamActionType,
+    pub data_stream: Option<String>,
+    pub index: String,
+    pub failure_store: bool,
+}
+
+/// The index names a stored data stream lists under `indices` or
+/// `failure_indices`, oldest first.
+pub(crate) fn stored_index_names(ds: &SmileValue, failure_store: bool) -> Vec<String> {
+    match ds.get(if failure_store { "failure_indices" } else { "indices" }) {
+        Some(SmileValue::Array(list)) => {
+            list.iter().filter_map(|e| e.get("index_name").and_then(SmileValue::as_str).map(str::to_string)).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The resource_already_exists_exception of a data stream name.
@@ -873,6 +987,43 @@ mod tests {
         assert_eq!(default_failure_store_name("logs-a", 2, 1_798_192_800_000), ".fs-logs-a-2026.12.25-000002");
         assert!(failure_store_setting_supported("index.routing.allocation.require.zone"));
         assert!(!failure_store_setting_supported("index.codec"));
+    }
+
+    #[test]
+    fn indices_added_and_removed_bump_the_generation() {
+        let entry = |n: &str| {
+            SmileValue::Object(vec![
+                ("index_name".into(), SmileValue::String(n.into())),
+                ("index_uuid".into(), SmileValue::String("u".into())),
+            ])
+        };
+        let ds = SmileValue::Object(vec![
+            ("name".into(), SmileValue::String("d".into())),
+            ("indices".into(), SmileValue::Array(vec![entry(".ds-d-1"), entry(".ds-d-2")])),
+            ("generation".into(), SmileValue::Int(2)),
+            ("allow_custom_routing".into(), SmileValue::Bool(false)),
+            ("failure_rollover_on_write".into(), SmileValue::Bool(false)),
+        ]);
+        let keys = |v: &SmileValue| match v {
+            SmileValue::Object(f) => f.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+            _ => panic!("not an object"),
+        };
+        // an added backing index goes first
+        let added = with_index_added(&ds, ("other", "u"), false);
+        assert_eq!(stored_index_names(&added, false), ["other", ".ds-d-1", ".ds-d-2"]);
+        assert_eq!(added.get("generation"), Some(&SmileValue::Long(3)));
+        let removed = without_index(&added, ".ds-d-1", false);
+        assert_eq!(stored_index_names(&removed, false), ["other", ".ds-d-2"]);
+        assert_eq!(removed.get("generation"), Some(&SmileValue::Long(4)));
+        // the first failure index makes the list, after allow_custom_routing
+        let failed = with_index_added(&ds, ("f1", "u"), true);
+        assert_eq!(keys(&failed), ["name", "indices", "generation", "allow_custom_routing", "failure_indices", "failure_rollover_on_write"]);
+        // removing the failure store's write index marks it rollover_on_write
+        // and an empty list is not written
+        let emptied = without_index(&failed, "f1", true);
+        assert_eq!(keys(&emptied), keys(&ds));
+        assert_eq!(emptied.get("failure_rollover_on_write"), Some(&SmileValue::Bool(true)));
+        assert_eq!(emptied.get("generation"), Some(&SmileValue::Long(4)));
     }
 
     #[test]

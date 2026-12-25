@@ -17,13 +17,21 @@
 //   server/src/main/java/org/elasticsearch/indices/IndicesService.java (createIndex, removeIndex, stats,
 //     statsByIndex, statsByShard, OldShardsStats.beforeIndexShardClosed)
 //   server/src/main/java/org/elasticsearch/indices/PostRecoveryMerger.java (index version gate)
+//   modules/data-streams/src/main/java/org/elasticsearch/datastreams/action/TransportDataStreamsStatsAction.java
+//     (shardOperation, getMaxTimestamp)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDataStreamsService.java
+//     (modifyDataStream, addBackingIndex, removeBackingIndex, deleteBackingIndex,
+//      validateDataStream, validateIndex)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataMigrateToDataStreamService.java
+//     (prepareBackingIndex, TIMESTAMP_MAPPING)
 //   server/src/main/java/org/elasticsearch/index/mapper/MappingLookup.java (validateDoesNotShadow)
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldAliasMapper.java (validate)
 //   server/src/main/java/org/elasticsearch/action/support/AutoCreateIndex.java (shouldAutoCreate: the template step)
 //   server/src/main/java/org/elasticsearch/index/mapper/MapperService.java (reloadSearchAnalyzers),
 //     index/analysis/AnalysisRegistry.java (reloadAnalyzerInPlace), and the load of search analyzers
 //     before a shard recovers (IndicesService's beforeIndexShardRecovery listener)
-//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (deleteIndices, tombstones)
+//   server/src/main/java/org/elasticsearch/cluster/metadata/MetadataDeleteIndexService.java (deleteIndices, tombstones,
+//     the backing indices removed from their data streams)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/IndexGraveyard.java, index/Index.java (hashCode: tombstone order)
 //   server/src/main/java/org/elasticsearch/index/IndexService.java
 //     (writeDanglingIndicesInfo, AsyncRefreshTask, AsyncTrimTranslogTask, AsyncRetentionLeaseSyncTask,
@@ -1075,6 +1083,33 @@ impl IndexService {
             }
         }
         out
+    }
+
+    /// TransportDataStreamsStatsAction.shardOperation on each copy this
+    /// node holds: the copy's store size (StoreStats.totalDataSetSizeInBytes)
+    /// and the largest @timestamp of its searcher (getMaxTimestamp: the
+    /// points' maximum, else the doc values skippers' global maximum, not
+    /// below 0). A closed index's NoOpEngine copies search no segment.
+    pub fn data_stream_shard_stats(&self) -> Result<Vec<(i64, i64)>, EsException> {
+        let flags = CommonStatsFlags::from_flags(&[Flag::Store]);
+        let stats = self.shard_stats(&flags)?;
+        let store = |s: &ShardStats| s.common_stats.store.as_ref().map_or(0, |st| st.total_data_set_size_in_bytes);
+        if self.is_closed() {
+            return Ok(stats.iter().map(|(_, s)| (store(s), 0)).collect());
+        }
+        let mut out = Vec::with_capacity(stats.len());
+        for (id, s) in &stats {
+            let guard = self.shards[*id as usize].shard.lock().unwrap();
+            let max = match guard.as_ref() {
+                Some(shard) => {
+                    let reader = shard.engine.open_reader(crate::engine::Scope::External).map_err(|e| EsException::internal(e.to_string()))?;
+                    max_timestamp(&reader).map_err(|e| EsException::internal(e.to_string()))?
+                }
+                None => 0,
+            };
+            out.push((store(s), max));
+        }
+        Ok(out)
     }
 
     /// TransportIndicesStatsAction.shardOperation on each copy this node
@@ -2556,14 +2591,212 @@ impl IndicesService {
         if targets.is_empty() {
             return Ok(false);
         }
+        // the deleted backing and failure indices leave their data streams
+        let before = gateway.project().and_then(|p| p.get(crate::data_streams::DATA_STREAM_CUSTOM)).cloned();
+        let names: Vec<String> = targets.iter().map(|t| t.0.clone()).collect();
+        let streams_after = data_streams_without_indices(&gateway, before.as_ref(), &names)?;
+        if let Some(after) = &streams_after {
+            gateway
+                .set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, after.clone())
+                .map_err(|e| EsException::internal(e.to_string()))?;
+        }
         // the master publishes the deletion with the tombstones, then the
         // data node removes the indices
         let without: Vec<&str> = targets.iter().map(|t| t.0.as_str()).collect();
-        gateway
-            .publish(&self.owned_metadata(None, &without), &tombstones(&targets))
-            .map_err(|e| EsException::internal(format!("failed to publish the cluster state: {e}")))?;
+        if let Err(e) = gateway.publish(&self.owned_metadata(None, &without), &tombstones(&targets)) {
+            if let (Some(before), Some(_)) = (before, &streams_after) {
+                let _ = gateway.set_project_custom(crate::data_streams::DATA_STREAM_CUSTOM, before);
+            }
+            return Err(EsException::internal(format!("failed to publish the cluster state: {e}")));
+        }
         self.remove_indices(targets)?;
         Ok(true)
+    }
+
+    /// MetadataDataStreamsService.modifyDataStream: the actions applied in
+    /// order to the project as the previous ones left it, in one cluster
+    /// state update (a failing action fails them all), then the indices the
+    /// delete actions took out of their data streams deleted
+    /// (MetadataDeleteIndexService.deleteIndices).
+    pub fn modify_data_stream(&self, actions: &[crate::data_streams::DataStreamAction]) -> Result<(), EsException> {
+        use crate::data_streams::{stored_index_names, DataStreamActionType, DATA_STREAM_CUSTOM};
+        let mut gateway = self.gateway.lock().unwrap();
+        let before = gateway.project().and_then(|p| p.get(DATA_STREAM_CUSTOM)).cloned();
+        let mut custom = before.clone();
+        // the indices whose metadata the actions change, with the merged
+        // mapping of those whose mapping changes
+        let mut changed: Vec<(Arc<IndexService>, Option<Mapping>, IndexMetadata)> = Vec::new();
+        let mut deleted: Vec<String> = Vec::new();
+        let stored = |custom: &Option<es_codec::smile::SmileValue>, name: &str| {
+            custom.as_ref().and_then(|c| c.get(DATA_STREAM_CUSTOM)).and_then(|m| m.get(name)).cloned()
+        };
+        for action in actions {
+            // validateDataStream (a null name is no data stream)
+            let Some(ds) = action.data_stream.as_deref().and_then(|name| stored(&custom, name)) else {
+                return Err(EsException::illegal_argument(format!(
+                    "data stream [{}] not found",
+                    action.data_stream.as_deref().unwrap_or("null")
+                )));
+            };
+            let data_stream = action.data_stream.as_deref().expect("found above");
+            match action.kind {
+                DataStreamActionType::AddBackingIndex => {
+                    // validateIndex: a concrete index of the project
+                    let svc = match self.get(&action.index) {
+                        Some(svc) if !deleted.contains(&action.index) => svc,
+                        _ if self.foreign.contains_key(&action.index) => {
+                            return Err(EsException::not_supported(format!(
+                                "adding index [{}], which this node serves read-only, to a data stream is not supported yet",
+                                action.index
+                            )));
+                        }
+                        _ => return Err(EsException::illegal_argument(format!("index [{}] not found", action.index))),
+                    };
+                    let at = changed.iter().position(|c| c.0.name() == svc.name());
+                    let current = at.map_or_else(|| svc.metadata(), |i| changed[i].2.clone());
+                    // MetadataMigrateToDataStreamService.prepareBackingIndex
+                    let empty = match &current.mapping {
+                        None => true,
+                        Some(bytes) => serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v == serde_json::json!({"_doc": {}})),
+                    };
+                    if empty {
+                        return Err(EsException::illegal_argument(format!(
+                            "backing index [{}] must have mappings for a timestamp field",
+                            action.index
+                        )));
+                    }
+                    let timestamp_mapping = serde_json::json!({"_doc": {"_data_stream_timestamp": {"enabled": true}}});
+                    let (merged, mut meta) = merge_mapping_update(&svc, &timestamp_mapping, true)?.expect("a forced update");
+                    meta.settings = current.settings.clone();
+                    meta.settings_version = current.settings_version;
+                    meta.version = current.version + 1;
+                    if meta.setting(crate::settings::INDEX_HIDDEN) != Some("true") {
+                        meta.settings.insert(crate::settings::INDEX_HIDDEN.to_string(), SettingValue::Str("true".into()));
+                        meta.settings_version += 1;
+                    }
+                    // a failure store index takes the failure store's
+                    // refresh interval, which no node setting gives here
+                    meta.system = ds.get("system").is_some_and(|v| matches!(v, es_codec::smile::SmileValue::Bool(true)));
+                    // DataStream.addBackingIndex / addFailureStoreIndex
+                    let parent = custom.as_ref().and_then(|c| c.get(DATA_STREAM_CUSTOM)).and_then(|m| match m {
+                        es_codec::smile::SmileValue::Object(streams) => streams.iter().find_map(|(name, other)| {
+                            if stored_index_names(other, false).contains(&action.index) {
+                                Some((name.clone(), false))
+                            } else if stored_index_names(other, true).contains(&action.index) {
+                                Some((name.clone(), true))
+                            } else {
+                                None
+                            }
+                        }),
+                        _ => None,
+                    });
+                    let updated = match parent {
+                        Some((parent, in_failure_store)) => {
+                            if parent != data_stream || in_failure_store != action.failure_store {
+                                return Err(EsException::illegal_argument(format!(
+                                    "cannot add index [{}] to data stream [{}] because it is already a {} index on data stream [{parent}]",
+                                    action.index,
+                                    data_stream,
+                                    if in_failure_store { "failure store" } else { "backing" },
+                                )));
+                            }
+                            None
+                        }
+                        None => {
+                            // ensureNoAliasesOnIndex (the index as the
+                            // previous actions left it)
+                            let aliases: Vec<&String> = current.aliases.keys().collect();
+                            if !aliases.is_empty() {
+                                let many = aliases.len() > 1;
+                                return Err(EsException::illegal_argument(format!(
+                                    "cannot add index [{}] to data stream [{}] until its {} [{}] {} removed",
+                                    action.index,
+                                    data_stream,
+                                    if many { "aliases" } else { "alias" },
+                                    aliases.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(","),
+                                    if many { "are" } else { "is" },
+                                )));
+                            }
+                            Some(crate::data_streams::with_index_added(&ds, (&action.index, svc.uuid()), action.failure_store))
+                        }
+                    };
+                    match at {
+                        Some(i) => changed[i] = (svc.clone(), Some(merged), meta),
+                        None => changed.push((svc.clone(), Some(merged), meta)),
+                    }
+                    if let Some(updated) = updated {
+                        custom = Some(crate::data_streams::with_data_stream(custom.as_ref(), data_stream, updated));
+                    }
+                }
+                DataStreamActionType::RemoveBackingIndex | DataStreamActionType::DeleteBackingIndex => {
+                    let list = stored_index_names(&ds, action.failure_store);
+                    if !list.contains(&action.index) {
+                        return Err(EsException::illegal_argument(format!(
+                            "index [{}] not found in data stream [{}]",
+                            action.index, data_stream
+                        )));
+                    }
+                    // DataStream.removeBackingIndex refuses the write index
+                    if !action.failure_store && list.last() == Some(&action.index) {
+                        return Err(EsException::illegal_argument(format!(
+                            "cannot remove backing index [{}] of data stream [{}] because it is the write index",
+                            action.index, data_stream
+                        )));
+                    }
+                    let updated = crate::data_streams::without_index(&ds, &action.index, action.failure_store);
+                    custom = Some(crate::data_streams::with_data_stream(custom.as_ref(), data_stream, updated));
+                    if action.kind == DataStreamActionType::DeleteBackingIndex {
+                        if !deleted.contains(&action.index) {
+                            deleted.push(action.index.clone());
+                        }
+                        continue;
+                    }
+                    // the index is shown again
+                    let Some(svc) = self.get(&action.index).filter(|_| !deleted.contains(&action.index)) else { continue };
+                    let at = changed.iter().position(|c| c.0.name() == svc.name());
+                    let mut meta = at.map_or_else(|| svc.metadata(), |i| changed[i].2.clone());
+                    meta.settings.insert(crate::settings::INDEX_HIDDEN.to_string(), SettingValue::Str("false".into()));
+                    meta.settings_version += 1;
+                    meta.version += 1;
+                    match at {
+                        Some(i) => changed[i].2 = meta,
+                        None => changed.push((svc.clone(), None, meta)),
+                    }
+                }
+            }
+        }
+        // MetadataDeleteIndexService.deleteIndices over the indices the
+        // delete actions took out (their data streams no longer hold them)
+        let targets = self.deletion_targets_in(&gateway, &deleted, false)?;
+        changed.retain(|c| !deleted.iter().any(|d| d == c.0.name()));
+        let mut without: Vec<&str> = targets.iter().map(|t| t.0.as_str()).collect();
+        without.extend(changed.iter().map(|c| c.0.name()));
+        let mut owned = self.owned_metadata(None, &without);
+        owned.extend(changed.iter().map(|c| c.2.clone()));
+        if let Some(after) = &custom {
+            gateway.set_project_custom(DATA_STREAM_CUSTOM, after.clone()).map_err(|e| EsException::internal(e.to_string()))?;
+        }
+        if let Err(e) = gateway.publish(&owned, &tombstones(&targets)) {
+            if let Some(before) = before {
+                let _ = gateway.set_project_custom(DATA_STREAM_CUSTOM, before);
+            }
+            return Err(EsException::internal(format!("failed to publish the cluster state: {e}")));
+        }
+        // the data node applies the new metadata and removes the indices
+        for (svc, merged, meta) in changed {
+            let applied = (|| -> Result<(), BoxErr> {
+                state_format::write_and_cleanup(INDEX_STATE_PREFIX, &svc.path, &meta.to_state_bytes())?;
+                match merged {
+                    Some(merged) => svc.apply_mapping(merged, meta),
+                    None => {
+                        *svc.metadata.lock().unwrap() = meta;
+                        Ok(())
+                    }
+                }
+            })();
+            applied.map_err(|e| EsException::internal(format!("failed to apply the data stream update of [{}]: {e}", svc.name())))?;
+        }
+        self.remove_indices(targets)
     }
 
     /// MetadataDataStreamsService.deleteDataStreams: each data stream
@@ -2610,6 +2843,13 @@ impl IndicesService {
     /// (Index.hashCode: 31 * name + uuid), which decides which write index
     /// is reported and the order of the tombstones.
     fn deletion_targets(&self, gateway: &GatewayState, names: &[String]) -> Result<Vec<DeletionTarget>, EsException> {
+        self.deletion_targets_in(gateway, names, true)
+    }
+
+    /// deletion_targets, checking the data streams' write indices or not
+    /// (the indices a modify data stream request deletes have left their
+    /// data streams already).
+    fn deletion_targets_in(&self, gateway: &GatewayState, names: &[String], check_write: bool) -> Result<Vec<DeletionTarget>, EsException> {
         let mut targets: Vec<DeletionTarget> = Vec::new();
         for name in names {
             if targets.iter().any(|t| &t.0 == name) {
@@ -2630,7 +2870,7 @@ impl IndicesService {
             .collect();
         let targets: Vec<_> = hash_code_order(&hashes).into_iter().map(|i| targets[i].clone()).collect();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
-        for (name, _, _) in &targets {
+        for (name, _, _) in targets.iter().filter(|_| check_write) {
             for ds in &streams.streams {
                 let failure_write = ds.failure_indices.last() == Some(name);
                 if failure_write || ds.indices.last() == Some(name) {
@@ -2826,51 +3066,9 @@ impl IndicesService {
         }
         let mut changes = Vec::new();
         for svc in &services {
-            let meta = svc.metadata();
-            // MapperService.merge(MAPPING_UPDATE): the update parsed with
-            // the index's analyzers
-            let (incoming, build_failure) =
-                Mapping::parse_put_builders_into(body, &svc.mapping().analysis, Some(&svc.mapping()))
-                    .map_err(mapping_exception)?;
-            es_data::mapping::dynamic_template::warn_duplicate_dynamic_templates(body, &format!("index [{}]", meta.name));
-            let incoming = &incoming;
-            // IdFieldMapper.PARSER: a time_series index's _id is not configurable
-            if svc.mapping().time_series.is_some() && incoming.metadata.id_mode.is_some() {
-                return Err(mapping_exception(es_data::mapping::MappingError::parse(
-                    "Failed to parse mapping: _id is not configurable if index mode is time_series",
-                )));
+            if let Some((merged, meta)) = merge_mapping_update(svc, body, false)? {
+                changes.push((svc.as_ref(), merged, meta));
             }
-            // the update's _source mapper as built for the index
-            let index_mode = crate::settings::settings_index_mode(&|k| meta.setting(k).map(str::to_string));
-            crate::time_series::check_source_params(incoming.metadata.source.as_ref(), index_mode, svc.mapping().source.mode)?;
-            // the update's mappers as the index's settings build them
-            let mut update = incoming.clone();
-            update.take_index_settings(&svc.mapping());
-            update.apply_index_defaults();
-            let mut merged = match meta.mapping {
-                Some(_) => svc.mapping().merge_update(&update),
-                None => Mapping::first_update(&update),
-            }
-            .map_err(merge_exception)?;
-            // buildMapping: the merged builders build
-            if let Some(e) = build_failure {
-                return Err(mapping_exception(e));
-            }
-            merged.take_index_settings(&svc.mapping());
-            // the merged builders build with the index (the update parses
-            // with the index's metadata mappers: DateFieldMapper.Builder
-            // .build's data stream @timestamp rule sees the merged value)
-            merged.apply_index_defaults();
-            check_merged_mapping(&meta, &merged)?;
-            check_synthetic_mapping(&merged)?;
-            check_sort_mapping(&meta, &merged)?;
-            let source = mapping_source_bytes(&merged);
-            if meta.mapping.as_deref() == Some(source.as_slice()) {
-                continue;
-            }
-            let dimensions = dimensions_update(&meta, &mut merged)?;
-            let meta = mapping_updated(meta, source, &merged, dimensions);
-            changes.push((svc.as_ref(), merged, meta));
         }
         if changes.is_empty() {
             return Ok(false);
@@ -3707,6 +3905,125 @@ fn time_series_settings(
         routing_paths,
         tsid_dimensions,
     }))
+}
+
+/// MetadataDeleteIndexService.deleteIndices: each deleted index a data
+/// stream holds (never its write index, refused before) taken out of it
+/// (DataStream.removeBackingIndex or removeFailureStoreIndex, one
+/// generation each); the project's data stream custom after that, or None
+/// when no deleted index belongs to a data stream.
+fn data_streams_without_indices(
+    gateway: &GatewayState,
+    custom: Option<&es_codec::smile::SmileValue>,
+    names: &[String],
+) -> Result<Option<es_codec::smile::SmileValue>, EsException> {
+    let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
+    let mut custom = custom.cloned();
+    let mut changed = false;
+    for name in names {
+        for ds in &streams.streams {
+            let failure_store = ds.failure_indices.contains(name);
+            if !failure_store && !ds.indices.contains(name) {
+                continue;
+            }
+            let Some(stored) = custom.as_ref().and_then(|c| c.get(crate::data_streams::DATA_STREAM_CUSTOM)).and_then(|m| m.get(&ds.name))
+            else {
+                return Err(EsException::internal(format!("data stream [{}] is not in the project", ds.name)));
+            };
+            let updated = crate::data_streams::without_index(stored, name, failure_store);
+            custom = Some(crate::data_streams::with_data_stream(custom.as_ref(), &ds.name, updated));
+            changed = true;
+        }
+    }
+    Ok(if changed { custom } else { None })
+}
+
+/// MapperService.merge(MAPPING_UPDATE) of a mapping update into an
+/// index's mapping, as MetadataMappingService.PutMappingExecutor applies
+/// it: the merged mapping and the index metadata that records it (its
+/// mapping version incremented), None when the update leaves the mapping
+/// source as it was (unless `force`: the metadata records it all the same).
+fn merge_mapping_update(svc: &IndexService, body: &Value, force: bool) -> Result<Option<(Mapping, IndexMetadata)>, EsException> {
+    let meta = svc.metadata();
+    // MapperService.merge(MAPPING_UPDATE): the update parsed with
+    // the index's analyzers
+    let (incoming, build_failure) =
+        Mapping::parse_put_builders_into(body, &svc.mapping().analysis, Some(&svc.mapping()))
+            .map_err(mapping_exception)?;
+    es_data::mapping::dynamic_template::warn_duplicate_dynamic_templates(body, &format!("index [{}]", meta.name));
+    let incoming = &incoming;
+    // IdFieldMapper.PARSER: a time_series index's _id is not configurable
+    if svc.mapping().time_series.is_some() && incoming.metadata.id_mode.is_some() {
+        return Err(mapping_exception(es_data::mapping::MappingError::parse(
+            "Failed to parse mapping: _id is not configurable if index mode is time_series",
+        )));
+    }
+    // the update's _source mapper as built for the index
+    let index_mode = crate::settings::settings_index_mode(&|k| meta.setting(k).map(str::to_string));
+    crate::time_series::check_source_params(incoming.metadata.source.as_ref(), index_mode, svc.mapping().source.mode)?;
+    // the update's mappers as the index's settings build them
+    let mut update = incoming.clone();
+    update.take_index_settings(&svc.mapping());
+    update.apply_index_defaults();
+    let mut merged = match meta.mapping {
+        Some(_) => svc.mapping().merge_update(&update),
+        None => Mapping::first_update(&update),
+    }
+    .map_err(merge_exception)?;
+    // buildMapping: the merged builders build
+    if let Some(e) = build_failure {
+        return Err(mapping_exception(e));
+    }
+    merged.take_index_settings(&svc.mapping());
+    // the merged builders build with the index (the update parses
+    // with the index's metadata mappers: DateFieldMapper.Builder
+    // .build's data stream @timestamp rule sees the merged value)
+    merged.apply_index_defaults();
+    check_merged_mapping(&meta, &merged)?;
+    check_synthetic_mapping(&merged)?;
+    check_sort_mapping(&meta, &merged)?;
+    let source = mapping_source_bytes(&merged);
+    if !force && meta.mapping.as_deref() == Some(source.as_slice()) {
+        return Ok(None);
+    }
+    let dimensions = dimensions_update(&meta, &mut merged)?;
+    let meta = mapping_updated(meta, source, &merged, dimensions);
+    Ok(Some((merged, meta)))
+}
+
+/// TransportDataStreamsStatsAction.getMaxTimestamp: PointValues.getMaxPackedValue
+/// over the leaves decoded as a LongPoint, else
+/// DocValuesSkipper.globalMaxValue (Long.MAX_VALUE when a leaf holding the
+/// field has no skipper, Long.MIN_VALUE when none holds it) floored at 0.
+fn max_timestamp(reader: &core_codec_lucene::reader::IndexReader) -> Result<i64, BoxErr> {
+    const FIELD: &str = "@timestamp";
+    let mut max_packed: Option<Vec<u8>> = None;
+    for leaf in &reader.leaves {
+        if let Some((_, max)) = leaf.seg.point_bounds(FIELD)? {
+            if max_packed.as_ref().is_none_or(|m| max > *m) {
+                max_packed = Some(max);
+            }
+        }
+    }
+    if let Some(packed) = max_packed {
+        // LongPoint.decodeDimension: big-endian with the sign bit flipped
+        let bytes: [u8; 8] = packed.get(..8).and_then(|b| b.try_into().ok()).ok_or("a @timestamp point is not a long")?;
+        return Ok((u64::from_be_bytes(bytes) ^ (1 << 63)) as i64);
+    }
+    let mut max = i64::MIN;
+    for leaf in &reader.leaves {
+        if leaf.seg.field(FIELD).is_none() {
+            continue;
+        }
+        match leaf.seg.dv_skipper(FIELD)? {
+            Some(skipper) => max = max.max(skipper.max_value),
+            None => {
+                max = i64::MAX;
+                break;
+            }
+        }
+    }
+    Ok(max.max(0))
 }
 
 #[cfg(test)]
