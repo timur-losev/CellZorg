@@ -245,8 +245,9 @@ pub fn validate_mode_settings(mode: IndexMode, settings: &BTreeMap<String, Setti
         return Err(incompatible(key));
     }
     // index.slice.enabled is not a setting this node takes; index.dimensions
-    // is private (refused when given)
-    if paths.is_empty() {
+    // is private: only a data stream's backing index has it, and it is not
+    // named in the message
+    if paths.is_empty() && routing_paths(settings.get(crate::settings::INDEX_DIMENSIONS)).is_empty() {
         return Err(EsException::illegal_argument(format!(
             "{TSDB_MODE} requires a non-empty [{}]",
             crate::settings::INDEX_ROUTING_PATH

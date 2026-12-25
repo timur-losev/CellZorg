@@ -484,6 +484,8 @@ pub fn validate(name: &str, template: &Template, index_patterns: &[String]) -> R
     // indexScopedSettings.validate(settings, true): its failure and the
     // failures it suppressed
     errors.extend(settings_validation_errors(settings)?);
+    // getIndexSettingsValidationErrors(settings, systemProvided, true)
+    errors.extend(crate::settings::private_setting_errors(settings.keys()));
     if index_patterns.iter().any(|p| p == "*") && settings.contains_key(INDEX_HIDDEN) {
         errors.push(format!("global templates may not specify the setting {INDEX_HIDDEN}"));
     }

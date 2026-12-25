@@ -424,6 +424,26 @@ pub const INDEX_MODE: &str = "index.mode";
 /// IndexMetadata.INDEX_ROUTING_PATH (final, a string list)
 pub const INDEX_ROUTING_PATH: &str = "index.routing_path";
 
+/// IndexMetadata.INDEX_DIMENSIONS (dynamic, private, a string list): the
+/// dimension paths a time_series data stream's backing index builds its
+/// tsid from while routing; only Elasticsearch sets it
+/// (TimeSeriesIndexSettingsProvider).
+pub const INDEX_DIMENSIONS: &str = "index.dimensions";
+
+/// IndexMetadata.INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED (final, boolean,
+/// true by default)
+pub const INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED: &str = "index.dimensions_tsid_strategy_enabled";
+
+/// MetadataCreateIndexService.validatePrivateSettingsNotExplicitlySet over
+/// the private index settings this node knows: the errors for those a
+/// request or template gives.
+pub fn private_setting_errors<'a>(keys: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    keys.into_iter()
+        .filter(|k| k.as_str() == INDEX_DIMENSIONS)
+        .map(|k| format!("private index setting [{k}] can not be set explicitly"))
+        .collect()
+}
+
 /// IndexSettings: the int settings that bound what a search request may
 /// ask of an index (dynamic), as (key, default, minimum). The rescore
 /// window falls back to the result window.
@@ -1368,7 +1388,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 78] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 80] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1391,6 +1411,8 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 78] = [
     INDEX_ROUTING_REBALANCE_ENABLE,
     INDEX_MODE,
     INDEX_ROUTING_PATH,
+    INDEX_DIMENSIONS,
+    INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED,
     SEARCH_LIMIT_SETTINGS[0].0,
     SEARCH_LIMIT_SETTINGS[1].0,
     SEARCH_LIMIT_SETTINGS[2].0,
@@ -1660,6 +1682,8 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
             || key == INDEX_ROUTING_REBALANCE_ENABLE
             || key == INDEX_MODE
             || key == INDEX_ROUTING_PATH
+            || key == INDEX_DIMENSIONS
+            || key == INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED
             || is_search_limit(key)
             || CODEC_FORMAT_SETTINGS.contains(&key.as_str())
             || key == INDEX_CODEC
@@ -1835,7 +1859,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     out.mode = Some(text);
                 }
                 // Setting.stringListSetting: no parse failure
-                INDEX_ROUTING_PATH => out.mode_settings.push((key.clone(), raw.clone())),
+                INDEX_ROUTING_PATH | INDEX_DIMENSIONS => out.mode_settings.push((key.clone(), raw.clone())),
+                INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED => {
+                    parse_bool_setting(&raw.as_text().expect("not null"))?;
+                    out.mode_settings.push((key.clone(), raw.clone()));
+                }
                 k if k == crate::time_series::INDEX_TIME_SERIES_START_TIME => {
                     crate::time_series::parse_date_setting(k, &raw.as_text().expect("not null"))?;
                     out.mode_settings.push((key.clone(), raw.clone()));

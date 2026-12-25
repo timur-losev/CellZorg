@@ -9,6 +9,8 @@
 //   server/src/main/java/org/elasticsearch/cluster/routing/RoutingHashBuilder.java
 //     (extractObject, extractArray, extractItem)
 //   server/src/main/java/org/elasticsearch/common/xcontent/XContentParserUtils.java (expectValueToken)
+//   server/src/main/java/org/elasticsearch/cluster/routing/IndexRouting.java
+//     (ForIndexDimensions.hashSource, buildTsid: its failures)
 //
 // How the coordinating node routes a document into a time_series index.
 // The source is read through an include filter of the index's routing paths,
@@ -60,6 +62,35 @@ pub fn routing_hash(source: &[u8], routing_paths: &[String]) -> Result<i32, EsEx
         }
     }
     builder.build_hash().ok_or_else(no_routing_fields)
+}
+
+/// ForIndexDimensions.hashSource: the routing hash of the tsid a JSON
+/// source's dimensions build (es_data::tsid), its failures as
+/// Elasticsearch words them.
+pub fn tsid_routing_hash(source: &[u8], dimensions: &[String], index_version: i32) -> Result<i32, EsException> {
+    use es_data::tsid::TsidError;
+    let no_dimension_fields = || EsException::illegal_argument("Error extracting tsid: source didn't contain any dimension fields");
+    let root = match parse(source) {
+        Ok(root) => root,
+        // the parser has no first token
+        Err(_) if source.iter().all(u8::is_ascii_whitespace) => return Err(no_dimension_fields()),
+        Err(e) => return Err(crate::admin::body_parse_error(e)),
+    };
+    match es_data::tsid::build_tsid(&root, dimensions, index_version) {
+        Ok(tsid) => Ok(es_data::tsid::routing_hash(&tsid)),
+        Err(TsidError::NoDimensionFields) => Err(no_dimension_fields()),
+        // TsidBuilder.throwIfNoDimensions, outside the parse's catch
+        Err(TsidError::Empty) => Err(EsException::illegal_argument("Dimensions are empty")),
+        Err(TsidError::NotAValue { token, line, column }) => {
+            let message = TsidError::parsing_message(token);
+            Err(EsException::illegal_argument(format!("Error extracting tsid: {message}"))
+                .with_cause(EsException::parsing(line, column, message)))
+        }
+        Err(TsidError::Filter(e)) => Err(e.into()),
+        Err(TsidError::NotAnObject) => Err(EsException::not_supported(
+            "routing a time_series document whose source is not a JSON object is not supported yet",
+        )),
+    }
 }
 
 fn sub_path(path: Option<&str>, name: &str) -> String {
@@ -188,6 +219,21 @@ mod tests {
         // dotted field names match as paths
         let dotted = br#"{"k8s.pod.uid": "abc", "metricset": "pod", "@timestamp": 1}"#;
         assert_eq!(routing_hash(dotted, &p).unwrap(), expected);
+    }
+
+    #[test]
+    fn tsid_failures_as_elasticsearch_words_them() {
+        // a 9.6.0 node's time_series data stream (index.dimensions)
+        let dims = paths(&["attrs.*", "b", "n", "host"]);
+        let e = |src: &str| tsid_routing_hash(src.as_bytes(), &dims, 9_127_000).unwrap_err();
+        let none = e(r#"{"@timestamp":"2026-12-25T15:45:04.000Z","other":1}"#);
+        assert_eq!((none.error_type.as_str(), none.reason.as_str()), ("illegal_argument_exception", "Error extracting tsid: source didn't contain any dimension fields"));
+        assert_eq!(e(r#"{"@timestamp":"2026-12-25T15:45:04.000Z","host":null}"#).reason, "Dimensions are empty");
+        let arr = e(r#"{"@timestamp":"2026-12-25T15:45:04.000Z","host":[{"a":1}]}"#);
+        assert_eq!(arr.reason, "Error extracting tsid: Failed to parse object: expecting value token but found [START_OBJECT]");
+        let cause = arr.caused_by.unwrap();
+        assert_eq!((cause.error_type.as_str(), cause.parse_location), ("parsing_exception", Some((1, 50))));
+        assert!(tsid_routing_hash(br#"{"host":"h1"}"#, &dims, 9_127_000).is_ok());
     }
 
     #[test]

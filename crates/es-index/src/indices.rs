@@ -258,20 +258,45 @@ fn already_exists(name: &str, uuid: &str) -> EsException {
 /// MetadataMappingService.applyRequest's IndexMetadata.Builder for a
 /// changed mapping: a new mapping version recorded with the version that
 /// wrote it, index.retains_unmapped_fields once the mapping can keep
-/// unmapped fields (never cleared), and the implicit metadata version bump.
-fn mapping_updated(mut meta: IndexMetadata, source: Vec<u8>, merged: &Mapping) -> IndexMetadata {
+/// unmapped fields (never cleared), the settings the index setting
+/// providers give on a mapping update (`dimensions`: a new
+/// index.dimensions), one settings version bump for both, and the
+/// implicit metadata version bump.
+fn mapping_updated(mut meta: IndexMetadata, source: Vec<u8>, merged: &Mapping, dimensions: Option<Vec<String>>) -> IndexMetadata {
     meta.mapping = Some(source);
     meta.mapping_version += 1;
     meta.mappings_updated_version = INDEX_VERSION_CURRENT;
+    let mut updated_settings = false;
     if tracks_unmapped_field_retention(&meta)
         && meta.setting(RETAINS_UNMAPPED_FIELDS) != Some("true")
         && merged.can_retain_unmapped_fields()
     {
         meta.settings.insert(RETAINS_UNMAPPED_FIELDS.to_string(), SettingValue::Str("true".into()));
+        updated_settings = true;
+    }
+    if let Some(dimensions) = dimensions {
+        meta.settings.insert(crate::settings::INDEX_DIMENSIONS.to_string(), SettingValue::List(dimensions));
+        updated_settings = true;
+    }
+    if updated_settings {
         meta.settings_version += 1;
     }
     meta.version += 1;
     meta
+}
+
+/// TimeSeriesIndexSettingsProvider.onUpdateMappings over an index's
+/// metadata and its merged mapping: the new index.dimensions, if it
+/// changes, also set on the merged mapping's time_series settings.
+fn dimensions_update(meta: &IndexMetadata, merged: &mut Mapping) -> Result<Option<Vec<String>>, EsException> {
+    let Some((dimensions, version)) = meta_tsid_dimensions(meta) else {
+        return Ok(None);
+    };
+    let updated = crate::time_series_provider::on_update_mappings(&dimensions, merged)?;
+    if let (Some(new), Some(ts)) = (&updated, merged.time_series.as_mut()) {
+        ts.tsid_dimensions = Some((new.clone(), version));
+    }
+    Ok(updated)
 }
 
 /// A refused mapping update as MapperService reports it: the merge's own
@@ -694,6 +719,13 @@ impl IndexService {
         meta_routing_paths(&self.metadata.lock().unwrap())
     }
 
+    /// IndexRouting.ForIndexDimensions: the dimension paths a document's
+    /// tsid is built from while it is routed, and the index version that
+    /// lays the tsid out; None when the index routes by its routing path.
+    pub fn tsid_dimensions(&self) -> Option<(Vec<String>, i32)> {
+        meta_tsid_dimensions(&self.metadata.lock().unwrap())
+    }
+
     /// IndexRouting.IdAndRoutingIndexRouting.shouldUseTimeBasedId: the
     /// documents of a logsdb, logsdb_columnar or columnar index created on
     /// or after TIME_BASED_K_ORDERED_DOC_ID (or between its backport and
@@ -851,7 +883,8 @@ impl IndexService {
                 shard.set_search_idle_after(idle_after);
             }
         }
-        let bounds = time_series_settings(&metadata.name, &get, meta_routing_paths(&metadata)).map_err(|e| e.reason)?;
+        let bounds = time_series_settings(&metadata.name, &get, meta_routing_paths(&metadata), meta_tsid_dimensions(&metadata))
+            .map_err(|e| e.reason)?;
         let limits = crate::settings::field_limits(&get).map_err(|e| e.reason)?;
         let strings = crate::settings::dynamic_strings(&get).map_err(|e| e.reason)?;
         let current = self.mapping();
@@ -1980,6 +2013,12 @@ impl IndicesService {
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         self.check_new_index_name(&req.name, &streams)?;
         let request_settings = crate::settings::normalize_index_prefix(req.settings.clone());
+        // validateIndexSettings: a private setting the request gives (an
+        // IndexCreationException, a wrapper: its validation failure answers)
+        let private = crate::settings::private_setting_errors(request_settings.keys());
+        if !private.is_empty() {
+            return Err(EsException::validation_base(&private));
+        }
         let mut settings = validate_create_settings(&request_settings)?;
         // findV2Template, else findV1Templates
         // applyCreateIndexRequestForSystemIndex: a descriptor that does not
@@ -2155,7 +2194,13 @@ impl IndicesService {
         let routing_paths = crate::time_series::routing_paths(
             settings.mode_settings.iter().find(|(n, _)| n == crate::settings::INDEX_ROUTING_PATH).map(|(_, raw)| raw),
         );
-        mapping.time_series = time_series_settings(&req.name, &given_setting, routing_paths)?;
+        // a new index is of the current version: index.dimensions selects
+        // the tsid built while routing
+        let dimensions = crate::time_series::routing_paths(
+            settings.mode_settings.iter().find(|(n, _)| n == crate::settings::INDEX_DIMENSIONS).map(|(_, raw)| raw),
+        );
+        let tsid_dimensions = (!dimensions.is_empty()).then_some((dimensions, INDEX_VERSION_CURRENT));
+        mapping.time_series = time_series_settings(&req.name, &given_setting, routing_paths, tsid_dimensions)?;
         // IdFieldMapper.PARSER: a time_series index's _id is not configurable
         if mapping.time_series.is_some() && mapping.metadata.id_mode.is_some() {
             return Err(mapping_exception(es_data::mapping::MappingError::parse(
@@ -2668,7 +2713,7 @@ impl IndicesService {
             Some(current) if std::ptr::eq(current.as_ref(), svc) => {}
             _ => return Err(EsException::index_not_found(svc.name())),
         }
-        let merged = svc.mapping().merge_dynamic(update).map_err(merge_exception)?;
+        let mut merged = svc.mapping().merge_dynamic(update).map_err(merge_exception)?;
         check_merged_mapping(&svc.metadata(), &merged)?;
         check_synthetic_mapping(&merged)?;
         check_sort_mapping(&svc.metadata(), &merged)?;
@@ -2677,7 +2722,8 @@ impl IndicesService {
         if meta.mapping.as_deref() == Some(source.as_slice()) {
             return Ok(());
         }
-        let meta = mapping_updated(meta, source, &merged);
+        let dimensions = dimensions_update(&meta, &mut merged)?;
+        let meta = mapping_updated(meta, source, &merged, dimensions);
         self.publish_mapping_updates(&mut gateway, vec![(svc, merged, meta)])
     }
 
@@ -2742,7 +2788,8 @@ impl IndicesService {
             if meta.mapping.as_deref() == Some(source.as_slice()) {
                 continue;
             }
-            let meta = mapping_updated(meta, source, &merged);
+            let dimensions = dimensions_update(&meta, &mut merged)?;
+            let meta = mapping_updated(meta, source, &merged, dimensions);
             changes.push((svc.as_ref(), merged, meta));
         }
         if changes.is_empty() {
@@ -3326,6 +3373,22 @@ pub(crate) fn check_partitioned_mapping(index: &str, partition: i32, mapping: &M
 }
 
 /// IndexMetadata.getRoutingPaths: index.routing_path as a list.
+/// IndexRouting.create: a time_series index with index.dimensions created
+/// on or after TSID_CREATED_DURING_ROUTING builds its tsid while routing
+/// (ForIndexDimensions): the dimensions and the index version.
+pub(crate) fn meta_tsid_dimensions(meta: &IndexMetadata) -> Option<(Vec<String>, i32)> {
+    if !meta.setting(crate::settings::INDEX_MODE).is_some_and(|m| m.eq_ignore_ascii_case("time_series")) {
+        return None;
+    }
+    let dimensions = match meta.settings.get(crate::settings::INDEX_DIMENSIONS) {
+        Some(SettingValue::List(l)) => l.clone(),
+        Some(SettingValue::Str(s)) => crate::time_series::routing_paths(Some(&SettingRaw::Str(s.clone()))),
+        None => Vec::new(),
+    };
+    let created: i32 = meta.setting("index.version.created").and_then(|v| v.parse().ok()).unwrap_or(0);
+    (!dimensions.is_empty() && created >= es_data::tsid::TSID_CREATED_DURING_ROUTING).then_some((dimensions, created))
+}
+
 pub(crate) fn meta_routing_paths(meta: &IndexMetadata) -> Vec<String> {
     match meta.settings.get(crate::settings::INDEX_ROUTING_PATH) {
         Some(SettingValue::List(l)) => l.clone(),
@@ -3517,8 +3580,9 @@ pub(crate) fn build_mapping(meta: &IndexMetadata) -> Result<Mapping, (EsExceptio
         .map_err(|e| (e, "settings"))?;
     mapping.seq_no_disabled = crate::settings::sequence_numbers_disabled(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| (e, "settings"))?;
-    mapping.time_series = time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string), meta_routing_paths(meta))
-        .map_err(|e| (e, "settings"))?;
+    mapping.time_series =
+        time_series_settings(&meta.name, &|k| meta.setting(k).map(str::to_string), meta_routing_paths(meta), meta_tsid_dimensions(meta))
+            .map_err(|e| (e, "settings"))?;
     mapping.field_limits = crate::settings::field_limits(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| (e, "settings"))?;
     mapping.dynamic_strings = crate::settings::dynamic_strings(&|k| meta.setting(k).map(str::to_string))
@@ -3534,11 +3598,13 @@ pub(crate) fn build_mapping(meta: &IndexMetadata) -> Result<Mapping, (EsExceptio
 
 /// The time_series settings documents of the index `name` are parsed with
 /// (TimestampBounds, IndexSettings.useTimeSeriesSyntheticId, the routing
-/// paths); None outside that mode.
+/// paths, the dimensions of a tsid built while routing); None outside that
+/// mode.
 fn time_series_settings(
     name: &str,
     get: &dyn Fn(&str) -> Option<String>,
     routing_paths: Vec<String>,
+    tsid_dimensions: Option<(Vec<String>, i32)>,
 ) -> Result<Option<TimeSeriesSettings>, EsException> {
     if crate::settings::settings_index_mode(get) != crate::settings::IndexMode::TimeSeries {
         return Ok(None);
@@ -3549,6 +3615,7 @@ fn time_series_settings(
         end_ms: crate::time_series::date_setting(crate::time_series::INDEX_TIME_SERIES_END_TIME, get)?,
         synthetic_id: crate::settings::synthetic_id(get)?.is_some(),
         routing_paths,
+        tsid_dimensions,
     }))
 }
 

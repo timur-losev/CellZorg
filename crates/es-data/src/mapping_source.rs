@@ -867,6 +867,7 @@ mod tests {
             end_ms: 1,
             synthetic_id: false,
             routing_paths: Vec::new(),
+            tsid_dimensions: None,
         });
         m.mode.text_norms_off = true;
         m.apply_index_defaults();

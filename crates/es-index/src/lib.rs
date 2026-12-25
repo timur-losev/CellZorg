@@ -58,6 +58,7 @@ pub mod stats;
 pub mod templates;
 pub mod store_metadata;
 pub mod time_series;
+pub mod time_series_provider;
 pub mod translog;
 pub mod translog_settings;
 pub mod uuids;

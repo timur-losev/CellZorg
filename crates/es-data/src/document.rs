@@ -1239,7 +1239,14 @@ pub fn parse_request_document(
     let mut ctx = Ctx {
         id,
         mapping,
-        routing_fields: mapping.time_series.as_ref().map(|_| crate::time_series::RoutingPathFields::default()),
+        // IndexMode.TIME_SERIES.buildRoutingFields: RoutingPathFields for an
+        // index routed by its routing path, Noop for one that builds its
+        // tsid from its dimensions while routing
+        routing_fields: mapping
+            .time_series
+            .as_ref()
+            .filter(|ts| ts.tsid_dimensions.is_none())
+            .map(|_| crate::time_series::RoutingPathFields::default()),
         timestamp: None,
         templates: mapping.dynamic_templates.as_deref().unwrap_or(&[]),
         request,
@@ -1412,7 +1419,7 @@ pub fn parse_request_document(
         doc.push(seq_no_field(seq.seq_no, dv_only));
     }
     let (doc_id, description) = match time_series {
-        Some(ts) => time_series_post_parse(&mut ctx, ts, id, routing, &mut nested, &root.end_location())?,
+        Some(ts) => time_series_post_parse(&mut ctx, ts, id, routing, &mut nested, &root)?,
         None => {
             let id = id.expect("checked in preParse");
             (id.to_string(), format!("[{id}]"))
@@ -1650,9 +1657,10 @@ fn time_series_post_parse(
     given_id: Option<&str>,
     routing: Option<&str>,
     nested: &mut [Vec<DocField>],
-    location: &str,
+    root: &json::Node,
 ) -> Result<(String, String), DocError> {
     use crate::time_series as t;
+    let location = &root.end_location();
     let fail = |reason: String| failed_to_parse(location, DocError::iae(reason));
     let missing_hash =
         || fail(format!("_ts_routing_hash was null but must be set because index [{}] is in time_series mode", ts.index));
@@ -1673,7 +1681,14 @@ fn time_series_post_parse(
     hash_field.doc_value = Some(DocValue::Sorted(routing_hash_uid.clone()));
     ctx.fields.push(hash_field);
 
-    let tsid = ctx.routing_fields.take().unwrap_or_default().build_hash();
+    // the tsid the coordinating node built while routing, built again from
+    // the source here (as RootDocumentParserContext does when it replays a
+    // translog operation: the same bytes); else the dimension values the
+    // fields gathered
+    let tsid = match &ts.tsid_dimensions {
+        Some((dimensions, version)) => crate::tsid::build_tsid(root, dimensions, *version).map_err(|e| fail(tsid_failure(e)))?,
+        None => ctx.routing_fields.take().unwrap_or_default().build_hash(),
+    };
     let skippers = ctx.mapping.doc_values_skipper;
     let mut tsid_field = DocField::new(TSID_FIELD);
     tsid_field.doc_value = Some(DocValue::Sorted(tsid.clone()));
@@ -1724,6 +1739,19 @@ fn time_series_post_parse(
     }
     let description = format!("[{id}][{}@{}]", t::tsid_description(&tsid), format_default_millis(timestamp));
     Ok((id, description))
+}
+
+/// The message of a failure to build a tsid from the source (the
+/// coordinating node fails such documents before they get here).
+fn tsid_failure(e: crate::tsid::TsidError) -> String {
+    use crate::tsid::TsidError;
+    match e {
+        TsidError::NoDimensionFields => "Error extracting tsid: source didn't contain any dimension fields".into(),
+        TsidError::Empty => "Dimensions are empty".into(),
+        TsidError::NotAValue { token, .. } => format!("Error extracting tsid: {}", TsidError::parsing_message(token)),
+        TsidError::Filter(e) => format!("Error extracting tsid: {e:?}"),
+        TsidError::NotAnObject => "Error extracting tsid: source didn't contain any dimension fields".into(),
+    }
 }
 
 /// CustomBinaryDocValuesField.binaryValue for the binary doc values one
@@ -6392,6 +6420,7 @@ mod tests {
             end_ms: 1_619_654_400_000,
             synthetic_id,
             routing_paths: vec!["metricset".into(), "k8s.pod.uid".into(), "k8s.pod.n".into()],
+            tsid_dimensions: None,
         });
         m.doc_values_skipper = skippers;
         m.apply_index_defaults();
@@ -6654,6 +6683,40 @@ mod tests {
     fn ts_routing() -> String {
         let hash = crate::time_series::synthetic_uid_routing_hash(&es_codec::uid::encode_id(TS_ID)).unwrap();
         crate::time_series::encode_routing_hash(hash)
+    }
+
+    #[test]
+    fn documents_of_a_data_stream_backing_index_get_the_id_elasticsearch_derives() {
+        // a 9.6.0 node's backing index of a time_series data stream: its
+        // tsid built from index.dimensions while routing
+        let mut m = mapping(json!({
+            "_data_stream_timestamp": {"enabled": true},
+            "properties": {
+                "@timestamp": {"type": "date"},
+                "host": {"type": "keyword", "time_series_dimension": true},
+                "n": {"type": "long", "time_series_dimension": true},
+                "b": {"type": "boolean", "time_series_dimension": true},
+                "v": {"type": "double", "time_series_metric": "gauge"}
+            }
+        }));
+        let dimensions: Vec<String> = ["attrs.*", "b", "n", "host"].iter().map(|s| s.to_string()).collect();
+        m.time_series = Some(crate::mapping::TimeSeriesSettings {
+            index: ".ds-zz-tsdb-a-2026.12.25-000001".into(),
+            start_ms: 0,
+            end_ms: i64::MAX,
+            synthetic_id: true,
+            routing_paths: Vec::new(),
+            tsid_dimensions: Some((dimensions.clone(), 9_127_000)),
+        });
+        m.apply_index_defaults();
+        // (the index's attrs pass-through object of dimensions is left out:
+        // this document has none)
+        let src = br#"{"@timestamp":"2026-12-25T15:44:06.000Z","host":"h2","labels.__name__":"zz"}"#;
+        let root = crate::json::parse(src).unwrap();
+        let tsid = crate::tsid::build_tsid(&root, &dimensions, 9_127_000).unwrap();
+        let routing = crate::time_series::encode_routing_hash(crate::tsid::routing_hash(&tsid));
+        let parsed = parse_routed_document(&m, None, Some(&routing), src, &SEQ).unwrap();
+        assert_eq!(parsed.id, "rlXfHXStdZ-oTeulvYpv6n___l1SIFaPT9RVAQ");
     }
 
     #[test]

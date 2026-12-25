@@ -131,6 +131,10 @@ fn kind(key: &str) -> Option<Kind> {
             Some(Kind::Private { is_final: false })
         }
         RETAINS_UNMAPPED_FIELDS => Some(Kind::Private { is_final: true }),
+        // IndexMetadata.INDEX_DIMENSIONS: Dynamic, PrivateIndex;
+        // INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED: Final
+        crate::settings::INDEX_DIMENSIONS => Some(Kind::Private { is_final: false }),
+        crate::settings::INDEX_DIMENSIONS_TSID_STRATEGY_ENABLED => Some(Kind::Final),
         _ => None,
     }
 }

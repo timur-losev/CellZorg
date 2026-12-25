@@ -1275,6 +1275,10 @@ pub struct TimeSeriesSettings {
     pub synthetic_id: bool,
     /// IndexMetadata.getRoutingPaths: index.routing_path
     pub routing_paths: Vec<String>,
+    /// IndexRouting.ForIndexDimensions: index.dimensions and the index
+    /// version, when the tsid is built from those dimensions of the source
+    /// (else the dimension fields gather it while the document is mapped)
+    pub tsid_dimensions: Option<(Vec<String>, i32)>,
 }
 
 /// The parameters a mapping gives the configurable metadata field mappers
@@ -3086,6 +3090,22 @@ impl Mapping {
         let mut out = Vec::new();
         walk(&self.root, &mut out);
         out
+    }
+
+    /// The number of field aliases (MappingLookup keeps them with the field
+    /// mappers, by full path).
+    pub fn field_alias_count(&self) -> usize {
+        fn walk(o: &ObjectMapping) -> usize {
+            o.properties
+                .values()
+                .map(|m| match m {
+                    Mapper::Alias(_) => 1,
+                    Mapper::Object(c) => walk(c),
+                    Mapper::Leaf(_) => 0,
+                })
+                .sum()
+        }
+        walk(&self.root)
     }
 
     /// Every object mapper's full path, nested ones included

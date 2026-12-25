@@ -185,6 +185,17 @@ fn add_entries(list: &mut Vec<String>, prop: &str, value: &Value) -> Result<(), 
 }
 
 impl DynamicTemplate {
+    /// DynamicTemplate.isTimeSeriesDimension: the mapping's
+    /// time_series_dimension is the boolean true
+    pub fn is_time_series_dimension(&self) -> bool {
+        matches!(self.mapping.get("time_series_dimension"), Some(Value::Bool(true)))
+    }
+
+    /// DynamicTemplate.pathMatch
+    pub fn path_match(&self) -> &[String] {
+        &self.path_match
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }

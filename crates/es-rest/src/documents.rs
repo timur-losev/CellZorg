@@ -1039,7 +1039,11 @@ fn write_items(
                 if item.delete {
                     return svc.id_shard(item.id.as_deref().unwrap_or_default(), None).map(|s| Some((s, None)));
                 }
-                let hash = crate::ts_routing::routing_hash(&item.source, &svc.routing_paths())?;
+                let hash = match svc.tsid_dimensions() {
+                    // ForIndexDimensions: the hash of the tsid
+                    Some((dimensions, version)) => crate::ts_routing::tsid_routing_hash(&item.source, &dimensions, version)?,
+                    None => crate::ts_routing::routing_hash(&item.source, &svc.routing_paths())?,
+                };
                 Ok(Some((svc.hash_shard(hash), Some(es_data::time_series::encode_routing_hash(hash)))))
             }),
         };
