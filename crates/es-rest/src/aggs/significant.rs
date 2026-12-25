@@ -27,10 +27,13 @@
 //   search/aggregations/AggregationErrors.java (reduceTypeMismatch)
 //   common/util/AbstractPagedHashMap.java, ObjectObjectPagedHashMap.java,
 //     ObjectArrayPriorityQueue.java (the reduce's bucket map and queue)
+//   search/aggregations/bucket/terms/SignificantTextAggregationBuilder.java,
+//     SignificantTextAggregatorFactory.java (significant_text: its parser,
+//     the analyzed field, the source fields, the collector source)
 // and libs/x-content/src/main/java/org/elasticsearch/xcontent/ObjectParser.java
 // (an unknown field read as a named significance heuristic)
 //
-// The `significant_terms` aggregation: the terms of a bucket's documents
+// The `significant_terms` and `significant_text` aggregations: the terms of a bucket's documents
 // (the subset) scored against their frequency in the shard's documents (the
 // superset, or those of a background filter). Equal scores leave the
 // shard's queue and the reduce's in an order that depends on the order
@@ -62,7 +65,8 @@ use super::{
     numeric_keys, parsing, reduce_aggs, string, unsupported, value_type, AggKind, AggSpec, DocCounts, Format, KeyFormat,
     Resolved, ShardAgg, Source,
 };
-use crate::dsl::{DslError, FieldTypes};
+use super::dedup;
+use crate::dsl::{DslError, FieldKind, FieldTypes};
 use crate::json::java_double;
 
 pub(super) const NAME: &str = "significant_terms";
@@ -93,6 +97,34 @@ const FIELDS: [&str; 14] = [
     "include",
     "exclude",
 ];
+
+pub(super) const TEXT_NAME: &str = "significant_text";
+
+/// SignificantTextAggregationBuilder.PARSER's fields, in declaration order
+const TEXT_FIELDS: [&str; 10] = [
+    "shard_size",
+    "min_doc_count",
+    "shard_min_doc_count",
+    "size",
+    "field",
+    "source_fields",
+    "filter_duplicate_text",
+    "background_filter",
+    "include",
+    "exclude",
+];
+
+/// SignificantTextAggregationBuilder as parsed: significant_terms' options
+/// it shares (no missing value, value type, format or execution hint),
+/// the source fields (None: the field's own) and filter_duplicate_text
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextSpec {
+    pub sig: SigSpec,
+    pub source_fields: Option<Vec<String>>,
+    pub filter_duplicate_text: bool,
+    /// no `field` was given (the builder's null field name)
+    pub field_missing: bool,
+}
 
 /// A SignificanceHeuristic as parsed
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -167,62 +199,10 @@ pub(super) fn parse(name: &str, b: &Map<String, Value>) -> Result<(AggKind, Stri
                 string_value(NAME, k, v)?;
             }
             "script" => return Err(unsupported(format!("[{NAME}] option [script] is not supported yet"))),
-            "shard_size" => {
-                let n = int_value(NAME, k, v)?;
-                if n <= 0 {
-                    return Err(setter_failure(NAME, k, format!("[shardSize] must be greater than  0. Found [{n}] in [{name}]")));
-                }
-                spec.shard_size = n;
-            }
-            "min_doc_count" | "shard_min_doc_count" => {
-                let n = long_value(NAME, k, v)?;
-                if n < 0 {
-                    let setter = if k == "min_doc_count" { "minDocCount" } else { "shardMinDocCount" };
-                    return Err(setter_failure(
-                        NAME,
-                        k,
-                        format!("[{setter}] must be greater than or equal to 0. Found [{n}] in [{name}]"),
-                    ));
-                }
-                if k == "min_doc_count" {
-                    spec.min_doc_count = n;
-                } else {
-                    spec.shard_min_doc_count = n;
-                }
-            }
-            "size" => {
-                let n = int_value(NAME, k, v)?;
-                if n <= 0 {
-                    return Err(setter_failure(NAME, k, format!("[size] must be greater than 0. Found [{n}] in [{name}]")));
-                }
-                spec.size = n;
-            }
             "execution_hint" => spec.execution_hint = Some(string_value(NAME, k, v)?.to_string()),
-            // declareObject: parseTopLevelQuery, translated with the
-            // filter aggregations' queries
-            "background_filter" => {
-                if !v.is_object() {
-                    return Err(type_failure(NAME, k, v));
-                }
-                spec.background_filter = Some(Box::new(v.clone()));
-            }
-            "include" => spec.include_exclude = Some(include_exclude::set_include(spec.include_exclude.take(), v)?),
-            "exclude" => spec.include_exclude = Some(include_exclude::set_exclude(spec.include_exclude.take(), v)?),
-            h if HEURISTICS.contains(&h) => {
-                // the token after the value, where a heuristic's parser
-                // looks for its object when the value is not one
-                let next = if i + 1 < keys.len() { "FIELD_NAME" } else { "END_OBJECT" };
-                spec.heuristic = parse_heuristic(h, v, next)?;
-            }
             _ => {
-                let mut candidates: Vec<&str> = FIELDS.to_vec();
-                candidates.extend(HEURISTICS);
-                return Err(DslError {
-                    kind: "x_content_parse_exception",
-                    reason: crate::aliases::unknown_field(NAME, k, &candidates),
-                    caused_by: vec![("named_object_not_found_exception", format!("unknown field [{k}]"))],
-                    ..parsing("")
-                });
+                let next = if i + 1 < keys.len() { "FIELD_NAME" } else { "END_OBJECT" };
+                parse_shared(NAME, &FIELDS, name, &mut spec, k, v, next)?;
             }
         }
     }
@@ -231,6 +211,115 @@ pub(super) fn parse(name: &str, b: &Map<String, Value>) -> Result<(AggKind, Stri
         ..parsing("Required one of fields [field, script], but none were specified.")
     })?;
     Ok((AggKind::SignificantTerms(Box::new(spec)), field))
+}
+
+/// SignificantTextAggregationBuilder.parse: ObjectParser over the body in
+/// its order, as significant_terms' (its own fields: the analyzed field,
+/// the source fields to read, filter_duplicate_text).
+pub(super) fn parse_text(name: &str, b: &Map<String, Value>) -> Result<(AggKind, String), DslError> {
+    let mut spec = TextSpec { sig: default_spec(), source_fields: None, filter_duplicate_text: false, field_missing: false };
+    let mut field = None;
+    let keys: Vec<&String> = b.keys().collect();
+    for (i, (k, v)) in b.iter().enumerate() {
+        match k.as_str() {
+            "field" => field = Some(string_value(TEXT_NAME, k, v)?.to_string()),
+            "source_fields" => spec.source_fields = Some(string_array(TEXT_NAME, k, v)?),
+            "filter_duplicate_text" => spec.filter_duplicate_text = bool_value(TEXT_NAME, k, v)?,
+            _ => {
+                let next = if i + 1 < keys.len() { "FIELD_NAME" } else { "END_OBJECT" };
+                parse_shared(TEXT_NAME, &TEXT_FIELDS, name, &mut spec.sig, k, v, next)?;
+            }
+        }
+    }
+    // (the factory looks a null field name up)
+    spec.field_missing = field.is_none();
+    Ok((AggKind::SignificantText(Box::new(spec)), field.unwrap_or_default()))
+}
+
+/// declareStringArray: a string, or an array of values' text
+fn string_array(ty: &str, field: &str, v: &Value) -> Result<Vec<String>, DslError> {
+    let text = |v: &Value| match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Number(n) => Ok(n.to_string()),
+        Value::Bool(b) => Ok(b.to_string()),
+        other => Err(unsupported(format!("[{ty}] a [{field}] element that is not a string, number or boolean ({other}) is not supported yet"))),
+    };
+    match v {
+        Value::String(s) => Ok(vec![s.clone()]),
+        Value::Array(items) => items.iter().map(text).collect(),
+        other => Err(type_failure(ty, field, other)),
+    }
+}
+
+/// The options significant_terms and significant_text share, by
+/// `ty`'s parser (whose own fields are `fields`): the bucket count
+/// thresholds, the background filter, include and exclude, and a
+/// significance heuristic by name; any other field is unknown. `next`:
+/// the token after the value, where a heuristic's parser looks for its
+/// object when the value is not one.
+fn parse_shared(
+    ty: &str,
+    fields: &[&str],
+    name: &str,
+    spec: &mut SigSpec,
+    k: &str,
+    v: &Value,
+    next: &str,
+) -> Result<(), DslError> {
+    match k {
+        "shard_size" => {
+            let n = int_value(ty, k, v)?;
+            if n <= 0 {
+                return Err(setter_failure(ty, k, format!("[shardSize] must be greater than  0. Found [{n}] in [{name}]")));
+            }
+            spec.shard_size = n;
+        }
+        "min_doc_count" | "shard_min_doc_count" => {
+            let n = long_value(ty, k, v)?;
+            if n < 0 {
+                let setter = if k == "min_doc_count" { "minDocCount" } else { "shardMinDocCount" };
+                return Err(setter_failure(
+                    ty,
+                    k,
+                    format!("[{setter}] must be greater than or equal to 0. Found [{n}] in [{name}]"),
+                ));
+            }
+            if k == "min_doc_count" {
+                spec.min_doc_count = n;
+            } else {
+                spec.shard_min_doc_count = n;
+            }
+        }
+        "size" => {
+            let n = int_value(ty, k, v)?;
+            if n <= 0 {
+                return Err(setter_failure(ty, k, format!("[size] must be greater than 0. Found [{n}] in [{name}]")));
+            }
+            spec.size = n;
+        }
+        // declareObject: parseTopLevelQuery, translated with the
+        // filter aggregations' queries
+        "background_filter" => {
+            if !v.is_object() {
+                return Err(type_failure(ty, k, v));
+            }
+            spec.background_filter = Some(Box::new(v.clone()));
+        }
+        "include" => spec.include_exclude = Some(include_exclude::set_include(spec.include_exclude.take(), v)?),
+        "exclude" => spec.include_exclude = Some(include_exclude::set_exclude(spec.include_exclude.take(), v)?),
+        h if HEURISTICS.contains(&h) => spec.heuristic = parse_heuristic(h, v, next)?,
+        _ => {
+            let mut candidates: Vec<&str> = fields.to_vec();
+            candidates.extend(HEURISTICS);
+            return Err(DslError {
+                kind: "x_content_parse_exception",
+                reason: crate::aliases::unknown_field(ty, k, &candidates),
+                caused_by: vec![("named_object_not_found_exception", format!("unknown field [{k}]"))],
+                ..parsing("")
+            });
+        }
+    }
+    Ok(())
 }
 
 /// A heuristic's parser (ObjectParser for jlh and percentage, which take
@@ -535,6 +624,10 @@ pub(super) fn prepare(
             let prepared = prepare_one(reader, spec, s, r, types, global, match_none)?;
             r.sig.as_mut().expect("resolved").prepared = prepared;
         }
+        if let AggKind::SignificantText(_) = &spec.kind {
+            let prepared = prepare_text(reader, spec, r, types, global)?;
+            r.sig.as_mut().expect("resolved").prepared = prepared;
+        }
         prepare(reader, &spec.subs, &mut r.subs, types, global, match_none)?;
     }
     Ok(())
@@ -572,17 +665,7 @@ fn prepare_one(
         }
         return Ok(None);
     }
-    // SignificanceLookup: the background filter inside the alias, nested
-    // and slice filters, or those filters alone when there are any
-    let filter = match &built.background {
-        Some(bg) => Some(and(bg.clone(), global.clone())),
-        None if matches!(global, Query::MatchAll) => None,
-        None => Some(global.clone()),
-    };
-    let superset_size = match &filter {
-        None => reader.leaves.iter().map(|l| l.seg.max_doc as i64).sum(),
-        Some(f) => core_codec_lucene::search::count(reader, f).map_err(internal)? as i64,
-    };
+    let (filter, superset_size) = superset(reader, built, global)?;
     // the supplier
     let mode = match r.source {
         Source::Bytes(format) => {
@@ -633,8 +716,48 @@ fn prepare_one(
         }
         Source::Unmapped | Source::GeoPoint => unreachable!("refused above or by resolve"),
     };
-    let freq = background_frequencies(reader, spec, s, r, types, filter.as_ref())?;
+    let texts = field_values(reader, spec, s, r, types)?;
+    let freq = frequencies(reader, &spec.field, texts, types, filter.as_ref())?;
     Ok(Some(Prepared { mode, superset_size, freq: Arc::new(freq) }))
+}
+
+/// SignificanceLookup: the background filter inside the alias, nested and
+/// slice filters, or those filters alone when there are any; and the
+/// superset size, the documents it matches (all the shard's, deleted ones
+/// too, without one)
+fn superset(reader: &mut IndexReader, built: &Built, global: &Query) -> Result<(Option<Query>, i64), DslError> {
+    let filter = match &built.background {
+        Some(bg) => Some(and(bg.clone(), global.clone())),
+        None if matches!(global, Query::MatchAll) => None,
+        None => Some(global.clone()),
+    };
+    let superset_size = match &filter {
+        None => reader.leaves.iter().map(|l| l.seg.max_doc as i64).sum(),
+        Some(f) => core_codec_lucene::search::count(reader, f).map_err(internal)? as i64,
+    };
+    Ok((filter, superset_size))
+}
+
+/// SignificantTextAggregatorFactory.createInternal: an unmapped field's
+/// UnmappedSignificantTerms, else MapStringTermsAggregator over the
+/// analyzed source with the lookup of the RAW format, whose background
+/// frequencies are those of the field's indexed terms (any term the
+/// analysis makes that the field does not index has none).
+fn prepare_text(reader: &mut IndexReader, spec: &AggSpec, r: &Resolved, types: &FieldTypes, global: &Query) -> Result<Option<Prepared>, DslError> {
+    if matches!(r.source, Source::Unmapped) {
+        return Ok(None);
+    }
+    let built = r.sig.as_ref().expect("resolved");
+    let (filter, superset_size) = superset(reader, built, global)?;
+    let mut terms: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
+    for leaf in reader.leaves.iter_mut() {
+        if let Some(data) = leaf.seg.field_data(&spec.field).map_err(internal)? {
+            terms.extend(data.terms.keys().cloned());
+        }
+    }
+    let texts = terms.into_iter().map(|t| KeyFormat::Raw.format(&t)).collect::<Result<Vec<_>, _>>()?;
+    let freq = frequencies(reader, &spec.field, texts, types, filter.as_ref())?;
+    Ok(Some(Prepared { mode: Mode::Map, superset_size, freq: Arc::new(freq) }))
 }
 
 fn floating(name: &str) -> DslError {
@@ -645,22 +768,10 @@ fn and(a: Query, b: Query) -> Query {
     Query::Bool { must: Vec::new(), should: Vec::new(), must_not: Vec::new(), filter: vec![a, b], minimum_should_match: 0 }
 }
 
-/// The background frequency of every value of the field on the shard
-/// (its doc values or field data over all documents, and the missing
-/// value), by the value as the format prints it: SignificanceLookup's term
-/// query on that text (inside a nested query for a field under nested
-/// objects); a term query's frequency read from the terms dictionary
-/// (deleted documents included without a filter; inside the filter, its
-/// live documents), any other query's live matches counted inside the
-/// filter.
-fn background_frequencies(
-    reader: &mut IndexReader,
-    spec: &AggSpec,
-    s: &SigSpec,
-    r: &Resolved,
-    types: &FieldTypes,
-    filter: Option<&Query>,
-) -> Result<HashMap<String, i64>, DslError> {
+/// Every value of the field on the shard (its doc values or field data
+/// over all documents, and the missing value), as the format prints it:
+/// the values whose background frequency the lookup may be asked.
+fn field_values(reader: &mut IndexReader, spec: &AggSpec, s: &SigSpec, r: &Resolved, types: &FieldTypes) -> Result<Vec<String>, DslError> {
     let mut texts: Vec<String> = Vec::new();
     match r.source {
         Source::Bytes(format) => {
@@ -696,6 +807,22 @@ fn background_frequencies(
         }
         _ => {}
     }
+    Ok(texts)
+}
+
+/// The background frequency of each of `texts` on `field`, by the text:
+/// SignificanceLookup's term query on it (inside a nested query for a
+/// field under nested objects); a term query's frequency read from the
+/// terms dictionary (deleted documents included without a filter; inside
+/// the filter, its live documents), any other query's live matches
+/// counted inside the filter.
+fn frequencies(
+    reader: &mut IndexReader,
+    field: &str,
+    texts: Vec<String>,
+    types: &FieldTypes,
+    filter: Option<&Query>,
+) -> Result<HashMap<String, i64>, DslError> {
     let bits = match filter {
         Some(f) => {
             let docs = core_codec_lucene::search::matching_docs(reader, f).map_err(internal)?;
@@ -714,11 +841,11 @@ fn background_frequencies(
         }
         None => None,
     };
-    let nested_parent = types.nested_parent(&spec.field).map(str::to_string);
+    let nested_parent = types.nested_parent(field).map(str::to_string);
     let mut out = HashMap::with_capacity(texts.len());
     for text in texts {
         let mut on_field = Map::new();
-        on_field.insert(spec.field.clone(), Value::String(text.clone()));
+        on_field.insert(field.to_string(), Value::String(text.clone()));
         let term = serde_json::json!({ "term": on_field });
         let json = match &nested_parent {
             Some(path) => serde_json::json!({ "nested": { "path": path, "query": term, "score_mode": "avg" } }),
@@ -837,16 +964,9 @@ pub(super) fn collect(
     let Some(prepared) = &built.prepared else {
         return Ok(ShardAgg::Significant(Box::new(ShardSig { keys: None, subset_size: 0, superset_size: 0, buckets: Vec::new() })));
     };
-    // SignificantTermsAggregatorFactory.doCreateInternal: the shard size
-    // when the request left it unset
-    let shard_size = if s.shard_size == -1 {
-        2 * super::suggest_shard_side_queue_size(s.size as usize)
-    } else {
-        s.shard_size as usize
-    };
     let leaves = matching.len();
     // the buckets in iteration order: key, doc count, docs per leaf
-    let (keys, mut entries, value_count): (Keys, Vec<(SigKey, u64, Vec<Vec<i32>>)>, Option<usize>) = match r.source {
+    let (keys, entries, value_count): (Keys, Vec<(SigKey, u64, Vec<Vec<i32>>)>, Option<usize>) = match r.source {
         Source::Bytes(format) => {
             let missing = match &s.missing {
                 Some(v) => Some(missing::bytes(v, format)?),
@@ -958,6 +1078,222 @@ pub(super) fn collect(
             (Keys::Long(format), order, None)
         }
         _ => unreachable!("prepare refused the other sources"),
+    };
+    finish(reader, spec, s, r, types, prepared, subset_size, keys, entries, value_count)
+}
+
+/// SignificantTextAggregatorFactory's constructor and creation: the
+/// field's type (unmapped: UnmappedSignificantTerms), which must analyze
+/// its text (TextSearchInfo neither NONE nor SIMPLE_MATCH_WITHOUT_TERMS);
+/// the documents' source is read for it.
+pub(super) fn text_source(spec: &AggSpec, types: &FieldTypes, ancestors: &[&AggKind]) -> Result<Source, DslError> {
+    let no_analyzer = || iae(format!("Field [{}] has no analyzer, but SignificantText requires an analyzed field", spec.field));
+    let t = match &spec.kind {
+        AggKind::SignificantText(t) => t,
+        _ => unreachable!("a significant_text aggregation"),
+    };
+    if t.field_missing {
+        // MappingLookup's immutable map asked for a null name
+        let reason = "Cannot invoke \"Object.hashCode()\" because \"pk\" is null";
+        let e = EsException { is_elasticsearch: false, ..EsException::new("null_pointer_exception", reason, 500) };
+        return Err(DslError { exception: Some(Box::new(e)), ..parsing("") });
+    }
+    let kind = types.kind(&spec.field);
+    match kind {
+        // AbstractScriptFieldType: SIMPLE_MATCH_WITHOUT_TERMS
+        FieldKind::Runtime(_) => return Err(no_analyzer()),
+        FieldKind::Id | FieldKind::FlattenedKeyed => {
+            return Err(unsupported(format!("[{TEXT_NAME}] on the field [{}] is not supported yet", spec.field)))
+        }
+        _ => {}
+    }
+    // the metadata fields: ConstantFieldType's and SeqNoFieldMapper's
+    // SIMPLE_MATCH_WITHOUT_TERMS; the others analyze (as keywords) values
+    // the source does not hold
+    if matches!(spec.field.as_str(), "_index" | "_index_mode" | "_seq_no") {
+        return Err(no_analyzer());
+    }
+    const METADATA: [&str; 12] = [
+        "_routing",
+        "_ignored",
+        "_field_names",
+        "_source",
+        "_doc_count",
+        "_tsid",
+        "_ts_routing_hash",
+        "_nested_path",
+        "_data_stream_timestamp",
+        "_version",
+        "_tier",
+        "_ignored_source",
+    ];
+    if METADATA.contains(&spec.field.as_str()) && types.mapped(&spec.field).is_none() {
+        return Err(unsupported(format!("[{TEXT_NAME}] on the field [{}] is not supported yet", spec.field)));
+    }
+    let Some(m) = types.mapped(&spec.field) else {
+        return Ok(Source::Unmapped);
+    };
+    if m.index_analyzer.is_none() {
+        const WITHOUT_TERMS: [&str; 19] = [
+            "long",
+            "integer",
+            "short",
+            "byte",
+            "double",
+            "float",
+            "half_float",
+            "scaled_float",
+            "date",
+            "date_nanos",
+            "ip",
+            "integer_range",
+            "long_range",
+            "float_range",
+            "double_range",
+            "date_range",
+            "ip_range",
+            "geo_point",
+            "binary",
+        ];
+        if WITHOUT_TERMS.contains(&m.type_name) {
+            return Err(no_analyzer());
+        }
+        // (boolean, completion, flattened: their indexed terms are not
+        // the analyzed text the background lookup is asked for)
+        return Err(unsupported(format!("[{TEXT_NAME}] on the field [{}] is not supported yet", spec.field)));
+    }
+    let FieldTypes::Mapping(map) = types;
+    if !map.source_stored {
+        return Err(unsupported(format!("[{TEXT_NAME}] over an index whose _source is not stored is not supported yet")));
+    }
+    // a nested document's source is its object's part of the root's
+    if ancestors.iter().any(|a| matches!(a, AggKind::Nested(_) | AggKind::ReverseNested(_))) || types.nested_parent(&spec.field).is_some() {
+        return Err(unsupported(format!("[{TEXT_NAME}] over nested documents is not supported yet")));
+    }
+    Ok(Source::Bytes(KeyFormat::Raw))
+}
+
+/// SignificantTextCollectorSource for one owning bucket (the docs of
+/// `matching`): each document's source values at the source paths of the
+/// source fields (the field's own by default), each value's text
+/// (Object.toString) analyzed with the field's index analyzer, through the
+/// owning bucket's duplicate filter with filter_duplicate_text (a new
+/// sequence per document), each term include/exclude accepts counted once
+/// per document; the buckets in insertion order (MapStringTermsAggregator).
+pub(super) fn collect_text(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    spec: &AggSpec,
+    t: &TextSpec,
+    r: &Resolved,
+    types: &FieldTypes,
+) -> Result<ShardAgg, DslError> {
+    let s = &t.sig;
+    let subset_size: i64 = matching.iter().map(|m| m.len() as i64).sum();
+    let built = r.sig.as_ref().expect("resolved");
+    let Some(prepared) = &built.prepared else {
+        return Ok(ShardAgg::Significant(Box::new(ShardSig { keys: None, subset_size: 0, superset_size: 0, buckets: Vec::new() })));
+    };
+    let FieldTypes::Mapping(map) = types;
+    let analyzer = types.mapped(&spec.field).and_then(|m| m.index_analyzer.clone()).expect("text_source checked it");
+    let names = t.source_fields.clone().unwrap_or_else(|| vec![spec.field.clone()]);
+    // AggregationContext.sourcePath of each
+    let paths: Vec<String> = names.iter().flat_map(|n| map.source_paths(n)).collect();
+    let filter = match &s.include_exclude {
+        Some(ie) => Some(include_exclude::bytes_filter(ie, &spec.name, KeyFormat::Raw)?),
+        None => None,
+    };
+    let mut spotter = t.filter_duplicate_text.then(dedup::Spotter::new);
+    let mut order: Vec<(Vec<u8>, u64)> = Vec::new();
+    let mut index: HashMap<Vec<u8>, usize> = HashMap::new();
+    for (leaf, docs) in reader.leaves.iter().zip(matching) {
+        if docs.is_empty() {
+            continue;
+        }
+        let doc_counts = DocCounts::load(leaf).map_err(internal)?;
+        let sources = stored_sources(&leaf.seg)?;
+        for &d in docs {
+            let mut in_doc: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
+            if let Some(bytes) = sources.get(d as usize).and_then(Option::as_ref) {
+                if !crate::source_filter::detected_as_json(bytes) {
+                    return Err(unsupported(format!("[{TEXT_NAME}] over a _source that is not JSON is not supported yet")));
+                }
+                let node = es_data::json::parse(bytes).map_err(|e| internal(e.message.into()))?;
+                let source = crate::update::from_node(&node, false);
+                for path in &paths {
+                    for v in crate::fetch_fields::extract_raw_values(path, &source) {
+                        let text = crate::fetch_fields::java_to_string(&v);
+                        let mut terms: Vec<String> = analyzer.analyze(&text).tokens.into_iter().map(|t| t.term).collect();
+                        if let Some(sp) = spotter.as_mut() {
+                            terms = dedup::deduplicate(terms, sp);
+                        }
+                        for term in terms {
+                            let bytes = term.into_bytes();
+                            if filter.as_ref().is_some_and(|f| !f.accept(&bytes)) {
+                                continue;
+                            }
+                            if !in_doc.insert(bytes.clone()) {
+                                continue;
+                            }
+                            let at = *index.entry(bytes.clone()).or_insert_with(|| {
+                                order.push((bytes, 0));
+                                order.len() - 1
+                            });
+                            order[at].1 += doc_counts.of(d);
+                        }
+                    }
+                }
+            }
+            if let Some(sp) = spotter.as_mut() {
+                sp.start_new_sequence();
+            }
+        }
+    }
+    let leaves = matching.len();
+    let entries = order.into_iter().map(|(t, c)| (SigKey::Bytes(t), c, vec![Vec::new(); leaves])).collect();
+    finish(reader, spec, s, r, types, prepared, subset_size, Keys::Bytes(KeyFormat::Raw), entries, None)
+}
+
+/// Each document's stored `_source`, by doc id (none where it has none)
+fn stored_sources(seg: &core_codec_lucene::reader::SegmentHandle) -> Result<Vec<Option<Vec<u8>>>, DslError> {
+    let number = seg.fields.iter().find(|f| f.name == "_source").map(|f| f.number);
+    Ok(seg
+        .stored_documents()
+        .map_err(internal)?
+        .into_iter()
+        .map(|fields| {
+            fields.into_iter().find_map(|sf| match sf.value {
+                core_codec_lucene::stored_fields::StoredValue::Binary(b) if Some(sf.field_number) == number => Some(b),
+                _ => None,
+            })
+        })
+        .collect())
+}
+
+/// The shard's queue over the buckets in iteration order (key, doc count,
+/// docs per leaf; `value_count`: the buckets a dense mode iterates), each
+/// under shard_min_doc_count skipped, scored with the shard's sizes, the
+/// top shard_size kept (best first), then their sub-aggregations.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    reader: &IndexReader,
+    spec: &AggSpec,
+    s: &SigSpec,
+    r: &Resolved,
+    types: &FieldTypes,
+    prepared: &Prepared,
+    subset_size: i64,
+    keys: Keys,
+    mut entries: Vec<(SigKey, u64, Vec<Vec<i32>>)>,
+    value_count: Option<usize>,
+) -> Result<ShardAgg, DslError> {
+    // SignificantTermsAggregatorFactory.doCreateInternal and
+    // SignificantTextAggregatorFactory.createInternal: the shard size when
+    // the request left it unset
+    let shard_size = if s.shard_size == -1 {
+        2 * super::suggest_shard_side_queue_size(s.size as usize)
+    } else {
+        s.shard_size as usize
     };
     let buckets_in_ord = value_count.unwrap_or(entries.len());
     let size = buckets_in_ord.min(shard_size);

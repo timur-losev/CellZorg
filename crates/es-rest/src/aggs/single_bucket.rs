@@ -172,6 +172,11 @@ fn walk<Q>(
                     out.push(translate(q, scope).map_err(DslError::without_to_query_wrapping)?);
                 }
             }
+            AggKind::SignificantText(t) => {
+                if let Some(q) = t.sig.background() {
+                    out.push(translate(q, scope).map_err(DslError::without_to_query_wrapping)?);
+                }
+            }
             _ => {}
         }
         // the level the sub-aggregations are built at (none for an

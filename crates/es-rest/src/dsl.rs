@@ -30,7 +30,7 @@
 //   server/src/main/java/org/elasticsearch/index/mapper/MappedFieldType.java (existsQuery,
 //     termsQuery, defaultTermsQuery)
 //   server/src/main/java/org/elasticsearch/index/mapper/DateFieldMapper.java (rangeQuery, isFieldWithinQuery)
-//   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (getMatchingFieldNames)
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldTypeLookup.java (getMatchingFieldNames, sourcePaths)
 //   server/src/main/java/org/elasticsearch/index/mapper/{SourceFieldMapper,FieldNamesFieldMapper,IndexFieldMapper,
 //   RoutingFieldMapper,SeqNoFieldMapper,VersionFieldMapper,IgnoredFieldMapper}.java
 //     (the metadata field types' existsQuery)
@@ -451,6 +451,12 @@ pub struct FieldMap {
     /// SearchExecutionContext.nowInMillisUsed: whether a query built
     /// against these types read `now_millis` (isCacheable is then false)
     pub now_used: NowUsed,
+    /// FieldTypeLookup.fullSubfieldNameToParentPath: a multi-field's
+    /// parent, whose source path it reads
+    pub subfield_parents: std::collections::BTreeMap<String, String>,
+    /// FieldTypeLookup.fieldToCopiedFields: the fields that copy_to a
+    /// field, in mapping order
+    pub copied_from: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// Whether the current time was read, shared by the copies of the field
@@ -527,6 +533,20 @@ impl Default for QueryLimits {
 impl FieldMap {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// FieldTypeLookup.sourcePaths: a multi-field reads its parent's path;
+    /// a field that others copy_to reads itself and them (Elasticsearch
+    /// keeps them in a Set.copyOf, whose order is salted per JVM start:
+    /// here the field first, then its sources in mapping order, as
+    /// DIVERGENCES D-0057 records); any other field its own path.
+    pub fn source_paths(&self, field: &str) -> Vec<String> {
+        let resolved = self.subfield_parents.get(field).map_or(field, String::as_str);
+        let mut paths = vec![resolved.to_string()];
+        if let Some(sources) = self.copied_from.get(resolved) {
+            paths.extend(sources.iter().filter(|s| *s != resolved).cloned());
+        }
+        paths
     }
 
     /// The empty mapping a body is parsed against on the coordinator
@@ -1423,6 +1443,17 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis:
                 );
             }
             Some(ty) if ty != "object" => {
+                let targets = match def.get("copy_to") {
+                    Some(Value::String(t)) => vec![t.clone()],
+                    Some(Value::Array(ts)) => ts.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                    _ => Vec::new(),
+                };
+                for t in targets {
+                    let sources = out.copied_from.entry(t).or_default();
+                    if !sources.contains(&path) {
+                        sources.push(path.clone());
+                    }
+                }
                 let mut f = field(ty, def);
                 if ty == es_data::mapping::SEARCH_AS_YOU_TYPE {
                     sayt_fields(&path, def, &mut f, out);
@@ -1437,6 +1468,7 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis:
         if let Some(multi) = def.get("fields").and_then(Value::as_object) {
             for (sub, sdef) in multi {
                 if let Some(ty) = sdef.get("type").and_then(Value::as_str) {
+                    out.subfield_parents.insert(format!("{path}.{sub}"), path.clone());
                     out.insert(format!("{path}.{sub}"), field(ty, sdef));
                 }
             }
@@ -1467,6 +1499,9 @@ fn sayt_fields(path: &str, def: &Value, root: &mut MappedField, out: &mut FieldM
         f.search_quote_analyzer = f.search_analyzer.clone();
         f.quote_disables_graph = root.search_disables_graph;
         f.index_analyzer = root.index_analyzer.as_ref().map(|a| wrap(a, size));
+        // SearchAsYouTypeFieldMapper.sourcePathUsedBy: its subfields read
+        // the root's source path
+        out.subfield_parents.insert(es_data::mapping::shingle_field_name(path, size as usize), path.to_string());
         out.insert(es_data::mapping::shingle_field_name(path, size as usize), f);
     }
     let mut prefix = root.clone();
@@ -1480,6 +1515,7 @@ fn sayt_fields(path: &str, def: &Value, root: &mut MappedField, out: &mut FieldM
     // the trailing shingles and edge ngrams the prefix field indexes
     // with are not a search-side analyzer here
     prefix.index_analyzer = None;
+    out.subfield_parents.insert(es_data::mapping::prefix_field_name(path), path.to_string());
     out.insert(es_data::mapping::prefix_field_name(path), prefix);
 }
 

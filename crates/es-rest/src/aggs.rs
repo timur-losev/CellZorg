@@ -111,6 +111,7 @@ mod pipeline;
 mod range;
 mod reduced;
 mod sampler;
+mod dedup;
 mod significant;
 mod single_bucket;
 mod value_type;
@@ -172,6 +173,8 @@ pub enum AggKind {
     Diversified(Box<sampler::DiversifiedSpec>),
     /// significant_terms (aggs/significant.rs)
     SignificantTerms(Box<significant::SigSpec>),
+    /// SignificantTextAggregationBuilder (aggs/significant.rs)
+    SignificantText(Box<significant::TextSpec>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -557,6 +560,7 @@ impl AggKind {
             AggKind::Sampler(_) => sampler::SAMPLER,
             AggKind::Diversified(_) => sampler::DIVERSIFIED,
             AggKind::SignificantTerms(_) => significant::NAME,
+            AggKind::SignificantText(_) => significant::TEXT_NAME,
         }
     }
 
@@ -583,6 +587,7 @@ impl AggKind {
                 | AggKind::Sampler(_)
                 | AggKind::Diversified(_)
                 | AggKind::SignificantTerms(_)
+                | AggKind::SignificantText(_)
         )
     }
 }
@@ -737,8 +742,9 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
                 continue;
             }
         };
-        // ValuesSourceAggregationBuilder.LeafOnly.subAggregations
-        if subs.is_some() && !kind.is_bucket() {
+        // ValuesSourceAggregationBuilder.LeafOnly.subAggregations (and
+        // SignificantTextAggregationBuilder's)
+        if subs.is_some() && (!kind.is_bucket() || matches!(kind, AggKind::SignificantText(_))) {
             return Err(DslError {
                 kind: "illegal_argument_exception",
                 reason: format!("Aggregator [{name}] of type [{ty}] cannot accept sub-aggregations"),
@@ -808,6 +814,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         sampler::SAMPLER => return sampler::parse_sampler(name, b),
         sampler::DIVERSIFIED => return sampler::parse_diversified(name, b),
         significant::NAME => return significant::parse(name, b),
+        significant::TEXT_NAME => return significant::parse_text(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -1420,7 +1427,7 @@ fn resolve_all<'a>(
                 AggKind::Nested(path) => nested::nested_queries(path, ancestors, types),
                 AggKind::ReverseNested(path) => nested::reverse_nested_queries(&spec.name, path.as_deref(), ancestors, types)?,
                 // its background filter is no bucket's query (below)
-                AggKind::SignificantTerms(_) => Vec::new(),
+                AggKind::SignificantTerms(_) | AggKind::SignificantText(_) => Vec::new(),
                 kind => queries.filters.drain(..single_bucket::query_count(kind)).collect(),
             };
             sampler::check_ancestors(spec, ancestors)?;
@@ -1442,6 +1449,28 @@ fn resolve_all<'a>(
                     format: None,
                     scores: None,
                     sig: None,
+                });
+            }
+            // SignificantTextAggregationBuilder.doBuild: its background
+            // filter, then the factory's field type (no values source)
+            if let AggKind::SignificantText(t) = &spec.kind {
+                let background = t.sig.background().map(|_| queries.filters.remove(0));
+                let sig = Some(Box::new(significant::Built::new(ancestors, background)));
+                let source = significant::text_source(spec, types, ancestors)?;
+                return Ok(Resolved {
+                    source,
+                    histogram: None,
+                    subs: Vec::new(),
+                    text: None,
+                    weighted: None,
+                    composite: None,
+                    queries: Vec::new(),
+                    docs: Vec::new(),
+                    ranges: None,
+                    ip_ranges: None,
+                    format: None,
+                    scores: None,
+                    sig,
                 });
             }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
@@ -2184,6 +2213,7 @@ fn collect_level(
             AggKind::Sampler(size) => sampler::collect_sampler(reader, matching, spec, *size, r, types)?,
             AggKind::Diversified(d) => sampler::collect_diversified(reader, matching, spec, d, r, types)?,
             AggKind::SignificantTerms(s) => significant::collect(reader, matching, spec, s, r, types)?,
+            AggKind::SignificantText(t) => significant::collect_text(reader, matching, spec, t, r, types)?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -2903,6 +2933,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
             }
             AggKind::Diversified(_) => sampler::reduce_diversified(spec, &aggs)?,
             AggKind::SignificantTerms(s) => significant::reduce(spec, s, &aggs)?,
+            AggKind::SignificantText(t) => significant::reduce(spec, &t.sig, &aggs)?,
             AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
             AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
             AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
@@ -3186,7 +3217,8 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::ReverseNested(_)
         | AggKind::Sampler(_)
         | AggKind::Diversified(_)
-        | AggKind::SignificantTerms(_) => unreachable!("not a numeric metric"),
+        | AggKind::SignificantTerms(_)
+        | AggKind::SignificantText(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -3416,7 +3448,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::ReverseNested(_)
         | AggKind::Sampler(_)
         | AggKind::Diversified(_)
-        | AggKind::SignificantTerms(_) => unreachable!(),
+        | AggKind::SignificantTerms(_)
+        | AggKind::SignificantText(_) => unreachable!(),
     };
     Ok((json, prop))
 }
