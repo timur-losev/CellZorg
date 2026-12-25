@@ -57,6 +57,13 @@ pub struct EsException {
     /// suppressed exceptions as one of them (additionalSuppressed), never
     /// in the root causes
     pub failure_store_cause: Option<Box<EsException>>,
+    /// the body headers of the ElasticsearchWrapperException this
+    /// exception came wrapped in (IngestProcessorException,
+    /// IngestPipelineException: the processor's type and tag, the
+    /// pipelines running). unwrapCause drops the wrapper whenever an
+    /// exception is rendered, so they never render; the failure store
+    /// document reads them.
+    pub wrapper_headers: Vec<(String, Vec<String>)>,
 }
 
 impl std::fmt::Display for EsException {
@@ -83,6 +90,7 @@ impl EsException {
             no_root_cause: false,
             failure_store: None,
             failure_store_cause: None,
+            wrapper_headers: Vec::new(),
         }
     }
 

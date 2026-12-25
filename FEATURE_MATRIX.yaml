@@ -192,6 +192,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
+    notes: "Ingest processors, slice 1 (2026-12-25, es-rest ingest.rs, ingest_doc.rs, ingest_pipeline.rs, ingest_processors.rs): the set (field and value templates, copy_from, override, ignore_empty_value, media_type), fail, pipeline (ignore_missing_pipeline, cycle and 100-pipeline nesting limits) and reroute (destination, or type, dataset and namespace from values or field references, sanitized) processors, with tag, description, ignore_failure and on_failure at processor and pipeline level (the _ingest.on_failure_* fields while they run). Pipelines run over the document's source and metadata (_index, _id, _routing, _version, _version_type, _if_seq_no, _if_primary_term checked as Elasticsearch checks them) with the classic field access pattern; a document a pipeline sends to another index runs that index's pipelines (its default pipeline only after a reroute), a final pipeline may not change the index, an index visited twice is a cycle. Failures carry the processor type and tag and the pipelines running into failure store documents (pipeline_trace, pipeline, processor_tag, processor_type), restored to the document's metadata before ingest. Node stats list each pipeline's top-level processors with their metrics; nodes info lists the four processor types. Not yet, each refused as not supported: every other processor type, conditional processors (if), the flexible field access pattern at run time, dynamic templates set by a pipeline, fields inside the _dynamic_templates metadata. Templates: see modules-lang-mustache."
   - name: modules-ingest-ip-location
     es_path: modules/ingest-ip-location
     files: 12
@@ -240,6 +241,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
+    notes: "Ingest templates only (2026-12-25, es-rest mustache.rs, an original reader of Mustache variable tags, and ingest_doc.rs, a port of CustomObjectHandler lookup and stringify and the CustomMustacheFactory encoders): {{name}}, {{{name}}} and {{&name}}, a dotted name looked up whole first, then part by part, lists answering size and their indices, values escaped for application/json, text/plain or application/x-www-form-urlencoded, the 1mb output limit; a variable tag left open fails as mustache.java fails it (script_exception, Improperly closed variable with its line). Not yet, refused as not supported: sections, inverted sections, partials, comments, delimiter changes, the toJson, join and url functions, a triple-brace tag left open; search templates (the render and search template APIs)."
   - name: modules-lang-painless
     es_path: modules/lang-painless
     files: 392

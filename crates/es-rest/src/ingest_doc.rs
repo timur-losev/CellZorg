@@ -1,0 +1,969 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources:
+//   server/src/main/java/org/elasticsearch/ingest/IngestDocument.java (the
+//     constructor, getFieldValue, hasField, setFieldValue, resolve, cast,
+//     renderTemplate, executePipeline's pipeline set, getPipelineStack,
+//     updateIndexHistory, reroute, terminate, FieldPath, DelegatingMapView, Errors)
+//   server/src/main/java/org/elasticsearch/ingest/IngestDocMetadata.java
+//     (PROPERTIES, metadataMap, versionTypeValidator)
+//   server/src/main/java/org/elasticsearch/script/Metadata.java
+//     (FieldProperty.check, checkType, LONGABLE_NUMBER)
+//   server/src/main/java/org/elasticsearch/ingest/ValueSource.java (wrap, copyAndResolve)
+//   server/src/main/java/org/elasticsearch/ingest/ConfigurationUtils.java (compileTemplate)
+//   modules/lang-mustache/src/main/java/org/elasticsearch/script/mustache/
+//     CustomObjectHandler.java (DirectMapBinding, CollectionMap, stringify),
+//     CustomMustacheFactory.java (the encoders by media type),
+//     MustacheScriptEngine.java (compile, execute, mustache.max_output_size_bytes)
+//
+// The document an ingest pipeline works on: its source, its metadata
+// (_index, _id, _routing, _version and the rest, each checked as it is
+// set) and the `_ingest` map (the time ingest started, the pipeline
+// running). Fields are reached by dotted paths, list elements by their
+// index (the classic access pattern). Templates are rendered against the
+// document: a name is looked up whole first, then part by part, a list
+// answering its `size` and its indices.
+//
+// The template engine itself is not Elasticsearch's (mustache.java is
+// not part of its sources): mustache.rs reads variable tags only, and a
+// template with any other tag is refused as not supported.
+
+use es_data::json::{JVal, Node as JNode};
+use es_index::errors::EsException;
+use es_index::version_type::VersionType;
+
+use crate::mustache::{self, Part, ScanError};
+
+/// A value of the document, with no source location.
+pub(crate) fn node(val: JVal) -> JNode {
+    JNode { val, line: 0, column: 0, end: (0, 0), key: None, expanded: false }
+}
+
+pub(crate) fn string_node(s: &str) -> JNode {
+    node(JVal::Str(s.to_string()))
+}
+
+fn long_node(n: i64) -> JNode {
+    node(JVal::Num { raw: n.to_string(), is_int: true })
+}
+
+/// The class of a value as Java would hold it once XContent read it.
+pub(crate) fn class_name(n: &JNode) -> &'static str {
+    match &n.val {
+        JVal::Null => "null",
+        JVal::Bool(_) => "java.lang.Boolean",
+        JVal::Str(_) => "java.lang.String",
+        JVal::Arr(_) => "java.util.ArrayList",
+        JVal::Obj(_) => "java.util.HashMap",
+        JVal::Num { raw, is_int: true } => match raw.parse::<i64>() {
+            Ok(v) if i32::try_from(v).is_ok() => "java.lang.Integer",
+            Ok(_) => "java.lang.Long",
+            Err(_) => "java.math.BigInteger",
+        },
+        JVal::Num { .. } => "java.lang.Double",
+    }
+}
+
+/// Object.toString of a value.
+pub(crate) fn to_java_string(n: &JNode) -> String {
+    crate::ingest::java_to_string(n)
+}
+
+/// Integer.parseInt
+fn java_parse_int(s: &str) -> Option<i32> {
+    let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<i32>().ok()
+}
+
+// ------------------------------------------------------------ errors
+
+fn illegal(msg: String) -> EsException {
+    EsException::illegal_argument(msg)
+}
+
+fn cannot_resolve(path: &str, key: &str, value: Option<&JNode>) -> EsException {
+    illegal(match value.filter(|v| !matches!(v.val, JVal::Null)) {
+        None => format!("cannot resolve [{key}] from null as part of path [{path}]"),
+        Some(v) => format!("cannot resolve [{key}] from object of type [{}] as part of path [{path}]", class_name(v)),
+    })
+}
+
+fn cannot_set(path: &str, key: &str, value: Option<&JNode>) -> EsException {
+    illegal(match value.filter(|v| !matches!(v.val, JVal::Null)) {
+        None => format!("cannot set [{key}] with null parent as part of path [{path}]"),
+        Some(v) => format!("cannot set [{key}] with parent object of type [{}] as part of path [{path}]", class_name(v)),
+    })
+}
+
+fn out_of_bounds(path: &str, index: i32, length: usize) -> EsException {
+    illegal(format!("[{index}] is out of bounds for array with length [{length}] as part of path [{path}]"))
+}
+
+fn not_integer(path: &str, key: &str) -> EsException {
+    illegal(format!("[{key}] is not an integer, cannot be used as an index as part of path [{path}]"))
+}
+
+fn not_present(path: &str, key: &str) -> EsException {
+    illegal(format!("field [{key}] not present as part of path [{path}]"))
+}
+
+/// Errors.cannotCast to String
+pub(crate) fn cannot_cast_to_string(path: &str, value: &JNode) -> EsException {
+    illegal(format!("field [{path}] of type [{}] cannot be cast to [java.lang.String]", class_name(value)))
+}
+
+// ------------------------------------------------------------ field paths
+
+const INGEST_PREFIX: &str = "_ingest.";
+const SOURCE_PREFIX: &str = "_source.";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Root {
+    Ctx,
+    Ingest,
+}
+
+/// IngestDocument.FieldPath for the classic access pattern.
+struct FieldPath {
+    root: Root,
+    elements: Vec<String>,
+}
+
+impl FieldPath {
+    fn of(path: &str) -> Result<FieldPath, EsException> {
+        if path.is_empty() {
+            return Err(illegal("path cannot be null nor empty".into()));
+        }
+        let (root, rest) = match path.strip_prefix(INGEST_PREFIX) {
+            Some(rest) => (Root::Ingest, rest),
+            None => (Root::Ctx, path.strip_prefix(SOURCE_PREFIX).unwrap_or(path)),
+        };
+        // String.split("\\."): the trailing empty strings dropped
+        let mut elements: Vec<String> = rest.split('.').map(str::to_string).collect();
+        while elements.last().is_some_and(String::is_empty) {
+            elements.pop();
+        }
+        if elements.iter().any(String::is_empty) {
+            return Err(illegal(format!("path [{path}] is not valid")));
+        }
+        if elements.is_empty() {
+            // the leaf key at index -1 of an empty array
+            return Err(EsException { status: 500, ..EsException::java("array_index_out_of_bounds_exception", "Index -1 out of bounds for length 0") });
+        }
+        Ok(FieldPath { root, elements })
+    }
+}
+
+// ------------------------------------------------------------ metadata
+
+/// IngestDocMetadata.PROPERTIES: the metadata keys of an ingest document.
+const METADATA_KEYS: [&str; 9] =
+    ["_index", "_id", "_routing", "_version_type", "_version", "_type", "_if_seq_no", "_if_primary_term", "_dynamic_templates"];
+
+pub(crate) fn is_metadata_key(key: &str) -> bool {
+    METADATA_KEYS.contains(&key)
+}
+
+/// Metadata.FieldProperty.check(UPDATE) of a value put under a metadata key.
+fn check_metadata(key: &str, value: &JNode) -> Result<(), EsException> {
+    enum Kind {
+        Str,
+        Long,
+        Map,
+    }
+    let (kind, nullable) = match key {
+        "_index" | "_id" | "_routing" | "_version_type" => (Kind::Str, true),
+        "_version" => (Kind::Long, false),
+        "_if_seq_no" | "_if_primary_term" => (Kind::Long, true),
+        "_dynamic_templates" => (Kind::Map, true),
+        // _type is not writable
+        _ => return Err(illegal(format!("{key} cannot be updated"))),
+    };
+    if matches!(value.val, JVal::Null) {
+        return if nullable { Ok(()) } else { Err(illegal(format!("{key} cannot be null"))) };
+    }
+    let (ok, expected) = match kind {
+        Kind::Str => (matches!(value.val, JVal::Str(_)), "java.lang.String"),
+        Kind::Long => (matches!(value.val, JVal::Num { .. }), "java.lang.Number"),
+        Kind::Map => (matches!(value.val, JVal::Obj(_)), "java.util.Map"),
+    };
+    if !ok {
+        return Err(illegal(format!(
+            "{key} [{}] is wrong type, expected assignable to [{expected}], not [{}]",
+            to_java_string(value),
+            class_name(value)
+        )));
+    }
+    match (&value.val, key) {
+        // versionTypeValidator
+        (JVal::Str(s), "_version_type") if VersionType::from_string(s).is_err() || s == "external_gt" => Err(illegal(format!(
+            "{key} must be a null or one of [internal, external, external_gte] but was [{s}] with type [java.lang.String]"
+        ))),
+        // LONGABLE_NUMBER: a value longValue() would round
+        (JVal::Num { raw, is_int: false }, _) => {
+            let d: f64 = raw.parse().unwrap_or(f64::NAN);
+            if d == (d as i64) as f64 {
+                Ok(())
+            } else {
+                Err(illegal(format!(
+                    "{key} may only be set to an int or a long but was [{}] with type [java.lang.Double]",
+                    to_java_string(value)
+                )))
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+// ------------------------------------------------------------ the document
+
+/// IngestDocument
+pub(crate) struct IngestDoc {
+    /// the source map
+    pub(crate) source: JNode,
+    /// the metadata map: the keys present, in the order put
+    meta: Vec<(String, JNode)>,
+    /// the `_ingest` map
+    pub(crate) ingest: JNode,
+    /// ZonedDateTime.toString of the time ingest started, which is how a
+    /// template renders `_ingest.timestamp`
+    now_to_string: String,
+    /// that time as XContent writes it, the value `_ingest.timestamp` holds
+    now_xcontent: String,
+    /// the pipelines running, outermost first (a LinkedHashSet)
+    executed_pipelines: Vec<String>,
+    /// the indices the document was sent to (a LinkedHashSet)
+    index_history: Vec<String>,
+    reroute: bool,
+    /// set by the terminate processor, which this node does not run yet
+    terminate: bool,
+}
+
+/// The time ingest started: (ZonedDateTime.toString, the XContent form).
+fn now_strings() -> (String, String) {
+    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let secs = d.as_secs() as i64;
+    let nanos = d.subsec_nanos() as i64;
+    let xcontent = es_data::date::DateFormatter::for_pattern("strict_date_optional_time_nanos")
+        .ok()
+        .and_then(|f| f.format_instant(secs, nanos).ok())
+        .unwrap_or_default();
+    // LocalTime.toString: the seconds only when not zero, the fraction in
+    // groups of three digits; the date, hours and minutes as the XContent
+    // form has them (yyyy-MM-ddTHH:mm)
+    let date = xcontent.get(..16).unwrap_or_default();
+    let second = secs.rem_euclid(60);
+    let mut s = date.to_string();
+    if second > 0 || nanos > 0 {
+        s.push_str(&format!(":{second:02}"));
+        if nanos > 0 {
+            if nanos % 1_000_000 == 0 {
+                s.push_str(&format!(".{:03}", nanos / 1_000_000));
+            } else if nanos % 1000 == 0 {
+                s.push_str(&format!(".{:06}", nanos / 1000));
+            } else {
+                s.push_str(&format!(".{nanos:09}"));
+            }
+        }
+    }
+    s.push('Z');
+    (s, xcontent)
+}
+
+impl IngestDoc {
+    /// IngestDocument(index, id, version, routing, versionType, source)
+    pub(crate) fn new(index: &str, id: Option<&str>, version: i64, routing: Option<&str>, version_type: VersionType, source: JNode) -> IngestDoc {
+        // IngestDocMetadata.metadataMap
+        let mut meta = vec![
+            ("_index".to_string(), string_node(index)),
+            ("_id".to_string(), id.map_or_else(|| node(JVal::Null), string_node)),
+            ("_version".to_string(), long_node(version)),
+        ];
+        if let Some(r) = routing {
+            meta.push(("_routing".to_string(), string_node(r)));
+        }
+        meta.push(("_version_type".to_string(), string_node(&version_type.name().to_lowercase())));
+        let (now_to_string, now_xcontent) = now_strings();
+        IngestDoc {
+            source,
+            meta,
+            ingest: node(JVal::Obj(vec![("timestamp".to_string(), string_node(&now_xcontent))])),
+            now_to_string,
+            now_xcontent,
+            executed_pipelines: Vec::new(),
+            index_history: vec![index.to_string()],
+            reroute: false,
+            terminate: false,
+        }
+    }
+
+    /// A metadata value, None for a key not present.
+    pub(crate) fn meta(&self, key: &str) -> Option<&JNode> {
+        self.meta.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /// A metadata value as a string (None for a null or absent one).
+    pub(crate) fn meta_str(&self, key: &str) -> Option<&str> {
+        match self.meta(key).map(|v| &v.val) {
+            Some(JVal::Str(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn meta_put(&mut self, key: &str, value: JNode) -> Result<(), EsException> {
+        check_metadata(key, &value)?;
+        match self.meta.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => *v = value,
+            None => self.meta.push((key.to_string(), value)),
+        }
+        Ok(())
+    }
+
+    /// The source map's entries.
+    pub(crate) fn source_fields(&self) -> &[(String, JNode)] {
+        match &self.source.val {
+            JVal::Obj(fields) => fields,
+            _ => &[],
+        }
+    }
+
+    /// Map.put on the source map.
+    pub(crate) fn source_put(&mut self, key: &str, value: JNode) {
+        if let JVal::Obj(fields) = &mut self.source.val {
+            put(fields, key, value);
+        }
+    }
+
+    pub(crate) fn source_get(&self, key: &str) -> Option<&JNode> {
+        self.source_fields().iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub(crate) fn ingest_map_mut(&mut self) -> &mut Vec<(String, JNode)> {
+        match &mut self.ingest.val {
+            JVal::Obj(fields) => fields,
+            _ => unreachable!("the ingest metadata is a map"),
+        }
+    }
+
+    // -------------------------------------------------------- execution state
+
+    pub(crate) fn executed_pipelines(&self) -> &[String] {
+        &self.executed_pipelines
+    }
+
+    /// executedPipelines.add: false when the pipeline is already running
+    pub(crate) fn enter_pipeline(&mut self, id: &str) -> bool {
+        if self.executed_pipelines.iter().any(|p| p == id) {
+            return false;
+        }
+        self.executed_pipelines.push(id.to_string());
+        true
+    }
+
+    pub(crate) fn leave_pipeline(&mut self, id: &str) {
+        self.executed_pipelines.retain(|p| p != id);
+    }
+
+    /// getPipelineStack: the pipelines running, innermost first
+    pub(crate) fn pipeline_stack(&self) -> Vec<String> {
+        self.executed_pipelines.iter().rev().cloned().collect()
+    }
+
+    pub(crate) fn index_history(&self) -> &[String] {
+        &self.index_history
+    }
+
+    /// updateIndexHistory: false when the index was already visited
+    pub(crate) fn update_index_history(&mut self, index: &str) -> bool {
+        if self.index_history.iter().any(|i| i == index) {
+            return false;
+        }
+        self.index_history.push(index.to_string());
+        true
+    }
+
+    pub(crate) fn reroute(&mut self, dest: &str) -> Result<(), EsException> {
+        self.meta_put("_index", string_node(dest))?;
+        self.reroute = true;
+        Ok(())
+    }
+
+    pub(crate) fn is_reroute(&self) -> bool {
+        self.reroute
+    }
+
+    pub(crate) fn reset_reroute(&mut self) {
+        self.reroute = false;
+    }
+
+    pub(crate) fn is_terminate(&self) -> bool {
+        self.terminate
+    }
+
+    pub(crate) fn reset_terminate(&mut self) {
+        self.terminate = false;
+    }
+
+    // -------------------------------------------------------- field access
+
+    /// The value at the root of the context map: a metadata key's value
+    /// when it is one (None when absent), else the source's.
+    fn ctx_get(&self, key: &str) -> Option<&JNode> {
+        if is_metadata_key(key) {
+            self.meta(key)
+        } else {
+            self.source_get(key)
+        }
+    }
+
+    /// getFieldValue(path, Object.class, ignoreMissing): None when missing
+    /// and ignoreMissing (or when the value is null).
+    pub(crate) fn get_field_value(&self, path: &str, ignore_missing: bool) -> Result<Option<JNode>, EsException> {
+        let fp = FieldPath::of(path)?;
+        let first = &fp.elements[0];
+        let start = match fp.root {
+            Root::Ingest => field(&self.ingest, first),
+            Root::Ctx => self.ctx_get(first),
+        };
+        let resolved = match start {
+            None => Err(not_present(path, first)),
+            Some(v) => resolve(v, &fp.elements[1..], path),
+        };
+        match resolved {
+            Ok(v) => Ok((!matches!(v.val, JVal::Null)).then(|| v.clone())),
+            Err(_) if ignore_missing => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// getFieldValue(path, String.class, ignoreMissing)
+    pub(crate) fn get_field_string(&self, path: &str, ignore_missing: bool) -> Result<Option<String>, EsException> {
+        match self.get_field_value(path, ignore_missing)? {
+            None => Ok(None),
+            Some(JNode { val: JVal::Str(s), .. }) => Ok(Some(s)),
+            Some(other) if ignore_missing => {
+                // cast happens on a successful resolve, whatever ignoreMissing says
+                Err(cannot_cast_to_string(path, &other))
+            }
+            Some(other) => Err(cannot_cast_to_string(path, &other)),
+        }
+    }
+
+    /// hasField(path)
+    pub(crate) fn has_field(&self, path: &str) -> Result<bool, EsException> {
+        let fp = FieldPath::of(path)?;
+        let (containers, leaf) = fp.elements.split_at(fp.elements.len() - 1);
+        let leaf = &leaf[0];
+        if containers.is_empty() {
+            return Ok(match fp.root {
+                Root::Ingest => field(&self.ingest, leaf).is_some(),
+                Root::Ctx => self.ctx_get(leaf).is_some(),
+            });
+        }
+        let mut context = match fp.root {
+            Root::Ingest => field(&self.ingest, &containers[0]),
+            Root::Ctx => self.ctx_get(&containers[0]),
+        };
+        for element in &containers[1..] {
+            context = match context.map(|c| &c.val) {
+                Some(JVal::Obj(_)) => field(context.unwrap(), element),
+                Some(JVal::Arr(items)) => match java_parse_int(element) {
+                    Some(i) if i >= 0 && (i as usize) < items.len() => Some(&items[i as usize]),
+                    _ => return Ok(false),
+                },
+                _ => return Ok(false),
+            };
+        }
+        Ok(match context.map(|c| &c.val) {
+            Some(JVal::Obj(fields)) => fields.iter().any(|(k, _)| k == leaf),
+            Some(JVal::Arr(items)) => java_parse_int(leaf).is_some_and(|i| i >= 0 && (i as usize) < items.len()),
+            _ => false,
+        })
+    }
+
+    /// setFieldValue(path, value): every missing container on the way is
+    /// created as a map.
+    pub(crate) fn set_field_value(&mut self, path: &str, value: JNode) -> Result<(), EsException> {
+        let fp = FieldPath::of(path)?;
+        let (containers, leaf) = fp.elements.split_at(fp.elements.len() - 1);
+        let leaf = &leaf[0];
+        if fp.root == Root::Ingest {
+            return set_in(&mut self.ingest, containers, leaf, value, path);
+        }
+        let first = if containers.is_empty() { leaf } else { &containers[0] };
+        if !is_metadata_key(first) {
+            return set_in(&mut self.source, containers, leaf, value, path);
+        }
+        if containers.is_empty() {
+            return self.meta_put(leaf, value);
+        }
+        // a metadata key as a container: a missing one becomes a map
+        if self.meta(first).is_none() {
+            self.meta_put(first, node(JVal::Obj(Vec::new())))?;
+        }
+        let mut copy = self.meta(first).cloned().unwrap_or_else(|| node(JVal::Null));
+        if matches!(copy.val, JVal::Obj(_) | JVal::Arr(_)) {
+            return Err(EsException::not_supported(format!(
+                "setting a field inside the ingest metadata [{first}] is not supported yet"
+            )));
+        }
+        set_in(&mut copy, &containers[1..], leaf, value, path)
+    }
+
+    // -------------------------------------------------------- templates
+
+    /// renderTemplate
+    pub(crate) fn render(&self, template: &Template) -> Result<String, EsException> {
+        match template {
+            Template::Constant(s) => Ok(s.clone()),
+            Template::Mustache { parts, media_type } => {
+                let mut out = String::new();
+                for part in parts {
+                    match part {
+                        Part::Text(t) => out.push_str(t),
+                        Part::Var { name, escaped } => {
+                            if let Some(value) = self.lookup(name) {
+                                if *escaped {
+                                    encode(*media_type, &value, &mut out);
+                                } else {
+                                    out.push_str(&value);
+                                }
+                            }
+                        }
+                    }
+                    if out.chars().count() > MUSTACHE_MAX_OUTPUT_CHARS {
+                        return Err(EsException::new("parse_exception", "Mustache script result size limit exceeded", 400));
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// The model's get (DelegatingMapView: `_source` and `_ingest` first,
+    /// then the context map).
+    fn model_get(&self, key: &str) -> Option<Looked<'_>> {
+        match key {
+            "_source" => Some(Looked::Ctx),
+            "_ingest" => Some(Looked::Node(&self.ingest, true)),
+            _ => self.ctx_get(key).map(|v| Looked::Node(v, false)),
+        }
+    }
+
+    /// CustomObjectHandler.DirectMapBinding.get and stringify: the text a
+    /// variable renders, None for a missing or null value.
+    fn lookup(&self, name: &str) -> Option<String> {
+        let mut value = None;
+        if name.contains('.') {
+            // the whole dotted name as a key first
+            value = self.model_get(name);
+        }
+        if value.is_none() {
+            let mut parts = name.split('.');
+            let first = parts.next().unwrap_or_default();
+            value = self.model_get(first);
+            for part in parts {
+                value = match value? {
+                    Looked::Ctx => self.ctx_get(part).map(|v| Looked::Node(v, false)),
+                    Looked::Node(n, is_ingest) => match &n.val {
+                        JVal::Obj(_) => field(n, part).map(|v| {
+                            // `_ingest.timestamp` holds a ZonedDateTime
+                            let ts = is_ingest && part == "timestamp" && matches!(&v.val, JVal::Str(s) if *s == self.now_xcontent);
+                            if ts {
+                                Looked::Timestamp
+                            } else {
+                                Looked::Node(v, false)
+                            }
+                        }),
+                        // CollectionMap
+                        JVal::Arr(items) => {
+                            if part == "size" {
+                                Some(Looked::Size(items.len()))
+                            } else {
+                                java_parse_int(part).filter(|i| *i >= 0 && (*i as usize) < items.len()).map(|i| Looked::Node(&items[i as usize], false))
+                            }
+                        }
+                        _ => None,
+                    },
+                    Looked::Size(_) | Looked::Timestamp => None,
+                };
+            }
+        }
+        match value? {
+            Looked::Ctx => Some(self.ctx_to_string()),
+            Looked::Timestamp => Some(self.now_to_string.clone()),
+            Looked::Size(n) => Some(n.to_string()),
+            Looked::Node(n, _) => match &n.val {
+                JVal::Null => None,
+                JVal::Str(s) => Some(s.clone()),
+                // a list is coerced to a CollectionMap: its entries by index
+                JVal::Arr(items) => Some(format!(
+                    "{{{}}}",
+                    items.iter().enumerate().map(|(i, v)| format!("{i}={}", to_java_string(v))).collect::<Vec<_>>().join(", ")
+                )),
+                _ => Some(to_java_string(n)),
+            },
+        }
+    }
+
+    /// IngestCtxMap.toString is not modelled: the context map renders as
+    /// its source and metadata merged into one map.
+    fn ctx_to_string(&self) -> String {
+        let mut fields: Vec<(String, JNode)> = self.source_fields().to_vec();
+        fields.extend(self.meta.iter().cloned());
+        to_java_string(&node(JVal::Obj(fields)))
+    }
+}
+
+/// What a template name resolves to.
+enum Looked<'a> {
+    /// the context map (`_source`)
+    Ctx,
+    /// a value; true for the `_ingest` map itself
+    Node(&'a JNode, bool),
+    /// the `_ingest.timestamp` ZonedDateTime
+    Timestamp,
+    /// a list's size
+    Size(usize),
+}
+
+fn field<'a>(map: &'a JNode, key: &str) -> Option<&'a JNode> {
+    match &map.val {
+        JVal::Obj(fields) => fields.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+fn put(fields: &mut Vec<(String, JNode)>, key: &str, value: JNode) {
+    match fields.iter_mut().find(|(k, _)| k == key) {
+        Some((_, v)) => *v = value,
+        None => fields.push((key.to_string(), value)),
+    }
+}
+
+/// IngestDocument.resolve from a value through the remaining elements.
+fn resolve<'a>(mut context: &'a JNode, elements: &[String], path: &str) -> Result<&'a JNode, EsException> {
+    for element in elements {
+        context = match &context.val {
+            JVal::Null => return Err(cannot_resolve(path, element, None)),
+            JVal::Obj(fields) => match fields.iter().find(|(k, _)| k == element) {
+                Some((_, v)) => v,
+                None => return Err(not_present(path, element)),
+            },
+            JVal::Arr(items) => {
+                let index = java_parse_int(element).ok_or_else(|| not_integer(path, element))?;
+                if index < 0 || index as usize >= items.len() {
+                    return Err(out_of_bounds(path, index, items.len()));
+                }
+                &items[index as usize]
+            }
+            _ => return Err(cannot_resolve(path, element, Some(context))),
+        };
+    }
+    Ok(context)
+}
+
+/// IngestDocument.setFieldValue below a map.
+fn set_in(context: &mut JNode, containers: &[String], leaf: &str, value: JNode, path: &str) -> Result<(), EsException> {
+    let Some((element, rest)) = containers.split_first() else {
+        return match &mut context.val {
+            JVal::Obj(fields) => {
+                put(fields, leaf, value);
+                Ok(())
+            }
+            JVal::Arr(items) => {
+                let index = java_parse_int(leaf).ok_or_else(|| not_integer(path, leaf))?;
+                if index < 0 || index as usize >= items.len() {
+                    return Err(out_of_bounds(path, index, items.len()));
+                }
+                items[index as usize] = value;
+                Ok(())
+            }
+            _ => Err(cannot_set(path, leaf, Some(context))),
+        };
+    };
+    match &mut context.val {
+        JVal::Null => Err(cannot_resolve(path, element, None)),
+        JVal::Obj(fields) => {
+            let i = match fields.iter().position(|(k, _)| k == element) {
+                Some(i) => i,
+                None => {
+                    fields.push((element.clone(), node(JVal::Obj(Vec::new()))));
+                    fields.len() - 1
+                }
+            };
+            set_in(&mut fields[i].1, rest, leaf, value, path)
+        }
+        JVal::Arr(items) => {
+            let index = java_parse_int(element).ok_or_else(|| not_integer(path, element))?;
+            if index < 0 || index as usize >= items.len() {
+                return Err(out_of_bounds(path, index, items.len()));
+            }
+            set_in(&mut items[index as usize], rest, leaf, value, path)
+        }
+        _ => Err(cannot_resolve(path, element, Some(context))),
+    }
+}
+
+// ------------------------------------------------------------ templates
+
+/// mustache.max_output_size_bytes (1mb), counted in characters as the
+/// SizeLimitingStringWriter counts them.
+const MUSTACHE_MAX_OUTPUT_CHARS: usize = 1024 * 1024;
+
+/// The media types a template may escape its values for
+/// (ConfigurationUtils.VALID_MEDIA_TYPES).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MediaType {
+    Json,
+    Plain,
+    FormUrlEncoded,
+}
+
+impl MediaType {
+    pub(crate) fn parse(s: &str) -> Option<MediaType> {
+        match s {
+            "application/json" => Some(MediaType::Json),
+            "text/plain" => Some(MediaType::Plain),
+            "application/x-www-form-urlencoded" => Some(MediaType::FormUrlEncoded),
+            _ => None,
+        }
+    }
+}
+
+/// A TemplateScript.Factory: a constant, or a compiled template.
+#[derive(Clone, Debug)]
+pub(crate) enum Template {
+    Constant(String),
+    Mustache { parts: Vec<Part>, media_type: MediaType },
+}
+
+/// ConfigurationUtils.compileTemplate (and ValueSource.wrap of a string):
+/// a value with "{{" in it compiles as a template; a template that does
+/// not compile fails with the property's metadata.
+pub(crate) fn compile_template(
+    processor_type: &str,
+    tag: Option<&str>,
+    property: &str,
+    value: &str,
+    media_type: MediaType,
+) -> Result<Template, EsException> {
+    if !value.contains("{{") {
+        return Ok(Template::Constant(value.to_string()));
+    }
+    let with_meta = |e: EsException| {
+        let mut e = e.with_meta("processor_type", processor_type);
+        if let Some(t) = tag {
+            e = e.with_meta("processor_tag", t);
+        }
+        e.with_meta("property_name", property)
+    };
+    match mustache::scan(value) {
+        Ok(parts) => Ok(Template::Mustache { parts, media_type }),
+        Err(e) => Err(with_meta(scan_error(value, e))),
+    }
+}
+
+/// MustacheScriptEngine.compile's failure for a template that does not
+/// scan: a ScriptException over mustache.java's MustacheException for a
+/// variable tag left open (the line it opens on in the message); any
+/// other tag is not supported here.
+fn scan_error(source: &str, e: ScanError) -> EsException {
+    match e {
+        ScanError::Unclosed(at, false) => {
+            let line = 1 + source[..at].matches('\n').count();
+            let reason = format!("Improperly closed variable @[query-template:{line}]");
+            let mut out = EsException::new("script_exception", reason.clone(), 400);
+            let json = |s: &str| serde_json::Value::String(s.to_string()).to_string();
+            out.own_xcontent = Some(format!("\"script_stack\":[],\"script\":{},\"lang\":\"mustache\"", json(source)));
+            out.caused_by = Some(Box::new(EsException::java("mustache_exception", reason)));
+            out
+        }
+        ScanError::Unclosed(_, true) => EsException::not_supported(format!(
+            "the mustache template [{source}] leaves a triple-brace tag open; the error Elasticsearch reports for it is not modelled yet"
+        )),
+        ScanError::Unsupported(tag) => {
+            EsException::not_supported(format!("mustache templates in ingest pipelines support variables only, not [{tag}], yet"))
+        }
+    }
+}
+
+/// A template rendered against an empty model (TemplateScript.Factory
+/// .newInstance(Map.of())): its variables render nothing.
+pub(crate) fn render_without_model(template: &Template) -> String {
+    match template {
+        Template::Constant(s) => s.clone(),
+        Template::Mustache { parts, .. } => parts
+            .iter()
+            .filter_map(|p| match p {
+                Part::Text(t) => Some(t.as_str()),
+                Part::Var { .. } => None,
+            })
+            .collect(),
+    }
+}
+
+/// CustomMustacheFactory's encoder for the media type.
+fn encode(media_type: MediaType, s: &str, out: &mut String) {
+    match media_type {
+        MediaType::Plain => out.push_str(s),
+        // JsonStringEncoder.quoteAsString
+        MediaType::Json => {
+            for c in s.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\u{8}' => out.push_str("\\b"),
+                    '\t' => out.push_str("\\t"),
+                    '\n' => out.push_str("\\n"),
+                    '\u{c}' => out.push_str("\\f"),
+                    '\r' => out.push_str("\\r"),
+                    c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04X}", c as u32)),
+                    c => out.push(c),
+                }
+            }
+        }
+        // URLEncoder.encode(s, UTF_8)
+        MediaType::FormUrlEncoded => {
+            for b in s.bytes() {
+                match b {
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => out.push(b as char),
+                    b' ' => out.push('+'),
+                    _ => out.push_str(&format!("%{b:02X}")),
+                }
+            }
+        }
+    }
+}
+
+/// ValueSource: a value with its templates compiled.
+#[derive(Clone, Debug)]
+pub(crate) enum ValueSource {
+    /// a map: its keys and values are value sources too
+    Map(Vec<(ValueSource, ValueSource)>),
+    List(Vec<ValueSource>),
+    /// a number, a boolean, null, or a string without a template
+    Object(JNode),
+    Templated(Template),
+}
+
+impl ValueSource {
+    /// ValueSource.wrap
+    pub(crate) fn wrap(value: &JNode, media_type: MediaType) -> Result<ValueSource, EsException> {
+        Ok(match &value.val {
+            JVal::Obj(fields) => ValueSource::Map(
+                fields
+                    .iter()
+                    .map(|(k, v)| Ok((ValueSource::wrap(&string_node(k), media_type)?, ValueSource::wrap(v, media_type)?)))
+                    .collect::<Result<_, EsException>>()?,
+            ),
+            JVal::Arr(items) => ValueSource::List(items.iter().map(|v| ValueSource::wrap(v, media_type)).collect::<Result<_, _>>()?),
+            JVal::Str(s) if s.contains("{{") => match mustache::scan(s) {
+                Ok(parts) => ValueSource::Templated(Template::Mustache { parts, media_type }),
+                Err(e) => return Err(scan_error(s, e)),
+            },
+            _ => ValueSource::Object(value.clone()),
+        })
+    }
+
+    pub(crate) fn is_templated(&self) -> bool {
+        matches!(self, ValueSource::Templated(_))
+    }
+
+    /// copyAndResolve against the document
+    pub(crate) fn resolve(&self, doc: &IngestDoc) -> Result<JNode, EsException> {
+        Ok(match self {
+            ValueSource::Map(entries) => {
+                let mut fields: Vec<(String, JNode)> = Vec::with_capacity(entries.len());
+                for (k, v) in entries {
+                    let key = match k.resolve(doc)?.val {
+                        JVal::Str(s) => s,
+                        other => to_java_string(&node(other)),
+                    };
+                    let value = v.resolve(doc)?;
+                    put(&mut fields, &key, value);
+                }
+                node(JVal::Obj(fields))
+            }
+            ValueSource::List(items) => node(JVal::Arr(items.iter().map(|v| v.resolve(doc)).collect::<Result<_, _>>()?)),
+            ValueSource::Object(v) => v.clone(),
+            ValueSource::Templated(t) => string_node(&doc.render(t)?),
+        })
+    }
+}
+
+/// IngestDocument.valueNotEmpty
+pub(crate) fn value_not_empty(value: &JNode) -> bool {
+    match &value.val {
+        JVal::Null => false,
+        JVal::Str(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(source: &str) -> IngestDoc {
+        let root = es_data::json::parse(source.as_bytes()).unwrap();
+        IngestDoc::new("logs-a-b", Some("1"), -3, None, VersionType::Internal, root)
+    }
+
+    fn get(d: &IngestDoc, path: &str) -> Result<Option<String>, String> {
+        d.get_field_value(path, false).map(|v| v.map(|v| to_java_string(&v))).map_err(|e| e.reason)
+    }
+
+    #[test]
+    fn fields_resolve_through_maps_and_lists() {
+        let d = doc(r#"{"a":{"b":[1,{"c":"x"}]},"n":null}"#);
+        assert_eq!(get(&d, "a.b.1.c"), Ok(Some("x".into())));
+        assert_eq!(get(&d, "_source.a.b.0"), Ok(Some("1".into())));
+        assert_eq!(get(&d, "_index"), Ok(Some("logs-a-b".into())));
+        assert_eq!(get(&d, "a.z"), Err("field [z] not present as part of path [a.z]".into()));
+        assert_eq!(get(&d, "a.b.x"), Err("[x] is not an integer, cannot be used as an index as part of path [a.b.x]".into()));
+        assert_eq!(get(&d, "a.b.5"), Err("[5] is out of bounds for array with length [2] as part of path [a.b.5]".into()));
+        assert_eq!(get(&d, "n.x"), Err("cannot resolve [x] from null as part of path [n.x]".into()));
+        assert_eq!(get(&d, "a..b"), Err("path [a..b] is not valid".into()));
+        assert!(d.has_field("a.b.1.c").unwrap() && !d.has_field("a.b.2").unwrap() && d.has_field("n").unwrap());
+        assert!(d.has_field("_ingest.timestamp").unwrap());
+    }
+
+    #[test]
+    fn setting_creates_maps_and_checks_metadata() {
+        let mut d = doc(r#"{"a":"s"}"#);
+        d.set_field_value("x.y.z", string_node("v")).unwrap();
+        assert_eq!(get(&d, "x.y.z"), Ok(Some("v".into())));
+        let e = d.set_field_value("a.b", string_node("v")).unwrap_err();
+        assert_eq!(e.reason, "cannot set [b] with parent object of type [java.lang.String] as part of path [a.b]");
+        d.set_field_value("_index", string_node("other")).unwrap();
+        assert_eq!(d.meta_str("_index"), Some("other"));
+        let e = d.set_field_value("_version", string_node("1")).unwrap_err();
+        assert_eq!(e.reason, "_version [1] is wrong type, expected assignable to [java.lang.Number], not [java.lang.String]");
+        let e = d.set_field_value("_version_type", string_node("x")).unwrap_err();
+        assert_eq!(e.reason, "_version_type must be a null or one of [internal, external, external_gte] but was [x] with type [java.lang.String]");
+        let e = d.set_field_value("_type", string_node("x")).unwrap_err();
+        assert_eq!(e.reason, "_type cannot be updated");
+    }
+
+    #[test]
+    fn templates_render_values_escaped_for_their_media_type() {
+        let d = doc(r#"{"q":"a\"b","list":["x","y"],"m":{"k":1},"dotted.key":"d"}"#);
+        let t = |s: &str, m| compile_template("set", None, "value", s, m).unwrap();
+        assert_eq!(d.render(&t("[{{q}}]", MediaType::Json)).unwrap(), "[a\\\"b]");
+        assert_eq!(d.render(&t("[{{{q}}}]", MediaType::Json)).unwrap(), "[a\"b]");
+        assert_eq!(d.render(&t("{{list.1}}/{{list.size}}/{{missing}}", MediaType::Json)).unwrap(), "y/2/");
+        assert_eq!(d.render(&t("{{list}}", MediaType::Plain)).unwrap(), "{0=x, 1=y}");
+        assert_eq!(d.render(&t("{{m}}", MediaType::Plain)).unwrap(), "{k=1}");
+        assert_eq!(d.render(&t("{{dotted.key}} {{_index}} {{_source.q}}", MediaType::Plain)).unwrap(), "d logs-a-b a\"b");
+        assert_eq!(d.render(&t("{{q}}", MediaType::FormUrlEncoded)).unwrap(), "a%22b");
+        assert!(d.render(&t("{{_ingest.timestamp}}", MediaType::Plain)).unwrap().ends_with('Z'));
+        let e = compile_template("set", Some("t"), "value", "{{#x}}{{/x}}", MediaType::Json).unwrap_err();
+        assert_eq!(e.error_type, "feature_not_supported");
+    }
+}

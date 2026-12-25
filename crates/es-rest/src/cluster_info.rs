@@ -40,13 +40,18 @@ pub fn render_script(b: &mut XContentBuilder) {
     b.end_object();
 }
 
+/// A stored pipeline's id and its top-level processors' names, types and
+/// metrics.
+pub type PipelineStats = (String, Vec<(String, &'static str, crate::ingest::IngestMetric)>);
+
 /// IngestStats.toXContentChunked of this node: the total metric, then
 /// each stored pipeline's (sorted by ingest time, count and bytes
 /// produced, a stable sort over id order: the IngestService's map is an
-/// HPPC one whose order is not modelled, DIVERGENCES D-0078). No pipeline
-/// holds a processor here.
-pub fn render_ingest(b: &mut XContentBuilder, pipelines: &[String]) {
-    let (total, metrics) = crate::ingest::ingest_metrics(pipelines);
+/// HPPC one whose order is not modelled, DIVERGENCES D-0078), with its
+/// top-level processors' metrics.
+pub fn render_ingest(b: &mut XContentBuilder, stats: &[PipelineStats]) {
+    let pipelines: Vec<String> = stats.iter().map(|(id, _)| id.clone()).collect();
+    let (total, metrics) = crate::ingest::ingest_metrics(&pipelines);
     let stat = |b: &mut XContentBuilder, m: &crate::ingest::IngestMetric| {
         b.field_i64("count", m.count);
         b.human_readable_time_millis("time_in_millis", "time", m.time_millis());
@@ -67,6 +72,16 @@ pub fn render_ingest(b: &mut XContentBuilder, pipelines: &[String]) {
         b.human_readable_bytes("ingested_as_first_pipeline_in_bytes", "ingested_as_first_pipeline", m.bytes_ingested);
         b.human_readable_bytes("produced_as_first_pipeline_in_bytes", "produced_as_first_pipeline", m.bytes_produced);
         b.start_array("processors");
+        for (name, processor_type, m) in &stats[i].1 {
+            b.start_object(None);
+            b.start_object(Some(name));
+            b.field_str("type", processor_type);
+            b.start_object(Some("stats"));
+            stat(b, m);
+            b.end_object();
+            b.end_object();
+            b.end_object();
+        }
         b.end_array();
         b.end_object();
     }
@@ -74,10 +89,10 @@ pub fn render_ingest(b: &mut XContentBuilder, pipelines: &[String]) {
     b.end_object();
 }
 
-/// The ids of the pipelines the node holds.
-pub fn pipeline_ids(node: &Node) -> Vec<String> {
+/// The pipelines the node holds, with their processors' metrics.
+pub fn pipeline_ids(node: &Node) -> Vec<PipelineStats> {
     let stored = node.indices_service().ok().and_then(|s| s.ingest_pipelines()).unwrap_or_default();
-    stored.into_iter().map(|p| p.id).collect()
+    stored.into_iter().map(|p| (p.id.clone(), crate::ingest::processor_metrics(node, &p.id))).collect()
 }
 
 /// prepareRequest: the targets, in the order their HashSet iterates.
@@ -140,7 +155,7 @@ mod tests {
         b.start_object(None);
         render_script(&mut b);
         render_ingest(&mut b, &[]);
-        render_ingest(&mut b, &["p".to_string()]);
+        render_ingest(&mut b, &[("p".to_string(), Vec::new())]);
         b.end_object();
         assert_eq!(
             b.as_str(),

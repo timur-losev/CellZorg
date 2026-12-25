@@ -20,6 +20,15 @@
 //     setPipelineOnRequest, executeBulkRequest, executePipelines,
 //     updateIndexRequestSource, stats)
 //   ingest/IngestDocument.java (executePipeline)
+//   ingest/IngestService.java (executePipelines: the target index changed by
+//     a pipeline, the final pipeline's refusal, the index cycle; getAndResetPipelines,
+//     PipelineIterator, newIngestDocument, updateIndexRequestMetadata,
+//     innerUpdatePipelines: the processor metrics kept)
+//   ingest/IngestPipelineException.java, ingest/IngestInfo.java
+//   ingest/ConfigurationUtils.java (readStringProperty, readBooleanProperty,
+//     readObject, readMediaTypeProperty, readOptionalListOrString,
+//     addMetadataToException; readProcessor: ignore_failure, on_failure,
+//     the configuration left over)
 //   ingest/IngestPipelineMetric.java, IngestMetric.java
 //   action/index/IndexRequest.java (ramBytesUsed, addPipeline,
 //     getExecutedPipelines)
@@ -34,14 +43,14 @@
 // (sizeOf(String), via Elasticsearch's IndexRequest.ramBytesUsed).
 //
 // The ingest pipeline APIs: put, get and delete. A pipeline is validated as
-// Pipeline.create builds it, against the processors this node has: none
-// (its nodes info lists no ingest processor). A processor of a type an
-// Elasticsearch node provides is refused as not supported yet; any other
-// type fails as Elasticsearch fails an unknown one. So a pipeline holds no
-// processor here, and the pipelines stored are empty ones. At index time
-// the pipelines of each index request are resolved and run: an empty
-// pipeline leaves the document as it is, but its source is re-written from
-// the map it was read into, as Elasticsearch writes it.
+// Pipeline.create builds it, against the processors this node has: set,
+// fail, pipeline and reroute (its nodes info lists them). A processor of
+// another type an Elasticsearch node provides is refused as not supported
+// yet, as is a conditional (`if`) processor; any other type fails as
+// Elasticsearch fails an unknown one. At index time the pipelines of each
+// index request are resolved and run over the document (crate::ingest_pipeline),
+// and its source is re-written from the map it was read into, as
+// Elasticsearch writes it.
 
 use serde_json::{Map, Value};
 
@@ -50,8 +59,13 @@ use es_data::json::{JVal, Node as JNode};
 use es_index::errors::EsException;
 use es_index::ingest::{self, java_class, PipelineConfiguration, PipelineLimits, CREATED_DATE_MILLIS, MODIFIED_DATE_MILLIS};
 
+use std::rc::Rc;
+
 use crate::action::Node;
 use crate::admin::to_value;
+use crate::ingest_doc::IngestDoc;
+use crate::ingest_pipeline::{execute_pipeline, Compound, ExecContext, Kind, MetricEvent, Pipeline, Processor};
+use crate::ingest_processors::{FailProcessor, RerouteProcessor, SetProcessor};
 use crate::documents::WriteItem;
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
@@ -208,6 +222,7 @@ pub fn delete_pipeline(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     let id = req.param("id").unwrap_or_default();
     req.finish_prepare()?;
     node.indices_service()?.delete_pipelines(&id)?;
+    forget_deleted_pipelines(node);
     Ok(acknowledged())
 }
 
@@ -244,6 +259,90 @@ impl IngestMetric {
 struct IngestStats {
     total: IngestMetric,
     pipelines: std::collections::HashMap<String, IngestMetric>,
+    /// each pipeline's top-level processors' metrics, with their types
+    processors: std::collections::HashMap<String, Vec<(&'static str, IngestMetric)>>,
+}
+
+impl IngestMetric {
+    fn apply(&mut self, event: MetricEvent) {
+        match event {
+            MetricEvent::Pre => self.current += 1,
+            MetricEvent::Post(nanos) => {
+                self.current -= 1;
+                self.count += 1;
+                self.time_nanos += nanos;
+            }
+            MetricEvent::Failed => self.failed += 1,
+        }
+    }
+}
+
+/// A change to a pipeline's metric (None) or one of its processors'.
+fn record_metric(pipeline: &str, slot: Option<usize>, event: MetricEvent) {
+    let mut s = stats().lock().unwrap();
+    match slot {
+        None => s.pipelines.entry(pipeline.to_string()).or_default().apply(event),
+        Some(i) => {
+            if let Some(m) = s.processors.get_mut(pipeline).and_then(|v| v.get_mut(i)) {
+                m.1.apply(event);
+            }
+        }
+    }
+}
+
+/// IngestService.innerUpdatePipelines for the processor metrics of a
+/// pipeline as it now is: kept where the processor at the same place has
+/// the same type (when the number of processors is the same), new ones
+/// otherwise.
+fn reconcile_processor_metrics(pipeline: &Pipeline) {
+    let types: Vec<&'static str> = pipeline.processor_names().into_iter().map(|(_, t)| t).collect();
+    let mut s = stats().lock().unwrap();
+    let entry = s.processors.entry(pipeline.id.clone()).or_default();
+    if entry.len() != types.len() {
+        *entry = types.iter().map(|t| (*t, IngestMetric::default())).collect();
+        return;
+    }
+    for (m, t) in entry.iter_mut().zip(types) {
+        if m.0 != t {
+            *m = (t, IngestMetric::default());
+        }
+    }
+}
+
+/// The metrics of a pipeline's top-level processors, by name and type, as
+/// the node statistics list them.
+pub fn processor_metrics(node: &Node, id: &str) -> Vec<(String, &'static str, IngestMetric)> {
+    let Some(pipeline) = stored_pipeline(node, id) else {
+        return Vec::new();
+    };
+    reconcile_processor_metrics(&pipeline);
+    let s = stats().lock().unwrap();
+    let metrics = s.processors.get(id).cloned().unwrap_or_default();
+    pipeline.processor_names().into_iter().zip(metrics).map(|((name, t), (_, m))| (name, t, m)).collect()
+}
+
+/// A stored pipeline, read from its config (None when there is no such
+/// pipeline, or when its config no longer reads).
+fn stored_pipeline(node: &Node, id: &str) -> Option<Pipeline> {
+    let stored = node.indices_service().ok()?.ingest_pipelines()?;
+    let config = stored.into_iter().find(|p| p.id == id)?.config;
+    parse_stored(id, &config).ok()
+}
+
+/// Pipeline.create over a stored config.
+fn parse_stored(id: &str, config: &Map<String, Value>) -> Result<Pipeline, EsException> {
+    let bytes = serde_json::to_vec(config).map_err(|e| EsException::internal(e.to_string()))?;
+    let fields = crate::legacy_templates::convert_to_map(&bytes)?;
+    create_pipeline(id, &fields)
+}
+
+/// Drops the metrics of the pipelines that no longer exist (a deleted
+/// pipeline's metrics go with it).
+fn forget_deleted_pipelines(node: &Node) {
+    let ids: Vec<String> = node.indices_service().ok().and_then(|s| s.ingest_pipelines()).unwrap_or_default().into_iter().map(|p| p.id).collect();
+    let mut s = stats().lock().unwrap();
+    s.pipelines.retain(|id, _| ids.contains(id));
+    s.processors.retain(|id, _| ids.contains(id));
 }
 
 fn stats() -> &'static std::sync::Mutex<IngestStats> {
@@ -281,7 +380,40 @@ fn ram_bytes_used(item: &WriteItem) -> i64 {
 /// how long the phase took (None: no item had a pipeline).
 pub(crate) struct IngestPhase {
     pub failures: Vec<Option<EsException>>,
+    /// per failed item, what its failure store needs: None when the
+    /// failure may not be stored (the source did not parse)
+    pub stores: Vec<Option<FailedIngest>>,
     pub took_millis: Option<u128>,
+}
+
+/// A document that failed in a pipeline: the index the pipeline that
+/// failed ran for (the failure store to resolve), and the document's
+/// metadata before any pipeline ran, which a stored failure goes back to.
+#[derive(Clone, Debug)]
+pub(crate) struct FailedIngest {
+    pub failed_index: String,
+    original: OriginalMetadata,
+}
+
+#[derive(Clone, Debug)]
+struct OriginalMetadata {
+    index: String,
+    id: Option<String>,
+    routing: Option<String>,
+    version: i64,
+    version_type: es_index::version_type::VersionType,
+}
+
+impl FailedIngest {
+    /// updateIndexRequestMetadata(indexRequest, originalDocumentMetadata)
+    pub(crate) fn restore(&self, item: &mut WriteItem) {
+        let o = &self.original;
+        item.index = o.index.clone();
+        item.id = o.id.clone();
+        item.routing = o.routing.clone();
+        item.version = o.version;
+        item.version_type = o.version_type;
+    }
 }
 
 /// IngestService.resolvePipelines for a write target: the index's
@@ -324,25 +456,180 @@ fn target_pipelines(node: &Node, index: &str, create: bool) -> Result<ingest::Pi
 /// TransportAbstractBulkAction.applyPipelines and
 /// IngestService.executeBulkRequest for the index requests of a bulk
 /// request: each request's pipeline (its own, else its index's default
-/// pipeline) and its index's final pipeline run in turn. A pipeline holds
-/// no processor here, so running one changes nothing but the source,
-/// which is read as a map (IndexRequest.sourceAsMap: HashMaps) and written
-/// back from it. A missing pipeline, or a source that does not parse,
-/// fails its item.
+/// pipeline) and its index's final pipeline run in turn over the document
+/// (IngestService.executePipelines); a pipeline that sends the document to
+/// another index hands it to that index's pipelines. The source is read as
+/// a map (IndexRequest.sourceAsMap: HashMaps) and written back from it. A
+/// missing pipeline, a processor's failure, or a source that does not
+/// parse fails the item.
 pub(crate) fn run_pipelines(node: &Node, items: &mut [WriteItem]) -> Result<IngestPhase, EsException> {
     run_pipelines_with(node, items, &[])
+}
+
+/// IngestPipelineException(pipeline, cause): the cause, wrapped with the
+/// pipeline as its origin.
+fn pipeline_exception(pipeline: &str, cause: EsException) -> EsException {
+    EsException {
+        wrapper_headers: vec![(crate::ingest_pipeline::PIPELINE_ORIGIN_HEADER.to_string(), vec![pipeline.to_string()])],
+        ..cause
+    }
+}
+
+fn illegal_state(msg: String) -> EsException {
+    EsException { status: 500, ..EsException::java("illegal_state_exception", msg) }
+}
+
+/// The pipelines still to run on a document: (id, is the final pipeline).
+fn pipeline_slots(default_pipeline: Option<String>, final_pipeline: Option<String>) -> std::collections::VecDeque<(String, bool)> {
+    let mut slots = std::collections::VecDeque::new();
+    if let Some(p) = default_pipeline.filter(|p| p != ingest::NOOP_PIPELINE_NAME) {
+        slots.push_back((p, false));
+    }
+    if let Some(p) = final_pipeline.filter(|p| p != ingest::NOOP_PIPELINE_NAME) {
+        slots.push_back((p, true));
+    }
+    slots
+}
+
+/// updateIndexRequestMetadata: the request takes the document's metadata.
+fn update_request_metadata(item: &mut WriteItem, doc: &IngestDoc) -> Result<(), EsException> {
+    let long = |key: &str| match doc.meta(key).map(|v| &v.val) {
+        Some(JVal::Num { raw, is_int: true }) => raw.parse::<i64>().ok(),
+        Some(JVal::Num { raw, .. }) => raw.parse::<f64>().ok().map(|d| d as i64),
+        _ => None,
+    };
+    item.index = doc.meta_str("_index").unwrap_or_default().to_string();
+    item.id = doc.meta_str("_id").map(str::to_string);
+    item.routing = doc.meta_str("_routing").map(str::to_string);
+    if let Some(v) = long("_version") {
+        item.version = v;
+    }
+    if let Some(t) = doc.meta_str("_version_type") {
+        item.version_type = es_index::version_type::VersionType::from_string(t)?;
+    }
+    if let Some(n) = long("_if_seq_no") {
+        item.if_seq_no = n;
+    }
+    if let Some(n) = long("_if_primary_term") {
+        item.if_primary_term = n;
+    }
+    if doc.meta("_dynamic_templates").is_some_and(|v| !matches!(v.val, JVal::Null)) {
+        return Err(EsException::not_supported("dynamic templates set by an ingest pipeline are not supported yet"));
+    }
+    Ok(())
+}
+
+/// How the pipelines of one document ended.
+enum ItemOutcome {
+    Kept,
+    /// failed; with what its failure store needs, when it may be stored
+    Failed(EsException, Option<FailedIngest>),
+}
+
+/// IngestService.executePipelines for one document, from parsing its
+/// source to writing it back.
+fn run_item(
+    node: &Node,
+    item: &mut WriteItem,
+    mut slots: std::collections::VecDeque<(String, bool)>,
+    lookup: &dyn Fn(&str) -> Result<Option<Rc<Pipeline>>, EsException>,
+    cx: &ExecContext,
+) -> ItemOutcome {
+    // newIngestDocument: IndexRequest.sourceAsMap (the parser's own
+    // failure, never stored)
+    let root = match es_data::json::parse(&item.source).map_err(crate::admin::body_parse_error) {
+        Ok(root) => root,
+        Err(e) => return ItemOutcome::Failed(e, None),
+    };
+    let original = OriginalMetadata {
+        index: item.index.clone(),
+        id: item.id.clone(),
+        routing: item.routing.clone(),
+        version: item.version,
+        version_type: item.version_type,
+    };
+    let mut doc = IngestDoc::new(&item.index, item.id.as_deref(), item.version, item.routing.as_deref(), item.version_type, root);
+    let fail = |e: EsException, failed_index: String| ItemOutcome::Failed(e, Some(FailedIngest { failed_index, original: original.clone() }));
+    while let Some((id, is_final)) = slots.pop_front() {
+        doc.reset_reroute();
+        let original_index = item.index.clone();
+        let ran = (|| {
+            let pipeline = lookup(&id)?.ok_or_else(|| EsException::illegal_argument(format!("pipeline with id [{id}] does not exist")))?;
+            // IndexRequest.addPipeline
+            if item.list_executed_pipelines {
+                item.executed_pipelines.push(id.clone());
+            }
+            execute_pipeline(&mut doc, &pipeline, cx)
+        })();
+        match ran {
+            Err(e) => return fail(e, original_index),
+            Ok(true) => {}
+            // no processor this node runs drops a document
+            Ok(false) => return fail(EsException::internal("an ingest processor dropped the document"), original_index),
+        }
+        if let Err(e) = update_request_metadata(item, &doc) {
+            return fail(e, original_index);
+        }
+        let new_index = item.index.clone();
+        if new_index != original_index {
+            let doc_id = item.id.clone().unwrap_or_else(|| "null".to_string());
+            if is_final {
+                return fail(
+                    pipeline_exception(
+                        &id,
+                        illegal_state(format!(
+                            "final pipeline [{id}] can't change the target index (from [{original_index}] to [{new_index}]) for document [{doc_id}]"
+                        )),
+                    ),
+                    original_index,
+                );
+            }
+            if !doc.update_index_history(&new_index) {
+                let mut cycle = doc.index_history().to_vec();
+                cycle.push(new_index.clone());
+                return fail(
+                    pipeline_exception(
+                        &id,
+                        illegal_state(format!(
+                            "index cycle detected while processing pipeline [{id}] for document [{doc_id}]: [{}]",
+                            cycle.join(", ")
+                        )),
+                    ),
+                    original_index,
+                );
+            }
+            // the new target's pipelines; a document sent there without
+            // the reroute processor skips its default pipeline
+            let resolved = match target_pipelines(node, &new_index, item.create) {
+                Ok(p) => p,
+                Err(e) => return fail(e, original_index),
+            };
+            let default_pipeline = doc.is_reroute().then_some(resolved.default_pipeline);
+            slots = pipeline_slots(default_pipeline, Some(resolved.final_pipeline));
+        }
+    }
+    // updateIndexRequestSource: the map written back
+    let mut out = String::new();
+    let source = doc.source.clone();
+    if let Err(e) = write_as_map(&source, &mut out) {
+        return ItemOutcome::Failed(e, None);
+    }
+    item.source = out.into_bytes();
+    ItemOutcome::Kept
 }
 
 /// run_pipelines with a simulate request's pipeline substitutions
 /// (SimulateIngestService): each validated as a pipeline is put, the first
 /// failure failing the request, once an item has pipelines to run; a
-/// substitution stands in for the stored pipeline of its id.
+/// substitution stands in for the stored pipeline of its id, and its runs
+/// are not counted in the node's statistics.
 fn run_pipelines_with(
     node: &Node,
     items: &mut [WriteItem],
     substitutions: &[(String, Vec<(String, JNode)>)],
 ) -> Result<IngestPhase, EsException> {
     let mut failures: Vec<Option<EsException>> = vec![None; items.len()];
+    let mut stores: Vec<Option<FailedIngest>> = vec![None; items.len()];
     // resolvedPipelineCache: per target
     let mut cache: Vec<((String, bool), ingest::Pipelines)> = Vec::new();
     let mut plans: Vec<Option<(String, String)>> = vec![None; items.len()];
@@ -377,33 +664,48 @@ fn run_pipelines_with(
         plans[i] = Some((default_pipeline, final_pipeline));
     }
     if !any {
-        return Ok(IngestPhase { failures, took_millis: None });
+        return Ok(IngestPhase { failures, stores, took_millis: None });
     }
     // getPipelineSubstitutions: a HashMap of the substitutions
     let ids: Vec<&str> = substitutions.iter().map(|(id, _)| id.as_str()).collect();
+    let mut substitutes: Vec<(String, Rc<Pipeline>)> = Vec::new();
     for i in hash_map_order(&ids) {
-        validate_pipeline(&substitutions[i].0, &substitutions[i].1)?;
+        let mut pipeline = validate_pipeline(&substitutions[i].0, &substitutions[i].1)?;
+        pipeline.record_metrics = false;
+        substitutes.push((substitutions[i].0.clone(), Rc::new(pipeline)));
     }
-    let substituted = |id: &str| substitutions.iter().any(|(s, _)| s == id);
     let started = std::time::Instant::now();
     let stored = node.indices_service()?.ingest_pipelines().unwrap_or_default();
-    let find = |id: &str| substituted(id) || stored.iter().any(|p| p.id == id);
-    // a valid substitution holds no processor (none is served here)
-    let has_processors = |id: &str| {
-        !substituted(id) && stored.iter().find(|p| p.id == id).is_some_and(|p| match p.config.get("processors") {
-            Some(Value::Array(a)) => !a.is_empty(),
-            _ => false,
-        })
+    // the pipelines read so far (IngestService holds them read)
+    let parsed: std::cell::RefCell<Vec<(String, Rc<Pipeline>)>> = Default::default();
+    let lookup = |id: &str| -> Result<Option<Rc<Pipeline>>, EsException> {
+        if let Some((_, p)) = substitutes.iter().find(|(s, _)| s == id) {
+            return Ok(Some(p.clone()));
+        }
+        if let Some((_, p)) = parsed.borrow().iter().find(|(s, _)| s == id) {
+            return Ok(Some(p.clone()));
+        }
+        let Some(config) = stored.iter().find(|p| p.id == id) else {
+            return Ok(None);
+        };
+        let pipeline = Rc::new(parse_stored(id, &config.config)?);
+        reconcile_processor_metrics(&pipeline);
+        parsed.borrow_mut().push((id.to_string(), pipeline.clone()));
+        Ok(Some(pipeline))
     };
+    let cx = ExecContext { lookup: &lookup, metric: &record_metric };
     for (i, item) in items.iter_mut().enumerate() {
         let Some((default_pipeline, final_pipeline)) = plans[i].take() else {
             continue;
         };
         let doc_started = std::time::Instant::now();
-        let ids: Vec<String> =
-            [default_pipeline, final_pipeline].into_iter().filter(|p| p != ingest::NOOP_PIPELINE_NAME).collect();
+        let slots = pipeline_slots(Some(default_pipeline), Some(final_pipeline));
         // PipelineIterator.peekFirst: the first pipeline, when it exists
-        let first = ids.first().filter(|id| find(id)).cloned();
+        // (and is not a substitute)
+        let first = slots
+            .front()
+            .map(|(id, _)| id.clone())
+            .filter(|id| !substitutes.iter().any(|(s, _)| s == id) && stored.iter().any(|p| p.id == *id));
         {
             let mut s = stats().lock().unwrap();
             s.total.current += 1;
@@ -411,51 +713,26 @@ fn run_pipelines_with(
                 s.pipelines.entry(first.clone()).or_default().bytes_ingested += ram_bytes_used(item);
             }
         }
-        let result = (|| -> Result<Vec<u8>, EsException> {
-            // newIngestDocument: IndexRequest.sourceAsMap (the parser's
-            // own failure)
-            let root = es_data::json::parse(&item.source).map_err(crate::admin::body_parse_error)?;
-            for id in &ids {
-                if !find(id) {
-                    return Err(EsException::illegal_argument(format!("pipeline with id [{id}] does not exist")));
-                }
-                // IndexRequest.addPipeline, then IngestDocument
-                // .executePipeline, which skips a pipeline without
-                // processors (its own metrics untouched). A stored pipeline
-                // can hold processors only through a snapshot restore.
-                if item.list_executed_pipelines {
-                    item.executed_pipelines.push(id.clone());
-                }
-                if has_processors(id) {
-                    return Err(EsException::not_supported(format!(
-                        "running the processors of ingest pipeline [{id}] is not supported yet"
-                    )));
-                }
-            }
-            // updateIndexRequestSource: the map written back
-            let mut out = String::new();
-            write_as_map(&root, &mut out)?;
-            Ok(out.into_bytes())
-        })();
+        let outcome = run_item(node, item, slots, &lookup, &cx);
         let elapsed = doc_started.elapsed().as_nanos();
         let mut s = stats().lock().unwrap();
         s.total.current -= 1;
         s.total.count += 1;
         s.total.time_nanos += elapsed;
-        match result {
-            Ok(source) => {
-                item.source = source;
+        match outcome {
+            ItemOutcome::Kept => {
                 if let Some(first) = &first {
                     s.pipelines.entry(first.clone()).or_default().bytes_produced += ram_bytes_used(item);
                 }
             }
-            Err(e) => {
+            ItemOutcome::Failed(e, store) => {
                 s.total.failed += 1;
                 failures[i] = Some(e);
+                stores[i] = store;
             }
         }
     }
-    Ok(IngestPhase { failures, took_millis: Some(started.elapsed().as_millis()) })
+    Ok(IngestPhase { failures, stores, took_millis: Some(started.elapsed().as_millis()) })
 }
 
 /// XContentBuilder.map over the map XContentParser.map() read: every
@@ -517,12 +794,16 @@ pub(crate) fn write_as_map(n: &JNode, out: &mut String) -> Result<(), EsExceptio
 /// ConfigurationUtils.newConfigurationException(type, tag, property, reason):
 /// an ElasticsearchParseException with the processor's type and tag and
 /// the property as metadata.
-fn configuration_exception(processor_type: Option<&str>, tag: Option<&str>, property: Option<&str>, reason: &str) -> EsException {
+pub(crate) fn configuration_exception(processor_type: Option<&str>, tag: Option<&str>, property: Option<&str>, reason: &str) -> EsException {
     let msg = match property {
         None => reason.to_string(),
         Some(p) => format!("[{p}] {reason}"),
     };
-    let mut e = EsException::new("parse_exception", msg, 400);
+    add_processor_metadata(EsException::new("parse_exception", msg, 400), processor_type, tag, property)
+}
+
+/// ConfigurationUtils.addMetadataToException
+fn add_processor_metadata(mut e: EsException, processor_type: Option<&str>, tag: Option<&str>, property: Option<&str>) -> EsException {
     if let Some(t) = processor_type {
         e = e.with_meta("processor_type", t);
     }
@@ -537,7 +818,7 @@ fn configuration_exception(processor_type: Option<&str>, tag: Option<&str>, prop
 
 /// A map as XContentParser.map() reads it: a HashMap whose entries
 /// `remove` takes out one by one.
-struct ConfigMap<'a> {
+pub(crate) struct ConfigMap<'a> {
     entries: Vec<(&'a str, &'a JNode)>,
 }
 
@@ -551,7 +832,7 @@ impl<'a> ConfigMap<'a> {
     }
 
     /// Map.remove: the value, None for an absent key or a null value
-    fn remove(&mut self, key: &str) -> Option<&'a JNode> {
+    pub(crate) fn remove(&mut self, key: &str) -> Option<&'a JNode> {
         let i = self.entries.iter().position(|(k, _)| *k == key)?;
         let (_, v) = self.entries.remove(i);
         (!matches!(v.val, JVal::Null)).then_some(v)
@@ -573,7 +854,7 @@ fn class_of(n: &JNode) -> &'static str {
 }
 
 /// ConfigurationUtils.readOptionalStringProperty
-fn read_optional_string(
+pub(crate) fn read_optional_string(
     processor_type: Option<&str>,
     tag: Option<&str>,
     config: &mut ConfigMap,
@@ -587,6 +868,84 @@ fn read_optional_string(
             tag,
             Some(property),
             &format!("property isn't a string, but of type [{}]", class_of(other)),
+        )),
+    }
+}
+
+/// ConfigurationUtils.readStringProperty without a default
+pub(crate) fn read_string(processor_type: Option<&str>, tag: Option<&str>, config: &mut ConfigMap, property: &str) -> Result<String, EsException> {
+    if !config.entries.iter().any(|(k, v)| *k == property && !matches!(v.val, JVal::Null)) {
+        config.remove(property);
+        return Err(configuration_exception(processor_type, tag, Some(property), "required property is missing"));
+    }
+    Ok(read_optional_string(processor_type, tag, config, property)?.unwrap_or_default())
+}
+
+/// ConfigurationUtils.readBooleanProperty
+pub(crate) fn read_boolean(
+    processor_type: Option<&str>,
+    tag: Option<&str>,
+    config: &mut ConfigMap,
+    property: &str,
+    default: bool,
+) -> Result<bool, EsException> {
+    match config.remove(property) {
+        None => Ok(default),
+        Some(JNode { val: JVal::Bool(b), .. }) => Ok(*b),
+        Some(other) => Err(configuration_exception(
+            processor_type,
+            tag,
+            Some(property),
+            &format!("property isn't a boolean, but of type [{}]", class_of(other)),
+        )),
+    }
+}
+
+/// ConfigurationUtils.readObject
+pub(crate) fn read_object<'a>(processor_type: Option<&str>, tag: Option<&str>, config: &mut ConfigMap<'a>, property: &str) -> Result<&'a JNode, EsException> {
+    config.remove(property).ok_or_else(|| configuration_exception(processor_type, tag, Some(property), "required property is missing"))
+}
+
+/// ConfigurationUtils.readMediaTypeProperty
+pub(crate) fn read_media_type(
+    processor_type: Option<&str>,
+    tag: Option<&str>,
+    config: &mut ConfigMap,
+    property: &str,
+    default: &str,
+) -> Result<crate::ingest_doc::MediaType, EsException> {
+    let media_type = read_optional_string(processor_type, tag, config, property)?.unwrap_or_else(|| default.to_string());
+    crate::ingest_doc::MediaType::parse(&media_type).ok_or_else(|| {
+        configuration_exception(processor_type, tag, Some(property), &format!("property does not contain a supported media type [{media_type}]"))
+    })
+}
+
+/// ConfigurationUtils.readOptionalListOrString: a string or a list of
+/// them (a list holding anything else is refused: Elasticsearch fails it
+/// with a ClassCastException later on).
+pub(crate) fn read_optional_list_or_string(
+    processor_type: Option<&str>,
+    tag: Option<&str>,
+    config: &mut ConfigMap,
+    property: &str,
+) -> Result<Vec<String>, EsException> {
+    match config.remove(property) {
+        None => Ok(Vec::new()),
+        Some(JNode { val: JVal::Str(s), .. }) => Ok(vec![s.clone()]),
+        Some(JNode { val: JVal::Arr(items), .. }) => items
+            .iter()
+            .map(|i| match &i.val {
+                JVal::Str(s) => Ok(s.clone()),
+                _ => Err(EsException::not_supported(format!(
+                    "a [{property}] list holding a value other than a string is not supported yet"
+                ))),
+            })
+            .collect(),
+        Some(other) => Err(configuration_exception(
+            processor_type,
+            tag,
+            Some(property),
+            &format!("property isn't a list, but of type [{}]", class_of(other)),
         )),
     }
 }
@@ -614,8 +973,8 @@ pub(crate) fn java_to_string(n: &JNode) -> String {
 
 /// IngestService.validatePipeline for a config XContentHelper.convertToMap
 /// read: the system properties refused, then Pipeline.create.
-fn validate_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<(), EsException> {
-    let mut config = ConfigMap::new(fields);
+fn validate_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<Pipeline, EsException> {
+    let config = ConfigMap::new(fields);
     // validateNoSystemPropertiesInPipelineConfig
     for key in [CREATED_DATE_MILLIS, CREATED_DATE, MODIFIED_DATE_MILLIS, MODIFIED_DATE] {
         if config.contains_key(key) {
@@ -632,8 +991,12 @@ fn validate_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<(), EsExcep
             "Pipeline name [{id}] will be disallowed in a future version for the following reason: {error}"
         ));
     }
+    create_pipeline(id, fields)
+}
 
-    // Pipeline.create
+/// Pipeline.create: a stored pipeline's config read into a pipeline.
+pub(crate) fn create_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<Pipeline, EsException> {
+    let mut config = ConfigMap::new(fields);
     read_optional_string(None, None, &mut config, "description")?;
     // readIntProperty: Integer.parseInt of the value's text
     if let Some(v) = config.remove("version") {
@@ -662,6 +1025,7 @@ fn validate_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<(), EsExcep
             ));
         }
     }
+    let mut flexible = false;
     if let Some(pattern) = read_optional_string(None, None, &mut config, "field_access_pattern")? {
         // IngestPipelineFieldAccessPattern.isValidAccessPattern
         if pattern != "classic" && pattern != "flexible" {
@@ -671,6 +1035,7 @@ fn validate_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<(), EsExcep
                 400,
             ));
         }
+        flexible = pattern == "flexible";
     }
     // readList: required
     let processors = match config.remove("processors") {
@@ -685,7 +1050,7 @@ fn validate_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<(), EsExcep
             ))
         }
     };
-    let processor_count = read_processor_configs(processors)?;
+    let processors = read_processor_configs(processors)?;
     let on_failure = match config.remove("on_failure") {
         None => None,
         Some(JNode { val: JVal::Arr(items), .. }) => Some(items),
@@ -698,11 +1063,28 @@ fn validate_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<(), EsExcep
             ))
         }
     };
-    let on_failure_count = match on_failure {
+    let on_failure = match on_failure {
         Some(items) => Some(read_processor_configs(items)?),
         None => None,
     };
-    let _ = processor_count;
+    // readOptionalStringOrLongProperty: the dates a stored pipeline holds
+    for key in [CREATED_DATE_MILLIS, MODIFIED_DATE_MILLIS] {
+        if let Some(v) = config.remove(key) {
+            let ok = match &v.val {
+                JVal::Str(_) => true,
+                JVal::Num { raw, is_int: true } => raw.parse::<i64>().is_ok(),
+                _ => false,
+            };
+            if !ok {
+                return Err(configuration_exception(
+                    None,
+                    None,
+                    Some(key),
+                    &format!("property isn't a string or long, but of type [{}]", class_of(v)),
+                ));
+            }
+        }
+    }
     let left = config.remaining_keys();
     if !left.is_empty() {
         return Err(EsException::new(
@@ -711,18 +1093,25 @@ fn validate_pipeline(id: &str, fields: &[(String, JNode)]) -> Result<(), EsExcep
             400,
         ));
     }
-    if on_failure_count == Some(0) {
+    if on_failure.as_ref().is_some_and(Vec::is_empty) {
         return Err(EsException::new("parse_exception", format!("pipeline [{id}] cannot have an empty on_failure option defined"), 400));
     }
-    Ok(())
+    let mut pipeline = Pipeline {
+        id: id.to_string(),
+        root: Compound { ignore_failure: false, processors, on_failure: on_failure.unwrap_or_default() },
+        flexible,
+        record_metrics: true,
+    };
+    pipeline.number_metrics();
+    Ok(pipeline)
 }
 
 /// ConfigurationUtils.readProcessorConfigs: each entry of each map read
-/// as a processor, the failures gathered (the first one carries the
-/// others as suppressed). Returns how many processors were read: none
-/// can be here, so the count is that of the empty maps' entries (zero).
-fn read_processor_configs(configs: &[JNode]) -> Result<usize, EsException> {
+/// as a processor (a map's entries in its HashMap order), the failures
+/// gathered (the first one carries the others as suppressed).
+fn read_processor_configs(configs: &[JNode]) -> Result<Vec<Processor>, EsException> {
     let mut failures = Vec::new();
+    let mut processors = Vec::new();
     for item in configs {
         // the List<Map<String, Object>> element cast
         let JVal::Obj(entries) = &item.val else {
@@ -737,66 +1126,127 @@ fn read_processor_configs(configs: &[JNode]) -> Result<usize, EsException> {
             );
             return Err(EsException { status: 500, ..EsException::java("class_cast_exception", reason) });
         };
-        for (processor_type, value) in entries {
+        let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+        for i in hash_map_order(&keys) {
+            let (processor_type, value) = &entries[i];
             if matches!(value.val, JVal::Null) {
                 failures.push(configuration_exception(Some(processor_type), None, None, "processor config cannot be [null]"));
                 continue;
             }
-            failures.push(read_processor(processor_type, value));
+            match read_processor(processor_type, value) {
+                Ok(p) => processors.push(p),
+                Err(e) => failures.push(e),
+            }
         }
     }
     match EsException::first_suppressing_others(failures) {
         Some(e) => Err(e),
-        None => Ok(0),
+        None => Ok(processors),
     }
 }
 
-/// ConfigurationUtils.readProcessor: the failure reading the processor
-/// (there is no processor factory here, so reading one always fails).
-fn read_processor(processor_type: &str, value: &JNode) -> EsException {
+/// ConfigurationUtils.readProcessor
+fn read_processor(processor_type: &str, value: &JNode) -> Result<Processor, EsException> {
     match &value.val {
         JVal::Obj(fields) => read_processor_map(processor_type, fields),
         JVal::Str(_) if processor_type == "script" => read_processor_map(processor_type, &[]),
-        _ => configuration_exception(
+        _ => Err(configuration_exception(
             Some(processor_type),
             None,
             None,
             &format!("property isn't a map, but of type [{}]", class_of(value)),
-        ),
+        )),
     }
 }
 
-fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> EsException {
+/// The processor types this node runs (the processor factories it has),
+/// sorted.
+pub(crate) const PROCESSOR_TYPES: [&str; 4] = ["fail", "pipeline", "reroute", "set"];
+
+fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Result<Processor, EsException> {
     let mut config = ConfigMap::new(fields);
-    let tag = match read_optional_string(None, None, &mut config, "tag") {
-        Ok(t) => t,
-        Err(e) => return e,
-    };
-    if let Err(e) = read_optional_string(None, tag.as_deref(), &mut config, "description") {
-        return e;
-    }
+    let tag = read_optional_string(None, None, &mut config, "tag")?;
+    read_optional_string(None, tag.as_deref(), &mut config, "description")?;
     // extractConditional: normalizeScript, then Script.parse
+    let mut conditional = false;
     if let Some(script) = config.remove("if") {
         let normalized = match &script.val {
             JVal::Obj(_) => to_value(script),
             JVal::Str(s) => serde_json::json!({ "source": s }),
             _ => {
-                return configuration_exception(
+                return Err(configuration_exception(
                     Some("conditional"),
                     None,
                     Some("script"),
                     &format!("property isn't a map or string, but of type [{}]", class_of(script)),
-                )
+                ))
             }
         };
-        if let Err(e) = crate::script::parse_script_json(&normalized) {
-            return e;
+        crate::script::parse_script_json(&normalized)?;
+        conditional = true;
+    }
+    let factory: fn(Option<&str>, &mut ConfigMap) -> Result<Kind, EsException> = match processor_type {
+        "set" => SetProcessor::create,
+        "fail" => FailProcessor::create,
+        "reroute" => RerouteProcessor::create,
+        "pipeline" => crate::ingest_processors::create_pipeline_processor,
+        _ if ES_PROCESSOR_TYPES.contains(&processor_type) => {
+            return Err(EsException::not_supported(format!("ingest processors are not supported yet: [{processor_type}]")))
         }
+        _ => {
+            return Err(configuration_exception(
+                Some(processor_type),
+                tag.as_deref(),
+                None,
+                &format!("No processor type exists with name [{processor_type}]"),
+            ))
+        }
+    };
+    let ignore_failure = read_boolean(None, None, &mut config, "ignore_failure", false)?;
+    let on_failure = match config.remove("on_failure") {
+        None => None,
+        Some(JNode { val: JVal::Arr(items), .. }) => Some(read_processor_configs(items)?),
+        Some(other) => {
+            return Err(configuration_exception(
+                None,
+                None,
+                Some("on_failure"),
+                &format!("property isn't a list, but of type [{}]", class_of(other)),
+            ))
+        }
+    };
+    if on_failure.as_ref().is_some_and(Vec::is_empty) {
+        return Err(configuration_exception(Some(processor_type), tag.as_deref(), Some("on_failure"), "processors list cannot be empty"));
     }
-    if ES_PROCESSOR_TYPES.contains(&processor_type) {
-        return EsException::not_supported(format!("ingest processors are not supported yet: [{processor_type}]"));
+    let created = factory(tag.as_deref(), &mut config).and_then(|kind| {
+        let left = config.remaining_keys();
+        if !left.is_empty() {
+            return Err(EsException::new(
+                "parse_exception",
+                format!("processor [{processor_type}] doesn't support one or more provided configuration parameters [{}]", left.join(", ")),
+                400,
+            ));
+        }
+        Ok(kind)
+    });
+    // newConfigurationException(type, tag, null, e)
+    let kind = created.map_err(|e| add_processor_metadata(e, Some(processor_type), tag.as_deref(), None))?;
+    if conditional {
+        return Err(EsException::not_supported(format!(
+            "conditional ingest processors (the [if] option of processor [{processor_type}]) are not supported yet"
+        )));
     }
-    configuration_exception(Some(processor_type), tag.as_deref(), None, &format!("No processor type exists with name [{processor_type}]"))
+    let processor = Processor { tag: tag.clone(), kind, metric_slot: None };
+    let on_failure = on_failure.unwrap_or_default();
+    if !on_failure.is_empty() || ignore_failure {
+        // OnFailureProcessor
+        return Ok(Processor {
+            tag: None,
+            kind: Kind::OnFailure(Box::new(Compound { ignore_failure, processors: vec![processor], on_failure })),
+            metric_slot: None,
+        });
+    }
+    Ok(processor)
 }
 
 #[cfg(test)]
@@ -805,7 +1255,7 @@ mod tests {
 
     fn validate(body: &str) -> Result<(), EsException> {
         let fields = crate::legacy_templates::convert_to_map(body.as_bytes()).unwrap();
-        validate_pipeline("p", &fields)
+        validate_pipeline("p", &fields).map(|_| ())
     }
 
     fn reason(body: &str) -> String {
@@ -843,8 +1293,17 @@ mod tests {
         assert_eq!(e.reason, "No processor type exists with name [foo]");
         assert_eq!(e.suppressed.len(), 1);
         assert_eq!(e.suppressed[0].reason, "processor config cannot be [null]");
-        let e = validate(r#"{"processors":[{"set":{}}]}"#).unwrap_err();
+        let e = validate(r#"{"processors":[{"grok":{}}]}"#).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
+        let e = validate(r#"{"processors":[{"set":{"tag":"t"}}]}"#).unwrap_err();
+        assert_eq!(e.reason, "[field] required property is missing");
+        let meta: Vec<&str> = e.metadata.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(meta.len(), 3);
+        let e = validate(r#"{"processors":[{"set":{"field":"a","value":1,"x":1,"y":2}}]}"#).unwrap_err();
+        assert_eq!(e.reason, "processor [set] doesn't support one or more provided configuration parameters [x, y]");
+        let e = validate(r#"{"processors":[{"fail":{"message":"{{x"}}]}"#).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.reason.as_str()), ("script_exception", "Improperly closed variable @[query-template:1]"));
+        assert!(validate(r#"{"processors":[{"set":{"field":"a","copy_from":"b"}},{"reroute":{"dataset":"d"}},{"pipeline":{"name":"x"}}]}"#).is_ok());
         let e = validate(r#"{"processors":["x"]}"#).unwrap_err();
         assert_eq!((e.error_type.as_str(), e.status), ("class_cast_exception", 500));
     }

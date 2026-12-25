@@ -5,7 +5,8 @@
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   action/bulk/FailureStoreDocumentConverter.java (transformFailedRequest, createSource)
 //   action/bulk/BulkOperation.java (shouldRedirectRequestToFailureStore)
-//   ExceptionsHelper.java (limitedStackTrace, printLimitedStackTrace, the captions)
+//   ExceptionsHelper.java (limitedStackTrace, printLimitedStackTrace, the captions,
+//     unwrapCausesAndSuppressed)
 //   common/xcontent/XContentElasticsearchExtension.java (DEFAULT_FORMATTER)
 //
 // A document that failed on its way into a data stream whose failure
@@ -17,9 +18,10 @@
 // The stack trace cannot be the JVM's: it holds the exception's and its
 // causes' type names and messages, each on its own line, as
 // printLimitedStackTrace prints them, without the stack frames
-// (DIVERGENCES D-0089). The ingest headers (pipeline_origin,
-// processor_tag, processor_type) come from processors, which this node
-// does not run, so those fields never appear.
+// (DIVERGENCES D-0089). A failure in an ingest pipeline adds the
+// pipelines it ran in (outermost first), the pipeline it failed in and
+// the failed processor's tag and type, from the headers the exception
+// came wrapped with.
 
 use es_index::errors::EsException;
 
@@ -80,11 +82,44 @@ fn failure_document(item: &WriteItem, document_index: &str, e: &EsException, now
     out.push_str(r#"},"error":{"#);
     let message = if e.null_reason { "null".to_string() } else { string(&e.reason) };
     out.push_str(&format!(
-        r#""type":{},"message":{message},"stack_trace":{}}}}}"#,
+        r#""type":{},"message":{message},"stack_trace":{}"#,
         string(&e.error_type),
         string(&limited_stack_trace(e))
     ));
+    // ExceptionsHelper.unwrapCausesAndSuppressed: the first exception, of
+    // this one, its causes and suppressed ones, with ingest headers
+    if let Some(headers) = ingest_headers(e) {
+        let header = |key: &str| headers.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        if let Some(origin) = header(crate::ingest_pipeline::PIPELINE_ORIGIN_HEADER).filter(|o| !o.is_empty()) {
+            let trace: Vec<String> = origin.iter().rev().map(|p| string(p)).collect();
+            out.push_str(&format!(r#","pipeline_trace":[{}],"pipeline":{}"#, trace.join(","), string(&origin[0])));
+        }
+        if let Some(tag) = header(crate::ingest_pipeline::PROCESSOR_TAG_HEADER).and_then(|v| v.first()) {
+            out.push_str(&format!(r#","processor_tag":{}"#, string(tag)));
+        }
+        if let Some(t) = header(crate::ingest_pipeline::PROCESSOR_TYPE_HEADER).and_then(|v| v.first()) {
+            out.push_str(&format!(r#","processor_type":{}"#, string(t)));
+        }
+    }
+    out.push_str("}}");
     Ok(out.into_bytes())
+}
+
+/// The ingest headers of the exception or of one of its causes or
+/// suppressed exceptions, searched breadth first, the suppressed ones of
+/// each exception before its cause.
+fn ingest_headers(e: &EsException) -> Option<&Vec<(String, Vec<String>)>> {
+    const KEYS: [&str; 3] =
+        [crate::ingest_pipeline::PIPELINE_ORIGIN_HEADER, crate::ingest_pipeline::PROCESSOR_TAG_HEADER, crate::ingest_pipeline::PROCESSOR_TYPE_HEADER];
+    let mut queue = std::collections::VecDeque::from([e]);
+    while let Some(current) = queue.pop_front() {
+        if current.wrapper_headers.iter().any(|(k, _)| KEYS.contains(&k.as_str())) {
+            return Some(&current.wrapper_headers);
+        }
+        queue.extend(current.suppressed.iter());
+        queue.extend(current.caused_by.as_deref());
+    }
+    None
 }
 
 /// ExceptionsHelper.limitedStackTrace without the stack frames: the

@@ -797,37 +797,59 @@ pub fn execute_writes_with_ingest(
     let ingest = crate::ingest::run_pipelines(node, &mut items)?;
     let now = crate::resolver::now_millis();
     let mut ingest_failures = ingest.failures;
-    redirect_ingest_failures(node, &mut items, &mut ingest_failures, now);
+    redirect_ingest_failures(node, &mut items, &mut ingest_failures, &ingest.stores, now);
     let outcomes = write_items(node, items, ingest_failures, now, refresh, wait)?;
     Ok((outcomes, ingest.took_millis))
 }
 
 /// TransportAbstractBulkAction's ingest failure handler with
 /// TransportBulkAction.resolveFailureStore: a document whose pipeline
-/// failed, headed for a data stream (the name's date math resolved) or a
-/// name a data stream template matches, becomes a failure store document
-/// when that failure store is enabled (BulkRequestModifier
-/// .markItemForFailureStore: a create request for the same name, its
-/// pipelines resolved to none), else fails NOT_ENABLED. A failure this
-/// node raises for want of a feature is not redirected.
-fn redirect_ingest_failures(node: &Node, items: &mut [WriteItem], failures: &mut [Option<EsException>], now: i64) {
+/// failed, the index that pipeline ran for being a data stream (its date
+/// math resolved) or a name a data stream template matches, becomes a
+/// failure store document when that failure store is enabled
+/// (BulkRequestModifier.markItemForFailureStore: the document back to its
+/// metadata before ingest, then a create request for the failure store of
+/// the index the pipeline ran for, its pipelines resolved to none), else
+/// fails NOT_ENABLED. A failure this node raises for want of a feature is
+/// not redirected, nor one of a source that did not parse.
+fn redirect_ingest_failures(
+    node: &Node,
+    items: &mut [WriteItem],
+    failures: &mut [Option<EsException>],
+    stores: &[Option<crate::ingest::FailedIngest>],
+    now: i64,
+) {
     if failures.iter().all(Option::is_none) {
         return;
     }
     let project = Project::from_node(node).ok();
-    for (item, failure) in items.iter_mut().zip(failures.iter_mut()) {
+    for ((item, failure), store) in items.iter_mut().zip(failures.iter_mut()).zip(stores) {
         let Some(e) = failure.take() else {
             continue;
         };
-        *failure = Some(match resolve_failure_store(node, project.as_ref(), &item.index, now) {
+        let Some(store) = store else {
+            *failure = Some(e);
+            continue;
+        };
+        *failure = Some(match resolve_failure_store(node, project.as_ref(), &store.failed_index, now) {
             Some(true) if e.error_type != "feature_not_supported" => {
-                match crate::failure_store_docs::failure_store_item(item, &item.index, &item.index, &e, crate::cached_time::absolute_time_in_millis()) {
+                let mut original = item.clone();
+                store.restore(&mut original);
+                let converted = crate::failure_store_docs::failure_store_item(
+                    &original,
+                    &original.index,
+                    &store.failed_index,
+                    &e,
+                    crate::cached_time::absolute_time_in_millis(),
+                );
+                match converted {
                     Ok(redirected) => {
                         *item = redirected;
                         continue;
                     }
                     // the conversion's exception is suppressed by the original
                     Err(conversion) => {
+                        store.restore(item);
                         let mut e = EsException { failure_store: Some(FAILED), ..e };
                         e.suppressed.push(conversion);
                         e

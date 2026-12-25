@@ -21,7 +21,7 @@
 // - http: the address it serves and Elasticsearch's default maximum
 //   content length, which the HTTP layer enforces;
 // - plugins and modules: none (the features of Elasticsearch's modules this
-//   node serves are built in); ingest: no processors;
+//   node serves are built in); ingest: the processors it runs;
 // - aggregations: the aggregations it serves and their value types.
 // - thread_pool: the pools as Elasticsearch sizes them for the node's
 //   processors (crate::thread_pool; DIVERGENCES D-0069).
@@ -290,7 +290,9 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
         f.push(r#""modules":[]"#.to_string());
     }
     if wants("ingest") {
-        f.push(r#""ingest":{"processors":[]}"#.to_string());
+        // IngestInfo: the processor types, in TreeSet order
+        let types: Vec<String> = crate::ingest::PROCESSOR_TYPES.iter().map(|t| format!(r#"{{"type":{}}}"#, string(t))).collect();
+        f.push(format!(r#""ingest":{{"processors":[{}]}}"#, types.join(",")));
     }
     if wants("aggregations") {
         let members: Vec<String> = AGGREGATIONS
