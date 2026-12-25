@@ -330,7 +330,7 @@ impl IndicesService {
         if ds.has_overrides {
             // getEffectiveIndexTemplate merges them into the template
             return Err(EsException::not_supported(format!(
-                "rolling over data stream [{}], which has settings or mappings of its own, is not supported yet",
+                "rolling over data stream [{}], which has settings of its own, is not supported yet",
                 ds.name
             )));
         }
@@ -476,7 +476,7 @@ impl IndicesService {
         if ds.has_overrides {
             // getEffectiveIndexTemplate merges them into the template
             return Err(EsException::not_supported(format!(
-                "rolling over data stream [{}], which has settings or mappings of its own, is not supported yet",
+                "rolling over data stream [{}], which has settings of its own, is not supported yet",
                 ds.name
             )));
         }

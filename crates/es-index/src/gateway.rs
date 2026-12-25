@@ -198,9 +198,12 @@ pub struct DataStreamInfo {
     pub generation: u64,
     /// a replicated (CCR follower) data stream, which never rolls over
     pub replicated: bool,
-    /// settings or mappings of the data stream's own (the data stream
-    /// settings and mappings APIs), which its effective template applies
+    /// settings of the data stream's own (the data stream settings API),
+    /// which its effective template applies
     pub has_overrides: bool,
+    /// the data stream's own mappings (the data stream mappings API), as
+    /// JSON, when they are not empty: its effective template merges them
+    pub mappings: Option<Vec<u8>>,
 }
 
 /// DataStreamAlias as stored: the data streams it points to (in the
@@ -817,8 +820,8 @@ pub fn data_streams(global: &SmileValue) -> Result<DataStreams, BoxErr> {
                     .and_then(Value::as_bool),
                 generation: ds.get("generation").and_then(Value::as_u64).unwrap_or(1),
                 replicated: ds.get("replicated").and_then(Value::as_bool).unwrap_or(false),
-                has_overrides: ds.get("settings").and_then(Value::as_object).is_some_and(|s| !s.is_empty())
-                    || ds.get("mappings").is_some_and(stored_mappings_present),
+                has_overrides: ds.get("settings").and_then(Value::as_object).is_some_and(|s| !s.is_empty()),
+                mappings: ds.get("mappings").and_then(stored_mappings),
             });
         }
     }
@@ -885,18 +888,21 @@ fn stored_filter(v: &Value) -> Option<Vec<u8>> {
     }
 }
 
-/// A stored data stream's mappings beyond EMPTY_MAPPINGS: the binary
-/// (base64 in the decoded tree) or object form of anything but `{}`.
-fn stored_mappings_present(v: &Value) -> bool {
-    match v {
-        Value::Object(o) => !o.is_empty(),
+/// A stored data stream's own mappings beyond EMPTY_MAPPINGS, as JSON: the
+/// binary (base64 in the decoded tree) or object form of anything but `{}`.
+fn stored_mappings(v: &Value) -> Option<Vec<u8>> {
+    let raw = match v {
+        Value::Object(o) if o.is_empty() => return None,
+        Value::Object(_) => return Some(v.to_string().into_bytes()),
         Value::String(b64) => {
             let bytes = cluster_state::base64_std_decode(b64).unwrap_or_default();
-            let raw =
-                if bytes.starts_with(cluster_state::DEFLATE_HEADER) { cluster_state::uncompress(&bytes).unwrap_or_default() } else { bytes };
-            serde_json::from_slice::<Value>(&raw).map_or(true, |m| m.as_object().map_or(true, |o| !o.is_empty()))
+            if bytes.starts_with(cluster_state::DEFLATE_HEADER) { cluster_state::uncompress(&bytes).unwrap_or_default() } else { bytes }
         }
-        _ => false,
+        _ => return None,
+    };
+    match serde_json::from_slice::<Value>(&raw) {
+        Ok(Value::Object(o)) if o.is_empty() => None,
+        _ => Some(raw),
     }
 }
 

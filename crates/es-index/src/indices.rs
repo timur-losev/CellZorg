@@ -2044,7 +2044,7 @@ impl IndicesService {
     /// The data stream `name` as TimeSeriesIndexSettingsProvider sees it:
     /// absent or standard, time_series with its write index's end time, or
     /// in another mode.
-    fn existing_data_stream(&self, streams: &DataStreams, name: &str) -> crate::time_series_provider::ExistingDataStream {
+    pub(crate) fn existing_data_stream(&self, streams: &DataStreams, name: &str) -> crate::time_series_provider::ExistingDataStream {
         use crate::time_series_provider::ExistingDataStream;
         let Some(ds) = streams.streams.iter().find(|s| s.name == name) else { return ExistingDataStream::None };
         match ds.index_mode.as_deref() {
@@ -2088,7 +2088,12 @@ impl IndicesService {
             // setMatchingTemplate: the data stream's template
             Some(ds) => {
                 let templates = gateway.templates();
-                let (name, template) = crate::data_streams::lookup_template_for_data_stream(&templates, ds)?;
+                let (name, mut template) = crate::data_streams::lookup_template_for_data_stream(&templates, ds)?;
+                // DataStream.getEffectiveIndexTemplate: the data stream's own
+                // mappings merged into it (a new data stream has none)
+                if let Some(own) = streams.streams.iter().find(|s| &s.name == ds).and_then(|s| s.mappings.as_ref()) {
+                    template = crate::index_templates::merge_mappings(&template, own)?;
+                }
                 CreationTemplates::Composable { name, template, templates }
             }
             None => creation_templates(&gateway, &req.name)?,

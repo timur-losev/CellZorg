@@ -4,7 +4,8 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   cluster/metadata/ComposableIndexTemplate.java (fields, equals,
-//     componentTemplatesEquals, priorityOrZero, toXContent, DataStreamTemplate)
+//     componentTemplatesEquals, priorityOrZero, toXContent, DataStreamTemplate,
+//     mergeMappings, merge, convertMappingMapToXContent)
 //   cluster/metadata/ComposableIndexTemplateMetadata.java
 //   cluster/metadata/DataStreamFailureStoreDefinition.java (DATA_STREAM_FAILURE_STORE_MAPPING)
 //   cluster/metadata/ProjectMetadata.java (Builder.put(String, ComposableIndexTemplate),
@@ -29,7 +30,7 @@
 //   indices/IndexNotFoundException.java (the one-argument form)
 //   index/mapper/MapperService.java (merge(String, List<CompressedXContent>, MergeReason),
 //     RawFieldMappingMerge)
-//   common/xcontent/XContentHelper.java (merge)
+//   common/xcontent/XContentHelper.java (merge, update)
 //   common/regex/Regex.java (simpleMatchToNonDeterminizedAutomaton)
 //
 // Composable index templates: the default project's "index_template"
@@ -937,6 +938,73 @@ fn validate_index_template_v2(templates: &Templates, name: &str, t: &ComposableI
     })
 }
 
+/// ComposableIndexTemplate.mergeMappings: the template with a data
+/// stream's own mappings merged over its own (the effective template of
+/// DataStream.getEffectiveIndexTemplate). Mapping.EMPTY's source over a
+/// template with mappings leaves it as it is.
+pub(crate) fn merge_mappings(t: &ComposableIndexTemplate, mappings: &[u8]) -> Result<ComposableIndexTemplate, EsException> {
+    let own = t.template.as_ref().and_then(|x| x.mappings.as_ref());
+    let is_empty_mapping = serde_json::from_slice::<Value>(mappings).ok() == Some(serde_json::json!({"_doc": {}}));
+    if is_empty_mapping && own.is_some() {
+        return Ok(t.clone());
+    }
+    let merged = match own {
+        None => mappings.to_vec(),
+        Some(own) => merge_mapping_sources(own, mappings)?,
+    };
+    let mut out = t.clone();
+    let template = out.template.get_or_insert_with(Template::default);
+    template.mappings = Some(merged);
+    template.mappings_compressed = None;
+    Ok(out)
+}
+
+/// ComposableIndexTemplate.merge: the original mapping (unwrapped from
+/// `_doc`) with the addition merged in by XContentHelper.update, written
+/// back as JSON; EMPTY_MAPPINGS (`{}`) when nothing is left.
+fn merge_mapping_sources(original: &[u8], addition: &[u8]) -> Result<Vec<u8>, EsException> {
+    let parse = |b: &[u8]| match serde_json::from_slice::<Value>(b) {
+        Ok(Value::Object(m)) => Ok(m),
+        Ok(_) => Err(EsException::illegal_argument("Unexpected token: START_ARRAY")),
+        Err(e) => Err(EsException::internal(format!("stored mapping is not JSON: {e}"))),
+    };
+    let addition = parse(addition)?;
+    let original = parse(original)?;
+    let mut combined = match original.get("_doc") {
+        Some(Value::Object(inner)) => inner.clone(),
+        _ => original,
+    };
+    xcontent_update(&mut combined, &addition, true);
+    Ok(match combined.is_empty() {
+        true => b"{}".to_vec(),
+        false => Value::Object(combined).to_string().into_bytes(),
+    })
+}
+
+/// XContentHelper.update: `changes` merged into `source`, maps into maps
+/// recursively, anything else replacing what it meets; whether that
+/// changed the source (compared only while `check_updates_are_unequal`).
+fn xcontent_update(source: &mut Map<String, Value>, changes: &Map<String, Value>, check_updates_are_unequal: bool) -> bool {
+    let mut modified = false;
+    for (key, value) in changes {
+        let Some(old) = source.get_mut(key) else {
+            source.insert(key.clone(), value.clone());
+            modified = true;
+            continue;
+        };
+        if let (Value::Object(old_map), Value::Object(new_map)) = (&mut *old, value) {
+            modified |= xcontent_update(old_map, new_map, check_updates_are_unequal && !modified);
+            continue;
+        }
+        let previous = std::mem::replace(old, value.clone());
+        if modified {
+            continue;
+        }
+        modified = !check_updates_are_unequal || previous != *value;
+    }
+    modified
+}
+
 /// MetadataIndexTemplateService.resolveLifecycle: the lifecycles of the
 /// component templates that exist, then the template's own, composed.
 pub fn resolve_lifecycle(t: &ComposableIndexTemplate, templates: &Templates) -> Option<LifecycleTemplate> {
@@ -1810,6 +1878,31 @@ mod tests {
         let sources = collect_mappings(&t(false, keyword), &templates, ".ds-x").unwrap();
         let mapping = compose_mappings_for_test(&sources).unwrap().unwrap();
         assert!(crate::time_series::validate_timestamp_mapping(&mapping).is_err());
+    }
+
+    #[test]
+    fn data_stream_mappings_merge_over_the_template_mappings() {
+        let t = |mappings: Option<&str>| ComposableIndexTemplate {
+            index_patterns: pats(&["logs-*"]),
+            template: Some(Template { mappings: mappings.map(|m| m.as_bytes().to_vec()), ..Default::default() }),
+            ..Default::default()
+        };
+        let mapping = |t: &ComposableIndexTemplate| -> Value {
+            serde_json::from_slice(t.template.as_ref().unwrap().mappings.as_ref().unwrap()).unwrap()
+        };
+        let own = r#"{"_doc":{"properties":{"a":{"type":"keyword"},"b":{"type":"keyword"}}}}"#;
+        // the _doc root is taken off, maps merge, other values replace
+        let merged = merge_mappings(&t(Some(own)), br#"{"properties":{"a":{"type":"text"},"c":{"type":"text"}}}"#).unwrap();
+        assert_eq!(
+            mapping(&merged),
+            serde_json::json!({"properties": {"a": {"type": "text"}, "b": {"type": "keyword"}, "c": {"type": "text"}}})
+        );
+        // Mapping.EMPTY's source leaves a template with mappings as it is
+        assert_eq!(merge_mappings(&t(Some(own)), br#"{"_doc":{}}"#).unwrap().template.unwrap().mappings.unwrap(), own.as_bytes());
+        // without mappings of its own the template takes the data stream's
+        assert_eq!(mapping(&merge_mappings(&t(None), b"{}").unwrap()), serde_json::json!({}));
+        // nothing left is EMPTY_MAPPINGS
+        assert_eq!(merge_mappings(&t(Some(r#"{"_doc":{}}"#)), b"{}").unwrap().template.unwrap().mappings.unwrap(), b"{}");
     }
 
     #[test]

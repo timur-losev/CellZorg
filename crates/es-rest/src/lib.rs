@@ -81,6 +81,7 @@ pub mod data_streams;
 pub mod data_streams_stats;
 pub mod data_stream_options;
 pub mod data_stream_lifecycle;
+pub mod data_stream_mappings;
 pub mod hot_threads;
 pub mod inner_hits;
 pub mod ingest;

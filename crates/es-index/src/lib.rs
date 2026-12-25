@@ -12,6 +12,7 @@ pub mod aliases;
 pub mod allocation_filters;
 pub mod data_streams;
 pub mod data_stream_options;
+pub mod data_stream_mappings;
 pub mod blocks;
 pub mod breaker;
 pub mod indexing_pressure;
