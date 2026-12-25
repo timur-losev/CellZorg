@@ -129,6 +129,7 @@ use crate::settings::{
 
 mod index_blocks;
 mod resize;
+mod migrate;
 mod rollover;
 mod time_series_range;
 mod update_settings;

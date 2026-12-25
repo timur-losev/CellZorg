@@ -427,6 +427,7 @@ const SERVED_APIS: &[&str] = &[
     "ingest.put_pipeline", "ingest.get_pipeline", "ingest.delete_pipeline", "simulate.ingest",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.create_data_stream", "indices.get_data_stream", "indices.delete_data_stream", "indices.data_streams_stats", "indices.modify_data_stream",
+    "indices.migrate_to_data_stream",
     "indices.get_data_stream_options", "indices.put_data_stream_options", "indices.delete_data_stream_options",
     "indices.get_data_lifecycle", "indices.put_data_lifecycle", "indices.delete_data_lifecycle", "indices.explain_data_lifecycle",
     "indices.get_data_stream_mappings", "indices.put_data_stream_mappings",
@@ -938,6 +939,11 @@ impl Node {
             ("GET", ["_nodes", node_id, "stats", metric, index_metric]) if route.api == "nodes.stats" => {
                 bind(r, &[("nodeId", node_id), ("metric", metric), ("index_metric", index_metric)]);
                 ("nodes.stats", Box::new(|r| crate::nodes_stats::nodes_stats(self, r)))
+            }
+            // RestMigrateToDataStreamAction
+            ("POST", ["_data_stream", "_migrate", name]) if route.api == "indices.migrate_to_data_stream" => {
+                bind(r, &[("name", name)]);
+                ("indices.migrate_to_data_stream", Box::new(|r| crate::data_streams::migrate_to_data_stream(self, r)))
             }
             // RestCreateDataStreamAction
             ("PUT", ["_data_stream", name]) if route.api == "indices.create_data_stream" => {

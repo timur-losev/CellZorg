@@ -56,14 +56,58 @@ struct Aggregated {
 /// RestDataStreamsStatsAction: GET /_data_stream[/{name}]/_stats
 pub fn data_streams_stats(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let names = split_string_by_comma(&req.param("name").unwrap_or_default());
-    let mut options = IndicesOptions::from_request(req, STATS_OPTIONS)?;
+    let options = IndicesOptions::from_request(req, STATS_OPTIONS)?;
     req.finish_prepare()?;
+    let c = collect(node, &names, options)?;
+
+    let mut b = XContentBuilder::new(req.human());
+    b.start_object(None);
+    b.start_object(Some("_shards"));
+    b.field_i64("total", c.total_shards);
+    b.field_i64("successful", c.successful);
+    b.field_i64("failed", 0);
+    b.end_object();
+    b.field_i64("data_stream_count", c.aggregated.len() as i64);
+    b.field_i64("backing_indices", c.backing_indices as i64);
+    b.human_readable_bytes("total_store_size_bytes", "total_store_size", c.total_store);
+    b.start_array("data_streams");
+    for (name, stats) in c.aggregated.iter() {
+        b.start_object(None);
+        b.field_str("data_stream", name);
+        b.field_i64("backing_indices", stats.indices.len() as i64);
+        b.human_readable_bytes("store_size_bytes", "store_size", stats.storage_bytes);
+        b.field_i64("maximum_timestamp", stats.max_timestamp);
+        b.end_object();
+    }
+    b.end_array();
+    b.end_object();
+    Ok(Response::json(200, b.into_string()))
+}
+
+/// The maximum timestamps a DataStreamsStatsAction.Request of these names
+/// (its default indices options) finds, by data stream: what
+/// TransportGetDataStreamsAction asks for when verbose.
+pub(crate) fn maximum_timestamps(node: &Node, names: &[String]) -> Result<Vec<(String, i64)>, EsException> {
+    let c = collect(node, names, STATS_OPTIONS)?;
+    Ok(c.aggregated.iter().map(|(name, stats)| (name.to_string(), stats.max_timestamp)).collect())
+}
+
+/// What TransportDataStreamsStatsAction gathers for a request.
+struct Collected {
+    total_shards: i64,
+    successful: i64,
+    total_store: i64,
+    backing_indices: usize,
+    aggregated: JavaHashMap<Aggregated>,
+}
+
+fn collect(node: &Node, names: &[String], mut options: IndicesOptions) -> Result<Collected, EsException> {
     // doExecute: DataStreamsActionUtil.updateIndicesOptions
     options.match_open = true;
     let project = Project::from_node(node)?;
     // resolveConcreteIndexNames: each data stream's backing indices, then
     // its failure indices (no selectors; failure indices included)
-    let data_streams = crate::resolver::data_stream_names(&project, options, &names)?;
+    let data_streams = crate::resolver::data_stream_names(&project, options, names)?;
     let mut members: Vec<(&str, Vec<String>)> = Vec::with_capacity(data_streams.len());
     for name in &data_streams {
         let Some(ds) = project.data_stream(name) else {
@@ -115,26 +159,5 @@ pub fn data_streams_stats(node: &Node, req: &RestRequest) -> Result<Response, Es
         }
     }
 
-    let mut b = XContentBuilder::new(req.human());
-    b.start_object(None);
-    b.start_object(Some("_shards"));
-    b.field_i64("total", total_shards);
-    b.field_i64("successful", successful);
-    b.field_i64("failed", 0);
-    b.end_object();
-    b.field_i64("data_stream_count", aggregated.len() as i64);
-    b.field_i64("backing_indices", all_indices.len() as i64);
-    b.human_readable_bytes("total_store_size_bytes", "total_store_size", total_store);
-    b.start_array("data_streams");
-    for (name, stats) in aggregated.iter() {
-        b.start_object(None);
-        b.field_str("data_stream", name);
-        b.field_i64("backing_indices", stats.indices.len() as i64);
-        b.human_readable_bytes("store_size_bytes", "store_size", stats.storage_bytes);
-        b.field_i64("maximum_timestamp", stats.max_timestamp);
-        b.end_object();
-    }
-    b.end_array();
-    b.end_object();
-    Ok(Response::json(200, b.into_string()))
+    Ok(Collected { total_shards, successful, total_store, backing_indices: all_indices.len(), aggregated })
 }

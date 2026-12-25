@@ -12,6 +12,9 @@
 //     (isMinimumLifecycleApplicable, getEffectiveDataLifecycle)
 //   server/src/main/java/org/elasticsearch/cluster/metadata/DataStreamLifecycleSettings.java
 //     (minimumLifecycleEnabled)
+//   modules/data-streams/src/main/java/org/elasticsearch/datastreams/rest/RestMigrateToDataStreamAction.java
+//   modules/data-streams/src/main/java/org/elasticsearch/datastreams/action/TransportMigrateToDataStreamAction.java
+//   server/src/main/java/org/elasticsearch/action/datastreams/MigrateToDataStreamAction.java
 //   modules/data-streams/src/main/java/org/elasticsearch/datastreams/rest/RestDeleteDataStreamAction.java
 //   modules/data-streams/src/main/java/org/elasticsearch/datastreams/action/TransportDeleteDataStreamAction.java
 //     (removeDataStream)
@@ -36,13 +39,12 @@
 // and its first backing index are made by es-index (data_streams.rs).
 // Getting them: GET /_data_stream[/{name}], each data stream as stored with
 // its health, template, lifecycle and the backing indices' lifecycle
-// properties. This node has no global retention, no minimum lifecycle and
-// no failure store enabled by cluster setting (their settings are not
-// supported here), and no ILM: no index or template holds an ILM policy.
+// properties, the lifecycles with the global retention. This node has no
+// ILM: no index or template holds an ILM policy.
 // The failure store shows as its options say, with the failures lifecycle
-// and the default failures retention. Refused explicitly: verbose (the
-// maximum timestamp comes from the data streams stats API), data streams
-// with auto sharding events. A time_series data stream shows its temporal
+// and the default failures retention; verbose adds the maximum timestamp
+// the data streams stats API finds. Refused explicitly: data streams with
+// auto sharding events. A time_series data stream shows its temporal
 // ranges.
 // Deleting them: DELETE /_data_stream/{name}, the data streams removed with
 // their indices in one cluster state update.
@@ -97,6 +99,20 @@ pub(crate) fn data_stream_names(project: &Project, mut options: IndicesOptions, 
     crate::resolver::data_stream_names(project, options, names)
 }
 
+/// RestMigrateToDataStreamAction: POST /_data_stream/_migrate/{name}; the
+/// response waits for the write index's primaries (ActiveShardCount
+/// .DEFAULT), active here once the migration is published.
+pub fn migrate_to_data_stream(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+    let _master_timeout = req.param_as_time("master_timeout")?;
+    let ack_timeout = req.param_as_time("timeout")?;
+    let name = req.param("name").unwrap_or_default();
+    req.finish_prepare()?;
+    let started = std::time::Instant::now();
+    node.indices_service()?.migrate_to_data_stream(&name)?;
+    let acknowledged = crate::ack::acknowledged(ack_timeout, true, started.elapsed());
+    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
+}
+
 /// RestCreateDataStreamAction: PUT /_data_stream/{name}
 pub fn create_data_stream(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     let name = req.param("name").unwrap_or_default();
@@ -122,11 +138,12 @@ pub fn get_data_streams(node: &Node, req: &RestRequest) -> Result<Response, EsEx
     let options = IndicesOptions::from_request(req, GET_OPTIONS)?;
     let verbose = req.param_as_bool("verbose", false)?;
     req.finish_prepare()?;
-    if verbose {
-        return Err(EsException::not_supported(
-            "[verbose] is not supported yet: the maximum timestamp comes from the data streams stats API",
-        ));
-    }
+    // verbose: the data streams stats of the request's names first, their
+    // maximum timestamps by data stream
+    let maximum_timestamps = match verbose {
+        true => Some(crate::data_streams_stats::maximum_timestamps(node, &names)?),
+        false => None,
+    };
     let project = Project::from_node(node)?;
     let mut selected = data_stream_names(&project, options, &names)?;
     selected.sort();
@@ -137,7 +154,8 @@ pub fn get_data_streams(node: &Node, req: &RestRequest) -> Result<Response, EsEx
         let Some(stored) = custom.as_ref().and_then(|c| c.get("data_stream")).and_then(|s| s.get(name)) else {
             return Err(EsException::internal(format!("data stream [{name}] is not in the project")));
         };
-        out.push(data_stream_info(&project, &indices, name, &stored.to_json(), include_defaults)?);
+        let maximum_timestamp = maximum_timestamps.as_ref().and_then(|m| m.iter().find(|(n, _)| n == name)).map(|(_, t)| *t);
+        out.push(data_stream_info(&project, &indices, name, &stored.to_json(), include_defaults, maximum_timestamp)?);
     }
     Ok(Response::json(200, format!(r#"{{"data_streams":[{}]}}"#, out.join(","))))
 }
@@ -244,6 +262,7 @@ fn data_stream_info(
     name: &str,
     ds: &Value,
     include_defaults: bool,
+    maximum_timestamp: Option<i64>,
 ) -> Result<String, EsException> {
     for unmodelled in ["auto_sharding", "failure_auto_sharding"] {
         if ds.get(unmodelled).is_some() {
@@ -287,6 +306,12 @@ fn data_stream_info(
         project.indices.get(n).is_some_and(|m| !matches!(m.settings.get("index.number_of_replicas"), Some(SettingValue::Str(r)) if r == "0"))
     });
     let status = if yellow { "YELLOW" } else { "GREEN" };
+    // getFailuresLifecycle: the configured failures lifecycle, else the
+    // default (enabled) one, there being failure indices
+    let failures_lifecycle_enabled = crate::data_stream_options::data_stream_failure_store(ds)
+        .and_then(|f| f.lifecycle)
+        .and_then(|l| l.to_json(false, false).get("enabled").and_then(Value::as_bool))
+        .unwrap_or(true);
     // collectIndexSettingsValues
     let index_entries = |list: &[(String, String)], failure: bool| -> String {
         let entries: Vec<String> = list
@@ -300,9 +325,8 @@ fn data_stream_info(
                     };
                     // DataStream.lifecycleManagedBy without an ILM policy: the
                     // backing indices follow the data stream's lifecycle, the
-                    // failure indices the failures lifecycle (enabled once
-                    // there are failure indices)
-                    let managed = if mode != "lookup" && (if failure { true } else { lifecycle_enabled }) {
+                    // failure indices the failures lifecycle
+                    let managed = if mode != "lookup" && (if failure { failures_lifecycle_enabled } else { lifecycle_enabled }) {
                         MANAGED_BY_LIFECYCLE
                     } else {
                         MANAGED_BY_UNMANAGED
@@ -347,6 +371,9 @@ fn data_stream_info(
     fields.push(format!(r#""allow_custom_routing":{}"#, flag("allow_custom_routing")));
     fields.push(format!(r#""replicated":{}"#, flag("replicated")));
     fields.push(format!(r#""rollover_on_write":{}"#, flag("rollover_on_write")));
+    if let Some(t) = maximum_timestamp {
+        fields.push(format!(r#""maximum_timestamp":{t}"#));
+    }
     fields.push(format!(r#""index_mode":{}"#, string(&template_mode)));
     if ds_index_mode == Some("time_series") {
         let ranges: Vec<String> = temporal_ranges(project, &backing)
