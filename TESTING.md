@@ -383,6 +383,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-24 | slices in `_delete_by_query`, `_update_by_query` and `_reindex` (faa8866) | 2477 (95.5%): no regressions, no new passes (run locally, delete_by_query passes 27 of 36, update_by_query 45 of 58, reindex 73 of 108) |
 | 2026-12-24 | `wait_for_completion=false` on `_delete_by_query`, `_update_by_query` and `_reindex`, task results stored in `.tasks`; refresh and flush read their indices options (aa57702) | 2477 (95.5%): no regressions, no new passes (run locally, delete_by_query passes 29 of 36, update_by_query 48 of 58, reindex 77 of 108) |
 | 2026-12-24 | the rethrottle APIs (`POST /_reindex/{task_id}/_rethrottle` and its by-query forms) (9cbfe75) | 2477 (95.5%): no regressions, no new passes (run locally, delete_by_query passes 32 of 36, update_by_query 51 of 58, reindex 80 of 108) |
+| 2026-12-25 | reindex from a remote cluster: version lookup, point in time or scroll by remote version, retries and the remote error shapes (90a940f) | 2477 (95.5%): no regressions, no new passes (run locally, delete_by_query passes 32 of 36, update_by_query 51 of 58, reindex 89 of 108) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
