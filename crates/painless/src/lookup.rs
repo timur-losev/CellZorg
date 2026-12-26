@@ -113,6 +113,13 @@ pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
         ("java.lang.Double", "max" | "min" | "sum", 2) => sig(&[d, d], d),
         ("java.lang.Double", "compare", 2) => sig(&[d, d], "int"),
         ("java.lang.Float", "parseFloat", 1) => sig(&["String"], "float"),
+        ("java.lang.Float", "valueOf", 1) => sig(&["float"], "Float"),
+        ("java.lang.Float", "toString", 1) => sig(&["float"], "String"),
+        ("java.lang.Float", "isNaN" | "isInfinite" | "isFinite", 1) => sig(&["float"], "boolean"),
+        ("java.lang.Float", "floatToIntBits" | "floatToRawIntBits" | "hashCode", 1) => sig(&["float"], "int"),
+        ("java.lang.Float", "intBitsToFloat", 1) => sig(&["int"], "float"),
+        ("java.lang.Float", "max" | "min" | "sum", 2) => sig(&["float", "float"], "float"),
+        ("java.lang.Float", "compare", 2) => sig(&["float", "float"], "int"),
         ("java.lang.Boolean", "parseBoolean", 1) => sig(&["String"], "boolean"),
         ("java.lang.Boolean", "valueOf", 1) => sig(&["boolean"], "Boolean"),
         ("java.lang.String", "valueOf", 1) => sig(&["def"], "String"),
@@ -136,6 +143,15 @@ pub fn static_field(class: &str, name: &str) -> Option<(Ty, Value)> {
         ("java.lang.Double", "POSITIVE_INFINITY") => (ty("double"), Value::Double(f64::INFINITY)),
         ("java.lang.Double", "NEGATIVE_INFINITY") => (ty("double"), Value::Double(f64::NEG_INFINITY)),
         ("java.lang.Float", "MAX_VALUE") => (ty("float"), Value::Float(f32::MAX)),
+        ("java.lang.Float", "MIN_VALUE") => (ty("float"), Value::Float(f32::from_bits(1))),
+        ("java.lang.Float", "MIN_NORMAL") => (ty("float"), Value::Float(f32::MIN_POSITIVE)),
+        ("java.lang.Float", "NaN") => (ty("float"), Value::Float(f32::NAN)),
+        ("java.lang.Float", "POSITIVE_INFINITY") => (ty("float"), Value::Float(f32::INFINITY)),
+        ("java.lang.Float", "NEGATIVE_INFINITY") => (ty("float"), Value::Float(f32::NEG_INFINITY)),
+        ("java.lang.Float", "MAX_EXPONENT") => (ty("int"), Value::Int(127)),
+        ("java.lang.Float", "MIN_EXPONENT") => (ty("int"), Value::Int(-126)),
+        ("java.lang.Float", "SIZE") => (ty("int"), Value::Int(32)),
+        ("java.lang.Float", "BYTES") => (ty("int"), Value::Int(4)),
         _ => return crate::time::static_field(class, name),
     })
 }
@@ -309,6 +325,7 @@ pub fn call_static(class: &str, name: &str, args: &[Value]) -> Result<Value, Cau
         return result;
     }
     let d = |i: usize| args[i].as_f64().unwrap_or(0.0);
+    let f = |i: usize| args[i].as_f64().unwrap_or(0.0) as f32;
     Ok(match (class, name, args.len()) {
         ("java.lang.Math", "abs", 1) => Value::Double(d(0).abs()),
         ("java.lang.Math", "acos", 1) => Value::Double(d(0).acos()),
@@ -373,6 +390,23 @@ pub fn call_static(class: &str, name: &str, args: &[Value]) -> Result<Value, Cau
             let s = string_arg(&args[0])?;
             Value::Float(es_data::java_fmt::java_parse_float(&s).map_err(|_| java_number_format(&s))?)
         }
+        ("java.lang.Float", "valueOf", 1) => args[0].clone(),
+        ("java.lang.Float", "toString", 1) => Value::str(&args[0].to_java_string()),
+        ("java.lang.Float", "isNaN", 1) => Value::Bool(f(0).is_nan()),
+        ("java.lang.Float", "isInfinite", 1) => Value::Bool(f(0).is_infinite()),
+        ("java.lang.Float", "isFinite", 1) => Value::Bool(f(0).is_finite()),
+        // floatToIntBits and hashCode: every NaN as the canonical one
+        ("java.lang.Float", "floatToIntBits" | "hashCode", 1) => {
+            Value::Int(if f(0).is_nan() { f32::NAN.to_bits() } else { f(0).to_bits() } as i32)
+        }
+        ("java.lang.Float", "floatToRawIntBits", 1) => Value::Int(f(0).to_bits() as i32),
+        ("java.lang.Float", "intBitsToFloat", 1) => Value::Float(f32::from_bits(args[0].as_i32().unwrap_or(0) as u32)),
+        // Math.max and min of floats: a NaN wins, -0.0 is below 0.0 (the
+        // double forms are exact for floats)
+        ("java.lang.Float", "max", 2) => Value::Float(java_max(d(0), d(1)) as f32),
+        ("java.lang.Float", "min", 2) => Value::Float(java_min(d(0), d(1)) as f32),
+        ("java.lang.Float", "sum", 2) => Value::Float(f(0) + f(1)),
+        ("java.lang.Float", "compare", 2) => Value::Int(double_compare(d(0), d(1))),
         ("java.lang.Double", "isNaN", 1) => Value::Bool(d(0).is_nan()),
         ("java.lang.Double", "isInfinite", 1) => Value::Bool(d(0).is_infinite()),
         ("java.lang.Double", "isFinite", 1) => Value::Bool(d(0).is_finite()),

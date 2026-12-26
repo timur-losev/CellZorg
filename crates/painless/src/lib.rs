@@ -125,6 +125,16 @@ mod tests {
         assert_eq!(double("if (params.m < 0) { return 1 }"), 0.0);
     }
 
+    #[test]
+    fn float_statics() {
+        assert_eq!(double("Float.toString(1.5f + 2).length()"), 3.0);
+        assert_eq!(double("float t = 0; t += 3.141593f; Float.toString(t + 1) == '4.141593' ? 1 : 0"), 1.0);
+        assert_eq!(double("Float.compare(Float.NaN, 1f) + Float.compare(-0.0f, 0.0f)"), 0.0);
+        assert_eq!(double("Float.floatToIntBits(Float.intBitsToFloat(0x7f800001)) == 0x7fc00000 ? 1 : 0"), 1.0);
+        assert_eq!(double("Float.max(-0.0f, 0.0f) + Float.sum(1f, 2f) + Float.SIZE"), 35.0);
+        assert_eq!(double("Float.isNaN(Float.NaN) && Float.isInfinite(Float.NEGATIVE_INFINITY) ? 1 : 0"), 1.0);
+    }
+
     /// A context with a double[] global and a class-qualified binding
     struct SumBinding;
 
