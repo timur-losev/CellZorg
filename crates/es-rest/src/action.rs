@@ -466,6 +466,7 @@ const SERVED_APIS: &[&str] = &[
     "reindex_rethrottle",
     "update_by_query_rethrottle",
     "delete_by_query_rethrottle",
+    "capabilities",
 ];
 
 /// COMPATIBILITY §5: an Elasticsearch API, or one route of it, this node
@@ -622,7 +623,7 @@ impl Node {
                     no_handler(&raw_uri, &method)
                 }
                 Routed::Api(route) => {
-                    self.dispatch(&mut r, route, &mut route_start).unwrap_or_else(|e| error_response(&e))
+                    self.dispatch(&mut r, route, &mut route_start, false).unwrap_or_else(|e| error_response(&e))
                 }
                 Routed::NotAllowed(valid) => crate::router::method_not_allowed(&raw_uri, &method, &valid),
                 Routed::Options(valid) => crate::router::options(&valid),
@@ -685,14 +686,24 @@ impl Node {
         resp
     }
 
+    /// Whether cz has a handler for the route a request with this method
+    /// and (decoded) path reaches: the dispatch below, stopped once it has
+    /// found the handler, before anything runs.
+    pub(crate) fn serves(&self, method: &str, path: &str, route: &'static SpecRoute) -> bool {
+        let mut r = RestRequest::probe(method, path);
+        self.dispatch(&mut r, route, &mut None, true).is_ok()
+    }
+
     /// RestController: the router names the route Elasticsearch runs; the
     /// handler cz has for it binds the path parameters and runs. A route
     /// cz has no handler for answers feature_not_supported naming its API.
+    /// A probe stops once the handler is found.
     fn dispatch(
         &self,
         r: &mut RestRequest,
         route: &'static SpecRoute,
         route_start: &mut Option<crate::http_stats::RouteStart>,
+        probe: bool,
     ) -> Result<Response, EsException> {
         let segs = r.segments.clone();
         let s: Vec<&str> = segs.iter().map(String::as_str).collect();
@@ -1069,6 +1080,10 @@ impl Node {
             ("POST", [index, "_disk_usage"]) if route.api == "indices.disk_usage" => {
                 bind(r, &[("index", index)]);
                 ("indices.disk_usage", Box::new(|r| crate::disk_usage::analyze_disk_usage(self, r)))
+            }
+            // RestNodesCapabilitiesAction
+            ("GET", ["_capabilities"]) if route.api == "capabilities" => {
+                ("capabilities", Box::new(|r| crate::capabilities::capabilities(self, r)))
             }
             // RestRemoteClusterInfoAction
             ("GET", ["_remote", "info"]) if route.api == "cluster.remote_info" => {
@@ -1631,6 +1646,9 @@ impl Node {
         // cz's for another API at a look-alike path does not run
         if api != route.api {
             return Err(route_not_supported(route));
+        }
+        if probe {
+            return Ok(Response::json(200, String::new()));
         }
         let r: &RestRequest = r;
         // RestController.dispatchRequest: a body needs a Content-Type the

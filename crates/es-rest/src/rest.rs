@@ -286,6 +286,16 @@ impl RestRequest {
         copy
     }
 
+    /// A request with only a method and a (decoded) path: what the
+    /// capabilities API asks the dispatch about, no handler running.
+    pub(crate) fn probe(method: &str, path: &str) -> RestRequest {
+        let mut req = RestRequest::internal(method, "/", &[], None, "capabilities");
+        req.origin = None;
+        req.path = path.to_string();
+        req.segments = path.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect();
+        req
+    }
+
     /// A request a node service sends itself on behalf of `origin`
     /// (OriginSettingClient): a JSON body, if any, the URI's query
     /// parameters, read as a channel reads them, and the path parameters

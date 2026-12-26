@@ -137,6 +137,14 @@ fn valid_methods(raw_path: &str) -> Vec<&'static str> {
     METHODS.iter().zip(valid).filter(|(_, v)| *v).map(|(m, _)| *m).collect()
 }
 
+/// RestController.checkSupported's lookup (getAllHandlers, then
+/// MethodHandlers.getHandler): the first path any matching mode finds
+/// whose handlers take the method.
+pub fn first_handler(method: &str, path: &str) -> Option<&'static SpecRoute> {
+    let ordinal = method_ordinal(method)?;
+    trie().retrieve_all(path).flatten().find_map(|h| h.by_method[ordinal])
+}
+
 /// RestController.tryAllHandlers: the matching modes in order; the first
 /// path whose handlers take the method wins. Where a mode finds none and no
 /// mode allows the method, the answer is OPTIONS or 405 at once.

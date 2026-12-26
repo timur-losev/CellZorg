@@ -54,6 +54,7 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "cat.health" | "cluster.health" => Some(("cluster:monitor/health", true)),
         "health_report" => Some(("cluster:monitor/health_api", true)),
         "info" | "ping" => Some(("cluster:monitor/main", false)),
+        "capabilities" => Some(("cluster:monitor/nodes/capabilities", false)),
         "nodes.info" => Some(("cluster:monitor/nodes/info", false)),
         "cat.circuit_breaker" | "cat.fielddata" | "cluster.info" | "nodes.stats" => Some(("cluster:monitor/nodes/stats", true)),
         "cluster.get_settings" => Some(("cluster:monitor/settings", true)),
