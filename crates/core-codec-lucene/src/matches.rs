@@ -336,6 +336,10 @@ impl MatchContext<'_> {
                 Ok(from_sub_matches(subs))
             }
             Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => self.matches(inner),
+            // a query weighted without scores as its wrapped query
+            // (FunctionScoreQuery and ScriptScoreQuery without a minimum
+            // score): that query's weight, and its matches
+            Query::FunctionScore { query, function } if function.0.unscored_is_wrapped() => self.matches(query),
             // CoveringWeight.matches: no matches unless the segment's
             // document matches, then the matching queries'
             Query::Covering { queries, .. } => {

@@ -1355,6 +1355,13 @@ impl Cx<'_> {
             Ty::Prim(p) => Err(CompileError::iae(at, format!("cannot call a method on a primitive type [{}]", p.name()))),
             Ty::Void => Err(CompileError::iae(at, "cannot call a method on [void]")),
             Ty::Class(c) => {
+                // a functional interface's method: the lambda (or method
+                // reference) the value is, called
+                let functional = lookup::functional_method(c).filter(|m| m.name == name && m.params.len() == args.len());
+                if let (None, Some(m)) = (lookup::instance_method(c, name, args.len()), functional) {
+                    let args = self.args(args, &m.params)?;
+                    return Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe, on_def: false }, m.ret));
+                }
                 let Some(sig) = lookup::instance_method(c, name, args.len()) else {
                     if lookup::dynamic_method(c, name, args.len()) {
                         let args = self.def_args(args)?;

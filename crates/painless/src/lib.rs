@@ -223,6 +223,14 @@ mod tests {
     }
 
     #[test]
+    fn functional_interface_methods_call_the_lambda() {
+        assert_eq!(double("boolean compare(Supplier s, def v) { return s.get() == v } compare(() -> { return params.m }, 3) ? 1 : 0"), 1.0);
+        assert_eq!(double("def twice(Function f, def x) { f.apply(f.apply(x)) } twice(y -> y * 2, params.m)"), 12.0);
+        assert_eq!(double("boolean all(Predicate p) { p.test(1) && p.test(2) } all(x -> x > 0) ? 1 : 0"), 1.0);
+        assert_eq!(double("void run(Consumer c) { c.accept(5) } run(x -> x + 1); 2"), 2.0);
+    }
+
+    #[test]
     fn class_bindings_are_made_once_per_call_site() {
         let ctx = Context {
             return_type: Some(Ty::Prim(Prim::Double)),

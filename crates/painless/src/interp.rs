@@ -482,6 +482,20 @@ impl<'p> Interp<'p> {
                     }
                     return Err(npe(&format!("Object.{name}()"), "value"));
                 }
+                // a lambda's interface method: the lambda called, its
+                // result as the method returns it
+                if let Value::Lambda(l) = &r {
+                    let method = l.interface.as_deref().and_then(lookup::functional_method);
+                    if method.as_ref().is_some_and(|m| m.name == name) {
+                        let ret = method.map(|m| m.ret).unwrap_or(Ty::Def);
+                        let v = self.call_lambda(&r, args)?;
+                        return match ret {
+                            Ty::Void => Ok(Value::Null),
+                            Ty::Prim(p) => crate::augmentation::functional_result(v, p),
+                            _ => Ok(v),
+                        };
+                    }
+                }
                 // a method given a lambda runs it here
                 if args.iter().any(|a| matches!(a, Value::Lambda(_))) {
                     return self.call_functional(&r, name, args);

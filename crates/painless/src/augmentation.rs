@@ -123,7 +123,7 @@ fn natural_compare(b: &Value, a: &Value) -> R<i32> {
 /// A lambda's result as the interface method's primitive return: a typed
 /// lambda's is one already; a def lambda's def unboxes as the JVM's
 /// asType does (its own box, a widening from a smaller primitive's box)
-fn functional_result(v: Value, to: Prim) -> R<Value> {
+pub(crate) fn functional_result(v: Value, to: Prim) -> R<Value> {
     let (boxed, unboxer) = match to {
         Prim::Boolean => ("java.lang.Boolean", "intValue"),
         Prim::Int => ("java.lang.Integer", "intValue"),
