@@ -1,0 +1,235 @@
+## group before match
+try { def m = /a/.matcher('a'); return m.group(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## start before match
+try { def m = /a/.matcher('a'); return m.start(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## end before match
+try { def m = /a/.matcher('a'); return m.end(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## group(1) before match
+try { def m = /(a)/.matcher('a'); return m.group(1); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## group after failed find
+try { def m = /a/.matcher('a'); m.find(); m.find(); return m.group(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## start(1) after failed
+try { def m = /(a)/.matcher('a'); m.find(); m.find(); return m.start(1); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## group(2) no such
+try { def m = /(a)/.matcher('a'); m.find(); return m.group(2); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: No group 2"
+
+## group(-1)
+try { def m = /(a)/.matcher('a'); m.find(); return m.group(-1); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: No group -1"
+
+## start(2)
+try { def m = /(a)/.matcher('a'); m.find(); return m.start(2); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: No group 2"
+
+## end(5)
+try { def m = /(a)/.matcher('a'); m.find(); return m.end(5); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: No group 5"
+
+## start(-1)
+try { def m = /(a)/.matcher('a'); m.find(); return m.start(-1); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: No group -1"
+
+## group(2) before match
+try { def m = /(a)/.matcher('a'); return m.group(2); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## namedGroup ok
+try { def m = /(?<x>a)(?<y>b)?/.matcher('a'); m.find(); return [m.namedGroup('x'), m.namedGroup('y')]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[a, null]"
+
+## namedGroup unknown
+try { def m = /(?<x>a)/.matcher('a'); m.find(); return m.namedGroup('z'); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: No group with name <z>"
+
+## namedGroup before match
+try { def m = /(?<x>a)/.matcher('a'); return m.namedGroup('x'); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## namedGroup unknown before match
+try { def m = /(?<x>a)/.matcher('a'); return m.namedGroup('z'); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## namedGroup null
+try { def m = /(?<x>a)/.matcher('a'); m.find(); return m.namedGroup(null); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.NullPointerException: Group name"
+
+## group(String) not whitelisted
+try { def m = /(?<x>a)/.matcher('a'); m.find(); return m.group('x'); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.invoke.WrongMethodTypeException: cannot convert MethodHandle(Matcher,int)String to (Object,String)Object"
+
+## groupCount
+return [/a/.matcher('').groupCount(), /(a)(?:b)(?<n>c)(?=(d))/.matcher('').groupCount()];
+=> OK "[0, 3]"
+
+## find(int) basic
+try { def m = /a/.matcher('aXa'); return [m.find(1), m.start(), m.find(), m.find(0), m.start(), m.find()]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, 2, false, true, 0, true]"
+
+## find(int) len
+try { def m = /$/.matcher('ab'); return [m.find(2), m.start()]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, 2]"
+
+## find(int) > len
+try { def m = /a/.matcher('ab'); return m.find(3); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: Illegal start index"
+
+## find(int) neg
+try { def m = /a/.matcher('ab'); return m.find(-1); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: Illegal start index"
+
+## find(int) ignores region
+try { def m = /a/.matcher('aaaa'); m.region(2,3); return [m.find(0), m.start(), m.regionStart(), m.regionEnd()]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, 0, 0, 4]"
+
+## find(int) with ^
+try { def m = /^a/.matcher('aa'); return [m.find(1)]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[false]"
+
+## find(int) \G
+try { def m = /\Ga/.matcher('xaa'); return [m.find(1), m.start(), m.find(), m.start()]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, 1, true, 2]"
+
+## lookingAt/matches
+def m = /a+/.matcher('aab'); return [m.lookingAt(), m.end(), m.matches(), m.find(), m.start()];
+=> ERR script_exception: runtime error || illegal_state_exception: No match found
+
+## find after matches
+def m = /a/.matcher('aba'); def r = [m.matches()]; r.add(m.find()); r.add(m.start()); return r;
+=> OK "[false, true, 0]"
+
+## find after lookingAt
+def m = /a/.matcher('aba'); def r = [m.lookingAt()]; r.add(m.find()); r.add(m.start()); return r;
+=> OK "[true, true, 2]"
+
+## find after failed find resets?
+def m = /a/.matcher('ab'); def r = [m.find(), m.find(), m.find(), m.find()]; return r;
+=> OK "[true, false, false, false]"
+
+## hitEnd/requireEnd
+def out = []; for (def c : [[/abc/, 'ab'], [/abc/, 'abc'], [/abc/, 'xabcx'], [/a+/, 'aa'], [/a+/, 'aab'], [/a$/, 'a'], [/a$/, 'a\n'], [/a\b/, 'a'], [/a(?=b)/, 'a'], [/a|ab/, 'a'], [/x/, ''], [/a*/, 'b']]) { def m = c[0].matcher(c[1]); boolean f = m.find(); out.add(c[0].pattern() + ':' + f + '/' + m.hitEnd() + '/' + m.requireEnd()); } return out;
+=> ERR script_exception: compile error || illegal_argument_exception: unexpected character ['a\n]. The only valid escape sequences in strings starting with ['] are [\\] and [\']. || lexer_no_viable_alt_exception: None
+
+## hitEnd lookingAt/matches
+def out = []; def m = /ab/.matcher('a'); out.add(m.lookingAt() + '/' + m.hitEnd()); m = /a/.matcher('ab'); out.add(m.matches() + '/' + m.hitEnd() + '/' + m.requireEnd()); m = /a$/.matcher('a'); out.add(m.matches() + '/' + m.hitEnd() + '/' + m.requireEnd()); return out;
+=> OK "[false/true, false/false/false, true/true/true]"
+
+## hitEnd before any match
+def m = /a/.matcher('a'); return [m.hitEnd(), m.requireEnd()];
+=> OK "[false, false]"
+
+## region basics
+try { def m = /^a.*$/.matcher('xaay'); m.region(1,3); return [m.matches(), m.group(), m.regionStart(), m.regionEnd(), m.hasAnchoringBounds(), m.hasTransparentBounds()]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, aa, 1, 3, true, false]"
+
+## region find
+try { def m = /a/.matcher('aaaa'); m.region(1,3); def r = []; while (m.find()) { r.add(m.start()); } return r; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[1, 2]"
+
+## region bad
+try { def m = /a/.matcher('aaaa'); m.region(3,1); return 'ok'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: start > end"
+
+## region neg
+try { def m = /a/.matcher('aaaa'); m.region(-1,1); return 'ok'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: start"
+
+## region end>len
+try { def m = /a/.matcher('aaaa'); m.region(0,5); return 'ok'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: end"
+
+## region start>len
+try { def m = /a/.matcher('aaaa'); m.region(5,5); return 'ok'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: start"
+
+## region non-anchoring
+try { def m = /^a$/.matcher('xay'); m.region(1,2); def r = [m.find()]; m.useAnchoringBounds(false); r.add(m.find(0)); m.region(1,2); r.add(m.find()); r.add(m.hasAnchoringBounds()); return r; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, false, false, false]"
+
+## region transparent
+try { def m = /\ba\b/.matcher('xay'); m.region(1,2); def r = [m.find()]; m.reset(); m.useTransparentBounds(true); m.region(1,2); r.add(m.find()); return r; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, false]"
+
+## region lookaround opaque/transparent
+try { def m = /(?<=x)a(?=y)/.matcher('xay'); m.region(1,2); def r = [m.find()]; m.useTransparentBounds(true); m.region(1,2); r.add(m.find()); return r; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[false, true]"
+
+## region $ end anchoring
+try { def m = /a$/.matcher('aa'); m.region(0,1); def r = [m.find()]; m.useAnchoringBounds(false); m.region(0,1); r.add(m.find()); return r; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, false]"
+
+## region \z \Z \A
+try { def r = []; for (def p : [/a\z/, /a\Z/, /\Aa/]) { def m = p.matcher('aaa'); m.region(1,2); r.add(m.find()); m.useAnchoringBounds(false); m.region(1,2); r.add(m.find()); } return r; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, false, true, false, true, false]"
+
+## reset keeps bounds, resets region
+try { def m = /a/.matcher('aaa'); m.region(1,2); m.useAnchoringBounds(false); m.useTransparentBounds(true); m.find(); m.reset(); return [m.regionStart(), m.regionEnd(), m.hasAnchoringBounds(), m.hasTransparentBounds()]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[0, 3, false, true]"
+
+## reset then group
+try { def m = /a/.matcher('a'); m.find(); m.reset(); return m.group(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## reset restarts find
+def m = /a/.matcher('aa'); m.find(); m.find(); m.reset(); return [m.find(), m.start()];
+=> OK "[true, 0]"
+
+## usePattern
+try { def m = /a(b)/.matcher('abab'); m.find(); m.usePattern(/b/); def r = [m.pattern().pattern(), m.groupCount()]; try { r.add(m.group()); } catch (Exception e) { r.add(e.toString()); } r.add(m.find()); r.add(m.start()); return r; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[b, 0, null, true, 3]"
+
+## usePattern null
+try { def m = /a/.matcher('a'); m.usePattern(null); return 'ok'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: Pattern cannot be null"
+
+## usePattern then start
+try { def m = /a(b)/.matcher('abab'); m.find(); m.usePattern(/b/); return m.start(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "0"
+
+## usePattern then group(1)
+try { def m = /a(b)/.matcher('abab'); m.find(); m.usePattern(/(b)(c)?/); return [m.group(1), m.group(2), m.start(1)]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[null, null, -1]"
+
+## matcher toString
+def m = /a+/.matcher('xaay'); def r = [m.toString()]; m.find(); r.add(m.toString()); m.region(1,2); r.add(m.toString()); m.find(); r.add(m.toString()); m.find(); r.add(m.toString()); return r;
+=> OK "[java.util.regex.Matcher[pattern=a+ region=0,4 lastmatch=], java.util.regex.Matcher[pattern=a+ region=0,4 lastmatch=aa], java.util.regex.Matcher[pattern=a+ region=1,2 lastmatch=], java.util.regex.Matcher[pattern=a+ region=1,2 lastmatch=a], java.util.regex.Matcher[pattern=a+ region=1,2 lastmatch=]]"
+
+## pattern toString/flags
+def p = /a+b/iu; def q = /x/cilmsUux; return [p.toString(), p.pattern(), p.flags(), q.flags(), /a/.flags(), /a/c.flags(), /a/i.flags(), /a/l.flags(), /a/m.flags(), /a/s.flags(), /a/U.flags(), /a/u.flags(), /a/x.flags(), /(?i)a/.flags()];
+=> OK "[a+b, a+b, 66, 510, 0, 128, 2, 16, 8, 32, 320, 64, 4, 2]"
+
+## matcher pattern
+def p = /a/; def m = p.matcher('a'); return m.pattern() === p;
+=> OK "true"
+
+## quote
+return [Pattern.quote('a.b'), Pattern.quote('a\\Eb'), Pattern.quote(''), Pattern.quote('\\E'), Pattern.quote('\\Q'), Pattern.quote('a\\E\\Eb')];
+=> OK "[\\Qa.b\\E, \\Qa\\E\\\\E\\Qb\\E, \\Q\\E, \\Q\\E\\\\E\\Q\\E, \\Q\\Q\\E, \\Qa\\E\\\\E\\Q\\E\\\\E\\Qb\\E]"
+
+## quoteReplacement
+return [Matcher.quoteReplacement('a$b\\c'), Matcher.quoteReplacement('plain'), Matcher.quoteReplacement('')];
+=> OK "[a\\$b\\\\c, plain, ]"
+
+## asPredicate
+def p = /b+/.asPredicate(); return [p.test('abc'), p.test('xyz'), p.test('')];
+=> OK "[true, false, false]"
+
+## asPredicate limit?
+def p = /(a+)+b/.asPredicate(); return p.test(params.s);
+=> OK "false"
+
+## matches op full
+return ['abc' ==~ /a.c/, 'abcd' ==~ /a.c/, 'xabc' =~ /a.c/, null =~ /a/];
+=> ERR script_exception: compile error || class_cast_exception: Cannot cast from [java.lang.Object] to [java.lang.String].

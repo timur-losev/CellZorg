@@ -1,0 +1,38 @@
+## find op
+return 'abc' =~ /b/;
+=> OK "true"
+
+## matches op
+return 'abc' ==~ /b/;
+=> OK "false"
+
+## matcher group
+def m = /(a)(b)?/.matcher('ac'); m.find(); return [m.group(), m.group(1), m.group(2), m.start(2), m.end(2), m.groupCount()];
+=> OK "[a, a, null, -1, -1, 2]"
+
+## compile error unclosed group
+return 'abc' =~ /(ab/;
+=> ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [(ab] with flags []: Unclosed group || pattern_syntax_exception: Unclosed group near index 3\r
+(ab
+
+## compile error dangling
+return 'abc' =~ /*a/;
+=> ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [*a] with flags []: Dangling meta character '*' || pattern_syntax_exception: Dangling meta character '*' near index 0\r
+*a\r
+^
+
+## pattern toString
+return /a+b/i.toString() + '|' + /a+b/i.pattern() + '|' + /a+b/i.flags();
+=> ERR script_exception: compile error || null_pointer_exception: Cannot invoke "String.hashCode()" because "value2" is null
+
+## matcher toString
+def m = /a+/.matcher('xaay'); def s1 = m.toString(); m.find(); return s1 + '|' + m.toString();
+=> OK "java.util.regex.Matcher[pattern=a+ region=0,4 lastmatch=]|java.util.regex.Matcher[pattern=a+ region=0,4 lastmatch=aa]"
+
+## limit simple
+return params.s =~ /(a+)+b/;
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [120], wrapped: [aaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## no match found
+def m = /a/.matcher('b'); try { m.group(); return 'none' } catch (IllegalStateException e) { return e.toString() }
+=> OK "java.lang.IllegalStateException: No match found"

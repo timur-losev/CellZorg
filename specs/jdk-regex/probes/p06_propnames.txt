@@ -1,0 +1,178 @@
+/\p{Lower}/  =>  OK \p{Lower} groups=0
+/\p{Upper}/  =>  OK \p{Upper} groups=0
+/\p{ASCII}/  =>  OK \p{ASCII} groups=0
+/\p{Alpha}/  =>  OK \p{Alpha} groups=0
+/\p{Digit}/  =>  OK \p{Digit} groups=0
+/\p{Alnum}/  =>  OK \p{Alnum} groups=0
+/\p{Punct}/  =>  OK \p{Punct} groups=0
+/\p{Graph}/  =>  OK \p{Graph} groups=0
+/\p{Print}/  =>  OK \p{Print} groups=0
+/\p{Blank}/  =>  OK \p{Blank} groups=0
+/\p{Cntrl}/  =>  OK \p{Cntrl} groups=0
+/\p{XDigit}/  =>  OK \p{XDigit} groups=0
+/\p{Space}/  =>  OK \p{Space} groups=0
+/\p{LOWER}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{LOWER}] with flags []: Unknown character property name {LOWER} | pattern_syntax_exception: "Unknown character property name {LOWER} near index 8\r\n\\p{LOWER}\r\n        ^" | idx=8
+/\p{IsLower}/  =>  OK \p{IsLower} groups=0
+/\p{IsUpper}/  =>  OK \p{IsUpper} groups=0
+/\p{IsASCII}/  =>  OK \p{IsASCII} groups=0
+/\p{IsPunct}/  =>  OK \p{IsPunct} groups=0
+/\p{IsSpace}/  =>  OK \p{IsSpace} groups=0
+/\p{IsXDigit}/  =>  OK \p{IsXDigit} groups=0
+/\p{javaLowerCase}/  =>  OK \p{javaLowerCase} groups=0
+/\p{javaUpperCase}/  =>  OK \p{javaUpperCase} groups=0
+/\p{javaWhitespace}/  =>  OK \p{javaWhitespace} groups=0
+/\p{javaMirrored}/  =>  OK \p{javaMirrored} groups=0
+/\p{javaLetter}/  =>  OK \p{javaLetter} groups=0
+/\p{javaDigit}/  =>  OK \p{javaDigit} groups=0
+/\p{javaLetterOrDigit}/  =>  OK \p{javaLetterOrDigit} groups=0
+/\p{javaAlphabetic}/  =>  OK \p{javaAlphabetic} groups=0
+/\p{javaIdeographic}/  =>  OK \p{javaIdeographic} groups=0
+/\p{javaTitleCase}/  =>  OK \p{javaTitleCase} groups=0
+/\p{javaDefined}/  =>  OK \p{javaDefined} groups=0
+/\p{javaSpaceChar}/  =>  OK \p{javaSpaceChar} groups=0
+/\p{javaISOControl}/  =>  OK \p{javaISOControl} groups=0
+/\p{javaIdentifierIgnorable}/  =>  OK \p{javaIdentifierIgnorable} groups=0
+/\p{javaJavaIdentifierStart}/  =>  OK \p{javaJavaIdentifierStart} groups=0
+/\p{javaJavaIdentifierPart}/  =>  OK \p{javaJavaIdentifierPart} groups=0
+/\p{javaUnicodeIdentifierStart}/  =>  OK \p{javaUnicodeIdentifierStart} groups=0
+/\p{javaUnicodeIdentifierPart}/  =>  OK \p{javaUnicodeIdentifierPart} groups=0
+/\p{javalowercase}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{javalowercase}] with flags []: Unknown character property name {javalowercase} | pattern_syntax_exception: "Unknown character property name {javalowercase} near index 16\r\n\\p{javalowercase}\r\n                ^" | idx=16
+/\p{JavaLowerCase}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{JavaLowerCase}] with flags []: Unknown character property name {JavaLowerCase} | pattern_syntax_exception: "Unknown character property name {JavaLowerCase} near index 16\r\n\\p{JavaLowerCase}\r\n                ^" | idx=16
+/\p{L}/  =>  OK \p{L} groups=0
+/\p{Lu}/  =>  OK \p{Lu} groups=0
+/\p{Ll}/  =>  OK \p{Ll} groups=0
+/\p{Lt}/  =>  OK \p{Lt} groups=0
+/\p{Lm}/  =>  OK \p{Lm} groups=0
+/\p{Lo}/  =>  OK \p{Lo} groups=0
+/\p{LC}/  =>  OK \p{LC} groups=0
+/\p{LD}/  =>  OK \p{LD} groups=0
+/\p{M}/  =>  OK \p{M} groups=0
+/\p{Mn}/  =>  OK \p{Mn} groups=0
+/\p{Mc}/  =>  OK \p{Mc} groups=0
+/\p{Me}/  =>  OK \p{Me} groups=0
+/\p{N}/  =>  OK \p{N} groups=0
+/\p{Nd}/  =>  OK \p{Nd} groups=0
+/\p{Nl}/  =>  OK \p{Nl} groups=0
+/\p{No}/  =>  OK \p{No} groups=0
+/\p{P}/  =>  OK \p{P} groups=0
+/\p{Pc}/  =>  OK \p{Pc} groups=0
+/\p{Pd}/  =>  OK \p{Pd} groups=0
+/\p{Ps}/  =>  OK \p{Ps} groups=0
+/\p{Pe}/  =>  OK \p{Pe} groups=0
+/\p{Pi}/  =>  OK \p{Pi} groups=0
+/\p{Pf}/  =>  OK \p{Pf} groups=0
+/\p{Po}/  =>  OK \p{Po} groups=0
+/\p{S}/  =>  OK \p{S} groups=0
+/\p{Sm}/  =>  OK \p{Sm} groups=0
+/\p{Sc}/  =>  OK \p{Sc} groups=0
+/\p{Sk}/  =>  OK \p{Sk} groups=0
+/\p{So}/  =>  OK \p{So} groups=0
+/\p{Z}/  =>  OK \p{Z} groups=0
+/\p{Zs}/  =>  OK \p{Zs} groups=0
+/\p{Zl}/  =>  OK \p{Zl} groups=0
+/\p{Zp}/  =>  OK \p{Zp} groups=0
+/\p{C}/  =>  OK \p{C} groups=0
+/\p{Cc}/  =>  OK \p{Cc} groups=0
+/\p{Cf}/  =>  OK \p{Cf} groups=0
+/\p{Cs}/  =>  OK \p{Cs} groups=0
+/\p{Co}/  =>  OK \p{Co} groups=0
+/\p{Cn}/  =>  OK \p{Cn} groups=0
+/\p{lu}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{lu}] with flags []: Unknown character property name {lu} | pattern_syntax_exception: "Unknown character property name {lu} near index 5\r\n\\p{lu}\r\n     ^" | idx=5
+/\p{LU}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{LU}] with flags []: Unknown character property name {LU} | pattern_syntax_exception: "Unknown character property name {LU} near index 5\r\n\\p{LU}\r\n     ^" | idx=5
+/\p{IsL}/  =>  OK \p{IsL} groups=0
+/\p{IsLu}/  =>  OK \p{IsLu} groups=0
+/\p{Islu}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{Islu}] with flags []: Unknown character property name {Islu} | pattern_syntax_exception: "Unknown character property name {Islu} near index 7\r\n\\p{Islu}\r\n       ^" | idx=7
+/\p{isLu}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{isLu}] with flags []: Unknown character property name {isLu} | pattern_syntax_exception: "Unknown character property name {isLu} near index 7\r\n\\p{isLu}\r\n       ^" | idx=7
+/\p{gc=Lu}/  =>  OK \p{gc=Lu} groups=0
+/\p{general_category=Lu}/  =>  OK \p{general_category=Lu} groups=0
+/\p{gc=L}/  =>  OK \p{gc=L} groups=0
+/\p{GC=Lu}/  =>  OK \p{GC=Lu} groups=0
+/\p{gc=lu}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{gc=lu}] with flags []: Unknown Unicode property {name=<gc>, value=<lu>} | pattern_syntax_exception: "Unknown Unicode property {name=<gc>, value=<lu>} near index 8\r\n\\p{gc=lu}\r\n        ^" | idx=8
+/\p{General_Category=Lu}/  =>  OK \p{General_Category=Lu} groups=0
+/\p{gc=Uppercase_Letter}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{gc=Uppercase_Letter}] with flags []: Unknown Unicode property {name=<gc>, value=<Uppercase_Letter>} | pattern_syntax_exception: "Unknown Unicode property {name=<gc>, value=<Uppercase_Letter>} near index 22\r\n\\p{gc=Uppercase_Letter}\r\n                      ^" | idx=22
+/\p{gc=LC}/  =>  OK \p{gc=LC} groups=0
+/\p{IsLatin}/  =>  OK \p{IsLatin} groups=0
+/\p{IsLATIN}/  =>  OK \p{IsLATIN} groups=0
+/\p{Islatin}/  =>  OK \p{Islatin} groups=0
+/\p{IsGreek}/  =>  OK \p{IsGreek} groups=0
+/\p{IsLatn}/  =>  OK \p{IsLatn} groups=0
+/\p{IsCommon}/  =>  OK \p{IsCommon} groups=0
+/\p{IsInherited}/  =>  OK \p{IsInherited} groups=0
+/\p{IsHan}/  =>  OK \p{IsHan} groups=0
+/\p{IsUnknown}/  =>  OK \p{IsUnknown} groups=0
+/\p{script=Latin}/  =>  OK \p{script=Latin} groups=0
+/\p{sc=Latin}/  =>  OK \p{sc=Latin} groups=0
+/\p{sc=Latn}/  =>  OK \p{sc=Latn} groups=0
+/\p{script=LATIN}/  =>  OK \p{script=LATIN} groups=0
+/\p{Script=Latin}/  =>  OK \p{Script=Latin} groups=0
+/\p{sc=latin}/  =>  OK \p{sc=latin} groups=0
+/\p{InGreek}/  =>  OK \p{InGreek} groups=0
+/\p{InGREEK}/  =>  OK \p{InGREEK} groups=0
+/\p{Ingreek}/  =>  OK \p{Ingreek} groups=0
+/\p{InGreekandCoptic}/  =>  OK \p{InGreekandCoptic} groups=0
+/\p{InGreek_and_Coptic}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{InGreek_and_Coptic}] with flags []: Unknown character property name {InGreek_and_Coptic} | pattern_syntax_exception: "Unknown character property name {InGreek_and_Coptic} near index 21\r\n\\p{InGreek_and_Coptic}\r\n                     ^" | idx=21
+/\p{InGreek_And_Coptic}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{InGreek_And_Coptic}] with flags []: Unknown character property name {InGreek_And_Coptic} | pattern_syntax_exception: "Unknown character property name {InGreek_And_Coptic} near index 21\r\n\\p{InGreek_And_Coptic}\r\n                     ^" | idx=21
+/\p{InGreekAndCoptic}/  =>  OK \p{InGreekAndCoptic} groups=0
+/\p{InBasicLatin}/  =>  OK \p{InBasicLatin} groups=0
+/\p{InBasic_Latin}/  =>  OK \p{InBasic_Latin} groups=0
+/\p{InBASIC_LATIN}/  =>  OK \p{InBASIC_LATIN} groups=0
+/\p{InLatin-1Supplement}/  =>  OK \p{InLatin-1Supplement} groups=0
+/\p{InLatin_1_Supplement}/  =>  OK \p{InLatin_1_Supplement} groups=0
+/\p{block=Greek}/  =>  OK \p{block=Greek} groups=0
+/\p{blk=Greek}/  =>  OK \p{blk=Greek} groups=0
+/\p{Block=Greek}/  =>  OK \p{Block=Greek} groups=0
+/\p{blk=BasicLatin}/  =>  OK \p{blk=BasicLatin} groups=0
+/\p{InEmoticons}/  =>  OK \p{InEmoticons} groups=0
+/\p{IsAlphabetic}/  =>  OK \p{IsAlphabetic} groups=0
+/\p{IsIdeographic}/  =>  OK \p{IsIdeographic} groups=0
+/\p{IsLetter}/  =>  OK \p{IsLetter} groups=0
+/\p{IsLowercase}/  =>  OK \p{IsLowercase} groups=0
+/\p{IsUppercase}/  =>  OK \p{IsUppercase} groups=0
+/\p{IsTitlecase}/  =>  OK \p{IsTitlecase} groups=0
+/\p{IsPunctuation}/  =>  OK \p{IsPunctuation} groups=0
+/\p{IsControl}/  =>  OK \p{IsControl} groups=0
+/\p{IsWhite_Space}/  =>  OK \p{IsWhite_Space} groups=0
+/\p{IsWhiteSpace}/  =>  OK \p{IsWhiteSpace} groups=0
+/\p{IsWHITE_SPACE}/  =>  OK \p{IsWHITE_SPACE} groups=0
+/\p{IsWhite-Space}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{IsWhite-Space}] with flags []: Unknown character property name {IsWhite-Space} | pattern_syntax_exception: "Unknown character property name {IsWhite-Space} near index 16\r\n\\p{IsWhite-Space}\r\n                ^" | idx=16
+/\p{IsDigit}/  =>  OK \p{IsDigit} groups=0
+/\p{IsHex_Digit}/  =>  OK \p{IsHex_Digit} groups=0
+/\p{IsHexDigit}/  =>  OK \p{IsHexDigit} groups=0
+/\p{IsJoin_Control}/  =>  OK \p{IsJoin_Control} groups=0
+/\p{IsJoinControl}/  =>  OK \p{IsJoinControl} groups=0
+/\p{IsNoncharacter_Code_Point}/  =>  OK \p{IsNoncharacter_Code_Point} groups=0
+/\p{IsAssigned}/  =>  OK \p{IsAssigned} groups=0
+/\p{IsEmoji}/  =>  OK \p{IsEmoji} groups=0
+/\p{IsEmoji_Presentation}/  =>  OK \p{IsEmoji_Presentation} groups=0
+/\p{IsEmoji_Modifier}/  =>  OK \p{IsEmoji_Modifier} groups=0
+/\p{IsEmoji_Modifier_Base}/  =>  OK \p{IsEmoji_Modifier_Base} groups=0
+/\p{IsEmoji_Component}/  =>  OK \p{IsEmoji_Component} groups=0
+/\p{IsExtended_Pictographic}/  =>  OK \p{IsExtended_Pictographic} groups=0
+/\p{IsEmojiPresentation}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{IsEmojiPresentation}] with flags []: Unknown character property name {IsEmojiPresentation} | pattern_syntax_exception: "Unknown character property name {IsEmojiPresentation} near index 22\r\n\\p{IsEmojiPresentation}\r\n                      ^" | idx=22
+/\p{IsExtendedPictographic}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{IsExtendedPictographic}] with flags []: Unknown character property name {IsExtendedPictographic} | pattern_syntax_exception: "Unknown character property name {IsExtendedPictographic} near index 25\r\n\\p{IsExtendedPictographic}\r\n                         ^" | idx=25
+/\p{IsMath}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{IsMath}] with flags []: Unknown character property name {IsMath} | pattern_syntax_exception: "Unknown character property name {IsMath} near index 9\r\n\\p{IsMath}\r\n         ^" | idx=9
+/\p{IsDash}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{IsDash}] with flags []: Unknown character property name {IsDash} | pattern_syntax_exception: "Unknown character property name {IsDash} near index 9\r\n\\p{IsDash}\r\n         ^" | idx=9
+/\p{IsRadical}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{IsRadical}] with flags []: Unknown character property name {IsRadical} | pattern_syntax_exception: "Unknown character property name {IsRadical} near index 12\r\n\\p{IsRadical}\r\n            ^" | idx=12
+/\p{Alphabetic}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{Alphabetic}] with flags []: Unknown character property name {Alphabetic} | pattern_syntax_exception: "Unknown character property name {Alphabetic} near index 13\r\n\\p{Alphabetic}\r\n             ^" | idx=13
+/\p{White_Space}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{White_Space}] with flags []: Unknown character property name {White_Space} | pattern_syntax_exception: "Unknown character property name {White_Space} near index 14\r\n\\p{White_Space}\r\n              ^" | idx=14
+/\p{Emoji}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{Emoji}] with flags []: Unknown character property name {Emoji} | pattern_syntax_exception: "Unknown character property name {Emoji} near index 8\r\n\\p{Emoji}\r\n        ^" | idx=8
+/\p{Latin}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{Latin}] with flags []: Unknown character property name {Latin} | pattern_syntax_exception: "Unknown character property name {Latin} near index 8\r\n\\p{Latin}\r\n        ^" | idx=8
+/\p{Greek}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{Greek}] with flags []: Unknown character property name {Greek} | pattern_syntax_exception: "Unknown character property name {Greek} near index 8\r\n\\p{Greek}\r\n        ^" | idx=8
+/\p{IsSc}/  =>  OK \p{IsSc} groups=0
+/\p{IsCurrency_Symbol}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{IsCurrency_Symbol}] with flags []: Unknown character property name {IsCurrency_Symbol} | pattern_syntax_exception: "Unknown character property name {IsCurrency_Symbol} near index 20\r\n\\p{IsCurrency_Symbol}\r\n                    ^" | idx=20
+/\p{Currency_Symbol}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{Currency_Symbol}] with flags []: Unknown character property name {Currency_Symbol} | pattern_syntax_exception: "Unknown character property name {Currency_Symbol} near index 18\r\n\\p{Currency_Symbol}\r\n                  ^" | idx=18
+/\p{Uppercase_Letter}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{Uppercase_Letter}] with flags []: Unknown character property name {Uppercase_Letter} | pattern_syntax_exception: "Unknown character property name {Uppercase_Letter} near index 19\r\n\\p{Uppercase_Letter}\r\n                   ^" | idx=19
+/\p{all}/  =>  OK \p{all} groups=0
+/\p{IsAll}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{IsAll}] with flags []: Unknown character property name {IsAll} | pattern_syntax_exception: "Unknown character property name {IsAll} near index 8\r\n\\p{IsAll}\r\n        ^" | idx=8
+/\p{Any}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{Any}] with flags []: Unknown character property name {Any} | pattern_syntax_exception: "Unknown character property name {Any} near index 6\r\n\\p{Any}\r\n      ^" | idx=6
+/\p{IsAny}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{IsAny}] with flags []: Unknown character property name {IsAny} | pattern_syntax_exception: "Unknown character property name {IsAny} near index 8\r\n\\p{IsAny}\r\n        ^" | idx=8
+/\p{Assigned}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\p{Assigned}] with flags []: Unknown character property name {Assigned} | pattern_syntax_exception: "Unknown character property name {Assigned} near index 11\r\n\\p{Assigned}\r\n           ^" | idx=11
+/\P{Lu}/  =>  OK \P{Lu} groups=0
+/\P{IsLatin}/  =>  OK \P{IsLatin} groups=0
+/\P{InGreek}/  =>  OK \P{InGreek} groups=0
+/\P{javaLowerCase}/  =>  OK \P{javaLowerCase} groups=0
+/\P{Lower}/  =>  OK \P{Lower} groups=0
+/\pL/  =>  OK \pL groups=0
+/\PL/  =>  OK \PL groups=0
+/\pN/  =>  OK \pN groups=0
+/\p{L}/U  =>  OK \p{L} groups=0

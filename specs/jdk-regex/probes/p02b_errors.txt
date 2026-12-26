@@ -1,0 +1,127 @@
+/\N{LATIN SMALL LETTER A/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\N{LATIN SMALL LETTER A] with flags []: Unclosed character name escape sequence | pattern_syntax_exception: "Unclosed character name escape sequence near index 22\r\n\\N{LATIN SMALL LETTER A\r\n                      ^" | idx=22
+/\N{LATIN SMALL LETTER A}/  =>  OK \N{LATIN SMALL LETTER A} groups=0
+/\N{latin small letter a}/  =>  OK \N{latin small letter a} groups=0
+/\N{U+0041}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\N{U+0041}] with flags []: Unknown character name [U+0041] | pattern_syntax_exception: "Unknown character name [U+0041] near index 9\r\n\\N{U+0041}\r\n         ^" | idx=9
+/\N{}/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\N{}] with flags []: Unknown character name [] | pattern_syntax_exception: "Unknown character name [] near index 3\r\n\\N{}\r\n   ^" | idx=3
+/[\N{DIGIT ONE}-\N{DIGIT NINE}]/  =>  OK [\N{DIGIT ONE}-\N{DIGIT NINE}] groups=0
+/\1/  =>  OK \1 groups=0
+/\9/  =>  OK \9 groups=0
+/(a)\2/  =>  OK (a)\2 groups=1
+/\8/  =>  OK \8 groups=0
+/\_/  =>  OK \_ groups=0
+/\@/  =>  OK \@ groups=0
+/\ /  =>  OK \  groups=0
+/\-/  =>  OK \- groups=0
+/\</  =>  OK \< groups=0
+/\>/  =>  OK \> groups=0
+/\'/  =>  OK \' groups=0
+/\"/  =>  OK \" groups=0
+/\é/  =>  OK \é groups=0
+/\ä/  =>  OK \ä groups=0
+/\Ω/  =>  OK \Ω groups=0
+/\1a/  =>  OK \1a groups=0
+/\00/  =>  OK \00 groups=0
+/\077/  =>  OK \077 groups=0
+/\0777/  =>  OK \0777 groups=0
+/\0378/  =>  OK \0378 groups=0
+/\cA/  =>  OK \cA groups=0
+/\c@/  =>  OK \c@ groups=0
+/\c?/  =>  OK \c? groups=0
+/\cé/  =>  OK \cé groups=0
+/\c\\/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\c\\] with flags []: Unescaped trailing backslash | pattern_syntax_exception: "Unescaped trailing backslash near index 4\r\n\\c\\\\" | idx=4
+/\x{0}/  =>  OK \x{0} groups=0
+/\x{10FFFF}/  =>  OK \x{10FFFF} groups=0
+/\x{0000000041}/  =>  OK \x{0000000041} groups=0
+/\x41/  =>  OK \x41 groups=0
+/\xFF/  =>  OK \xFF groups=0
+/\xfF/  =>  OK \xfF groups=0
+/\u0041/  =>  OK \u0041 groups=0
+/\u00e9/  =>  OK \u00e9 groups=0
+/\uFFFF/  =>  OK \uFFFF groups=0
+/\uDBFF\uDFFF/  =>  OK \uDBFF\uDFFF groups=0
+/\u+0041/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [\u+0041] with flags []: Illegal Unicode escape sequence | pattern_syntax_exception: "Illegal Unicode escape sequence near index 2\r\n\\u+0041\r\n  ^" | idx=2
+/(?<a>x)(?<b>y)\k<a>\k<b>/  =>  OK (?<a>x)(?<b>y)\k<a>\k<b> groups=2
+/(?<aB9>x)/  =>  OK (?<aB9>x) groups=1
+/(?<A>x)/  =>  OK (?<A>x) groups=1
+/(?<a>x)|(?<b>y)/  =>  OK (?<a>x)|(?<b>y) groups=2
+/(?i:a)/  =>  OK (?i:a) groups=0
+/(?i-s:a)/  =>  OK (?i-s:a) groups=0
+/(?-i:a)/  =>  OK (?-i:a) groups=0
+/(?:)/  =>  OK (?:) groups=0
+/(?i)/  =>  OK (?i) groups=0
+/(?idmsuxU)/  =>  OK (?idmsuxU) groups=0
+/(?c)/  =>  OK (?c) groups=0
+/(?l)/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [(?l)] with flags []: Unknown inline modifier | pattern_syntax_exception: "Unknown inline modifier near index 2\r\n(?l)\r\n  ^" | idx=2
+/(?>a)/  =>  OK (?>a) groups=0
+/(?=)/  =>  OK (?=) groups=0
+/(?<=)/  =>  OK (?<=) groups=0
+/(?<!)/  =>  OK (?<!) groups=0
+/(?!)/  =>  OK (?!) groups=0
+/(?<=ab|c{2,3}|d?)e/  =>  OK (?<=ab|c{2,3}|d?)e groups=0
+/(?<=a(?=b)c)d/  =>  OK (?<=a(?=b)c)d groups=0
+/(?<=a(?<=b))c/  =>  OK (?<=a(?<=b))c groups=0
+/(?<=(?>a+))b/  =>  OK (?<=(?>a+))b groups=0
+/(?<=\b)a/  =>  OK (?<=\b)a groups=0
+/(?<=\R)a/  =>  OK (?<=\R)a groups=0
+/(?<=\X)a/  =>  OK (?<=\X)a groups=0
+/(?<=a.*b)c/  =>  OK (?<=a.*b)c groups=0
+/(?<=[a-c]{2,}?)d/  =>  OK (?<=[a-c]{2,}?)d groups=0
+/(?<=a++)b/  =>  OK (?<=a++)b groups=0
+/(?<=(a)*)b/  =>  OK (?<=(a)*)b groups=1
+/(?<=(?:a|b)*)c/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [(?<=(?:a|b)*)c] with flags []: Look-behind group does not have an obvious maximum length | pattern_syntax_exception: "Look-behind group does not have an obvious maximum length near index 11\r\n(?<=(?:a|b)*)c\r\n           ^" | idx=11
+/(?<=(a|bc)*)d/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [(?<=(a|bc)*)d] with flags []: Look-behind group does not have an obvious maximum length | pattern_syntax_exception: "Look-behind group does not have an obvious maximum length near index 10\r\n(?<=(a|bc)*)d\r\n          ^" | idx=10
+/(?<=(a|b)*)d/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [(?<=(a|b)*)d] with flags []: Look-behind group does not have an obvious maximum length | pattern_syntax_exception: "Look-behind group does not have an obvious maximum length near index 9\r\n(?<=(a|b)*)d\r\n         ^" | idx=9
+/(?<=(ab)*)d/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [(?<=(ab)*)d] with flags []: Look-behind group does not have an obvious maximum length | pattern_syntax_exception: "Look-behind group does not have an obvious maximum length near index 8\r\n(?<=(ab)*)d\r\n        ^" | idx=8
+/(?<=(?:ab)+)d/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [(?<=(?:ab)+)d] with flags []: Look-behind group does not have an obvious maximum length | pattern_syntax_exception: "Look-behind group does not have an obvious maximum length near index 10\r\n(?<=(?:ab)+)d\r\n          ^" | idx=10
+/(?<=x(?:ab)+)d/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [(?<=x(?:ab)+)d] with flags []: Look-behind group does not have an obvious maximum length | pattern_syntax_exception: "Look-behind group does not have an obvious maximum length near index 11\r\n(?<=x(?:ab)+)d\r\n           ^" | idx=11
+/[a-z&&[^aeiou]]/  =>  OK [a-z&&[^aeiou]] groups=0
+/[[:alpha:]]/  =>  OK [[:alpha:]] groups=0
+/[\p{L}--\p{Lu}]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\p{L}--\p{Lu}]] with flags []: Illegal/unsupported escape sequence | pattern_syntax_exception: "Illegal/unsupported escape sequence near index 9\r\n[\\p{L}--\\p{Lu}]\r\n         ^" | idx=9
+/[a-c-e]/  =>  OK [a-c-e] groups=0
+/[a-\]]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[a-\]]] with flags []: Illegal character range | pattern_syntax_exception: "Illegal character range near index 4\r\n[a-\\]]\r\n    ^" | idx=4
+/[\[-\]]/  =>  OK [\[-\]] groups=0
+/[\Q]\E]/  =>  OK [\Q]\E] groups=0
+/[a-\Qz\E]/  =>  OK [a-\Qz\E] groups=0
+/[\b]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\b]] with flags []: Illegal/unsupported escape sequence | pattern_syntax_exception: "Illegal/unsupported escape sequence near index 2\r\n[\\b]\r\n  ^" | idx=2
+/[\B]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\B]] with flags []: Illegal/unsupported escape sequence | pattern_syntax_exception: "Illegal/unsupported escape sequence near index 2\r\n[\\B]\r\n  ^" | idx=2
+/[\A]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\A]] with flags []: Illegal/unsupported escape sequence | pattern_syntax_exception: "Illegal/unsupported escape sequence near index 2\r\n[\\A]\r\n  ^" | idx=2
+/[\R]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\R]] with flags []: Illegal/unsupported escape sequence | pattern_syntax_exception: "Illegal/unsupported escape sequence near index 2\r\n[\\R]\r\n  ^" | idx=2
+/[\X]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\X]] with flags []: Illegal/unsupported escape sequence | pattern_syntax_exception: "Illegal/unsupported escape sequence near index 2\r\n[\\X]\r\n  ^" | idx=2
+/[\h]/  =>  OK [\h] groups=0
+/[\v]/  =>  OK [\v] groups=0
+/[\k<a>]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\k<a>]] with flags []: Illegal/unsupported escape sequence | pattern_syntax_exception: "Illegal/unsupported escape sequence near index 2\r\n[\\k<a>]\r\n  ^" | idx=2
+/[\1]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\1]] with flags []: Illegal/unsupported escape sequence | pattern_syntax_exception: "Illegal/unsupported escape sequence near index 2\r\n[\\1]\r\n  ^" | idx=2
+/[\Q\E]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\Q\E]] with flags []: Unclosed character class | pattern_syntax_exception: "Unclosed character class near index 1\r\n[\\Q\\E]\r\n ^" | idx=1
+/[\Q]/  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [[\Q]] with flags []: Unclosed character class | pattern_syntax_exception: "Unclosed character class near index 2\r\n[\\Q]\r\n  ^" | idx=2
+/\Q\E/  =>  OK \Q\E groups=0
+/\Q\\E/  =>  OK \Q\\E groups=0
+/a{0}/  =>  OK a{0} groups=0
+/a{0,0}/  =>  OK a{0,0} groups=0
+/a{3}?/  =>  OK a{3}? groups=0
+/a{3}+/  =>  OK a{3}+ groups=0
+/a{3,}+/  =>  OK a{3,}+ groups=0
+/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\10/  =>  OK (a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\10 groups=10
+/(a)\10/  =>  OK (a)\10 groups=1
+/(a)\11/  =>  OK (a)\11 groups=1
+/a#b/x  =>  OK a#b groups=0
+/a b/x  =>  OK a b groups=0
+/[a b]/x  =>  OK [a b] groups=0
+/a\ b/x  =>  OK a\ b groups=0
+/(?x)a b/  =>  OK (?x)a b groups=0
+/a#(/x  =>  OK a#( groups=0
+/(?x)a#(/  =>  OK (?x)a#( groups=0
+/a{ 2 }/x  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [a{ 2 }] with flags [x]: Illegal repetition | pattern_syntax_exception: "Illegal repetition near index 2\r\na{ 2 }\r\n  ^" | idx=2
+/a{2 }/x  =>  OK a{2 } groups=0
+/a { 2}/x  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [a { 2}] with flags [x]: Illegal repetition | pattern_syntax_exception: "Illegal repetition near index 3\r\na { 2}\r\n   ^" | idx=3
+/\p {L}/x  =>  OK \p {L} groups=0
+/( ?:a)/x  =>  OK ( ?:a) groups=0
+/(? :a)/x  =>  OK (? :a) groups=0
+/a + ?/x  =>  OK a + ? groups=0
+/[a -z]/x  =>  OK [a -z] groups=0
+/(a/l  =>  OK (a groups=0
+/*/l  =>  OK * groups=0
+/\y/l  =>  OK \y groups=0
+/[/li  =>  OK [ groups=0
+/a/c  =>  OK a groups=0
+/(a/c  =>  illegal_argument_exception: invalid regular expression: could not compile regex constant [(a] with flags [c]: Unclosed group | pattern_syntax_exception: "Unclosed group near index 2\r\n(a" | idx=2
+/a/cilmsUux  =>  OK a groups=0

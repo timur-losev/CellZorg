@@ -1,0 +1,9 @@
+/(?<=(?:ab){1,3})c/  "ababc"  =>  F[4-5"c"] M[no] L[no]
+/(?<=(?:ab?){1,3})c/  "abac"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [(?<=(?:ab?){1,3})c] with flags []: Look-behind group does not have an obvious maximum length || pattern_syntax_exception: Look-behind group does not have an obvious maximum length near index 15\u000D\u000A(?<=(?:ab?){1,3})c\u000D\u000A               ^
+/(?<=a+)c/  "aaac"  =>  F[3-4"c"] M[no] L[no]
+/(?<=\X*)c/  "éc"  =>  F[2-3"c"] M[no] L[no]
+/(?<=\X)c/  "éc"  =>  F[] M[no] L[no]
+/(?<=(?>a)*)c/  "aac"  =>  F[2-3"c"] M[no] L[no]
+/(?<=\p{L}+)c/  "abc"  =>  F[2-3"c"] M[no] L[no]
+/(?<=[a-z]{2,3})c/  "xbc"  =>  F[2-3"c"] M[no] L[no]
+/(?<=(a){1,})b/  "aab"  =>  F[2-3"b"(1-2)] M[no] L[no]

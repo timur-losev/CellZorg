@@ -1,0 +1,247 @@
+## lookingAt/matches
+def m = /a+/.matcher('aab'); def r = [m.lookingAt(), m.end()]; r.add(m.matches()); r.add(m.find()); return r;
+=> OK "[true, 2, false, false]"
+
+## hitEnd/requireEnd
+def out = []; def ps = [/abc/, /abc/, /abc/, /a+/, /a+/, /a$/, /a$/, /a\b/, /a(?=b)/, /a|ab/, /x/, /a*/, /a\z/, /a\Z/, /a$/m, /a{2}/, /a/]; for (int i = 0; i < ps.size(); ++i) { def m = ps[i].matcher(params.s[i]); boolean f = m.find(); out.add(ps[i].pattern() + ' on ' + params.s[i].replace('\n', 'NL') + ' -> ' + f + '/' + m.hitEnd() + '/' + m.requireEnd()); } return out;
+=> ERR script_exception: compile error || illegal_argument_exception: unexpected character ['\n]. The only valid escape sequences in strings starting with ['] are [\\] and [\']. || lexer_no_viable_alt_exception: None
+
+## flags inline
+return [/(?i)a/.flags(), /a(?i)b/.flags(), /(?i)(?m)a/.flags(), /(?i:a)/.flags(), /(?-i)a/i.flags(), /(?x) (?i)a/.flags(), /(?d)a/.flags(), /(?U)a/.flags(), /(?u)a/.flags(), /(?c)a/.flags(), /((?i)a)/.flags()];
+=> OK "[2, 2, 10, 0, 0, 6, 1, 320, 64, 128, 0]"
+
+## replaceAll /a/ on 'banana' with '<$0>'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "b<a>n<a>n<a>"
+
+## replaceAll /(a)(n)?/ on 'banana' with '[$1|$2]'
+try { return /(a)(n)?/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "b[a|n][a|n][a|]"
+
+## replaceAll /(?<x>an)/ on 'banana' with '${x}!'
+try { return /(?<x>an)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "ban!an!a"
+
+## replaceAll /a/ on 'banana' with '\\$'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "b$n$n$"
+
+## replaceAll /a/ on 'banana' with '\\\\'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "b\\n\\n\\"
+
+## replaceAll /a/ on 'banana' with '\\q'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "bqnqnq"
+
+## replaceAll /a/ on 'banana' with '$'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: Illegal group reference: group index is missing"
+
+## replaceAll /a/ on 'banana' with 'x\\'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: character to be escaped is missing"
+
+## replaceAll /a/ on 'banana' with '$2'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: No group 2"
+
+## replaceAll /(a)/ on 'banana' with '$2'
+try { return /(a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IndexOutOfBoundsException: No group 2"
+
+## replaceAll /(a)/ on 'banana' with '$12'
+try { return /(a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "ba2na2na2"
+
+## replaceAll /(a)/ on 'banana' with '$1 2'
+try { return /(a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "ba 2na 2na 2"
+
+## replaceAll /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)/ on 'abcdefghijk' with '$11-$10-$1'
+try { return /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "k-j-a"
+
+## replaceAll /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/ on 'abcdefghij' with '$11|$100|$10'
+try { return /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "a1|j0|j"
+
+## replaceAll /(a)/ on 'banana' with '${nope}'
+try { return /(a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: No group with name {nope}"
+
+## replaceAll /(?<x>a)/ on 'banana' with '${x'
+try { return /(?<x>a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: named capturing group is missing trailing '}'"
+
+## replaceAll /(?<x>a)/ on 'banana' with '${}'
+try { return /(?<x>a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: named capturing group has 0 length name"
+
+## replaceAll /(?<x>a)/ on 'banana' with '${1}'
+try { return /(?<x>a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: capturing group name {1} starts with digit character"
+
+## replaceAll /(?<x>a)/ on 'banana' with '$x'
+try { return /(?<x>a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: Illegal group reference"
+
+## replaceAll /(?<x>a)/ on 'banana' with '${x_y}'
+try { return /(?<x>a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: named capturing group is missing trailing '}'"
+
+## replaceAll /(?<x>a)/ on 'banana' with '${1x}'
+try { return /(?<x>a)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: capturing group name {1x} starts with digit character"
+
+## replaceAll /a/ on 'banana' with '$a'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: Illegal group reference"
+
+## replaceAll /a/ on 'banana' with '$-1'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalArgumentException: Illegal group reference"
+
+## replaceAll /(a)(b)?/ on 'a' with '[$2]'
+try { return /(a)(b)?/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[]"
+
+## replaceAll /x*/ on 'abc' with '-'
+try { return /x*/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "-a-b-c-"
+
+## replaceAll /a*/ on 'baaac' with '-'
+try { return /a*/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "-b--c-"
+
+## replaceFirst /b/ on 'abc' with '$0$0'
+try { return /b/.matcher(params.s).replaceFirst(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "abbc"
+
+## replaceAll /z/ on 'abc' with '$9'
+try { return /z/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "abc"
+
+## replaceAll /z/ on 'abc' with '${q}'
+try { return /z/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "abc"
+
+## replaceAll /a/ on 'aaa' with '\\${x}'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "${x}${x}${x}"
+
+## replaceAll /a/ on '' with 'x'
+try { return /a/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK ""
+
+## replaceAll /(?:)/ on 'ab' with '-'
+try { return /(?:)/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "-a-b-"
+
+## replaceAll /\b/ on 'ab cd' with '|'
+try { return /\b/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "|ab| |cd|"
+
+## replaceAll /😀?/ on 'a😀b' with '-'
+try { return /😀?/.matcher(params.s).replaceAll(params.r); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "-a--b-"
+
+## replace state after
+try { def m = /a/.matcher('banana'); m.find(); def r = m.replaceAll('x'); return [r, m.find()]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[bxnxnx, false]"
+
+## replace after usePattern/region
+try { def m = /a/.matcher('banana'); m.region(2,4); return [m.replaceAll('x'), m.replaceFirst('y')]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[bxnxnx, bynana]"
+
+## replace group after
+try { def m = /(a)/.matcher('banana'); m.replaceFirst('x'); return m.group(1); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "a"
+
+## split basic
+def r = []; for (def l : [/:/.split('boo:and:foo'), /o/.split('boo:and:foo'), /o/.split('boo:and:foo', 5), /o/.split('boo:and:foo', -2), /o/.split('boo:and:foo', 0), /:/.split('boo:and:foo', 2), /:/.split('boo:and:foo', 1)]) { r.add(Arrays.asList(l)); } return r;
+=> OK "[[boo, and, foo], [b, , :and:f], [b, , :and:f, , ], [b, , :and:f, , ], [b, , :and:f], [boo, and:foo], [boo:and:foo]]"
+
+## split edge
+def r = []; for (def l : [/,/.split(''), /,/.split(','), /,/.split(',', -1), /,/.split(',a,,b,,'), /,/.split(',a,,b,,', -1), /x*/.split('abc'), /x*/.split('abc', -1), /(?=b)/.split('abab'), /b?/.split('abc'), /\b/.split('ab cd'), /,/.split('a', -1), /a/.split('a'), /a/.split('aa'), /a/.split('aa',-1), /(?:)/.split(''), /(?:)/.split('', -1), /^/.split('ab'), /a/.split('ba'), /,/.split(',,'), /,/.split(',,',2)]) { r.add(Arrays.asList(l).toString() + '#' + l.length); } return r;
+=> OK "[[]#1, []#0, [, ]#2, [, a, , b]#4, [, a, , b, , ]#6, [a, b, c]#3, [a, b, c, ]#4, [a, ba, b]#3, [a, , c]#3, [ab,  , cd]#3, [a]#1, []#0, []#0, [, , ]#3, []#1, []#1, [ab]#1, [b]#1, []#0, [, ,]#2]"
+
+## split surrogates/zero-width
+def r = []; for (def l : [/(?:)/.split(params.s), /x?/.split(params.s, -1)]) { r.add(l.length); for (def x : l) { r.add(x.length()); } } return r;
+=> OK "[3, 1, 1, 1, 4, 1, 1, 1, 0]"
+
+## split limit trailing
+def r = []; for (int n = -1; n <= 5; n++) { r.add(n + '=' + Arrays.asList(/,/.split('a,b,,', n))); } return r;
+=> ERR script_exception: compile error || null_pointer_exception: Cannot invoke "String.hashCode()" because "value2" is null
+
+## splitAsStream
+def r = []; r.add(/,/.splitAsStream('a,b,,').collect(Collectors.toList())); r.add(/,/.splitAsStream(',a').collect(Collectors.toList())); r.add(/x*/.splitAsStream('abc').collect(Collectors.toList())); r.add(/,/.splitAsStream('').collect(Collectors.toList())); r.add(/,/.splitAsStream(',').collect(Collectors.toList())); r.add(/(?=b)/.splitAsStream('bab').collect(Collectors.toList())); r.add(/b/.splitAsStream('bab').collect(Collectors.toList())); return r;
+=> OK "[[a, b], [, a], [a, b, c], [], [], [ba, b], [, a]]"
+
+## String.replaceAll fn
+try { return 'banana'.replaceAll(/a(n)?/, m -> m.group(1) == null ? '<' + m.group() + '>' : m.group(1).toUpperCase()); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "bNN<a>"
+
+## String.replaceAll fn $
+try { return 'banana'.replaceAll(/a/, m -> '$1\\'); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "b$1\\n$1\\n$1\\"
+
+## String.replaceAll fn no match
+try { return 'banana'.replaceAll(/z/, m -> 'x'); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "banana"
+
+## String.replaceAll fn null
+try { return 'banana'.replaceAll(/a/, m -> null); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.NullPointerException: Cannot invoke \"String.indexOf(int)\" because \"s\" is null"
+
+## String.replaceFirst fn
+try { return 'banana'.replaceFirst(/a/, m -> m.start() + '/' + m.end()); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "b1/2nana"
+
+## String.replaceAll fn start/empty
+try { return 'abc'.replaceAll(/x*/, m -> '[' + m.start() + ']'); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[0]a[1]b[2]c[3]"
+
+## String.replaceAll fn named
+try { return 'k=v;a=b'.replaceAll(/(?<k>\w)=(?<v>\w)/, m -> m.namedGroup('v') + '=' + m.namedGroup('k')); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "v=k;b=a"
+
+## String.replaceAll fn mutate
+try { return 'banana'.replaceAll(/a/, m -> { m.find(); return 'X'; }); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## String.replaceAll fn reset
+try { return 'banana'.replaceAll(/a/, m -> { m.reset(); return 'X'; }); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.IllegalStateException: No match found"
+
+## String.replaceAll fn returns non-string
+try { return 'banana'.replaceAll(/a/, m -> 1); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.ClassCastException: class java.lang.Integer cannot be cast to class java.lang.String (java.lang.Integer and java.lang.String are in module java.base of loader 'bootstrap')"
+
+## String.replaceAll fn on StringBuilder receiver?
+try { def sb = new StringBuilder('banana'); return sb.replaceAll(/a/, m -> 'o'); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "bonono"
+
+## Pattern.split on StringBuilder
+try { return Arrays.asList(/a/.split(new StringBuilder('banana'))); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[b, n, n]"
+
+## matcher on StringBuilder
+try { def m = /a+/.matcher(new StringBuilder('baab')); m.find(); return m.group(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "aa"
+
+## find op on def
+try { def s = 'abc'; def p = /b/; return [s =~ p, s ==~ p]; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, false]"
+
+## find op non-string
+try { def x = 12; return x =~ /1/; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.ClassCastException: cannot implicitly cast def [int] to java.lang.String"
+
+## find op null
+try { String x = null; return x =~ /1/; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.NullPointerException: Cannot invoke \"java.lang.CharSequence.length()\" because \"wrapped\" is null"
+
+## matcher null
+try { return /a/.matcher(null).find(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "EXC java.lang.NullPointerException: Cannot invoke \"java.lang.CharSequence.length()\" because \"wrapped\" is null"

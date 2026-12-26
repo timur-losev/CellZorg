@@ -1,0 +1,99 @@
+## reset+findall on 'bbbbbbbbba'
+def p = /a/; def m = p.matcher(params.s); int r = 0; try { for (r = 1; r <= 60; ++r) { m.reset(); while (m.find()) {} } return 'no error in 60'; } catch (Exception e) { return 'r_min=' + r + ' ' + (e.toString().contains('too many characters') ? 'LIMIT' : e.toString()); }
+=> OK "r_min=7 LIMIT"
+
+## find(0) on 'bbbbbbbbba'
+def p = /a/; def m = p.matcher(params.s); int r = 0; try { for (r = 1; r <= 60; ++r) { m.find(0); } return 'no error in 60'; } catch (Exception e) { return 'r_min=' + r + ' ' + (e.toString().contains('too many characters') ? 'LIMIT' : e.toString()); }
+=> OK "r_min=7 LIMIT"
+
+## Matcher.replaceAll on 'bbbbbbbbba'
+def p = /a/; def m = p.matcher(params.s); int r = 0; try { for (r = 1; r <= 60; ++r) { m.replaceAll('x'); } return 'no error in 60'; } catch (Exception e) { return 'r_min=' + r + ' ' + (e.toString().contains('too many characters') ? 'LIMIT' : e.toString()); }
+=> OK "r_min=4 LIMIT"
+
+## Matcher.replaceFirst on 'bbbbbbbbba'
+def p = /a/; def m = p.matcher(params.s); int r = 0; try { for (r = 1; r <= 60; ++r) { m.replaceFirst('x'); } return 'no error in 60'; } catch (Exception e) { return 'r_min=' + r + ' ' + (e.toString().contains('too many characters') ? 'LIMIT' : e.toString()); }
+=> OK "r_min=4 LIMIT"
+
+## Matcher.replaceAll $0$0 on 'bbbbbbbbba'
+def p = /a/; def m = p.matcher(params.s); int r = 0; try { for (r = 1; r <= 60; ++r) { m.replaceAll('$0$0'); } return 'no error in 60'; } catch (Exception e) { return 'r_min=' + r + ' ' + (e.toString().contains('too many characters') ? 'LIMIT' : e.toString()); }
+=> OK "r_min=3 LIMIT"
+
+## matches on 'bbbbbbbbba'
+def p = /a/; def m = p.matcher(params.s); int r = 0; try { for (r = 1; r <= 60; ++r) { m.matches(); } return 'no error in 60'; } catch (Exception e) { return 'r_min=' + r + ' ' + (e.toString().contains('too many characters') ? 'LIMIT' : e.toString()); }
+=> OK "no error in 60"
+
+## usePattern(b+) find on 'bbbbbbbbba'
+def p = /a/; def m = p.matcher(params.s); int r = 0; try { for (r = 1; r <= 60; ++r) { m.usePattern(/b+/); m.reset(); m.find(); } return 'no error in 60'; } catch (Exception e) { return 'r_min=' + r + ' ' + (e.toString().contains('too many characters') ? 'LIMIT' : e.toString()); }
+=> OK "r_min=7 LIMIT"
+
+## split cost vs budget
+def out = []; for (def s : params.l) { try { /a/.split(s); out.add('ok'); } catch (Exception e) { out.add('LIMIT'); } } return out;
+=> OK "[ok, ok]"
+
+## limit error replaceAll(Pattern,Function)
+return params.s.replaceAll(/(a+)+b/, m -> 'x');
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [180], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## limit error replaceFirst(Pattern,Function)
+return params.s.replaceFirst(/(a+)+b/, m -> 'x');
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [180], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## limit error split
+return /(a+)+b/.split(params.s);
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [180], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## limit error split limit
+return /(a+)+b/.split(params.s, 2);
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [180], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## limit error splitAsStream
+return /(a+)+b/.splitAsStream(params.s).count();
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [180], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## limit error matches op
+return params.s ==~ /(a+)+b/;
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [180], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## limit error long input truncation
+return params.s =~ /(a+)+b/;
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [420], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## limit error 64 chars
+return params.s =~ /(a+)+b/;
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [384], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## limit error 65 chars
+return params.s =~ /(a+)+b/;
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [390], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## limit error empty input
+return params.s =~ /a/;
+=> OK "false"
+
+## empty input matches
+return [params.s =~ /a*/, params.s ==~ /a*/, params.s =~ /$/];
+=> OK "[true, true, true]"
+
+## empty input matcher find twice
+def m = /x*/.matcher(params.s); return [m.find(), m.find()];
+=> OK "[true, false]"
+
+## asPredicate unlimited
+return /(a+)+b/.asPredicate().test(params.s);
+=> OK "false"
+
+## limit catchable
+try { return params.s =~ /(a+)+b/; } catch (Exception e) { return 'caught ' + e.getMessage(); }
+=> OK "caught [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [180], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting"
+
+## limit in function
+boolean f(String s) { return s =~ /(a+)+b/; } return f(params.s);
+=> ERR script_exception: runtime error || circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [180], wrapped: [aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting
+
+## matcher wraps per call
+def p = /a/; int n = 0; for (int i = 0; i < 20; ++i) { def m = p.matcher(params.s); while (m.find()) { n++; } } return n;
+=> OK "80"
+
+## String.replaceAll fn cost
+def out = []; for (def s : params.l) { try { s.replaceAll(/a/, m -> 'x'); out.add('ok'); } catch (Exception e) { out.add('LIMIT'); } } return out;
+=> OK "[ok, ok]"

@@ -1,0 +1,125 @@
+## flag g
+return 'a' =~ /a/g;
+=> ERR script_exception: compile error || illegal_argument_exception: unexpected token ['g'] was expecting one of [{<EOF>, ';'}].
+
+## dup flags
+return [/a/ii.flags(), /a/iiii.flags()];
+=> OK "[2, 2]"
+
+## empty regex //
+return 'a' =~ //;
+=> ERR script_exception: compile error || illegal_argument_exception: unexpected character [//;]. || lexer_no_viable_alt_exception: None
+
+## regex statement unused
+/a/; return 1;
+=> ERR script_exception: compile error || illegal_argument_exception: not a statement: regex constant [a] with flags [] not used
+
+## regex assign
+/a/ = 1; return 1;
+=> ERR script_exception: compile error || illegal_argument_exception: invalid assignment: cannot assign a value to regex constant [a] with flags []
+
+## string rhs
+return 'a' =~ 'a';
+=> ERR script_exception: compile error || class_cast_exception: Cannot cast from [java.lang.String] to [java.util.regex.Pattern].
+
+## division
+int x = 8; int y = 2; return x / y / 2;
+=> OK "2"
+
+## regex after paren
+return ('ab') =~ /b/;
+=> OK "true"
+
+## regex after id
+def a = 4; def b = 2; def g = 1; return a /b/g;
+=> OK "2"
+
+## regex with slash escape
+return ['a/b' =~ /a\/b/, /a\/b/.pattern()];
+=> OK "[true, a\\/b]"
+
+## regex with newline escape
+return 'a\nb' =~ /a\nb/;
+=> ERR script_exception: compile error || illegal_argument_exception: unexpected character ['a\n]. The only valid escape sequences in strings starting with ['] are [\\] and [\']. || lexer_no_viable_alt_exception: None
+
+## regex in lambda
+return ['ab','cd'].stream().filter(s -> s =~ /b/).count();
+=> OK "1"
+
+## pattern as param
+boolean f(Pattern p, String s) { return p.matcher(s).find(); } return f(/b/, 'ab');
+=> OK "true"
+
+## Pattern.compile not available
+return Pattern.compile('a');
+=> ERR script_exception: compile error || illegal_argument_exception: static method [java.util.regex.Pattern, compile/1] not found
+
+## Matcher.reset(String) not available
+def m = /a/.matcher('a'); m.reset('b'); return 1;
+=> ERR script_exception: runtime error || illegal_argument_exception: dynamic method [java.util.regex.Matcher, reset/1] not found
+
+## Matcher.results not available
+def m = /a/.matcher('a'); return m.results().count();
+=> ERR script_exception: runtime error || illegal_argument_exception: dynamic method [java.util.regex.Matcher, results/0] not found
+
+## Matcher.appendReplacement not available
+def m = /a/.matcher('a'); m.find(); m.appendReplacement(new StringBuilder(), 'x'); return 1;
+=> ERR script_exception: runtime error || illegal_argument_exception: dynamic method [java.util.regex.Matcher, appendReplacement/2] not found
+
+## Pattern.matcher typed
+Pattern p = /a/; Matcher m = p.matcher('a'); return m.matches();
+=> OK "true"
+
+## String.matches not available
+return 'a'.matches('a');
+=> ERR script_exception: compile error || illegal_argument_exception: member method [java.lang.String, matches/1] not found
+
+## String.split(String) not available
+return 'a,b'.split(',');
+=> ERR script_exception: compile error || illegal_argument_exception: member method [java.lang.String, split/1] not found
+
+## String.replaceAll(String,String) not available
+return 'a'.replaceAll('a', 'b');
+=> ERR script_exception: compile error || class_cast_exception: Cannot cast from [java.lang.String] to [java.util.regex.Pattern].
+
+## Pattern.namedGroups not available
+return /(?<a>x)/.namedGroups();
+=> ERR script_exception: compile error || illegal_argument_exception: member method [java.util.regex.Pattern, namedGroups/0] not found
+
+## Matcher.hasMatch not available
+def m = /a/.matcher('a'); return m.hasMatch();
+=> ERR script_exception: runtime error || illegal_argument_exception: dynamic method [java.util.regex.Matcher, hasMatch/0] not found
+
+## Pattern.asMatchPredicate not available
+return /a/.asMatchPredicate().test('a');
+=> ERR script_exception: compile error || illegal_argument_exception: member method [java.util.regex.Pattern, asMatchPredicate/0] not found
+
+## Matcher.toMatchResult not available
+def m = /a/.matcher('a'); m.find(); return m.toMatchResult().group();
+=> ERR script_exception: runtime error || illegal_argument_exception: dynamic method [java.util.regex.Matcher, toMatchResult/0] not found
+
+## Matcher.start(String) not available
+def m = /(?<x>a)/.matcher('a'); m.find(); return m.start('x');
+=> ERR script_exception: runtime error || wrong_method_type_exception: cannot convert MethodHandle(Matcher,int)int to (Object,String)Object
+
+## bad regex runtime position
+def x = 1;
+return 'abc' =~ /a(b/;
+=> ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [a(b] with flags []: Unclosed group || pattern_syntax_exception: Unclosed group near index 3\r
+a(b
+
+## bad regex in function
+boolean f() { return 'a' =~ /[a/; } return f();
+=> ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [[a] with flags []: Unclosed character class || pattern_syntax_exception: Unclosed character class near index 1\r
+[a\r
+ ^
+
+## unused but bad regex
+if (false) { return 'a' =~ /(?<=a+b*c{2,}(d|e)*)x/; } return 1;
+=> ERR script_exception: compile error || illegal_argument_exception: extraneous if block
+
+## too complex compile?
+return 'a' =~ /(?<=(a|b)+)c/;
+=> ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [(?<=(a|b)+)c] with flags []: Look-behind group does not have an obvious maximum length || pattern_syntax_exception: Look-behind group does not have an obvious maximum length near index 9\r
+(?<=(a|b)+)c\r
+         ^

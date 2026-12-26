@@ -1,0 +1,3 @@
+/a(b)?/  "xab a"  =>  F[1-3"ab"(2-3) 4-5"a"(_)] M[no] L[no]
+/(a+)+b/  "aaaaaaaaaaaaaaaaaaaa"  =>  F[] M[no] L[no]  {padded+region}
+/x*/  "axxb"  =>  F[0-0"" 1-3"xx" 3-3"" 4-4""] M[no] L[0-0""]

@@ -1,0 +1,31 @@
+## hitEnd/requireEnd
+def out = []; def ps = [/abc/, /abc/, /abc/, /a+/, /a+/, /a$/, /a$/, /a\b/, /a(?=b)/, /a|ab/, /x/, /a*/, /a\z/, /a\Z/, /a$/m, /a{2}/, /a/, /a+?/, /\w+$/, /a(?!b)/, /(?<=a)b/]; for (int i = 0; i < ps.size(); ++i) { def m = ps[i].matcher(params.s[i]); boolean f = m.find(); out.add(i + ':' + f + '/' + m.hitEnd() + '/' + m.requireEnd()); } return out;
+=> OK "[0:false/true/false, 1:true/false/false, 2:true/false/false, 3:true/true/false, 4:true/false/false, 5:true/true/true, 6:true/true/true, 7:true/true/true, 8:false/true/false, 9:true/false/false, 10:false/true/false, 11:true/false/false, 12:true/true/false, 13:true/true/true, 14:true/true/true, 15:false/true/false, 16:true/false/false, 17:true/false/false, 18:true/true/true, 19:true/true/true, 20:true/false/false]"
+
+## split limit trailing
+def r = []; for (int n = -1; n <= 5; n++) { def l = /,/.split('a,b,,', n); r.add(Arrays.asList(l)); } return r;
+=> OK "[[a, b, , ], [a, b], [a,b,,], [a, b,,], [a, b, ,], [a, b, , ], [a, b, , ]]"
+
+## concat bug min 1
+try { return 'x' + /a/.pattern(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> ERR script_exception: compile error || null_pointer_exception: Cannot invoke "String.hashCode()" because "value2" is null
+
+## concat bug min 2
+try { def p = /a/; return 'x' + p.pattern(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "xa"
+
+## concat bug min 3
+try { String s = /a/.pattern(); return 'x' + s; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "xa"
+
+## flags more
+return [/(?i)a(?-i)b/.flags(), /(?i)a|(?m)b/.flags(), /(?i)/.flags(), /a/l.flags(), /(?s)a/i.flags(), /(?-i)/i.flags()];
+=> OK "[0, 10, 2, 16, 34, 0]"
+
+## pattern of literal
+return [/a\/b/.pattern(), /\\/.pattern(), /a b/x.pattern()];
+=> OK "[a\\/b, \\\\, a b]"
+
+## matcher reuse after limit
+try { def m = /a/.matcher(params.s); int n = 0; while (m.find()) { n++; } m.reset(); while (m.find()) { n++; } m.reset(); while (m.find()) { n++; } return n; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "12"

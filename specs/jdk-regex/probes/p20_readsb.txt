@@ -1,0 +1,44 @@
+/./              "😀😀"                         findall   n=4   reads=4
+/./              "😀"                          matches   n=2   reads=2
+/\x{1F600}/      "ab😀"                        find      n=4   reads=6
+/a+/             "aaab"                       find      n=4   reads=4
+/a+b/            "aaab"                       find      n=4   reads=5
+/a+b/            "aaaa"                       find      n=4   reads=15
+/\w+/            "abc def"                    findall   n=7   reads=8
+/\s+/            "a  b"                       findall   n=4   reads=5
+/[a-z]+\d/       "abcdef"                     find      n=6   reads=35
+/a*b/            "aaaa"                       find      n=4   reads=20
+/a*?b/           "aaaa"                       find      n=4   reads=20
+/(ab)+/          "ababab"                     find      n=6   reads=6
+/(?:ab)+c/       "ababab"                     find      n=6   reads=15
+/a{2,3}/         "aaaa"                       findall   n=4   reads=3
+/\d{3}/          "12a456"                     find      n=6   reads=9
+/(\w+)\s(\w+)/   "hello world"                find      n=11  reads=12
+/^\w+$/          "abc def"                    find      n=7   reads=4
+/\b\w+\b/        "ab cd"                      findall   n=5   reads=14
+/[^,]+/          "a,b,c"                      findall   n=5   reads=9
+/,/              "a,b,c"                      findall   n=5   reads=5
+/(?i)abcd/       "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=37
+/\Qabcd\E/       "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=10
+/abcd/i          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=37
+/abcd/u          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=10
+/abcd/m          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=10
+/abcd|q/         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=80
+/abcd+/          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=37
+/(abcd)/         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=37
+/abc/            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=38
+/abcde/          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=8
+/\u00e9bcd/      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=10
+/\x{1F600}bcd/   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" find      n=40  reads=81
+/abcd/           "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" matches   n=40  reads=1
+/abcd/           "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" lookingAt n=40  reads=1
+/abcd/           "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" findall   n=40  reads=10
+/abcd/           "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd" findall   n=40  reads=40
+/abcd/           "abcxabcxabcxabcxabcxabcxabcxabcxabcxabcx" find      n=40  reads=10
+/a.*b/           "axxxxxxxxxx"                find      n=11  reads=40
+/a.*b/           "aaaaaaaaaa"                 find      n=10  reads=144
+/(a*)*b/         "aaaa"                       find      n=4   reads=36
+/(a?){4}a{4}/    "aaaa"                       find      n=4   reads=14
+/(x+x+)+y/       "xxxxxxxx"                   find      n=8   reads=252
+/a(?!b)/         "abac"                       findall   n=4   reads=6
+/(?<!a)b/        "abcb"                       findall   n=4   reads=6

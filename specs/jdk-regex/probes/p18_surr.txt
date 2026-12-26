@@ -1,0 +1,27 @@
+## find(1) lone low
+try { def m = /\uDE00/.matcher(params.s); return [m.find(1), m.find(1) ? m.start() + '-' + m.end() : 'no']; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "[true, 1-2]"
+
+## find(1) dot
+try { def m = /./.matcher(params.s); return m.find(1) ? m.start() + '-' + m.end() : 'no'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "1-2"
+
+## find(1) [^x]
+try { def m = /[^x]/.matcher(params.s); return m.find(1) ? m.start() + '-' + m.end() : 'no'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "1-2"
+
+## region(1,2) dot
+try { def m = /./.matcher(params.s); m.region(1,2); return m.find() ? m.start() + '-' + m.end() : 'no'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "1-2"
+
+## region(0,1) dot
+try { def m = /./.matcher(params.s); m.region(0,1); return m.find() ? m.start() + '-' + m.end() : 'no'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "no"
+
+## region(0,1) high
+try { def m = /\uD83D/.matcher(params.s); m.region(0,1); return m.find() ? m.start() + '-' + m.end() : 'no'; } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "no"
+
+## lookingAt region(1,2) low
+try { def m = /\uDE00/.matcher(params.s); m.region(1,2); return m.lookingAt(); } catch (Exception e) { return 'EXC ' + e.toString(); }
+=> OK "true"
