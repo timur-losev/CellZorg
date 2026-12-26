@@ -603,6 +603,7 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
             meta: None,
             missing: None,
             format: None,
+            script: None,
         };
     let field_kind = types.kind(&field);
     // the registry: histogram and date_histogram take DATE and NUMERIC

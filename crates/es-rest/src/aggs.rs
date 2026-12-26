@@ -137,6 +137,7 @@ pub(crate) fn pipeline_script_context(name: &str) -> &'static painless::Context 
         _ => bucket_script::context(false),
     }
 }
+mod value_script;
 mod value_type;
 mod weighted_avg;
 
@@ -650,6 +651,9 @@ pub struct AggSpec {
     pub missing: Option<Value>,
     /// the `format` of a metric aggregation (metric_format)
     pub format: Option<String>,
+    /// the `script` of a terms or numeric metric aggregation
+    /// (value_script::parse)
+    pub script: Option<crate::script::Script>,
 }
 
 /// A request's aggregations: AggregatorFactories.Builder's aggregation
@@ -703,7 +707,7 @@ pub fn parse_aggs(v: &Value) -> Result<AggRequest, DslError> {
 
 /// What a definition's type parsed to
 enum Typed {
-    Agg(AggKind, String, Option<Value>, Option<String>),
+    Agg(AggKind, String, Option<Value>, Option<String>, Option<crate::script::Script>),
     Pipe(pipeline::PipeSpec),
 }
 
@@ -760,7 +764,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
                         Typed::Pipe(pipeline::parse(name, ty, b)?)
                     } else {
                         let (kind, field) = parse_typed(name, ty, b)?;
-                        Typed::Agg(kind, field, metric_missing(name, ty, b)?, metric_format(ty, b)?)
+                        Typed::Agg(kind, field, metric_missing(name, ty, b)?, metric_format(ty, b)?, value_script::parse(ty, b)?)
                     };
                     typed = Some((ty, parsed));
                 }
@@ -769,8 +773,8 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
         let Some((ty, parsed)) = typed else {
             return Err(parsing(format!("Missing definition for aggregation [{name}]")));
         };
-        let (kind, field, missing, format) = match parsed {
-            Typed::Agg(kind, field, missing, format) => (kind, field, missing, format),
+        let (kind, field, missing, format, script) = match parsed {
+            Typed::Agg(kind, field, missing, format, script) => (kind, field, missing, format, script),
             Typed::Pipe(pipe) => {
                 // PipelineAggregationBuilder.subAggregations
                 if subs.is_some() {
@@ -799,7 +803,7 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
             });
         }
         let (subs, sub_pipes) = subs.unwrap_or_default();
-        out.push(AggSpec { name: name.clone(), field, kind, subs, pipes: sub_pipes, meta, missing, format });
+        out.push(AggSpec { name: name.clone(), field, kind, subs, pipes: sub_pipes, meta, missing, format, script });
     }
     Ok((out, pipes))
 }
@@ -896,11 +900,12 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
             "missing",
             "value_type",
             "format",
+            "script",
         ]
     } else if ty == "extended_stats" {
-        &["field", "sigma", "missing", "format"]
+        &["field", "sigma", "missing", "format", "script"]
     } else {
-        &["field", "missing", "format"]
+        &["field", "missing", "format", "script"]
     };
     for k in b.keys() {
         if !allowed.contains(&k.as_str()) {
@@ -910,6 +915,8 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
     // declareFields: a string field; declareRequiredFieldSet(field, script)
     let field = match b.get("field") {
         Some(v) => histogram::string_value(ty, "field", v)?.to_string(),
+        // a script alone (value_script::parse reads it)
+        None if b.contains_key("script") => String::new(),
         None => {
             return Err(DslError {
                 kind: "illegal_argument_exception",
@@ -1561,6 +1568,8 @@ struct Resolved {
     scores: Option<sampler::Scores>,
     /// a significant_terms aggregation's factory and lookup
     sig: Option<Box<significant::Built>>,
+    /// the script values source of a terms or metric aggregation
+    values: Option<Box<value_script::Built>>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
@@ -1617,6 +1626,7 @@ fn resolve_all<'a>(
                     format: None,
                     scores: None,
                     sig: None,
+                    values: None,
                 });
             }
             // SignificantTextAggregationBuilder.doBuild: its background
@@ -1641,6 +1651,7 @@ fn resolve_all<'a>(
                     format: None,
                     scores: None,
                     sig,
+                    values: None,
                 });
             }
             // ArrayValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1663,6 +1674,7 @@ fn resolve_all<'a>(
                     format: None,
                     scores: None,
                     sig: None,
+                    values: None,
                 });
             }
             // ScriptedMetricAggregationBuilder.doBuild compiles its scripts;
@@ -1687,6 +1699,7 @@ fn resolve_all<'a>(
                     format: None,
                     scores: None,
                     sig: None,
+                    values: None,
                 });
             }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1711,6 +1724,7 @@ fn resolve_all<'a>(
                     format,
                     scores: None,
                     sig: None,
+                    values: None,
                 });
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
@@ -1734,17 +1748,35 @@ fn resolve_all<'a>(
                     format: None,
                     scores: None,
                     sig: None,
+                    values: None,
                 });
             }
-            let source = resolve(spec, types, index)?;
+            // ValuesSourceConfig.internalResolve: createScript first
+            let compiled = match &spec.script {
+                Some(s) => Some(value_script::compile(spec, s, types)?),
+                None => None,
+            };
+            // a script alone reads no field
+            let source = if spec.field.is_empty() && spec.script.is_some() {
+                Source::Unmapped
+            } else {
+                resolve(spec, types, index).map_err(|e| value_script::registry_failure(spec, e))?
+            };
             // (resolve checked it at its place)
             let format = resolve_format(spec, types)?;
+            let values = match compiled {
+                Some(c) => value_script::build(spec, c, source, types)?.map(Box::new),
+                None => None,
+            };
             // ValuesSourceConfig.internalResolve: the user's value type
             // hint (checked here after the field's own refusals, which
             // ValuesSourceConfig makes before it when building the
             // field's data, and after the registry's, which it makes
             // after it)
             let source = match &spec.kind {
+                // with a script, the hint names the script's type
+                // (value_script::build reads it)
+                AggKind::Terms { .. } if values.is_some() => source,
                 AggKind::Terms { opts, .. } => {
                     let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
                     value_type::apply(opts.value_type, opts.missing.is_some(), source, type_name)?
@@ -1808,6 +1840,7 @@ fn resolve_all<'a>(
                 format,
                 scores: None,
                 sig,
+                values,
             })
         })
         .collect()
@@ -2361,7 +2394,8 @@ fn load_global_ordinals(
 ) -> Result<(), DslError> {
     for (spec, r) in specs.iter().zip(resolved) {
         let global_ordinals = match (&spec.kind, r.source) {
-            (AggKind::Terms { opts, .. }, Source::Bytes(format)) => {
+            // (a value script's source has no ordinals)
+            (AggKind::Terms { opts, .. }, Source::Bytes(format)) if r.values.is_none() => {
                 // the config converts the missing value before the
                 // supplier reads the hint
                 if let Some(v) = &opts.missing {
@@ -2561,6 +2595,9 @@ fn collect_terms(
     opts: &TermsOpts,
     match_all_top: bool,
 ) -> Result<ShardAgg, DslError> {
+    if let Some(built) = &r.values {
+        return value_script::collect_terms(built, reader, matching, spec, r, types, size, order, opts);
+    }
     let (shard_size, shard_min) = opts.adjusted(size, order);
     // collectZeroDocEntriesIfNeeded (min_doc_count 0): every value of the
     // shard's documents, the deleted ones' included, as a bucket; the map
@@ -2858,6 +2895,9 @@ fn collect_metric(
     types: &FieldTypes,
     top_match_all: bool,
 ) -> Result<ShardAgg, DslError> {
+    if let Some(built) = &r.values {
+        return value_script::collect_metric(built, reader, matching, spec, r, types);
+    }
     let source = r.source;
     // the `missing` value: the docs without a value read it instead
     // (the values source's replaceMissing)
@@ -3946,7 +3986,17 @@ mod tests {
     }
 
     fn spec(name: &str, kind: AggKind) -> AggSpec {
-        AggSpec { name: name.into(), field: "f".into(), kind, subs: Vec::new(), pipes: Vec::new(), meta: None, missing: None, format: None }
+        AggSpec {
+            name: name.into(),
+            field: "f".into(),
+            kind,
+            subs: Vec::new(),
+            pipes: Vec::new(),
+            meta: None,
+            missing: None,
+            format: None,
+            script: None,
+        }
     }
 
     #[test]

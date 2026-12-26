@@ -115,7 +115,7 @@ fn is_sampler(kind: &AggKind) -> bool {
 /// Whether a sampler ranks the docs of an aggregation tree (it needs the
 /// query's scores: ScoreMode.COMPLETE)
 pub fn needs_scores(specs: &[AggSpec]) -> bool {
-    specs.iter().any(|s| scored(&s.kind) || needs_scores(&s.subs))
+    specs.iter().any(|s| scored(&s.kind) || super::value_script::may_read_score(s) || needs_scores(&s.subs))
 }
 
 /// A sampler, or a top_hits aggregation, which keeps its buckets' best
@@ -145,7 +145,7 @@ pub(super) fn check_ancestors(spec: &AggSpec, ancestors: &[&AggKind]) -> Result<
 /// weight over match_all, filtered, with a boost of 1: each doc 1.0).
 pub(super) fn attach_scores(specs: &[AggSpec], resolved: &mut [Resolved], scores: &Scores) {
     for (spec, r) in specs.iter().zip(resolved) {
-        if scored(&spec.kind) {
+        if scored(&spec.kind) || spec.script.is_some() {
             r.scores = Some(scores.clone());
         }
         let below = match spec.kind {

@@ -237,6 +237,9 @@ pub(crate) enum ScriptContext {
     /// (ScriptedMetricAggContexts.MapScript): nothing returned, its state
     /// changed
     AggsMap,
+    /// AggregationScript: the values of a terms or metric aggregation,
+    /// with _score and a value script's _value
+    Aggs,
 }
 
 /// The binding names of a context, by index
@@ -248,7 +251,8 @@ fn binding_name(context: ScriptContext, index: usize) -> &'static str {
         | ScriptContext::NumberSort
         | ScriptContext::StringSort
         | ScriptContext::TermsSet
-        | ScriptContext::AggsMap => return ["field"][index],
+        | ScriptContext::AggsMap
+        | ScriptContext::Aggs => return ["field"][index],
         // runtime_scripts::context: emit (the date context's parse), then field
         ScriptContext::Runtime(RuntimeType::Date) => return ["emit", "parse", "field"][index],
         ScriptContext::Runtime(RuntimeType::Composite | RuntimeType::Lookup) => return ["emit", "emit", "field"][index],
@@ -371,7 +375,29 @@ pub(crate) fn painless_context(context: ScriptContext) -> &'static painless::Con
         ScriptContext::TermsSet => terms_set_context(),
         ScriptContext::Runtime(ty) => crate::runtime_scripts::context(ty),
         ScriptContext::AggsMap => aggs_map_context(),
+        ScriptContext::Aggs => aggs_context(),
     }
+}
+
+/// AggregationScript.CONTEXT (a DocBasedScript): params and doc, the
+/// field API, `_score` (get_score: a Number) and `_value` (get_value: an
+/// Object, which Painless reads as def); execute returns an Object
+fn aggs_context() -> &'static painless::Context {
+    static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| painless::Context {
+        return_type: Some(Ty::Def),
+        globals: vec![
+            ("params".into(), Ty::class("java.util.Map")),
+            ("doc".into(), Ty::class("java.util.Map")),
+            ("_score".into(), Ty::class("java.lang.Number")),
+            ("_value".into(), Ty::Def),
+        ],
+        bindings: vec![(
+            "field".into(),
+            Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class("org.elasticsearch.script.field.Field") },
+        )],
+        classes: Vec::new(),
+    })
 }
 
 /// The map context of a scripted_metric aggregation
@@ -758,6 +784,55 @@ impl LeafScript<'_> {
         let globals = [PValue::Map(Rc::new(std::cell::RefCell::new(entries))), state.clone(), PValue::Double(score), self.doc.clone()];
         self.script.execute(&globals, &self.leaf).map_err(script_exception)?;
         Ok(())
+    }
+
+    /// An aggregation script's setDocument, setScorer and
+    /// setNextAggregationValue, then execute: its value. `source` is the
+    /// document's params._source (when the script reads it). A runtime
+    /// failure is its script_exception.
+    pub(crate) fn agg_value(&self, doc: i32, score: f64, value: PValue, source: Option<PValue>) -> Result<PValue, EsException> {
+        self.leaf.doc.set(doc);
+        let params = match source {
+            Some(source) => {
+                // the same map, its _source the document's
+                let PValue::Map(m) = &self.params else { unreachable!("params are a map") };
+                let mut params = m.borrow().clone();
+                params.put(PValue::str("_source"), source);
+                PValue::Map(Rc::new(std::cell::RefCell::new(params)))
+            }
+            None => self.params.clone(),
+        };
+        let globals = [params, self.doc.clone(), PValue::Double(score), value];
+        self.script.execute(&globals, &self.leaf).map_err(script_exception)
+    }
+
+    /// The elements of a value that is a java.util.Collection or an array
+    /// (a list, a map's view, a primitive array, a field's doc values), in
+    /// iteration order; None for any other value. What this cannot read
+    /// the elements of is refused.
+    pub(crate) fn collection(&self, doc: i32, value: &PValue) -> Result<Option<Vec<PValue>>, EsException> {
+        Ok(Some(match value {
+            PValue::List(items) | PValue::PrimArray(_, items) => items.borrow().clone(),
+            PValue::View(..) => value.view_items(),
+            PValue::Host(h) => {
+                let raw = h.handle();
+                let column = (raw as usize).wrapping_sub(1);
+                let columns = self.leaf.columns.borrow();
+                match columns.get(column) {
+                    Some((_, values)) if h.is_list() && !is_field_handle(raw) => {
+                        let d = doc as usize;
+                        (0..values.size(d)).map(|i| values.value(d, i)).collect()
+                    }
+                    _ => {
+                        return Err(script_failure(&format!(
+                            "an aggregation script value of class [{}] is not supported yet",
+                            h.class_name()
+                        )))
+                    }
+                }
+            }
+            _ => return Ok(None),
+        }))
     }
 
     /// Whether the script may read params._source: its text names it

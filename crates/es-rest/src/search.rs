@@ -383,10 +383,17 @@ fn phase_failure(phase: &str, reason: &str, node: &str, failures: Vec<(u32, Stri
     let mut out = EsException::new("search_phase_execution_exception", reason, status);
     // AbstractSearchAsyncAction: the phase fails with the first failure's
     // root cause (guessRootCauses), which renders as the cause unless it
-    // is that failure itself, as failed_shards renders it already
+    // is that failure itself, as failed_shards renders it already; a
+    // plain Java exception's is an ElasticsearchException named after it
+    // and caused by it
     if let Some((_, _, first)) = grouped.first() {
         let root = first.root_cause();
-        if !std::ptr::eq(root, first) {
+        if !first.is_elasticsearch {
+            let mut wrapper = EsException::new(&first.error_type, first.reason.clone(), first.status);
+            wrapper.null_reason = first.null_reason;
+            wrapper.caused_by = Some(Box::new(first.clone()));
+            out.caused_by = Some(Box::new(wrapper));
+        } else if !std::ptr::eq(root, first) {
             out.caused_by = Some(Box::new(root.clone()));
         }
     }
@@ -6408,6 +6415,14 @@ mod tests {
         let e = all_shards_failed("query", "n1", vec![(0, "i".into(), bad("x")), (1, "i".into(), bad("x")), (0, "j".into(), bad("x"))]);
         assert_eq!((e.error_type.as_str(), e.reason.as_str(), e.status), ("search_phase_execution_exception", "all shards failed", 400));
         assert_eq!(e.root_causes.len(), 2);
+        // an ElasticsearchException's failure is no cause of its own
+        assert!(e.caused_by.is_none());
+        // a plain exception's is wrapped as guessRootCauses wraps it
+        let java = all_shards_failed("query", "n1", vec![(0, "i".into(), EsException::illegal_argument("x"))]);
+        let wrapper = java.caused_by.as_deref().unwrap();
+        assert!(wrapper.is_elasticsearch);
+        assert_eq!((wrapper.error_type.as_str(), wrapper.reason.as_str()), ("illegal_argument_exception", "x"));
+        assert_eq!(wrapper.caused_by.as_deref().unwrap().reason, "x");
         let own = e.own_xcontent.as_deref().unwrap();
         assert!(own.starts_with(r#""phase":"query","grouped":true,"failed_shards":[{"shard":0,"index":"i","node":"n1","reason":{"#), "{own}");
         assert!(own.contains(r#"{"shard":0,"index":"j","node":"n1""#), "{own}");

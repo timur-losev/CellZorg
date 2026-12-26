@@ -385,7 +385,7 @@ fn deep_copy(v: &PValue) -> PValue {
 
 /// CollectionUtils.ensureNoSelfReferences: each non-empty map, list and
 /// Object array on the path from the root compared by identity
-fn ensure_no_self_references(v: &PValue, hint: &str) -> Result<(), DslError> {
+pub(super) fn ensure_no_self_references(v: &PValue, hint: &str) -> Result<(), DslError> {
     fn walk(v: &PValue, ancestors: &mut Vec<usize>, hint: &str) -> Result<(), DslError> {
         let (identity, children): (usize, Vec<PValue>) = match v {
             PValue::Map(m) if !m.borrow().is_empty() => (
