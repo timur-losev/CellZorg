@@ -150,7 +150,7 @@ fn alias_filter(
 /// applies); `_only_nodes:` fails when its nodes (`selects`: whether
 /// they include this node) hold no copy; the other preferences pick among
 /// copies (one here).
-fn preferred(
+pub(crate) fn preferred(
     preference: Option<&str>,
     index: &str,
     shard: u32,
@@ -226,7 +226,7 @@ fn substring(s: &str, begin: usize) -> Result<&str, EsException> {
         let length = s.encode_utf16().count();
         EsException {
             status: 500,
-            ..EsException::java("string_index_out_of_bounds_exception", format!("begin {begin}, end {length}, length {length}"))
+            ..EsException::java("string_index_out_of_bounds_exception", format!("Range [{begin}, {length}) out of bounds for length {length}"))
         }
     })
 }
@@ -254,6 +254,6 @@ mod tests {
         );
         assert!(preferred(Some("_only_nodes:_local"), "i", 2, &ALL).unwrap());
         let bounds = preferred(Some("_shards"), "i", 0, &ALL).unwrap_err();
-        assert_eq!((bounds.status, bounds.reason.as_str()), (500, "begin 8, end 7, length 7"));
+        assert_eq!((bounds.status, bounds.reason.as_str()), (500, "Range [8, 7) out of bounds for length 7"));
     }
 }

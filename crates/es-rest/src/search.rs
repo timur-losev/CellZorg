@@ -1289,7 +1289,7 @@ impl ShardRequest {
                 index,
                 params.indices_options,
                 params.routing.as_deref(),
-                params.not_yet.contains(&"preference"),
+                params.preference.is_some(),
             );
         }
         (request, stored_errors)
@@ -2109,6 +2109,7 @@ impl Node {
             track_total_hits_up_to,
             total_hits_as_int,
             routing,
+            preference,
             fetch_source,
             fetch_fields,
             stored_fields,
@@ -2246,8 +2247,17 @@ impl Node {
                 slots.extend(0..shards.len());
             }
             _ => {
+                // OperationRouting.searchShards: the routed shards, each
+                // through preferenceActiveShardIterator (a `_shards:`
+                // preference drops the others; the copy chosen is this
+                // node's)
+                let selects = |ids: &[String]| crate::nodes_info::resolve_nodes(&self.local, ids);
                 for (t, target) in targets.iter().enumerate() {
-                    shards.extend(target.shards()?.into_iter().map(|s| (s, t)));
+                    for s in target.shards()? {
+                        if crate::search_shards::preferred(preference.as_deref(), &target.name, s, &selects)? {
+                            shards.push((s, t));
+                        }
+                    }
                 }
                 shards.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| targets[a.1].name.cmp(&targets[b.1].name)));
                 slots.extend(0..shards.len());

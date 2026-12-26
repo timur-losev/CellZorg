@@ -49,6 +49,9 @@ pub struct SearchParams {
     pub total_hits_as_int: bool,
     /// the routing values (comma-separated) that pick the shards searched
     pub routing: Option<String>,
+    /// the `preference` of the shard copies searched (`_shards:` picks
+    /// shards too)
+    pub preference: Option<String>,
     /// the request has the `search_type` parameter (RestSearchAction's knn
     /// check reads it)
     pub search_type_param: bool,
@@ -178,12 +181,6 @@ pub fn terminate_after(t: i32) -> Result<i32, EsException> {
         return Err(EsException::illegal_argument("terminateAfter must be > 0"));
     }
     Ok(t)
-}
-
-fn mark(not_yet: &mut Vec<&'static str>, key: &'static str, present: bool) {
-    if present {
-        not_yet.push(key);
-    }
 }
 
 /// Java Enum.valueOf on the upper-cased value.
@@ -434,8 +431,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     p.request_cache = req.param_as_opt_bool("request_cache")?;
     p.scroll = req.param_as_time("scroll")?;
     p.routing = search_routing(req)?;
-    let nv = &mut p.not_yet;
-    mark(nv, "preference", req.param("preference").is_some());
+    p.preference = req.param("preference");
     p.indices_options = Some(indices_options(req)?);
     // validateSearchRequest: checkRestTotalHits
     p.total_hits_as_int = req.param_as_bool("rest_total_hits_as_int", false)?;
@@ -634,10 +630,9 @@ pub fn read_count_params(req: &RestRequest) -> Result<SearchParams, EsException>
         p.q = url_query(req)?;
     }
     p.routing = search_routing(req)?;
-    let nv = &mut p.not_yet;
     // paramAsFloat("min_score", -1f): -1 is none
     p.min_score = req.param_as_float("min_score")?.filter(|s| *s != -1.0);
-    mark(nv, "preference", req.param("preference").is_some());
+    p.preference = req.param("preference");
     // RestCountAction: the source's stats groups, as a search's
     p.stats = req.param("stats").map(|s| crate::indices_options::split_string_by_comma(&s));
     p.terminate_after = Some(terminate_after(req.param_as_int("terminate_after")?.unwrap_or(0))?);

@@ -492,7 +492,7 @@ fn string_method(s: &str, name: &str, args: &[Value]) -> Result<Value, Cause> {
             if begin < 0 || end > units.len() as i32 || begin > end {
                 return Err(Cause::new(
                     "string_index_out_of_bounds_exception",
-                    format!("begin {begin}, end {end}, length {}", units.len()),
+                    format!("Range [{begin}, {end}) out of bounds for length {}", units.len()),
                 ));
             }
             from_units(&units[begin as usize..end as usize])

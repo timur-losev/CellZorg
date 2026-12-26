@@ -951,7 +951,7 @@ impl std::error::Error for StringIndexOutOfBounds {}
 
 fn substring(s: &[u16], begin: i32, end: i32) -> Result<&[u16], StringIndexOutOfBounds> {
     if begin < 0 || begin > end || end > s.len() as i32 {
-        return Err(StringIndexOutOfBounds(format!("begin {begin}, end {end}, length {}", s.len())));
+        return Err(StringIndexOutOfBounds(format!("Range [{begin}, {end}) out of bounds for length {}", s.len())));
     }
     Ok(&s[begin as usize..end as usize])
 }
