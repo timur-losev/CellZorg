@@ -454,9 +454,11 @@ fn visit_intervals(v: &mut dyn QueryVisitor, label: &[u8], field: &str, src: &In
         S::MultiTerm { automaton, binary, .. } => visit_compiled(v, label, field, automaton, *binary),
         S::Disjunction { subs, .. } => all(v, Occur::Should, &subs.iter().collect::<Vec<_>>()),
         S::Block(subs) | S::Ordered(subs) | S::Unordered(subs) => all(v, Occur::Must, &subs.iter().collect::<Vec<_>>()),
-        S::Repeating { source, .. } | S::MaxGaps { source, .. } | S::MaxWidth { source, .. } | S::Extended { source, .. } => {
-            visit_intervals(v, label, field, source)
-        }
+        S::Repeating { source, .. }
+        | S::MaxGaps { source, .. }
+        | S::MaxWidth { source, .. }
+        | S::Filtered { source, .. }
+        | S::Extended { source, .. } => visit_intervals(v, label, field, source),
         S::Containing { big, small } => all(v, Occur::Must, &[big, small]),
         S::ContainedBy { small, big } => all(v, Occur::Must, &[small, big]),
         S::Overlapping { source, reference } => all(v, Occur::Must, &[source, reference]),

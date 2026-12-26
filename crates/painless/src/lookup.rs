@@ -113,6 +113,7 @@ fn sig(params: &[&str], ret: &str) -> Sig {
 pub fn resolve_class(name: &str) -> Option<&'static str> {
     Some(match name {
         "Object" | "java.lang.Object" => types::OBJECT,
+        "IntervalFilterScript.Interval" | INTERVAL => INTERVAL,
         "String" | "java.lang.String" => types::STRING,
         "CharSequence" | "java.lang.CharSequence" => "java.lang.CharSequence",
         "Comparable" | "java.lang.Comparable" => "java.lang.Comparable",
@@ -267,10 +268,15 @@ pub const DENSE_VECTOR: &str = "org.elasticsearch.script.field.vectors.DenseVect
 pub const SCRIPT_TERM_STATS: &str = "org.elasticsearch.script.ScriptTermStats";
 pub const STATS_SUMMARY: &str = "org.elasticsearch.script.StatsSummary";
 
+/// The interval an intervals query's script filter is given
+/// (IntervalFilterScript$Interval, org.elasticsearch.txt), by its
+/// canonical name
+pub const INTERVAL: &str = "org.elasticsearch.index.query.IntervalFilterScript.Interval";
+
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | DENSE_VECTOR | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX)
+    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX)
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -281,6 +287,7 @@ fn class_extras(class: &str) -> impl Iterator<Item = &'static str> {
         DENSE_VECTOR => &[DENSE_VECTOR],
         SCRIPT_TERM_STATS => &[SCRIPT_TERM_STATS],
         STATS_SUMMARY => &[STATS_SUMMARY],
+        INTERVAL => &[INTERVAL],
         _ => &[],
     };
     extras.iter().copied()
@@ -325,6 +332,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         }
         (STATS_SUMMARY, "getMin" | "getMax" | "getAverage" | "getSum", 0) => sig(&[], "double"),
         (STATS_SUMMARY, "getCount", 0) => sig(&[], "long"),
+        (INTERVAL, "getStart" | "getEnd" | "getGaps", 0) => sig(&[], "int"),
         (FIELD, "isEmpty", 0) => sig(&[], "boolean"),
         (DENSE_VECTOR, "getMagnitude", 0) => sig(&[], "float"),
         (DENSE_VECTOR, "dotProduct" | "l1Norm" | "l2Norm" | "cosineSimilarity", 1) => sig(&["Object"], "double"),

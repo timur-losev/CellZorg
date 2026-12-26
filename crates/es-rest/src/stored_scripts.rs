@@ -173,6 +173,7 @@ fn painless_context(context: &str) -> Option<&'static painless::Context> {
         "terms_set" => crate::script_score::painless_context(ScriptContext::TermsSet),
         "aggs_map" => crate::script_score::painless_context(ScriptContext::AggsMap),
         "aggs" => crate::script_score::painless_context(ScriptContext::Aggs),
+        "interval" => crate::intervals_query::interval_context(),
         "aggs_init" | "aggs_combine" | "aggs_reduce" => crate::aggs::scripted_metric_context(context),
         "update" | "update_by_query" | "reindex" => crate::write_script::painless_context(),
         "bucket_aggregation" | "aggregation_selector" | "moving-function" => crate::aggs::pipeline_script_context(context),

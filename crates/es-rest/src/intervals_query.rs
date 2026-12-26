@@ -4,7 +4,8 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/query/{IntervalQueryBuilder,
-//   IntervalsSourceProvider,IntervalBuilder,ExpansionLimitIntervalsSource}.java
+//   IntervalsSourceProvider,IntervalBuilder,ExpansionLimitIntervalsSource,
+//   IntervalFilterScript}.java
 //   server/src/main/java/org/elasticsearch/index/mapper/{TextFieldMapper,
 //   TextFamilyFieldType}.java (the interval sources of a text field)
 //   server/src/main/java/org/elasticsearch/search/SearchUtils.java
@@ -18,10 +19,9 @@
 // The parsers' token-located failures (an unknown option, a value of a
 // type a field does not take) cannot be reproduced from the parsed body:
 // they answer the unsupported_query_exception this DSL uses for options it
-// does not take. Not ported: the `script` filter (Painless), text fields
-// that answer positional queries from their values (columnar indices),
-// match_only_text and the index_prefixes subfield (their mappings are not
-// served here).
+// does not take. Not ported: text fields that answer positional queries
+// from their values (columnar indices), match_only_text and the
+// index_prefixes subfield (their mappings are not served here).
 
 use std::sync::Arc;
 
@@ -101,7 +101,9 @@ enum Rule {
 #[derive(Debug, Clone, PartialEq)]
 struct Filter {
     kind: String,
-    rule: Rule,
+    /// the filter's own rule (a relation's), or its `script`
+    rule: Option<Rule>,
+    script: Option<crate::script::Script>,
 }
 
 /// The token a value starts with, as XContentParser.Token names it.
@@ -355,16 +357,43 @@ impl Opts<'_> {
         Ok(rule)
     }
 
-    /// IntervalFilter.fromXContent
+    /// The rule's ObjectParser over its `filter` field: what
+    /// IntervalFilter.fromXContent throws, wrapped (explicit refusals
+    /// stay as they are)
     fn filter(&self) -> Result<Option<Box<Filter>>, DslError> {
+        self.filter_inner().map_err(|e| {
+            if e.kind == "unsupported_query_exception" {
+                return e;
+            }
+            let reason = format!("[{}] failed to parse field [filter]", self.rule);
+            let mut wrapper = es_index::errors::EsException::java("x_content_parse_exception", reason.clone());
+            wrapper.caused_by = Some(Box::new(crate::action::dsl_exception(e)));
+            DslError { exception: Some(Box::new(wrapper)), ..err("x_content_parse_exception", reason) }
+        })
+    }
+
+    /// IntervalFilter.fromXContent
+    fn filter_inner(&self) -> Result<Option<Box<Filter>>, DslError> {
         let Some(v) = self.o.get("filter") else { return Ok(None) };
         let o = v.as_object().ok_or_else(|| self.bad("filter", v))?;
         let mut entries = o.iter();
         let Some((kind, spec)) = entries.next() else {
             return Err(parsing("Expected [FIELD_NAME] but got [END_OBJECT]"));
         };
+        // Script.SCRIPT_PARSE_FIELD: the script, then the filter's end
         if kind == "script" {
-            return Err(unsupported("[intervals] a [script] filter is not supported yet"));
+            // (the filter's parser takes an object, not a script's string)
+            if !spec.is_object() {
+                return Err(err("x_content_parse_exception", format!("[script] Expected START_OBJECT but was: {}", token_name(spec))));
+            }
+            let script = crate::script::parse_script_json(spec).map_err(|e| {
+                let kind = crate::script_score::leak_kind(&e.error_type);
+                DslError { exception: Some(Box::new(e.clone())), ..err(kind, e.reason) }
+            })?;
+            if entries.next().is_some() {
+                return Err(parsing("Expected [END_OBJECT] but got [FIELD_NAME]"));
+            }
+            return Ok(Some(Box::new(Filter { kind: kind.clone(), rule: None, script: Some(script) })));
         }
         let inner = spec
             .as_object()
@@ -377,7 +406,7 @@ impl Opts<'_> {
         if inner_entries.next().is_some() || entries.next().is_some() {
             return Err(parsing("Expected [END_OBJECT] but got [FIELD_NAME]"));
         }
-        Ok(Some(Box::new(Filter { kind: kind.to_lowercase(), rule })))
+        Ok(Some(Box::new(Filter { kind: kind.to_lowercase(), rule: Some(rule), script: None })))
     }
 }
 
@@ -750,7 +779,22 @@ impl Filter {
     /// IntervalFilter.filter: the filter's own source first, then the
     /// relation its type names
     fn apply(&self, input: IntervalsSource, ft: &TextType, types: &FieldTypes) -> Result<IntervalsSource, DslError> {
-        let filter = self.rule.source(ft, types)?;
+        // context.compile(script, IntervalFilterScript.CONTEXT), then
+        // ScriptFilterSource ("FILTER(" + idOrCode + ")")
+        if let Some(script) = &self.script {
+            // the coordinator's mapping-free parse only checks the body
+            let FieldTypes::Mapping(map) = types;
+            if map.parse_only || map.coordinator {
+                return Ok(input);
+            }
+            let compiled = IntervalScript::compile(script)?;
+            return Ok(IntervalsSource::Filtered {
+                name: format!("FILTER({})", script.id_or_code),
+                source: Box::new(input),
+                filter: Arc::new(compiled),
+            });
+        }
+        let filter = self.rule.as_ref().expect("a relation's rule").source(ft, types)?;
         Ok(match self.kind.as_str() {
             "containing" => iv::containing(input, filter),
             "contained_by" => iv::contained_by(input, filter),
@@ -762,6 +806,110 @@ impl Filter {
             "after" => iv::after(input, filter),
             other => return Err(illegal(format!("Unknown filter type [{other}]"))),
         })
+    }
+}
+
+/// IntervalFilterScript.CONTEXT ("interval"): execute(Interval interval),
+/// a boolean; no params
+pub(crate) fn interval_context() -> &'static painless::Context {
+    static CONTEXT: std::sync::OnceLock<painless::Context> = std::sync::OnceLock::new();
+    CONTEXT.get_or_init(|| painless::Context {
+        return_type: Some(painless::types::Ty::Prim(painless::types::Prim::Boolean)),
+        globals: vec![("interval".into(), painless::types::Ty::class(painless::lookup::INTERVAL))],
+        bindings: Vec::new(),
+        classes: Vec::new(),
+    })
+}
+
+/// An IntervalFilterScript instance (the factory's newInstance), run on
+/// each interval ScriptFilterSource.accept is asked about
+struct IntervalScript {
+    script: painless::Script,
+}
+
+impl std::fmt::Debug for IntervalScript {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "IntervalScript({})", self.script.source())
+    }
+}
+
+impl IntervalScript {
+    /// scriptService.compile in the interval context; what is not
+    /// served is refused
+    /// A compile error is SearchExecutionContext.toQuery's "failed to
+    /// create query: " over it.
+    fn compile(script: &crate::script::Script) -> Result<IntervalScript, DslError> {
+        let failed = |cause: es_index::errors::EsException| {
+            let mut out =
+                es_index::errors::EsException::new("query_shard_exception", format!("failed to create query: {}", cause.reason), 400);
+            out.caused_by = Some(Box::new(cause));
+            DslError { exception: Some(Box::new(out)), ..err("query_shard_exception", "compile error") }
+        };
+        let compilable = script.compilable().map_err(failed)?;
+        let lang = compilable.lang;
+        if lang != "painless" {
+            return Err(unsupported(format!("[intervals] scripts in the [{lang}] language are not supported yet")));
+        }
+        let compiled = painless::compile(compilable.source, interval_context())
+            .map_err(|e| failed(crate::script_score::script_exception(e)))?;
+        Ok(IntervalScript { script: compiled })
+    }
+}
+
+/// The Interval a script reads: the iterator's current interval
+struct IntervalHandle;
+
+impl painless::value::HostObject for IntervalHandle {
+    fn class_name(&self) -> String {
+        painless::lookup::INTERVAL.to_string()
+    }
+    fn supertypes(&self) -> Vec<String> {
+        vec![painless::lookup::INTERVAL.to_string()]
+    }
+    fn handle(&self) -> u64 {
+        0
+    }
+}
+
+/// Interval.getStart, getEnd and getGaps of the current interval
+struct IntervalBindings {
+    start: i32,
+    end: i32,
+    gaps: i32,
+}
+
+impl painless::Bindings for IntervalBindings {
+    fn call(&self, _: usize, _: &[painless::value::Value]) -> Result<painless::value::Value, painless::Cause> {
+        unreachable!("the interval context binds no functions")
+    }
+
+    fn host_call(&self, _: u64, name: &str, args: &[painless::value::Value]) -> Option<Result<painless::value::Value, painless::Cause>> {
+        use painless::value::Value as PValue;
+        // Object's methods: one Interval per source, its identity hash
+        // (the JVM's is arbitrary) taken from this instance's address
+        let identity = ((self as *const IntervalBindings as usize) >> 4) as u32 as i32;
+        Some(Ok(match (name, args.len()) {
+            ("getStart", 0) => PValue::Int(self.start),
+            ("getEnd", 0) => PValue::Int(self.end),
+            ("getGaps", 0) => PValue::Int(self.gaps),
+            ("toString", 0) => PValue::str(&format!("org.elasticsearch.index.query.IntervalFilterScript$Interval@{identity:x}")),
+            ("hashCode", 0) => PValue::Int(identity),
+            ("equals", 1) => PValue::Bool(matches!(&args[0], PValue::Host(h) if h.class_name() == painless::lookup::INTERVAL)),
+            _ => return None,
+        }))
+    }
+}
+
+impl iv::IntervalAccept for IntervalScript {
+    /// ScriptFilterSource.accept: interval.setIterator, then execute
+    fn accept(&self, start: i32, end: i32, gaps: i32) -> Result<bool, core_codec_lucene::reader::BoxErr> {
+        use painless::value::Value as PValue;
+        let interval = PValue::Host(std::rc::Rc::new(IntervalHandle));
+        let result = self
+            .script
+            .execute(&[interval], &IntervalBindings { start, end, gaps })
+            .map_err(|e| Box::new(crate::script_score::script_exception(e)) as core_codec_lucene::reader::BoxErr)?;
+        Ok(matches!(result, PValue::Bool(true)))
     }
 }
 
@@ -930,18 +1078,32 @@ mod tests {
                 analyzer: None,
                 filter: Some(Box::new(Filter {
                     kind: "containing".into(),
-                    rule: Rule::Match { query: "b".into(), max_gaps: -1, ordered: false, analyzer: None, filter: None, use_field: None },
+                    rule: Some(Rule::Match {
+                        query: "b".into(),
+                        max_gaps: -1,
+                        ordered: false,
+                        analyzer: None,
+                        filter: None,
+                        use_field: None,
+                    }),
+                    script: None,
                 })),
                 use_field: None,
             })
         );
         assert_eq!(
             rule(serde_json::json!({"match": {"query": "a", "filter": {"containing": {}}}})).unwrap_err(),
-            "Expected [FIELD_NAME] but got [END_OBJECT]"
+            "[match] failed to parse field [filter]"
         );
-        assert_eq!(
-            rule(serde_json::json!({"match": {"query": "a", "filter": {"script": {"source": "true"}}}})).unwrap_err(),
-            "[intervals] a [script] filter is not supported yet"
-        );
+        let Ok(Rule::Match { filter: Some(f), .. }) =
+            rule(serde_json::json!({"match": {"query": "a", "filter": {"script": {"source": "interval.start > 3"}}}}))
+        else {
+            panic!("a script filter")
+        };
+        assert_eq!(f.script.as_ref().map(|s| s.id_or_code.as_str()), Some("interval.start > 3"));
+        let compiled = IntervalScript::compile(f.script.as_ref().unwrap()).unwrap();
+        use iv::IntervalAccept;
+        assert!(!compiled.accept(3, 3, 0).unwrap());
+        assert!(compiled.accept(4, 4, 0).unwrap());
     }
 }

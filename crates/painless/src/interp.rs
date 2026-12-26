@@ -499,6 +499,8 @@ impl<'p> Interp<'p> {
                 let r = self.eval(recv, locals)?;
                 self.at = Some(*at);
                 let i = self.eval(index, locals)?;
+                // the load writes its own location after the index's calls
+                self.at = Some(*at);
                 self.brace_load(&r, &i)
             }
             E::Lambda { at, id, function, captures, arity, interface } => {

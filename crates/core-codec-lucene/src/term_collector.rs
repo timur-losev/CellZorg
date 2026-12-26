@@ -157,6 +157,7 @@ fn collect_intervals(field: &str, source: &IntervalsSource, out: &mut Vec<(Strin
         IntervalsSource::Repeating { source, .. }
         | IntervalsSource::MaxGaps { source, .. }
         | IntervalsSource::MaxWidth { source, .. }
+        | IntervalsSource::Filtered { source, .. }
         | IntervalsSource::Extended { source, .. } => collect_intervals(field, source, out),
         IntervalsSource::Containing { big, small } | IntervalsSource::ContainedBy { small, big } => {
             collect_intervals(field, big, out);

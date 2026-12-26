@@ -71,6 +71,7 @@
 // whose search fails with the BuildError; the builders keep their
 // infallible signatures.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;
@@ -187,6 +188,11 @@ pub enum IntervalsSource {
     MaxGaps { source: Box<IntervalsSource>, gaps: i32 },
     /// FilteredIntervalsSource.MaxWidth ("MAXWIDTH/n")
     MaxWidth { source: Box<IntervalsSource>, width: i32 },
+    /// A FilteredIntervalsSource the caller subclasses (Elasticsearch's
+    /// script filter, "FILTER(<script>)"): its name, its source, and the
+    /// test of each interval; equal by name and source, as
+    /// FilteredIntervalsSource.equals
+    Filtered { name: String, source: Box<IntervalsSource>, filter: Arc<dyn IntervalAccept> },
     /// ExtendedIntervalsSource
     Extended { source: Box<IntervalsSource>, before: i32, after: i32 },
     /// ContainingIntervalsSource
@@ -233,6 +239,7 @@ impl PartialEq for IntervalsSource {
             (S::Repeating { source: a, count: ac, .. }, S::Repeating { source: b, count: bc, .. }) => ac == bc && a == b,
             (S::MaxGaps { source: a, gaps: ag }, S::MaxGaps { source: b, gaps: bg }) => ag == bg && a == b,
             (S::MaxWidth { source: a, width: aw }, S::MaxWidth { source: b, width: bw }) => aw == bw && a == b,
+            (S::Filtered { name: an, source: a, .. }, S::Filtered { name: bn, source: b, .. }) => an == bn && a == b,
             (
                 S::Extended { source: a, before: ab, after: aa },
                 S::Extended { source: b, before: bb, after: ba },
@@ -307,6 +314,7 @@ impl fmt::Display for IntervalsSource {
             }
             S::MaxGaps { source, gaps } => write!(f, "MAXGAPS/{gaps}({source})"),
             S::MaxWidth { source, width } => write!(f, "MAXWIDTH/{width}({source})"),
+            S::Filtered { name, source, .. } => write!(f, "{name}({source})"),
             S::Extended { source, before, after } => write!(f, "EXTEND({source},{before},{after})"),
             S::Containing { big, small } => write!(f, "CONTAINING({big},{small})"),
             S::ContainedBy { small, big } => write!(f, "CONTAINED_BY({small},{big})"),
@@ -335,7 +343,9 @@ impl IntervalsSource {
                 subs.iter().fold(0i32, |m, s| m.wrapping_add(s.min_extent()))
             }
             // RepeatingIntervalsSource: the source's, not times the count
-            S::Repeating { source, .. } | S::MaxGaps { source, .. } | S::MaxWidth { source, .. } => source.min_extent(),
+            S::Repeating { source, .. } | S::MaxGaps { source, .. } | S::MaxWidth { source, .. } | S::Filtered { source, .. } => {
+                source.min_extent()
+            }
             S::Extended { source, before, after } => {
                 let min_extent = before.wrapping_add(source.min_extent()).wrapping_add(*after);
                 if min_extent < 0 {
@@ -1852,10 +1862,35 @@ impl IntervalIterator for DuplicateIter {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Filter {
     MaxGaps(i32),
     MaxWidth(i32),
+    Caller(Arc<dyn IntervalAccept>),
+}
+
+/// The test of a FilteredIntervalsSource the caller subclasses: whether it
+/// accepts the iterator's current interval (its start, end and gaps). A
+/// failure is the exception accept() throws: it ends the search's
+/// iteration of the leaf (`take_failure`).
+pub trait IntervalAccept: std::fmt::Debug + Send + Sync {
+    fn accept(&self, start: i32, end: i32, gaps: i32) -> Result<bool, BoxErr>;
+}
+
+thread_local! {
+    /// The failure an IntervalAccept threw while a leaf was iterated, which
+    /// the iteration's caller takes (an exception unwinding Lucene's
+    /// iterators; the interval iterators here do not return errors)
+    static ACCEPT_FAILURE: RefCell<Option<BoxErr>> = const { RefCell::new(None) };
+}
+
+/// The failure an IntervalAccept threw since it was last taken
+fn take_failure() -> Option<BoxErr> {
+    ACCEPT_FAILURE.with(|f| f.borrow_mut().take())
+}
+
+fn failed() -> bool {
+    ACCEPT_FAILURE.with(|f| f.borrow().is_some())
 }
 
 /// IntervalFilter of FilteredIntervalsSource
@@ -1866,9 +1901,22 @@ struct FilterIter {
 
 impl FilterIter {
     fn accept(&self) -> bool {
-        match self.filter {
-            Filter::MaxGaps(max) => self.inner.gaps() <= max,
-            Filter::MaxWidth(max) => self.inner.end().wrapping_sub(self.inner.start()).wrapping_add(1) <= max,
+        match &self.filter {
+            Filter::MaxGaps(max) => self.inner.gaps() <= *max,
+            Filter::MaxWidth(max) => self.inner.end().wrapping_sub(self.inner.start()).wrapping_add(1) <= *max,
+            // after a failure, no interval is accepted
+            Filter::Caller(filter) => {
+                if failed() {
+                    return false;
+                }
+                match filter.accept(self.inner.start(), self.inner.end(), self.inner.gaps()) {
+                    Ok(accepted) => accepted,
+                    Err(e) => {
+                        ACCEPT_FAILURE.with(|f| *f.borrow_mut() = Some(e));
+                        false
+                    }
+                }
+            }
         }
     }
 }
@@ -2132,6 +2180,10 @@ impl IntervalsSource {
                 Some(it) => Box::new(FilterIter { inner: it, filter: Filter::MaxWidth(*width) }),
                 None => return Ok(None),
             },
+            S::Filtered { source, filter, .. } => match source.intervals(field, leaf)? {
+                Some(it) => Box::new(FilterIter { inner: it, filter: Filter::Caller(filter.clone()) }),
+                None => return Ok(None),
+            },
             S::Extended { source, before, after } => match source.intervals(field, leaf)? {
                 Some(it) => Box::new(ExtendedIter { inner: it, before: *before, after: *after, positioned: false }),
                 None => return Ok(None),
@@ -2214,11 +2266,16 @@ pub(crate) fn freqs_leaf(
     source: &IntervalsSource,
 ) -> Result<BTreeMap<i32, f32>, BoxErr> {
     let mut out = BTreeMap::new();
+    take_failure();
     let Some(mut it) = source.intervals(field, leaf)? else {
         return Ok(out);
     };
     let min_extent = source.min_extent();
     loop {
+        // a filter's failure ends the iteration
+        if let Some(e) = take_failure() {
+            return Err(e);
+        }
         let doc = it.next_doc();
         if doc == NO_MORE_DOCS {
             break;
@@ -2240,7 +2297,10 @@ pub(crate) fn freqs_leaf(
         }
         out.insert(doc, freq);
     }
-    Ok(out)
+    match take_failure() {
+        Some(e) => Err(e),
+        None => Ok(out),
+    }
 }
 
 #[cfg(test)]
