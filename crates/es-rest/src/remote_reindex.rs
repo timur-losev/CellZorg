@@ -813,6 +813,7 @@ fn sort_xcontent(sort: &SortSpec) -> Result<String, EsException> {
         SortSpec::GeoDistance(_) => {
             Err(EsException::not_supported("a [_geo_distance] sort in a reindex from a remote cluster is not supported yet"))
         }
+        SortSpec::Script(_) => Err(EsException::not_supported("a [_script] sort in a reindex from a remote cluster is not supported yet")),
     }
 }
 

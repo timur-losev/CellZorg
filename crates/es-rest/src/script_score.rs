@@ -163,6 +163,46 @@ fn field_context() -> &'static painless::Context {
     })
 }
 
+/// FilterScript.CONTEXT: params and doc, the field API, a boolean
+fn filter_context() -> &'static painless::Context {
+    static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| painless::Context {
+        return_type: Some(Ty::Prim(Prim::Boolean)),
+        globals: vec![("params".into(), Ty::class("java.util.Map")), ("doc".into(), Ty::class("java.util.Map"))],
+        bindings: vec![(
+            "field".into(),
+            Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class("org.elasticsearch.script.field.Field") },
+        )],
+        classes: Vec::new(),
+    })
+}
+
+/// NumberSortScript.CONTEXT and StringSortScript.CONTEXT
+/// (AbstractSortScript): params with the lookup's variables, _score and
+/// doc, the field API; a double or a String
+fn sort_context(number: bool) -> &'static painless::Context {
+    static NUMBER: OnceLock<painless::Context> = OnceLock::new();
+    static STRING: OnceLock<painless::Context> = OnceLock::new();
+    let build = || painless::Context {
+        return_type: Some(if number { Ty::Prim(Prim::Double) } else { Ty::class("java.lang.String") }),
+        globals: vec![
+            ("params".into(), Ty::class("java.util.Map")),
+            ("_score".into(), Ty::Prim(Prim::Double)),
+            ("doc".into(), Ty::class("java.util.Map")),
+        ],
+        bindings: vec![(
+            "field".into(),
+            Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class("org.elasticsearch.script.field.Field") },
+        )],
+        classes: Vec::new(),
+    };
+    if number {
+        NUMBER.get_or_init(build)
+    } else {
+        STRING.get_or_init(build)
+    }
+}
+
 /// The script contexts served: what a script returns and reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScriptContext {
@@ -170,6 +210,12 @@ pub(crate) enum ScriptContext {
     Score,
     /// FieldScript: any value (script fields)
     Field,
+    /// FilterScript: a boolean (the script query), its params as given
+    Filter,
+    /// NumberSortScript: a double, with _score
+    NumberSort,
+    /// StringSortScript: a String, with _score
+    StringSort,
     /// a runtime field's script (AbstractFieldScript): nothing returned,
     /// its values emitted
     Runtime(es_data::mapping::runtime::RuntimeType),
@@ -183,7 +229,11 @@ pub(crate) enum ScriptContext {
 fn binding_name(context: ScriptContext, index: usize) -> &'static str {
     use es_data::mapping::runtime::RuntimeType;
     match context {
-        ScriptContext::Field | ScriptContext::AggsMap => return ["field"][index],
+        ScriptContext::Field
+        | ScriptContext::Filter
+        | ScriptContext::NumberSort
+        | ScriptContext::StringSort
+        | ScriptContext::AggsMap => return ["field"][index],
         // runtime_scripts::context: emit (the date context's parse), then field
         ScriptContext::Runtime(RuntimeType::Date) => return ["emit", "parse", "field"][index],
         ScriptContext::Runtime(RuntimeType::Composite | RuntimeType::Lookup) => return ["emit", "emit", "field"][index],
@@ -300,6 +350,9 @@ pub(crate) fn painless_context(context: ScriptContext) -> &'static painless::Con
     match context {
         ScriptContext::Score => score_context(),
         ScriptContext::Field => field_context(),
+        ScriptContext::Filter => filter_context(),
+        ScriptContext::NumberSort => sort_context(true),
+        ScriptContext::StringSort => sort_context(false),
         ScriptContext::Runtime(ty) => crate::runtime_scripts::context(ty),
         ScriptContext::AggsMap => aggs_map_context(),
     }
@@ -475,6 +528,11 @@ impl ScoreScript {
         self.context == ScriptContext::Score && self.script.reads_global(1)
     }
 
+    /// NumberSortScript and StringSortScript LeafFactory.needs_score
+    pub(crate) fn sort_needs_score(&self) -> bool {
+        matches!(self.context, ScriptContext::NumberSort | ScriptContext::StringSort) && self.script.reads_global(1)
+    }
+
     /// ScoreScript.LeafFactory.needs_termStats: whether the script reads
     /// `_termStats` (the score context's fourth global)
     pub(crate) fn needs_term_stats(&self) -> bool {
@@ -569,6 +627,8 @@ impl ScoreScript {
         if matches!(self.context, ScriptContext::Runtime(_)) {
             params.put(PValue::str("_source"), source);
             params.put(PValue::str("_fields"), fields);
+        } else if self.context == ScriptContext::Filter {
+            // FilterScript keeps the params it is given
         } else {
             params.put_all(&[
                 (PValue::str("doc"), doc.clone()),
@@ -597,6 +657,24 @@ impl LeafScript<'_> {
         let globals = [self.params.clone(), PValue::Double(score as f64), self.doc.clone(), self.leaf.term_stats.value()];
         let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
         Ok(result.as_f64().unwrap_or(0.0))
+    }
+
+    /// A sort script's setDocument, setScorer, then execute: its value
+    /// (a double, or a String or null); a runtime failure is its
+    /// script_exception
+    pub(crate) fn sort_value(&self, doc: i32, score: f32) -> Result<PValue, BoxErr> {
+        self.leaf.doc.set(doc);
+        let globals = [self.params.clone(), PValue::Double(score as f64), self.doc.clone()];
+        self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)
+    }
+
+    /// A filter script's setDocument, then execute: whether the document
+    /// matches; a runtime failure is its script_exception
+    pub(crate) fn filter(&self, doc: i32) -> Result<bool, BoxErr> {
+        self.leaf.doc.set(doc);
+        let globals = [self.params.clone(), self.doc.clone()];
+        let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
+        Ok(matches!(result, PValue::Bool(true)))
     }
 
     /// A runtime field script's runForDoc: its emitted values (each

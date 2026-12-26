@@ -37,6 +37,9 @@
 //   search/searchafter/SearchAfterBuilder.java and common/lucene/Lucene.java (the single-point
 //     distance sort: a DOUBLE)
 //   index/mapper/UnsearchableFieldType.java (fielddataBuilder)
+//   search/sort/ScriptSortBuilder.java (its parser, the sort mode check,
+//     the number and string comparator sources), script/NumberSortScript.java,
+//     script/StringSortScript.java, script/AbstractSortScript.java
 //
 // Sorted search. Each shard turns the request's sort into one comparator
 // per sort entry (SortBuilder.buildSort), collects its matching docs in
@@ -115,6 +118,17 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// SortMode.toString
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Min => "min",
+            Mode::Max => "max",
+            Mode::Sum => "sum",
+            Mode::Avg => "avg",
+            Mode::Median => "median",
+        }
+    }
+
     /// SortMode.fromString
     fn from_text(text: &str) -> Result<Mode, EsException> {
         match text.to_lowercase().as_str() {
@@ -230,7 +244,20 @@ pub enum SortSpec {
     Score(Order),
     Field(FieldSort),
     GeoDistance(GeoDistanceSort),
+    Script(ScriptSort),
 }
+
+/// ScriptSortBuilder: the script, its type (NUMBER, else STRING), order
+/// and mode
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptSort {
+    pub script: crate::script::Script,
+    pub number: bool,
+    pub order: Order,
+    pub mode: Option<Mode>,
+}
+
+const SCRIPT_SORT_FIELDS: &[&str] = &["script", "type", "order", "mode", "nested"];
 
 /// SortBuilder.fieldOrScoreSort
 fn field_or_score(name: &str) -> SortSpec {
@@ -246,6 +273,7 @@ fn with_order(spec: SortSpec, order: Order) -> SortSpec {
         SortSpec::Score(_) => SortSpec::Score(order),
         SortSpec::Field(f) => SortSpec::Field(FieldSort { order, ..f }),
         SortSpec::GeoDistance(g) => SortSpec::GeoDistance(GeoDistanceSort { order, ..g }),
+        SortSpec::Script(s) => SortSpec::Script(ScriptSort { order, ..s }),
     }
 }
 
@@ -303,7 +331,10 @@ fn parse_compound(node: &JNode, out: &mut Vec<SortSpec>) -> Result<(), EsExcepti
                 let options = object_to_parse("_score", v, next)?;
                 out.push(SortSpec::Score(parse_score_options(options)?));
             }
-            "_script" => return Err(EsException::not_supported(format!("sorting by [{name}] is not supported yet"))),
+            "_script" => {
+                let options = object_to_parse("_script", v, next)?;
+                out.push(SortSpec::Script(parse_script_sort(options)?));
+            }
             // GeoDistanceSortBuilder.fromXContent reads the tokens from the
             // value on; only an object's are its own
             "_geo_distance" | "_geoDistance" if matches!(v.val, JVal::Obj(_)) => {
@@ -322,6 +353,81 @@ fn parse_compound(node: &JNode, out: &mut Vec<SortSpec>) -> Result<(), EsExcepti
         }
     }
     Ok(())
+}
+
+/// ScriptSortBuilder's ConstructingObjectParser: script and type construct
+/// the builder; order and mode set on it, queued until both arrived
+fn parse_script_sort(node: &JNode) -> Result<ScriptSort, EsException> {
+    const NAME: &str = "_script";
+    let JVal::Obj(fields) = &node.val else { unreachable!("an object") };
+    let (mut script, mut number) = (None, None);
+    let mut order = Order::Asc;
+    let mut mode: Option<(Mode, &JNode)> = None;
+    for (k, v) in fields {
+        if !SCRIPT_SORT_FIELDS.contains(&k.as_str()) {
+            return Err(xcp(v.key.unwrap_or(at(v)), unknown_field(NAME, k, SCRIPT_SORT_FIELDS)));
+        }
+        let supported = match k.as_str() {
+            // ValueType.OBJECT_OR_STRING
+            "script" => matches!(v.val, JVal::Obj(_) | JVal::Str(_)),
+            "nested" => matches!(v.val, JVal::Obj(_)),
+            _ => matches!(v.val, JVal::Str(_)),
+        };
+        if !supported {
+            return Err(xcp(at(v), format!("[{NAME}] {k} doesn't support values of type: {}", v.val.token_name())));
+        }
+        let text = || match &v.val {
+            JVal::Str(s) => s.clone(),
+            _ => String::new(),
+        };
+        let applied: Result<(), EsException> = (|| {
+            match k.as_str() {
+                "script" => script = Some(crate::script::parse_script_node(v)?),
+                // ScriptSortType.fromString
+                "type" => {
+                    number = Some(match text().as_str() {
+                        "number" => true,
+                        "string" => false,
+                        "version" => {
+                            return Err(EsException::not_supported("a [_script] sort of type [version] is not supported yet"))
+                        }
+                        other => return Err(EsException::illegal_argument(format!("Unknown ScriptSortType [{other}]"))),
+                    })
+                }
+                "order" => order = Order::from_text(&text())?,
+                "mode" => mode = Some((Mode::from_text(&text())?, v)),
+                _ => return Err(EsException::not_supported("the [nested] option of a [_script] sort is not supported yet")),
+            }
+            Ok(())
+        })();
+        if let Err(e) = applied {
+            if e.error_type == "feature_not_supported" {
+                return Err(e);
+            }
+            return Err(xcp(at(v), format!("[{NAME}] failed to parse field [{k}]")).with_cause(e));
+        }
+        // sortMode, applied once the builder exists (on its arrival when
+        // the constructor's arguments came before it)
+        if let (Some((m, at_mode)), Some(false), true) = (mode, number, script.is_some()) {
+            if matches!(m, Mode::Sum | Mode::Avg | Mode::Median) {
+                let refused = EsException::illegal_argument(format!("script sort of type [string] doesn't support mode [{}]", m.name()));
+                let mode_failed = xcp(at(at_mode), format!("[{NAME}] failed to parse field [mode]")).with_cause(refused);
+                // a queued setter fails as the builder is built, under the
+                // parse of the field that completed its arguments
+                return Err(match k == "mode" {
+                    true => mode_failed,
+                    false => xcp(at(v), format!("[{NAME}] failed to parse field [{k}]")).with_cause(
+                        xcp(at(at_mode), format!("failed to build [{NAME}] after last required field arrived")).with_cause(mode_failed),
+                    ),
+                });
+            }
+        }
+    }
+    let missing: Vec<&str> = [("script", script.is_none()), ("type", number.is_none())].iter().filter(|(_, m)| *m).map(|(n, _)| *n).collect();
+    if !missing.is_empty() {
+        return Err(EsException::illegal_argument(format!("Required [{}]", missing.join(", "))));
+    }
+    Ok(ScriptSort { script: script.expect("checked"), number: number.expect("checked"), order, mode: mode.map(|(m, _)| m) })
 }
 
 /// ObjectParser.parse on a value that is not START_OBJECT: the parser moves
@@ -961,6 +1067,16 @@ enum Source {
         /// name and how the index keeps its doc values
         flattened: Option<(String, es_data::mapping::FlattenedLayout)>,
     },
+    /// ScriptSortBuilder's comparator source: the script's value of each
+    /// document (one value, so the sort mode never picks among several);
+    /// computed for a segment's hits at once (`script_values`)
+    Script {
+        script: std::sync::Arc<crate::script_score::ScoreScript>,
+        number: bool,
+        /// the collector scores the documents (the sort has a _score
+        /// entry, or track_scores): else the script's _score reads 0
+        scores: bool,
+    },
     /// GeoDistanceSortBuilder's comparator source: each of a doc's points'
     /// distances to each of the sort's points, reduced by the mode; a doc
     /// without a point sorts as +Infinity, whatever the order
@@ -1169,7 +1285,13 @@ const METADATA_FIELDS: &[&str] = &[
 /// SortBuilder.buildSort for one index: each entry's SortField and format;
 /// None when the request does not sort, or sorts by score alone
 /// (descending), which is no sort.
-pub fn build(specs: &[SortSpec], mapping: Option<&Mapping>, index: &str, uuid: &str) -> Result<Option<ShardSort>, EsException> {
+pub fn build(
+    specs: &[SortSpec],
+    mapping: Option<&Mapping>,
+    types: &crate::dsl::FieldMap,
+    index: &str,
+    uuid: &str,
+) -> Result<Option<ShardSort>, EsException> {
     if specs.is_empty() {
         return Ok(None);
     }
@@ -1180,6 +1302,7 @@ pub fn build(specs: &[SortSpec], mapping: Option<&Mapping>, index: &str, uuid: &
             SortSpec::Score(order) => SortField::score(*order == Order::Asc),
             SortSpec::Field(f) => build_field(f, mapping, index, uuid)?,
             SortSpec::GeoDistance(g) => build_geo_distance(g, mapping, index, uuid)?,
+            SortSpec::Script(s) => build_script(s, types)?,
         });
     }
     if fields.len() == 1 && fields[0].ty == SortType::Score && !fields[0].reverse {
@@ -1529,6 +1652,27 @@ fn check_fielddata(resolved: &Resolved, index: &str) -> Result<(), EsException> 
 /// field's geo point field data, then the nested check. A single point's
 /// ascending MIN sort in meters is LatLonDocValuesField.newDistanceSort,
 /// which sorts by the same distances.
+/// ScriptSortBuilder.build: the script compiled in its type's context, a
+/// `_script` SortField of doubles (DoubleValuesComparatorSource) or of
+/// strings (BytesRefFieldComparatorSource), its values formatted RAW
+fn build_script(s: &ScriptSort, types: &crate::dsl::FieldMap) -> Result<SortField, EsException> {
+    use crate::script_score::ScriptContext;
+    let context = if s.number { ScriptContext::NumberSort } else { ScriptContext::StringSort };
+    let script = crate::script_score::compile_for(context, "_script", &s.script, types, |e| crate::dsl::DslError {
+        exception: Some(Box::new(e)),
+        ..crate::dsl::err("script_exception", "compile error")
+    })
+    .map_err(crate::action::dsl_exception)?;
+    Ok(SortField {
+        name: Some("_script".to_string()),
+        ty: if s.number { SortType::Double } else { SortType::String },
+        reverse: s.order == Order::Desc,
+        missing_last: false,
+        source: Source::Script { script: std::sync::Arc::new(script), number: s.number, scores: false },
+        format: ValueFormat::Raw,
+    })
+}
+
 fn build_geo_distance(g: &GeoDistanceSort, mapping: Option<&Mapping>, index: &str, uuid: &str) -> Result<SortField, EsException> {
     let reverse = g.order == Order::Desc;
     // localPoints
@@ -1931,9 +2075,35 @@ impl SortField {
         })
     }
 
+    /// A script sort's values of a segment's hits, in their order: the
+    /// leaf script's execute on each (setDocument, with the hit's score
+    /// for a script that reads _score); None for any other sort field
+    fn script_values(&self, seg: &SegmentHandle, doc_base: i32, hits: &[&Hit]) -> Result<Option<Vec<SortValue>>, EsException> {
+        let Source::Script { script, number, .. } = &self.source else {
+            return Ok(None);
+        };
+        let leaf = script.leaf(seg);
+        let mut out = Vec::with_capacity(hits.len());
+        for h in hits {
+            // the hits carry the unscored scores when the collector does
+            // not score (`scripts_read_unscored`)
+            let value = leaf.sort_value(h.doc - doc_base, h.score).map_err(EsException::from_error)?;
+            out.push(match (number, value) {
+                (true, v) => SortValue::Double(v.as_f64().unwrap_or(0.0)),
+                (false, painless::Value::Str(s)) => SortValue::Bytes(Some(s.as_bytes().to_vec())),
+                // BytesRefBuilder.copyChars(null)
+                (false, _) => {
+                    return Err(EsException::not_supported("a [_script] sort of type [string] whose script returns null is not supported yet"))
+                }
+            });
+        }
+        Ok(Some(out))
+    }
+
     /// The comparator's value of one doc.
     fn value(&self, data: &LeafData, local: usize, hit: &Hit, shard_index: usize) -> Result<SortValue, EsException> {
         Ok(match &self.source {
+            Source::Script { .. } => return Err(EsException::internal("a script sort value outside its segment's".to_string())),
             Source::Score => SortValue::Float(hit.score),
             Source::Doc => SortValue::Int(hit.doc),
             // ShardDocSortField.encodeShardAndDoc
@@ -2049,6 +2219,26 @@ impl ShardSort {
         compare_all(&self.merge_fields(), a, b)
     }
 
+    /// QueryPhaseCollectorManager's score mode: the documents are scored
+    /// when the sort needs scores (a _score entry) or with track_scores;
+    /// otherwise a script sort's script reads a _score of 0
+    pub fn track_scores(mut self, track: bool) -> ShardSort {
+        let scored = track || self.fields.iter().any(|f| f.ty == SortType::Score);
+        for f in &mut self.fields {
+            if let Source::Script { scores, .. } = &mut f.source {
+                *scores = scored;
+            }
+        }
+        self
+    }
+
+    /// A script sort reads _score while the collector does not score: its
+    /// scorer's score is what the query's weights give without scores
+    /// (ScoreMode.COMPLETE_NO_SCORES)
+    pub fn scripts_read_unscored(&self) -> bool {
+        self.fields.iter().any(|f| matches!(&f.source, Source::Script { script, scores: false, .. } if script.sort_needs_score()))
+    }
+
     fn merge_fields(&self) -> Vec<MergeField> {
         self.fields.iter().map(|f| MergeField { ty: f.ty, reverse: f.reverse, missing_last: f.missing_last }).collect()
     }
@@ -2113,11 +2303,16 @@ impl ShardSort {
             }
             let leaf = &mut reader.leaves[li];
             let data = self.fields.iter().map(|f| f.load(&mut leaf.seg, field_data)).collect::<Result<Vec<_>, _>>()?;
-            for h in leaf_hits {
+            let scripted =
+                self.fields.iter().map(|f| f.script_values(&leaf.seg, leaf.doc_base, leaf_hits)).collect::<Result<Vec<_>, _>>()?;
+            for (i, h) in leaf_hits.iter().enumerate() {
                 let local = (h.doc - leaf.doc_base) as usize;
                 let mut values = Vec::with_capacity(self.fields.len());
-                for (f, d) in self.fields.iter().zip(&data) {
-                    values.push(f.value(d, local, h, shard_index)?);
+                for ((f, d), s) in self.fields.iter().zip(&data).zip(&scripted) {
+                    values.push(match s {
+                        Some(script_values) => script_values[i].clone(),
+                        None => f.value(d, local, h, shard_index)?,
+                    });
                 }
                 out.push(SortedHit { doc: h.doc, score: h.score, values });
             }

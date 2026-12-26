@@ -2689,6 +2689,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             let q = crate::multi_term::to_query(&parsed, types)?;
             named(cx, kind.name(), parsed.name, Query::boosted(q, parsed.boost))
         }
+        "script" => crate::script_query::parse(body, types, cx),
         "knn" => match &mut cx.knn {
             // AbstractQueryBuilder.parseInnerQueryBuilder
             Some(_) if !body.is_object() => {

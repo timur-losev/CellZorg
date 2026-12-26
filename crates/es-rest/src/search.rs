@@ -381,9 +381,32 @@ fn phase_failure(phase: &str, reason: &str, node: &str, failures: Vec<(u32, Stri
     let grouped = group_shard_failures(failures);
     let shards = shard_failure_objects(node, &grouped);
     let mut out = EsException::new("search_phase_execution_exception", reason, status);
+    // AbstractSearchAsyncAction: the phase fails with the first failure's
+    // root cause (guessRootCauses), which renders as the cause unless it
+    // is that failure itself, as failed_shards renders it already
+    if let Some((_, _, first)) = grouped.first() {
+        let root = first.root_cause();
+        if !std::ptr::eq(root, first) {
+            out.caused_by = Some(Box::new(root.clone()));
+        }
+    }
     out.own_xcontent = Some(format!(r#""phase":{},"grouped":true,"failed_shards":[{}]"#, string(phase), shards.join(",")));
     out.root_causes = grouped.into_iter().map(|(_, _, e)| e).collect();
     out
+}
+
+/// The hits as a script sort's scorer sees them when the collector does
+/// not score (no _score sort, no track_scores): Lucene's weights built
+/// for COMPLETE_NO_SCORES, whose term scorers score 0 and whose constant
+/// score weights keep their constant (a zero similarity)
+fn unscored_for_sort(reader: &mut IndexReader, query: &Query, sort: &ShardSort, all: Vec<Hit>) -> Result<Vec<Hit>, EsException> {
+    if !sort.scripts_read_unscored() {
+        return Ok(all);
+    }
+    let zero = core_codec_lucene::search::Similarity { boost: 0.0 };
+    let unscored: HashMap<i32, f32> =
+        search_with(reader, query, usize::MAX, zero).map_err(search_failure(query))?.into_iter().map(|h| (h.doc, h.score)).collect();
+    Ok(all.into_iter().map(|h| Hit { score: unscored.get(&h.doc).copied().unwrap_or(0.0), ..h }).collect())
 }
 
 fn shard_exception_of(e: EsException, target: &Target) -> EsException {
@@ -1577,7 +1600,7 @@ impl ShardRequest {
             }
         }
         // SearchService.parseSource: the sort, then the search_after values
-        let sort = sort::build(&parsed.sort, mapping.as_deref(), &target.name, &uuid)?;
+        let sort = sort::build(&parsed.sort, mapping.as_deref(), &kinds, &target.name, &uuid)?.map(|s| s.track_scores(parsed.track_scores));
         // SearchAfterBuilder.buildFieldDoc: once the values match the sort
         // in number, a collapse sorts on its field alone
         if let (Some(values), Some(spec), Some(s)) = (&parsed.search_after, &parsed.collapse, &sort) {
@@ -2461,9 +2484,15 @@ impl Node {
             // then partial results
             if failures.len() == shards.len() && skipped == 0 {
                 // a script compiles on each shard (SearchService.parseSource,
-                // the query and aggregation builders): its compile error is
+                // the query and aggregation builders): its compile error,
+                // bare or as a query builder's "failed to create query", is
                 // a shard failure of the query phase
-                if failures.iter().all(|e| e.error_type == "script_exception") {
+                let compile_error = |e: &EsException| {
+                    e.error_type == "script_exception"
+                        || (e.error_type == "query_shard_exception"
+                            && e.caused_by.as_ref().is_some_and(|c| c.error_type == "script_exception"))
+                };
+                if failures.iter().all(|e| compile_error(e)) {
                     let failures = shards
                         .iter()
                         .map(|&(shard, t)| {
@@ -2743,6 +2772,7 @@ impl Node {
                                 max_score = all.first().map(|h| h.score);
                                 let fd = metrics[s].as_ref().map(|m| &m.field_data);
                                 let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
+                                let all = unscored_for_sort(&mut *reader, query, sort, all)?;
                                 sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, top_n)?;
                             }
                             None => {
@@ -2801,6 +2831,7 @@ impl Node {
                                 max_score = all.first().map(|h| h.score);
                                 let fd = metrics[s].as_ref().map(|m| &m.field_data);
                                 let (after_values, after_doc) = sort_after(&after[s], translated.search_after.as_deref());
+                                let all = unscored_for_sort(&mut *reader, query, sort, all)?;
                                 sorted = sort.top_docs(&mut *reader, fd, &all, after_values, after_doc, s, top_n)?;
                             }
                             None if is_scroll => {
@@ -4222,7 +4253,7 @@ impl TopHitsShard<'_> {
         }
         let mapping = target.mapping();
         let sort = match &th.sort {
-            Some(specs) => sort::build(specs, mapping.as_deref(), &target.name, &target.uuid())?,
+            Some(specs) => sort::build(specs, mapping.as_deref(), kinds, &target.name, &target.uuid())?.map(|s| s.track_scores(th.track_scores)),
             None => None,
         };
         if let (Some(fields), Some(mapping)) = (&th.docvalue_fields, mapping.as_deref()) {

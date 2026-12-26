@@ -385,6 +385,13 @@ pub(crate) fn parse_script_object(v: &es_data::json::Node) -> Result<Script, EsE
     }
 }
 
+/// Script.parse of a value of a request body
+pub(crate) fn parse_script_node(v: &es_data::json::Node) -> Result<Script, EsException> {
+    let mut c = Cursor::new(v);
+    c.next();
+    parse_script(&mut c)
+}
+
 /// Script.parse of a value of a query body (the DSL's JSON): its text
 /// parsed again (positions are the value's own, DIVERGENCES D-0001).
 pub(crate) fn parse_script_json(v: &serde_json::Value) -> Result<Script, EsException> {
