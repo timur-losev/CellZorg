@@ -451,6 +451,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | Painless regular expressions on the clean-room cr-java-regex engine (d60d9d0) | 2519 (97.1%): no regressions, no new passes (the main suites do not use regexes; the Painless module suite gains 95_script_cancellation replaceAll, 328/332) |
 | 2026-12-26 | Painless String[] arrays, `splitOnToken` and `Pattern.split`; the measured case-insensitive rules of regex character classes (b2e3a56) | 2519 (97.1%): no regressions, no new passes (the main suites use neither; the work shows in Painless probes against the reference) |
 | 2026-12-26 | `search.max_buckets`, counted in the final reduce of every bucket aggregation; `index.slice.enabled` and the `_slice` routes answered as a release build answers them (bbcae06) | 2519 (97.1%): no regressions, no new passes (the 6 slice tests stay failing by design: the reference enables the slice indexing feature flag, a release build does not); the aggregations module suite, outside this run, gains 3 (546 to 549 of 641) |
+| 2026-12-26 | Partial results for shards that fail their query phase, with `search.default_allow_partial_results` honoured and "Partial shards failure" without partial results (3eb570e) | 2519 (97.1%): no regressions, no new passes (the main suites' partial-results tests already passed through the fetch phase); the aggregations module suite, outside this run, gains 4 (549 to 553 of 641) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
