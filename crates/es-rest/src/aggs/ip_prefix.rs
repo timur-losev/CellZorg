@@ -247,7 +247,7 @@ pub(super) fn reduce(spec: &AggSpec, p: &IpPrefixSpec, aggs: &[&ShardAgg]) -> Re
         meta: None,
         name: spec.name.clone(),
         ty: IP_PREFIX,
-        body: Body::Multi(Multi { class: "InternalIpPrefix", head: String::new(), keyed: p.keyed, histogram: None, buckets }),
+        body: Body::Multi(Multi { class: "InternalIpPrefix", head: String::new(), tail: String::new(), keyed: p.keyed, histogram: None, buckets }),
     })
 }
 

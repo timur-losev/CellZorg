@@ -391,7 +391,7 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
             meta: None,
             name: spec.name.clone(),
             ty: UNMAPPED_TYPE,
-            body: Body::Multi(Multi { class: "UnmappedRareTerms", head: String::new(), keyed: false, histogram: None, buckets: Vec::new() }),
+            body: Body::Multi(Multi { class: "UnmappedRareTerms", head: String::new(), tail: String::new(), keyed: false, histogram: None, buckets: Vec::new() }),
         });
     };
     let mut groups: HashMap<Key, (u64, Vec<&[ShardAgg]>)> = HashMap::new();
@@ -483,7 +483,7 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
         meta: None,
         name: spec.name.clone(),
         ty,
-        body: Body::Multi(Multi { class, head: String::new(), keyed: false, histogram: None, buckets }),
+        body: Body::Multi(Multi { class, head: String::new(), tail: String::new(), keyed: false, histogram: None, buckets }),
     })
 }
 

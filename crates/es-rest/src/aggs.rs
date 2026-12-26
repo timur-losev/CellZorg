@@ -93,6 +93,7 @@ use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
 mod adjacency_matrix;
+mod auto_date_histogram;
 mod rare_terms;
 mod bucket_script;
 pub(crate) mod buckets;
@@ -149,6 +150,7 @@ pub enum AggKind {
     Terms { size: usize, order: TermsOrder, opts: TermsOpts },
     Histogram(Box<histogram::HistogramSpec>),
     DateHistogram(Box<histogram::DateHistogramSpec>),
+    AutoDateHistogram(Box<auto_date_histogram::AutoDateHistogramSpec>),
     Min,
     Max,
     Sum,
@@ -569,6 +571,7 @@ impl AggKind {
             AggKind::Terms { .. } => "terms",
             AggKind::Histogram(_) => "histogram",
             AggKind::DateHistogram(_) => "date_histogram",
+            AggKind::AutoDateHistogram(_) => auto_date_histogram::NAME,
             AggKind::Min => "min",
             AggKind::Max => "max",
             AggKind::Sum => "sum",
@@ -613,6 +616,7 @@ impl AggKind {
             AggKind::Terms { .. }
                 | AggKind::Histogram(_)
                 | AggKind::DateHistogram(_)
+                | AggKind::AutoDateHistogram(_)
                 | AggKind::GeoGrid(_)
                 | AggKind::Composite(_)
                 | AggKind::Filter(_)
@@ -849,6 +853,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
     match ty {
         "histogram" => return histogram::parse_histogram(name, b),
         "date_histogram" => return histogram::parse_date_histogram(name, b),
+        "auto_date_histogram" => return auto_date_histogram::parse(name, b),
         "geo_bounds" | "geo_centroid" => return geo::parse(ty, b),
         "geohash_grid" | "geotile_grid" => return geogrid::parse(name, ty, b),
         composite::NAME => return composite::parse(name, b),
@@ -1247,6 +1252,16 @@ pub enum ShardAgg {
         /// a date histogram's extended bounds, parsed and rounded
         bounds: Option<(Option<i64>, Option<i64>)>,
     },
+    /// InternalAutoDateHistogram
+    AutoDateHistogram {
+        format: histogram::HistFormat,
+        /// by key ascending
+        buckets: Vec<Bucket<i64>>,
+        /// the rounding the shard reached (BucketInfo.roundingIdx)
+        idx: usize,
+        /// the sub-aggregations' empty results (BucketInfo.emptySubAggregations)
+        empty: Vec<ShardAgg>,
+    },
     Metric {
         format: Format,
         /// the field is mapped on the shard (an unmapped min or max cannot
@@ -1332,6 +1347,9 @@ impl ShardAgg {
                 TermBuckets::Long(_, b) | TermBuckets::Double(_, b) => b.iter_mut().map(|b| &mut b.subs).collect(),
             },
             ShardAgg::Histogram { buckets, empty, .. } => buckets.iter_mut().map(|b| &mut b.subs).chain(empty.as_mut()).collect(),
+            ShardAgg::AutoDateHistogram { buckets, empty, .. } => {
+                buckets.iter_mut().map(|b| &mut b.subs).chain(std::iter::once(empty)).collect()
+            }
             ShardAgg::GeoGrid { buckets } => buckets.iter_mut().map(|b| &mut b.subs).collect(),
             ShardAgg::Composite(c) => c.sub_lists_mut(),
             ShardAgg::Single { aggs, .. } => vec![aggs],
@@ -1796,7 +1814,7 @@ fn resolve_all<'a>(
             if let AggKind::Cardinality(c) = &spec.kind {
                 cardinality::check_execution_hint(c)?;
             }
-            let histogram = histogram::build(spec, source, types)?;
+            let histogram = histogram::build(spec, source, types, ancestors)?;
             let ranges = match &spec.kind {
                 AggKind::Range(r) => Some(range::build(spec, r, source, types)?),
                 AggKind::GeoDistance(g) => Some(geo_distance::build(spec, g)?),
@@ -2130,7 +2148,7 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             }
             Ok(Source::Bytes(format))
         }
-        (AggKind::Histogram(_) | AggKind::DateHistogram(_), None) => numeric(kind).ok_or_else(|| {
+        (AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::AutoDateHistogram(_), None) => numeric(kind).ok_or_else(|| {
             unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))
         }),
         (_, None) => numeric(kind).ok_or_else(|| {
@@ -2464,6 +2482,7 @@ fn collect_level(
                 collect_terms(reader, matching, spec, r, types, *size, order, opts, top == Some(true))?
             }
             AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::collect_histogram(reader, matching, spec, r, types)?,
+            AggKind::AutoDateHistogram(a) => auto_date_histogram::collect(reader, matching, spec, a, r, types)?,
             AggKind::GeoBounds { .. } | AggKind::GeoCentroid => {
                 geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint))?
             }
@@ -3202,6 +3221,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
         let mut part = match &spec.kind {
             AggKind::Terms { size, order, opts } => reduce_terms(spec, *size, order, opts, &aggs)?,
             AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::reduce_histogram(spec, &aggs)?,
+            AggKind::AutoDateHistogram(a) => auto_date_histogram::reduce(spec, a, &aggs)?,
             geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => {
                 let class = if matches!(geo, AggKind::GeoCentroid) { "InternalGeoCentroid" } else { "InternalGeoBounds" };
                 Reduced::leaf(name, geo.name(), class, geo::reduce(geo, &aggs, !request_order), Prop::Other)
@@ -3304,6 +3324,7 @@ fn reduce_terms(
             body: reduced::Body::Multi(reduced::Multi {
                 class: "UnmappedTerms",
                 head: r#""doc_count_error_upper_bound":0,"sum_other_doc_count":0,"#.into(),
+                tail: String::new(),
                 keyed: false,
                 histogram: None,
                 buckets: Vec::new(),
@@ -3484,6 +3505,7 @@ fn reduce_terms(
         body: reduced::Body::Multi(reduced::Multi {
             class,
             head: format!(r#""doc_count_error_upper_bound":{error},"sum_other_doc_count":{other},"#),
+            tail: String::new(),
             keyed: false,
             histogram: None,
             buckets: shown,
@@ -3505,6 +3527,7 @@ fn metric_type(kind: &AggKind) -> &'static str {
         AggKind::Terms { .. }
         | AggKind::Histogram(_)
         | AggKind::DateHistogram(_)
+        | AggKind::AutoDateHistogram(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)
@@ -3741,6 +3764,7 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         AggKind::Terms { .. }
         | AggKind::Histogram(_)
         | AggKind::DateHistogram(_)
+        | AggKind::AutoDateHistogram(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)

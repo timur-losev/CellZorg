@@ -432,6 +432,7 @@ pub(super) fn reduce_filters(spec: &AggSpec, f: &FiltersSpec, aggs: &[&ShardAgg]
         body: Body::Multi(Multi {
             class: "InternalFilters",
             head: String::new(),
+            tail: String::new(),
             keyed: f.keyed && f.keyed_bucket,
             histogram: None,
             buckets,

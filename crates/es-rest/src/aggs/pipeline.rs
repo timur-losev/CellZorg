@@ -601,6 +601,7 @@ fn cardinality(kind: &AggKind) -> Cardinality {
         AggKind::Terms { .. }
         | AggKind::Histogram(_)
         | AggKind::DateHistogram(_)
+        | AggKind::AutoDateHistogram(_)
         | AggKind::GeoGrid(_)
         | AggKind::SignificantTerms(_)
         | AggKind::SignificantText(_)
@@ -647,6 +648,7 @@ fn builder_class(kind: &AggKind) -> &'static str {
         AggKind::Terms { .. } => "org.elasticsearch.search.aggregations.bucket.terms.TermsAggregationBuilder",
         AggKind::Histogram(_) => "org.elasticsearch.search.aggregations.bucket.histogram.HistogramAggregationBuilder",
         AggKind::DateHistogram(_) => "org.elasticsearch.search.aggregations.bucket.histogram.DateHistogramAggregationBuilder",
+        AggKind::AutoDateHistogram(_) => "org.elasticsearch.aggregations.bucket.histogram.AutoDateHistogramAggregationBuilder",
         AggKind::GeoGrid(_) => "org.elasticsearch.search.aggregations.bucket.geogrid.GeoGridAggregationBuilder",
         AggKind::Filter(_) => "org.elasticsearch.search.aggregations.bucket.filter.FilterAggregationBuilder",
         AggKind::Filters(_) => "org.elasticsearch.search.aggregations.bucket.filter.FiltersAggregationBuilder",
@@ -696,6 +698,8 @@ impl Context<'_> {
             Context::Inside(parent) => match &parent.kind {
                 AggKind::Histogram(h) => h.min_doc_count,
                 AggKind::DateHistogram(d) => d.min_doc_count,
+                // no min_doc_count: its buckets have no gaps
+                AggKind::AutoDateHistogram(_) => 0,
                 _ => {
                     errors.push(format!("{ty} aggregation [{name}] must have a histogram, date_histogram or auto_date_histogram as parent"));
                     return;

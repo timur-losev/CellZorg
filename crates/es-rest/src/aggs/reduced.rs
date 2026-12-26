@@ -145,6 +145,8 @@ pub(crate) struct Multi {
     pub class: &'static str,
     /// the rendered fields before `buckets`, each followed by a comma
     pub head: String,
+    /// the rendered fields after `buckets`, each preceded by a comma
+    pub tail: String,
     /// buckets rendered as an object keyed by their key as string
     pub keyed: bool,
     /// a HistogramFactory (histogram, date_histogram)
@@ -229,7 +231,9 @@ impl Reduced {
                     }
                     out.push('}');
                 }
-                out.push_str(if m.keyed { "}}" } else { "]}" });
+                out.push(if m.keyed { '}' } else { ']' });
+                out.push_str(&m.tail);
+                out.push('}');
             }
             // InternalSingleBucketAggregation.doXContentBody
             Body::Single(s) => {

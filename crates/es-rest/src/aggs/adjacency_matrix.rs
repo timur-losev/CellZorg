@@ -178,7 +178,7 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
         meta: None,
         name: spec.name.clone(),
         ty: NAME,
-        body: Body::Multi(Multi { class: "InternalAdjacencyMatrix", head: String::new(), keyed: false, histogram: None, buckets }),
+        body: Body::Multi(Multi { class: "InternalAdjacencyMatrix", head: String::new(), tail: String::new(), keyed: false, histogram: None, buckets }),
     })
 }
 

@@ -642,12 +642,12 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
             Source::GeoPoint => unreachable!("the registry refuses a geo_point terms source"),
         },
         SourceKind::Histogram { interval } => {
-            let built = histogram::build(&spec, source, types)?.expect("a histogram's factory");
+            let built = histogram::build(&spec, source, types, &[])?.expect("a histogram's factory");
             let reads = if mapped { Reads::Histogram(*interval) } else { Reads::Nothing };
             (reads, hist_format(built.format())?)
         }
         SourceKind::DateHistogram(d) => {
-            let built = histogram::build(&spec, source, types)?.expect("a date histogram's factory");
+            let built = histogram::build(&spec, source, types, &[])?.expect("a date histogram's factory");
             let rounding = built.rounding().expect("a date histogram's rounding");
             let reads = if mapped { Reads::Rounded(rounding) } else { Reads::Nothing };
             // RAW unless a format is given
@@ -1303,7 +1303,7 @@ pub(super) fn reduce(spec: &AggSpec, c: &CompositeSpec, aggs: &[&ShardAgg]) -> R
         meta: None,
         name: spec.name.clone(),
         ty: NAME,
-        body: reduced::Body::Multi(reduced::Multi { class: "InternalComposite", head, keyed: false, histogram: None, buckets: shown }),
+        body: reduced::Body::Multi(reduced::Multi { class: "InternalComposite", head, tail: String::new(), keyed: false, histogram: None, buckets: shown }),
     })
 }
 

@@ -498,6 +498,7 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
         body: reduced::Body::Multi(reduced::Multi {
             class: if g.tile { "InternalGeoTileGrid" } else { "InternalGeoHashGrid" },
             head: String::new(),
+            tail: String::new(),
             keyed: false,
             histogram: None,
             buckets: shown,

@@ -499,6 +499,7 @@ pub(super) fn reduce_ranges(
         body: Body::Multi(Multi {
             class,
             head: String::new(),
+            tail: String::new(),
             keyed,
             histogram: None,
             buckets,

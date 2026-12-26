@@ -311,7 +311,7 @@ pub(super) fn reduce(spec: &AggSpec, r: &IpRangeSpec, aggs: &[&ShardAgg]) -> Res
         meta: None,
         name: spec.name.clone(),
         ty: IP_RANGE,
-        body: Body::Multi(Multi { class: "InternalBinaryRange", head: String::new(), keyed: r.keyed, histogram: None, buckets }),
+        body: Body::Multi(Multi { class: "InternalBinaryRange", head: String::new(), tail: String::new(), keyed: r.keyed, histogram: None, buckets }),
     })
 }
 

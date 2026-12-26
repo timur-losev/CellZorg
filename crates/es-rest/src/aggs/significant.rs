@@ -1480,7 +1480,7 @@ pub(super) fn reduce(spec: &AggSpec, s: &SigSpec, aggs: &[&ShardAgg]) -> Result<
             name: spec.name.clone(),
             meta: None,
             ty: STRING_TERMS,
-            body: Body::Multi(Multi { class: "UnmappedSignificantTerms", head: String::new(), keyed: false, histogram: None, buckets: Vec::new() }),
+            body: Body::Multi(Multi { class: "UnmappedSignificantTerms", head: String::new(), tail: String::new(), keyed: false, histogram: None, buckets: Vec::new() }),
         });
     };
     let lead_keys = leader.keys.expect("mapped");
@@ -1576,6 +1576,7 @@ pub(super) fn reduce(spec: &AggSpec, s: &SigSpec, aggs: &[&ShardAgg]) -> Result<
         body: Body::Multi(Multi {
             class,
             head: format!(r#""doc_count":{subset_size},"bg_count":{superset_size},"#),
+            tail: String::new(),
             keyed: false,
             histogram: None,
             buckets,

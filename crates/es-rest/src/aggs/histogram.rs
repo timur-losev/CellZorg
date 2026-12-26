@@ -160,6 +160,9 @@ pub struct Built {
     rounding: Option<Rounding>,
     extended: Option<(Option<i64>, Option<i64>)>,
     hard: Option<(Option<i64>, Option<i64>)>,
+    /// an auto_date_histogram's: whether it collects a single parent
+    /// bucket's docs (auto_date_histogram::from_single)
+    single: bool,
 }
 
 impl Built {
@@ -171,6 +174,11 @@ impl Built {
     /// a date histogram's rounding
     pub(super) fn rounding(&self) -> Option<Rounding> {
         self.rounding
+    }
+
+    /// an auto_date_histogram's aggregator: FromSingle, else FromMany
+    pub(super) fn single(&self) -> bool {
+        self.single
     }
 }
 
@@ -579,7 +587,7 @@ fn parse_string_offset(text: &str) -> Result<i64, (&'static str, String)> {
 /// The factory build of a histogram (after its values source resolved):
 /// the key format, the rounding and bounds of a date histogram, and their
 /// checks. None for other aggregations.
-pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes) -> Result<Option<Built>, DslError> {
+pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes, ancestors: &[&AggKind]) -> Result<Option<Built>, DslError> {
     match &spec.kind {
         AggKind::Histogram(h) => {
             let format = numeric_format(spec, source, types, h.format.as_deref(), None)?;
@@ -596,7 +604,7 @@ pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes) -> Resul
                     )));
                 }
             }
-            Ok(Some(Built { format, rounding: None, extended: None, hard: None }))
+            Ok(Some(Built { format, rounding: None, extended: None, hard: None, single: true }))
         }
         AggKind::DateHistogram(d) => {
             let format = numeric_format(spec, source, types, d.format.as_deref(), Some(d.zone))?;
@@ -641,7 +649,15 @@ pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes) -> Resul
                     )));
                 }
             }
-            Ok(Some(Built { format, rounding: Some(rounding), extended, hard }))
+            Ok(Some(Built { format, rounding: Some(rounding), extended, hard, single: true }))
+        }
+        // AutoDateHistogramAggregationBuilder.innerBuild: after the values
+        // source config (and its format) resolved
+        AggKind::AutoDateHistogram(a) => {
+            let format = numeric_format(spec, source, types, a.format.as_deref(), Some(a.zone))?;
+            super::auto_date_histogram::check_buckets(a)?;
+            let single = super::auto_date_histogram::from_single(ancestors);
+            Ok(Some(Built { format, rounding: None, extended: None, hard: None, single }))
         }
         _ => Ok(None),
     }
@@ -1014,6 +1030,7 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Red
         body: reduced::Body::Multi(reduced::Multi {
             class,
             head: String::new(),
+            tail: String::new(),
             keyed,
             histogram: Some(reduced::Histogram { min_doc_count: min_doc_count as u64 }),
             buckets: shown,
