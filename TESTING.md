@@ -417,6 +417,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | sampler, diversified_sampler and significant_terms aggregations (564d813) | 2507 (96.6%): no regressions, 1 new pass (sampler and significant_terms under typed_keys in a multisearch) |
 | 2026-12-26 | significant_text aggregation (7dd2462) | 2507 (96.6%): no regressions, no new passes (its suites are outside the main count) |
 | 2026-12-26 | top_hits aggregation (4629a90) | 2507 (96.6%): no regressions, no new passes (its suites are outside the main count) |
+| 2026-12-26 | adjacency_matrix and rare_terms aggregations (0ef8b3d) | 2507 (96.6%): no regressions, no new passes (their suites are outside the main count) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
