@@ -322,6 +322,12 @@ pub enum Query {
     /// scoring its best disjunct's score plus `tie_breaker` times the sum
     /// of the others'. Build it with `Query::dis_max` (the rewrite).
     DisMax { disjuncts: Vec<Query>, tie_breaker: f32 },
+    /// CoveringQuery (Lucene's sandbox) over a minimum that is not a
+    /// constant (`covering.rs`): the documents at least max(1, minimum)
+    /// of the queries match, none without a minimum, scored by the sum of
+    /// the matching queries' scores. A constant minimum is the caller's
+    /// BooleanQuery (CoveringQuery.rewrite).
+    Covering { queries: Vec<Query>, minimum: crate::covering::MinimumMatch },
     /// AutomatonQuery (PrefixQuery, WildcardQuery, RegexpQuery, ...) under
     /// a constant-score rewrite: the docs of every term of the field the
     /// automaton accepts (a binary automaton reads the term's bytes, else
@@ -1186,7 +1192,7 @@ pub(crate) fn build_scorers(
             build_scorers(reader, parents, sim, boost, out)?;
         }
         Query::Boost { query, boost: b } => build_scorers(reader, query, sim, b * boost, out)?,
-        Query::DisMax { disjuncts, .. } => {
+        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => {
             for sub in disjuncts {
                 build_scorers(reader, sub, sim, boost, out)?;
             }
@@ -1496,8 +1502,9 @@ pub(crate) fn has_scorer(
             let boost = if function.0.keeps_boost() { 1.0 } else { boost };
             has_scorer(seg, query, scorers, boost, None)?
         }
-        // DisjunctionMaxWeight: the disjuncts' scorers, none without one
-        Query::DisMax { disjuncts, .. } => {
+        // DisjunctionMaxWeight (and CoveringWeight): the disjuncts'
+        // scorers, none without one
+        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => {
             let mut any = false;
             for sub in disjuncts {
                 if has_scorer(seg, sub, scorers, boost, None)? {
@@ -1644,6 +1651,13 @@ pub(crate) fn eval_leaf(
                 .into_iter()
                 .map(|(d, (max, others))| (d, (max as f64 + others * *tie_breaker as f64) as f32))
                 .collect())
+        }
+        Query::Covering { queries, minimum } => {
+            let mut per_query = Vec::with_capacity(queries.len());
+            for sub in queries {
+                per_query.push(eval_leaf(seg, sub, scorers, boost)?);
+            }
+            crate::covering::leaf_matches(seg, minimum, per_query)
         }
         Query::Rewrite(i) => Err(format!("query {i} was not rewritten before the search").into()),
         Query::ToParentBlockJoin { child, parents, score_mode } => {
@@ -2256,6 +2270,7 @@ fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result
         // ConstantScoreWeight over an approximation of every document
         Query::Predicate(_) => Some(seg.max_doc as u64),
         Query::DisMax { .. } => return Ok(Err("dis_max")),
+        Query::Covering { .. } => return Ok(Err("covering")),
         Query::Intervals { .. } => return Ok(Err("intervals")),
         Query::Span { .. } => return Ok(Err("span")),
         Query::Rewrite(_) | Query::Custom(_) => return Err(not_rewritten()),

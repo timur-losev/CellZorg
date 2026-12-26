@@ -133,6 +133,19 @@ fn rewrite_once(q: &Query, cx: &mut dyn Searcher) -> Result<Option<Query>, BoxEr
         Query::ConstantScore(inner) => constant_score_once(inner, cx)?,
         Query::Boost { query, boost } => boost_once(query, *boost, cx)?,
         Query::DisMax { disjuncts, tie_breaker } => dis_max_once(disjuncts, *tie_breaker, cx)?,
+        Query::Covering { queries, minimum } if minimum.0.constant().is_some() => crate::covering::rewrite_constant(queries, minimum),
+        // CoveringQuery.rewrite over a minimum that is not a constant: the
+        // queries rewritten
+        Query::Covering { queries, minimum } => {
+            let mut rewrites = Vec::with_capacity(queries.len());
+            for sub in queries {
+                rewrites.push(rewrite_once(sub, cx)?);
+            }
+            match rewrites.iter().any(Option::is_some) {
+                true => Some(Query::Covering { queries: with_rewrites(queries.iter(), rewrites), minimum: minimum.clone() }),
+                false => None,
+            }
+        }
         Query::ToParentBlockJoin { child, parents, score_mode } => rewrite_once(child, cx)?.map(|child| {
             Query::ToParentBlockJoin { child: Box::new(child), parents: parents.clone(), score_mode: *score_mode }
         }),
@@ -767,6 +780,9 @@ pub fn same(a: &Query, b: &Query) -> bool {
         }
         (Query::DisMax { disjuncts: d1, tie_breaker: t1 }, Query::DisMax { disjuncts: d2, tie_breaker: t2 }) => {
             t1 == t2 && same_multiset(d1, d2)
+        }
+        (Query::Covering { queries: q1, minimum: m1 }, Query::Covering { queries: q2, minimum: m2 }) => {
+            m1 == m2 && same_multiset(q1, q2)
         }
         (Query::TermSet { field: f1, terms: t1 }, Query::TermSet { field: f2, terms: t2 }) => {
             f1 == f2 && sorted_distinct(t1) == sorted_distinct(t2)

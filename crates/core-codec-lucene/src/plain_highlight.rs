@@ -305,6 +305,18 @@ impl Extractor<'_> {
                 let rewritten = c.0.rewrite(self.segment()?)?;
                 self.extract(&rewritten, boost, terms)?;
             }
+            // CoveringQuery.rewrite: a BooleanQuery over a constant
+            // minimum, else the query itself, unknown to the extractor:
+            // CustomWeightedSpanTermExtractor.extractUnknownQuery, its
+            // visited terms weighing 1
+            Query::Covering { queries, minimum } => match crate::covering::rewrite_constant(queries, minimum) {
+                Some(rewritten) => self.extract(&rewritten, boost, terms)?,
+                None => {
+                    let mut found = Vec::new();
+                    crate::term_collector::collect(query, &mut found);
+                    self.extract_weighted_terms(terms, found.iter().map(|(f, t)| (f.as_str(), t.as_slice())), 1.0);
+                }
+            },
             // not rewritten by a reader, unknown to the extractor:
             // extractUnknownQuery, whose visit finds no term
             Query::CombinedField { fields, terms: combined } => {

@@ -124,6 +124,13 @@ impl<'a> Flattener<'a> {
                     self.flatten(d, boost, out)?;
                 }
             }
+            // CoveringQuery.rewrite: a BooleanQuery over a constant
+            // minimum, flattened; else the query itself, discarded
+            Query::Covering { queries, minimum } => {
+                if let Some(rewritten) = crate::covering::rewrite_constant(queries, minimum) {
+                    self.flatten(&rewritten, boost, out)?;
+                }
+            }
             Query::Term { field, term } | Query::TermWithStates { field, term, .. } => {
                 out.add(wrap(term_query(field, term)));
             }

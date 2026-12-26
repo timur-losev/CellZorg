@@ -1787,7 +1787,7 @@ fn has_script_query(q: &Query) -> bool {
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => {
             has_script_query(inner)
         }
-        Query::DisMax { disjuncts, .. } => disjuncts.iter().any(has_script_query),
+        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => disjuncts.iter().any(has_script_query),
         _ => false,
     }
 }

@@ -60,6 +60,7 @@ pub(crate) mod query_string;
 pub(crate) mod reanalyzing;
 pub mod runtime_fields;
 pub(crate) mod script_query;
+pub(crate) mod terms_set;
 pub(crate) mod script_score;
 pub(crate) mod search_cancel;
 pub(crate) mod script_term_stats;

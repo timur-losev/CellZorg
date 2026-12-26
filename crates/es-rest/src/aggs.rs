@@ -2121,7 +2121,7 @@ fn nanos_to_millis(v: i64) -> Result<i64, DslError> {
 }
 
 /// A double, float or half_float doc value as the double it aggregates as.
-fn decode_floating(t: NumberType, v: i64) -> f64 {
+pub(crate) fn decode_floating(t: NumberType, v: i64) -> f64 {
     match t {
         NumberType::Double => sortable_long_to_double(v),
         NumberType::Float => sortable_int_to_float(v as i32) as f64,

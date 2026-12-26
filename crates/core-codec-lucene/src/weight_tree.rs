@@ -62,6 +62,7 @@ pub fn class_name(q: &Query) -> Option<&'static str> {
         Query::ToChildBlockJoin { .. } => "ToChildBlockJoinQuery",
         Query::Boost { .. } => "BoostQuery",
         Query::DisMax { .. } => "DisjunctionMaxQuery",
+        Query::Covering { .. } => "CoveringQuery",
         Query::SortedNumericRange { .. } => "SortedNumericDocValuesRangeQuery",
         Query::LongDistanceFeature { .. } => "LongDistanceFeatureQuery",
         Query::LatLonDistanceFeature { .. } => "LatLonPointDistanceFeatureQuery",
@@ -123,7 +124,9 @@ pub fn weight_children(q: &Query, boost: f32, scores: bool) -> Vec<WeightChild> 
             out
         }
         Query::ConstantScore(inner) => vec![child(inner, 1.0, false)],
-        Query::DisMax { disjuncts, .. } => disjuncts.iter().map(|d| child(d, boost, scores)).collect(),
+        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => {
+            disjuncts.iter().map(|d| child(d, boost, scores)).collect()
+        }
         // ToParentBlockJoinQuery without child scores weights
         // ConstantScoreQuery(childQuery), which asks for the child's
         // weight; with scores it weights the child itself

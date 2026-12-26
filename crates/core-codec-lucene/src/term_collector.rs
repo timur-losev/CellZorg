@@ -109,7 +109,7 @@ pub fn collect(q: &Query, out: &mut Vec<(String, Vec<u8>)>) {
             }
         }
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => collect(inner, out),
-        Query::DisMax { disjuncts, .. } => {
+        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => {
             for d in disjuncts {
                 collect(d, out);
             }

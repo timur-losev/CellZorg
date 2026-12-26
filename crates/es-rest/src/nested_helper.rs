@@ -204,7 +204,9 @@ fn query_fields(q: &Query, out: &mut Vec<String>) {
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => {
             query_fields(inner, out)
         }
-        Query::DisMax { disjuncts, .. } => disjuncts.iter().for_each(|d| query_fields(d, out)),
+        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => {
+            disjuncts.iter().for_each(|d| query_fields(d, out))
+        }
         Query::ToParentBlockJoin { child, .. } => query_fields(child, out),
         // ToChildBlockJoinQuery, KnnScoreDocQuery and the match-all and
         // match-none queries visit as leaves without a field; a query the
@@ -261,7 +263,7 @@ fn nested_levels(q: &Query, types: &FieldTypes, levels: &mut BTreeSet<Option<Str
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => {
             nested_levels(inner, types, levels)?
         }
-        Query::DisMax { disjuncts, .. } => {
+        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => {
             for d in disjuncts {
                 nested_levels(d, types, levels)?;
             }

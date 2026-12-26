@@ -306,7 +306,8 @@ impl Walker<'_> {
                     self.visit(query, v)?;
                 }
             }
-            Query::DisMax { disjuncts, .. } => {
+            // CoveringQuery.visit: the queries, as SHOULD clauses
+            Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => {
                 if v.sub_visitor(Occur::Should, false) {
                     for d in disjuncts {
                         self.visit(d, v)?;

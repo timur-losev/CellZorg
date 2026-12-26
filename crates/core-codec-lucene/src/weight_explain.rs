@@ -312,6 +312,16 @@ fn explain_in(
         }
         // BoostQuery: the wrapped query's weight, with the boost
         Query::Boost { query, boost: b } => explain_in(seg, query, scorers, b * boost, at, cx),
+        Query::Covering { queries, minimum } => {
+            let Some(min) = crate::covering::minimum_on(seg, minimum, doc)? else {
+                return Ok(crate::covering::explain(None, vec![]));
+            };
+            let mut subs = Vec::with_capacity(queries.len());
+            for sub in queries {
+                subs.push(explain_in(seg, sub, scorers, boost, at, cx)?);
+            }
+            Ok(crate::covering::explain(Some(min), subs))
+        }
         Query::DisMax { disjuncts, tie_breaker } => {
             let (mut matched, mut max, mut other_sum) = (false, 0f64, 0f64);
             let (mut on_match, mut on_no_match) = (Vec::new(), Vec::new());
@@ -735,6 +745,9 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
         Query::FieldExists { field: f } => format!("FieldExistsQuery [field={f}]"),
         Query::ConstantScore(inner) => format!("ConstantScore({})", query_string(inner, field, text)),
         Query::Boost { query, boost } => format!("({})^{}", query_string(query, field, text), java_float(*boost)),
+        Query::Covering { queries, minimum } => {
+            crate::covering::to_string(queries.iter().map(|q| query_string(q, field, text)).collect(), minimum)
+        }
         Query::DisMax { disjuncts, tie_breaker } => {
             let ds: Vec<String> = disjuncts.iter().map(|d| clause_string(d, field, text)).collect();
             let tie = if *tie_breaker != 0.0 { format!("~{}", java_float(*tie_breaker)) } else { String::new() };

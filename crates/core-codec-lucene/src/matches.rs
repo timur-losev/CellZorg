@@ -230,7 +230,9 @@ pub fn reads_field(q: &Query, field: &str) -> bool {
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => reads_field(inner, field),
         // the wrapped query, the one QueryVisitor visits
         Query::FunctionScore { query, .. } => reads_field(query, field),
-        Query::DisMax { disjuncts, .. } => disjuncts.iter().any(|c| reads_field(c, field)),
+        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => {
+            disjuncts.iter().any(|c| reads_field(c, field))
+        }
         Query::ToParentBlockJoin { child, parents, .. } => reads_field(child, field) || reads_field(parents, field),
         Query::ToChildBlockJoin { parent, parents } => reads_field(parent, field) || reads_field(parents, field),
         // a query defined outside Lucene may read anything
@@ -334,6 +336,20 @@ impl MatchContext<'_> {
                 Ok(from_sub_matches(subs))
             }
             Query::ConstantScore(inner) | Query::Boost { query: inner, .. } => self.matches(inner),
+            // CoveringWeight.matches: no matches unless the segment's
+            // document matches, then the matching queries'
+            Query::Covering { queries, .. } => {
+                if !self.cache.matches(self.reader, self.leaf, q, self.doc)? {
+                    return Ok(None);
+                }
+                let mut subs = Vec::new();
+                for d in queries {
+                    if let Some(m) = self.matches(d)? {
+                        subs.push(m);
+                    }
+                }
+                Ok(from_sub_matches(subs))
+            }
             Query::DisMax { disjuncts, .. } => {
                 let mut subs = Vec::new();
                 for d in disjuncts {

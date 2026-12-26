@@ -203,6 +203,18 @@ fn sort_context(number: bool) -> &'static painless::Context {
     }
 }
 
+/// TermsSetQueryScript.CONTEXT (the base whitelist alone): params with
+/// the lookup's variables and doc; a Number
+fn terms_set_context() -> &'static painless::Context {
+    static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| painless::Context {
+        return_type: Some(Ty::class("java.lang.Number")),
+        globals: vec![("params".into(), Ty::class("java.util.Map")), ("doc".into(), Ty::class("java.util.Map"))],
+        bindings: Vec::new(),
+        classes: Vec::new(),
+    })
+}
+
 /// The script contexts served: what a script returns and reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScriptContext {
@@ -216,6 +228,8 @@ pub(crate) enum ScriptContext {
     NumberSort,
     /// StringSortScript: a String, with _score
     StringSort,
+    /// TermsSetQueryScript: a Number (a terms_set query's minimum)
+    TermsSet,
     /// a runtime field's script (AbstractFieldScript): nothing returned,
     /// its values emitted
     Runtime(es_data::mapping::runtime::RuntimeType),
@@ -233,6 +247,7 @@ fn binding_name(context: ScriptContext, index: usize) -> &'static str {
         | ScriptContext::Filter
         | ScriptContext::NumberSort
         | ScriptContext::StringSort
+        | ScriptContext::TermsSet
         | ScriptContext::AggsMap => return ["field"][index],
         // runtime_scripts::context: emit (the date context's parse), then field
         ScriptContext::Runtime(RuntimeType::Date) => return ["emit", "parse", "field"][index],
@@ -353,6 +368,7 @@ pub(crate) fn painless_context(context: ScriptContext) -> &'static painless::Con
         ScriptContext::Filter => filter_context(),
         ScriptContext::NumberSort => sort_context(true),
         ScriptContext::StringSort => sort_context(false),
+        ScriptContext::TermsSet => terms_set_context(),
         ScriptContext::Runtime(ty) => crate::runtime_scripts::context(ty),
         ScriptContext::AggsMap => aggs_map_context(),
     }
@@ -587,6 +603,13 @@ impl ScoreScript {
 
     /// A leaf instance whose `_termStats` reads no terms (a query without
     /// terms: the script rescorer's match_all)
+    /// The script with one more param, put after the request's (the
+    /// params map a factory is given)
+    pub(crate) fn with_param(mut self, name: &str, value: Value) -> ScoreScript {
+        self.params.insert(name.to_string(), value);
+        self
+    }
+
     pub(crate) fn leaf<'a>(&'a self, seg: &'a SegmentHandle) -> LeafScript<'a> {
         self.leaf_with_terms(seg, Rc::new(TermLeaf::default()))
     }
@@ -666,6 +689,16 @@ impl LeafScript<'_> {
         self.leaf.doc.set(doc);
         let globals = [self.params.clone(), PValue::Double(score as f64), self.doc.clone()];
         self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)
+    }
+
+    /// A terms_set script's setDocument, then execute: its Number as
+    /// runAsLong reads it, None for a null (advanceExact finds no value);
+    /// a runtime failure is its script_exception
+    pub(crate) fn minimum_match(&self, doc: i32) -> Result<Option<i64>, BoxErr> {
+        self.leaf.doc.set(doc);
+        let globals = [self.params.clone(), self.doc.clone()];
+        let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
+        Ok(result.as_i64())
     }
 
     /// A filter script's setDocument, then execute: whether the document
