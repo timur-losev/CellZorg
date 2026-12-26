@@ -332,17 +332,20 @@ impl<'p> Interp<'p> {
             }
             E::Virtual { at, recv, name, args, null_safe, on_def } => {
                 let r = self.eval(recv, locals)?;
+                if r.is_null() && *null_safe {
+                    return Ok(Value::Null);
+                }
                 self.at = Some(*at);
+                // the arguments are pushed before the call throws on a
+                // null receiver: the error is located at the last debug
+                // line they wrote
+                let args = self.eval_all(args, locals)?;
                 if r.is_null() {
-                    if *null_safe {
-                        return Ok(Value::Null);
-                    }
                     if *on_def {
                         return Err(null_def(name));
                     }
                     return Err(npe(&format!("Object.{name}()"), "value"));
                 }
-                let args = self.eval_all(args, locals)?;
                 self.invoke(&r, name, &args)
             }
             E::Binding { at, index, args } => {

@@ -42,6 +42,64 @@ pub struct Script {
     /// the compiler options of an inline script, in insertion order
     /// (None for a stored script)
     pub(crate) options: Option<Vec<(String, String)>>,
+    /// a stored script's source as the cluster state held it when the
+    /// request was parsed (None: no script of that id), read where
+    /// ScriptService.compile reads the cluster state
+    pub(crate) stored: Option<std::sync::Arc<es_index::stored_scripts::StoredScriptSource>>,
+}
+
+thread_local! {
+    /// The stored scripts the request this thread handles reads
+    static STORED_SCRIPTS: std::cell::RefCell<Option<std::sync::Arc<es_index::indices::IndicesService>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Makes the node's stored scripts the ones this thread's script
+/// parsers resolve while it lives.
+pub(crate) struct StoredScriptsScope(Option<std::sync::Arc<es_index::indices::IndicesService>>);
+
+impl StoredScriptsScope {
+    pub(crate) fn enter(indices: Option<std::sync::Arc<es_index::indices::IndicesService>>) -> Self {
+        StoredScriptsScope(STORED_SCRIPTS.with(|s| s.replace(indices)))
+    }
+}
+
+impl Drop for StoredScriptsScope {
+    fn drop(&mut self) {
+        STORED_SCRIPTS.with(|s| *s.borrow_mut() = self.0.take());
+    }
+}
+
+/// The source stored under `id`, if this thread's request has a node
+fn lookup_stored(id: &str) -> Option<std::sync::Arc<es_index::stored_scripts::StoredScriptSource>> {
+    STORED_SCRIPTS.with(|s| s.borrow().as_ref().and_then(|i| i.stored_script(id)).map(std::sync::Arc::new))
+}
+
+/// What ScriptService.compile compiles: the language and source of an
+/// inline script, or those of the stored script its id names
+/// (getScriptFromClusterState: a ResourceNotFoundException without one)
+pub(crate) struct Compilable<'a> {
+    pub(crate) lang: &'a str,
+    pub(crate) source: &'a str,
+}
+
+impl Script {
+    pub(crate) fn compilable(&self) -> Result<Compilable<'_>, EsException> {
+        match self.script_type {
+            ScriptType::Inline => Ok(Compilable {
+                lang: self.lang.as_deref().unwrap_or(DEFAULT_SCRIPT_LANG),
+                source: &self.id_or_code,
+            }),
+            ScriptType::Stored => match &self.stored {
+                Some(s) => Ok(Compilable { lang: &s.lang, source: &s.source }),
+                None => Err(EsException::new(
+                    "resource_not_found_exception",
+                    format!("unable to find script [{}] in cluster state", self.id_or_code),
+                    404,
+                )),
+            },
+        }
+    }
 }
 
 impl Script {
@@ -109,6 +167,7 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
             id_or_code: c.text()?,
             params: serde_json::Map::new(),
             options: Some(Vec::new()),
+            stored: None,
         });
     }
     const P: &str = "script";
@@ -211,7 +270,7 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
                 options.retain(|(k, _)| k != CONTENT_TYPE_OPTION);
                 return Err(EsException::illegal_argument(format!("illegal compiler options [{}] specified", hash_map_string(&options))));
             }
-            Ok(Script { script_type, lang: Some(lang), id_or_code, params, options: Some(options) })
+            Ok(Script { script_type, lang: Some(lang), id_or_code, params, options: Some(options), stored: None })
         }
         ScriptType::Stored => {
             if lang.is_some() {
@@ -223,7 +282,8 @@ pub(crate) fn parse_script(c: &mut Cursor) -> Result<Script, EsException> {
             if !options.is_empty() {
                 return Err(EsException::illegal_argument("field [options] cannot be specified using a stored script"));
             }
-            Ok(Script { script_type, lang: None, id_or_code, params, options: None })
+            let stored = lookup_stored(&id_or_code);
+            Ok(Script { script_type, lang: None, id_or_code, params, options: None, stored })
         }
     }
 }
@@ -241,6 +301,7 @@ pub(crate) fn parse_script_object(v: &es_data::json::Node) -> Result<Script, EsE
                 id_or_code: code.clone(),
                 params: serde_json::Map::new(),
                 options: Some(Vec::new()),
+                stored: None,
             })
         }
         JVal::Obj(entries) => entries,
@@ -310,7 +371,8 @@ pub(crate) fn parse_script_object(v: &es_data::json::Node) -> Result<Script, EsE
             if lang.is_some() {
                 return Err(EsException::illegal_argument("[lang] cannot be specified for stored scripts"));
             }
-            Ok(Script { script_type: ScriptType::Stored, lang: None, id_or_code: script, params, options: None })
+            let stored = lookup_stored(&script);
+            Ok(Script { script_type: ScriptType::Stored, lang: None, id_or_code: script, params, options: None, stored })
         }
         ScriptType::Inline => Ok(Script {
             script_type: ScriptType::Inline,
@@ -318,6 +380,7 @@ pub(crate) fn parse_script_object(v: &es_data::json::Node) -> Result<Script, EsE
             id_or_code: script,
             params,
             options: Some(options.ok_or_else(null_pointer)?),
+            stored: None,
         }),
     }
 }

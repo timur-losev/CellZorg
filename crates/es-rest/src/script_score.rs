@@ -265,6 +265,16 @@ fn build(query: Query, script: &crate::script::Script, min_score: Option<f32>, m
     Ok(Query::FunctionScore { query: Box::new(query), function: ScoreFunctionRef(Arc::new(function)) })
 }
 
+/// The Painless context a script of `context` compiles in
+pub(crate) fn painless_context(context: ScriptContext) -> &'static painless::Context {
+    match context {
+        ScriptContext::Score => score_context(),
+        ScriptContext::Field => field_context(),
+        ScriptContext::Runtime(ty) => crate::runtime_scripts::context(ty),
+        ScriptContext::AggsMap => aggs_map_context(),
+    }
+}
+
 /// The map context of a scripted_metric aggregation
 /// (ScriptedMetricAggContexts.MapScript.CONTEXT, a DocBasedScript): its
 /// params, state, _score and doc, the field API, nothing returned
@@ -310,21 +320,16 @@ pub(crate) fn compile_for(
     map: &crate::dsl::FieldMap,
     failed: impl FnOnce(EsException) -> DslError,
 ) -> Result<ScoreScript, DslError> {
-    use crate::script::ScriptType;
-    if script.script_type == ScriptType::Stored {
-        return Err(unsupported(format!("[{owner}] a stored script is not supported yet")));
-    }
-    let lang = script.lang.as_deref().unwrap_or(crate::script::DEFAULT_SCRIPT_LANG);
+    // a stored script that is not there is thrown where a compile error is
+    let compilable = match script.compilable() {
+        Ok(c) => c,
+        Err(e) => return Err(failed(e)),
+    };
+    let lang = compilable.lang;
     if lang != "painless" {
         return Err(unsupported(format!("[{owner}] scripts in the [{lang}] language are not supported yet")));
     }
-    let painless_context = match context {
-        ScriptContext::Score => score_context(),
-        ScriptContext::Field => field_context(),
-        ScriptContext::Runtime(ty) => crate::runtime_scripts::context(ty),
-        ScriptContext::AggsMap => aggs_map_context(),
-    };
-    let compiled = match painless::compile(&script.id_or_code, painless_context) {
+    let compiled = match painless::compile(compilable.source, painless_context(context)) {
         Ok(c) => c,
         Err(e) => return Err(failed(script_exception(e))),
     };

@@ -257,6 +257,9 @@ mod tests {
             (offset, kind.as_str(), reason.as_str()),
             (15, "null_pointer_exception", "cannot access method/field [length] from a null def reference")
         );
+        // the arguments' last debug line, as Elasticsearch reports it
+        let (offset, _, _) = runtime_error("def x = null; x.add(params.v.size())", vec![("v", Value::list(vec![]))]);
+        assert_eq!(offset, 28);
         let (_, _, reason) = runtime_error("def x = null; x.foo = 1", vec![]);
         assert_eq!(reason, "cannot access method/field [foo] from a null def reference");
         let e = run("int i = 0; while (true) { i++ }", vec![]).unwrap_err();

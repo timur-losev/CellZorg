@@ -646,6 +646,11 @@ impl painless::Bindings for CtxMap {
 
 /// The write script contexts' Painless context: `params` and `ctx`, the
 /// script class's metadata() and field(String), no return value
+/// The context the update, update_by_query and reindex scripts compile in
+pub(crate) fn painless_context() -> &'static painless::Context {
+    context()
+}
+
 fn context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
@@ -679,16 +684,13 @@ impl Applier {
     /// scriptService.compile(script, CONTEXT), on the first document the
     /// script applies to
     pub(crate) fn compile(flavor: Flavor, script: &crate::script::Script) -> Result<Applier, EsException> {
-        use crate::script::ScriptType;
         let api = flavor.api();
-        if script.script_type == ScriptType::Stored {
-            return Err(EsException::not_supported(format!("a stored script on [{api}] is not supported yet")));
-        }
-        let lang = script.lang.as_deref().unwrap_or(crate::script::DEFAULT_SCRIPT_LANG);
+        let compilable = script.compilable()?;
+        let lang = compilable.lang;
         if lang != "painless" {
             return Err(EsException::not_supported(format!("scripts in the [{lang}] language on [{api}] are not supported yet")));
         }
-        let compiled = painless::compile(&script.id_or_code, context()).map_err(crate::script_score::script_exception)?;
+        let compiled = painless::compile(compilable.source, context()).map_err(crate::script_score::script_exception)?;
         let params = crate::script_score::to_painless(&serde_json::Value::Object(script.params.clone()));
         Ok(Applier { flavor, script: compiled, params })
     }
@@ -1078,6 +1080,7 @@ mod tests {
             id_or_code: source.to_string(),
             params: serde_json::Map::new(),
             options: Some(Vec::new()),
+            stored: None,
         };
         Applier::compile(flavor, &script).map_err(|e| e.reason).expect("compiles")
     }

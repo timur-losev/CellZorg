@@ -119,6 +119,23 @@ mod single_bucket;
 pub mod top_hits;
 mod matrix_stats;
 mod scripted_metric;
+
+/// The Painless context of a scripted_metric's init, combine or reduce
+/// script (`aggs_init`, `aggs_combine`, `aggs_reduce`)
+pub(crate) fn scripted_metric_context(name: &str) -> &'static painless::Context {
+    scripted_metric::context(name)
+}
+
+/// The Painless context of the bucket_script (`bucket_aggregation`),
+/// bucket_selector (`aggregation_selector`) and moving_fn
+/// (`moving-function`) scripts
+pub(crate) fn pipeline_script_context(name: &str) -> &'static painless::Context {
+    match name {
+        "aggregation_selector" => bucket_script::context(true),
+        "moving-function" => moving_fn::context(),
+        _ => bucket_script::context(false),
+    }
+}
 mod value_type;
 mod weighted_avg;
 

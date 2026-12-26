@@ -182,7 +182,7 @@ pub(super) fn parse_bucket_selector(name: &str, b: &Map<String, Value>) -> Resul
 }
 
 /// A script context's Painless context: `params`, and what it returns
-fn context(selector: bool) -> &'static painless::Context {
+pub(super) fn context(selector: bool) -> &'static painless::Context {
     use std::sync::OnceLock;
     static NUMBER: OnceLock<painless::Context> = OnceLock::new();
     static BOOLEAN: OnceLock<painless::Context> = OnceLock::new();
@@ -214,15 +214,12 @@ impl painless::Bindings for NoBindings {
 
 /// scriptService.compile(script, context): what is not served is refused
 pub(super) fn compile_in(ty: &str, script: &Script, ctx: &painless::Context) -> Result<painless::Script, DslError> {
-    use crate::script::ScriptType;
-    if script.script_type == ScriptType::Stored {
-        return Err(unsupported(format!("[{ty}] a stored script is not supported yet")));
-    }
-    let lang = script.lang.as_deref().unwrap_or(crate::script::DEFAULT_SCRIPT_LANG);
+    let compilable = script.compilable().map_err(|e| DslError { exception: Some(Box::new(e)), ..parsing("") })?;
+    let lang = compilable.lang;
     if lang != "painless" {
         return Err(unsupported(format!("[{ty}] scripts in the [{lang}] language are not supported yet")));
     }
-    painless::compile(&script.id_or_code, ctx).map_err(script_error)
+    painless::compile(compilable.source, ctx).map_err(script_error)
 }
 
 pub(super) fn script_error(e: painless::ScriptException) -> DslError {

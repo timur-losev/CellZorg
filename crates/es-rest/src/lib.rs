@@ -148,6 +148,8 @@ mod rest_api_routes;
 pub mod retriever;
 pub mod root;
 pub mod script;
+pub mod stored_scripts;
+pub mod script_info;
 pub mod router;
 pub mod scroll;
 pub mod slice;

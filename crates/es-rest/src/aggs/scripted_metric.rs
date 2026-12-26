@@ -157,6 +157,15 @@ fn reduce_context() -> &'static painless::Context {
     })
 }
 
+/// The context of the `aggs_init`, `aggs_combine` or `aggs_reduce` script
+pub(super) fn context(name: &str) -> &'static painless::Context {
+    match name {
+        "aggs_init" => init_context(),
+        "aggs_combine" => combine_context(),
+        _ => reduce_context(),
+    }
+}
+
 /// validateScript: with search.aggs.only_allowed_metric_scripts, an
 /// inline script's source must be in the inline allow list, a stored
 /// script's id in the stored one

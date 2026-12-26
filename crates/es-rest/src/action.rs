@@ -730,6 +730,27 @@ impl Node {
                 bind(r, &[("id", id)]);
                 ("ingest.delete_pipeline", Box::new(|r| crate::ingest::delete_pipeline(self, r)))
             }
+            // RestPutStoredScriptAction, RestGetStoredScriptAction,
+            // RestDeleteStoredScriptAction
+            ("PUT" | "POST", ["_scripts", id]) if route.api == "put_script" => {
+                bind(r, &[("id", id)]);
+                ("put_script", Box::new(|r| crate::stored_scripts::put_script(self, r)))
+            }
+            ("PUT" | "POST", ["_scripts", id, context]) if route.api == "put_script" => {
+                bind(r, &[("id", id), ("context", context)]);
+                ("put_script", Box::new(|r| crate::stored_scripts::put_script(self, r)))
+            }
+            // RestGetScriptContextAction, RestGetScriptLanguageAction
+            ("GET", ["_script_context"]) => ("get_script_context", Box::new(crate::script_info::get_script_context)),
+            ("GET", ["_script_language"]) => ("get_script_languages", Box::new(crate::script_info::get_script_languages)),
+            ("GET", ["_scripts", id]) if route.api == "get_script" => {
+                bind(r, &[("id", id)]);
+                ("get_script", Box::new(|r| crate::stored_scripts::get_script(self, r)))
+            }
+            ("DELETE", ["_scripts", id]) if route.api == "delete_script" => {
+                bind(r, &[("id", id)]);
+                ("delete_script", Box::new(|r| crate::stored_scripts::delete_script(self, r)))
+            }
             // RestPutComponentTemplateAction, RestGetComponentTemplateAction,
             // RestDeleteComponentTemplateAction
             ("PUT" | "POST", ["_component_template", name]) if route.api == "cluster.put_component_template" => {
@@ -1612,6 +1633,8 @@ impl Node {
             return Err(EsException::not_supported("REST API compatibility with version 8 for [cluster.reroute] is not supported yet"));
         }
         let _version = crate::media_type::RestApiVersionScope::enter(r.media.rest_api_version);
+        // the stored scripts the request's scripts name, read as it is parsed
+        let _scripts = crate::script::StoredScriptsScope::enter(self.indices.clone());
         // RestController.dispatchRequest: the body is reserved on the
         // in-flight requests breaker until the response is sent
         // (ResourceHandlingHttpChannel); a handler that cannot trip the

@@ -95,6 +95,7 @@ impl RuntimeFieldType {
                     id_or_code: s.source.clone(),
                     params: s.params.clone(),
                     options: Some(Vec::new()),
+                    stored: None,
                 })
             }
         };

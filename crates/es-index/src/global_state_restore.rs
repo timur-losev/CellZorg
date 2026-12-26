@@ -12,18 +12,20 @@
 //     ComposableIndexTemplateMetadata.java (fromXContent)
 //   common/settings/AbstractScopedSettings.java (validateUpdate)
 //   ingest/IngestMetadata.java (fromXContent, context)
+//   script/ScriptMetadata.java (fromXContent, context)
 //
 // Restoring the global state of a snapshot: its persistent settings
 // replace the cluster's, its legacy templates are put over the cluster's
 // (templates it does not hold are kept), and its restorable customs (the
-// component and composable index templates and the ingest pipelines here)
+// component and composable index templates, the ingest pipelines and the
+// stored scripts here)
 // replace the cluster's
 // restorable customs, which go even when the snapshot holds none. Data
 // streams are not restored this way, and the snapshot's reserved state is
 // not restored at all.
 //
-// A snapshot holding a restorable custom this node does not model (stored
-// scripts, the x-pack customs), or a persistent setting
+// A snapshot holding a restorable custom this node does not model (the
+// x-pack customs), or a persistent setting
 // outside the modelled set, is refused (feature_not_supported) before
 // anything is restored, as is a cluster holding such a custom of its own
 // (the restore would remove it).
@@ -36,6 +38,7 @@ use crate::index_templates::ComposableIndexTemplate;
 use crate::ingest::{pipelines_of, PipelineConfiguration, INGEST_CUSTOM};
 use crate::indices::IndicesService;
 use crate::legacy_templates::IndexTemplateMetadata;
+use crate::stored_scripts::{scripts_of, StoredScriptSource, STORED_SCRIPTS_CUSTOM};
 use es_codec::index_metadata::SettingValue;
 use crate::templates::{load_template_order, ComponentTemplate, COMPONENT_TEMPLATE_CUSTOM, INDEX_TEMPLATE_CUSTOM};
 
@@ -45,7 +48,7 @@ const METADATA_FIELDS: [&str; 5] = ["version", "cluster_uuid", "cluster_uuid_com
 /// are restored with their indices)
 const DATA_STREAM_CUSTOM: &str = "data_stream";
 /// The restorable customs this node models
-const RESTORABLE_CUSTOMS: [&str; 3] = [COMPONENT_TEMPLATE_CUSTOM, INDEX_TEMPLATE_CUSTOM, INGEST_CUSTOM];
+const RESTORABLE_CUSTOMS: [&str; 4] = [COMPONENT_TEMPLATE_CUSTOM, INDEX_TEMPLATE_CUSTOM, INGEST_CUSTOM, STORED_SCRIPTS_CUSTOM];
 /// Project customs of the cluster that are not restorable (not in the
 /// SNAPSHOT context, or DataStreamMetadata)
 const PROJECT_CUSTOMS_KEPT: [&str; 3] = ["index-graveyard", "repositories", DATA_STREAM_CUSTOM];
@@ -68,6 +71,8 @@ pub struct GlobalStateToRestore {
     pub customs: Vec<(String, Vec<(String, SmileValue)>)>,
     /// the snapshot's IngestMetadata, when it holds one
     pub ingest: Option<Vec<PipelineConfiguration>>,
+    /// the snapshot's ScriptMetadata, when it holds one
+    pub stored_scripts: Option<Vec<(String, StoredScriptSource)>>,
 }
 
 /// Settings.toXContent of the persistent settings, read back flat
@@ -143,6 +148,7 @@ pub fn global_state_from_snapshot(doc: &SmileValue) -> Result<GlobalStateToResto
                 out.customs.push((k.clone(), entries));
             }
             INGEST_CUSTOM => out.ingest = Some(pipelines_of(v)),
+            STORED_SCRIPTS_CUSTOM => out.stored_scripts = Some(scripts_of(v)),
             other => return Err(unsupported_custom(other)),
         }
     }
@@ -216,6 +222,10 @@ impl IndicesService {
             Some(pipelines) => gateway.set_ingest_pipelines(pipelines.clone())?,
             None => gateway.remove_ingest_custom()?,
         }
+        match &state.stored_scripts {
+            Some(scripts) => gateway.set_stored_scripts(scripts.clone())?,
+            None => gateway.remove_stored_scripts_custom()?,
+        }
         for custom in [COMPONENT_TEMPLATE_CUSTOM, INDEX_TEMPLATE_CUSTOM] {
             match state.customs.iter().find(|(k, _)| k == custom) {
                 Some((_, entries)) => {
@@ -267,8 +277,12 @@ mod tests {
 
     #[test]
     fn unknown_customs_and_settings_are_refused() {
-        let doc = tree(r#"{"meta-data":{"stored_scripts":{"stored_scripts":{}}}}"#);
+        let doc = tree(r#"{"meta-data":{"some_xpack_custom":{"x":{}}}}"#);
         assert_eq!(global_state_from_snapshot(&doc).unwrap_err().error_type, "feature_not_supported");
+        let doc = tree(r#"{"meta-data":{"stored_scripts":{"s":{"lang":"painless","source":"1"},"empty":{"lang":"painless"}}}}"#);
+        let scripts = global_state_from_snapshot(&doc).unwrap().stored_scripts.unwrap();
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0].1.source, "1");
         let doc = tree(r#"{"meta-data":{"ingest":{"pipeline":[{"id":"p","config":{"processors":[]}}]}}}"#);
         assert_eq!(global_state_from_snapshot(&doc).unwrap().ingest.unwrap()[0].id, "p");
         let doc = tree(r#"{"meta-data":{"settings":{"some.unknown.setting":"x"}}}"#);

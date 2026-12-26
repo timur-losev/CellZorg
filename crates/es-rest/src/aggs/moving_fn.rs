@@ -59,7 +59,7 @@ fn ty(name: &str) -> Ty {
 }
 
 /// MovingFunctionScript.CONTEXT with the moving function whitelist
-fn context() -> &'static painless::Context {
+pub(super) fn context() -> &'static painless::Context {
     use std::sync::OnceLock;
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
