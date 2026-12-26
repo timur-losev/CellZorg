@@ -6,7 +6,10 @@
 //   index/mapper/AbstractScriptFieldType.java (valueFetcher: the doc
 //     values of the script, docValueFormat)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
-//     (valueFetcher: SourceValueFetcher.toString)
+//     (valueFetcher: SourceValueFetcher.toString; fielddataBuilder: the
+//     synthetic source fallback copies a script reads)
+//   index/mapper/{TextFieldMapper,KeywordFieldMapper}.java (fielddataBuilder
+//     under synthetic source: stored values, the keyword delegate)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
 //     (valueFetcher: adjustSourceValue, null_value)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/TokenCountFieldMapper.java
@@ -716,7 +719,8 @@ impl ScriptSource {
 
 /// The source fallback of a field without doc values whose type reads
 /// its values from the source in scripts (the numbers, scaled_float,
-/// boolean, keyword and dates served here); None for any other.
+/// boolean, keyword, text, match_only_text and dates served here); None
+/// for any other.
 pub(crate) fn script_source(fm: &FieldMapping, mapping: &Mapping) -> Option<ScriptSource> {
     if let LeafKind::Date { formatter, resolution, .. } = &fm.kind {
         // DateFieldType.sourceValueFetcher: each value parsed (a number
@@ -734,11 +738,75 @@ pub(crate) fn script_source(fm: &FieldMapping, mapping: &Mapping) -> Option<Scri
         | LeafKind::ScaledFloat(_)
         | LeafKind::Boolean { .. }
         | LeafKind::Keyword { .. }
+        | LeafKind::Text { .. }
+        | LeafKind::MatchOnlyText
         | LeafKind::GeoPoint { .. } => {
             value_fetcher(fm, mapping, &fm.full_path, None).ok().map(|f| ScriptSource(std::sync::Arc::new(f)))
         }
         _ => None,
     }
+}
+
+/// What a script's field API reads of a field without doc values in an
+/// index with synthetic source, where no _source is stored
+/// (fielddataBuilder for FielddataOperation.SCRIPT)
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum SyntheticRead {
+    /// StoredFieldSortedBinaryIndexFieldData: a stored field's values,
+    /// sorted, duplicates kept; `keyword` when a keyword field's factory
+    /// (KeywordDocValuesField) serves them
+    Stored { field: String, keyword: bool },
+    /// a text field's synthetic source delegate's doc values
+    /// (KeywordFieldType.fieldDataFromDocValues)
+    DocValues(String),
+    /// BytesBinaryIndexFieldData over a match_only_text field's fallback
+    /// copies
+    Binary(String),
+    /// StoredFieldSortedBinaryIndexFieldData over a match_only_text field's
+    /// fallback copies (stored UTF-8 bytes)
+    Fallback(String),
+    /// the field type's refusal: (exception type, reason)
+    Refused(&'static str, String),
+}
+
+/// The SyntheticRead of a keyword, text or match_only_text field without
+/// doc values in an index with synthetic source; None for any other.
+pub(crate) fn synthetic_read(fm: &FieldMapping, mapping: &Mapping) -> Option<SyntheticRead> {
+    if mapping.source.mode != es_data::mapping::SourceMode::Synthetic || fm.doc_values {
+        return None;
+    }
+    let name = &fm.full_path;
+    Some(match &fm.kind {
+        // KeywordFieldType.fielddataBuilder
+        LeafKind::Keyword { .. } if fm.store => SyntheticRead::Stored { field: name.clone(), keyword: true },
+        LeafKind::Keyword { .. } => SyntheticRead::Refused(
+            "illegal_state_exception",
+            format!("keyword field [{name}] is only supported in synthetic _source index if it creates doc values or stored fields"),
+        ),
+        // TextFieldType.fielddataBuilder: the stored values, else the
+        // synthetic source delegate's field data
+        LeafKind::Text { .. } if fm.store => SyntheticRead::Stored { field: name.clone(), keyword: false },
+        LeafKind::Text { .. } => match es_data::synthetic::text_delegate(fm) {
+            Some(kwd) if kwd.doc_values => SyntheticRead::DocValues(kwd.full_path.clone()),
+            Some(kwd) => SyntheticRead::Stored { field: kwd.full_path.clone(), keyword: true },
+            None => SyntheticRead::Refused(
+                "illegal_argument_exception",
+                format!(
+                    "fetching values from a text field [{name}] is not supported because synthetic _source is enabled and we don't have a way to load the fields"
+                ),
+            ),
+        },
+        // MatchOnlyTextFieldType.fielddataBuilder: the fallback copies, in
+        // binary doc values in the newer indices
+        LeafKind::MatchOnlyText => {
+            let field = format!("{name}{}", es_data::synthetic::FALLBACK_SUFFIX);
+            match fm.echo.ignored_binary {
+                true => SyntheticRead::Binary(field),
+                false => SyntheticRead::Fallback(field),
+            }
+        }
+        _ => return None,
+    })
 }
 
 /// MappedFieldType.valueFetcher(context, format) of a mapped field.

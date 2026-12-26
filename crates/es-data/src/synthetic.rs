@@ -454,7 +454,7 @@ fn text_doc_values_layers(f: &FieldMapping, full: &str) -> Vec<Layer> {
 /// MultiValuedSortableBinaryDocValues.from: a SeparateCount value is the
 /// raw bytes when the document has one value, else each value prefixed
 /// with its vInt length.
-fn separate_count_values(raw: &[u8], count: i64) -> Result<Vec<&[u8]>, SynthError> {
+pub fn separate_count_values(raw: &[u8], count: i64) -> Result<Vec<&[u8]>, SynthError> {
     if count == 1 {
         return Ok(vec![raw]);
     }

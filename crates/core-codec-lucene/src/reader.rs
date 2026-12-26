@@ -281,6 +281,34 @@ impl SegmentHandle {
         })
     }
 
+    /// The same segment without the terms and postings read so far: a
+    /// handle the caller may read through `&mut self` methods while the
+    /// one it was made from is borrowed (the caches are a reading aid,
+    /// not state)
+    pub fn fresh(&self) -> SegmentHandle {
+        SegmentHandle {
+            dir: self.dir.clone(),
+            seg_name: self.seg_name.clone(),
+            seg_id: self.seg_id,
+            max_doc: self.max_doc,
+            is_compound: self.is_compound,
+            has_blocks: self.has_blocks,
+            index_sort: self.index_sort.clone(),
+            del_gen: self.del_gen,
+            fields: self.fields.clone(),
+            field_cache: BTreeMap::new(),
+            doc_file_cache: BTreeMap::new(),
+            derived_postings: BTreeMap::new(),
+            pos_file_cache: BTreeMap::new(),
+            pay_file_cache: BTreeMap::new(),
+            postings_resolver: self.postings_resolver,
+            knn_resolver: self.knn_resolver,
+            centroid_resolver: self.centroid_resolver,
+            graph_resolver: self.graph_resolver,
+            dv_resolver: self.dv_resolver,
+        }
+    }
+
     pub fn field(&self, name: &str) -> Option<&FieldInfo> {
         self.fields.iter().find(|f| f.name == name)
     }

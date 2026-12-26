@@ -48,6 +48,13 @@
 //     runtime field chain's cycle and depth checks)
 //   index/mapper/{Long,Double,Date,Keyword,Boolean,Ip,GeoPoint}ScriptFieldType.java
 //     and IpFieldMapper.java (fielddataBuilder: the frames of their errors)
+//   index/mapper/{TextFieldMapper,KeywordFieldMapper}.java (fielddataBuilder:
+//     a text field's field data, the field API's reads without doc values)
+//   index/fielddata/{SourceValueFetcherSortedBinaryIndexFieldData,
+//     StoredFieldSortedBinaryIndexFieldData,SortableBinaryDocValues}.java
+//     (the values' order: a TreeSet, a sorted list)
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
+//     (fielddataBuilder: the search refusal, the synthetic fallback copies)
 //
 // The script_score query: the wrapped query's matches scored by a
 // Painless score script, whose double result (as a float) must be a
@@ -360,9 +367,10 @@ pub(crate) fn compile_for(
                 kind: f.kind.clone(),
                 type_name: f.type_name,
                 vector: f.dense_vector.clone(),
-                text_fielddata: f.text_fielddata.is_some(),
+                text_fielddata: f.text_fielddata,
                 doc_values: f.doc_values,
                 source: f.script_source.clone(),
+                synthetic: f.script_synthetic.clone(),
                 source_stored: map.source_stored,
             };
             (path.clone(), doc)
@@ -376,9 +384,10 @@ pub(crate) fn compile_for(
             kind: FieldKind::Number(NumberType::Long),
             type_name: name,
             vector: None,
-            text_fielddata: false,
+            text_fielddata: None,
             doc_values: name == "_version" || !map.seq_no_disabled,
             source: None,
+            synthetic: None,
             source_stored: map.source_stored,
         });
     }
@@ -690,12 +699,41 @@ struct FieldDoc {
     kind: FieldKind,
     type_name: &'static str,
     vector: Option<DenseVectorInfo>,
-    text_fielddata: bool,
+    /// a text field with `fielddata: true`: its frequency filter
+    text_fielddata: Option<es_index::fielddata::FrequencyFilter>,
     doc_values: bool,
     /// a field without doc values: its source values for the field API
     source: Option<crate::fetch_fields::ScriptSource>,
+    /// a field without doc values in an index with synthetic source: what
+    /// the field API reads instead of the source
+    synthetic: Option<crate::fetch_fields::SyntheticRead>,
     /// the index stores its _source (not synthetic, not disabled)
     source_stored: bool,
+}
+
+/// The key of a field API column read from the source (or what keeps
+/// the values under synthetic source), apart from doc[field]'s
+const SCRIPT_COLUMN: &str = "\u{0}script";
+
+/// The frames below a field type's fielddataBuilder refusal of a search
+/// operation (doc[field]): the field data service's load, reached
+/// through the doc lookup
+fn search_fielddata_frames(builder: String) -> Vec<String> {
+    let mut frames = vec![builder];
+    frames.extend(
+        [
+            "index.fielddata.IndexFieldDataService.getForField(IndexFieldDataService.java:92)",
+            "index.IndexService.loadFielddata(IndexService.java:1474)",
+            "index.query.SearchExecutionContext.lambda$setLookupProviders$5(SearchExecutionContext.java:614)",
+            "search.lookup.SearchLookup.getForField(SearchLookup.java:160)",
+            "search.lookup.LeafDocLookup.getFactoryForDoc(LeafDocLookup.java:156)",
+            "search.lookup.LeafDocLookup.get(LeafDocLookup.java:171)",
+            "search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)",
+        ]
+        .iter()
+        .map(|f| format!("{SERVER}.{f}")),
+    );
+    frames
 }
 
 /// The field types whose fielddataBuilder calls failIfNoDocValues for a
@@ -965,6 +1003,7 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "scaled_float" => ("org.elasticsearch.script.field.ScaledFloatDocValuesField", Some((Prim::Double, Prim::Double))),
         "boolean" => ("org.elasticsearch.script.field.BooleanDocValuesField", Some((Prim::Boolean, Prim::Boolean))),
         "keyword" => ("org.elasticsearch.script.field.KeywordDocValuesField", None),
+        "text" | "match_only_text" => ("org.elasticsearch.script.field.TextDocValuesField", None),
         "date" => ("org.elasticsearch.script.field.DateMillisDocValuesField", None),
         "date_nanos" => ("org.elasticsearch.script.field.DateNanosDocValuesField", None),
         "ip" => ("org.elasticsearch.script.field.IpDocValuesField", None),
@@ -1355,8 +1394,20 @@ impl Leaf<'_> {
             return Err(not_supported(format!("the field API (field) on a field of type [{}]", f.type_name)));
         };
         // without doc values, FielddataOperation.SCRIPT reads the source
+        // (or, under synthetic source, what keeps the values): a column of
+        // its own, as a text field's doc[field] reads its field data
         if !f.doc_values {
-            let column = match self.columns.borrow().iter().position(|(name, _)| name == field) {
+            use crate::fetch_fields::SyntheticRead;
+            // a text field's keyword delegate serves its values through
+            // its own factory (KeywordDocValuesField)
+            let class = match &f.synthetic {
+                Some(SyntheticRead::DocValues(_) | SyntheticRead::Stored { keyword: true, .. }) => {
+                    "org.elasticsearch.script.field.KeywordDocValuesField"
+                }
+                _ => class,
+            };
+            let key = format!("{field}{SCRIPT_COLUMN}");
+            let column = match self.columns.borrow().iter().position(|(name, _)| *name == key) {
                 Some(i) => i,
                 None => usize::MAX,
             };
@@ -1366,9 +1417,12 @@ impl Leaf<'_> {
                     return Err(no_doc_values(field, f, true));
                 }
                 usize::MAX => {
-                    let values = self.source_values(field, f)?;
+                    let values = match &f.synthetic {
+                        Some(read) => self.synthetic_values(read)?,
+                        None => self.source_values(field, f)?,
+                    };
                     let mut columns = self.columns.borrow_mut();
-                    columns.push((field.to_string(), Rc::new(values)));
+                    columns.push((key, Rc::new(values)));
                     columns.len() - 1
                 }
                 i => i,
@@ -1395,7 +1449,8 @@ impl Leaf<'_> {
             }));
         }
         let column = (handle & !FIELD_FLAG) as usize;
-        let (field, values) = self.columns.borrow()[column].clone();
+        let (key, values) = self.columns.borrow()[column].clone();
+        let field = key.strip_suffix(SCRIPT_COLUMN).unwrap_or(&key).to_string();
         let f = &self.fields[&field];
         let (_, prims) = field_class(f.type_name).expect("a field API class");
         let doc = self.doc.get() as usize;
@@ -1696,13 +1751,14 @@ impl Leaf<'_> {
                     })
                     .collect(),
             ),
-            (FieldKind::Keyword, "keyword") => Values::Strings(
+            // SourceValueFetcherSortedBinaryDocValues: a TreeSet of the
+            // values' UTF-8 bytes
+            (FieldKind::Keyword, "keyword") | (_, "text" | "match_only_text") => Values::Strings(
                 per_doc
                     .iter()
                     .map(|vs| {
                         let mut s: Vec<&str> = vs.iter().filter_map(|v| if let Fetched::Str(s) = v { Some(s.as_str()) } else { None }).collect();
-                        // String.compareTo: UTF-16 code units
-                        s.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+                        s.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
                         s.dedup();
                         s.into_iter().map(Arc::from).collect()
                     })
@@ -1735,6 +1791,71 @@ impl Leaf<'_> {
                     .collect::<Result<_, Cause>>()?,
             ),
             (_, ty) => return Err(not_supported(format!("the field API on [{ty}] field [{field}] without doc values"))),
+        })
+    }
+
+    /// The field API's values of a field without doc values in an index
+    /// with synthetic source (fielddataBuilder for FielddataOperation
+    /// .SCRIPT): its stored values or fallback copies sorted
+    /// (StoredFieldSortedBinaryIndexFieldData, which keeps duplicates),
+    /// its keyword delegate's doc values, or the type's refusal
+    fn synthetic_values(&self, read: &crate::fetch_fields::SyntheticRead) -> Result<Values, Cause> {
+        use crate::fetch_fields::SyntheticRead;
+        let strings = |per_doc: Vec<Vec<Vec<u8>>>| {
+            Values::Strings(
+                per_doc
+                    .into_iter()
+                    .map(|mut vs| {
+                        vs.sort_unstable();
+                        vs.iter().map(|v| Arc::from(String::from_utf8_lossy(v).as_ref())).collect()
+                    })
+                    .collect(),
+            )
+        };
+        Ok(match read {
+            SyntheticRead::Refused(ty, reason) => return Err(Cause::new(ty, reason.clone())),
+            SyntheticRead::DocValues(name) => Values::Strings(match self.seg.ordinal_dv_by_doc(name).map_err(read_failure)? {
+                Some((ords, terms)) => {
+                    let terms: Vec<Arc<str>> = terms.iter().map(|t| Arc::from(String::from_utf8_lossy(t).as_ref())).collect();
+                    ords.into_iter().map(|o| o.into_iter().map(|ord| terms[ord as usize].clone()).collect()).collect()
+                }
+                None => vec![Vec::new(); self.seg.max_doc as usize],
+            }),
+            SyntheticRead::Stored { field, .. } | SyntheticRead::Fallback(field) => {
+                let number = self.seg.fields.iter().find(|x| x.name == *field).map(|x| x.number);
+                let mut per_doc = Vec::new();
+                for stored in self.seg.stored_documents().map_err(read_failure)? {
+                    per_doc.push(
+                        stored
+                            .into_iter()
+                            .filter(|sf| Some(sf.field_number) == number)
+                            .filter_map(|sf| match sf.value {
+                                core_codec_lucene::stored_fields::StoredValue::Binary(b) => Some(b),
+                                core_codec_lucene::stored_fields::StoredValue::Str(s) => Some(s.into_bytes()),
+                                _ => None,
+                            })
+                            .collect(),
+                    );
+                }
+                strings(per_doc)
+            }
+            // MultiValuedSortableBinaryDocValues.from: a SeparateCount blob
+            // (its count beside it)
+            SyntheticRead::Binary(field) => {
+                let counts = self.seg.numeric_dv_by_doc(&format!("{field}{}", es_data::synthetic::COUNT_SUFFIX)).map_err(read_failure)?;
+                let blobs = self.seg.binary_dv_by_doc(field).map_err(read_failure)?.unwrap_or_default();
+                let mut per_doc = Vec::with_capacity(self.seg.max_doc as usize);
+                for doc in 0..self.seg.max_doc as usize {
+                    let Some(Some(raw)) = blobs.get(doc) else {
+                        per_doc.push(Vec::new());
+                        continue;
+                    };
+                    let count = counts.as_ref().and_then(|c| c.get(doc)).and_then(|c| c.first().copied()).unwrap_or(1);
+                    let values = es_data::synthetic::separate_count_values(raw, count).map_err(|e| read_failure(format!("{e:?}")))?;
+                    per_doc.push(values.into_iter().map(<[u8]>::to_vec).collect());
+                }
+                strings(per_doc)
+            }
         })
     }
 
@@ -1793,24 +1914,27 @@ impl Leaf<'_> {
                 let (values, failures) = self.runtime_values(field, *ty, via_field)?;
                 return Ok((values, Some(failures)));
             }
-            (_, "text") if !f.text_fielddata => {
+            // TextFieldType's PagedBytesIndexFieldData: the segment's terms
+            // uninverted, each document's in order
+            (_, "text") if f.text_fielddata.is_some() => {
+                let filter = f.text_fielddata.expect("a text field with field data");
+                let data = es_index::fielddata::load_direct(&mut self.seg.fresh(), field, filter).map_err(read_failure)?;
+                let terms: Vec<Arc<str>> = data.terms.iter().map(|t| Arc::from(String::from_utf8_lossy(t).as_ref())).collect();
+                Values::Strings(data.ords.into_iter().map(|o| o.into_iter().map(|ord| terms[ord as usize].clone()).collect()).collect())
+            }
+            (_, "text") => {
                 let index = self.index;
                 let mut c = illegal(format!(
                     "Fielddata is disabled on [{field}] in [{index}]. Text fields are not optimised for operations that require per-document field data like aggregations and sorting, so these operations are disabled by default. Please use a keyword field instead. Alternatively, set fielddata=true on [{field}] in order to load field data by uninverting the inverted index. Note that this can use significant memory."
                 ));
-                c.frames = [
-                    "index.mapper.TextFieldMapper$TextFieldType.fielddataBuilder(TextFieldMapper.java:1739)",
-                    "index.fielddata.IndexFieldDataService.getForField(IndexFieldDataService.java:92)",
-                    "index.IndexService.loadFielddata(IndexService.java:1474)",
-                    "index.query.SearchExecutionContext.lambda$setLookupProviders$5(SearchExecutionContext.java:614)",
-                    "search.lookup.SearchLookup.getForField(SearchLookup.java:160)",
-                    "search.lookup.LeafDocLookup.getFactoryForDoc(LeafDocLookup.java:156)",
-                    "search.lookup.LeafDocLookup.get(LeafDocLookup.java:171)",
-                    "search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)",
-                ]
-                .iter()
-                .map(|f| format!("{SERVER}.{f}"))
-                .collect();
+                c.frames = search_fielddata_frames(format!("{SERVER}.index.mapper.TextFieldMapper$TextFieldType.fielddataBuilder(TextFieldMapper.java:1739)"));
+                return Err(c);
+            }
+            (_, "match_only_text") => {
+                let mut c = illegal("match_only_text fields do not support sorting and aggregations".to_string());
+                c.frames = search_fielddata_frames(
+                    "org.elasticsearch.mapper.extras@9.6.0/org.elasticsearch.index.mapper.extras.MatchOnlyTextFieldMapper$MatchOnlyTextFieldType.fielddataBuilder(MatchOnlyTextFieldMapper.java:1046)".to_string(),
+                );
                 return Err(c);
             }
             (_, ty) => {
