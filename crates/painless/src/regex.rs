@@ -376,8 +376,15 @@ pub fn pattern_call(p: &Pattern, name: &str, args: &[Value]) -> Result<Value, Ca
             let items: Vec<Value> = parts.iter().map(|s| string_of(s)).collect();
             Ok(crate::stream::of_split(items))
         }
-        // String[] values are not served yet
-        ("split", n @ (1 | 2)) => Err(not_supported(PATTERN, name, n)),
+        // Augmentation.split: the JDK's split over the wrapped input
+        ("split", 1 | 2) => {
+            let factor = applied_factor();
+            let text = wrapped(&args[0])?;
+            let limit = if args.len() == 2 { arg_i32(args, 1) } else { 0 };
+            let parts = p.split(&text, limit, budget(text.len(), factor)).map_err(|e| match_error(e, p, factor, &text))?;
+            let items: Vec<Value> = parts.iter().map(|s| string_of(s)).collect();
+            Ok(Value::RefArray(STRING.into(), Rc::new(RefCell::new(items))))
+        }
         (n, a) => Err(not_supported(PATTERN, n, a)),
     }
 }

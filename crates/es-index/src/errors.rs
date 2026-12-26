@@ -302,6 +302,8 @@ pub fn is_java_exception(error_type: &str) -> bool {
             | "no_such_element_exception"
             | "concurrent_modification_exception"
             | "null_pointer_exception"
+            | "negative_array_size_exception"
+            | "wrong_method_type_exception"
             | "class_cast_exception"
             | "date_time_parse_exception"
             | "date_time_exception"

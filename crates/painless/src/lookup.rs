@@ -290,7 +290,7 @@ pub const INTERVAL: &str = "org.elasticsearch.index.query.IntervalFilterScript.I
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class)
+    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class) || class.ends_with("[]")
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -365,6 +365,9 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::STRING, "toUpperCase" | "toLowerCase" | "trim", 0) => sig(&[], "String"),
         (types::STRING, "concat", 1) => sig(&["String"], "String"),
         (types::STRING, "replace", 2) => sig(&["CharSequence", "CharSequence"], "String"),
+        // Augmentation.splitOnToken
+        (types::STRING, "splitOnToken", 1) => Sig { params: vec![ty("String")], ret: Ty::class("java.lang.String[]") },
+        (types::STRING, "splitOnToken", 2) => Sig { params: vec![ty("String"), ty("int")], ret: Ty::class("java.lang.String[]") },
         // the methods given a lambda (Collection.removeIf, Iterable.forEach,
         // List.sort and replaceAll, Map.forEach and compute*, and the
         // Augmentation methods of java.lang.txt and java.util.txt)
@@ -927,6 +930,33 @@ fn string_method(s: &str, name: &str, args: &[Value]) -> Result<Value, Cause> {
         ("trim", 0) => Value::str(s.trim_matches(|c: char| c <= ' ')),
         ("concat", 1) => Value::str(&(s.to_string() + &arg_str(0)?)),
         ("replace", 2) => Value::str(&s.replace(arg_str(0)?.as_str(), &arg_str(1)?)),
+        // Augmentation.splitOnToken: the pieces between occurrences of the
+        // token, at most `limit` of them when it is above 0; a split
+        // that cannot happen gives the receiver alone
+        ("splitOnToken", 1 | 2) => {
+            let mut limit = if args.len() == 2 { args[1].as_i32().unwrap_or(-1) } else { -1 };
+            let token: Option<Vec<u16>> = match &args[0] {
+                Value::Null => None,
+                v => Some(v.to_java_string().encode_utf16().collect()),
+            };
+            let pieces = match token {
+                Some(token) if !units.is_empty() && !token.is_empty() && units.len() >= token.len() => {
+                    let mut out = Vec::new();
+                    let mut pos = 0;
+                    while limit != 1 {
+                        let found = (pos..=units.len() - token.len()).find(|&i| units[i..i + token.len()] == token[..]);
+                        let Some(idx) = found else { break };
+                        out.push(from_units(&units[pos..idx]));
+                        pos = idx + token.len();
+                        limit = limit.wrapping_sub(1);
+                    }
+                    out.push(from_units(&units[pos..]));
+                    out
+                }
+                _ => vec![Value::str(s)],
+            };
+            Value::RefArray(types::STRING.into(), std::rc::Rc::new(std::cell::RefCell::new(pieces)))
+        }
         ("compareTo", 1) => {
             let o: Vec<u16> = arg_str(0)?.encode_utf16().collect();
             let common = units.iter().zip(o.iter()).find(|(a, b)| a != b);

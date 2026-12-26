@@ -318,6 +318,10 @@ fn to_combined(v: &PValue) -> Result<Combined, DslError> {
             Combined::Array(*p, items.borrow().iter().map(to_combined).collect::<Result<_, _>>()?)
         }
         PValue::PrimArray(..) => return Err(not_writeable(&v.class_name())),
+        // StreamOutput's Object[] writer is not ported yet
+        PValue::RefArray(..) => {
+            return Err(super::unsupported(format!("a [{NAME}] state holding a [{}] is not supported yet", v.class_name())))
+        }
         // checkWriteable: a Set's elements (the keys), a Collection or an
         // entry has no writer
         PValue::View(View::Keys, m) => Combined::KeySet(
@@ -512,6 +516,9 @@ pub(super) fn reduce(name: &str, spec: &ScriptedSpec, aggs: &[&ShardAgg]) -> Res
     let mut json = String::from(r#"{"value":"#);
     write_xcontent(&result, &mut json).map_err(|reason| reduce_failure(iae(reason)))?;
     json.push('}');
+    if let PValue::RefArray(..) = &result {
+        return Err(super::unsupported(format!("a [{NAME}] result holding a [{}] is not supported yet", result.class_name())));
+    }
     let prop = match &result {
         PValue::Byte(_) | PValue::Short(_) | PValue::Int(_) | PValue::Long(_) | PValue::Float(_) | PValue::Double(_) => {
             Props::Number(result.as_f64().expect("a number"))
@@ -521,6 +528,8 @@ pub(super) fn reduce(name: &str, spec: &ScriptedSpec, aggs: &[&ShardAgg]) -> Res
         PValue::Char(_) => Props::Other("Character"),
         PValue::Str(_) => Props::Other("String"),
         PValue::List(_) => Props::Other("ArrayList"),
+        // refused above
+        PValue::RefArray(..) => Props::Other("Object[]"),
         PValue::Map(m) => Props::Other(if m.borrow().hashed { "HashMap" } else { "LinkedHashMap" }),
         PValue::PrimArray(p, _) => Props::Other(match p {
             Prim::Boolean => "boolean[]",
@@ -587,6 +596,7 @@ fn write_xcontent(v: &PValue, out: &mut String) -> Result<(), String> {
             out.push('}');
         }
         PValue::List(items)
+        | PValue::RefArray(_, items)
         | PValue::PrimArray(Prim::Boolean | Prim::Short | Prim::Int | Prim::Long | Prim::Float | Prim::Double, items) => {
             out.push('[');
             for (i, item) in items.borrow().iter().enumerate() {

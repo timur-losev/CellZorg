@@ -159,6 +159,9 @@ impl Ty {
 /// classes the core whitelist holds; a host class names its own.
 pub fn supertypes(class: &str) -> &'static [&'static str] {
     match class {
+        // an array class: the whitelist gives arrays no methods (only
+        // the length field), and assignable() handles their covariance
+        _ if class.ends_with("[]") => &[],
         STRING => &[STRING, "java.lang.CharSequence", "java.lang.Comparable", OBJECT],
         BOOLEAN => &[BOOLEAN, "java.lang.Comparable", OBJECT],
         CHARACTER => &[CHARACTER, "java.lang.Comparable", OBJECT],
@@ -202,11 +205,28 @@ pub fn array_component(class: &str) -> Option<Prim> {
     class.strip_suffix("[]").and_then(Prim::from_name)
 }
 
+/// The element type of a one-dimensional array class: a primitive's, or
+/// a class's (`java.lang.String[]`)
+pub fn array_element(class: &str) -> Option<Ty> {
+    let component = class.strip_suffix("[]")?;
+    if component.ends_with("[]") {
+        return None;
+    }
+    Some(match Prim::from_name(component) {
+        Some(p) => Ty::Prim(p),
+        None => Ty::Class(component.to_string()),
+    })
+}
+
 /// Class.isAssignableFrom between class names (host classes are assumed
 /// to extend only their declared supertypes and Object)
 pub fn assignable(to: &str, from: &str, host_supers: &dyn Fn(&str) -> Vec<String>) -> bool {
     if to == from || to == OBJECT {
         return true;
+    }
+    // arrays of classes are covariant (a String[] is an Object[])
+    if let (Some(Ty::Class(t)), Some(Ty::Class(f))) = (array_element(to), array_element(from)) {
+        return assignable(&t, &f, host_supers);
     }
     if supertypes(from).contains(&to) {
         return true;

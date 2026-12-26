@@ -352,6 +352,30 @@ pub(crate) fn fold_class(cp: u32, out: &mut Vec<u32>) {
     }
 }
 
+/// The pairs (x, c) by which a range holding x also matches c under
+/// CASE_INSENSITIVE with UNICODE_CASE, beyond what the simple mappings
+/// give; one-directional (tables.md §9, measured)
+const FOLD_EXTRA: [(u32, u32); 4] = [(0x1FD3, 0x390), (0x1FE3, 0x3B0), (0xFB05, 0xFB06), (0x3D1, 0x3F4)];
+
+/// Range membership under CASE_INSENSITIVE with UNICODE_CASE (tables.md
+/// §9): a code point whose uppercase changes through its lowercase
+/// (U+0130, U+03F4, U+1E9E, U+2126, U+212A, U+212B) matches when it or
+/// its lowercase is in the range; any other when the range meets its
+/// equivalence class under L(U(x)); and the FOLD_EXTRA pairs.
+pub(crate) fn range_fold_matches(c: u32, leaf: impl Fn(u32) -> bool, scratch: &mut Vec<u32>) -> bool {
+    if leaf(c) || leaf(to_lower(c)) {
+        return true;
+    }
+    if FOLD_EXTRA.iter().any(|&(x, to)| to == c && leaf(x)) {
+        return true;
+    }
+    if to_upper(to_lower(c)) != to_upper(c) {
+        return false;
+    }
+    fold_class(c, scratch);
+    scratch.iter().any(|&o| leaf(o))
+}
+
 /// `\w` with UNICODE_CHARACTER_CLASS: Alphabetic, Mn, Me, Mc, Nd, Pc or
 /// Join_Control (syntax.md §3).
 pub(crate) fn is_unicode_word(cp: u32) -> bool {

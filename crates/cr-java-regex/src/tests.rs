@@ -660,3 +660,35 @@ fn read_budget() {
     assert_eq!(m.matches(), Ok(true));
 }
 
+
+#[test]
+fn case_insensitive_membership_rules() {
+    // tables.md §9 (p31): literals and lone members by L(U(c)), ranges
+    // by their own rule
+    let iu = crate::CASE_INSENSITIVE | crate::UNICODE_CASE;
+    let hits = |p: &str, c: u32| {
+        let pat = crate::Pattern::compile(p, iu).unwrap();
+        let mut units = [0u16; 2];
+        let text = char::from_u32(c).unwrap().encode_utf16(&mut units).to_vec();
+        pat.matcher(text, None).matches().unwrap()
+    };
+    for c in [0x41, 0x5A, 0x61, 0x7A, 0x131, 0x17F] {
+        assert!(hits("[A-Z]", c), "[A-Z] {c:x}");
+    }
+    assert!(!hits("[A-Z]", 0x130));
+    assert!(!hits("[A-Z]", 0x212A));
+    assert!(hits("[a-z]", 0x130));
+    assert!(hits("[a-z]", 0x212A));
+    assert!(hits("[\\u212a-\\u212b]", 'k' as u32));
+    // a lone member matches as a literal does; a one-point range does not
+    assert!(hits("[k]", 0x212A));
+    assert!(hits("k", 0x212A));
+    assert!(!hits("[K-K]", 0x212A));
+    // the measured pairs no simple mapping gives, one way only
+    assert!(hits("[\\x{1FD3}-\\x{1FD3}]", 0x390));
+    assert!(!hits("[\\x{390}-\\x{390}]", 0x1FD3));
+    assert!(hits("[\\x{3D1}-\\x{3D1}]", 0x3F4));
+    assert!(!hits("[\\x{131}-\\x{131}]", 0x130));
+    // a negated lone member is the exact complement
+    assert!(!hits("[^k]", 0x212A));
+}

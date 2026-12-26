@@ -181,6 +181,21 @@ mod tests {
     }
 
     #[test]
+    fn reference_arrays() {
+        assert_eq!(text("String[] a = /a/.split('bab'); return a.length + a[0] + a[1]"), "2bb");
+        assert_eq!(text("def a = /,/.split('x,y,,', -1); return a.length"), "4");
+        assert_eq!(text("return /a/.split('bab') instanceof String[]"), "true");
+        assert_eq!(text("String[] a = new String[2]; a[1] = 'z'; return a[0] + a[1]"), "nullz");
+        assert_eq!(text("String[] a = new String[] {'p', 'q'}; String t = ''; for (String s : a) { t += s } return t"), "pq");
+        assert_eq!(text("def a = new String[1]; a[0] = 'w'; return a[0]"), "w");
+        assert_eq!(text("return 'a.b.c'.splitOnToken('.').length"), "3");
+        assert_eq!(text("String[] a = 'a.b.c'.splitOnToken('.', 2); return a[1]"), "b.c");
+        assert_eq!(text("return 'abc'.splitOnToken('').length"), "1");
+        assert!(text("return new String[0]").starts_with("[Ljava.lang.String;@"));
+        assert_eq!(text("String[] a = new String[1]; return a[1]"), "array_index_out_of_bounds_exception: Index 1 out of bounds for length 1");
+    }
+
+    #[test]
     fn regex_compile_errors() {
         let ctx = Context { return_type: None, globals: Vec::new(), bindings: Vec::new(), classes: Vec::new() };
         let e = compile("return 'abc' =~ /*a/;", &ctx).err().unwrap();

@@ -20,7 +20,11 @@ pub(crate) enum Fold {
 /// A character class expression (matched against one code point).
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum ClassExpr {
-    /// members written in the pattern (folded under the case flags)
+    /// a member written alone (`[k]`): under the case flags it matches
+    /// as a literal does (tables.md §9)
+    Char(u32),
+    /// a range written in the pattern (`[a-z]`, `[k-k]`): under the case
+    /// flags the union of its points' range membership (tables.md §9)
     Range(u32, u32),
     /// a property (never folded; the case flags widen some properties
     /// as they are parsed)
@@ -34,7 +38,7 @@ pub(crate) enum ClassExpr {
 
 impl ClassExpr {
     pub(crate) fn single(cp: u32) -> ClassExpr {
-        ClassExpr::Range(cp, cp)
+        ClassExpr::Char(cp)
     }
 
     pub(crate) fn ranges(ranges: &[(u32, u32)]) -> ClassExpr {
@@ -45,18 +49,13 @@ impl ClassExpr {
     /// any negation (`[^a]/i` excludes `A`; syntax.md §2.4, §4.2).
     pub(crate) fn matches(&self, cp: u32, fold: Fold, scratch: &mut Vec<u32>) -> bool {
         match self {
+            ClassExpr::Char(p) => crate::vm::same(cp, *p, fold),
             ClassExpr::Range(lo, hi) => {
                 let leaf = |c: u32| *lo <= c && c <= *hi;
                 match fold {
                     Fold::None => leaf(cp),
                     Fold::Ascii => leaf(cp) || unicode::ascii_swap(cp).is_some_and(leaf),
-                    Fold::Unicode => {
-                        if leaf(cp) {
-                            return true;
-                        }
-                        unicode::fold_class(cp, scratch);
-                        scratch.iter().any(|&o| o != cp && leaf(o))
-                    }
+                    Fold::Unicode => unicode::range_fold_matches(cp, leaf, scratch),
                 }
             }
             ClassExpr::Prop(p) => p.contains(cp),

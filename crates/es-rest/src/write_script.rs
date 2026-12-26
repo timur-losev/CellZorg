@@ -968,7 +968,9 @@ fn ensure_no_self_references(source: &PValue, metadata: &Metadata) -> Result<(),
     fn walk(v: &PValue, source: &PValue, metadata: &Metadata, ancestors: &mut Vec<usize>) -> Result<(), EsException> {
         let (identity, values): (usize, Vec<PValue>) = match v {
             PValue::Map(m) => (Rc::as_ptr(m) as *const u8 as usize, m.borrow().iter().map(|(_, v)| v.clone()).collect()),
-            PValue::List(items) | PValue::PrimArray(_, items) => (Rc::as_ptr(items) as *const u8 as usize, items.borrow().clone()),
+            PValue::List(items) | PValue::PrimArray(_, items) | PValue::RefArray(_, items) => {
+                (Rc::as_ptr(items) as *const u8 as usize, items.borrow().clone())
+            }
             // no pointer is 0
             PValue::Host(h) if h.handle() == CTX_HANDLE => {
                 (0, metadata.map.iter().map(|(_, v)| v.clone()).chain(std::iter::once(source.clone())).collect())
@@ -1002,7 +1004,7 @@ fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
         PValue::Str(s) => out.push_str(&crate::json::string(s)),
         // XContentElasticsearchExtension's writers
         PValue::Obj(o) => out.push_str(&crate::json::string(&crate::search::java_time_value(o).map_err(|e| e.reason)?)),
-        PValue::List(items) | PValue::PrimArray(_, items) => {
+        PValue::List(items) | PValue::PrimArray(_, items) | PValue::RefArray(_, items) => {
             out.push('[');
             for (i, item) in items.borrow().iter().enumerate() {
                 if i > 0 {

@@ -840,7 +840,7 @@ impl LeafScript<'_> {
     /// the elements of is refused.
     pub(crate) fn collection(&self, doc: i32, value: &PValue) -> Result<Option<Vec<PValue>>, EsException> {
         Ok(Some(match value {
-            PValue::List(items) | PValue::PrimArray(_, items) => items.borrow().clone(),
+            PValue::List(items) | PValue::PrimArray(_, items) | PValue::RefArray(_, items) => items.borrow().clone(),
             PValue::View(..) => value.view_items(),
             PValue::Host(h) => {
                 let raw = h.handle();

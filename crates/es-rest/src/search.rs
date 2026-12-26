@@ -4806,6 +4806,8 @@ fn script_object(v: &painless::Value) -> Result<crate::update::Value, EsExceptio
         P::PrimArray(p, items) if !matches!(p, painless::Prim::Byte | painless::Prim::Char) => {
             U::List(items.borrow().iter().map(script_object).collect::<Result<_, _>>()?)
         }
+        // an Object[] (String[] and the like): its elements
+        P::RefArray(_, items) => U::List(items.borrow().iter().map(script_object).collect::<Result<_, _>>()?),
         // a map's view: an Iterable, in the map's order
         P::View(..) => U::List(v.view_items().iter().map(script_object).collect::<Result<_, _>>()?),
         // a map with String keys, in its iteration order

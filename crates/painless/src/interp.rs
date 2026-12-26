@@ -352,7 +352,7 @@ impl<'p> Interp<'p> {
         use crate::iterator::Walk;
         Ok(match v {
             Value::List(l) => Walk::list(l.clone()),
-            Value::PrimArray(_, a) => Walk::Array { array: a.clone(), cursor: 0 },
+            Value::PrimArray(_, a) | Value::RefArray(_, a) => Walk::Array { array: a.clone(), cursor: 0 },
             Value::View(view, m) => Walk::view(*view, m.clone()),
             Value::Obj(crate::time::Obj::WriteField(f)) => match f.current() {
                 Some(Value::List(l)) => Walk::list(l),
@@ -368,7 +368,7 @@ impl<'p> Interp<'p> {
     pub(crate) fn iterate(&mut self, v: &Value) -> R<Vec<Value>> {
         match v {
             Value::Null => Err(npe("Iterable.iterator()", "value")),
-            Value::List(l) | Value::PrimArray(_, l) => Ok(l.borrow().clone()),
+            Value::List(l) | Value::PrimArray(_, l) | Value::RefArray(_, l) => Ok(l.borrow().clone()),
             Value::View(..) => Ok(v.view_items()),
             // a write script's field: its values; docs(): its documents
             Value::Obj(crate::time::Obj::WriteField(f)) => Ok(f.values()),
@@ -469,6 +469,19 @@ impl<'p> Interp<'p> {
             E::ListInit { at, values } => {
                 self.at = Some(*at);
                 Ok(Value::list(self.eval_all(values, locals)?))
+            }
+            E::NewRefArray { at, class, len } => {
+                let len = self.eval(len, locals)?.as_i32().unwrap_or(0);
+                self.at = Some(*at);
+                if len < 0 {
+                    return Err(Cause::new("negative_array_size_exception", len.to_string()));
+                }
+                Ok(Value::RefArray(std::rc::Rc::from(&**class), std::rc::Rc::new(std::cell::RefCell::new(vec![Value::Null; len as usize]))))
+            }
+            E::RefArrayInit { at, class, values } => {
+                let items = self.eval_all(values, locals)?;
+                self.at = Some(*at);
+                Ok(Value::RefArray(std::rc::Rc::from(&**class), std::rc::Rc::new(std::cell::RefCell::new(items))))
             }
             E::NewArray { at, component, len } => {
                 let len = self.eval(len, locals)?.as_i32().unwrap_or(0);
@@ -736,7 +749,7 @@ impl Interp<'_> {
             return Err(null_def(name));
         }
         // an array's length field
-        if let Value::PrimArray(_, items) = r {
+        if let Value::PrimArray(_, items) | Value::RefArray(_, items) = r {
             if name == "length" {
                 return Ok(Value::Int(items.borrow().len() as i32));
             }
@@ -829,7 +842,7 @@ impl Interp<'_> {
         if r.is_null() {
             return Err(npe("Object.get(Object)", "value"));
         }
-        if let Value::PrimArray(_, items) = r {
+        if let Value::PrimArray(_, items) | Value::RefArray(_, items) = r {
             let items = items.borrow();
             let i = self.array_index(items.len(), index)?;
             return Ok(items[i].clone());
@@ -858,6 +871,27 @@ impl Interp<'_> {
             let i = self.array_index(len, index)?;
             // (the compiler cast a typed store; a def one converts here)
             let v = value::cast(v, &Ty::Prim(*p), false)?;
+            items.borrow_mut()[i] = v;
+            return Ok(());
+        }
+        if let Value::RefArray(class, items) = r {
+            let len = items.borrow().len();
+            let i = self.array_index(len, index)?;
+            if !v.is_null() && !v.instance_of(class) {
+                // the array's element setter adapted to the call site's
+                // type: a primitive's cannot convert, a reference's cast fails
+                return Err(match v.prim() {
+                    // MethodType.toString names classes by their simple names
+                    Some(p) => {
+                        let simple = class.rsplit('.').next().unwrap_or(class);
+                        Cause::new(
+                            "wrong_method_type_exception",
+                            format!("cannot convert MethodHandle({simple}[],int,{simple})void to (Object,int,{})void", p.name()),
+                        )
+                    }
+                    None => value::class_cast(format!("Cannot cast {} to {class}", v.class_name())),
+                });
+            }
             items.borrow_mut()[i] = v;
             return Ok(());
         }

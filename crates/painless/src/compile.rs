@@ -142,6 +142,9 @@ pub enum E {
     /// its values (each of the component type)
     NewArray { at: usize, component: Prim, len: Box<E> },
     ArrayInit { at: usize, component: Prim, values: Vec<E> },
+    /// a one-dimensional array of a class: its length, or its values
+    NewRefArray { at: usize, class: std::sync::Arc<str>, len: Box<E> },
+    RefArrayInit { at: usize, class: std::sync::Arc<str>, values: Vec<E> },
     MapInit { at: usize, keys: Vec<E>, values: Vec<E> },
     NewObj { at: usize, class: String, args: Vec<E> },
     Static { at: usize, class: String, name: String, args: Vec<E> },
@@ -416,6 +419,10 @@ impl Cx<'_> {
             // the others are not served yet
             if let (1, Some(p)) = (t.dims, Prim::from_name(&t.name)) {
                 return Ok(Ty::Class(format!("{}[]", p.name())));
+            }
+            // a one-dimensional array of a class (Value::RefArray)
+            if let (1, Some(Ty::Class(class))) = (t.dims, self.type_by_name(&t.name)) {
+                return Ok(Ty::Class(format!("{class}[]")));
             }
             if matches!(self.type_by_name(&t.name), Some(Ty::Def | Ty::Prim(_) | Ty::Class(_))) {
                 return Err(CompileError::unsupported(t.at, "an array type"));
@@ -755,7 +762,7 @@ impl Cx<'_> {
         match &it_ty {
             Ty::Def => {}
             Ty::Class(c) if types::assignable(types::ITERABLE, c, &no_host) => {}
-            Ty::Class(c) if types::array_component(c).is_some() => {}
+            Ty::Class(c) if types::array_element(c).is_some() => {}
             other => {
                 return Err(CompileError::iae(at, format!("invalid foreach loop: cannot iterate over type [{}].", other.canonical())));
             }
@@ -978,6 +985,26 @@ impl Cx<'_> {
             Expr::NewArray { ty, values, initialize, .. } => {
                 if !read {
                     return Err(Self::not_a_statement(at, "result not used from new array".into()));
+                }
+                // an array of a class: its elements cast to the class
+                if let Some(Ty::Class(class)) = ty.strip_suffix("[]").and_then(|n| self.type_by_name(n)) {
+                    let target = Ty::Class(class.clone());
+                    let array = Ty::Class(format!("{class}[]"));
+                    let class: std::sync::Arc<str> = class.into();
+                    if *initialize {
+                        let mut items = Vec::with_capacity(values.len());
+                        for v in values {
+                            let (e, t) = self.expr_for(v, &target)?;
+                            items.push(self.cast(v.at(), e, &t, &target, false, true)?);
+                        }
+                        return Ok((E::RefArrayInit { at, class, values: items }, array));
+                    }
+                    let [size] = values.as_slice() else {
+                        return Err(CompileError::unsupported(at, "an array"));
+                    };
+                    let (e, t) = self.expr(size, true)?;
+                    let len = self.cast(size.at(), e, &t, &Ty::Prim(Prim::Int), false, true)?;
+                    return Ok((E::NewRefArray { at, class, len: Box::new(len) }, array));
                 }
                 let Some(component) = types::array_component(ty) else {
                     return Err(CompileError::unsupported(at, "an array"));
@@ -1418,7 +1445,7 @@ impl Cx<'_> {
         match &rt {
             Ty::Def => Ok((E::DotDef { at, recv: Box::new(recv), name: name.to_string(), null_safe }, Ty::Def)),
             // an array's length field
-            Ty::Class(c) if types::array_component(c).is_some() => {
+            Ty::Class(c) if types::array_element(c).is_some() => {
                 if name != "length" {
                     return Err(CompileError::iae(at, format!("Field [{name}] does not exist for type [{c}].")));
                 }
@@ -1463,8 +1490,8 @@ impl Cx<'_> {
                 let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
                 Ok((E::Brace { at, recv: Box::new(recv), index: Box::new(idx) }, Ty::Def))
             }
-            Ty::Class(c) if types::array_component(c).is_some() => {
-                let component = Ty::Prim(types::array_component(c).expect("an array"));
+            Ty::Class(c) if types::array_element(c).is_some() => {
+                let component = types::array_element(c).expect("an array");
                 let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
                 Ok((E::Brace { at, recv: Box::new(recv), index: Box::new(idx) }, component))
             }
@@ -1526,8 +1553,8 @@ impl Cx<'_> {
                         let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
                         (Target::Brace(Box::new(recv), Box::new(idx)), Ty::Def)
                     }
-                    Ty::Class(c) if types::array_component(c).is_some() => {
-                        let component = Ty::Prim(types::array_component(c).expect("an array"));
+                    Ty::Class(c) if types::array_element(c).is_some() => {
+                        let component = types::array_element(c).expect("an array");
                         let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;
                         (Target::Brace(Box::new(recv), Box::new(idx)), component)
                     }

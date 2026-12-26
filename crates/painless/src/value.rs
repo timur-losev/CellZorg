@@ -249,6 +249,9 @@ pub enum Value {
     /// an array of a primitive (double[] and the like), its elements of
     /// that primitive
     PrimArray(Prim, Rc<RefCell<Vec<Value>>>),
+    /// a one-dimensional array of a class (String[] and the like): the
+    /// class's canonical name, and its elements (null or of the class)
+    RefArray(Rc<str>, Rc<RefCell<Vec<Value>>>),
     Host(Rc<dyn HostObject>),
     /// a value of a java.time class (a ZonedDateTime) or a constant
     /// (ChronoField.YEAR, Locale.ENGLISH)
@@ -344,6 +347,7 @@ impl Value {
             }
             Value::Entry(m, _) => if m.borrow().hashed { types::HASH_MAP_NODE } else { types::LINKED_HASH_MAP_ENTRY }.into(),
             Value::PrimArray(p, _) => format!("{}[]", p.name()),
+            Value::RefArray(c, _) => format!("{c}[]"),
             Value::Host(h) => h.class_name(),
             Value::Obj(o) => crate::time::class_name(o).into(),
             // the interface it implements (LambdaMetafactory's hidden
@@ -394,6 +398,11 @@ impl Value {
             Value::Null => false,
             Value::Host(h) => class == types::OBJECT || h.class_name() == class || h.supertypes().iter().any(|s| s == class),
             Value::PrimArray(..) => class == types::OBJECT || self.class_name() == class,
+            // arrays are covariant: a String[] is an Object[]
+            Value::RefArray(c, _) => {
+                class == types::OBJECT
+                    || class.strip_suffix("[]").is_some_and(|to| types::supertypes(c).contains(&to) || to == types::OBJECT)
+            }
             v => types::supertypes(&v.class_name()).contains(&class),
         }
     }
@@ -483,6 +492,7 @@ impl Value {
                 };
                 format!("[{descriptor}@{:x}", Rc::as_ptr(items) as usize as u32)
             }
+            Value::RefArray(c, items) => format!("[L{c};@{:x}", Rc::as_ptr(items) as usize as u32),
             Value::Host(h) => h.to_java_string(),
             Value::Obj(o) => crate::time::to_java_string(o),
             // Object.toString of the hidden class: its address here
@@ -532,7 +542,7 @@ impl Value {
                 ka.java_equals(&kb) && va.java_equals(&vb)
             }
             // an array's equals is identity
-            (Value::PrimArray(_, a), Value::PrimArray(_, b)) => Rc::ptr_eq(a, b),
+            (Value::PrimArray(_, a), Value::PrimArray(_, b)) | (Value::RefArray(_, a), Value::RefArray(_, b)) => Rc::ptr_eq(a, b),
             // ZonedDateTime.equals: the local date-time, offset and zone;
             // a constant equals itself alone
             (Value::Obj(a), Value::Obj(b)) => a == b,
@@ -548,7 +558,7 @@ impl Value {
             // the map hands out one view of each kind
             (Value::View(va, a), Value::View(vb, b)) => va == vb && Rc::ptr_eq(a, b),
             (Value::Entry(a, ka), Value::Entry(b, kb)) => Rc::ptr_eq(a, b) && ka.java_equals(kb),
-            (Value::PrimArray(_, a), Value::PrimArray(_, b)) => Rc::ptr_eq(a, b),
+            (Value::PrimArray(_, a), Value::PrimArray(_, b)) | (Value::RefArray(_, a), Value::RefArray(_, b)) => Rc::ptr_eq(a, b),
             (Value::Host(a), Value::Host(b)) => Rc::ptr_eq(a, b),
             (Value::Obj(crate::time::Obj::Zoned(a)), Value::Obj(crate::time::Obj::Zoned(b))) => Rc::ptr_eq(a, b),
             (Value::Obj(a), Value::Obj(b)) => a == b,
@@ -631,7 +641,7 @@ impl Value {
             }
             // (ZonedDateTime.hashCode and an enum's identity hash are
             // not reproduced)
-            Value::View(View::Values, _) | Value::PrimArray(..) | Value::Host(_) | Value::Obj(_) | Value::Lambda(_) => 0,
+            Value::View(View::Values, _) | Value::PrimArray(..) | Value::RefArray(..) | Value::Host(_) | Value::Obj(_) | Value::Lambda(_) => 0,
         }
     }
 }
