@@ -21,6 +21,8 @@
 //   script/field/vectors/{DenseVector,KnnDenseVector,ByteKnnDenseVector}.java
 //   index/fielddata/ScriptDocValues.java (Longs, Doubles, Booleans,
 //     Strings, Dates)
+//   index/fielddata/plain/BinaryIndexFieldData.java (a ColumNAR keyword's
+//     values as its blob reads them)
 //   search/lookup/LeafDocLookup.java (doc[field], getScriptField)
 //   script/DocValuesDocReader.java (field: EmptyField for a field not
 //     mapped)
@@ -483,6 +485,7 @@ pub(crate) fn compile_for(
                 synthetic: f.script_synthetic.clone(),
                 flattened: f.flattened.map(|layout| Flattened { layout, root: path.clone(), key: None }),
                 source_stored: map.source_stored,
+                binary_split: f.binary_split,
             };
             (path.clone(), doc)
         })
@@ -501,6 +504,7 @@ pub(crate) fn compile_for(
             synthetic: None,
             flattened: None,
             source_stored: map.source_stored,
+            binary_split: None,
         });
     }
     Ok(ScoreScript {
@@ -927,6 +931,9 @@ struct FieldDoc {
     source_stored: bool,
     /// a flattened field, or a key below one
     flattened: Option<Flattened>,
+    /// a keyword whose values a ColumNAR column keeps (binary doc values):
+    /// how a document's blob reads as its values
+    binary_split: Option<core_codec_lucene::search::BinarySplit>,
 }
 
 /// A flattened field's root (RootFlattenedFieldType) or one of its keys
@@ -2378,6 +2385,18 @@ impl Leaf<'_> {
                         let terms: Vec<Arc<str>> = terms.iter().map(|t| Arc::from(String::from_utf8_lossy(t).as_ref())).collect();
                         ords.into_iter().map(|o| o.into_iter().map(|ord| terms[ord as usize].clone()).collect()).collect()
                     }
+                    None => vec![Vec::new(); self.seg.max_doc as usize],
+                })
+            }
+            // BinaryIndexFieldData of a ColumNAR keyword: each document's
+            // blob read as its values, null slots left out
+            (FieldKind::Keyword, "keyword") if f.binary_split.is_some() => {
+                let split = f.binary_split.expect("checked");
+                Values::Strings(match split.values_by_doc(self.seg, field).map_err(read_failure)? {
+                    Some(per_doc) => per_doc
+                        .into_iter()
+                        .map(|values| values.into_iter().flatten().map(|v| Arc::from(String::from_utf8_lossy(&v).as_ref())).collect())
+                        .collect(),
                     None => vec![Vec::new(); self.seg.max_doc as usize],
                 })
             }
