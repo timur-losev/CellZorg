@@ -95,6 +95,10 @@ pub(crate) enum Kind {
     /// OnFailureProcessor: one processor with its own ignore_failure and
     /// on_failure processors
     OnFailure(Box<Compound>),
+    /// the ingest-common processors of ingest_parse.rs
+    Parse(crate::ingest_parse::Parse),
+    /// ForEachProcessor: a processor run over each element of a field
+    ForEach(Box<crate::ingest_parse::ForEach>),
 }
 
 impl Processor {
@@ -116,6 +120,8 @@ impl Processor {
             Kind::Common(p) => p.processor_type(),
             Kind::Pipeline(..) => "pipeline",
             Kind::OnFailure(_) => "on_failure",
+            Kind::Parse(p) => p.processor_type(),
+            Kind::ForEach(_) => "foreach",
         }
     }
 }
@@ -215,7 +221,7 @@ pub(crate) fn typed_processor_exception(mut e: EsException, processor_type: &str
 /// IngestDocument.executePipeline with Pipeline.execute: Ok(true) to keep
 /// the document, Ok(false) when a processor dropped it.
 pub(crate) fn execute_pipeline(doc: &mut IngestDoc, pipeline: &Pipeline, cx: &ExecContext) -> Result<bool, EsException> {
-    run_pipeline(doc, pipeline, cx, &mut |doc| execute_compound(&pipeline.root, doc, pipeline, cx))
+    run_pipeline(doc, pipeline, cx, &mut |doc| execute_compound(&pipeline.root, doc, Some(pipeline), cx))
 }
 
 /// IngestDocument.executePipeline around a pipeline's processors, which
@@ -285,13 +291,14 @@ fn remove_ingest(doc: &mut IngestDoc, key: &str) {
     doc.ingest_map_mut().retain(|(k, _)| k != key);
 }
 
-/// CompoundProcessor.innerExecute
-fn execute_compound(compound: &Compound, doc: &mut IngestDoc, pipeline: &Pipeline, cx: &ExecContext) -> Result<bool, EsException> {
+/// CompoundProcessor.innerExecute; `pipeline` is the one whose processor
+/// metrics are kept (none for the processors a foreach wraps)
+fn execute_compound(compound: &Compound, doc: &mut IngestDoc, pipeline: Option<&Pipeline>, cx: &ExecContext) -> Result<bool, EsException> {
     let mut i = 0;
     while i < compound.processors.len() && !doc.is_reroute() && !doc.is_terminate() {
         let processor = &compound.processors[i];
         let record = |event| {
-            if let (true, Some(slot)) = (pipeline.record_metrics, processor.metric_slot) {
+            if let (Some(pipeline), Some(slot)) = (pipeline.filter(|p| p.record_metrics), processor.metric_slot) {
                 (cx.metric)(&pipeline.id, Some(slot), event);
             }
         };
@@ -334,7 +341,7 @@ fn execute_compound(compound: &Compound, doc: &mut IngestDoc, pipeline: &Pipelin
 }
 
 /// CompoundProcessor.executeOnFailure
-fn execute_on_failure(compound: &Compound, doc: &mut IngestDoc, cause: EsException, pipeline: &Pipeline, cx: &ExecContext) -> Result<bool, EsException> {
+fn execute_on_failure(compound: &Compound, doc: &mut IngestDoc, cause: EsException, pipeline: Option<&Pipeline>, cx: &ExecContext) -> Result<bool, EsException> {
     put_failure_metadata(doc, &cause);
     for processor in &compound.on_failure {
         let result = match evaluate(processor, doc) {
@@ -393,14 +400,29 @@ pub(crate) fn execute_leaf(processor: &Processor, doc: &mut IngestDoc) -> Result
         Kind::Fail(p) => Err(p.execute(doc)),
         Kind::Reroute(p) => p.execute(doc).map(|()| true),
         Kind::Common(p) => p.execute(doc),
-        Kind::OnFailure(_) | Kind::Pipeline(..) => unreachable!("a leaf processor"),
+        Kind::Parse(p) => p.execute(doc).map(|()| true),
+        Kind::OnFailure(_) | Kind::Pipeline(..) | Kind::ForEach(_) => unreachable!("a leaf processor"),
     }
 }
 
-fn execute_processor(processor: &Processor, doc: &mut IngestDoc, pipeline: &Pipeline, cx: &ExecContext) -> Result<bool, EsException> {
+/// A processor run outside a pipeline's own list (a foreach's, or one a
+/// simulation tracks): its metrics kept by no pipeline
+pub(crate) fn execute_detached(processor: &Processor, doc: &mut IngestDoc, cx: &ExecContext) -> Result<bool, EsException> {
+    execute_processor(processor, doc, None, cx)
+}
+
+fn execute_processor(processor: &Processor, doc: &mut IngestDoc, pipeline: Option<&Pipeline>, cx: &ExecContext) -> Result<bool, EsException> {
     match &processor.kind {
-        Kind::Set(_) | Kind::Fail(_) | Kind::Reroute(_) | Kind::Common(_) => execute_leaf(processor, doc),
+        Kind::Set(_) | Kind::Fail(_) | Kind::Reroute(_) | Kind::Common(_) | Kind::Parse(_) => execute_leaf(processor, doc),
         Kind::OnFailure(inner) => execute_compound(inner, doc, pipeline, cx),
+        // a foreach's processor, its condition (a ConditionalProcessor
+        // around it) checked on each element
+        Kind::ForEach(f) => f.execute(doc, &mut |inner, doc| {
+            if !evaluate(inner, doc)? {
+                return Ok(true);
+            }
+            execute_processor(inner, doc, None, cx)
+        }),
         // PipelineProcessor.execute
         Kind::Pipeline(name, ignore_missing) => {
             let name = doc.render(name)?;

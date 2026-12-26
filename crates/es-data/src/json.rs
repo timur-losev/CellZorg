@@ -105,11 +105,14 @@ struct Reader<'a> {
     depth: usize,
     /// line_col's last answer: (offset, line, offset of that line's start)
     last: std::cell::Cell<(usize, usize, usize)>,
+    /// a repeated key replaces the value it had (a parser whose duplicate
+    /// detection is off, read into a map) instead of failing
+    allow_duplicates: bool,
 }
 
 impl<'a> Reader<'a> {
     fn new(b: &'a [u8]) -> Self {
-        Reader { b, i: 0, depth: 0, last: std::cell::Cell::new((0, 1, 0)) }
+        Reader { b, i: 0, depth: 0, last: std::cell::Cell::new((0, 1, 0)), allow_duplicates: false }
     }
 }
 
@@ -133,6 +136,21 @@ pub fn parse(bytes: &[u8]) -> Result<Node, JsonError> {
 pub fn parse_prefix(bytes: &[u8]) -> Result<(Node, usize), JsonError> {
     let mut r = Reader::new(bytes);
     r.skip_bom();
+    r.ws()?;
+    let v = r.node()?;
+    Ok((v, r.i))
+}
+
+/// parse_prefix from the offset `from`, a repeated key either failing
+/// (Jackson's duplicate detection) or, allowed, replacing the earlier
+/// value in place (as a HashMap put keeps the key where it is).
+pub fn parse_prefix_with(bytes: &[u8], from: usize, allow_duplicate_keys: bool) -> Result<(Node, usize), JsonError> {
+    let mut r = Reader::new(bytes);
+    r.allow_duplicates = allow_duplicate_keys;
+    if from == 0 {
+        r.skip_bom();
+    }
+    r.i = r.i.max(from);
     r.ws()?;
     let v = r.node()?;
     Ok((v, r.i))
@@ -379,7 +397,8 @@ impl<'a> Reader<'a> {
             }
             let key_location = self.line_col();
             let key = self.string()?;
-            if !seen.insert(key.clone()) {
+            let repeated = !seen.insert(key.clone());
+            if repeated && !self.allow_duplicates {
                 // Jackson checks the name as soon as it is read: located
                 // just after its closing quote
                 return Err(self.err(&format!("Duplicate field '{key}'")));
@@ -392,7 +411,10 @@ impl<'a> Reader<'a> {
             self.ws()?;
             let mut v = self.node()?;
             v.key = Some(key_location);
-            entries.push((key, v));
+            match entries.iter_mut().find(|(k, _)| repeated && *k == key) {
+                Some(entry) => entry.1 = v,
+                None => entries.push((key, v)),
+            }
             self.ws()?;
             match self.peek() {
                 Some(b',') => self.i += 1,

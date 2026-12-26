@@ -36,7 +36,7 @@ use es_index::version_type::VersionType;
 use crate::ingest::{class_of, configuration_exception, create_pipeline, java_to_string, write_as_map, ConfigMap};
 use crate::ingest_doc::{node, IngestDoc};
 use crate::ingest_pipeline::{
-    execute_leaf, execute_pipeline, put_failure_metadata, remove_failure_metadata, run_pipeline, typed_processor_exception,
+    execute_detached, execute_pipeline, put_failure_metadata, remove_failure_metadata, run_pipeline, typed_processor_exception,
     wrapper_header, Compound, Condition, ExecContext, Kind, MetricEvent, Pipeline, Processor, PROCESSOR_TYPE_HEADER,
 };
 use crate::action::Node;
@@ -510,7 +510,8 @@ impl Tracker<'_> {
             self.push(ProcessorResult::new(processor, None, None, conditional));
             return self.pipeline(doc, &called, false);
         }
-        match execute_leaf(processor, doc) {
+        // a foreach is tracked as one processor, the one it wraps not
+        match execute_detached(processor, doc, self.cx) {
             Err(e) => {
                 self.push(ProcessorResult::new(processor, ignore_failure.then_some(&*doc), Some(e.clone()), conditional));
                 Err(e)

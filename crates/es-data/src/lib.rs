@@ -22,6 +22,7 @@ pub mod inet;
 pub mod java_codec;
 pub mod java_fmt;
 pub mod java_text;
+pub mod java_uri;
 pub mod java_time;
 pub mod json;
 pub mod range;

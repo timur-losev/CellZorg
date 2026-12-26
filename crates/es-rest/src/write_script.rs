@@ -804,7 +804,17 @@ impl painless::Bindings for CtxMap {
             // WriteScript.field(path): WriteField
             1 => painless::write_field::source_field(&args[0], self.source.clone()),
             // the Processors whitelist of the ingest context
-            n => processors_call(n - 2, args),
+            n => match n - 2 {
+                3 | 4 => processors_json(&args[0], n - 2 == 3),
+                5 | 6 => self.processors_json_into(&args[0], &args[1], n - 2 == 5),
+                10 => {
+                    let s = string_arg(&args[0], "String.length()")?;
+                    let parts = crate::ingest_parse::uri_parts(&s).map_err(exception_cause)?;
+                    let node = crate::ingest_doc::node(es_data::json::JVal::Obj(parts));
+                    from_json(&node.val, false).map_err(exception_cause)
+                }
+                index => processors_call(index, args),
+            },
         }
     }
 
@@ -935,9 +945,47 @@ fn processors_call(index: usize, args: &[PValue]) -> Result<PValue, Cause> {
             let s = string_arg(&args[0], "String.length()")?;
             crate::ingest_mutate::url_decode(&s).map(|d| PValue::str(&d)).map_err(exception_cause)
         }
-        3..=6 => Err(not_supported("Processors.json and Processors.jsonLenient")),
         8 | 9 => Err(not_supported("Processors.communityId")),
-        _ => Err(not_supported("Processors.uriParts")),
+        _ => unreachable!("served by the bindings"),
+    }
+}
+
+/// Processors.json / jsonLenient(Object): JsonProcessor.apply
+fn processors_json(value: &PValue, strict: bool) -> Result<PValue, Cause> {
+    let text = match value {
+        PValue::Null => "null".to_string(),
+        other => other.to_java_string(),
+    };
+    let parsed = crate::ingest_parse::parse_json_text(&text, false, strict).map_err(exception_cause)?;
+    from_json(&parsed.val, false).map_err(exception_cause)
+}
+
+impl CtxMap {
+    /// Processors.json / jsonLenient(Map, String): the field's value read
+    /// as JSON, its entries put into the map (ctx.putAll)
+    fn processors_json_into(&self, map: &PValue, field: &PValue, strict: bool) -> Result<PValue, Cause> {
+        let value = match map {
+            PValue::Map(m) => m.borrow().get(field).cloned().unwrap_or(PValue::Null),
+            PValue::Host(h) if h.handle() == CTX_HANDLE => self.get(field),
+            PValue::Null => return Err(painless::value::npe("java.util.Map.get(Object)", "ctx")),
+            _ => return Err(not_supported("Processors.json and Processors.jsonLenient into a map other than ctx or a plain map")),
+        };
+        let parsed = processors_json(&value, strict)?;
+        let PValue::Map(parsed) = parsed else {
+            return Err(illegal("cannot add non-map fields to root of document"));
+        };
+        let entries: Vec<(PValue, PValue)> = parsed.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        for (k, v) in entries {
+            match map {
+                PValue::Map(m) => {
+                    m.borrow_mut().put(k, v);
+                }
+                _ => {
+                    self.put(&k, v)?;
+                }
+            }
+        }
+        Ok(PValue::Null)
     }
 }
 

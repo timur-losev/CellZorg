@@ -234,11 +234,25 @@ fn big_integer_cmp(x: &str, y: &str) -> Ordering {
 }
 
 /// String.split(regex, limit)
-fn java_split(value: &str, separator: &str, limit: i32) -> Result<Vec<String>, EsException> {
-    let pattern = compile(separator, |e| EsException::java("pattern_syntax_exception", e))?;
+pub(crate) fn java_split(value: &str, separator: &str, limit: i32) -> Result<Vec<String>, EsException> {
+    let pattern = compile_pattern(separator)?;
+    pattern_split(&pattern, value, limit)
+}
+
+/// Pattern.compile, a syntax error a PatternSyntaxException.
+pub(crate) fn compile_pattern(pattern: &str) -> Result<Pattern, EsException> {
+    compile(pattern, |e| EsException::java("pattern_syntax_exception", e))
+}
+
+/// Pattern.split(value, limit)
+pub(crate) fn pattern_split(pattern: &Pattern, value: &str, limit: i32) -> Result<Vec<String>, EsException> {
     let units: Vec<u16> = value.encode_utf16().collect();
     let parts = pattern.split(&units, limit, None).map_err(match_error)?;
     Ok(parts.iter().map(|p| String::from_utf16_lossy(p)).collect())
+}
+
+pub(crate) fn regex_match_error(e: MatchError) -> EsException {
+    match_error(e)
 }
 
 /// Pattern.compile, a syntax error made by `on_syntax` from its message.

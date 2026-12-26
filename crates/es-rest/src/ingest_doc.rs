@@ -241,7 +241,8 @@ pub(crate) struct IngestDoc {
     /// the indices the document was sent to (a LinkedHashSet)
     index_history: Vec<String>,
     reroute: bool,
-    /// set by the terminate processor, which this node does not run yet
+    /// set by the terminate processor: the pipeline's remaining
+    /// processors are skipped
     terminate: bool,
     /// a script left a source that refers to itself: the failure
     /// IngestDocument.ensureNoSelfReferences raises once the pipeline ends
@@ -433,6 +434,53 @@ impl IngestDoc {
 
     pub(crate) fn reset_terminate(&mut self) {
         self.terminate = false;
+    }
+
+    /// IngestDocument.terminate
+    pub(crate) fn terminate(&mut self) {
+        self.terminate = true;
+    }
+
+    /// The entries of the map at a path (getFieldValue(path, Map.class),
+    /// the map itself rather than a copy), or of the source map.
+    pub(crate) fn map_fields_mut(&mut self, path: Option<&str>) -> Result<&mut Vec<(String, JNode)>, EsException> {
+        let Some(path) = path else {
+            return match &mut self.source.val {
+                JVal::Obj(fields) => Ok(fields),
+                _ => unreachable!("the source is a map"),
+            };
+        };
+        let fp = FieldPath::of(path)?;
+        let first = &fp.elements[0];
+        let start = match fp.root {
+            Root::Ingest => match &mut self.ingest.val {
+                JVal::Obj(fields) => fields.iter_mut().find(|(k, _)| k == first).map(|(_, v)| v),
+                _ => None,
+            },
+            Root::Ctx if is_metadata_key(first) => self.meta.iter_mut().find(|(k, _)| k == first).map(|(_, v)| v),
+            Root::Ctx => match &mut self.source.val {
+                JVal::Obj(fields) => fields.iter_mut().find(|(k, _)| k == first).map(|(_, v)| v),
+                _ => None,
+            },
+        };
+        let value = match start {
+            None => return Err(not_present(path, first)),
+            Some(v) => resolve_mut(v, &fp.elements[1..], path)?,
+        };
+        if let JVal::Null = value.val {
+            // a null cast to Map, then dereferenced
+            return Err(EsException {
+                status: 500,
+                ..EsException::java("null_pointer_exception", r#"Cannot invoke "java.util.Map.containsKey(Object)" because "map" is null"#)
+            });
+        }
+        if !matches!(value.val, JVal::Obj(_)) {
+            return Err(illegal(format!("field [{path}] of type [{}] cannot be cast to [java.util.Map]", class_name(value))));
+        }
+        match &mut value.val {
+            JVal::Obj(fields) => Ok(fields),
+            _ => unreachable!("a map, checked above"),
+        }
     }
 
     // -------------------------------------------------------- field access

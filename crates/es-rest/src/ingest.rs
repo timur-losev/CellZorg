@@ -1194,10 +1194,11 @@ fn read_processor_configs(configs: &[JNode]) -> Result<Vec<Processor>, EsExcepti
 }
 
 /// ConfigurationUtils.readProcessor
-fn read_processor(processor_type: &str, value: &JNode) -> Result<Processor, EsException> {
+pub(crate) fn read_processor(processor_type: &str, value: &JNode) -> Result<Processor, EsException> {
     match &value.val {
         JVal::Obj(fields) => read_processor_map(processor_type, fields),
-        JVal::Str(_) if processor_type == "script" => read_processor_map(processor_type, &[]),
+        // a script given as a string: its inline source
+        JVal::Str(_) if processor_type == "script" => read_processor_map(processor_type, &[("source".to_string(), value.clone())]),
         _ => Err(configuration_exception(
             Some(processor_type),
             None,
@@ -1209,14 +1210,20 @@ fn read_processor(processor_type: &str, value: &JNode) -> Result<Processor, EsEx
 
 /// The processor types this node runs (the processor factories it has),
 /// sorted.
-pub(crate) const PROCESSOR_TYPES: [&str; 19] = [
+pub(crate) const PROCESSOR_TYPES: [&str; 27] = [
     "append",
     "bytes",
+    "convert",
+    "csv",
     "dissect",
+    "dot_expander",
     "drop",
     "fail",
+    "foreach",
     "gsub",
     "join",
+    "json",
+    "kv",
     "lowercase",
     "pipeline",
     "remove",
@@ -1226,8 +1233,10 @@ pub(crate) const PROCESSOR_TYPES: [&str; 19] = [
     "set",
     "sort",
     "split",
+    "terminate",
     "trim",
     "uppercase",
+    "uri_parts",
     "urldecode",
 ];
 
@@ -1272,6 +1281,14 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
         "dissect" => crate::ingest_mutate::create_dissect,
         "drop" => crate::ingest_mutate::create_drop,
         "script" => crate::ingest_mutate::create_script,
+        "terminate" => crate::ingest_parse::create_terminate,
+        "dot_expander" => crate::ingest_parse::create_dot_expander,
+        "convert" => crate::ingest_parse::create_convert,
+        "json" => crate::ingest_parse::create_json,
+        "csv" => crate::ingest_parse::create_csv,
+        "kv" => crate::ingest_parse::create_kv,
+        "foreach" => crate::ingest_parse::create_foreach,
+        "uri_parts" => crate::ingest_parse::create_uri_parts,
         _ if ES_PROCESSOR_TYPES.contains(&processor_type) => {
             return Err(EsException::not_supported(format!("ingest processors are not supported yet: [{processor_type}]")))
         }
@@ -1313,7 +1330,9 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
     });
     // newConfigurationException(type, tag, null, e)
     let kind = created.map_err(|e| add_processor_metadata(e, Some(processor_type), tag.as_deref(), None))?;
-    let processor = Processor { tag: tag.clone(), description: description.clone(), kind, metric_slot: None, condition: None };
+    // DotExpanderProcessor.Factory passes no description on
+    let own_description = if processor_type == "dot_expander" { None } else { description.clone() };
+    let processor = Processor { tag: tag.clone(), description: own_description, kind, metric_slot: None, condition: None };
     let on_failure = on_failure.unwrap_or_default();
     let mut processor = if !on_failure.is_empty() || ignore_failure {
         // OnFailureProcessor
