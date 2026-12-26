@@ -1331,36 +1331,119 @@ fn read_failure(e: impl std::fmt::Display) -> Cause {
 
 impl Leaf<'_> {
     /// A runtime field script's emit (the Emit classes of the
-    /// *FieldScript contexts): AbstractFieldScript.checkMaxSize, then a
-    /// keyword's StringFieldScript.checkMaxChars and an ip's address
-    /// parsed (an invalid one fails as the emit does).
+    /// *FieldScript contexts): AbstractFieldScript.checkMaxSize (a
+    /// boolean's counts have no limit; a composite's is per sub-field),
+    /// then a keyword's StringFieldScript.checkMaxChars and an ip's
+    /// address parsed (an invalid one fails as the emit does). A failure
+    /// carries the Java frames it passed through.
     fn emit(&self, args: &[PValue]) -> Result<PValue, Cause> {
         use es_data::mapping::runtime::RuntimeType;
         let field = &self.runtime_field;
-        let size = self.emitted.borrow().len();
-        if size >= MAX_EMITTED_VALUES {
-            return Err(illegal(format!(
+        let too_many = |size: usize, frames: &[&str]| {
+            let c = illegal(format!(
                 "Runtime field [{field}] is emitting [{}] values while the maximum number of values allowed is [{MAX_EMITTED_VALUES}]",
                 size + 1
-            )));
+            ));
+            emit_frames(c, &[&["AbstractFieldScript.checkMaxSize(AbstractFieldScript.java:150)"], frames].concat())
+        };
+        let ScriptContext::Runtime(ty) = self.context else { unreachable!("emit is a runtime field binding") };
+        let size = self.emitted.borrow().len();
+        let emit_frame = match ty {
+            RuntimeType::Date => Some("DateFieldScript$Emit.emit(DateFieldScript.java:120)"),
+            RuntimeType::Double => Some("DoubleFieldScript$Emit.emit(DoubleFieldScript.java:150)"),
+            RuntimeType::Long => Some("LongFieldScript$Emit.emit(LongFieldScript.java:103)"),
+            RuntimeType::Keyword => Some("StringFieldScript$Emit.emit(StringFieldScript.java:158)"),
+            RuntimeType::GeoPoint => Some("GeoPointFieldScript$Emit.emit(GeoPointFieldScript.java:206)"),
+            RuntimeType::Ip => Some("IpFieldScript$Emit.emit(IpFieldScript.java:182)"),
+            // BooleanFieldScript.Emit.value keeps counts, unchecked
+            RuntimeType::Boolean | RuntimeType::Composite | RuntimeType::Lookup => None,
+        };
+        if let Some(frame) = emit_frame {
+            if size >= MAX_EMITTED_VALUES {
+                return Err(too_many(size, &[frame]));
+            }
         }
-        match (self.context, args.first()) {
-            (ScriptContext::Runtime(RuntimeType::Keyword), Some(PValue::Str(v))) => {
+        if ty == RuntimeType::Composite {
+            // CompositeFieldScript.emit: each sub-field's values, checked
+            // as they are added (EmitMap.emit adds each entry)
+            let via = match args {
+                [PValue::Map(_)] => "CompositeFieldScript$EmitMap.emit(CompositeFieldScript.java:128)",
+                _ => "CompositeFieldScript$EmitField.emit(CompositeFieldScript.java:108)",
+            };
+            let mut counts: Vec<(String, usize)> = Vec::new();
+            for name in self.emitted.borrow().iter().flat_map(|earlier| composite_names(earlier)) {
+                match counts.iter().position(|(n, _)| *n == name) {
+                    Some(at) => counts[at].1 += 1,
+                    None => counts.push((name, 1)),
+                }
+            }
+            for name in composite_names(args) {
+                let at = match counts.iter().position(|(n, _)| *n == name) {
+                    Some(at) => at,
+                    None => {
+                        counts.push((name, 0));
+                        counts.len() - 1
+                    }
+                };
+                if counts[at].1 >= MAX_EMITTED_VALUES {
+                    return Err(too_many(counts[at].1, &["CompositeFieldScript.emit(CompositeFieldScript.java:82)", via]));
+                }
+                counts[at].1 += 1;
+            }
+        }
+        match (ty, args.first()) {
+            (RuntimeType::Keyword, Some(PValue::Str(v))) => {
                 let chars = self.emitted_chars.get() + v.encode_utf16().count() as i64;
                 self.emitted_chars.set(chars);
                 if chars > MAX_EMITTED_CHARS {
-                    return Err(illegal(format!(
+                    let c = illegal(format!(
                         "Runtime field [{field}] is emitting [{chars}] characters while the maximum number of values allowed is [{MAX_EMITTED_CHARS}]"
-                    )));
+                    ));
+                    return Err(emit_frames(
+                        c,
+                        &["StringFieldScript.checkMaxChars(StringFieldScript.java:139)", "StringFieldScript$Emit.emit(StringFieldScript.java:159)"],
+                    ));
                 }
             }
-            (ScriptContext::Runtime(RuntimeType::Ip), Some(PValue::Str(v))) => {
-                es_data::inet::for_string(v).map_err(illegal)?;
+            (RuntimeType::Ip, Some(PValue::Str(v))) => {
+                if let Err(e) = es_data::inet::for_string(v) {
+                    // InetAddresses.forString's frames, then the emit's
+                    let mut c = illegal(e);
+                    c.frames.extend(
+                        [
+                            "invalidIpStringLiteral(InetAddresses.java:469)",
+                            "forString(InetAddresses.java:461)",
+                            "forString(InetAddresses.java:441)",
+                        ]
+                        .iter()
+                        .map(|f| format!("org.elasticsearch.server@9.6.0/org.elasticsearch.common.network.InetAddresses.{f}")),
+                    );
+                    return Err(emit_frames(c, &["IpFieldScript.emit(IpFieldScript.java:158)", "IpFieldScript$Emit.emit(IpFieldScript.java:183)"]));
+                }
             }
             _ => {}
         }
         self.emitted.borrow_mut().push(args.to_vec());
         Ok(PValue::Null)
+    }
+}
+
+/// A runtime field emit's failure with the frames of the script classes
+/// it was thrown through, innermost first
+fn emit_frames(mut c: Cause, frames: &[&str]) -> Cause {
+    c.frames.extend(frames.iter().map(|f| format!("org.elasticsearch.server@9.6.0/org.elasticsearch.script.{f}")));
+    c
+}
+
+/// The sub-fields a composite field script's emit names
+fn composite_names(args: &[PValue]) -> Vec<String> {
+    match args {
+        [PValue::Map(map)] => {
+            let map = map.borrow();
+            map.iteration_order().into_iter().map(|at| map[at].0.to_java_string()).collect()
+        }
+        [name, _] => vec![name.to_java_string()],
+        _ => Vec::new(),
     }
 }
 

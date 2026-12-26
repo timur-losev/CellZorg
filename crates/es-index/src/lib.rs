@@ -47,6 +47,7 @@ pub mod snapshot_info;
 pub mod snapshot_metadata;
 pub mod resize;
 pub mod rollover;
+pub mod sample_index;
 pub mod routing;
 pub mod setting_defaults;
 pub mod settings;

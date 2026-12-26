@@ -10,7 +10,8 @@
 // Method: direct-port
 //
 // The java.time classes of the Painless whitelist that scripts here reach:
-// ZonedDateTime (the values of date fields, ZonedDateTime.parse), DayOfWeek
+// ZonedDateTime (the values of date fields, ZonedDateTime.parse), Instant
+// (ZonedDateTime.toInstant: its epoch values, comparisons), DayOfWeek
 // and Month, and the constants of ChronoField, ChronoUnit, IsoFields,
 // TextStyle and Locale. What each method does is what the Java SE API
 // specification documents; the calendar and the zone rules are es-data's
@@ -31,6 +32,7 @@ use crate::types::{Prim, Ty, OBJECT, STRING};
 use crate::value::Value;
 
 pub const ZONED: &str = "java.time.ZonedDateTime";
+pub const INSTANT: &str = "java.time.Instant";
 pub const DAY_OF_WEEK: &str = "java.time.DayOfWeek";
 pub const MONTH: &str = "java.time.Month";
 pub const CHRONO_FIELD: &str = "java.time.temporal.ChronoField";
@@ -54,6 +56,8 @@ const COMPARABLE: &str = "java.lang.Comparable";
 #[derive(Clone, Debug)]
 pub enum Obj {
     Zoned(Rc<Zoned>),
+    /// an Instant: seconds from the epoch and the nanosecond of the second
+    Instant(i64, u32),
     /// a constant of its class: an enum's (ChronoField.YEAR, DayOfWeek.MONDAY)
     /// or Locale's (Locale.ENGLISH)
     Const(&'static str, &'static str),
@@ -71,6 +75,7 @@ impl PartialEq for Obj {
     fn eq(&self, other: &Obj) -> bool {
         match (self, other) {
             (Obj::Zoned(a), Obj::Zoned(b)) => a == b,
+            (Obj::Instant(a, x), Obj::Instant(b, y)) => a == b && x == y,
             (Obj::Const(a, x), Obj::Const(b, y)) => a == b && x == y,
             (Obj::StringBuilder(a), Obj::StringBuilder(b)) => Rc::ptr_eq(a, b),
             (Obj::Ip(a), Obj::Ip(b)) => Rc::ptr_eq(a, b),
@@ -301,6 +306,7 @@ fn removed(name: &str) -> Option<&'static str> {
 pub fn resolve_class(name: &str) -> Option<&'static str> {
     Some(match name {
         "ZonedDateTime" | "java.time.ZonedDateTime" => ZONED,
+        "Instant" | "java.time.Instant" => INSTANT,
         "DayOfWeek" | "java.time.DayOfWeek" => DAY_OF_WEEK,
         "Month" | "java.time.Month" => MONTH,
         "ChronoField" | "java.time.temporal.ChronoField" => CHRONO_FIELD,
@@ -324,6 +330,7 @@ pub fn supertypes(class: &str) -> Option<&'static [&'static str]> {
     Some(match class {
         ZONED => &[ZONED, CHRONO_ZONED, TEMPORAL, TEMPORAL_ACCESSOR, COMPARABLE, OBJECT],
         CHRONO_ZONED => &[CHRONO_ZONED, TEMPORAL, TEMPORAL_ACCESSOR, COMPARABLE, OBJECT],
+        INSTANT => &[INSTANT, TEMPORAL, TEMPORAL_ACCESSOR, TEMPORAL_ADJUSTER, COMPARABLE, OBJECT],
         TEMPORAL => &[TEMPORAL, TEMPORAL_ACCESSOR, OBJECT],
         DAY_OF_WEEK => &[DAY_OF_WEEK, TEMPORAL_ACCESSOR, TEMPORAL_ADJUSTER, ENUM, COMPARABLE, OBJECT],
         MONTH => &[MONTH, TEMPORAL_ACCESSOR, TEMPORAL_ADJUSTER, ENUM, COMPARABLE, OBJECT],
@@ -411,6 +418,11 @@ pub fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         ) => s(vec![int()], self::class(ZONED)),
         (ZONED, "truncatedTo", 1) => s(vec![self::class(TEMPORAL_UNIT)], self::class(ZONED)),
         (CHRONO_ZONED, "toEpochSecond", 0) => s(vec![], long()),
+        (CHRONO_ZONED, "toInstant", 0) => s(vec![], self::class(INSTANT)),
+        (INSTANT, "getEpochSecond", 0) => s(vec![], long()),
+        (INSTANT, "getNano", 0) => s(vec![], int()),
+        (INSTANT, "isAfter" | "isBefore", 1) => s(vec![self::class(INSTANT)], boolean()),
+        (INSTANT, "compareTo", 1) => s(vec![self::class(INSTANT)], int()),
         (CHRONO_ZONED, "isBefore" | "isAfter" | "isEqual", 1) => s(vec![self::class(CHRONO_ZONED)], boolean()),
         (CHRONO_ZONED, "compareTo", 1) => s(vec![self::class(CHRONO_ZONED)], int()),
         (TEMPORAL_ACCESSOR, "get", 1) => s(vec![self::class(TEMPORAL_FIELD)], int()),
@@ -434,6 +446,7 @@ pub fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
 pub fn class_name(o: &Obj) -> &'static str {
     match o {
         Obj::Zoned(_) => ZONED,
+        Obj::Instant(..) => INSTANT,
         Obj::Const(class, _) => class,
         Obj::StringBuilder(_) => crate::string_builder::STRING_BUILDER,
         Obj::Ip(_) => crate::net::IP_ADDRESS,
@@ -446,6 +459,7 @@ pub fn class_name(o: &Obj) -> &'static str {
 pub fn to_java_string(o: &Obj) -> String {
     match o {
         Obj::Zoned(z) => z.to_java_string(),
+        Obj::Instant(seconds, nanos) => instant_string(*seconds, *nanos),
         Obj::StringBuilder(b) => b.borrow().text(),
         Obj::Ip(a) => crate::net::to_java_string(a),
         Obj::GeoPoint(p) => p.to_java_string(),
@@ -586,6 +600,7 @@ fn field_display(class: &str, name: &str) -> &'static str {
 pub fn call(o: &Obj, name: &str, args: &[Value]) -> Result<Value, Cause> {
     match o {
         Obj::Zoned(z) => zoned_call(z, name, args),
+        Obj::Instant(seconds, nanos) => instant_call(*seconds, *nanos, name, args),
         Obj::StringBuilder(b) => crate::string_builder::call(b, name, args),
         Obj::Ip(a) => crate::net::call(a, name, args),
         Obj::GeoPoint(p) => crate::geo::point_call(p, name, args),
@@ -707,6 +722,7 @@ fn zoned_call(z: &Zoned, name: &str, args: &[Value]) -> Result<Value, Cause> {
         ("getDayOfWeek" | "getDayOfWeekEnum", 0) => konst(DAY_OF_WEEK, DAYS[d.day_of_week() as usize - 1]),
         ("getMonth", 0) => konst(MONTH, MONTHS[d.month as usize - 1]),
         ("toEpochSecond", 0) => Value::Long(z.seconds),
+        ("toInstant", 0) => Value::Obj(Obj::Instant(z.seconds, z.nanos)),
         ("toEpochMilli" | "getMillis", 0) => Value::Long(z.epoch_milli()),
         ("get", 1) => {
             let (class, field) = field_arg(&args[0])?;
@@ -819,6 +835,51 @@ fn zoned_call(z: &Zoned, name: &str, args: &[Value]) -> Result<Value, Cause> {
             zoned(z.at_local(d, time)?)
         }
         _ => return Err(not_supported(format!("the method [{ZONED}, {name}/{}]", args.len()))),
+    })
+}
+
+/// Instant.toString (DateTimeFormatter.ISO_INSTANT): the UTC date and
+/// time with seconds, the fraction in groups of three digits as needed
+pub fn instant_string(seconds: i64, nanos: u32) -> String {
+    let z = Zoned::utc(seconds, nanos);
+    let dt = z.local();
+    let t = dt.time;
+    let mut s = format!("{}T{:02}:{:02}:{:02}", date_string(dt.date), t.hour, t.minute, t.second);
+    if t.nano > 0 {
+        if t.nano % 1_000_000 == 0 {
+            s.push_str(&format!(".{:03}", t.nano / 1_000_000));
+        } else if t.nano % 1000 == 0 {
+            s.push_str(&format!(".{:06}", t.nano / 1000));
+        } else {
+            s.push_str(&format!(".{:09}", t.nano));
+        }
+    }
+    s.push('Z');
+    s
+}
+
+/// The Instant methods served
+fn instant_call(seconds: i64, nanos: u32, name: &str, args: &[Value]) -> Result<Value, Cause> {
+    let other = |v: &Value| match v {
+        Value::Obj(Obj::Instant(s, n)) => Ok((*s, *n)),
+        _ => Err(not_supported(format!("the method [{INSTANT}, {name}/{}] with a [{}]", args.len(), v.class_name()))),
+    };
+    Ok(match (name, args.len()) {
+        // Instant.toEpochMilli: Math.multiplyExact and addExact
+        ("toEpochMilli", 0) => {
+            let millis = seconds.checked_mul(1000).and_then(|m| m.checked_add((nanos / 1_000_000) as i64));
+            Value::Long(millis.ok_or_else(|| Cause::new("arithmetic_exception", "long overflow"))?)
+        }
+        ("getEpochSecond", 0) => Value::Long(seconds),
+        ("getNano", 0) => Value::Int(nanos as i32),
+        ("isAfter", 1) => Value::Bool((seconds, nanos) > other(&args[0])?),
+        ("isBefore", 1) => Value::Bool((seconds, nanos) < other(&args[0])?),
+        ("compareTo", 1) => {
+            let (s, n) = other(&args[0])?;
+            // Long.compare of the seconds, else the nanos' difference
+            Value::Int(if seconds != s { if seconds < s { -1 } else { 1 } } else { nanos as i32 - n as i32 })
+        }
+        _ => return Err(not_supported(format!("the method [{INSTANT}, {name}/{}]", args.len()))),
     })
 }
 
@@ -981,6 +1042,21 @@ mod tests {
         assert_eq!(Zoned::utc(1_420_114_230, 123_456_789).to_java_string(), "2015-01-01T12:10:30.123456789Z");
         assert_eq!(Zoned::utc(1_420_114_230, 120_000_000).to_java_string(), "2015-01-01T12:10:30.120Z");
         assert_eq!(Zoned::utc(1_420_114_200, 0).to_java_string(), "2015-01-01T12:10Z");
+    }
+
+    #[test]
+    fn instants_print_and_compare_as_java_does() {
+        let z = Zoned::utc(1_420_114_200, 0);
+        let instant = zoned_call(&z, "toInstant", &[]).unwrap();
+        assert_eq!(instant.to_java_string(), "2015-01-01T12:10:00Z");
+        assert_eq!(instant_string(1_420_114_230, 120_000_000), "2015-01-01T12:10:30.120Z");
+        let Value::Obj(o) = &instant else { panic!() };
+        assert_eq!(call(o, "toEpochMilli", &[]).unwrap().as_i64(), Some(1_420_114_200_000));
+        let later = Value::Obj(Obj::Instant(1_420_114_200, 5));
+        assert!(matches!(call(o, "isBefore", &[later.clone()]).unwrap(), Value::Bool(true)));
+        assert!(matches!(call(o, "compareTo", &[later]).unwrap(), Value::Int(-5)));
+        let err = call(&Obj::Instant(i64::MAX / 100, 0), "toEpochMilli", &[]).unwrap_err();
+        assert_eq!(err.kind, "arithmetic_exception");
     }
 
     #[test]

@@ -44,6 +44,25 @@ pub fn hash_code_order(hashes: &[i32]) -> Vec<usize> {
     idx
 }
 
+/// Indices of `keys` (distinct, in the order they are added) in the order
+/// a `new HashMap<>()` filled by computeIfAbsent iterates: a new key goes
+/// to the head of its bucket (newNode(hash, key, v, first)), and the table
+/// grows before an insertion that finds the size past the threshold (so
+/// it ends one insertion later than with put).
+pub fn compute_if_absent_order(keys: &[&str]) -> Vec<usize> {
+    let mut capacity = 16usize;
+    while keys.len().saturating_sub(1) * 4 > capacity * 3 {
+        capacity *= 2;
+    }
+    let bucket = |k: &str| {
+        let h = string_hash_code(k) as u32;
+        (h ^ (h >> 16)) as usize & (capacity - 1)
+    };
+    let mut idx: Vec<usize> = (0..keys.len()).collect();
+    idx.sort_by_key(|&i| (bucket(keys[i]), std::cmp::Reverse(i)));
+    idx
+}
+
 /// Indices of `keys` (distinct, in the source map's iteration order) in the
 /// order `new HashMap<>(source)` iterates: JDK 19+ pre-sizes the table to
 /// tableSizeFor(ceil(n / 0.75)) before inserting (the copy keeps fewer
@@ -316,6 +335,14 @@ mod tests {
         assert_eq!(d.iter().collect::<Vec<_>>().join(" "), jdk);
         let c13 = JavaHashSet::from_collection(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"]);
         assert_eq!(c13.capacity, 32);
+    }
+
+    #[test]
+    fn compute_if_absent_puts_new_keys_first_in_their_bucket() {
+        // both keys in bucket 0: the later one iterates first
+        let keys = ["composite_field.k10", "composite_field.k98", "composite_field.k11", "composite_field.k99"];
+        assert_eq!(super::compute_if_absent_order(&keys), vec![1, 0, 3, 2]);
+        assert_eq!(super::hash_map_order(&keys), vec![0, 1, 2, 3]);
     }
 
     #[test]

@@ -4691,6 +4691,12 @@ pub(crate) fn java_time_value(o: &painless::time::Obj) -> Result<String, EsExcep
             });
             f.format_zoned(z.seconds, z.nanos as i64, z.offset, z.region()).map_err(EsException::illegal_argument)
         }
+        // XContentElasticsearchExtension's Instant writer: the same
+        // formatter, in UTC
+        Obj::Instant(seconds, nanos) => {
+            let z = painless::time::Zoned::utc(*seconds, *nanos);
+            java_time_value(&Obj::Zoned(std::rc::Rc::new(z)))
+        }
         // IPAddress.toXContent: its string
         Obj::Const(..) | Obj::Ip(_) => Ok(painless::time::to_java_string(o)),
         // objects, which geo_xcontent writes where they are served

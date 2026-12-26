@@ -276,6 +276,25 @@ impl LeafValues<'_> {
         self.values_with_source(doc, source.as_ref())
     }
 
+    /// A composite field script's runForDoc: each emit's arguments, in
+    /// order (CompositeFieldScript keeps them by sub-field)
+    pub(crate) fn emitted_args(&mut self, doc: i32) -> Result<Vec<Vec<PValue>>, BoxErr> {
+        let source = match self.compiled.reads_source() {
+            true => self.source(doc)?,
+            false => None,
+        };
+        let source = match self.script.as_ref().is_some_and(LeafScript::reads_source) {
+            true => Some(source.as_ref().map(source_to_painless).unwrap_or_else(|| PValue::map(Vec::new()))),
+            false => None,
+        };
+        let Some(script) = self.script.as_mut() else { return Ok(Vec::new()) };
+        let (emits, failure) = script.run_emits(doc, source);
+        if let Some(failure) = failure {
+            return Err(Box::new(ScriptFailure(failure)));
+        }
+        Ok(emits)
+    }
+
     /// The document's values, its _source given (the fetch phase's).
     pub(crate) fn values_with_source(&mut self, doc: i32, source: Option<&SValue>) -> Result<Emitted, BoxErr> {
         let field = self.compiled.field.clone();

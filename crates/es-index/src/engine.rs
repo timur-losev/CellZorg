@@ -471,6 +471,17 @@ struct Es96Codec {
     mapping: Arc<RwLock<Arc<Mapping>>>,
 }
 
+/// The codec of a writer outside any shard (PainlessExecuteAction's
+/// in-memory index): the Elasticsearch96 formats for `mapping`, with the
+/// default codec options and compound files.
+pub(crate) fn standalone_codec(mapping: Arc<Mapping>) -> Box<dyn SegmentCodec> {
+    Box::new(Es96Codec {
+        compound: true,
+        options: es_codec::es_writer::CodecOptions::default(),
+        mapping: Arc::new(RwLock::new(mapping)),
+    })
+}
+
 impl Es96Codec {
     fn current_mapping(&self) -> Arc<Mapping> {
         self.mapping.read().unwrap_or_else(|e| e.into_inner()).clone()

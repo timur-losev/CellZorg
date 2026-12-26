@@ -119,6 +119,7 @@ mod single_bucket;
 pub mod top_hits;
 mod matrix_stats;
 mod scripted_metric;
+pub(crate) use scripted_metric::write_value;
 
 /// The Painless context of a scripted_metric's init, combine or reduce
 /// script (`aggs_init`, `aggs_combine`, `aggs_reduce`)

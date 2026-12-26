@@ -626,6 +626,12 @@ fn write_xcontent(v: &PValue, out: &mut String) -> Result<(), String> {
     Ok(())
 }
 
+/// XContentBuilder.value(Object) of a script's value, for writers outside
+/// the aggregation (the painless execute API's composite values)
+pub(crate) fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
+    write_xcontent(v, out)
+}
+
 /// InternalScriptedMetric.getProperty: the aggregation itself, or its
 /// value under `value`
 pub(super) fn property<'a>(name: &str, props: &'a Props, path: &[String]) -> Result<Property<'a>, PathError> {

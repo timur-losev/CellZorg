@@ -740,6 +740,10 @@ impl Node {
                 bind(r, &[("id", id), ("context", context)]);
                 ("put_script", Box::new(|r| crate::stored_scripts::put_script(self, r)))
             }
+            // PainlessExecuteAction.RestAction
+            ("GET" | "POST", ["_scripts", "painless", "_execute"]) if route.api == "scripts_painless_execute" => {
+                ("scripts_painless_execute", Box::new(|r| crate::painless_execute::execute(self, r)))
+            }
             // RestGetScriptContextAction, RestGetScriptLanguageAction
             ("GET", ["_script_context"]) => ("get_script_context", Box::new(crate::script_info::get_script_context)),
             ("GET", ["_script_language"]) => ("get_script_languages", Box::new(crate::script_info::get_script_languages)),
