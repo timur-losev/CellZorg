@@ -116,6 +116,7 @@ fn supports_sampling(kind: &AggKind) -> bool {
             | AggKind::Diversified(_)
             | AggKind::IpPrefix(_)
             | AggKind::RandomSampler(_)
+            | AggKind::TimeSeries(_)
     )
 }
 

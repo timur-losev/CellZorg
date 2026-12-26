@@ -422,6 +422,7 @@ pub(super) fn reduce_filters(spec: &AggSpec, f: &FiltersSpec, aggs: &[&ShardAgg]
             format!(r#""doc_count":{count}"#)
         };
         buckets.push(Bucket {
+            name: None,
             key_text: key.to_string(),
             key: BucketKey::Text(key.to_string()),
             doc_count: count,

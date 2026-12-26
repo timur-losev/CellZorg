@@ -1567,7 +1567,7 @@ pub(super) fn reduce(spec: &AggSpec, s: &SigSpec, aggs: &[&ShardAgg]) -> Result<
             m.superset_df
         ));
         let aggs = reduce_aggs(&spec.subs, &m.subs)?;
-        buckets.push(Bucket { key_text: m.key_text.clone(), key, doc_count: m.subset_df as u64, fields, aggs });
+        buckets.push(Bucket { name: None, key_text: m.key_text.clone(), key, doc_count: m.subset_df as u64, fields, aggs });
     }
     Ok(Reduced {
         name: spec.name.clone(),

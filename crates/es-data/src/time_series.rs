@@ -16,9 +16,11 @@
 //     createSyntheticId, extractTimeSeriesIdFromSyntheticId, extractTimestampFromSyntheticId,
 //     extractRoutingHashFromSyntheticId, tsidDescription)
 //   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesRoutingHashFieldMapper.java (encode, decode)
-//   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (encodeTsid)
+//   server/src/main/java/org/elasticsearch/index/mapper/TimeSeriesIdFieldMapper.java (encodeTsid,
+//     buildLegacyTsid)
 //   server/src/main/java/org/elasticsearch/index/mapper/RoutingPathFields.java (decodeAsMap)
-//   server/src/main/java/org/elasticsearch/search/DocValueFormat.java (TimeSeriesIdDocValueFormat.format)
+//   server/src/main/java/org/elasticsearch/search/DocValueFormat.java (TimeSeriesIdDocValueFormat.format,
+//     UnsignedLongShiftedDocValueFormat.format)
 //   server/src/main/java/org/elasticsearch/common/io/stream/ByteBufferStreamInput.java (readVInt, read,
 //     readSlicedBytesReference, skip)
 //
@@ -225,6 +227,100 @@ impl RoutingPathFields {
         hash.extend_from_slice(&h2.to_le_bytes());
         hash
     }
+
+    /// TimeSeriesIdFieldMapper.buildLegacyTsid: the _tsid before 8.13 (the
+    /// time_series aggregation's bucket key): a vint of the field count,
+    /// then per field (in name order) its name as a BytesRef and its one
+    /// value's bytes. Err with the IllegalArgumentException's message.
+    pub fn build_legacy_tsid(&self) -> Result<Vec<u8>, String> {
+        if self.values.is_empty() {
+            return Err("Dimension fields are missing.".to_string());
+        }
+        let mut out = vint(self.values.len() as u32);
+        for (name, (display, values)) in &self.values {
+            out.extend_from_slice(&vint(name.len() as u32));
+            out.extend_from_slice(name);
+            // multi-value dimensions are only supported for newer indices
+            // that use buildHash
+            if values.len() > 1 {
+                return Err(format!("Dimension field [{display}] cannot be a multi-valued field."));
+            }
+            out.extend_from_slice(&values[0].written);
+        }
+        Ok(out)
+    }
+}
+
+/// A value of the map RoutingPathFields.decodeAsMap reads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DimensionValue {
+    /// 's': a String (the UTF-16 units BytesRef.utf8ToString makes)
+    String(Vec<u16>),
+    /// 'l': a Long
+    Long(i64),
+    /// 'u': DocValueFormat.UNSIGNED_LONG_SHIFTED.format, a Long or a
+    /// BigInteger: the unsigned value
+    UnsignedLong(u64),
+    /// 'd': a Double
+    Double(f64),
+    /// 'b': a Boolean
+    Boolean(bool),
+}
+
+/// RoutingPathFields.decodeAsMap of a legacy _tsid this node built
+/// (`build_legacy_tsid`): the entries in order. A string reads its UTF-8
+/// as BytesRef.utf8ToString does, within the whole array. Err when it
+/// throws (its message).
+pub fn decode_legacy_tsid(bytes: &[u8]) -> Result<Vec<(String, DimensionValue)>, String> {
+    let fail = |m: &str| format!("Routing field cannot be deserialized:{m}");
+    let mut pos = 0usize;
+    let read_vint = |pos: &mut usize| -> Result<u32, String> {
+        let mut v = 0u32;
+        for shift in [0, 7, 14, 21, 28] {
+            let b = *bytes.get(*pos).ok_or_else(|| fail("end of stream"))?;
+            *pos += 1;
+            v |= ((b & 0x7f) as u32) << shift;
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+        }
+        Err(fail("invalid vInt"))
+    };
+    let read_string = |pos: &mut usize| -> Result<Vec<u16>, String> {
+        let len = read_vint(pos)? as usize;
+        if bytes.len() - *pos < len {
+            return Err(fail("end of stream"));
+        }
+        let units = core_codec_lucene::unicode_util::utf8_to_utf16(bytes, *pos, len).map_err(|e| format!("{e:?}"))?;
+        *pos += len;
+        Ok(units)
+    };
+    let read_long = |pos: &mut usize| -> Result<i64, String> {
+        let b: [u8; 8] = bytes.get(*pos..*pos + 8).ok_or_else(|| fail("end of stream"))?.try_into().expect("8 bytes");
+        *pos += 8;
+        Ok(i64::from_be_bytes(b))
+    };
+    let size = read_vint(&mut pos)?;
+    let mut out = Vec::new();
+    for _ in 0..size {
+        let name = String::from_utf16_lossy(&read_string(&mut pos)?);
+        let ty = *bytes.get(pos).ok_or_else(|| fail(&format!("Cannot parse [{name}]: Unknown type [-1]")))?;
+        pos += 1;
+        let value = match ty {
+            b's' => DimensionValue::String(read_string(&mut pos)?),
+            b'l' => DimensionValue::Long(read_long(&mut pos)?),
+            b'u' => DimensionValue::UnsignedLong((read_long(&mut pos)? as u64) ^ (1 << 63)),
+            b'd' => DimensionValue::Double(f64::from_bits(read_long(&mut pos)? as u64)),
+            b'b' => {
+                let b = *bytes.get(pos).ok_or_else(|| fail("end of stream"))?;
+                pos += 1;
+                DimensionValue::Boolean(b == b't')
+            }
+            other => return Err(fail(&format!("Cannot parse [{name}]: Unknown type [{other}]"))),
+        };
+        out.push((name, value));
+    }
+    Ok(out)
 }
 
 /// RoutingHashBuilder: the routing_path values of a source, each with its
@@ -458,6 +554,34 @@ pub fn tsid_description(tsid: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_tsid_round_trips_through_decode_as_map() {
+        let mut fields = RoutingPathFields::default();
+        fields.add_string("key", b"foo").unwrap();
+        fields.add_long("a", -2).unwrap();
+        let tsid = fields.build_legacy_tsid().unwrap();
+        // two fields, "a" before "key"
+        assert_eq!(&tsid[..3], &[2, 1, b'a']);
+        assert_eq!(tsid[3], b'l');
+        assert_eq!(&tsid[4..12], &(-2i64).to_be_bytes());
+        assert_eq!(&tsid[12..], &[3, b'k', b'e', b'y', b's', 3, b'f', b'o', b'o']);
+        assert_eq!(
+            decode_legacy_tsid(&tsid).unwrap(),
+            vec![
+                ("a".to_string(), DimensionValue::Long(-2)),
+                ("key".to_string(), DimensionValue::String("foo".encode_utf16().collect())),
+            ]
+        );
+        assert_eq!(RoutingPathFields::default().build_legacy_tsid().unwrap_err(), "Dimension fields are missing.");
+        let mut multi = RoutingPathFields::default();
+        multi.add_long("x", 1).unwrap();
+        multi.add_long("x", 2).unwrap();
+        assert_eq!(multi.build_legacy_tsid().unwrap_err(), "Dimension field [x] cannot be a multi-valued field.");
+        // 'u': the shifted long, unshifted
+        let shifted = [1, 1, b'u', b'u', 0, 0, 0, 0, 0, 0, 0, 5];
+        assert_eq!(decode_legacy_tsid(&shifted).unwrap()[0].1, DimensionValue::UnsignedLong((1 << 63) | 5));
+    }
 
     #[test]
     fn a_tsid_shows_as_base64_unless_it_reads_as_a_dimension_map() {

@@ -167,6 +167,7 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
         // InternalAdjacencyMatrix.finalizeSampling
         let count = super::random_sampler::up(*count);
         buckets.push(Bucket {
+            name: None,
             key_text: key.to_string(),
             key: BucketKey::Text(key.to_string()),
             doc_count: count,

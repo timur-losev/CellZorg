@@ -490,7 +490,7 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
             // InternalGeoGrid.finalizeSampling
             let count = super::random_sampler::up(count);
             let fields = format!(r#""key":{},"doc_count":{count}"#, string(&key_text));
-            reduced::Bucket { key: BucketKey::Text(key_text.clone()), key_text, doc_count: count, fields, aggs }
+            reduced::Bucket { name: None, key: BucketKey::Text(key_text.clone()), key_text, doc_count: count, fields, aggs }
         })
         .collect();
     Ok(Reduced {

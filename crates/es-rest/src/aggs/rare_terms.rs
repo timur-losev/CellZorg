@@ -479,7 +479,7 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
         let aggs = reduce_aggs(&spec.subs, &lists)?;
         // a rare bucket kept counts against search.max_buckets
         super::buckets::consume(1)?;
-        buckets.push(ShownBucket { key_text, key, doc_count: count, fields, aggs });
+        buckets.push(ShownBucket { name: None, key_text, key, doc_count: count, fields, aggs });
     }
     Ok(Reduced {
         meta: None,

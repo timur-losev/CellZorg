@@ -658,7 +658,7 @@ pub(super) fn reduce(spec: &AggSpec, v: &VariableWidthHistogramSpec, aggs: &[&Sh
             fields.push_str(&format!(r#","max_as_string":{}"#, string(&text(m.max)?)));
         }
         fields.push_str(&format!(r#","doc_count":{}"#, m.count));
-        shown.push(reduced::Bucket { key_text, key: BucketKey::Double(m.centroid), doc_count: m.count, fields, aggs: subs });
+        shown.push(reduced::Bucket { name: None, key_text, key: BucketKey::Double(m.centroid), doc_count: m.count, fields, aggs: subs });
     }
     Ok(Reduced {
         meta: None,

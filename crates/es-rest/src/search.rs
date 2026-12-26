@@ -153,6 +153,38 @@ use crate::search_params::{
 /// scores with BM25Similarity.scorer(boost * (1 + k1), ...) — k1 = 1.2f.
 /// (server/src/main/java/org/elasticsearch/lucene/similarity/
 /// LegacyBM25Similarity.java, Apache-2.0 header.)
+/// AggregationPhase.executeInSortOrder: the documents the aggregations of
+/// a request holding a time_series aggregation collect, searched apart
+/// from the query phase (TimeSeriesIndexSearcher over the rewritten
+/// query): every live match, terminate_after aside, that min_score keeps,
+/// scored in the aggregations' score mode. Without an aggregation that
+/// needs scores the query is weighted without them, and only a query
+/// whose matches then score one constant is served.
+fn time_series_docs(
+    reader: &mut IndexReader,
+    query: &Query,
+    min_score: Option<f32>,
+    specs: &[AggSpec],
+) -> Result<Vec<Vec<i32>>, EsException> {
+    let Some(min) = min_score else {
+        return matching_docs(reader, query).map_err(search_failure(query));
+    };
+    if crate::aggs::needs_scores(specs) {
+        let scored = core_codec_lucene::search::live_matches_by_leaf(reader, query, ES_DEFAULT_SIMILARITY)
+            .map_err(search_failure(query))?;
+        return Ok(scored.iter().map(|leaf| leaf.iter().filter(|(_, s)| *s >= min).map(|&(d, _)| d).collect()).collect());
+    }
+    match crate::aggs::unscored_constant(query, 1.0) {
+        Some(score) if score >= min => matching_docs(reader, query).map_err(search_failure(query)),
+        Some(_) => Ok(vec![Vec::new(); reader.leaves.len()]),
+        None => Err(EsException::not_supported(
+            "[min_score] with a [time_series] aggregation, over a query whose matches score other than one constant \
+             without scores, is not supported yet"
+                .to_string(),
+        )),
+    }
+}
+
 pub(crate) const ES_DEFAULT_SIMILARITY: Similarity = Similarity { boost: 1.0f32 * (1.0f32 + 1.2f32) };
 
 /// SearchRequest.DEFAULT_PRE_FILTER_SHARD_SIZE
@@ -1200,7 +1232,7 @@ impl Translated {
         let types = dsl::FieldTypes::Mapping(&self.kinds);
         let slice = self.slice.as_ref().map(|(spec, hashing, by_shard)| spec.to_filter(hashing, *by_shard, slot.0, slot.1));
         let global = crate::nested_helper::build_filtered_query_sliced(Query::MatchAll, self.alias_filter.clone(), slice, &types);
-        Ok(crate::aggs::AggQueries { filters, global, shard_seed: 0, main: None })
+        Ok(crate::aggs::AggQueries { filters, global, shard_seed: 0, main: None, time_series: false })
     }
 }
 
@@ -2816,8 +2848,10 @@ impl Node {
                     aggs = if specs.is_empty() {
                         None
                     } else {
-                        let matching: Vec<Vec<i32>> =
-                            collected.agg_docs().iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
+                        let matching: Vec<Vec<i32>> = match crate::aggs::time_series_mode(specs) {
+                            true => time_series_docs(&mut *reader, query, translated.limits.min_score, specs)?,
+                            false => collected.agg_docs().iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect(),
+                        };
                         let types = dsl::FieldTypes::Mapping(kinds);
                         // a random_sampler below probability 1 samples the
                         // query's matches that min_score or terminate_after

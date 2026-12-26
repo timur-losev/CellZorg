@@ -302,6 +302,7 @@ pub(super) fn reduce(spec: &AggSpec, r: &IpRangeSpec, aggs: &[&ShardAgg]) -> Res
         let count = super::random_sampler::up(count);
         fields.push_str(&format!(r#""doc_count":{count}"#));
         buckets.push(Bucket {
+            name: None,
             key_text: key.clone(),
             key: BucketKey::Text(key),
             doc_count: count,

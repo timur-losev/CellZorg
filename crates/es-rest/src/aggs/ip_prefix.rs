@@ -234,6 +234,7 @@ pub(super) fn reduce(spec: &AggSpec, p: &IpPrefixSpec, aggs: &[&ShardAgg]) -> Re
         }
         fields.push_str(&format!(r#""doc_count":{count},"is_ipv6":{},"prefix_length":{}"#, p.is_ipv6, p.prefix_length));
         buckets.push(Bucket {
+            name: None,
             key_text: text.clone(),
             key: BucketKey::Text(text),
             doc_count: count,

@@ -143,6 +143,7 @@ mod value_script;
 mod value_type;
 mod variable_width_histogram;
 mod random_sampler;
+mod time_series;
 mod weighted_avg;
 
 use reduced::{BucketKey, Prop, Reduced};
@@ -156,6 +157,8 @@ pub enum AggKind {
     VariableWidthHistogram(Box<variable_width_histogram::VariableWidthHistogramSpec>),
     /// random_sampler (aggs/random_sampler.rs)
     RandomSampler(Box<random_sampler::RandomSamplerSpec>),
+    /// time_series (aggs/time_series.rs)
+    TimeSeries(time_series::TimeSeriesSpec),
     Min,
     Max,
     Sum,
@@ -579,6 +582,7 @@ impl AggKind {
             AggKind::AutoDateHistogram(_) => auto_date_histogram::NAME,
             AggKind::VariableWidthHistogram(_) => variable_width_histogram::NAME,
             AggKind::RandomSampler(_) => random_sampler::NAME,
+            AggKind::TimeSeries(_) => time_series::NAME,
             AggKind::Min => "min",
             AggKind::Max => "max",
             AggKind::Sum => "sum",
@@ -626,6 +630,7 @@ impl AggKind {
                 | AggKind::AutoDateHistogram(_)
                 | AggKind::VariableWidthHistogram(_)
                 | AggKind::RandomSampler(_)
+                | AggKind::TimeSeries(_)
                 | AggKind::GeoGrid(_)
                 | AggKind::Composite(_)
                 | AggKind::Filter(_)
@@ -865,6 +870,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         "auto_date_histogram" => return auto_date_histogram::parse(name, b),
         variable_width_histogram::NAME => return variable_width_histogram::parse(name, b),
         random_sampler::NAME => return random_sampler::parse(b),
+        time_series::NAME => return time_series::parse(b),
         "geo_bounds" | "geo_centroid" => return geo::parse(ty, b),
         "geohash_grid" | "geotile_grid" => return geogrid::parse(name, ty, b),
         composite::NAME => return composite::parse(name, b),
@@ -1330,6 +1336,8 @@ pub enum ShardAgg {
     Adjacency(Vec<(String, u64, Vec<ShardAgg>)>),
     /// InternalRareTerms (aggs/rare_terms.rs)
     RareTerms(Box<rare_terms::ShardRare>),
+    /// InternalTimeSeries (aggs/time_series.rs)
+    TimeSeries(Box<time_series::ShardTimeSeries>),
     /// InternalMatrixStats (aggs/matrix_stats.rs): its running stats, none
     /// when no doc was collected
     MatrixStats(Option<Box<matrix_stats::RunningStats>>),
@@ -1347,6 +1355,10 @@ fn empty_scripted_metrics(specs: &[AggSpec], aggs: &mut [ShardAgg]) {
         if matches!(spec.kind, AggKind::ScriptedMetric(_)) {
             *agg = scripted_metric::empty();
             continue;
+        }
+        // TimeSeriesAggregator.buildEmptyAggregation: not keyed
+        if let ShardAgg::TimeSeries(t) = agg {
+            t.keyed = false;
         }
         for subs in agg.sub_lists_mut() {
             empty_scripted_metrics(&spec.subs, subs);
@@ -1377,6 +1389,7 @@ impl ShardAgg {
             ShardAgg::IpPrefix(p) => p.buckets.iter_mut().map(|b| &mut b.2).collect(),
             ShardAgg::Significant(s) => s.sub_lists_mut(),
             ShardAgg::Adjacency(b) => b.iter_mut().map(|b| &mut b.2).collect(),
+            ShardAgg::TimeSeries(t) => t.buckets.iter_mut().map(|b| &mut b.2).collect(),
             ShardAgg::RareTerms(r) => match &mut r.keys {
                 rare_terms::RareKeys::Unmapped => Vec::new(),
                 rare_terms::RareKeys::Bytes(_, b) => b.iter_mut().map(|b| &mut b.subs).collect(),
@@ -1659,6 +1672,9 @@ fn resolve_all<'a>(
                 )
             {
                 let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
+                if let AggKind::Global = spec.kind {
+                    time_series::check_global(spec)?;
+                }
                 return Ok(Resolved {
                     source: Source::Unmapped,
                     histogram: None,
@@ -1783,6 +1799,7 @@ fn resolve_all<'a>(
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
             if let AggKind::Composite(c) = &spec.kind {
+                time_series::check_composite(queries.time_series)?;
                 composite::check_parent(ancestors)?;
                 let built = Some(Box::new(composite::build(c, types, index)?));
                 let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
@@ -2287,10 +2304,14 @@ pub fn collect(
         specs
     };
     let mut queries = queries.clone();
+    queries.time_series = time_series::in_request(specs);
     let mut resolved = resolve_all(specs, types, index, &[], &mut queries)?;
     single_bucket::check_global(specs, None)?;
     histogram::creation_checks(specs, &resolved)?;
     random_sampler::check_sampled(specs)?;
+    if queries.time_series {
+        time_series::check_deferrals(specs)?;
+    }
     create_composites(specs, &mut resolved)?;
     load_text_field_data(reader, specs, &mut resolved, types, field_data)?;
     if let Some(cache) = field_data {
@@ -2303,6 +2324,15 @@ pub fn collect(
         let scores = scores.ok_or_else(|| internal("a sampler without the request's scores".into()))?;
         sampler::attach_scores(specs, &mut resolved, &std::sync::Arc::new(scores.to_vec()));
     }
+    // AggregationPhase.executeInSortOrder: the docs TimeSeriesIndexSearcher visits
+    let visited;
+    let matching = match queries.time_series {
+        true => {
+            visited = time_series::visited(reader, matching)?;
+            &visited[..]
+        }
+        false => matching,
+    };
     collect_level(reader, matching, specs, &resolved, types, Top { match_all, points: match_all })
 }
 
@@ -2322,9 +2352,13 @@ pub struct AggQueries {
     /// probability 1 samples them all (RandomSamplerAggregator's own
     /// weight over context.query())
     pub main: Option<Query>,
+    /// AggregationContext.isInSortOrderExecutionRequired: the request
+    /// holds a time_series aggregation (aggs/time_series.rs)
+    pub time_series: bool,
 }
 
 pub use random_sampler::shard_random_seed;
+pub(crate) use time_series::{in_request as time_series_mode, unscored_constant};
 
 pub use single_bucket::filter_queries;
 
@@ -2590,6 +2624,7 @@ fn collect_level(
             AggKind::TopHits(_) => top_hits::collect(reader, matching, spec, r)?,
             AggKind::AdjacencyMatrix(a) => adjacency_matrix::collect(reader, matching, spec, a, r, types)?,
             AggKind::RareTerms(s) => rare_terms::collect(reader, matching, spec, s, r, types)?,
+            AggKind::TimeSeries(t) => time_series::collect(reader, matching, spec, t, r, types)?,
             AggKind::ScriptedMetric(_) => {
                 scripted_metric::collect(reader, matching, r.scripted.as_ref().expect("resolved scripts"), r.scores.as_ref())?
             }
@@ -3354,6 +3389,7 @@ fn reduce_aggs_by(specs: &[AggSpec], lists: &[&[ShardAgg]], order: &[usize], has
             AggKind::TopHits(t) => top_hits::reduce(spec, t, &aggs)?,
             AggKind::AdjacencyMatrix(_) => adjacency_matrix::reduce(spec, &aggs)?,
             AggKind::RareTerms(_) => rare_terms::reduce(spec, &aggs)?,
+            AggKind::TimeSeries(t) => time_series::reduce(spec, t, &aggs)?,
             AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
             AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
             AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
@@ -3599,7 +3635,7 @@ fn reduce_terms(
             Some(aggs) => aggs,
             None => reduce_aggs(&spec.subs, lists)?,
         };
-        shown.push(reduced::Bucket { key_text, key, doc_count: *c, fields, aggs });
+        shown.push(reduced::Bucket { name: None, key_text, key, doc_count: *c, fields, aggs });
     }
     Ok(Reduced {
         meta: None,
@@ -3637,6 +3673,7 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::AutoDateHistogram(_)
         | AggKind::VariableWidthHistogram(_)
         | AggKind::RandomSampler(_)
+        | AggKind::TimeSeries(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)
@@ -3884,6 +3921,7 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::AutoDateHistogram(_)
         | AggKind::VariableWidthHistogram(_)
         | AggKind::RandomSampler(_)
+        | AggKind::TimeSeries(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)

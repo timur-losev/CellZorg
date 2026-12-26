@@ -505,6 +505,7 @@ pub(super) fn check_parent(ancestors: &[&AggKind]) -> Result<(), DslError> {
         AggKind::RareTerms(_) => "RareTermsAggregatorFactory",
         AggKind::AutoDateHistogram(_) => "AutoDateHistogramAggregatorFactory",
         AggKind::VariableWidthHistogram(_) => "VariableWidthHistogramAggregatorFactory",
+        AggKind::TimeSeries(_) => "TimeSeriesAggregationFactory",
         other => unreachable!("[{}] takes no sub-aggregations", other.name()),
     };
     Err(iae(format!("[{NAME}] aggregation cannot be used with a parent aggregation of type: [{class}]")))
@@ -1309,7 +1310,7 @@ pub(super) fn reduce(spec: &AggSpec, c: &CompositeSpec, aggs: &[&ShardAgg]) -> R
         let count = super::random_sampler::up(count);
         let fields = format!(r#""key":{key},"doc_count":{count}"#);
         // getKey: the key's map
-        shown.push(reduced::Bucket { key_text: key, key: BucketKey::Other("ArrayMap"), doc_count: count, fields, aggs });
+        shown.push(reduced::Bucket { name: None, key_text: key, key: BucketKey::Other("ArrayMap"), doc_count: count, fields, aggs });
     }
     Ok(Reduced {
         meta: None,

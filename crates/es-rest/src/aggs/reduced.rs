@@ -132,6 +132,10 @@ pub(crate) struct Bucket {
     pub key_text: String,
     pub key: BucketKey,
     pub doc_count: u64,
+    /// a keyed bucket's rendered name, when the key as string is not one
+    /// a String holds (InternalTimeSeries: lone surrogates, which the
+    /// generator escapes); otherwise the name is `key_text`
+    pub name: Option<String>,
     /// the bucket's rendered fields before its aggregations (its key, key
     /// as string, doc count and any others), without a trailing comma
     pub fields: String,
@@ -223,7 +227,7 @@ impl Reduced {
                         out.push(',');
                     }
                     if m.keyed {
-                        out.push_str(&string(&b.key_text));
+                        out.push_str(&b.name.clone().unwrap_or_else(|| string(&b.key_text)));
                         out.push(':');
                     }
                     out.push('{');

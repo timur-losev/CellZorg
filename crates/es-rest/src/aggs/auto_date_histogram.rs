@@ -569,7 +569,7 @@ pub(super) fn reduce(spec: &AggSpec, a: &AutoDateHistogramSpec, aggs: &[&ShardAg
         let count = super::random_sampler::up(m.count);
         fields.push_str(&format!(r#""key":{},"doc_count":{count}"#, m.key));
         // getKey: a ZonedDateTime
-        shown.push(reduced::Bucket { key_text, key: BucketKey::Date(m.key), doc_count: count, fields, aggs: subs });
+        shown.push(reduced::Bucket { name: None, key_text, key: BucketKey::Date(m.key), doc_count: count, fields, aggs: subs });
     }
     buckets::consume(shown.len() as i64)?;
     // getInterval: the inner interval and the rounding's unit

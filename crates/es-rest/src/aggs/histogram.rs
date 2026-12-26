@@ -1039,7 +1039,7 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Red
         fields.push_str(&format!(r#""key":{key_json},"doc_count":{count}"#));
         // getKey: a Double, or a ZonedDateTime
         let bucket_key = if double { BucketKey::Double(sortable_long_to_double(key)) } else { BucketKey::Date(key) };
-        shown.push(reduced::Bucket { key_text, key: bucket_key, doc_count: count, fields, aggs: subs });
+        shown.push(reduced::Bucket { name: None, key_text, key: bucket_key, doc_count: count, fields, aggs: subs });
     }
     let (ty, class) = if double { ("histogram", "InternalHistogram") } else { ("date_histogram", "InternalDateHistogram") };
     Ok(Reduced {

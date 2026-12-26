@@ -607,7 +607,8 @@ fn cardinality(kind: &AggKind) -> Cardinality {
         | AggKind::SignificantTerms(_)
         | AggKind::SignificantText(_)
         | AggKind::AdjacencyMatrix(_)
-        | AggKind::RareTerms(_) => Cardinality::Many,
+        | AggKind::RareTerms(_)
+        | AggKind::TimeSeries(_) => Cardinality::Many,
         // CompositeAggregationBuilder: its buckets cannot be used by
         // pipelines
         AggKind::Filter(_)
@@ -655,6 +656,7 @@ fn builder_class(kind: &AggKind) -> &'static str {
             "org.elasticsearch.search.aggregations.bucket.histogram.VariableWidthHistogramAggregationBuilder"
         }
         AggKind::RandomSampler(_) => "org.elasticsearch.search.aggregations.bucket.sampler.random.RandomSamplerAggregationBuilder",
+        AggKind::TimeSeries(_) => "org.elasticsearch.aggregations.bucket.timeseries.TimeSeriesAggregationBuilder",
         AggKind::GeoGrid(_) => "org.elasticsearch.search.aggregations.bucket.geogrid.GeoGridAggregationBuilder",
         AggKind::Filter(_) => "org.elasticsearch.search.aggregations.bucket.filter.FilterAggregationBuilder",
         AggKind::Filters(_) => "org.elasticsearch.search.aggregations.bucket.filter.FiltersAggregationBuilder",

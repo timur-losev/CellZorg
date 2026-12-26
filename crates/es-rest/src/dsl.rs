@@ -409,6 +409,9 @@ pub struct FieldMap {
     /// a time_series index: only its mappings hold the _tsid and
     /// _ts_routing_hash field types (IndexMode.TIME_SERIES)
     pub time_series: bool,
+    /// SearchExecutionContext.dimensionFields: the field mappers whose type
+    /// is a dimension (MappedFieldType.isDimension), by name
+    pub dimensions: Vec<String>,
     /// ProvidedIdFieldMapper Mode.COLUMNAR: _id has binary doc values
     pub columnar_id: bool,
     /// RoutingFieldMapper with doc values: _routing in sorted doc values
@@ -714,6 +717,12 @@ impl FieldTypes<'_> {
     pub fn time_series(&self) -> bool {
         let FieldTypes::Mapping(m) = self;
         m.time_series
+    }
+
+    /// SearchExecutionContext.dimensionFields, by name
+    pub(crate) fn dimensions(&self) -> &[String] {
+        let FieldTypes::Mapping(m) = self;
+        &m.dimensions
     }
 
     /// The index keeps _id in binary doc values (ProvidedIdFieldMapper
@@ -1153,6 +1162,11 @@ fn mot_phrase_values(
 /// (off by default in a time_series index).
 pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mapping) {
     fields.time_series = mapping.time_series.is_some();
+    fields.dimensions = fields
+        .keys()
+        .filter(|path| mapping.lookup(path).is_some_and(|m| m.full_path == **path && m.is_dimension()))
+        .cloned()
+        .collect();
     fields.columnar_id = mapping.columnar_id();
     fields.routing_doc_values = mapping.routing_doc_values();
     fields.seq_no_disabled = mapping.seq_no_disabled;
