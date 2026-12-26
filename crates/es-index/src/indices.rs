@@ -2156,7 +2156,17 @@ impl IndicesService {
             template.modelled(name)?;
         }
         let templated = !matches!(creation, CreationTemplates::None);
-        match creation.settings()? {
+        // aggregateIndexSettings: the index setting providers act on every
+        // creation but a resize; outside data streams that is the index
+        // mode's (IndexModeSettingsProvider), with or without a template
+        let index_mode_template = creation.composable_index_mode()?;
+        let template_settings = match creation.settings()? {
+            None if req.data_stream.is_none() && !req.failure_index && !index_mode_defaults(None, &request_settings)?.is_empty() => {
+                Some(crate::templates::TemplateSettings::new())
+            }
+            other => other,
+        };
+        match template_settings {
             // aggregateIndexSettings: the shard limit, before the mapping is
             // parsed
             None => self.validate_shard_limit(settings.shards, settings.replicas)?,
@@ -2185,6 +2195,12 @@ impl IndicesService {
                         mappings: &mappings,
                     };
                     for (k, v) in crate::index_templates::data_stream_creation_defaults(&template_settings, &inputs)? {
+                        combined.entry(k).or_insert(v);
+                    }
+                } else {
+                    // IndexSettingProviders.AdditionalSettings.applyTo: the
+                    // provided settings under the template's and the request's
+                    for (k, v) in index_mode_defaults(index_mode_template.as_deref(), &combined)? {
                         combined.entry(k).or_insert(v);
                     }
                 }
@@ -2258,11 +2274,13 @@ impl IndicesService {
                 } else if let Some(def) = &req.mapping {
                     sources.push(serde_json::to_vec(def).expect("a JSON value always serializes"));
                 }
-                compose_mappings(&sources, &analysis, mode.columnar)?
+                compose_mappings(&sources, &analysis, mode.columnar, mode.vectordb)?
             }
-            (true, _) => compose_mappings(&creation.mapping_sources(&req.name, req.mapping.as_ref())?, &analysis, mode.columnar)?,
+            (true, _) => {
+                compose_mappings(&creation.mapping_sources(&req.name, req.mapping.as_ref())?, &analysis, mode.columnar, mode.vectordb)?
+            }
             (false, Some(def)) => {
-                let mut m = Mapping::parse_in(def, &analysis, mode.columnar).map_err(mapping_exception)?;
+                let mut m = Mapping::parse_in_mode(def, &analysis, mode.columnar, mode.vectordb).map_err(mapping_exception)?;
                 m.merge_dynamic_templates_by_name();
                 Some(m)
             }
@@ -2279,7 +2297,10 @@ impl IndicesService {
                 let bytes = mapping_source_bytes(&m);
                 (m, Some(bytes))
             }
-            None => (Mapping::parse_in(&serde_json::json!({}), &analysis, mode.columnar).map_err(mapping_exception)?, None),
+            None => {
+                let empty = Mapping::parse_in_mode(&serde_json::json!({}), &analysis, mode.columnar, mode.vectordb);
+                (empty.map_err(mapping_exception)?, None)
+            }
         };
         let mut mapping = mapping;
         mapping.source = settings.source;
@@ -3735,6 +3756,8 @@ pub(crate) struct ModeContext {
     pub routing_paths: Vec<String>,
     /// what a strictly columnar index mode changes in the mappers
     pub columnar: Option<es_data::mapping::ColumnarDefaults>,
+    /// IndexMode.isVectorDb: what the vectordb modes change in the mappers
+    pub vectordb: bool,
 }
 
 impl ModeContext {
@@ -3750,6 +3773,7 @@ impl ModeContext {
             routing_paths: crate::time_series::routing_paths(given(crate::settings::INDEX_ROUTING_PATH)),
             // the settings were validated with the index's (validate_create_settings)
             columnar: crate::settings::columnar_defaults(&get).ok().flatten(),
+            vectordb: crate::settings::is_vectordb(&get),
         }
     }
 
@@ -3885,6 +3909,20 @@ fn load_mapping(meta: &IndexMetadata) -> Result<Mapping, BoxErr> {
     build_mapping(meta).map_err(|(e, part)| format!("index [{}] {part}: {}", meta.name, e.reason).into())
 }
 
+/// The index mode's provided settings for an index created outside a data
+/// stream (index_templates::creation_index_mode_defaults), of which the
+/// forced `index.mapping.exclude_source_vectors` only: the vectordb modes'
+/// preload, intra-merge parallelism and auto-throttle defaults are not
+/// added (DIVERGENCES D-0087).
+fn index_mode_defaults(
+    template_mode: Option<&str>,
+    combined: &BTreeMap<String, SettingRaw>,
+) -> Result<Vec<(String, SettingRaw)>, EsException> {
+    let mut defaults = crate::index_templates::creation_index_mode_defaults(template_mode, combined)?;
+    defaults.retain(|(k, _)| k == crate::settings::INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS);
+    Ok(defaults)
+}
+
 /// IndicesService.createIndexService + MapperService.merge(metadata,
 /// MAPPING_RECOVERY): the index's analyzers built from its settings, then
 /// its mapping parsed with them and the settings the mappers read (a
@@ -3898,7 +3936,8 @@ pub(crate) fn build_mapping(meta: &IndexMetadata) -> Result<Mapping, (EsExceptio
         .map_err(|e| (e, "analysis"))?;
     let columnar = crate::settings::columnar_defaults(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| (e, "settings"))?;
-    let mut mapping = Mapping::parse_in(&v, &analysis, columnar)
+    let vectordb = crate::settings::is_vectordb(&|k| meta.setting(k).map(str::to_string));
+    let mut mapping = Mapping::parse_in_mode(&v, &analysis, columnar, vectordb)
         .map_err(|e| (mapping_exception(e), "mapping"))?;
     mapping.source = crate::settings::source_config(&|k| meta.setting(k).map(str::to_string))
         .map_err(|e| (e, "settings"))?;

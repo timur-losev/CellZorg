@@ -1517,7 +1517,7 @@ fn validate_mapping(node: &Node, item: &WriteItem) -> Result<(Option<Value>, Res
                 let result = (|| {
                     let analysis = es_index::settings::index_analyzers(&Default::default(), &item.index)?;
                     let bytes = serde_json::to_vec(&source).expect("JSON serializes");
-                    let mut mapping = es_index::index_templates::compose_mappings(&[bytes], &analysis, None)?
+                    let mut mapping = es_index::index_templates::compose_mappings(&[bytes], &analysis, None, false)?
                         .unwrap_or_else(|| es_data::mapping::Mapping::parse(&serde_json::json!({})).expect("an empty mapping parses"));
                     mapping.apply_index_defaults();
                     parse(&mapping)

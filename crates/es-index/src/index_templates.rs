@@ -776,7 +776,7 @@ fn time_series_dimension_mapping(
     let created = crate::settings::validate_create_settings(&s)?;
     let mode = crate::indices::ModeContext::of(&created);
     let analysis = created.analyzers(index)?;
-    compose_mappings(sources, &analysis, mode.columnar)
+    compose_mappings(sources, &analysis, mode.columnar, mode.vectordb)
 }
 
 /// IndexModeSettingsProvider.VECTORDB_MODE_PRELOAD_EXTENSIONS: the vector
@@ -792,6 +792,42 @@ pub(crate) fn data_stream_creation_defaults(settings: &TemplateSettings, inputs:
     let mut provided = crate::simulate_templates::default_hot_allocation(settings, true);
     provided.extend(data_stream_providers(settings, inputs)?);
     Ok(provided
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let raw = match v? {
+                SettingValue::Str(s) => SettingRaw::Str(s),
+                SettingValue::List(l) => SettingRaw::List(l),
+            };
+            Some((k, raw))
+        })
+        .collect())
+}
+
+/// IndexModeSettingsProvider for an index made outside a data stream
+/// (MetadataCreateIndexService.aggregateIndexSettings): the mode of the
+/// composable template that matches (ProjectMetadata
+/// .retrieveIndexModeFromTemplate) when it gives one, else the one the
+/// template and request settings give. Its settings, null markers left
+/// out.
+pub(crate) fn creation_index_mode_defaults(
+    template_mode: Option<&str>,
+    combined: &BTreeMap<String, SettingRaw>,
+) -> Result<Vec<(String, SettingRaw)>, EsException> {
+    let mut settings: TemplateSettings = combined
+        .iter()
+        .map(|(k, v)| {
+            let v = match v {
+                SettingRaw::Str(s) => Some(SettingValue::Str(s.clone())),
+                SettingRaw::List(l) => Some(SettingValue::List(l.clone())),
+                SettingRaw::Null => None,
+            };
+            (k.clone(), v)
+        })
+        .collect();
+    if let Some(mode) = template_mode {
+        settings.insert(crate::settings::INDEX_MODE.to_string(), Some(SettingValue::Str(mode.to_string())));
+    }
+    Ok(index_mode_provider(&settings)?
         .into_iter()
         .filter_map(|(k, v)| {
             let raw = match v? {
@@ -1075,7 +1111,7 @@ fn validate_composite_template(templates: &Templates, name: &str, t: &Composable
     // DocumentMapper.validate
     let mode = crate::indices::ModeContext::of(&settings);
     let analysis = settings.analyzers(&temporary)?;
-    let composed = compose_mappings(&mappings, &analysis, mode.columnar).and_then(|m| match &m {
+    let composed = compose_mappings(&mappings, &analysis, mode.columnar, mode.vectordb).and_then(|m| match &m {
         Some(m) => {
             crate::indices::check_new_mapping(&mode, settings.source.mode, m)?;
             // MetadataCreateDataStreamService.validateTimestampFieldMapping
@@ -1275,6 +1311,7 @@ pub fn compose_mappings(
     sources: &[Vec<u8>],
     analysis: &std::sync::Arc<es_data::analysis::IndexAnalyzers>,
     columnar: Option<es_data::mapping::ColumnarDefaults>,
+    vectordb: bool,
 ) -> Result<Option<Mapping>, EsException> {
     let mut merged: Option<Raw> = None;
     for source in sources {
@@ -1306,7 +1343,7 @@ pub fn compose_mappings(
         Value::Object(m) => Value::Object(m),
         _ => Value::Object(Map::new()),
     };
-    let mut mapping = Mapping::parse_in(&definition, analysis, columnar).map_err(mapping_exception)?;
+    let mut mapping = Mapping::parse_in_mode(&definition, analysis, columnar, vectordb).map_err(mapping_exception)?;
     mapping.merge_dynamic_templates_by_name();
     Ok(Some(mapping))
 }
@@ -1599,6 +1636,20 @@ impl CreationTemplates {
 
     /// The templates' settings aggregateIndexSettings starts from
     /// (resolveSettings), none without templates.
+    /// ProjectMetadata.retrieveIndexModeFromTemplate: the index mode the
+    /// composable template's resolved settings give, as written.
+    pub(crate) fn composable_index_mode(&self) -> Result<Option<String>, EsException> {
+        match self {
+            CreationTemplates::Composable { template, templates, .. } => {
+                Ok(match resolve_settings(template, templates)?.get(crate::settings::INDEX_MODE) {
+                    Some(Some(v)) => Some(setting_value_text(v)),
+                    _ => None,
+                })
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) fn settings(&self) -> Result<Option<TemplateSettings>, EsException> {
         match self {
             CreationTemplates::None => Ok(None),
@@ -1801,7 +1852,7 @@ fn publish_failed(e: crate::engine::BoxErr) -> EsException {
 #[cfg(test)]
 mod tests {
     fn compose_mappings_for_test(sources: &[Vec<u8>]) -> Result<Option<Mapping>, EsException> {
-        compose_mappings(sources, &es_data::analysis::IndexAnalyzers::none(), None)
+        compose_mappings(sources, &es_data::analysis::IndexAnalyzers::none(), None, false)
     }
 
     use super::*;

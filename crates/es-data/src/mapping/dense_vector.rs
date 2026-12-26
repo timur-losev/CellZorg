@@ -378,10 +378,12 @@ pub struct DenseVector {
 
 impl DenseVector {
     /// The mapping source parameters (Builder.toXContent): element_type
-    /// unless float, dims once set, index always (alwaysSerialize),
+    /// unless float (always in a vectordb index mode), dims once set, index always (alwaysSerialize),
     /// similarity and index_options whenever not null.
-    pub fn write_params(&self, index: bool, put: &mut impl FnMut(&str, Value)) {
-        if self.element_type != ElementType::Float {
+    pub fn write_params(&self, index: bool, vectordb: bool, put: &mut impl FnMut(&str, Value)) {
+        // the builder's default is bfloat16 in a vectordb index mode, where
+        // element_type is always written (alwaysSerialize)
+        if vectordb || self.element_type != ElementType::Float {
             put("element_type", self.element_type.name().into());
         }
         if let Some(d) = self.dims {
@@ -534,6 +536,8 @@ pub(super) fn parse(
     let mut similarity: Option<Option<VectorSimilarity>> = None;
     let mut index_options: Option<Option<IndexOptions>> = None;
     let mut meta = None;
+    // Builder: bfloat16 elements by default in a vectordb index mode
+    let default_element = if pending.vectordb { ElementType::Bfloat16 } else { ElementType::Float };
     for (k, v) in obj {
         if builder_param(k, v, full, name, false, &mut multi_fields, &mut source_keep, &mut copy_to, pending)? {
             continue;
@@ -567,7 +571,7 @@ pub(super) fn parse(
             "index" => index = Some(bool_param(v, k)?),
             "similarity" => {
                 similarity = Some(if v.is_null() {
-                    default_similarity(element.unwrap_or(ElementType::Float), index.unwrap_or(true))
+                    default_similarity(element.unwrap_or(default_element), index.unwrap_or(true))
                 } else {
                     VectorSimilarity::from_name(&restricted(v, k, &SIMILARITIES)?)
                 });
@@ -582,7 +586,7 @@ pub(super) fn parse(
             _ => meta = parse_meta(name, v)?,
         }
     }
-    let element = element.unwrap_or(ElementType::Float);
+    let element = element.unwrap_or(default_element);
     let index = index.unwrap_or(true);
     let similarity_default = default_similarity(element, index);
     let options_default = default_index_options(element, index, dims);

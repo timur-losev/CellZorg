@@ -255,13 +255,14 @@ impl IndicesService {
                         .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
                         .collect();
                     let analysis = crate::settings::index_analyzers(&analysis_settings, index)?;
-                    let columnar = crate::settings::columnar_defaults(&|k: &str| {
+                    let get = |k: &str| {
                         template_settings.iter().find(|(n, _)| n.as_str() == k).and_then(|(_, v)| match v {
                             Some(SettingValue::Str(s)) => Some(s.clone()),
                             _ => None,
                         })
-                    })?;
-                    Ok(compose_mappings(&mappings, &analysis, columnar)?
+                    };
+                    let columnar = crate::settings::columnar_defaults(&get)?;
+                    Ok(compose_mappings(&mappings, &analysis, columnar, crate::settings::is_vectordb(&get))?
                         .map(|m| serde_json::from_slice::<Value>(&mapping_source_bytes(&m)).expect("a mapping source is JSON")))
                 })()
             }
@@ -351,13 +352,14 @@ fn resolve_template(
         .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
         .collect();
     let analysis = crate::settings::index_analyzers(&analysis_settings, index)?;
-    let columnar = crate::settings::columnar_defaults(&|k: &str| {
+    let get = |k: &str| {
         template_settings.iter().find(|(n, _)| n.as_str() == k).and_then(|(_, v)| match v {
             Some(es_codec::index_metadata::SettingValue::Str(s)) => Some(s.clone()),
             _ => None,
         })
-    })?;
-    let mapping = compose_mappings(&mappings, &analysis, columnar)?
+    };
+    let columnar = crate::settings::columnar_defaults(&get)?;
+    let mapping = compose_mappings(&mappings, &analysis, columnar, crate::settings::is_vectordb(&get))?
         .map(|m| serde_json::from_slice::<Value>(&mapping_source_bytes(&m)).expect("a mapping source is JSON"));
     let mut settings = additional;
     settings.extend(template_settings);

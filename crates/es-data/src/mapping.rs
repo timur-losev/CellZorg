@@ -1477,6 +1477,9 @@ struct Pending {
     flat_paths: std::collections::BTreeSet<String>,
     /// the index is strictly columnar (IndexSettings.getMode().isStrictColumnar())
     columnar: Option<ColumnarDefaults>,
+    /// the index mode is a vectordb one (IndexMode.isVectorDb): the
+    /// dense_vector builder's defaults
+    vectordb: bool,
 }
 
 impl Pending {
@@ -2221,6 +2224,17 @@ impl Mapping {
     /// parse_with in an index whose mode is strictly columnar (`columnar`
     /// its settings), or not (None).
     pub fn parse_in(v: &Value, analysis: &Arc<IndexAnalyzers>, columnar: Option<ColumnarDefaults>) -> Result<Mapping, MappingError> {
+        Self::parse_in_mode(v, analysis, columnar, false)
+    }
+
+    /// parse_in in an index whose mode is a vectordb one (`vectordb`), or
+    /// not.
+    pub fn parse_in_mode(
+        v: &Value,
+        analysis: &Arc<IndexAnalyzers>,
+        columnar: Option<ColumnarDefaults>,
+        vectordb: bool,
+    ) -> Result<Mapping, MappingError> {
         let Some(mut obj) = v.as_object() else {
             return err("Failed to parse mapping: mapping must be an object");
         };
@@ -2229,7 +2243,7 @@ impl Mapping {
                 obj = inner;
             }
         }
-        let mut m = Self::parse_root(obj, analysis, columnar)?;
+        let mut m = Self::parse_root(obj, analysis, columnar, vectordb)?;
         m.build();
         Ok(m)
     }
@@ -2347,11 +2361,12 @@ impl Mapping {
     ) -> Result<(Mapping, Option<MappingError>), MappingError> {
         let flat_paths = existing.map(Mapping::flat_object_paths).unwrap_or_default();
         let columnar = existing.and_then(|m| m.mode.columnar);
+        let vectordb = existing.is_some_and(|m| m.mode.vectordb);
         let empty = serde_json::Map::new();
         let obj = v.as_object().unwrap_or(&empty);
         match obj.iter().next() {
             Some((k, inner)) if k == "_doc" => match inner {
-                Value::Object(inner) => Self::parse_root_builders(inner, analysis, flat_paths, columnar),
+                Value::Object(inner) => Self::parse_root_builders(inner, analysis, flat_paths, columnar, vectordb),
                 // RootObjectMapper.parse removes "subobjects" from the null map
                 Value::Null => Err(failed(
                     "null_pointer_exception",
@@ -2367,7 +2382,7 @@ impl Mapping {
                     ))
                 }
             },
-            _ => Self::parse_root_builders(obj, analysis, flat_paths, columnar),
+            _ => Self::parse_root_builders(obj, analysis, flat_paths, columnar, vectordb),
         }
     }
 
@@ -2394,8 +2409,9 @@ impl Mapping {
         obj: &serde_json::Map<String, Value>,
         analysis: &Arc<IndexAnalyzers>,
         columnar: Option<ColumnarDefaults>,
+        vectordb: bool,
     ) -> Result<Mapping, MappingError> {
-        match Self::parse_root_builders(obj, analysis, Default::default(), columnar)? {
+        match Self::parse_root_builders(obj, analysis, Default::default(), columnar, vectordb)? {
             (mut m, None) => {
                 // MapperService.applyFieldsBudget merges the builders into
                 // an empty root, flattening its children when it has
@@ -2420,8 +2436,9 @@ impl Mapping {
         analysis: &Arc<IndexAnalyzers>,
         flat_paths: std::collections::BTreeSet<String>,
         columnar: Option<ColumnarDefaults>,
+        vectordb: bool,
     ) -> Result<(Mapping, Option<MappingError>), MappingError> {
-        let mut pending = Pending { analysis: analysis.clone(), flat_paths, columnar, ..Pending::default() };
+        let mut pending = Pending { analysis: analysis.clone(), flat_paths, columnar, vectordb, ..Pending::default() };
         let mut root = ObjectMapping::new("");
         root.columnar = columnar.is_some();
         let mut m = Mapping {
@@ -2440,7 +2457,7 @@ impl Mapping {
             field_limits: FieldLimits::default(),
             dynamic_strings: DynamicStrings::default(),
             param_defaults: ParamDefaults::default(),
-            mode: ModeDefaults::default(),
+            mode: ModeDefaults { vectordb, ..ModeDefaults::default() },
             declared_fields: declared_fields(obj.get("properties")),
             analysis: analysis.clone(),
             runtime: BTreeMap::new(),

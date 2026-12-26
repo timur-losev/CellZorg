@@ -1632,6 +1632,11 @@ pub fn settings_index_mode(get: &dyn Fn(&str) -> Option<String>) -> IndexMode {
     get(INDEX_MODE).and_then(|t| parse_index_mode(&t).ok()).unwrap_or(IndexMode::Standard)
 }
 
+/// IndexMode.isVectorDb of the settings' index mode
+pub fn is_vectordb(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    matches!(settings_index_mode(get), IndexMode::VectordbDocument | IndexMode::VectordbColumnar)
+}
+
 /// IndexMode.defaultSourceMode: SYNTHETIC for the columnar modes
 /// (time_series, logsdb and the strictly columnar ones), else STORED.
 fn default_source_mode(mode: IndexMode) -> SourceMode {

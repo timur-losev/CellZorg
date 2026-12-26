@@ -618,7 +618,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             }
         }
         LeafKind::DenseVector(dv) => {
-            dv.write_params(f.index, &mut put);
+            dv.write_params(f.index, m.mode.vectordb, &mut put);
             meta(e, &mut put);
         }
         // SparseVectorFieldMapper.Builder: store (when other than its

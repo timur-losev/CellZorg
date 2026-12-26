@@ -132,7 +132,7 @@ impl IndicesService {
             None => svc.setting_text(k),
         };
         let columnar = crate::settings::columnar_defaults(&get)?;
-        let Some(mapping) = compose_mappings(&sources, &analysis, columnar)? else {
+        let Some(mapping) = compose_mappings(&sources, &analysis, columnar, crate::settings::is_vectordb(&get))? else {
             return Ok(Value::Object(Default::default()));
         };
         // DocumentMapper.validate in the index's mode
@@ -144,6 +144,7 @@ impl IndicesService {
                 None => Vec::new(),
             },
             columnar,
+            vectordb: crate::settings::is_vectordb(&get),
         };
         crate::indices::check_new_mapping(&mode, svc.mapping().source.mode, &mapping)?;
         let source: Value = serde_json::from_slice(&mapping_source_bytes(&mapping)).expect("a mapping source is JSON");
@@ -183,7 +184,7 @@ impl IndicesService {
         let temporary = format!("validate-template-{}:{name}", crate::uuids::random_base64_uuid().to_lowercase());
         let mode = crate::indices::ModeContext::of(&index_settings);
         let analysis = index_settings.analyzers(&temporary)?;
-        if let Some(m) = compose_mappings(&sources, &analysis, mode.columnar)? {
+        if let Some(m) = compose_mappings(&sources, &analysis, mode.columnar, mode.vectordb)? {
             crate::indices::check_new_mapping(&mode, index_settings.source.mode, &m)?;
         }
         Ok(())
