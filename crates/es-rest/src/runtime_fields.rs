@@ -15,6 +15,10 @@
 //     Date,Ip}FieldScript.java (emitFromObject, the values a document keeps)
 //   server/src/main/java/org/elasticsearch/common/xcontent/support/XContentMapValues.java
 //     (extractRawValues)
+//   server/src/main/java/org/elasticsearch/script/GeoPointFieldScript.java (emit,
+//     extractFromSource, emitFromObject: a point it cannot parse is 0, 0)
+//   server/src/main/java/org/elasticsearch/index/mapper/GeoPointScriptFieldType.java
+//     (termQuery and rangeQuery refused, existsQuery)
 //
 // A runtime field's values are computed per document as its query reads
 // them: its script's emits, or, without a script, the values of its name
@@ -74,7 +78,7 @@ impl RuntimeFieldType {
     /// kinds this node does not serve in searches yet are refused.
     pub fn from_definition(f: &RuntimeField) -> Result<RuntimeFieldType, String> {
         match f.ty {
-            RuntimeType::Composite | RuntimeType::Lookup | RuntimeType::GeoPoint => {
+            RuntimeType::Composite | RuntimeType::Lookup => {
                 return Err(format!("searching runtime fields of type [{}] is not supported yet", f.ty.name()));
             }
             _ => {}
@@ -144,15 +148,19 @@ pub(crate) enum Emitted {
     Booleans { falses: u32, trues: u32 },
     /// InetAddressPoint encodings
     Ips(Vec<[u8; 16]>),
+    /// the emitted (lat, lon) pairs, as GeoPointFieldScript keeps them
+    /// (unsorted, not yet encoded)
+    GeoPoints(Vec<(f64, f64)>),
 }
 
 impl Emitted {
-    fn empty(ty: RuntimeType) -> Emitted {
+    pub(crate) fn empty(ty: RuntimeType) -> Emitted {
         match ty {
             RuntimeType::Long | RuntimeType::Date => Emitted::Longs(Vec::new()),
             RuntimeType::Double => Emitted::Doubles(Vec::new()),
             RuntimeType::Boolean => Emitted::Booleans { falses: 0, trues: 0 },
             RuntimeType::Ip => Emitted::Ips(Vec::new()),
+            RuntimeType::GeoPoint => Emitted::GeoPoints(Vec::new()),
             _ => Emitted::Strings(Vec::new()),
         }
     }
@@ -164,6 +172,7 @@ impl Emitted {
             Emitted::Doubles(v) => v.is_empty(),
             Emitted::Booleans { falses, trues } => falses + trues == 0,
             Emitted::Ips(v) => v.is_empty(),
+            Emitted::GeoPoints(v) => v.is_empty(),
         }
     }
 }
@@ -272,6 +281,21 @@ impl LeafValues<'_> {
         let field = self.compiled.field.clone();
         let mut out = Emitted::empty(field.ty);
         if self.script.is_none() {
+            // GeoPointFieldScript.extractFromSource: the value at the path;
+            // an array starting with a number is one point, any other
+            // array's elements are each one
+            if let (Emitted::GeoPoints(points), Some(source)) = (&mut out, source) {
+                match crate::fetch_fields::extract_value(&field.name, source, None) {
+                    Some(SValue::List(items)) if !matches!(items.first(), Some(SValue::Integer(_) | SValue::Double(_))) => {
+                        for item in &items {
+                            geo_from_object(item, points);
+                        }
+                    }
+                    Some(v) => geo_from_object(&v, points),
+                    None => {}
+                }
+                return Ok(out);
+            }
             // emitFromSource: each raw value of the field's path
             if let Some(source) = source {
                 for v in crate::fetch_fields::extract_raw_values(&field.name, source) {
@@ -292,15 +316,21 @@ impl LeafValues<'_> {
             }
         }
         for args in emits {
-            emit_value(&field, args.first().unwrap_or(&PValue::Null), &mut out);
+            emit_value(&field, &args, &mut out);
         }
         Ok(out)
     }
 }
 
-/// A script's emit of a value of the context's parameter type.
-fn emit_value(field: &RuntimeFieldType, v: &PValue, out: &mut Emitted) {
+/// A script's emit of a value of the context's parameter type (a
+/// geo_point script's of a latitude and a longitude).
+fn emit_value(field: &RuntimeFieldType, args: &[PValue], out: &mut Emitted) {
+    let v = args.first().unwrap_or(&PValue::Null);
     match (out, v) {
+        (Emitted::GeoPoints(o), _) => {
+            let d = |i: usize| args.get(i).and_then(painless_double).unwrap_or(0.0);
+            o.push((d(0), d(1)))
+        }
         (Emitted::Strings(o), PValue::Str(s)) => o.push(s.to_string()),
         (Emitted::Longs(o), v) => {
             if let Some(n) = painless_long(v) {
@@ -397,6 +427,7 @@ fn emit_from_object(field: &RuntimeFieldType, v: &SValue, out: &mut Emitted) {
                 None => {}
             }
         }
+        Emitted::GeoPoints(o) => geo_from_object(v, o),
         // IpFieldScript: a String's address
         Emitted::Ips(o) => {
             if let SValue::Str(s) = v {
@@ -405,6 +436,22 @@ fn emit_from_object(field: &RuntimeFieldType, v: &SValue, out: &mut Emitted) {
                 }
             }
         }
+    }
+}
+
+/// GeoPointFieldScript.emitFromObject: an array starting with a number is
+/// one point, any other array's elements are each one; emitPoint parses
+/// each (GeoUtils.parseGeoPoint), a null skipped and a failure emitted as
+/// 0, 0.
+fn geo_from_object(v: &SValue, out: &mut Vec<(f64, f64)>) {
+    let mut point = |p: &SValue| {
+        if !matches!(p, SValue::Null) {
+            out.push(crate::fetch_fields::parse_geo_point_object(p).map_or((0.0, 0.0), |g| (g.lat, g.lon)));
+        }
+    };
+    match v {
+        SValue::List(items) if !matches!(items.first(), Some(SValue::Integer(_) | SValue::Double(_))) => items.iter().for_each(point),
+        _ => point(v),
     }
 }
 
@@ -594,6 +641,7 @@ impl Test {
             (Test::Exists, RuntimeType::Double) => "DoubleScriptFieldExistsQuery",
             (Test::Exists, RuntimeType::Boolean) => "BooleanScriptFieldExistsQuery",
             (Test::Exists, RuntimeType::Ip) => "IpScriptFieldExistsQuery",
+            (Test::Exists, RuntimeType::GeoPoint) => "GeoPointScriptFieldExistsQuery",
             (Test::Exists, _) => "StringScriptFieldExistsQuery",
         }
     }
@@ -811,6 +859,7 @@ pub(crate) fn term_query(field: &str, value: &Value, case_insensitive: bool, typ
         RuntimeType::Double => Test::DoubleTerm(crate::number_query::object_to_double(value)?),
         RuntimeType::Date => Test::LongTerm(date_value(&rt, value, false, types)?),
         RuntimeType::Boolean => Test::BooleanTerm(parse_boolean(value)?),
+        RuntimeType::GeoPoint => return Err(geo_exact_search(field)),
         RuntimeType::Ip => {
             let term = value_to_string(value)?;
             if term.contains('/') {
@@ -823,6 +872,12 @@ pub(crate) fn term_query(field: &str, value: &Value, case_insensitive: bool, typ
         _ => unreachable!("a searchable runtime type"),
     };
     query(field, types, test)
+}
+
+/// GeoPointScriptFieldType.termQuery (MappedFieldType.termsQuery builds
+/// one per term)
+fn geo_exact_search(field: &str) -> DslError {
+    illegal(format!("Geometry fields do not support exact searching, use dedicated geometry queries instead: [{field}]"))
 }
 
 /// DateFieldType.parseToLong of a value with the field's date math parser.
@@ -846,6 +901,10 @@ pub(crate) fn terms_query(field: &str, values: &[Value], types: &FieldTypes) -> 
             Test::StringTerms(terms)
         }
         RuntimeType::Long | RuntimeType::Date if values.is_empty() => return Ok(Query::MatchAll),
+        // MappedFieldType.termsQuery: a should clause of each termQuery,
+        // which GeoPointScriptFieldType refuses
+        RuntimeType::GeoPoint if values.is_empty() => return Ok(Query::MatchNone),
+        RuntimeType::GeoPoint => return Err(geo_exact_search(field)),
         RuntimeType::Long => {
             let mut terms = Vec::new();
             for v in values {
@@ -1058,6 +1117,10 @@ pub(crate) fn range_query(
             Some((lo, hi)) => Test::IpRange(lo, hi),
             None => return Ok(Query::MatchNone),
         },
+        // GeoPointScriptFieldType.rangeQuery
+        RuntimeType::GeoPoint => {
+            return Err(illegal(format!("Runtime field [{field}] of type [geo_point] does not support range queries")))
+        }
         _ => unreachable!("a searchable runtime type"),
     };
     query(field, types, test)

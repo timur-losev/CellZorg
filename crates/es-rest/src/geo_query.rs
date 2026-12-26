@@ -558,6 +558,10 @@ pub(crate) fn geo_field_type(
                 Err(shard(unmapped()))
             }
         }
+        // GeoPointScriptFieldType.geoShapeQuery
+        (FieldKind::Runtime(_), Some(f)) if f.type_name == "geo_point" => {
+            Err(crate::runtime_fields::query_not_supported(&format!("a [{query}] query"), field, types))
+        }
         (_, Some(f)) if f.type_name == "geo_point" => {
             Ok(Some(GeoField { name: field.to_string(), points: f.indexed, doc_values: f.doc_values }))
         }

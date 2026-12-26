@@ -727,7 +727,14 @@ pub(crate) fn script_source(fm: &FieldMapping, mapping: &Mapping) -> Option<Scri
         return Some(ScriptSource(std::sync::Arc::new(ValueFetcher::Source { paths, null_value, parse })));
     }
     match fm.kind {
-        LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } | LeafKind::ScaledFloat(_) | LeafKind::Boolean { .. } | LeafKind::Keyword { .. } => {
+        // GeoPointFieldType: the points as GeoJSON, whose coordinates
+        // SourceValueFetcherMultiGeoPointDocValues reads
+        LeafKind::Number { .. }
+        | LeafKind::FloatingPoint { .. }
+        | LeafKind::ScaledFloat(_)
+        | LeafKind::Boolean { .. }
+        | LeafKind::Keyword { .. }
+        | LeafKind::GeoPoint { .. } => {
             value_fetcher(fm, mapping, &fm.full_path, None).ok().map(|f| ScriptSource(std::sync::Arc::new(f)))
         }
         _ => None,
@@ -904,6 +911,9 @@ fn runtime_fetcher(
             BuildError::Invalid(m) => fetch_error(&name, pattern, m),
             BuildError::NotSupported(m) => EsException::not_supported(m),
         })?),
+        (RuntimeType::GeoPoint, _) => {
+            return Err(EsException::not_supported(format!("fetching runtime field [{name}] of type [geo_point] is not supported yet")))
+        }
         (RuntimeType::Long | RuntimeType::Double, Some(_)) => {
             return Err(EsException::not_supported(format!(
                 "the [format] option of [fields] on runtime field [{name}] of type [{}] is not supported yet",
@@ -1006,6 +1016,10 @@ impl ValueFetcher {
                     Emitted::Ips(mut v) => {
                         v.sort();
                         v.iter().map(|b| Fetched::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(b)))).collect()
+                    }
+                    // refused when the fetcher is built
+                    Emitted::GeoPoints(_) => {
+                        return Err(EsException::not_supported(format!("fetching runtime field [{name}] of type [geo_point] is not supported yet")))
                     }
                 })
             }
@@ -1603,6 +1617,25 @@ fn geo_points_from_source(value: &Value, parser: &GeoPointParser, out: &mut Vec<
         _ => from_object(&node, out),
     }
     Ok(())
+}
+
+/// GeoUtils.parseGeoPoint(Object, true): a point in any of the forms
+/// GeoPoint reads (no range check); None when it cannot be read
+pub(crate) fn parse_geo_point_object(value: &Value) -> Option<es_data::geo::GeoPoint> {
+    let mut text = String::new();
+    write_value(value, &mut text);
+    let node = es_data::json::parse(text.as_bytes()).ok()?;
+    es_data::geo::parse_point(&node, true).ok()
+}
+
+/// The GeoJSON coordinates of a fetched point: (lat, lon)
+pub(crate) fn geojson_lat_lon(v: &Fetched) -> Option<(f64, f64)> {
+    let Fetched::Source(Value::Map(m)) = v else { return None };
+    let Some((_, Value::List(c))) = m.entries.iter().find(|(k, _)| k == "coordinates") else { return None };
+    match c.as_slice() {
+        [Value::Double(lon), Value::Double(lat)] => Some((*lat, *lon)),
+        _ => None,
+    }
 }
 
 /// GeometryFormatterFactory's formatter of a point (GeoPoint as

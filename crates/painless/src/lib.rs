@@ -20,6 +20,7 @@ pub mod interp;
 pub mod lexer;
 pub mod lookup;
 pub mod parser;
+pub mod geo;
 pub mod net;
 pub mod string_builder;
 pub mod time;

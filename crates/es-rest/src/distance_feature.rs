@@ -153,6 +153,10 @@ fn to_query(field: &str, origin: &Origin, pivot: &str, types: &FieldTypes) -> Re
         Ok(f.indexed)
     };
     match (types.kind(field), mapped) {
+        // DateScriptFieldType and GeoPointScriptFieldType.distanceFeatureQuery
+        (FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Date | es_data::mapping::runtime::RuntimeType::GeoPoint), _) => {
+            Err(crate::runtime_fields::query_not_supported("a distance_feature query", field, types))
+        }
         (FieldKind::Unmapped, _) => Ok(Query::MatchNone),
         (FieldKind::Date(formatter, resolution), Some(f)) => {
             let points = points(f)?;
@@ -205,10 +209,6 @@ fn to_query(field: &str, origin: &Origin, pivot: &str, types: &FieldTypes) -> Re
                 }
                 Ok(script_query(field, Kind::Geo { lat: point.lat, lon: point.lon, pivot }))
             }
-        }
-        // DateScriptFieldType.distanceFeatureQuery
-        (FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Date), _) => {
-            Err(crate::runtime_fields::query_not_supported("a distance_feature query", field, types))
         }
         (_, Some(f)) => Err(illegal_type(f.type_name)),
         (FieldKind::Id, None) => Err(illegal_type("_id")),

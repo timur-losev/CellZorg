@@ -325,6 +325,13 @@ pub fn reset_from_geohash(geohash: &str) -> Result<GeoPoint, DocError> {
     Ok(GeoPoint { lat: decode_latitude(hash), lon: decode_longitude(hash) })
 }
 
+/// Geohash.decodeLatitude(String) and decodeLongitude(String): the cell's
+/// (lat, lon), or mortonEncode's IllegalArgumentException message
+pub fn decode_geohash(geohash: &str) -> Result<(f64, f64), String> {
+    let hash = morton_encode(geohash)?;
+    Ok((decode_latitude(hash), decode_longitude(hash)))
+}
+
 /// Geohash.mortonEncode(String): at most 12 characters are read.
 fn morton_encode(hash: &str) -> Result<i64, String> {
     if hash.is_empty() {

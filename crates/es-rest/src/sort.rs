@@ -2030,7 +2030,7 @@ impl SortField {
 const EARTH_MEAN_RADIUS: f64 = 6371008.7714;
 
 /// GeoUtils.planeDistance: on a tangential plane, in meters.
-fn plane_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+pub(crate) fn plane_distance(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let x = (lon2 - lon1).to_radians() * ((lat2 + lat1) / 2.0).to_radians().cos();
     let y = (lat2 - lat1).to_radians();
     (x * x + y * y).sqrt() * EARTH_MEAN_RADIUS

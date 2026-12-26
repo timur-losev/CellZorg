@@ -184,6 +184,7 @@ pub fn supertypes(class: &str) -> &'static [&'static str] {
         other => crate::time::supertypes(other)
             .or_else(|| crate::string_builder::supertypes(other))
             .or_else(|| crate::net::supertypes(other))
+            .or_else(|| crate::geo::supertypes(other))
             .unwrap_or(&[OBJECT]),
     }
 }

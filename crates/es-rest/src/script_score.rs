@@ -36,6 +36,14 @@
 //     field classes' get)
 //   script/field/ScaledFloatDocValuesField.java (the scaled_float field class)
 //   script/field/IpDocValuesField.java (the ip field class: IPAddress values)
+//   script/field/{GeoPointDocValuesField,PointDocValuesField}.java (the
+//     geo_point field class, its centroid, bounding box and label position)
+//   index/fielddata/ScriptDocValues.java (GeoPoints: its getters and
+//     distance functions)
+//   index/fielddata/{GeoPointScriptDocValues,
+//     SourceValueFetcherMultiGeoPointIndexFieldData}.java (the points of a
+//     runtime field and of a field without doc values: sorted, encoded)
+//   common/geo/GeoUtils.java (arcDistance, planeDistance)
 //   search/lookup/SearchLookup.java (forkAndTrackFieldReferences: the
 //     runtime field chain's cycle and depth checks)
 //   index/mapper/{Long,Double,Date,Keyword,Boolean,Ip,GeoPoint}ScriptFieldType.java
@@ -518,6 +526,7 @@ impl ScoreScript {
             columns: RefCell::new(Vec::new()),
             vectors: RefCell::new(Vec::new()),
             empties: RefCell::new(Vec::new()),
+            failures: RefCell::new(Vec::new()),
             emitted: RefCell::new(Vec::new()),
             emitted_chars: std::cell::Cell::new(0),
             runtime_field: self.runtime_field.clone(),
@@ -858,6 +867,9 @@ fn def_argument(v: &PValue, param: &Ty) -> Result<PValue, Cause> {
         (Ty::Class(t), PValue::Null) if t == painless::net::IP_ADDRESS => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::net::IP_ADDRESS && v.instance_of(painless::net::IP_ADDRESS) => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::net::IP_ADDRESS => Err(class_cast(painless::net::IP_ADDRESS)),
+        (Ty::Class(t), PValue::Null) if t == painless::geo::GEO_POINT => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::geo::GEO_POINT && v.instance_of(painless::geo::GEO_POINT) => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::geo::GEO_POINT => Err(class_cast(painless::geo::GEO_POINT)),
         (Ty::Class(t), _) if t == "java.lang.String" && (boxed || matches!(v, PValue::List(_) | PValue::Map(_))) => {
             Err(class_cast("java.lang.String"))
         }
@@ -956,6 +968,7 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "date" => ("org.elasticsearch.script.field.DateMillisDocValuesField", None),
         "date_nanos" => ("org.elasticsearch.script.field.DateNanosDocValuesField", None),
         "ip" => ("org.elasticsearch.script.field.IpDocValuesField", None),
+        "geo_point" => ("org.elasticsearch.script.field.GeoPointDocValuesField", None),
         "_version" => ("org.elasticsearch.script.field.VersionDocValuesField", Some((Prim::Long, Prim::Long))),
         "_seq_no" => ("org.elasticsearch.script.field.SeqNoDocValuesField", Some((Prim::Long, Prim::Long))),
         _ => return None,
@@ -1012,6 +1025,9 @@ enum Values {
     /// an ip field's addresses (IpDocValuesField): strings to doc[], an
     /// IPAddress each to the field API
     Ips(Vec<Vec<es_data::inet::Addr>>),
+    /// a geo_point field's points (lat, lon), decoded from their sorted
+    /// encodings: GeoPoint values (ScriptDocValues.GeoPoints)
+    Geo(Vec<Vec<(f64, f64)>>),
 }
 
 impl Values {
@@ -1022,6 +1038,7 @@ impl Values {
             Values::Booleans(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Booleans",
             Values::Strings(_) | Values::Ips(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Strings",
             Values::Dates(..) => "org.elasticsearch.index.fielddata.ScriptDocValues.Dates",
+            Values::Geo(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.GeoPoints",
         }
     }
 
@@ -1032,6 +1049,7 @@ impl Values {
             Values::Booleans(v) => v.get(doc).map_or(0, Vec::len),
             Values::Strings(v) => v.get(doc).map_or(0, Vec::len),
             Values::Ips(v) => v.get(doc).map_or(0, Vec::len),
+            Values::Geo(v) => v.get(doc).map_or(0, Vec::len),
         }
     }
 
@@ -1050,6 +1068,7 @@ impl Values {
             Values::Booleans(v) => PValue::Bool(v[doc][i]),
             Values::Strings(v) => PValue::Str(v[doc][i].clone()),
             Values::Ips(v) => PValue::str(&es_data::inet::to_addr_string(v[doc][i])),
+            Values::Geo(v) => painless::geo::point_value(v[doc][i].0, v[doc][i].1),
         }
     }
 
@@ -1071,6 +1090,7 @@ impl Values {
             Values::Booleans(_) => ("Booleans", 405, 406, 399),
             Values::Strings(_) | Values::Ips(_) => ("Strings", 483, 484, 478),
             Values::Dates(..) => ("Dates", 144, 145, 139),
+            Values::Geo(_) => ("GeoPoints", 314, 315, 285),
         }
     }
 
@@ -1083,6 +1103,7 @@ impl Values {
             Values::Booleans(_) => 392,
             Values::Strings(_) | Values::Ips(_) => 471,
             Values::Dates(..) => 128,
+            Values::Geo(_) => 275,
         }
     }
 }
@@ -1103,6 +1124,10 @@ struct Leaf<'a> {
     vectors: RefCell<Vec<(String, Rc<Vec<Option<Vec<u8>>>>)>>,
     /// the names field(name) asked for that the mapping lacks
     empties: RefCell<Vec<String>>,
+    /// a runtime field column's failures by document (its script's, or
+    /// its values' encoding), raised as a script advances to the
+    /// document: (column, failures)
+    failures: RefCell<Vec<(usize, Vec<Option<Cause>>)>>,
     /// a runtime field script's emitted values (each emit's arguments)
     /// for the document, and the characters a keyword script emitted
     emitted: RefCell<Vec<Vec<PValue>>>,
@@ -1167,9 +1192,6 @@ impl Leaf<'_> {
     }
 }
 
-/// MappedFieldType.failIfNoDocValues: a field without doc values whose
-/// type reads none from the source for the operation, by doc[] (SEARCH)
-/// or by the field API (SCRIPT)
 /// The Java frames below a script's doc or field access, from
 /// SearchLookup.getForField down (LeafDocLookup.get for doc,
 /// DocBasedScript.field for field)
@@ -1227,6 +1249,9 @@ fn fork_frames(line: u32, ty: es_data::mapping::runtime::RuntimeType, via_field:
     .collect()
 }
 
+/// MappedFieldType.failIfNoDocValues: a field without doc values whose
+/// type reads none from the source for the operation, by doc[] (SEARCH)
+/// or by the field API (SCRIPT)
 fn no_doc_values(field: &str, f: &FieldDoc, via_field: bool) -> Cause {
     let mut c = illegal(format!(
         "Can't load fielddata on [{field}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
@@ -1264,6 +1289,7 @@ impl Leaf<'_> {
             return Err(not_supported(format!("reading [{}] without doc values in scripts", f.type_name)));
         }
         if let Some(i) = self.columns.borrow().iter().position(|(f, _)| f == field) {
+            self.advance_to_doc(i, via_field)?;
             let class = self.columns.borrow()[i].1.class();
             return Ok(PValue::Host(Rc::new(Handle { handle: i as u64 + 1, class })));
         }
@@ -1278,11 +1304,43 @@ impl Leaf<'_> {
             c.frames = lookup_frames.to_vec();
             return Err(c);
         };
-        let values = self.read(field, f, via_field)?;
+        let (values, failures) = self.read(field, f, via_field)?;
         let class = values.class();
-        let mut columns = self.columns.borrow_mut();
-        columns.push((field.to_string(), Rc::new(values)));
-        Ok(PValue::Host(Rc::new(Handle { handle: columns.len() as u64, class })))
+        let column = {
+            let mut columns = self.columns.borrow_mut();
+            columns.push((field.to_string(), Rc::new(values)));
+            columns.len() - 1
+        };
+        if let Some(failures) = failures {
+            self.failures.borrow_mut().push((column, failures));
+        }
+        self.advance_to_doc(column, via_field)?;
+        Ok(PValue::Host(Rc::new(Handle { handle: column as u64 + 1, class })))
+    }
+
+    /// LeafDocLookup's FieldFactoryWrapper.advanceToDoc: a runtime
+    /// column's failure at the current document, below the frames of the
+    /// lookup that reached it (doc[] or field()); another script's
+    /// failure is its own
+    fn advance_to_doc(&self, column: usize, via_field: bool) -> Result<(), Cause> {
+        let doc = self.doc.get() as usize;
+        let failures = self.failures.borrow();
+        let Some(mut c) = failures.iter().find(|(i, _)| *i == column).and_then(|(_, f)| f.get(doc).cloned().flatten()) else {
+            return Ok(());
+        };
+        if c.script.is_none() {
+            c.frames.push(format!("{SERVER}.search.lookup.LeafDocLookup$FieldFactoryWrapper.advanceToDoc(LeafDocLookup.java:51)"));
+            let tail: &[&str] = match via_field {
+                true => &[
+                    "search.lookup.LeafDocLookup.getScriptField(LeafDocLookup.java:125)",
+                    "script.DocValuesDocReader.field(DocValuesDocReader.java:49)",
+                    "script.DocBasedScript.field(DocBasedScript.java:34)",
+                ],
+                false => &["search.lookup.LeafDocLookup.get(LeafDocLookup.java:173)", "search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)"],
+            };
+            c.frames.extend(tail.iter().map(|f| format!("{SERVER}.{f}")));
+        }
+        Err(c)
     }
 
     /// DocValuesDocReader.field: the field API's view of a field, over the
@@ -1405,6 +1463,8 @@ impl Leaf<'_> {
                 None if matches!(f.type_name, "date" | "date_nanos") => (Ty::class(painless::time::ZONED), None),
                 // IpDocValuesField.get(IPAddress)
                 None if f.type_name == "ip" => (Ty::class(painless::net::IP_ADDRESS), None),
+                // GeoPointDocValuesField.get(GeoPoint)
+                None if f.type_name == "geo_point" => (Ty::class(painless::geo::GEO_POINT), None),
                 None => (Ty::class("java.lang.String"), None),
             };
             let default = def_argument(default, &param)?;
@@ -1422,7 +1482,12 @@ impl Leaf<'_> {
     /// here, without cycles and at most MAX_FIELD_CHAIN_DEPTH long), then
     /// its script (or its _source values) run for each document, the
     /// values sorted as its script field data keeps them
-    fn runtime_values(&self, field: &str, ty: es_data::mapping::runtime::RuntimeType, via_field: bool) -> Result<Values, Cause> {
+    fn runtime_values(
+        &self,
+        field: &str,
+        ty: es_data::mapping::runtime::RuntimeType,
+        via_field: bool,
+    ) -> Result<(Values, Vec<Option<Cause>>), Cause> {
         use crate::runtime_fields::Emitted;
         use es_data::mapping::runtime::RuntimeType;
         let Some(map) = self.map else {
@@ -1450,19 +1515,28 @@ impl Leaf<'_> {
             Cause::new(&e.error_type, e.reason)
         })?;
         let mut leaf = compiled.leaf(self.seg);
+        // each document's values; a document whose script fails keeps
+        // none and its failure, which reaching it raises
         let mut per_doc = Vec::with_capacity(self.seg.max_doc as usize);
+        let mut failures: Vec<Option<Cause>> = vec![None; self.seg.max_doc as usize];
         for doc in 0..self.seg.max_doc {
-            per_doc.push(leaf.values(doc).map_err(|e| match e.downcast::<crate::runtime_fields::ScriptFailure>() {
-                // the field's script failed: its exception, whole
-                Ok(f) => Cause::of_script(f.0),
-                Err(e) => match e.downcast::<EsException>() {
-                    Ok(e) => Cause::new(&e.error_type, e.reason),
-                    Err(e) => read_failure(e),
-                },
-            })?);
+            match leaf.values(doc) {
+                Ok(v) => per_doc.push(v),
+                Err(e) => {
+                    failures[doc as usize] = Some(match e.downcast::<crate::runtime_fields::ScriptFailure>() {
+                        // the field's script failed: its exception, whole
+                        Ok(f) => Cause::of_script(f.0),
+                        Err(e) => match e.downcast::<EsException>() {
+                            Ok(e) => Cause::new(&e.error_type, e.reason),
+                            Err(e) => read_failure(e),
+                        },
+                    });
+                    per_doc.push(Emitted::empty(ty));
+                }
+            }
         }
         let unexpected = || not_supported(format!("reading runtime field [{field}] of type [{}] in scripts", ty.name()));
-        Ok(match ty {
+        let values = match ty {
             RuntimeType::Keyword => Values::Strings(
                 per_doc
                     .into_iter()
@@ -1530,8 +1604,29 @@ impl Leaf<'_> {
                     })
                     .collect::<Result<_, Cause>>()?,
             ),
+            // GeoPointScriptDocValues: sorted by Double.compare of the
+            // latitudes, then of the longitudes; each encoded as read
+            // (an encoding failure is the document's, with
+            // MultiGeoPointValues' frames)
+            RuntimeType::GeoPoint => {
+                let mut points = Vec::with_capacity(per_doc.len());
+                for (doc, e) in per_doc.into_iter().enumerate() {
+                    let Emitted::GeoPoints(mut v) = e else { return Err(unexpected()) };
+                    v.sort_by(|a, b| java_compare(a.0, b.0).then(java_compare(a.1, b.1)));
+                    let single = v.len() == 1;
+                    match v.into_iter().map(|(lat, lon)| encode_geo_frames(lat, lon, single).map(decode_geo)).collect() {
+                        Ok(p) => points.push(p),
+                        Err(c) => {
+                            failures[doc].get_or_insert(c);
+                            points.push(Vec::new());
+                        }
+                    }
+                }
+                Values::Geo(points)
+            }
             _ => return Err(unexpected()),
-        })
+        };
+        Ok((values, failures))
     }
 
     /// The field's values by document (its IndexFieldData's script values)
@@ -1624,11 +1719,26 @@ impl Leaf<'_> {
                     .collect(),
                 *resolution == es_data::date::Resolution::Nanoseconds,
             ),
+            // SourceValueFetcherMultiGeoPointDocValues: each GeoJSON point's
+            // encoding, sorted, then decoded
+            (_, "geo_point") => Values::Geo(
+                per_doc
+                    .iter()
+                    .map(|vs| {
+                        let mut encoded = Vec::new();
+                        for (lat, lon) in vs.iter().filter_map(crate::fetch_fields::geojson_lat_lon) {
+                            encoded.push(encode_geo(lat, lon)?);
+                        }
+                        encoded.sort_unstable();
+                        Ok(encoded.into_iter().map(decode_geo).collect())
+                    })
+                    .collect::<Result<_, Cause>>()?,
+            ),
             (_, ty) => return Err(not_supported(format!("the field API on [{ty}] field [{field}] without doc values"))),
         })
     }
 
-    fn read(&self, field: &str, f: &FieldDoc, via_field: bool) -> Result<Values, Cause> {
+    fn read(&self, field: &str, f: &FieldDoc, via_field: bool) -> Result<(Values, Option<Vec<Option<Cause>>>), Cause> {
         let numeric = |conv: fn(i64) -> f64| -> Result<Vec<Vec<f64>>, Cause> {
             Ok(match self.seg.numeric_dv_by_doc(field).map_err(read_failure)? {
                 Some(per_doc) => per_doc.into_iter().map(|v| v.into_iter().map(conv).collect()).collect(),
@@ -1638,7 +1748,7 @@ impl Leaf<'_> {
         let longs = || -> Result<Vec<Vec<i64>>, Cause> {
             Ok(self.seg.numeric_dv_by_doc(field).map_err(read_failure)?.unwrap_or_else(|| vec![Vec::new(); self.seg.max_doc as usize]))
         };
-        Ok(match (&f.kind, f.type_name) {
+        Ok((match (&f.kind, f.type_name) {
             (FieldKind::Number(NumberType::Double), _) => Values::Doubles(numeric(sortable_long_to_double)?),
             (FieldKind::Number(NumberType::Float), _) => Values::Doubles(numeric(|v| sortable_int_to_float(v as i32) as f64)?),
             (FieldKind::Number(NumberType::HalfFloat), _) => Values::Doubles(numeric(|v| {
@@ -1668,6 +1778,8 @@ impl Leaf<'_> {
                 }
                 None => vec![Vec::new(); self.seg.max_doc as usize],
             }),
+            // LatLonPointIndexFieldData: the sorted encodings, decoded
+            (kind, "geo_point") if !matches!(kind, FieldKind::Runtime(_)) => Values::Geo(longs()?.into_iter().map(|v| v.into_iter().map(decode_geo).collect()).collect()),
             (FieldKind::Keyword, "keyword") => Values::Strings(match self.seg.ordinal_dv_by_doc(field).map_err(read_failure)? {
                 Some((ords, terms)) => {
                     let terms: Vec<Arc<str>> = terms.iter().map(|t| Arc::from(String::from_utf8_lossy(t).as_ref())).collect();
@@ -1677,7 +1789,10 @@ impl Leaf<'_> {
             }),
             // AbstractScriptFieldType's field data: the other field's
             // script run for each document of the segment
-            (FieldKind::Runtime(ty), _) => self.runtime_values(field, *ty, via_field)?,
+            (FieldKind::Runtime(ty), _) => {
+                let (values, failures) = self.runtime_values(field, *ty, via_field)?;
+                return Ok((values, Some(failures)));
+            }
             (_, "text") if !f.text_fielddata => {
                 let index = self.index;
                 let mut c = illegal(format!(
@@ -1702,7 +1817,7 @@ impl Leaf<'_> {
                 let ty = if ty.is_empty() { "this type" } else { ty };
                 return Err(not_supported(format!("the doc values of [{ty}] field [{field}] in scripts")));
             }
-        })
+        }, None))
     }
 
     /// A method of a field's ScriptDocValues
@@ -1731,6 +1846,15 @@ impl Leaf<'_> {
                 }
                 c
             }));
+        }
+        if let Values::Geo(points) = &*values {
+            let points = points.get(doc).map_or(&[][..], Vec::as_slice);
+            let chain = |method: &str, line: u32| {
+                vec![throw_if_empty.clone(), frame("get", get_line), frame("getValue", value_line), frame(method, line)]
+            };
+            if let Some(result) = geo_points_call(points, name, args, |method, line| empty(chain(method, line))) {
+                return Some(result);
+            }
         }
         Some(Ok(match (name, args.len()) {
             ("getValue", 0) => {
@@ -1878,6 +2002,196 @@ fn java_pow(a: f64, b: f64) -> f64 {
 }
 
 /// Math.max: NaN when either is
+/// Double.compare: -0.0 below 0.0, NaN above everything (and equal to
+/// itself)
+fn java_compare(a: f64, b: f64) -> std::cmp::Ordering {
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        _ => a.total_cmp(&b),
+    }
+}
+
+/// GeoPoint.getEncoded: GeoEncodingUtils' latitude and longitude
+/// encodings in one long (an IllegalArgumentException out of range)
+fn encode_geo(lat: f64, lon: f64) -> Result<i64, Cause> {
+    let lat = core_codec_lucene::geo_encoding::encode_latitude(lat).map_err(illegal)?;
+    let lon = core_codec_lucene::geo_encoding::encode_longitude(lon).map_err(illegal)?;
+    Ok(core_codec_lucene::geo_encoding::lat_lon_doc_value(lat, lon))
+}
+
+/// GeoPointScriptDocValues.nextValue's encoding of an emitted point, its
+/// failure with the frames below PointDocValuesField.setNextDocId (one
+/// point: setSingleValue; several: setMultiValue)
+fn encode_geo_frames(lat: f64, lon: f64, single: bool) -> Result<i64, Cause> {
+    encode_geo(lat, lon).map_err(|mut c| {
+        let lucene = "org.apache.lucene.core@10.5.2/org.apache.lucene.geo";
+        let (check, encode, next) = match core_codec_lucene::geo_encoding::check_latitude(lat) {
+            Err(_) => ("checkLatitude(GeoUtils.java:87)", "encodeLatitude(GeoEncodingUtils.java:59)", 69),
+            Ok(()) => ("checkLongitude(GeoUtils.java:100)", "encodeLongitude(GeoEncodingUtils.java:91)", 70),
+        };
+        let (set, set_line, next_doc) = if single { ("setSingleValue", 87, 54) } else { ("setMultiValue", 102, 56) };
+        c.frames = vec![
+            format!("{lucene}.GeoUtils.{check}"),
+            format!("{lucene}.GeoEncodingUtils.{encode}"),
+            format!("{SERVER}.index.fielddata.GeoPointScriptDocValues.nextValue(GeoPointScriptDocValues.java:{next})"),
+            format!("{SERVER}.index.fielddata.MultiGeoPointValues.nextValue(MultiGeoPointValues.java:40)"),
+            format!("{SERVER}.index.fielddata.MultiGeoPointValues.nextValue(MultiGeoPointValues.java:31)"),
+            format!("{SERVER}.script.field.PointDocValuesField.{set}(PointDocValuesField.java:{set_line})"),
+            format!("{SERVER}.script.field.PointDocValuesField.setNextDocId(PointDocValuesField.java:{next_doc})"),
+        ];
+        c
+    })
+}
+
+/// MultiGeoPointValues.nextValue: an encoding as (lat, lon)
+fn decode_geo(encoded: i64) -> (f64, f64) {
+    (
+        core_codec_lucene::geo_encoding::decode_latitude((encoded >> 32) as i32),
+        core_codec_lucene::geo_encoding::decode_longitude(encoded as i32),
+    )
+}
+
+/// Math.min and Math.max: NaN when either is, -0.0 below 0.0
+fn math_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == b {
+        if a.is_sign_negative() { a } else { b }
+    } else if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+fn math_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == b {
+        if a.is_sign_negative() { b } else { a }
+    } else if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+/// PointDocValuesField's centroid, bounding box (top left, bottom right)
+/// and label position of a document's points: one point is all three;
+/// over several, the mean of the coordinates, their extremes, and the
+/// point closest (GeoUtils.planeDistance) to the middle of the bounds as
+/// they grow, point by point
+fn geo_shape(points: &[(f64, f64)]) -> ((f64, f64), ((f64, f64), (f64, f64)), (f64, f64)) {
+    if let [p] = points {
+        return (*p, (*p, *p), *p);
+    }
+    let (mut cx, mut cy) = (0.0, 0.0);
+    let (mut max_x, mut min_x, mut max_y, mut min_y) = (f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY);
+    let mut label = 0usize;
+    for (i, &(lat, lon)) in points.iter().enumerate() {
+        cx += lon;
+        cy += lat;
+        max_x = math_max(max_x, lon);
+        min_x = math_min(min_x, lon);
+        max_y = math_max(max_y, lat);
+        min_y = math_min(min_y, lat);
+        let (x, y) = ((min_x + max_x) / 2.0, (min_y + max_y) / 2.0);
+        if label != i {
+            let dist = |j: usize| crate::sort::plane_distance(y, x, points[j].0, points[j].1);
+            // closestPoint: the earlier label only when strictly closer
+            if !(dist(label) < dist(i)) {
+                label = i;
+            }
+        }
+    }
+    let count = points.len() as f64;
+    ((cy / count, cx / count), ((max_y, min_x), (min_y, max_x)), points[label])
+}
+
+/// The methods ScriptDocValues.GeoPoints adds to List (get and getValue
+/// are the common ones): `empty` makes the failure of reading the first
+/// point of none, below the method's frame at its line
+fn geo_points_call(
+    points: &[(f64, f64)],
+    name: &str,
+    args: &[PValue],
+    empty: impl Fn(&str, u32) -> Cause,
+) -> Option<Result<PValue, Cause>> {
+    let point = |p: (f64, f64)| painless::geo::point_value(p.0, p.1);
+    let first = |method: &str, line: u32| points.first().copied().ok_or_else(|| empty(method, line));
+    let double = |i: usize| def_argument(&args[i], &Ty::Prim(Prim::Double)).map(|v| v.as_f64().unwrap_or(0.0));
+    let arc = |p: (f64, f64), lat: f64, lon: f64| core_codec_lucene::sloppy_math::haversin_meters(p.0, p.1, lat, lon);
+    let plane = |p: (f64, f64), lat: f64, lon: f64| crate::sort::plane_distance(p.0, p.1, lat, lon);
+    let geohash = |p: (f64, f64), hash: &PValue| -> Result<f64, Cause> {
+        let hash = match def_argument(hash, &Ty::class("java.lang.String"))? {
+            PValue::Str(s) => s,
+            _ => return Err(painless::value::npe("String.isEmpty()", "hash")),
+        };
+        let (lat, lon) = es_data::geo::decode_geohash(&hash).map_err(|m| {
+            let line = if hash.is_empty() { 324 } else { 332 };
+            let mut c = illegal(m);
+            c.frames = vec![
+                format!("org.elasticsearch.geo@9.6.0/org.elasticsearch.geometry.utils.Geohash.mortonEncode(Geohash.java:{line})"),
+                "org.elasticsearch.geo@9.6.0/org.elasticsearch.geometry.utils.Geohash.decodeLatitude(Geohash.java:380)".to_string(),
+                format!("{SERVER}.index.fielddata.ScriptDocValues$GeoPoints.geohashDistance(ScriptDocValues.java:351)"),
+            ];
+            c
+        })?;
+        Ok(arc(p, lat, lon))
+    };
+    (|| -> Result<Option<PValue>, Cause> {
+        Ok(Some(match (name, args.len()) {
+            ("getLat", 0) => PValue::Double(first("getLat", 289)?.0),
+            ("getLon", 0) => PValue::Double(first("getLon", 309)?.1),
+            ("getLats", 0) => PValue::double_array(&points.iter().map(|p| p.0).collect::<Vec<_>>()),
+            ("getLons", 0) => PValue::double_array(&points.iter().map(|p| p.1).collect::<Vec<_>>()),
+            ("arcDistance", 2) => {
+                let p = first("arcDistance", 326)?;
+                PValue::Double(arc(p, double(0)?, double(1)?))
+            }
+            ("arcDistanceWithDefault", 3) => {
+                let (lat, lon, default) = (double(0)?, double(1)?, double(2)?);
+                PValue::Double(points.first().map_or(default, |&p| arc(p, lat, lon)))
+            }
+            ("planeDistance", 2) => {
+                let p = first("planeDistance", 338)?;
+                PValue::Double(plane(p, double(0)?, double(1)?))
+            }
+            ("planeDistanceWithDefault", 3) => {
+                let (lat, lon, default) = (double(0)?, double(1)?, double(2)?);
+                PValue::Double(points.first().map_or(default, |&p| plane(p, lat, lon)))
+            }
+            ("geohashDistance", 1) => {
+                let p = first("geohashDistance", 350)?;
+                PValue::Double(geohash(p, &args[0])?)
+            }
+            ("geohashDistanceWithDefault", 2) => {
+                let default = double(1)?;
+                match points.first() {
+                    None => PValue::Double(default),
+                    Some(&p) => PValue::Double(geohash(p, &args[0])?),
+                }
+            }
+            ("getDimensionalType", 0) => PValue::Int(if points.is_empty() { -1 } else { 0 }),
+            ("getMercatorWidth" | "getMercatorHeight", 0) => PValue::Double(0.0),
+            ("getCentroid" | "getBoundingBox" | "getLabelPosition", 0) if points.is_empty() => PValue::Null,
+            ("getCentroid", 0) => point(geo_shape(points).0),
+            ("getBoundingBox", 0) => {
+                let (_, (top_left, bottom_right), _) = geo_shape(points);
+                painless::geo::box_value(
+                    painless::geo::Point { lat: top_left.0, lon: top_left.1 },
+                    painless::geo::Point { lat: bottom_right.0, lon: bottom_right.1 },
+                )
+            }
+            ("getLabelPosition", 0) => point(geo_shape(points).2),
+            _ => return Ok(None),
+        }))
+    })()
+    .transpose()
+}
+
 fn java_max(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN

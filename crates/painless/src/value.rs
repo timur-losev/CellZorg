@@ -591,6 +591,8 @@ impl Value {
             }
             Value::Obj(crate::time::Obj::StringBuilder(b)) => Rc::as_ptr(b) as usize as i32,
             Value::Obj(crate::time::Obj::Ip(a)) => Rc::as_ptr(a) as usize as i32,
+            Value::Obj(crate::time::Obj::GeoPoint(p)) => p.java_hash_code(),
+            Value::Obj(crate::time::Obj::GeoBox(b)) => b.java_hash_code(),
             // (ZonedDateTime.hashCode and an enum's identity hash are
             // not reproduced)
             Value::View(View::Values, _) | Value::PrimArray(..) | Value::Host(_) | Value::Obj(_) => 0,

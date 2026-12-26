@@ -4531,7 +4531,10 @@ fn script_value(v: &painless::Value) -> Result<crate::fetch_fields::Fetched, EsE
         // DocumentField's writer: a value XContentBuilder cannot write
         P::Char(_) | P::Entry(..) | P::Obj(painless::time::Obj::StringBuilder(_)) => Fetched::Str("<unserializable>".into()),
         P::Str(_) => Fetched::Str(v.to_java_string()),
-        P::Obj(o) => Fetched::Str(java_time_value(o)?),
+        P::Obj(o) => match geo_xcontent(o) {
+            Some(object) => Fetched::Source(object),
+            None => Fetched::Str(java_time_value(o)?),
+        },
         _ => Fetched::Source(script_object(v)?),
     })
 }
@@ -4551,10 +4554,33 @@ pub(crate) fn java_time_value(o: &painless::time::Obj) -> Result<String, EsExcep
         }
         // IPAddress.toXContent: its string
         Obj::Const(..) | Obj::Ip(_) => Ok(painless::time::to_java_string(o)),
+        // objects, which geo_xcontent writes where they are served
+        Obj::GeoPoint(_) | Obj::GeoBox(_) => Err(EsException::not_supported(format!(
+            "writing a [{}] here is not supported yet",
+            painless::time::class_name(o)
+        ))),
         Obj::StringBuilder(_) => Err(EsException::illegal_argument(format!(
             "cannot write xcontent for unknown value of type class {}",
             painless::time::class_name(o)
         ))),
+    }
+}
+
+/// GeoPoint.toXContent (XContentBuilder.latlon: {lat, lon}) and
+/// BoundingBox.toXContent ({top_left: {lat, lon}, bottom_right: {lat,
+/// lon}}); None for the other objects
+fn geo_xcontent(o: &painless::time::Obj) -> Option<crate::update::Value> {
+    use crate::update::{JMap, Value as U};
+    let latlon = |p: &painless::geo::Point| {
+        U::Map(JMap { entries: vec![("lat".into(), U::Double(p.lat)), ("lon".into(), U::Double(p.lon))], hashed: false })
+    };
+    match o {
+        painless::time::Obj::GeoPoint(p) => Some(latlon(p)),
+        painless::time::Obj::GeoBox(b) => Some(U::Map(JMap {
+            entries: vec![("top_left".into(), latlon(&b.top_left)), ("bottom_right".into(), latlon(&b.bottom_right))],
+            hashed: false,
+        })),
+        _ => None,
     }
 }
 
@@ -4574,8 +4600,16 @@ fn script_object(v: &painless::Value) -> Result<crate::update::Value, EsExceptio
         P::Obj(painless::time::Obj::StringBuilder(_)) => {
             return Err(EsException::not_supported("a script field value holding a [java.lang.StringBuilder] is not supported yet"))
         }
-        P::Obj(o) => U::Str(java_time_value(o)?),
+        P::Obj(o) => match geo_xcontent(o) {
+            Some(object) => object,
+            None => U::Str(java_time_value(o)?),
+        },
         P::List(items) => U::List(items.borrow().iter().map(script_object).collect::<Result<_, _>>()?),
+        // XContentBuilder's writers of the primitive arrays (a byte[] is
+        // binary, a char[] has none)
+        P::PrimArray(p, items) if !matches!(p, painless::Prim::Byte | painless::Prim::Char) => {
+            U::List(items.borrow().iter().map(script_object).collect::<Result<_, _>>()?)
+        }
         // a map's view: an Iterable, in the map's order
         P::View(..) => U::List(v.view_items().iter().map(script_object).collect::<Result<_, _>>()?),
         // a map with String keys, in its iteration order
@@ -4601,10 +4635,13 @@ fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> 
     let refuse = |what: &str, field: &str| EsException::not_supported(format!("{what} on runtime field [{field}] is not supported yet"));
     let matching = |pattern: &str| kinds.runtime.keys().find(|n| es_data::glob::glob_match(pattern, n)).cloned();
     for s in &parsed.sort {
-        if let sort::SortSpec::Field(f) = s {
-            if kinds.runtime.contains_key(&f.field) {
-                return Err(refuse("sorting", &f.field));
-            }
+        let field = match s {
+            sort::SortSpec::Field(f) => &f.field,
+            sort::SortSpec::GeoDistance(g) => &g.field,
+            _ => continue,
+        };
+        if kinds.runtime.contains_key(field) {
+            return Err(refuse("sorting", field));
         }
     }
     if let Some(field) = parsed.collapse.as_ref().and_then(|c| c.field.as_ref()) {
