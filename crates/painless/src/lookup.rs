@@ -4,7 +4,8 @@
 // Method: direct-port
 // Sources, under modules/lang-painless/src/main/:
 //   resources/org/elasticsearch/painless/java.lang.txt (Object, Number,
-//     String, CharSequence, Math, Integer, Long, Double, Float, Boolean)
+//     String, CharSequence, Math, Integer, Long, Double, Float, Boolean,
+//     System; the @nondeterministic methods)
 //   resources/org/elasticsearch/painless/java.util.txt (Collection, List,
 //     ArrayList, Set, Map, Map.Entry, HashMap, LinkedHashMap)
 //   java/org/elasticsearch/painless/api/Augmentation.java (String
@@ -71,6 +72,7 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
         "Float" | "java.lang.Float" => types::FLOAT,
         "Double" | "java.lang.Double" => types::DOUBLE,
         "Math" | "java.lang.Math" => "java.lang.Math",
+        "System" | "java.lang.System" => "java.lang.System",
         "Iterable" | "java.lang.Iterable" => types::ITERABLE,
         "Collection" | "java.util.Collection" => types::COLLECTION,
         "List" | "java.util.List" => types::LIST,
@@ -96,6 +98,7 @@ pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
         ("java.lang.Math", "abs" | "acos" | "asin" | "atan" | "cbrt" | "ceil" | "cos" | "cosh" | "exp" | "expm1" | "floor" | "log" | "log10" | "log1p" | "nextDown" | "nextUp" | "rint" | "signum" | "sin" | "sinh" | "sqrt" | "tan" | "tanh" | "toDegrees" | "toRadians" | "ulp", 1) => sig(&[d], d),
         ("java.lang.Math", "atan2" | "copySign" | "hypot" | "IEEEremainder" | "max" | "min" | "nextAfter" | "pow", 2) => sig(&[d, d], d),
         ("java.lang.Math", "round", 1) => sig(&[d], "long"),
+        ("java.lang.System", "currentTimeMillis" | "nanoTime", 0) => sig(&[], "long"),
         ("java.lang.Integer", "parseInt", 1) => sig(&["String"], "int"),
         ("java.lang.Integer", "valueOf", 1) => sig(&["int"], "Integer"),
         ("java.lang.Integer", "toString", 1) => sig(&["int"], "String"),
@@ -129,6 +132,13 @@ pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
 }
 
 /// A static field (a constant) of a class
+/// The static methods the whitelist marks @nondeterministic (a script
+/// calling one is not result-deterministic: a search compiling it is not
+/// cacheable)
+pub fn nondeterministic(class: &str, name: &str, arity: usize) -> bool {
+    matches!((class, name, arity), ("java.lang.System", "currentTimeMillis" | "nanoTime", 0))
+}
+
 pub fn static_field(class: &str, name: &str) -> Option<(Ty, Value)> {
     Some(match (class, name) {
         ("java.lang.Math", "PI") => (ty("double"), Value::Double(std::f64::consts::PI)),
@@ -362,6 +372,16 @@ pub fn call_static(class: &str, name: &str, args: &[Value]) -> Result<Value, Cau
         ("java.lang.Math", "nextAfter", 2) => Value::Double(next_after(d(0), d(1))),
         ("java.lang.Math", "pow", 2) => Value::Double(java_pow(d(0), d(1))),
         ("java.lang.Math", "round", 1) => Value::Long(java_round(d(0))),
+        ("java.lang.System", "currentTimeMillis", 0) => {
+            let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            Value::Long(since_epoch.as_millis() as i64)
+        }
+        // System.nanoTime: nanoseconds from an arbitrary origin (here
+        // the first call's)
+        ("java.lang.System", "nanoTime", 0) => {
+            static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            Value::Long(ORIGIN.get_or_init(std::time::Instant::now).elapsed().as_nanos() as i64)
+        }
         ("java.lang.Integer", "parseInt", 1) => {
             let s = string_arg(&args[0])?;
             Value::Int(s.parse::<i32>().ok().filter(|_| !s.starts_with('+') || s.len() > 1).ok_or_else(|| java_number_format(&s))?)

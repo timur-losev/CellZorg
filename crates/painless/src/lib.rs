@@ -20,6 +20,7 @@ pub mod interp;
 pub mod lexer;
 pub mod lookup;
 pub mod parser;
+pub mod cancel;
 pub mod geo;
 pub mod net;
 pub mod string_builder;
@@ -53,6 +54,12 @@ impl Script {
     /// the like: ScriptClassInfo's needs methods)
     pub fn reads_global(&self, index: usize) -> bool {
         self.program.reads_global.get(index).copied().unwrap_or(false)
+    }
+
+    /// ScriptFactory.isResultDeterministic: false when the script calls a
+    /// method the whitelist marks @nondeterministic
+    pub fn is_result_deterministic(&self) -> bool {
+        self.program.deterministic
     }
 
     pub fn source(&self) -> &str {
@@ -133,6 +140,34 @@ mod tests {
         assert_eq!(double("Float.floatToIntBits(Float.intBitsToFloat(0x7f800001)) == 0x7fc00000 ? 1 : 0"), 1.0);
         assert_eq!(double("Float.max(-0.0f, 0.0f) + Float.sum(1f, 2f) + Float.SIZE"), 35.0);
         assert_eq!(double("Float.isNaN(Float.NaN) && Float.isInfinite(Float.NEGATIVE_INFINITY) ? 1 : 0"), 1.0);
+    }
+
+    #[test]
+    fn system_clock_is_nondeterministic() {
+        assert_eq!(double("System.currentTimeMillis() > 0L && System.nanoTime() >= 0L ? 1 : 0"), 1.0);
+        assert!(!compile("long t = System.currentTimeMillis(); 1", &score_ctx()).unwrap().is_result_deterministic());
+        assert!(compile("Math.max(1, 2)", &score_ctx()).unwrap().is_result_deterministic());
+    }
+
+    #[test]
+    fn an_installed_check_replaces_the_loop_counter() {
+        let source = "long i = 0; while (i >= 0) { i++; } 1";
+        let e = run(source, Vec::new()).unwrap_err();
+        assert_eq!(e.cause.reason.as_deref(), Some("The maximum number of statements that can be executed in a loop has been reached."));
+        // the poll runs the check every 1000 back-edges; past the loop
+        // counter's limit the check alone ends the loop
+        let polls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = polls.clone();
+        let check: cancel::Check = std::rc::Rc::new(move || {
+            counted.set(counted.get() + 1);
+            match counted.get() > 2_000 {
+                true => Err(Cause::null_reason(cancel::TIME_EXCEEDED)),
+                false => Ok(()),
+            }
+        });
+        let e = cancel::with_check(check, || run(source, Vec::new())).unwrap_err();
+        assert!(cancel::is_cancellation(&e.cause));
+        assert_eq!(polls.get(), 2_001);
     }
 
     /// A context with a double[] global and a class-qualified binding

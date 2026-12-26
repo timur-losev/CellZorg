@@ -182,6 +182,9 @@ pub struct Program {
     pub statements: Vec<usize>,
     /// the context globals the script reads
     pub reads_global: Vec<bool>,
+    /// ScriptFactory.isResultDeterministic: no @nondeterministic method
+    /// is called
+    pub deterministic: bool,
 }
 
 type R<T> = Result<T, CompileError>;
@@ -230,6 +233,8 @@ struct Cx<'c> {
     statements: Vec<usize>,
     reads_global: Vec<bool>,
     loop_depth: usize,
+    /// no @nondeterministic method is called
+    deterministic: bool,
 }
 
 fn no_host(_: &str) -> Vec<String> {
@@ -252,6 +257,7 @@ pub fn compile(source: &ast::Source, ctx: &Context) -> R<Program> {
         statements: Vec::new(),
         reads_global: vec![false; ctx.globals.len()],
         loop_depth: 0,
+        deterministic: true,
     };
     // SClass: the function headers first, so calls may come before
     for f in &source.functions {
@@ -296,7 +302,7 @@ pub fn compile(source: &ast::Source, ctx: &Context) -> R<Program> {
     let mut statements = cx.statements;
     statements.sort_unstable();
     statements.dedup();
-    Ok(Program { functions, main, statements, reads_global: cx.reads_global })
+    Ok(Program { functions, main, statements, reads_global: cx.reads_global, deterministic: cx.deterministic })
 }
 
 impl Cx<'_> {
@@ -1050,6 +1056,9 @@ impl Cx<'_> {
                 return Err(CompileError::unsupported(at, &format!("static method [{class}, {name}/{}]", args.len())));
             };
             let args = self.args(args, &sig.params)?;
+            if lookup::nondeterministic(&class, name, args.len()) {
+                self.deterministic = false;
+            }
             return Ok((E::Static { at, class, name: name.to_string(), args }, sig.ret));
         }
         if let Some(partial) = self.partial_name(prefix) {

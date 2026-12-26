@@ -623,8 +623,10 @@ fn build_request(req: &RestRequest, kind: Kind) -> Result<(Request, RestRequest)
         _ => {}
     }
     p.size = Some(r.batch_size);
-    // the search timeout comes from `timeout` (read above)
-    p.not_yet.retain(|n| *n != "timeout");
+    // RestSearchAction.parseSearchSource gives the scroll search the
+    // `timeout` too (read above as the request's), but a scroll's query
+    // phase has no timeout check (QueryPhase.getTimeoutCheck)
+    p.timeout = None;
     r.has_from = p.from.is_some() || body_has(&body, "from")?;
     r.has_stored_fields = p.stored_fields.is_some();
     r.has_slice = body_has(&body, "slice")?;

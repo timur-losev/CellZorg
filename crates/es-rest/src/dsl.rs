@@ -475,7 +475,10 @@ pub struct FieldMap {
 pub struct NowUsed(Arc<std::sync::atomic::AtomicBool>);
 
 impl NowUsed {
-    fn mark(&self) {
+    /// isCacheable is false from now on (`now` was read, or
+    /// SearchExecutionContext.compile met a script whose result is not
+    /// deterministic: failIfFrozen)
+    pub(crate) fn mark(&self) {
         self.0.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 

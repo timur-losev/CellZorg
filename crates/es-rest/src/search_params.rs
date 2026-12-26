@@ -101,6 +101,8 @@ pub struct SearchParams {
     pub terminate_after: Option<i32>,
     /// the `min_score` URL parameter of a count
     pub min_score: Option<f32>,
+    /// the `timeout` URL parameter of a search (replaces the body's)
+    pub timeout: Option<es_index::settings::TimeMillis>,
     /// the `scroll` keep alive (ms): the search opens a scroll
     pub scroll: Option<es_index::settings::TimeMillis>,
     /// the `request_cache` URL parameter: whether the search uses the
@@ -323,7 +325,6 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     }
     // parseSearchSource
     p.q = url_query(req)?;
-    let nv = &mut p.not_yet;
     if req.has_param("from") {
         let from = req.param_as_int("from")?.unwrap_or(0);
         if from < 0 {
@@ -355,10 +356,8 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
             p.seq_no_render = Some(true);
         }
     }
-    if req.has_param("timeout") {
-        req.param_as_time("timeout")?;
-        nv.push("timeout");
-    }
+    // RestSearchAction: the URL's timeout replaces the body's
+    p.timeout = req.param_as_time("timeout")?;
     if req.has_param("terminate_after") {
         let t = req.param_as_int("terminate_after")?.unwrap_or(0);
         p.terminate_after = Some(terminate_after(t)?);

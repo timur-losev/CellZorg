@@ -363,6 +363,11 @@ pub(crate) fn compile_for(
         Ok(c) => c,
         Err(e) => return Err(failed(script_exception(e))),
     };
+    // SearchExecutionContext.compile: a script that is not deterministic
+    // makes the request uncacheable
+    if !compiled.is_result_deterministic() {
+        map.now_used.mark();
+    }
     let fields = map
         .iter()
         .map(|(path, f)| {

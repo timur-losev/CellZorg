@@ -10,6 +10,8 @@
 //   DefMath.java (the operators on def operands; through value.rs)
 //   DefBootstrap.java (the null guard of a def call site: checkNull)
 //   CompilerSettings.java (the loop counter limit, 1,000,000)
+//   phase/DefaultIRTreeToASMBytesPhase.java (writeBranchedLoopGuard: the
+//     cancellation poll in place of the loop counter; cancel.rs)
 //   PainlessScript.java (the offset a runtime error is reported at)
 //
 // The interpreter of the IR compile.rs builds. JVM artifact: Painless
@@ -59,6 +61,9 @@ pub struct Interp<'p> {
     /// the source offset of the last debug line
     pub at: Option<usize>,
     loop_counter: i64,
+    /// the cancellation poll of a script run with a check installed
+    /// (which then takes the loop counter's place)
+    poll: Option<crate::cancel::Poll>,
 }
 
 type R<T> = Result<T, Cause>;
@@ -85,7 +90,8 @@ pub fn default_value(ty: &Ty) -> Value {
 
 impl<'p> Interp<'p> {
     pub fn new(program: &'p Program, globals: &'p [Value], bindings: &'p dyn Bindings) -> Self {
-        Interp { program, globals: globals.to_vec(), bindings, at: None, loop_counter: MAX_LOOP_COUNTER }
+        let poll = crate::cancel::installed().map(crate::cancel::Poll::new);
+        Interp { program, globals: globals.to_vec(), bindings, at: None, loop_counter: MAX_LOOP_COUNTER, poll }
     }
 
     pub fn run_main(&mut self) -> R<Value> {
@@ -98,6 +104,10 @@ impl<'p> Interp<'p> {
     }
 
     fn call_function(&mut self, index: usize, args: Vec<Value>) -> R<Value> {
+        // a function entry polls for cancellation
+        if let Some(p) = &mut self.poll {
+            p.poll()?;
+        }
         let f = &self.program.functions[index];
         let mut locals = vec![Value::Null; f.locals.max(args.len())];
         for (i, a) in args.into_iter().enumerate() {
@@ -119,8 +129,12 @@ impl<'p> Interp<'p> {
         Ok(Flow::Normal)
     }
 
-    /// one loop iteration's charge against the loop counter
+    /// one loop iteration's charge against the loop counter, or its poll
+    /// for cancellation when a check is installed
     fn count_loop(&mut self) -> R<()> {
+        if let Some(p) = &mut self.poll {
+            return p.poll();
+        }
         self.loop_counter -= 1;
         if self.loop_counter < 0 {
             return Err(Cause::new("painless_error", "The maximum number of statements that can be executed in a loop has been reached."));

@@ -181,6 +181,7 @@ const SEARCH_BODY_KEYS: &[&str] = &[
     "suggest",
     "retriever",
     "terminate_after",
+    "timeout",
     "min_score",
     "stats",
     "highlight",
@@ -919,6 +920,9 @@ struct Translated {
     named: Vec<(String, Named)>,
     /// min_score and terminate_after
     limits: Limits,
+    /// the search's timeout (SearchSourceBuilder.timeout; the URL's
+    /// replaces the body's)
+    timeout: Option<es_index::settings::TimeMillis>,
     /// the post_filter (SearchContext.parsedPostFilter)
     post_filter: Option<Query>,
     /// SearchHighlightContext (the highlight section built on the index)
@@ -1292,6 +1296,8 @@ struct ShardRequest {
     /// the `terminate_after` URL parameter, and a count's `min_score`
     url_terminate_after: Option<i32>,
     url_min_score: Option<f32>,
+    /// the `timeout` URL parameter
+    url_timeout: Option<es_index::settings::TimeMillis>,
     /// docvalue_fields (FetchDocValuesContext is built with the query)
     docvalue_fields: Option<Vec<FieldAndFormat>>,
     /// the `stats` URL parameter's groups
@@ -1342,6 +1348,7 @@ impl ShardRequest {
             url_seq_no: params.seq_no_primary_term,
             url_terminate_after: params.terminate_after,
             url_min_score: params.min_score,
+            url_timeout: params.timeout,
             docvalue_fields: params.docvalue_fields.clone(),
             url_stats: params.stats.clone(),
             scroll: is_scroll,
@@ -1387,6 +1394,7 @@ impl ShardRequest {
             seq_no: self.url_seq_no,
             terminate_after: self.url_terminate_after,
             min_score: self.url_min_score,
+            timeout: self.url_timeout,
         };
         parse_request(self.q.clone(), size, from, url, &self.body, types, self.body_keys(), self.is_search, None)
     }
@@ -1404,6 +1412,7 @@ impl ShardRequest {
             seq_no: self.url_seq_no,
             terminate_after: self.url_terminate_after,
             min_score: self.url_min_score,
+            timeout: self.url_timeout,
         };
         parse_request(self.q.clone(), size, from, url, &self.body, types, self.body_keys(), self.is_search, Some(usage))
     }
@@ -1777,6 +1786,7 @@ impl ShardRequest {
             seq_no: parsed.seq_no,
             named,
             limits: parsed.limits,
+            timeout: parsed.timeout,
             post_filter: parsed.post_filter.as_ref().map(|(q, _, _)| q.clone()),
             highlight,
             script_fields,
@@ -1861,6 +1871,8 @@ struct ShardResult {
     explain: Option<(Query, Vec<Vec<i32>>)>,
     /// with profile: what the shard's DFS and query phases profiled
     profile: Option<crate::profile::ShardQueryProfile>,
+    /// QuerySearchResult.searchTimedOut
+    timed_out: bool,
 }
 
 /// A shard's request cache entry: its counters, the mapping and reader
@@ -2870,19 +2882,71 @@ impl Node {
                     rescored: rescored_windows,
                 })
             };
-            // SearchService.loadOrExecuteQueryPhase: from the shard request
-            // cache when the request may use it
-            let executed = Instant::now();
-            let QueryPhaseResult { total, hits, sorted, groups, max_score, mut aggs, terminated_early, suggest, rescored } =
-                match cache_entry(s, t, &reader) {
-                    Some((shard, mapping, reader_key, key)) => {
-                        let cached = self.request_cache.get_or_compute(&shard, &mapping, &reader_key, &key, || {
-                            execute(&mut reader).map(|r| Arc::new(r) as Arc<dyn std::any::Any + Send + Sync>)
-                        })?;
-                        cached.downcast_ref::<QueryPhaseResult>().expect("a query phase result").clone()
-                    }
-                    None => execute(&mut reader)?,
+            // QueryPhase.finalizeAsTimedOutResult: the result of a shard whose
+            // time ran out, its aggregations over no documents (see
+            // search_cancel.rs)
+            let timed_out_result = |reader: &mut IndexReader| -> Result<QueryPhaseResult, EsException> {
+                let _suspended = painless::cancel::suspend();
+                let aggs = if specs.is_empty() {
+                    None
+                } else {
+                    let matching: Vec<Vec<i32>> = vec![Vec::new(); reader.leaves.len()];
+                    let scored: Vec<Vec<(i32, f32)>> = vec![Vec::new(); reader.leaves.len()];
+                    let types = dsl::FieldTypes::Mapping(kinds);
+                    Some(crate::aggs::collect(
+                        &mut *reader,
+                        &matching,
+                        Some(scored.as_slice()),
+                        specs,
+                        &types,
+                        false,
+                        false,
+                        metrics[s].as_ref().map(|m| &m.field_data),
+                        &targets[t].name,
+                        &agg_queries,
+                    ).map_err(dsl_exception)?)
                 };
+                Ok(QueryPhaseResult {
+                    total: 0,
+                    hits: Vec::new(),
+                    sorted: Vec::new(),
+                    groups: Vec::new(),
+                    max_score: None,
+                    aggs,
+                    terminated_early: None,
+                    suggest: Vec::new(),
+                    rescored: Vec::new(),
+                })
+            };
+            // SearchService.loadOrExecuteQueryPhase: from the shard request
+            // cache when the request may use it; the scripts it runs poll
+            // the search's timeout and task (a timed out result is not
+            // cached)
+            let executed = Instant::now();
+            let cancellation = crate::search_cancel::ShardCancellation::start(search_task.clone(), translated.timeout, is_scroll);
+            let checked = |reader: &mut IndexReader| match execute(reader) {
+                Ok(_) if cancellation.timed_out() => Err(crate::search_cancel::search_timeout_exception()),
+                result => result,
+            };
+            let executed_result = match cache_entry(s, t, &reader) {
+                Some((shard, mapping, reader_key, key)) => self
+                    .request_cache
+                    .get_or_compute(&shard, &mapping, &reader_key, &key, || {
+                        checked(&mut reader).map(|r| Arc::new(r) as Arc<dyn std::any::Any + Send + Sync>)
+                    })
+                    .map(|cached| cached.downcast_ref::<QueryPhaseResult>().expect("a query phase result").clone()),
+                None => checked(&mut reader),
+            };
+            // SearchTimeoutException.handleTimeout
+            let (executed_result, shard_timed_out) = match executed_result {
+                Ok(r) => (r, false),
+                Err(e) => {
+                    cancellation.outcome(e, allow_partial_search_results != Some(false))?;
+                    (timed_out_result(&mut reader)?, true)
+                }
+            };
+            drop(cancellation);
+            let QueryPhaseResult { total, hits, sorted, groups, max_score, mut aggs, terminated_early, suggest, rescored } = executed_result;
             let collect_nanos = crate::profile::elapsed_nanos(executed);
             // MatchedQueriesPhase: each named query's weight over the shard
             // (boost 1 around the query it registered)
@@ -2928,6 +2992,7 @@ impl Node {
                 suggest,
                 explain,
                 profile,
+                timed_out: shard_timed_out,
             })
         };
         // a shard whose query phase fails (a value its sort or aggregation
@@ -2963,6 +3028,8 @@ impl Node {
                 Err(e) => shard_failures.push((shards[s].0, targets[t].name.clone(), shard_exception_of(e, &targets[t]))),
             }
         }
+        // SearchResponse.isTimedOut: any shard's query phase timed out
+        let timed_out = results.iter().any(|r| r.timed_out);
         // SearchService.executeQueryPhase: the only shard of a search
         // (without knn, which takes the DFS path) fetches right after its
         // query, whether or not it has hits to fetch
@@ -3549,7 +3616,7 @@ impl Node {
         Ok(Response::json(
             200,
             format!(
-                r#"{{{scroll_json}"took":{took},"timed_out":false,{terminated_early}{num_reduce_phases}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}{profile_json}}}"#,
+                r#"{{{scroll_json}"took":{took},"timed_out":{timed_out},{terminated_early}{num_reduce_phases}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}{profile_json}}}"#,
                 max_score.map(java_float).unwrap_or_else(|| "null".into()),
                 hit_json.join(","),
                 aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default(),
@@ -5324,6 +5391,9 @@ struct Parsed {
     sort_given: bool,
     /// min_score and terminate_after
     limits: Limits,
+    /// the search's timeout (SearchSourceBuilder.timeout; the URL's
+    /// replaces the body's)
+    timeout: Option<es_index::settings::TimeMillis>,
     /// the highlight section
     highlight: Option<crate::highlight::HighlightRequest>,
     /// the script_fields section
@@ -5348,6 +5418,7 @@ struct UrlParams<'a> {
     seq_no: Option<bool>,
     terminate_after: Option<i32>,
     min_score: Option<f32>,
+    timeout: Option<es_index::settings::TimeMillis>,
 }
 
 /// Parse the body (allowed keys only, in their order), then apply the URL
@@ -5388,6 +5459,7 @@ fn parse_request(
     let mut rescore = None;
     let mut has_aggs = false;
     let mut pit_given = false;
+    let mut timeout = None;
     if !body.is_empty() {
         let root = body_node(body).map_err(dsl_exception)?;
         let JVal::Obj(fields) = &root.val else {
@@ -5476,6 +5548,17 @@ fn parse_request(
                     limits.terminate_after = crate::search_params::terminate_after(n)?;
                 }
                 "min_score" => limits.min_score = Some(float_value(node)?),
+                // SearchSourceBuilder: TimeValue.parseTimeValue(parser.text())
+                "timeout" => {
+                    let text = match &node.val {
+                        JVal::Str(s) => s.clone(),
+                        JVal::Num { raw, .. } => raw.clone(),
+                        JVal::Bool(b) => b.to_string(),
+                        // an object, array or null is an unknown key, above
+                        _ => return Err(unknown_source_key(k, node).unwrap_or_else(|| internal("a timeout value"))),
+                    };
+                    timeout = Some(crate::search_cancel::parse_body_timeout(&text)?);
+                }
                 "highlight" => highlight = Some(crate::highlight::parse(node)?),
                 "script_fields" => {
                     script_fields = parse_script_fields(node)?;
@@ -5602,6 +5685,9 @@ fn parse_request(
     if let Some(m) = url.min_score {
         limits.min_score = Some(m);
     }
+    if url.timeout.is_some() {
+        timeout = url.timeout;
+    }
     // the profiler records the post filter's weight beside the query's
     if profile && post_filter.is_some() {
         return Err(EsException::not_supported("[profile] of a search with a [post_filter] is not supported yet"));
@@ -5626,6 +5712,7 @@ fn parse_request(
         retriever,
         sort_given,
         limits,
+        timeout,
         highlight,
         script_fields,
         suggest,
@@ -6414,6 +6501,7 @@ mod tests {
             url_seq_no: None,
             url_terminate_after: None,
             url_min_score: None,
+            url_timeout: None,
             docvalue_fields: None,
             url_stats: None,
             scroll: false,
