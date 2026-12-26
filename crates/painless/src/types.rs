@@ -181,7 +181,10 @@ pub fn supertypes(class: &str) -> &'static [&'static str] {
         MAP => &[MAP, OBJECT],
         // the field API's Field<T> extends Iterable<T>
         crate::lookup::FIELD => &[crate::lookup::FIELD, ITERABLE, OBJECT],
-        other => crate::time::supertypes(other).or_else(|| crate::string_builder::supertypes(other)).unwrap_or(&[OBJECT]),
+        other => crate::time::supertypes(other)
+            .or_else(|| crate::string_builder::supertypes(other))
+            .or_else(|| crate::net::supertypes(other))
+            .unwrap_or(&[OBJECT]),
     }
 }
 

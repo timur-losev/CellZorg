@@ -80,7 +80,11 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
         "LinkedHashMap" | "java.util.LinkedHashMap" => types::LINKED_HASH_MAP,
         "Set" | "java.util.Set" => types::SET,
         "Map.Entry" | "java.util.Map.Entry" => types::MAP_ENTRY,
-        other => return crate::time::resolve_class(other).or_else(|| crate::string_builder::resolve_class(other)),
+        other => {
+            return crate::time::resolve_class(other)
+                .or_else(|| crate::string_builder::resolve_class(other))
+                .or_else(|| crate::net::resolve_class(other))
+        }
     })
 }
 
@@ -166,7 +170,7 @@ pub const STATS_SUMMARY: &str = "org.elasticsearch.script.StatsSummary";
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER)
+    matches!(class, FIELD | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS)
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -238,7 +242,11 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::MAP, "values", 0) => sig(&[], "Collection"),
         (types::MAP_ENTRY, "getKey" | "getValue", 0) => sig(&[], "def"),
         (types::MAP_ENTRY, "setValue", 1) => sig(&["def"], "def"),
-        _ => return crate::time::declared(class, name, arity).or_else(|| crate::string_builder::declared(class, name, arity)),
+        _ => {
+            return crate::time::declared(class, name, arity)
+                .or_else(|| crate::string_builder::declared(class, name, arity))
+                .or_else(|| crate::net::declared(class, name, arity))
+        }
     })
 }
 
@@ -247,7 +255,7 @@ pub fn constructor(class: &str, arity: usize) -> Option<Sig> {
     match (class, arity) {
         (types::ARRAY_LIST | types::HASH_MAP | types::LINKED_HASH_MAP, 0) => Some(sig(&[], "void")),
         (types::HASH_MAP | types::LINKED_HASH_MAP, 1) => Some(sig(&["Map"], "void")),
-        _ => crate::string_builder::constructor(class, arity),
+        _ => crate::string_builder::constructor(class, arity).or_else(|| crate::net::constructor(class, arity)),
     }
 }
 
@@ -256,6 +264,9 @@ pub fn constructor(class: &str, arity: usize) -> Option<Sig> {
 pub fn construct(class: &str, args: &[Value]) -> Result<Value, Cause> {
     if class == crate::string_builder::STRING_BUILDER {
         return crate::string_builder::construct(args);
+    }
+    if class == crate::net::IP_ADDRESS {
+        return crate::net::construct(args);
     }
     let hashed = class == types::HASH_MAP;
     Ok(match args {

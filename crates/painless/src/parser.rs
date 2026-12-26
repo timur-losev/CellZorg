@@ -82,7 +82,7 @@ impl<'s> Parser<'s> {
         CompileError {
             offset: token.start,
             cause: Cause::new("illegal_argument_exception", reason)
-                .with_cause(Cause { kind: "no_viable_alt_exception".into(), reason: None, caused_by: None, frames: Vec::new() }),
+                .with_cause(Cause::null_reason("no_viable_alt_exception")),
         }
     }
 

@@ -8,6 +8,8 @@
 //   PainlessScript.java (convertToScriptException: the runtime error's
 //     snippet between statement boundaries)
 //   Location.java (createError)
+//   phase/PainlessUserTreeToIRTreePhase.java (injectSandboxExceptions: the
+//     catch handler's internal location, offset 0)
 //
 // A script's failure: where in the source it happened and the Java
 // exception (type and message) that raised it. The JVM's stack frames of
@@ -28,16 +30,25 @@ pub struct Cause {
     /// them (a runtime error's script_stack lists them before the
     /// script's snippet)
     pub frames: Vec<String>,
+    /// the ScriptException of another script this one's host call ran
+    /// (a runtime field's script, read through doc or field), which is
+    /// this cause whole
+    pub script: Option<Box<ScriptException>>,
 }
 
 impl Cause {
     pub fn new(kind: &str, reason: impl Into<String>) -> Self {
-        Cause { kind: kind.to_string(), reason: Some(reason.into()), caused_by: None, frames: Vec::new() }
+        Cause { kind: kind.to_string(), reason: Some(reason.into()), caused_by: None, frames: Vec::new(), script: None }
     }
 
     /// an exception thrown without a message
     pub fn null_reason(kind: &str) -> Self {
-        Cause { kind: kind.to_string(), reason: None, caused_by: None, frames: Vec::new() }
+        Cause { kind: kind.to_string(), reason: None, caused_by: None, frames: Vec::new(), script: None }
+    }
+
+    /// Another script's failure, as the cause of this one's
+    pub fn of_script(e: ScriptException) -> Self {
+        Cause { kind: "script_exception".to_string(), reason: Some(e.reason.to_string()), caused_by: None, frames: Vec::new(), script: Some(Box::new(e)) }
     }
 
     pub fn with_frames(mut self, frames: &[&str]) -> Self {
@@ -144,7 +155,13 @@ pub fn compile_exception(source: &str, error: CompileError) -> ScriptException {
 /// statement boundary at or before the offset to the next one after the
 /// snippet's start (the source's end when none); `statements` are the
 /// statements' byte offsets, ascending.
+///
+/// Another script's ScriptException passing through this one points at
+/// offset 0: the Java frame convertToScriptException finds is the other
+/// script's catch handler, which the generated code places at internal
+/// offset 0 (PainlessUserTreeToIRTreePhase.injectSandboxExceptions).
 pub fn runtime_exception(source: &str, statements: &[usize], offset: Option<usize>, cause: Cause) -> ScriptException {
+    let offset = if cause.script.is_some() { Some(0) } else { offset };
     let (script_stack, position) = match offset {
         None => (vec!["<<< unknown portion of script >>>".to_string()], None),
         Some(at) => {
@@ -184,5 +201,14 @@ mod tests {
         let e = runtime_exception(source, &[0, 11], Some(11), Cause::new("arithmetic_exception", "/ by zero"));
         assert_eq!(e.script_stack, vec!["x / 0".to_string(), "^---- HERE".to_string()]);
         assert_eq!(e.position, Some(Position { offset: 11, start: 11, end: 16 }));
+    }
+
+    #[test]
+    fn another_scripts_failure_points_at_offset_zero() {
+        let inner = runtime_exception("emit(1/0)", &[0], Some(6), Cause::new("arithmetic_exception", "/ by zero"));
+        let e = runtime_exception("int x = 1; emit(doc['f'].value)", &[0, 11], Some(20), Cause::of_script(inner.clone()));
+        assert_eq!(e.script_stack, vec!["int x = 1; ".to_string(), "^---- HERE".to_string()]);
+        assert_eq!(e.position, Some(Position { offset: 0, start: 0, end: 11 }));
+        assert_eq!(e.cause.script.as_deref(), Some(&inner));
     }
 }

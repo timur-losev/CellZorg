@@ -35,6 +35,11 @@
 //   org.elasticsearch.script.fields.txt (DocBasedScript.field and the
 //     field classes' get)
 //   script/field/ScaledFloatDocValuesField.java (the scaled_float field class)
+//   script/field/IpDocValuesField.java (the ip field class: IPAddress values)
+//   search/lookup/SearchLookup.java (forkAndTrackFieldReferences: the
+//     runtime field chain's cycle and depth checks)
+//   index/mapper/{Long,Double,Date,Keyword,Boolean,Ip,GeoPoint}ScriptFieldType.java
+//     and IpFieldMapper.java (fielddataBuilder: the frames of their errors)
 //
 // The script_score query: the wrapped query's matches scored by a
 // Painless score script, whose double result (as a float) must be a
@@ -377,6 +382,8 @@ pub(crate) fn compile_for(
         index: map.index_name.clone(),
         display: script.to_java_string(),
         runtime_field: String::new(),
+        map: (!map.runtime.is_empty()).then(|| Arc::new(map.clone())),
+        chain: Vec::new(),
     })
 }
 
@@ -393,6 +400,12 @@ pub(crate) struct ScoreScript {
     display: String,
     /// the runtime field a runtime field script computes
     runtime_field: String,
+    /// the shard's field types when they hold runtime fields: a runtime
+    /// field the script reads is compiled from them as it is read
+    map: Option<Arc<crate::dsl::FieldMap>>,
+    /// SearchLookup.fieldChain: the runtime fields whose reading led to
+    /// this script (none for a search's own script)
+    chain: Vec<String>,
 }
 
 impl std::fmt::Debug for ScoreScript {
@@ -412,6 +425,11 @@ impl ScoreScript {
     /// (AbstractFieldScript.fieldName).
     pub(crate) fn set_runtime_field(&mut self, name: &str) {
         self.runtime_field = name.to_string();
+    }
+
+    /// The chain of runtime fields this script is read for
+    pub(crate) fn set_chain(&mut self, chain: Vec<String>) {
+        self.chain = chain;
     }
 
     /// Whether the script may read params._source (LeafScript's).
@@ -503,6 +521,8 @@ impl ScoreScript {
             emitted: RefCell::new(Vec::new()),
             emitted_chars: std::cell::Cell::new(0),
             runtime_field: self.runtime_field.clone(),
+            map: self.map.as_ref(),
+            chain: &self.chain,
         };
         let doc = PValue::Host(Rc::new(Handle { handle: DOC_HANDLE, class: DOC_CLASS }));
         // the request's params as XContentParser.map read them (a HashMap)
@@ -555,7 +575,7 @@ impl LeafScript<'_> {
     /// emit's arguments), and the failure that ended it, if one (the
     /// values emitted before it are kept, as on_script_error continue
     /// keeps them). `source` is the document's params._source.
-    pub(crate) fn run_emits(&mut self, doc: i32, source: Option<PValue>) -> (Vec<Vec<PValue>>, Option<EsException>) {
+    pub(crate) fn run_emits(&mut self, doc: i32, source: Option<PValue>) -> (Vec<Vec<PValue>>, Option<painless::ScriptException>) {
         self.leaf.doc.set(doc);
         self.leaf.emitted.borrow_mut().clear();
         self.leaf.emitted_chars.set(0);
@@ -570,7 +590,7 @@ impl LeafScript<'_> {
             None => self.params.clone(),
         };
         let globals = [params, self.doc.clone()];
-        let failure = self.script.execute(&globals, &self.leaf).err().map(script_exception);
+        let failure = self.script.execute(&globals, &self.leaf).err();
         (std::mem::take(&mut *self.leaf.emitted.borrow_mut()), failure)
     }
 
@@ -835,6 +855,9 @@ fn def_argument(v: &PValue, param: &Ty) -> Result<PValue, Cause> {
         (Ty::Class(t), PValue::Null) if t == painless::time::ZONED => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::time::ZONED && v.instance_of(painless::time::ZONED) => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::time::ZONED => Err(class_cast(painless::time::ZONED)),
+        (Ty::Class(t), PValue::Null) if t == painless::net::IP_ADDRESS => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::net::IP_ADDRESS && v.instance_of(painless::net::IP_ADDRESS) => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::net::IP_ADDRESS => Err(class_cast(painless::net::IP_ADDRESS)),
         (Ty::Class(t), _) if t == "java.lang.String" && (boxed || matches!(v, PValue::List(_) | PValue::Map(_))) => {
             Err(class_cast("java.lang.String"))
         }
@@ -877,6 +900,9 @@ pub(crate) fn script_exception(e: painless::ScriptException) -> EsException {
 }
 
 pub(crate) fn cause_exception(c: &Cause) -> EsException {
+    if let Some(script) = &c.script {
+        return script_exception((**script).clone());
+    }
     let mut out = EsException::new(&c.kind, c.reason.clone().unwrap_or_default(), 400);
     out.is_elasticsearch = !es_index::errors::is_java_exception(&c.kind);
     out.null_reason = c.reason.is_none();
@@ -929,6 +955,7 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "keyword" => ("org.elasticsearch.script.field.KeywordDocValuesField", None),
         "date" => ("org.elasticsearch.script.field.DateMillisDocValuesField", None),
         "date_nanos" => ("org.elasticsearch.script.field.DateNanosDocValuesField", None),
+        "ip" => ("org.elasticsearch.script.field.IpDocValuesField", None),
         "_version" => ("org.elasticsearch.script.field.VersionDocValuesField", Some((Prim::Long, Prim::Long))),
         "_seq_no" => ("org.elasticsearch.script.field.SeqNoDocValuesField", Some((Prim::Long, Prim::Long))),
         _ => return None,
@@ -982,6 +1009,9 @@ enum Values {
     /// epoch milliseconds (nanoseconds for a date_nanos field: true), read
     /// as ZonedDateTime values at UTC
     Dates(Vec<Vec<i64>>, bool),
+    /// an ip field's addresses (IpDocValuesField): strings to doc[], an
+    /// IPAddress each to the field API
+    Ips(Vec<Vec<es_data::inet::Addr>>),
 }
 
 impl Values {
@@ -990,7 +1020,7 @@ impl Values {
             Values::Longs(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Longs",
             Values::Doubles(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Doubles",
             Values::Booleans(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Booleans",
-            Values::Strings(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Strings",
+            Values::Strings(_) | Values::Ips(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Strings",
             Values::Dates(..) => "org.elasticsearch.index.fielddata.ScriptDocValues.Dates",
         }
     }
@@ -1001,6 +1031,7 @@ impl Values {
             Values::Doubles(v) => v.get(doc).map_or(0, Vec::len),
             Values::Booleans(v) => v.get(doc).map_or(0, Vec::len),
             Values::Strings(v) => v.get(doc).map_or(0, Vec::len),
+            Values::Ips(v) => v.get(doc).map_or(0, Vec::len),
         }
     }
 
@@ -1018,6 +1049,15 @@ impl Values {
             Values::Doubles(v) => PValue::Double(v[doc][i]),
             Values::Booleans(v) => PValue::Bool(v[doc][i]),
             Values::Strings(v) => PValue::Str(v[doc][i].clone()),
+            Values::Ips(v) => PValue::str(&es_data::inet::to_addr_string(v[doc][i])),
+        }
+    }
+
+    /// A value as the field API gives it: an ip field's as an IPAddress
+    fn field_value(&self, doc: usize, i: usize) -> PValue {
+        match self {
+            Values::Ips(v) => painless::net::ip_value(v[doc][i]),
+            _ => self.value(doc, i),
         }
     }
 
@@ -1029,7 +1069,7 @@ impl Values {
             Values::Longs(_) => ("Longs", 117, 118, 112),
             Values::Doubles(_) => ("Doubles", 213, 214, 208),
             Values::Booleans(_) => ("Booleans", 405, 406, 399),
-            Values::Strings(_) => ("Strings", 483, 484, 478),
+            Values::Strings(_) | Values::Ips(_) => ("Strings", 483, 484, 478),
             Values::Dates(..) => ("Dates", 144, 145, 139),
         }
     }
@@ -1041,7 +1081,7 @@ impl Values {
             Values::Longs(_) => 105,
             Values::Doubles(_) => 201,
             Values::Booleans(_) => 392,
-            Values::Strings(_) => 471,
+            Values::Strings(_) | Values::Ips(_) => 471,
             Values::Dates(..) => 128,
         }
     }
@@ -1071,7 +1111,14 @@ struct Leaf<'a> {
     runtime_field: String,
     /// a score script's `_termStats`
     term_stats: LeafTermStats,
+    /// the field types a runtime field read here is compiled from
+    map: Option<&'a Arc<crate::dsl::FieldMap>>,
+    /// SearchLookup.fieldChain
+    chain: &'a [String],
 }
+
+/// SearchLookup.MAX_FIELD_CHAIN_DEPTH
+const MAX_FIELD_CHAIN_DEPTH: usize = 5;
 
 fn illegal(message: impl Into<String>) -> Cause {
     Cause::new("illegal_argument_exception", message)
@@ -1120,6 +1167,87 @@ impl Leaf<'_> {
     }
 }
 
+/// MappedFieldType.failIfNoDocValues: a field without doc values whose
+/// type reads none from the source for the operation, by doc[] (SEARCH)
+/// or by the field API (SCRIPT)
+/// The Java frames below a script's doc or field access, from
+/// SearchLookup.getForField down (LeafDocLookup.get for doc,
+/// DocBasedScript.field for field)
+fn lookup_frames(via_field: bool) -> impl Iterator<Item = String> {
+    [
+        "index.fielddata.IndexFieldDataService.getForField(IndexFieldDataService.java:92)",
+        "index.IndexService.loadFielddata(IndexService.java:1474)",
+        "index.query.SearchExecutionContext.lambda$setLookupProviders$5(SearchExecutionContext.java:614)",
+        "search.lookup.SearchLookup.getForField(SearchLookup.java:160)",
+    ]
+    .iter()
+    .chain(match via_field {
+        // LeafDocLookup.getScriptField (FielddataOperation.SCRIPT)
+        true => [
+            "search.lookup.LeafDocLookup.getFactoryForField(LeafDocLookup.java:97)",
+            "search.lookup.LeafDocLookup.getScriptField(LeafDocLookup.java:123)",
+            "script.DocValuesDocReader.field(DocValuesDocReader.java:49)",
+            "script.DocBasedScript.field(DocBasedScript.java:34)",
+        ]
+        .iter(),
+        false => [
+            "search.lookup.LeafDocLookup.getFactoryForDoc(LeafDocLookup.java:156)",
+            "search.lookup.LeafDocLookup.get(LeafDocLookup.java:171)",
+            "search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)",
+        ]
+        .iter(),
+    })
+    .map(|f| format!("{SERVER}.{f}"))
+}
+
+/// The frames of SearchLookup.forkAndTrackFieldReferences refusing a
+/// runtime field (at `line`: 131 for a cycle, 134 for a chain too deep),
+/// which the field's XxxScriptFieldType.fielddataBuilder calls through
+/// lookupSupplier (its body's line, then its bridge method's, the class
+/// declaration's)
+fn fork_frames(line: u32, ty: es_data::mapping::runtime::RuntimeType, via_field: bool) -> Vec<String> {
+    use es_data::mapping::runtime::RuntimeType;
+    let (class, body, bridge) = match ty {
+        RuntimeType::Long => ("LongScriptFieldType", 133, 38),
+        RuntimeType::Double => ("DoubleScriptFieldType", 136, 38),
+        RuntimeType::Date => ("DateScriptFieldType", 246, 51),
+        RuntimeType::Keyword => ("KeywordScriptFieldType", 164, 50),
+        RuntimeType::Boolean => ("BooleanScriptFieldType", 171, 40),
+        RuntimeType::Ip => ("IpScriptFieldType", 112, 46),
+        _ => ("GeoPointScriptFieldType", 124, 51),
+    };
+    [
+        format!("{SERVER}.search.lookup.SearchLookup.forkAndTrackFieldReferences(SearchLookup.java:{line})"),
+        format!("{SERVER}.search.lookup.SearchLookup.lambda$getForField$1(SearchLookup.java:160)"),
+        format!("{SERVER}.index.mapper.{class}.fielddataBuilder({class}.java:{body})"),
+        format!("{SERVER}.index.mapper.{class}.fielddataBuilder({class}.java:{bridge})"),
+    ]
+    .into_iter()
+    .chain(lookup_frames(via_field))
+    .collect()
+}
+
+fn no_doc_values(field: &str, f: &FieldDoc, via_field: bool) -> Cause {
+    let mut c = illegal(format!(
+        "Can't load fielddata on [{field}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
+        f.type_name
+    ));
+    let builder = match f.type_name {
+        "keyword" => format!("{SERVER}.index.mapper.KeywordFieldMapper$KeywordFieldType.fielddataBuilder(KeywordFieldMapper.java:1310)"),
+        "boolean" => format!("{SERVER}.index.mapper.BooleanFieldMapper$BooleanFieldType.fielddataBuilder(BooleanFieldMapper.java:470)"),
+        "date" | "date_nanos" => format!("{SERVER}.index.mapper.DateFieldMapper$DateFieldType.fielddataBuilder(DateFieldMapper.java:1129)"),
+        "ip" => format!("{SERVER}.index.mapper.IpFieldMapper$IpFieldType.fielddataBuilder(IpFieldMapper.java:731)"),
+        "geo_point" => format!("{SERVER}.index.mapper.GeoPointFieldMapper$GeoPointFieldType.fielddataBuilder(GeoPointFieldMapper.java:686)"),
+        "scaled_float" => "org.elasticsearch.mapper.extras@9.6.0/org.elasticsearch.index.mapper.extras.ScaledFloatFieldMapper$ScaledFloatFieldType.fielddataBuilder(ScaledFloatFieldMapper.java:512)".to_string(),
+        _ => format!("{SERVER}.index.mapper.NumberFieldMapper$NumberFieldType.fielddataBuilder(NumberFieldMapper.java:2641)"),
+    };
+    c.frames = std::iter::once(format!("{SERVER}.index.mapper.MappedFieldType.failIfNoDocValues(MappedFieldType.java:526)"))
+        .chain(std::iter::once(builder))
+        .chain(lookup_frames(via_field))
+        .collect();
+    c
+}
+
 /// AbstractFieldScript.MAX_VALUES
 const MAX_EMITTED_VALUES: usize = 100;
 /// StringFieldScript.MAX_CHARS
@@ -1127,39 +1255,10 @@ const MAX_EMITTED_CHARS: i64 = 1024 * 1024;
 
 impl Leaf<'_> {
     /// LeafDocLookup.get: the field's doc values, read once per leaf
-    fn doc_values(&self, field: &str) -> Result<PValue, Cause> {
+    fn doc_values(&self, field: &str, via_field: bool) -> Result<PValue, Cause> {
         // MappedFieldType.failIfNoDocValues (FielddataOperation.SEARCH)
         if let Some(f) = self.fields.get(field).filter(|f| !f.doc_values && DOC_VALUES_REQUIRED.contains(&f.type_name)) {
-            let mut c = illegal(format!(
-                "Can't load fielddata on [{field}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
-                f.type_name
-            ));
-            let builder = match f.type_name {
-                "keyword" => format!("{SERVER}.index.mapper.KeywordFieldMapper$KeywordFieldType.fielddataBuilder(KeywordFieldMapper.java:1310)"),
-                "boolean" => format!("{SERVER}.index.mapper.BooleanFieldMapper$BooleanFieldType.fielddataBuilder(BooleanFieldMapper.java:470)"),
-                "date" | "date_nanos" => format!("{SERVER}.index.mapper.DateFieldMapper$DateFieldType.fielddataBuilder(DateFieldMapper.java:1129)"),
-                "ip" => format!("{SERVER}.index.mapper.IpFieldMapper$IpFieldType.fielddataBuilder(IpFieldMapper.java:731)"),
-                "geo_point" => format!("{SERVER}.index.mapper.GeoPointFieldMapper$GeoPointFieldType.fielddataBuilder(GeoPointFieldMapper.java:686)"),
-                "scaled_float" => "org.elasticsearch.mapper.extras@9.6.0/org.elasticsearch.index.mapper.extras.ScaledFloatFieldMapper$ScaledFloatFieldType.fielddataBuilder(ScaledFloatFieldMapper.java:512)".to_string(),
-                _ => format!("{SERVER}.index.mapper.NumberFieldMapper$NumberFieldType.fielddataBuilder(NumberFieldMapper.java:2641)"),
-            };
-            c.frames = std::iter::once(format!("{SERVER}.index.mapper.MappedFieldType.failIfNoDocValues(MappedFieldType.java:526)"))
-                .chain(std::iter::once(builder))
-                .chain(
-                    [
-                        "index.fielddata.IndexFieldDataService.getForField(IndexFieldDataService.java:92)",
-                        "index.IndexService.loadFielddata(IndexService.java:1474)",
-                        "index.query.SearchExecutionContext.lambda$setLookupProviders$5(SearchExecutionContext.java:614)",
-                        "search.lookup.SearchLookup.getForField(SearchLookup.java:160)",
-                        "search.lookup.LeafDocLookup.getFactoryForDoc(LeafDocLookup.java:156)",
-                        "search.lookup.LeafDocLookup.get(LeafDocLookup.java:171)",
-                        "search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)",
-                    ]
-                    .iter()
-                    .map(|f| format!("{SERVER}.{f}")),
-                )
-                .collect();
-            return Err(c);
+            return Err(no_doc_values(field, f, false));
         }
         if let Some(f) = self.fields.get(field).filter(|f| !f.doc_values && f.type_name == "_seq_no") {
             return Err(not_supported(format!("reading [{}] without doc values in scripts", f.type_name)));
@@ -1179,7 +1278,7 @@ impl Leaf<'_> {
             c.frames = lookup_frames.to_vec();
             return Err(c);
         };
-        let values = self.read(field, f)?;
+        let values = self.read(field, f, via_field)?;
         let class = values.class();
         let mut columns = self.columns.borrow_mut();
         columns.push((field.to_string(), Rc::new(values)));
@@ -1204,6 +1303,10 @@ impl Leaf<'_> {
                 None => usize::MAX,
             };
             let column = match column {
+                // IpFieldType: no source fallback for scripts
+                usize::MAX if f.type_name == "ip" => {
+                    return Err(no_doc_values(field, f, true));
+                }
                 usize::MAX => {
                     let values = self.source_values(field, f)?;
                     let mut columns = self.columns.borrow_mut();
@@ -1214,7 +1317,7 @@ impl Leaf<'_> {
             };
             return Ok(PValue::Host(Rc::new(Handle { handle: FIELD_FLAG | column as u64, class })));
         }
-        let PValue::Host(h) = self.doc_values(field)? else { unreachable!("a column") };
+        let PValue::Host(h) = self.doc_values(field, true)? else { unreachable!("a column") };
         Ok(PValue::Host(Rc::new(Handle { handle: FIELD_FLAG | (h.handle() - 1), class })))
     }
 
@@ -1247,7 +1350,7 @@ impl Leaf<'_> {
             ("[iterator]", 0) => {
                 let items = (0..size)
                     .map(|i| {
-                        let value = values.value(doc, i);
+                        let value = values.field_value(doc, i);
                         match prims {
                             Some((_, ret)) => painless::value::convert_prim(&value, ret),
                             None => value,
@@ -1262,6 +1365,22 @@ impl Leaf<'_> {
             // read as, before the float narrowing of get
             ("asDoubles", 0) if f.type_name == "half_float" => {
                 return Some(Ok(PValue::list((0..size).map(|i| values.value(doc, i)).collect())));
+            }
+            // IpDocValuesField: the addresses as strings
+            ("asStrings", 0) if f.type_name == "ip" => {
+                return Some(Ok(PValue::list((0..size).map(|i| values.value(doc, i)).collect())));
+            }
+            ("asString", 1 | 2) if f.type_name == "ip" => {
+                let index = match args.len() {
+                    1 => Ok(PValue::Int(0)),
+                    _ => painless::value::cast(args[0].clone(), &Ty::Prim(Prim::Int), false),
+                };
+                let result = index.and_then(|index| {
+                    let index = index.as_i32().unwrap_or(0);
+                    let default = def_argument(&args[args.len() - 1], &Ty::class("java.lang.String"))?;
+                    Ok(if index < 0 || index as usize >= size { default } else { values.value(doc, index as usize) })
+                });
+                return Some(result);
             }
             ("asDouble", 1 | 2) if f.type_name == "half_float" => {
                 let index = match args.len() {
@@ -1284,16 +1403,135 @@ impl Leaf<'_> {
                 Some((param, ret)) => (Ty::Prim(param), Some(ret)),
                 // DateMillisDocValuesField.get(ZonedDateTime)
                 None if matches!(f.type_name, "date" | "date_nanos") => (Ty::class(painless::time::ZONED), None),
+                // IpDocValuesField.get(IPAddress)
+                None if f.type_name == "ip" => (Ty::class(painless::net::IP_ADDRESS), None),
                 None => (Ty::class("java.lang.String"), None),
             };
             let default = def_argument(default, &param)?;
-            let value = if index < 0 || index as usize >= size { default } else { values.value(doc, index as usize) };
+            let value = if index < 0 || index as usize >= size { default } else { values.field_value(doc, index as usize) };
             Ok(match ret {
                 Some(ret) => painless::value::convert_prim(&value, ret),
                 None => value,
             })
         });
         Some(result)
+    }
+
+    /// A runtime field's values by document: SearchLookup's
+    /// forkAndTrackFieldReferences (the chain of runtime fields that led
+    /// here, without cycles and at most MAX_FIELD_CHAIN_DEPTH long), then
+    /// its script (or its _source values) run for each document, the
+    /// values sorted as its script field data keeps them
+    fn runtime_values(&self, field: &str, ty: es_data::mapping::runtime::RuntimeType, via_field: bool) -> Result<Values, Cause> {
+        use crate::runtime_fields::Emitted;
+        use es_data::mapping::runtime::RuntimeType;
+        let Some(map) = self.map else {
+            return Err(not_supported(format!("reading runtime field [{field}] in scripts")));
+        };
+        if self.chain.iter().any(|f| f == field) {
+            let mut c = illegal(format!(
+                "Cyclic dependency detected while resolving runtime fields: {} -> {field}",
+                self.chain.join(" -> ")
+            ));
+            c.frames = fork_frames(131, ty, via_field);
+            return Err(c);
+        }
+        let chain: Vec<String> = self.chain.iter().cloned().chain(std::iter::once(field.to_string())).collect();
+        if chain.len() > MAX_FIELD_CHAIN_DEPTH {
+            let mut c = illegal(format!("Field requires resolving too many dependent fields: {}", chain.join(" -> ")));
+            c.frames = fork_frames(134, ty, via_field);
+            return Err(c);
+        }
+        let Some(rt) = map.runtime.get(field).cloned() else {
+            return Err(not_supported(format!("reading runtime field [{field}] in scripts")));
+        };
+        let compiled = crate::runtime_fields::Compiled::new_in_chain(rt, map, chain).map_err(|e| {
+            let e = crate::action::dsl_exception(e);
+            Cause::new(&e.error_type, e.reason)
+        })?;
+        let mut leaf = compiled.leaf(self.seg);
+        let mut per_doc = Vec::with_capacity(self.seg.max_doc as usize);
+        for doc in 0..self.seg.max_doc {
+            per_doc.push(leaf.values(doc).map_err(|e| match e.downcast::<crate::runtime_fields::ScriptFailure>() {
+                // the field's script failed: its exception, whole
+                Ok(f) => Cause::of_script(f.0),
+                Err(e) => match e.downcast::<EsException>() {
+                    Ok(e) => Cause::new(&e.error_type, e.reason),
+                    Err(e) => read_failure(e),
+                },
+            })?);
+        }
+        let unexpected = || not_supported(format!("reading runtime field [{field}] of type [{}] in scripts", ty.name()));
+        Ok(match ty {
+            RuntimeType::Keyword => Values::Strings(
+                per_doc
+                    .into_iter()
+                    .map(|e| match e {
+                        // BinaryScriptLeafFieldData: sorted by bytes (UTF-8
+                        // order), duplicates kept, as every runtime type's
+                        Emitted::Strings(v) => {
+                            let mut v: Vec<&String> = v.iter().collect();
+                            v.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+                            Ok(v.into_iter().map(|s| Arc::from(s.as_str())).collect())
+                        }
+                        _ => Err(unexpected()),
+                    })
+                    .collect::<Result<_, Cause>>()?,
+            ),
+            RuntimeType::Long | RuntimeType::Date => {
+                let longs = per_doc
+                    .into_iter()
+                    .map(|e| match e {
+                        Emitted::Longs(mut v) => {
+                            v.sort_unstable();
+                            Ok(v)
+                        }
+                        _ => Err(unexpected()),
+                    })
+                    .collect::<Result<_, Cause>>()?;
+                match ty {
+                    RuntimeType::Date => Values::Dates(longs, false),
+                    _ => Values::Longs(longs),
+                }
+            }
+            RuntimeType::Double => Values::Doubles(
+                per_doc
+                    .into_iter()
+                    .map(|e| match e {
+                        Emitted::Doubles(mut v) => {
+                            v.sort_by(f64::total_cmp);
+                            Ok(v)
+                        }
+                        _ => Err(unexpected()),
+                    })
+                    .collect::<Result<_, Cause>>()?,
+            ),
+            // BooleanScriptFieldData: the falses, then the trues
+            RuntimeType::Boolean => Values::Booleans(
+                per_doc
+                    .into_iter()
+                    .map(|e| match e {
+                        Emitted::Booleans { falses, trues } => {
+                            Ok(std::iter::repeat_n(false, falses as usize).chain(std::iter::repeat_n(true, trues as usize)).collect())
+                        }
+                        _ => Err(unexpected()),
+                    })
+                    .collect::<Result<_, Cause>>()?,
+            ),
+            RuntimeType::Ip => Values::Ips(
+                per_doc
+                    .into_iter()
+                    .map(|e| match e {
+                        Emitted::Ips(mut v) => {
+                            v.sort_unstable();
+                            Ok(v.iter().map(es_data::inet::Addr::decode).collect())
+                        }
+                        _ => Err(unexpected()),
+                    })
+                    .collect::<Result<_, Cause>>()?,
+            ),
+            _ => return Err(unexpected()),
+        })
     }
 
     /// The field's values by document (its IndexFieldData's script values)
@@ -1390,7 +1628,7 @@ impl Leaf<'_> {
         })
     }
 
-    fn read(&self, field: &str, f: &FieldDoc) -> Result<Values, Cause> {
+    fn read(&self, field: &str, f: &FieldDoc, via_field: bool) -> Result<Values, Cause> {
         let numeric = |conv: fn(i64) -> f64| -> Result<Vec<Vec<f64>>, Cause> {
             Ok(match self.seg.numeric_dv_by_doc(field).map_err(read_failure)? {
                 Some(per_doc) => per_doc.into_iter().map(|v| v.into_iter().map(conv).collect()).collect(),
@@ -1415,6 +1653,21 @@ impl Leaf<'_> {
             (FieldKind::Boolean, _) => Values::Booleans(longs()?.into_iter().map(|v| v.into_iter().map(|x| x != 0).collect()).collect()),
             (FieldKind::Date(_, es_data::date::Resolution::Milliseconds), _) => Values::Dates(longs()?, false),
             (FieldKind::Date(_, es_data::date::Resolution::Nanoseconds), _) => Values::Dates(longs()?, true),
+            // IpDocValuesField over SortedSetDocValues: each ordinal's term
+            // decoded (InetAddressPoint.decode)
+            (FieldKind::Ip, _) => Values::Ips(match self.seg.ordinal_dv_by_doc(field).map_err(read_failure)? {
+                Some((ords, terms)) => {
+                    let addrs: Vec<es_data::inet::Addr> = terms
+                        .iter()
+                        .map(|t| {
+                            let bytes: [u8; 16] = t.as_slice().try_into().map_err(|_| read_failure("an ip doc value is not 16 bytes"))?;
+                            Ok(es_data::inet::Addr::decode(&bytes))
+                        })
+                        .collect::<Result<_, Cause>>()?;
+                    ords.into_iter().map(|o| o.into_iter().map(|ord| addrs[ord as usize]).collect()).collect()
+                }
+                None => vec![Vec::new(); self.seg.max_doc as usize],
+            }),
             (FieldKind::Keyword, "keyword") => Values::Strings(match self.seg.ordinal_dv_by_doc(field).map_err(read_failure)? {
                 Some((ords, terms)) => {
                     let terms: Vec<Arc<str>> = terms.iter().map(|t| Arc::from(String::from_utf8_lossy(t).as_ref())).collect();
@@ -1423,10 +1676,8 @@ impl Leaf<'_> {
                 None => vec![Vec::new(); self.seg.max_doc as usize],
             }),
             // AbstractScriptFieldType's field data: the other field's
-            // script run for the document
-            (FieldKind::Runtime(_), _) => {
-                return Err(not_supported(format!("reading runtime field [{field}] in scripts")));
-            }
+            // script run for each document of the segment
+            (FieldKind::Runtime(ty), _) => self.runtime_values(field, *ty, via_field)?,
             (_, "text") if !f.text_fielddata => {
                 let index = self.index;
                 let mut c = illegal(format!(
@@ -1537,7 +1788,7 @@ impl Leaf<'_> {
     fn doc_call(&self, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
         Some(match (name, args.len()) {
             ("get", 1) => match &args[0] {
-                PValue::Str(s) => self.doc_values(s),
+                PValue::Str(s) => self.doc_values(s, false),
                 PValue::Null => Err(illegal("No field found for [null] in mapping")),
                 other => Err(Cause::new(
                     "class_cast_exception",

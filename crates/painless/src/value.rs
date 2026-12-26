@@ -590,6 +590,7 @@ impl Value {
                 k.java_hash_code() ^ v.java_hash_code()
             }
             Value::Obj(crate::time::Obj::StringBuilder(b)) => Rc::as_ptr(b) as usize as i32,
+            Value::Obj(crate::time::Obj::Ip(a)) => Rc::as_ptr(a) as usize as i32,
             // (ZonedDateTime.hashCode and an enum's identity hash are
             // not reproduced)
             Value::View(View::Values, _) | Value::PrimArray(..) | Value::Host(_) | Value::Obj(_) => 0,

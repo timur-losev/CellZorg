@@ -58,15 +58,19 @@ pub enum Obj {
     /// or Locale's (Locale.ENGLISH)
     Const(&'static str, &'static str),
     StringBuilder(Rc<std::cell::RefCell<crate::string_builder::Builder>>),
+    /// an IPAddress (crate::net)
+    Ip(Rc<es_data::inet::Addr>),
 }
 
-/// Object.equals: a ZonedDateTime's by value, a StringBuilder's identity
+/// Object.equals: a ZonedDateTime's by value, a StringBuilder's and an
+/// IPAddress's identity
 impl PartialEq for Obj {
     fn eq(&self, other: &Obj) -> bool {
         match (self, other) {
             (Obj::Zoned(a), Obj::Zoned(b)) => a == b,
             (Obj::Const(a, x), Obj::Const(b, y)) => a == b && x == y,
             (Obj::StringBuilder(a), Obj::StringBuilder(b)) => Rc::ptr_eq(a, b),
+            (Obj::Ip(a), Obj::Ip(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -427,6 +431,7 @@ pub fn class_name(o: &Obj) -> &'static str {
         Obj::Zoned(_) => ZONED,
         Obj::Const(class, _) => class,
         Obj::StringBuilder(_) => crate::string_builder::STRING_BUILDER,
+        Obj::Ip(_) => crate::net::IP_ADDRESS,
     }
 }
 
@@ -435,6 +440,7 @@ pub fn to_java_string(o: &Obj) -> String {
     match o {
         Obj::Zoned(z) => z.to_java_string(),
         Obj::StringBuilder(b) => b.borrow().text(),
+        Obj::Ip(a) => crate::net::to_java_string(a),
         Obj::Const(CHRONO_FIELD, n) => display(&CHRONO_FIELDS, n).to_string(),
         Obj::Const(CHRONO_UNIT, n) => display(&CHRONO_UNITS, n).to_string(),
         Obj::Const(ISO_FIELD, n) => display(&ISO_FIELD_NAMES, n).to_string(),
@@ -572,6 +578,7 @@ pub fn call(o: &Obj, name: &str, args: &[Value]) -> Result<Value, Cause> {
     match o {
         Obj::Zoned(z) => zoned_call(z, name, args),
         Obj::StringBuilder(b) => crate::string_builder::call(b, name, args),
+        Obj::Ip(a) => crate::net::call(a, name, args),
         Obj::Const(class @ (DAY_OF_WEEK | MONTH), n) => calendar_enum_call(class, n, name, args),
         Obj::Const(class, n) => match (name, args.len()) {
             ("name", 0) => Ok(Value::str(n)),

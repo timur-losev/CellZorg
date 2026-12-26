@@ -260,6 +260,10 @@ pub(crate) fn runtime_failure(e: &(dyn std::error::Error + Send + Sync + 'static
     if let Some(x) = e.downcast_ref::<EsException>() {
         return Some(x.clone());
     }
+    // a runtime field's script failing as the query reads it
+    if let Some(f) = e.downcast_ref::<crate::runtime_fields::ScriptFailure>() {
+        return Some(f.exception());
+    }
     if let Some(m) = e.downcast_ref::<core_codec_lucene::search::MultiTermError>() {
         return Some(match m {
             core_codec_lucene::search::MultiTermError::IllegalArgument(reason) => EsException::illegal_argument(reason.clone()),
@@ -4545,7 +4549,8 @@ pub(crate) fn java_time_value(o: &painless::time::Obj) -> Result<String, EsExcep
             });
             f.format_zoned(z.seconds, z.nanos as i64, z.offset, z.region()).map_err(EsException::illegal_argument)
         }
-        Obj::Const(..) => Ok(painless::time::to_java_string(o)),
+        // IPAddress.toXContent: its string
+        Obj::Const(..) | Obj::Ip(_) => Ok(painless::time::to_java_string(o)),
         Obj::StringBuilder(_) => Err(EsException::illegal_argument(format!(
             "cannot write xcontent for unknown value of type class {}",
             painless::time::class_name(o)
@@ -4642,9 +4647,14 @@ fn runtime_values(
     plan.runtime
         .iter()
         .map(|(name, compiled)| {
-            compiled.leaf(seg).values_with_source(doc, Some(source)).map(|v| (name.clone(), v)).map_err(|e| match e.downcast::<EsException>() {
-                Ok(x) => *x,
-                Err(e) => internal(e),
+            compiled.leaf(seg).values_with_source(doc, Some(source)).map(|v| (name.clone(), v)).map_err(|e| {
+                match e.downcast::<crate::runtime_fields::ScriptFailure>() {
+                    Ok(f) => f.exception(),
+                    Err(e) => match e.downcast::<EsException>() {
+                        Ok(x) => *x,
+                        Err(e) => internal(e),
+                    },
+                }
             })
         })
         .collect()

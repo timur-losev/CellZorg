@@ -114,6 +114,25 @@ impl RuntimeFieldType {
     }
 }
 
+/// A runtime field's script failing on a document: its ScriptException,
+/// kept whole so a script that read the field can carry it as its cause
+#[derive(Debug)]
+pub(crate) struct ScriptFailure(pub(crate) painless::ScriptException);
+
+impl std::fmt::Display for ScriptFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0.reason)
+    }
+}
+
+impl std::error::Error for ScriptFailure {}
+
+impl ScriptFailure {
+    pub(crate) fn exception(&self) -> EsException {
+        crate::script_score::script_exception(self.0.clone())
+    }
+}
+
 /// The values a runtime field's script keeps for a document.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Emitted {
@@ -166,6 +185,13 @@ impl PartialEq for Compiled {
 
 impl Compiled {
     pub(crate) fn new(field: Arc<RuntimeFieldType>, map: &FieldMap) -> Result<Compiled, DslError> {
+        Compiled::new_in_chain(field, map, Vec::new())
+    }
+
+    /// The field compiled for a script that reads it: its script runs in
+    /// the lookup forked for `chain` (the fields that led to it, itself
+    /// last)
+    pub(crate) fn new_in_chain(field: Arc<RuntimeFieldType>, map: &FieldMap, chain: Vec<String>) -> Result<Compiled, DslError> {
         let script = match &field.script {
             None => None,
             Some(s) => {
@@ -173,6 +199,7 @@ impl Compiled {
                     DslError { exception: Some(Box::new(e)), ..err("script_exception", "compile error") }
                 })?;
                 compiled.set_runtime_field(&field.name);
+                compiled.set_chain(chain);
                 Some(compiled)
             }
         };
@@ -261,7 +288,7 @@ impl LeafValues<'_> {
         let (emits, failure) = script.run_emits(doc, source);
         if let Some(failure) = failure {
             if !field.on_error_continue {
-                return Err(Box::new(failure));
+                return Err(Box::new(ScriptFailure(failure)));
             }
         }
         for args in emits {
