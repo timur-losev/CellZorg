@@ -724,21 +724,31 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
                 // over only when the request asks to)
                 if current.state != IndexState::Close {
                     if request.restore_over_existing {
-                        return Err(EsException::not_supported(format!(
-                            "restoring over the open index [{new_name}] is not supported yet"
-                        )));
+                        // validateExistingOpenIndexForRestore (no
+                        // resharding, snapshot or other restore of it runs
+                        // here at the same time)
+                        if request.partial {
+                            return Err(restore_failure(
+                                &request.repository,
+                                &id,
+                                &format!("cannot restore partial index [{new_name}] because such index already exists"),
+                            ));
+                        }
+                        restore_over_existing_index(&snapshot_meta, current)
+                    } else {
+                        return Err(restore_failure(
+                            &request.repository,
+                            &id,
+                            &format!(
+                                "cannot restore index [{new_name}] because an open index with same name already exists in the cluster. \
+                                 Either close or delete the existing index or restore the index under a different name by providing \
+                                 a rename pattern and replacement name"
+                            ),
+                        ));
                     }
-                    return Err(restore_failure(
-                        &request.repository,
-                        &id,
-                        &format!(
-                            "cannot restore index [{new_name}] because an open index with same name already exists in the cluster. \
-                             Either close or delete the existing index or restore the index under a different name by providing \
-                             a rename pattern and replacement name"
-                        ),
-                    ));
+                } else {
+                    restore_over_existing_index(&snapshot_meta, current)
                 }
-                restore_over_existing_index(&snapshot_meta, current)
             }
         };
         if !request.include_aliases && !snapshot_meta.aliases.is_empty() && !snapshot_meta.system {

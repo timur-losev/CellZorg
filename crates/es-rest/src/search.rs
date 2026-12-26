@@ -743,8 +743,14 @@ impl Target<'_> {
         // a COLUMNAR_STORED source is read by the synthetic loader too
         // (MappingLookup.newSourceLoader), and so is any source a request
         // forces synthetic (SearchExecutionContext.newSourceLoader)
+        // (a forced one loads every mapped field: its loader is the
+        // mapping's syntheticFieldLoader(null), the vector filter reaching
+        // only the ignored source)
         let synthetic = match mapping.source.mode.rebuilt() || self.force_synthetic {
-            true => Some(SyntheticSource::new(&mapping).map_err(EsException::not_supported)?.without(&synthetic_excludes)),
+            true => {
+                let all = SyntheticSource::new(&mapping).map_err(EsException::not_supported)?;
+                Some(if self.force_synthetic { all } else { all.without(&synthetic_excludes) })
+            }
             false => None,
         };
         let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default())?;
@@ -2478,27 +2484,24 @@ impl Node {
         let mut fetch_fields = fetch_fields;
         if let Some(field) = &fetch_embeddings {
             let mut failures = Vec::new();
-            let mut reached = 0;
-            for t in 0..targets.len() {
-                if !shards.iter().any(|&(_, of)| of == t) {
-                    continue;
-                }
-                reached += 1;
+            for &(shard, t) in &shards {
                 let kinds = targets[t].kinds()?;
                 let type_name = kinds.get(field.as_str()).map(|f| f.type_name);
                 if let Some(e) = crate::compound_retriever::embeddings_failure(field, type_name) {
-                    failures.push(e);
+                    failures.push((shard, targets[t].name.clone(), e));
                 }
             }
-            if let Some(first) = failures.first() {
-                if failures.len() < reached {
+            if let Some((_, _, first)) = failures.first() {
+                if failures.len() < shards.len() {
                     return Err(EsException::not_supported(format!(
                         "a search that fails on some of its shards (partial results) is not supported yet: {}",
                         first.reason
                     )));
                 }
-                // every shard failed: the innermost cause (DIVERGENCES D-0001)
-                return Err(first.clone());
+                // every shard failed in the first phase it runs (a knn
+                // search's DFS phase, TransportSearchAction.adjustSearchType)
+                let dfs = body_has_knn(&params.body) || (dfs_requested && shards.len() > 1);
+                return Err(all_shards_failed(if dfs { "dfs" } else { "query" }, &self.local.id, failures));
             }
             let embeddings = FieldAndFormat { field: field.clone(), format: None, include_unmapped: None };
             fetch_fields.get_or_insert_with(Vec::new).insert(0, embeddings);

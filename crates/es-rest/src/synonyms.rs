@@ -379,6 +379,21 @@ fn ensure_index(node: &Node) -> Result<(), EsException> {
     if synonyms_index(node).is_some() {
         return Ok(());
     }
+    // the write named the alias: buildSystemIndexUpdateRequest keeps it
+    // as the provided name
+    let req = descriptor_request(ALIAS);
+    let indices = node.indices_service()?;
+    match indices.create_index(&req, &crate::aliases::validate_alias_filter, &|n: &str| Ok(n.to_string())) {
+        // a concurrent write created it first
+        Err(e) if e.error_type == "resource_already_exists_exception" => Ok(()),
+        r => r.map(|_| ()),
+    }
+}
+
+/// The synonyms descriptor's creation (buildManagedSystemIndexUpdateRequest):
+/// its primary index with its settings, mappings and hidden write alias,
+/// waiting for all shard copies; `provided_name` the name the request gave.
+pub(crate) fn descriptor_request(provided_name: &str) -> CreateIndexRequest {
     let settings: BTreeMap<String, SettingRaw> = [
         ("index.number_of_shards", "1"),
         ("index.auto_expand_replicas", "0-1"),
@@ -388,11 +403,9 @@ fn ensure_index(node: &Node) -> Result<(), EsException> {
     .into_iter()
     .map(|(k, v)| (k.to_string(), SettingRaw::Str(v.to_string())))
     .collect();
-    let req = CreateIndexRequest {
+    CreateIndexRequest {
         name: INDEX.to_string(),
-        // the write named the alias: buildSystemIndexUpdateRequest keeps it
-        // as the provided name
-        provided_name: Some(ALIAS.to_string()),
+        provided_name: Some(provided_name.to_string()),
         settings,
         // the descriptor's mappings string, read into a java.util.HashMap
         mapping: Some(crate::admin::java_hash_map_order(mappings())),
@@ -400,14 +413,11 @@ fn ensure_index(node: &Node) -> Result<(), EsException> {
         wait_for_active_shards: Some(-1),
         system: true,
         ..Default::default()
-    };
-    let indices = node.indices_service()?;
-    match indices.create_index(&req, &crate::aliases::validate_alias_filter, &|n: &str| Ok(n.to_string())) {
-        // a concurrent write created it first
-        Err(e) if e.error_type == "resource_already_exists_exception" => Ok(()),
-        r => r.map(|_| ()),
     }
 }
+
+/// The synonyms descriptor's primary index and alias
+pub(crate) const PRIMARY_AND_ALIAS: (&str, &str) = (INDEX, ALIAS);
 
 /// Java's AbstractCollection.toString of a HashSet of names: "[a, b]" in
 /// the order the set iterates them.

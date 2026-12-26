@@ -50,8 +50,9 @@
 // Elasticsearch may also give, but not always (DIVERGENCES D-0035).
 //
 // The metadata fields are the server's built-in ones (DIVERGENCES D-0030).
-// Runtime fields (runtime_mappings) are not supported yet: explicit error;
-// so are the static read-only indices this node opens from a data path.
+// The request's runtime fields (runtime_mappings) shadow the mapping's as
+// SearchExecutionContext takes them. The static read-only indices this node
+// opens from a data path are not supported yet: explicit error.
 //
 // JVM artifacts: the per-node mapping-hash dedup and FieldCapsCache only
 // share computed maps between indices of equal mappings; they change no
@@ -92,6 +93,8 @@ struct Request {
     include_unmapped: bool,
     include_empty_fields: bool,
     index_filter: Option<Value>,
+    /// the request's runtime fields (a non-empty object)
+    runtime_mappings: Option<serde_json::Map<String, Value>>,
     project_routing: Option<String>,
 }
 
@@ -106,6 +109,7 @@ pub fn field_caps(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
         types: req.param("types").map(|t| split_string_by_comma(&t)).unwrap_or_default(),
         fields: Vec::new(),
         index_filter: None,
+        runtime_mappings: None,
         project_routing: None,
     };
     // withContentOrSourceParamParserOrNull
@@ -154,8 +158,8 @@ fn parse_body(root: &JNode, r: &mut Request) -> Result<(), EsException> {
                 if name == "index_filter" {
                     validate_index_filter(&value).map_err(|e| failed_to_parse_field(&c, &name, e))?;
                     r.index_filter = Some(value);
-                } else if value.as_object().is_some_and(|m| !m.is_empty()) {
-                    return Err(EsException::not_supported("[runtime_mappings] on the field capabilities API are not supported yet"));
+                } else {
+                    r.runtime_mappings = value.as_object().filter(|m| !m.is_empty()).cloned();
                 }
             }
             // declareStringArray
@@ -617,7 +621,15 @@ fn execute(node: &Node, r: &Request) -> Result<Response, EsException> {
                 )))
             }
         };
-        let mapping = svc.mapping();
+        let mut mapping = svc.mapping();
+        // newSearchExecutionContext with the request's runtime fields,
+        // which shadow the mapping's of the same names
+        if let Some(runtime) = &r.runtime_mappings {
+            let fields = crate::runtime_fields::parse_request(&mapping, runtime)?;
+            let mut with_runtime = (*mapping).clone();
+            with_runtime.runtime.extend(fields);
+            mapping = std::sync::Arc::new(with_runtime);
+        }
         let has_mappings = svc.mapping_source().is_some();
         // the shards to ask: all of them (an index filter tries each, the
         // node answers from the first that can match unless it reads field

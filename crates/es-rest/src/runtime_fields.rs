@@ -657,6 +657,16 @@ pub(crate) fn apply_request(
     if node.is_empty() {
         return Ok(());
     }
+    let fields = parse_request(mapping, node)?;
+    install(kinds, &fields)
+}
+
+/// The request's runtime fields as SearchExecutionContext takes them
+/// (IndexService.parseRuntimeMappings, then the time series checks).
+pub(crate) fn parse_request(
+    mapping: &es_data::mapping::Mapping,
+    node: &serde_json::Map<String, Value>,
+) -> Result<BTreeMap<String, RuntimeField>, EsException> {
     let fields = es_data::mapping::parse_runtime_mappings(node, &mapping.analysis).map_err(|e| {
         // thrown as it is, not wrapped as a mapping update's failure
         let ex = es_index::indices::mapping_exception(e);
@@ -692,7 +702,7 @@ pub(crate) fn apply_request(
             return Err(EsException::new("mapper_parsing_exception", format!("Field [{}] attempted to shadow a {what}", refs[i]), 400));
         }
     }
-    install(kinds, &fields)
+    Ok(fields)
 }
 
 /// What a runtime field query tests of a document's values.

@@ -8,6 +8,8 @@
 //   IntervalFilterScript}.java
 //   server/src/main/java/org/elasticsearch/index/mapper/{TextFieldMapper,
 //   TextFamilyFieldType}.java (the interval sources of a text field)
+//   server/src/main/java/org/elasticsearch/index/mapper/ReanalyzingIntervalsSource.java
+//     (a text field without positions: its values reanalyzed per document)
 //   server/src/main/java/org/elasticsearch/search/SearchUtils.java
 //     (DEFAULT_MAX_CLAUSE_COUNT)
 //
@@ -452,11 +454,15 @@ fn to_query(field: &str, rule: &Rule, types: &FieldTypes) -> Result<Query, DslEr
     }
     // the fields the rules read, where one of them reads the values of a
     // match_only_text field: all of them must
-    let reads_values = |f: &str| types.mapped(types.resolve(f)).is_some_and(|m| m.phrase_values.is_some());
+    let reads_values = |f: &str| {
+        types
+            .mapped(types.resolve(f))
+            .is_some_and(|m| m.phrase_values.is_some() || (m.type_name == "text" && (m.values.is_some() || m.positions_values.is_some())))
+    };
     let read: Vec<&str> = std::iter::once(field).chain(masked.iter().map(String::as_str)).collect();
     if read.iter().any(|f| reads_values(f)) && !read.iter().all(|f| reads_values(f)) {
         return Err(unsupported(format!(
-            "[intervals] on field [{field}] reading both a match_only_text field and a field of another type (through [use_field]) is not supported yet"
+            "[intervals] on field [{field}] reading both a field's values and a field indexing positions (through [use_field]) is not supported yet"
         )));
     }
     let ft = text_type(field, types)?;
@@ -478,7 +484,7 @@ fn to_query(field: &str, rule: &Rule, types: &FieldTypes) -> Result<Query, DslEr
         if fields.iter().any(|(n, _, _)| n == f) {
             continue;
         }
-        let values = text_type(f, types)?.values.expect("a match_only_text field reading values");
+        let values = text_type(f, types)?.values.expect("a field reading values");
         fields.push((f.to_string(), types.resolve(f).to_string(), values));
     }
     Ok(crate::reanalyzing::intervals_reading_values(field, Arc::new(source), fields))
@@ -553,7 +559,9 @@ fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
                     has_positions: m.indexed && m.has_positions,
                     from_values: m.values.is_some() || m.positions_from_values,
                     expensive_refused: m.values.is_some() && types.check_expensive(String::new).is_err(),
-                    values: None,
+                    // reanalyzeIntervals: a strictly columnar index's text
+                    // without positions reads its values
+                    values: m.values.clone().or_else(|| m.positions_values.clone()),
                     search_analyzer: a.clone(),
                     index_prefixes: m.index_prefixes,
                 }),
@@ -633,14 +641,15 @@ fn check_regex_length(pattern: &str, rule: &str, types: &FieldTypes) -> Result<(
 /// TextFieldType.reanalyzeIntervals: a field without positions answers no
 /// interval (nor from its values: that is the columnar modes')
 fn with_positions(ft: &TextType, source: IntervalsSource) -> Result<IntervalsSource, DslError> {
-    if ft.has_positions || ft.values.is_some() {
+    if ft.has_positions {
         Ok(source)
-    } else if ft.from_values {
+    } else if ft.expensive_refused {
         // reanalyzeIntervals: nothing narrows the documents a field
         // without terms reads
-        if ft.expensive_refused {
-            return Err(crate::dsl::expensive::refused(crate::dsl::expensive::not_indexed(&ft.name)));
-        }
+        Err(crate::dsl::expensive::refused(crate::dsl::expensive::not_indexed(&ft.name)))
+    } else if ft.values.is_some() {
+        Ok(source)
+    } else if ft.from_values {
         Err(unsupported(format!(
             "[intervals] on the text field [{}], which a strictly columnar index keeps without positions, is not supported yet",
             ft.name

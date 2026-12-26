@@ -9,6 +9,7 @@
 //   indices/SystemIndices.java (SERVER_SYSTEM_FEATURE_DESCRIPTORS, Feature.cleanUpFeature)
 //   tasks/TaskResultsService.java (TASKS_DESCRIPTOR), synonyms/SynonymsManagementAPIService.java
 //     (SYNONYMS_DESCRIPTOR)
+//   action/admin/indices/create/TransportCreateIndexAction.java (a system index's creation)
 //
 // GET /_features lists the features with their descriptions, and
 // POST /_features/_reset: each feature's clean-up deletes the indices its
@@ -57,6 +58,40 @@ pub fn get_features(_node: &Node, req: &RestRequest) -> Result<Response, EsExcep
 /// synonyms alias match.
 pub(crate) fn is_system_name(name: &str) -> bool {
     name == ".synonyms" || FEATURES.iter().any(|(_, pattern)| es_data::glob::glob_match(pattern, name))
+}
+
+/// TransportCreateIndexAction for a system index name (the server's
+/// descriptors are all managed, and a REST request has no origin): the
+/// request's index.hidden must not be false (an IllegalStateException),
+/// then buildManagedSystemIndexUpdateRequest builds the descriptor's own
+/// request (its primary index, settings, mappings and alias), the
+/// request's name kept as the provided name; a name other than the
+/// primary index or the alias is refused.
+pub(crate) fn managed_system_index_request(
+    request: &es_index::indices::CreateIndexRequest,
+) -> Result<es_index::indices::CreateIndexRequest, EsException> {
+    let name = request.name.as_str();
+    if request.settings.get("index.hidden").and_then(|v| v.as_text()).is_some_and(|v| v.eq_ignore_ascii_case("false")) {
+        return Err(EsException::new(
+            "illegal_state_exception",
+            format!("Cannot create system index [{name}] with [index.hidden] set to 'false'"),
+            500,
+        ));
+    }
+    let provided = request.provided_name.clone().unwrap_or_else(|| name.to_string());
+    let (primary, alias, build): (&str, Option<&str>, fn(&str) -> es_index::indices::CreateIndexRequest) =
+        if es_data::glob::glob_match(".tasks*", name) {
+            (crate::task_results::TASK_INDEX, None, crate::task_results::descriptor_request)
+        } else {
+            let (primary, alias) = crate::synonyms::PRIMARY_AND_ALIAS;
+            (primary, Some(alias), crate::synonyms::descriptor_request)
+        };
+    if name != primary && Some(name) != alias {
+        return Err(EsException::illegal_argument(format!(
+            "Cannot create system index with name {name}; descriptor primary index is {primary}"
+        )));
+    }
+    Ok(build(&provided))
 }
 
 /// Creating a system index other than from its descriptor (a REST create

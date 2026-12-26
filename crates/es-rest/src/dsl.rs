@@ -279,6 +279,9 @@ pub struct MappedField {
     /// TextFieldType.answersFromValues of a field that indexes terms: a
     /// strictly columnar index's text field without positions
     pub positions_from_values: bool,
+    /// such a field's values, which its interval queries reanalyze
+    /// (TextFieldType.reanalyzeIntervals: ReanalyzingIntervalsSource)
+    pub positions_values: Option<crate::reanalyzing::Values>,
     /// a match_only_text field (MatchOnlyTextFieldType)
     pub match_only_text: bool,
     /// a match_only_text field that indexes terms: how it confirms its
@@ -367,6 +370,7 @@ impl MappedField {
             flattened: None,
             values: None,
             positions_from_values: false,
+            positions_values: None,
             match_only_text: false,
             phrase_values: None,
             dense_vector: None,
@@ -1217,6 +1221,15 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
                         f.kind = FieldKind::Text;
                     }
                     f.positions_from_values = m.columnar_text() && m.index && !f.has_positions;
+                    if f.positions_from_values && f.kind == FieldKind::Text {
+                        f.positions_values = Some(crate::reanalyzing::Values {
+                            from: crate::reanalyzing::ValuesFrom::DocValues(split),
+                            analyzer: mapping.analysis.analyzer(m.echo.index_analyzer_name()),
+                            position_increment_gap,
+                            constant_score: false,
+                            approximate: true,
+                        });
+                    }
                     if m.columnar_text() && !m.index && f.kind == FieldKind::Text {
                         f.values = Some(crate::reanalyzing::Values {
                             from: crate::reanalyzing::ValuesFrom::DocValues(split),

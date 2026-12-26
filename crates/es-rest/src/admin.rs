@@ -210,8 +210,13 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     for (alias, _) in create.aliases.iter_mut() {
         *alias = crate::resolver::resolve_date_math(alias)?;
     }
+    let mut wait_for = wait_for;
     if crate::features::is_system_name(&create.name) {
-        return Err(crate::features::system_index_creation_unsupported(&create.name));
+        create = crate::features::managed_system_index_request(&create)?;
+        create.ack_timeout = ack_timeout;
+        // ActiveShardCount.ALL
+        wait_for = Some(-1);
+        create.wait_for_active_shards = wait_for;
     }
     let indices = node.indices_service()?;
     let started = std::time::Instant::now();
@@ -359,9 +364,76 @@ pub fn force_merge(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
         return Err(EsException::validation(&["cannot set only_expunge_deletes and max_num_segments at the same time, those two parameters are mutually exclusive".to_string()]));
     }
     if !wait_for_completion {
-        return Err(EsException::not_supported("[wait_for_completion=false] (a force merge task) is not supported yet"));
+        return force_merge_in_background(node, expr, flush, max_num_segments, only_expunge_deletes);
     }
-    let targets = resolve_names(node, expr.as_deref())?;
+    let body = merge_targets(node, expr.as_deref(), flush, max_num_segments, only_expunge_deletes)?;
+    Ok(Response::json(200, body))
+}
+
+/// RestForceMergeAction with wait_for_completion=false: the request
+/// (validated already) runs as a task of its own, which stores its result
+/// in `.tasks` when it ends (setShouldStoreResult); the response names the
+/// task (sendTask).
+fn force_merge_in_background(
+    node: &Node,
+    expr: Option<String>,
+    flush: bool,
+    max_num_segments: i32,
+    only_expunge_deletes: bool,
+) -> Result<Response, EsException> {
+    let shared = node
+        .this
+        .client()
+        .node()
+        .ok_or_else(|| EsException::not_supported("[wait_for_completion=false] on [_forcemerge] where the node is not shared"))?;
+    let request_task = crate::tasks::current();
+    let headers = request_task.as_ref().map(|t| t.headers.clone()).unwrap_or_default();
+    // ForceMergeRequest.getDescription: Arrays.toString of the indices
+    let indices = expr.as_deref().map(split_string_by_comma).unwrap_or_default();
+    let description = format!(
+        "Force-merge indices [{}], maxSegments[{max_num_segments}], onlyExpungeDeletes[{only_expunge_deletes}], flush[{flush}]",
+        indices.join(", ")
+    );
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("forcemerge-task".to_string())
+        .stack_size(crate::http::CONNECTION_STACK_SIZE)
+        .spawn(move || {
+            let node = shared;
+            let guard = node.tasks.register(crate::tasks::NewTask {
+                kind: "transport",
+                action: "indices:admin/forcemerge",
+                description,
+                parent: crate::tasks::TaskId::empty(),
+                headers,
+                cancellable: false,
+            });
+            let _current = crate::tasks::enter(Some(guard.task.clone()));
+            let _ = sender.send(guard.task.id);
+            // TaskResultStoringActionListener: the response, or the
+            // failure, stored before the task unregisters
+            let outcome = merge_targets(&node, expr.as_deref(), flush, max_num_segments, only_expunge_deletes);
+            if let Err(e) = crate::task_results::store(&node, &guard.task, &outcome) {
+                eprintln!("couldn't store the result of task [{}:{}]: {}", node.local.id, guard.task.id, e.reason);
+            }
+            drop(guard);
+        })
+        .map_err(|e| EsException::internal(format!("could not start the task's thread: {e}")))?;
+    let id = receiver.recv().map_err(|_| EsException::internal("the task's thread ended before it registered"))?;
+    let body = format!(r#"{{"task":{}}}"#, crate::json::string(&format!("{}:{id}", node.local.id)));
+    Ok(Response::json(200, body))
+}
+
+/// TransportForceMergeAction: each target's shards merged; the
+/// BroadcastResponse's body.
+fn merge_targets(
+    node: &Node,
+    expr: Option<&str>,
+    flush: bool,
+    max_num_segments: i32,
+    only_expunge_deletes: bool,
+) -> Result<String, EsException> {
+    let targets = resolve_names(node, expr)?;
     // TransportBroadcastByNodeAction: METADATA_WRITE blocks of the
     // concrete indices
     if node.indices.is_some() {
@@ -390,7 +462,7 @@ pub fn force_merge(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
             }
         }
     }
-    Ok(Response::json(200, shards_body(total, successful)))
+    Ok(shards_body(total, successful))
 }
 
 /// RestClearIndicesCacheAction + TransportClearIndicesCacheAction: on

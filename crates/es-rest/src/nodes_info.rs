@@ -10,7 +10,8 @@
 //   cluster/node/DiscoveryNodes.java (resolveNodes)
 //   monitor/os/OsInfo.java, monitor/os/OsProbe.java (getPrettyName)
 //   monitor/process/ProcessInfo.java, http/HttpInfo.java, ingest/IngestInfo.java
-//   search/aggregations/support/AggregationInfo.java
+//   search/aggregations/support/AggregationInfo.java, ValuesSourceRegistry.java,
+//   CoreValuesSourceType.java, TimeSeriesValuesSourceType.java; search/SearchModule.java
 //   common/xcontent XContentBuilder.humanReadableField (TimeValue, ByteSizeValue)
 //
 // `GET /_nodes[/{node_id}][/{metric}]`: the one node of this cluster.
@@ -59,18 +60,56 @@ pub const MAX_CONTENT_LENGTH: u64 = 100 * 1024 * 1024;
 /// monitor.os.refresh_interval and monitor.process.refresh_interval defaults
 const REFRESH_INTERVAL_MS: i64 = 1000;
 
-/// The aggregations this node serves, with their value source types
-/// (AggregationUsageService registrations), both in name order.
-const AGGREGATIONS: [(&str, &[&str]); 9] = [
-    ("avg", &["date", "numeric"]),
-    ("date_histogram", &["date", "numeric"]),
-    ("histogram", &["date", "numeric"]),
-    ("max", &["date", "numeric"]),
-    ("min", &["date", "numeric"]),
-    ("stats", &["date", "numeric"]),
-    ("sum", &["date", "numeric"]),
-    ("terms", &["date", "ip", "keyword", "numeric"]),
-    ("value_count", &["date", "ip", "keyword", "numeric"]),
+/// The aggregations this node serves, with their value source types, both
+/// in name order: AggregationInfo of the ValuesSourceRegistry that
+/// SearchModule and the modules build (registerUsage gives `other`,
+/// register(..., true) the type's typeName, the core and time series
+/// value source types).
+const AGGREGATIONS: [(&str, &[&str]); 44] = [
+    ("adjacency_matrix", &["other"]),
+    ("auto_date_histogram", &["boolean", "date", "numeric"]),
+    ("avg", &["boolean", "counter", "date", "numeric"]),
+    ("cardinality", &["boolean", "counter", "date", "geopoint", "ip", "keyword", "numeric", "range"]),
+    ("composite", &["other"]),
+    ("date_histogram", &["date", "numeric", "range"]),
+    ("date_range", &["boolean", "date", "numeric"]),
+    ("diversified_sampler", &["boolean", "date", "keyword", "numeric"]),
+    ("extended_stats", &["boolean", "counter", "date", "numeric"]),
+    ("filter", &["other"]),
+    ("filters", &["other"]),
+    ("geo_bounds", &["geopoint", "position"]),
+    ("geo_centroid", &["geopoint", "position"]),
+    ("geo_distance", &["geopoint"]),
+    ("geohash_grid", &["geopoint"]),
+    ("geotile_grid", &["geopoint"]),
+    ("global", &["other"]),
+    ("histogram", &["boolean", "counter", "date", "numeric", "range"]),
+    ("ip_prefix", &["ip"]),
+    ("ip_range", &["ip"]),
+    ("matrix_stats", &["other"]),
+    ("max", &["boolean", "counter", "date", "numeric"]),
+    ("median_absolute_deviation", &["counter", "numeric"]),
+    ("min", &["boolean", "counter", "date", "numeric"]),
+    ("missing", &["boolean", "date", "geopoint", "ip", "keyword", "numeric", "range"]),
+    ("nested", &["other"]),
+    ("percentile_ranks", &["boolean", "counter", "date", "numeric"]),
+    ("percentiles", &["boolean", "counter", "date", "numeric"]),
+    ("random_sampler", &["other"]),
+    ("range", &["boolean", "counter", "date", "numeric"]),
+    ("rare_terms", &["boolean", "date", "ip", "keyword", "numeric"]),
+    ("reverse_nested", &["other"]),
+    ("sampler", &["other"]),
+    ("scripted_metric", &["other"]),
+    ("significant_terms", &["boolean", "date", "ip", "keyword", "numeric"]),
+    ("significant_text", &["other"]),
+    ("stats", &["boolean", "counter", "date", "numeric"]),
+    ("sum", &["boolean", "counter", "date", "numeric"]),
+    ("terms", &["boolean", "date", "ip", "keyword", "numeric"]),
+    ("time_series", &["other"]),
+    ("top_hits", &["other"]),
+    ("value_count", &["boolean", "counter", "date", "geopoint", "ip", "keyword", "numeric", "range"]),
+    ("variable_width_histogram", &["counter", "numeric"]),
+    ("weighted_avg", &["numeric"]),
 ];
 
 /// Strings.tokenizeToStringArray(s, ","): trimmed, empty tokens dropped

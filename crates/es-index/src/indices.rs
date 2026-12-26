@@ -3340,9 +3340,10 @@ impl IndicesService {
                 EsException::not_supported(format!("restoring index [{}] is not supported yet: {reason}", meta.name))
             })?;
             let engine_settings = index_engine_settings(&meta, &mapping)?;
+            // an open one only when the request restores over it (the
+            // caller's validateExistingOpenIndexForRestore)
             let replaced = match self.get(&meta.name) {
-                Some(svc) if svc.is_closed() => Some(svc),
-                Some(_) => return Err(EsException::internal(format!("index [{}] is open", meta.name))),
+                Some(svc) => Some(svc),
                 None if self.foreign.contains_key(&meta.name) => {
                     return Err(EsException::not_supported(format!(
                         "restoring over index [{}], which this node serves read-only, is not supported yet",
@@ -3380,8 +3381,24 @@ impl IndicesService {
             let path = self.env.index_path(&uuid);
             let opened = (|| -> Result<IndexService, BoxErr> {
                 if let Some(old) = &replaced {
-                    // the closed copies are removed before the restored ones start
-                    old.closed_shards.lock().unwrap().clear();
+                    if old.is_closed() {
+                        // the closed copies are removed before the restored ones start
+                        old.closed_shards.lock().unwrap().clear();
+                    } else {
+                        // an open index restored over in place: its index
+                        // service is removed (the open shards with it) and
+                        // recreated for the restored copies
+                        let mut closing = Vec::new();
+                        old.closed.store(true, Ordering::SeqCst);
+                        for (id, cell) in old.shards.iter().enumerate() {
+                            let mut guard = cell.shard.lock().unwrap();
+                            closing.extend(guard.as_ref().and_then(|shard| old.closing_shard_stats(id, shard)));
+                            *guard = None;
+                            drop(guard);
+                            cell.refreshed.notify_all();
+                        }
+                        self.record_closed_copies(closing);
+                    }
                 }
                 state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
                 let merge_after_recovery = merges_after_recovery(&meta);
