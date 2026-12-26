@@ -421,6 +421,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | search preference, named time zones for date aggregations (dffdc83) | 2507 (96.6%): no regressions, no new passes (the time zone suites are outside the main count) |
 | 2026-12-26 | the `time_zone` of the range and query_string queries (44921bc) | 2507 (96.6%): no regressions, no new passes |
 | 2026-12-26 | the `matrix_stats` aggregation (5526f4a) | 2507 (96.6%): no regressions, no new passes (its suites are outside the main count) |
+| 2026-12-26 | the `scripted_metric` aggregation (1acb82a) | 2507 (96.6%): no regressions, no new passes (its suites are outside the main count) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
