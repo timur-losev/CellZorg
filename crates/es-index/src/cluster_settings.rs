@@ -97,9 +97,7 @@ const MAX_KEEPALIVE_DEFAULT: &str = "24h";
 
 /// SearchService.DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS (boolean, default
 /// true, Dynamic, NodeScope): whether a search whose request does not say
-/// returns the shards that succeeded when others fail. Either way such a
-/// search answers an explicit not-supported error here (partial results
-/// are not served), so the value is validated and kept.
+/// returns the shards that succeeded when others fail.
 pub const DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS: &str = "search.default_allow_partial_results";
 
 /// SearchService.ALLOW_EXPENSIVE_QUERIES (boolean, default true, Dynamic,
@@ -353,6 +351,11 @@ impl ClusterSettings {
 
     /// search.allow_expensive_queries (SearchService's consumer of it;
     /// default true)
+    /// search.default_allow_partial_results (default true)
+    pub fn default_allow_partial_search_results(&self) -> bool {
+        self.get(DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS).and_then(|t| parse_bool_setting(&t).ok()).unwrap_or(true)
+    }
+
     pub fn allow_expensive_queries(&self) -> bool {
         self.get(ALLOW_EXPENSIVE_QUERIES).and_then(|t| parse_bool_setting(&t).ok()).unwrap_or(true)
     }

@@ -365,6 +365,15 @@ fn all_shards_failed(phase: &str, node: &str, failures: Vec<(u32, String, EsExce
     phase_failure(phase, "all shards failed", node, failures)
 }
 
+/// AbstractSearchAsyncAction.executeNextPhase without partial results:
+/// onPhaseFailure(phase, "Partial shards failure", null), so no cause
+/// renders (the guessed one stays out of its XContent)
+fn partial_shards_failure(phase: &str, node: &str, failures: Vec<(u32, String, EsException)>) -> EsException {
+    let mut out = phase_failure(phase, "Partial shards failure", node, failures);
+    out.caused_by = None;
+    out
+}
+
 /// AbstractSearchAsyncAction.onPhaseFailure: a SearchPhaseExecutionException
 /// of the phase with the shard failures (grouped), its status theirs
 fn phase_failure(phase: &str, reason: &str, node: &str, failures: Vec<(u32, String, EsException)>) -> EsException {
@@ -414,6 +423,20 @@ fn unscored_for_sort(reader: &mut IndexReader, query: &Query, sort: &ShardSort, 
     let unscored: HashMap<i32, f32> =
         search_with(reader, query, usize::MAX, zero).map_err(search_failure(query))?.into_iter().map(|h| (h.doc, h.score)).collect();
     Ok(all.into_iter().map(|h| Hit { score: unscored.get(&h.doc).copied().unwrap_or(0.0), ..h }).collect())
+}
+
+/// A failure of this node's own making (a feature it does not serve
+/// yet), which would not fail the shard on Elasticsearch: never reported
+/// as a shard failure of partial results.
+fn own_gap(e: &EsException) -> bool {
+    let mut at = Some(e);
+    while let Some(x) = at {
+        if matches!(x.error_type.as_str(), "feature_not_supported" | "unsupported_query_exception") {
+            return true;
+        }
+        at = x.caused_by.as_deref();
+    }
+    false
 }
 
 fn shard_exception_of(e: EsException, target: &Target) -> EsException {
@@ -2263,6 +2286,11 @@ impl Node {
             hide_pit_id,
             ..
         } = params;
+        // TransportSearchAction: a request that does not say takes
+        // search.default_allow_partial_results
+        let allow_partial_search_results = Some(allow_partial_search_results.unwrap_or_else(|| {
+            self.indices.as_ref().map(|i| i.cluster_settings()).unwrap_or_default().default_allow_partial_search_results()
+        }));
         // SearchRequest.resolveTrackTotalHitsUpTo: a scroll counts every hit
         let track_total_hits_up_to = if is_scroll { Some(TRACK_TOTAL_HITS_ACCURATE) } else { track_total_hits_up_to };
         // RestSearchAction / RestCountAction parse the body
@@ -2537,12 +2565,27 @@ impl Node {
                 // every shard failed: the innermost cause (DIVERGENCES D-0001)
                 return Err((*first).clone());
             }
-            return Err(EsException::not_supported(format!(
-                "a search that fails on {} of {} shards (partial results) is not supported yet: {}",
-                failures.len(),
-                total_shards,
-                first.reason
-            )));
+            if !matches!(phase, ScrollPhase::None) || pit_run.is_some() || failures.iter().any(|e| own_gap(e)) {
+                return Err(EsException::not_supported(format!(
+                    "a search that fails on {} of {} shards (partial results) is not supported yet: {}",
+                    failures.len(),
+                    total_shards,
+                    first.reason
+                )));
+            }
+        }
+        // a shard whose query cannot be built (SearchService.parseSource)
+        // fails its query phase; the others go on
+        let mut early_failures: Vec<(usize, u32, String, EsException)> = Vec::new();
+        for (i, &(shard, t)) in shards.iter().enumerate() {
+            if let Some(Err(e)) = &translated[t] {
+                early_failures.push((slots[i], shard, targets[t].name.clone(), shard_exception_of(e.clone(), &targets[t])));
+            }
+        }
+        if !early_failures.is_empty() {
+            let mut failed = shards.iter().map(|&(_, t)| matches!(translated[t], Some(Err(_))));
+            slots.retain(|_| !failed.next().expect("one per shard"));
+            shards.retain(|&(_, t)| !matches!(translated[t], Some(Err(_))));
         }
         let (size, from) = match shards.first() {
             Some(&(_, t)) => {
@@ -3062,6 +3105,7 @@ impl Node {
         // cannot convert, say) is a shard failure beside the others
         let mut results: Vec<ShardResult> = Vec::with_capacity(shards.len());
         let mut shard_failures: Vec<(u32, String, EsException)> = Vec::new();
+        let mut failed_positions: Vec<usize> = Vec::new();
         // SearchOperationListener (ShardSearchStats) around each shard's
         // query phase, for the shard and the request's stats groups
         let groups = request.url_stats.clone().unwrap_or_else(|| body_stats_groups(&request.body));
@@ -3088,9 +3132,47 @@ impl Node {
                 }
                 // a query built against the shard's reader (over field
                 // patterns) fails there
-                Err(e) => shard_failures.push((shards[s].0, targets[t].name.clone(), shard_exception_of(e, &targets[t]))),
+                Err(e) => {
+                    failed_positions.push(s);
+                    shard_failures.push((shards[s].0, targets[t].name.clone(), shard_exception_of(e, &targets[t])))
+                }
             }
         }
+        // the shards that failed their query phase, in shard request order
+        // (each with its place), beside those that answered
+        let mut query_failures: Vec<(usize, u32, String, EsException)> = early_failures;
+        query_failures.extend(failed_positions.iter().zip(shard_failures).map(|(&s, (shard, index, e))| (slots[s], shard, index, e)));
+        query_failures.sort_by_key(|f| f.0);
+        let strip = |failures: &[(usize, u32, String, EsException)]| -> Vec<(u32, String, EsException)> {
+            failures.iter().map(|(_, shard, index, e)| (*shard, index.clone(), e.clone())).collect()
+        };
+        if let Some((_, _, _, first)) = query_failures.first() {
+            // (a skipped shard counts as successful)
+            if failed_positions.len() == shards.len() && skipped == 0 {
+                // AbstractSearchAsyncAction.executeNextPhase: every shard
+                // failed
+                return Err(all_shards_failed("query", &self.local.id, strip(&query_failures)));
+            }
+            // AbstractSearchAsyncAction.executeNextPhase: without partial
+            // results a failed shard fails the search
+            if allow_partial_search_results == Some(false) {
+                return Err(partial_shards_failure("query", &self.local.id, strip(&query_failures)));
+            }
+            if !matches!(phase, ScrollPhase::None) || pit_run.is_some() || query_failures.iter().any(|f| own_gap(&f.3)) {
+                return Err(EsException::not_supported(format!(
+                    "a search that fails on {} of {} shards (partial results) is not supported yet: {}",
+                    query_failures.len(),
+                    total_shards,
+                    first.reason
+                )));
+            }
+        }
+        // SearchPhaseController: the shards that answered go on to the
+        // reduce and the fetch phase
+        let answered = |s: &usize| !failed_positions.contains(s);
+        let shards: Vec<(u32, usize)> = (0..shards.len()).filter(answered).map(|s| shards[s]).collect();
+        let slots: Vec<usize> = (0..slots.len()).filter(answered).map(|s| slots[s]).collect();
+        let metrics: Vec<Option<std::sync::Arc<ShardMetrics>>> = (0..metrics.len()).filter(answered).map(|s| metrics[s].clone()).collect();
         // SearchResponse.isTimedOut: any shard's query phase timed out
         let timed_out = results.iter().any(|r| r.timed_out);
         // SearchService.executeQueryPhase: the only shard of a search
@@ -3107,34 +3189,21 @@ impl Node {
                 m.post_fetch(&groups, took, failed);
             }
         };
-        if let Some((_, _, first)) = shard_failures.first() {
-            // (a skipped shard counts as successful)
-            if shard_failures.len() == shards.len() && skipped == 0 {
-                // AbstractSearchAsyncAction.executeNextPhase: every shard
-                // failed
-                return Err(all_shards_failed("query", &self.local.id, shard_failures));
-            }
-            // AbstractSearchAsyncAction: without partial results a failed
-            // shard fails the search ("Partial shards failure"), answered
-            // by its cause (D-0001)
-            if allow_partial_search_results == Some(false) {
-                return Err(first.clone());
-            }
-            return Err(EsException::not_supported(format!(
-                "a search that fails on {} of {} shards (partial results) is not supported yet: {}",
-                shard_failures.len(),
-                total_shards,
-                first.reason
-            )));
-        }
-
         // skipped shards count as successful; RestCountAction reports none
-        // skipped
-        let mut shards_json = format!(
-            r#""_shards":{{"total":{n},"successful":{n},"skipped":{s},"failed":0}}"#,
-            n = total_shards,
-            s = if is_search { skipped } else { 0 }
-        );
+        // skipped; the failed ones are listed (RestActions.buildBroadcastShardsHeader)
+        let mut shards_json = match query_failures.len() {
+            0 => format!(
+                r#""_shards":{{"total":{n},"successful":{n},"skipped":{s},"failed":0}}"#,
+                n = total_shards,
+                s = if is_search { skipped } else { 0 }
+            ),
+            failed => format!(
+                r#""_shards":{{"total":{total_shards},"successful":{},"skipped":{},"failed":{failed},"failures":[{}]}}"#,
+                total_shards - failed,
+                if is_search { skipped } else { 0 },
+                shard_failures_json(&self.local.id, strip(&query_failures))
+            ),
+        };
         // TopDocsStats: the shard counts add up; a shard terminated early
         // makes the search terminated early
         // the shard results the query phase's consumer takes
@@ -3432,6 +3501,12 @@ impl Node {
             }
         }
         if !fetch_failures.is_empty() {
+            if !query_failures.is_empty() {
+                return Err(EsException::not_supported(format!(
+                    "a search that fails on shards in both its query and its fetch phase (partial results) is not supported yet: {}",
+                    fetch_failures.values().next().expect("a failure").1.reason
+                )));
+            }
             let failed = fetch_failures.len();
             let failed_shards: Vec<usize> = fetch_failures.keys().copied().collect();
             let mut failures: Vec<(u32, String, EsException)> = fetch_failures
@@ -3452,7 +3527,7 @@ impl Node {
             } else if allow_partial_search_results == Some(false) {
                 // AbstractSearchAsyncAction.executeNextPhase: without
                 // partial results a failed shard fails the search
-                return Err(phase_failure("fetch", "Partial shards failure", &self.local.id, failures));
+                return Err(partial_shards_failure("fetch", &self.local.id, failures));
             } else if window[window_len..].iter().any(|w| failed_shards.contains(&w.shard)) {
                 return Err(EsException::not_supported(format!(
                     "a search whose fetch phase fails on a shard with completion suggestion options (partial results) is not supported yet: {}",
@@ -6504,6 +6579,15 @@ mod tests {
         assert_eq!(status(&[400, 404]), 400);
         assert_eq!(status(&[400, 500, 501]), 501);
         assert_eq!(status(&[500, 503, 502]), 503);
+    }
+
+    #[test]
+    fn own_gaps_are_never_shard_failures() {
+        assert!(!own_gap(&EsException::illegal_argument("Field type [keyword] is incompatible with specified value_type [ip]")));
+        assert!(own_gap(&EsException::not_supported("x")));
+        let mut wrapped = EsException::new("query_shard_exception", "failed to create query: x", 400);
+        wrapped.caused_by = Some(Box::new(EsException::new("unsupported_query_exception", "x", 400)));
+        assert!(own_gap(&wrapped));
     }
 
     #[test]
