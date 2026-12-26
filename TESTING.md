@@ -446,6 +446,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | Composite runtime fields in searches (63a6002) | 2510 (96.7%): no regressions, no new passes (3 new passes in the lang-painless module suites, outside this count) |
 | 2026-12-26 | Scripts read ColumNAR keyword doc values (150682f) | 2512 (96.8%): no regressions, 2 new passes (mapping/60_columnar_runtime_fields) |
 | 2026-12-26 | Painless java.util.stream (2c9ce5a) | 2512 (96.8%): no regressions, no new passes (the 9 stream tests are in the painless module suite: 327/332) |
+| 2026-12-26 | Lookup runtime fields (39ae3b2) | 2514 (96.9%): no regressions, 2 new passes (search/390_lookup_fields) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
