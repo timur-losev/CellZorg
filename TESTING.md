@@ -440,6 +440,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | Scripts in the terms and numeric metric aggregations (2df23f1) | 2510 (96.7%): no regressions, no new passes (9 new passes in the lang-painless module suites, outside this count) |
 | 2026-12-26 | The intervals script filter (e653aa7) | 2510 (96.7%): no regressions, no new passes (4 new passes in the lang-painless module suites, outside this count) |
 | 2026-12-26 | Score script functions: randomScore, the geo and date decays (ce4a131) | 2510 (96.7%): no regressions, no new passes (4 new passes in the lang-painless module suites, outside this count) |
+| 2026-12-26 | Functional interface methods on lambdas; highlighting through score queries (3862866) | 2510 (96.7%): no regressions, no new passes (2 new passes in the lang-painless module suites, outside this count) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
