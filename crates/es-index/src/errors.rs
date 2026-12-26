@@ -48,6 +48,10 @@ pub struct EsException {
     /// guessRootCauses gives none: a SearchPhaseExecutionException without
     /// shard failures (a failure of the coordinating node's reduce)
     pub no_root_cause: bool,
+    /// guessRootCauses overridden (SearchPhaseExecutionException with shard
+    /// failures): the root causes of its grouped shard failures' causes,
+    /// rendered instead of the cause chain's
+    pub root_causes: Vec<EsException>,
     /// IndexDocFailureStoreStatus of a failed write the document APIs
     /// answer (ExceptionWithFailureStoreStatus): rendered last, never in
     /// the root causes; None for NOT_APPLICABLE_OR_UNKNOWN
@@ -88,6 +92,7 @@ impl EsException {
             null_reason: false,
             suppressed: Vec::new(),
             no_root_cause: false,
+            root_causes: Vec::new(),
             failure_store: None,
             failure_store_cause: None,
             wrapper_headers: Vec::new(),

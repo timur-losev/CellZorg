@@ -213,6 +213,23 @@ mod tests {
     }
 
     #[test]
+    fn an_int_literal_takes_a_narrow_target_type_when_it_fits() {
+        assert_eq!(double("short s = -1; byte b = 127; char c = 65; s + b + c"), 191.0);
+        assert_eq!(double("short s = 0x7fff; return s"), 32767.0);
+        assert_eq!(compile_error("byte b = 128; b").2, "Cannot cast from [int] to [byte].");
+        assert_eq!(compile_error("short s = 1L; s").2, "Cannot cast from [long] to [short].");
+        assert_eq!(compile_error("short s = 1; s += 1; byte b = 0; b = -129; b").2, "Cannot cast from [int] to [byte].");
+    }
+
+    #[test]
+    fn string_join_reads_an_iterable_of_char_sequences() {
+        assert_eq!(double("String.join('|', ['a', null, 'b']).length()"), 8.0);
+        assert_eq!(double("String.join(', ', new ArrayList()).length()"), 0.0);
+        let (_, kind, reason) = runtime_error("String.join(',', params.v).length()", vec![("v", Value::list(vec![Value::Int(1)]))]);
+        assert_eq!((kind.as_str(), reason.as_str()), ("class_cast_exception", "class java.lang.Integer cannot be cast to class java.lang.CharSequence"));
+    }
+
+    #[test]
     fn compile_errors_match_painless() {
         assert_eq!(compile_error("int x = 1.5; x"), (8, "class_cast_exception".into(), "Cannot cast from [double] to [int].".into()));
         assert_eq!(compile_error("foo(1)"), (0, "illegal_argument_exception".into(), "Unknown call [foo] with [1] arguments.".into()));

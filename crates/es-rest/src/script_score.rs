@@ -342,8 +342,33 @@ pub(crate) fn compile_for(
     };
     let fields = map
         .iter()
-        .map(|(path, f)| (path.clone(), FieldDoc { kind: f.kind.clone(), type_name: f.type_name, vector: f.dense_vector.clone(), text_fielddata: f.text_fielddata.is_some() }))
+        .map(|(path, f)| {
+            let doc = FieldDoc {
+                kind: f.kind.clone(),
+                type_name: f.type_name,
+                vector: f.dense_vector.clone(),
+                text_fielddata: f.text_fielddata.is_some(),
+                doc_values: f.doc_values,
+                source: f.script_source.clone(),
+                source_stored: map.source_stored,
+            };
+            (path.clone(), doc)
+        })
         .collect();
+    let mut fields: BTreeMap<String, FieldDoc> = fields;
+    // the metadata fields with long doc values (VersionFieldMapper,
+    // SeqNoFieldMapper): their field types are in the lookup too
+    for name in ["_version", "_seq_no"] {
+        fields.entry(name.to_string()).or_insert(FieldDoc {
+            kind: FieldKind::Number(NumberType::Long),
+            type_name: name,
+            vector: None,
+            text_fielddata: false,
+            doc_values: name == "_version" || !map.seq_no_disabled,
+            source: None,
+            source_stored: map.source_stored,
+        });
+    }
     Ok(ScoreScript {
         context,
         script: Arc::new(compiled),
@@ -640,7 +665,19 @@ struct FieldDoc {
     type_name: &'static str,
     vector: Option<DenseVectorInfo>,
     text_fielddata: bool,
+    doc_values: bool,
+    /// a field without doc values: its source values for the field API
+    source: Option<crate::fetch_fields::ScriptSource>,
+    /// the index stores its _source (not synthetic, not disabled)
+    source_stored: bool,
 }
+
+/// The field types whose fielddataBuilder calls failIfNoDocValues for a
+/// search (doc[field]) when the field has no doc values.
+const DOC_VALUES_REQUIRED: &[&str] = &[
+    "long", "integer", "short", "byte", "double", "float", "half_float", "scaled_float", "keyword", "boolean", "date", "date_nanos",
+    "ip", "geo_point",
+];
 
 /// ScriptScoreQuery's scoring of the wrapped query's matches.
 pub(crate) struct ScriptScore {
@@ -890,6 +927,8 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "scaled_float" => ("org.elasticsearch.script.field.ScaledFloatDocValuesField", Some((Prim::Double, Prim::Double))),
         "boolean" => ("org.elasticsearch.script.field.BooleanDocValuesField", Some((Prim::Boolean, Prim::Boolean))),
         "keyword" => ("org.elasticsearch.script.field.KeywordDocValuesField", None),
+        "_version" => ("org.elasticsearch.script.field.VersionDocValuesField", Some((Prim::Long, Prim::Long))),
+        "_seq_no" => ("org.elasticsearch.script.field.SeqNoDocValuesField", Some((Prim::Long, Prim::Long))),
         _ => return None,
     })
 }
@@ -1078,6 +1117,42 @@ const MAX_EMITTED_CHARS: i64 = 1024 * 1024;
 impl Leaf<'_> {
     /// LeafDocLookup.get: the field's doc values, read once per leaf
     fn doc_values(&self, field: &str) -> Result<PValue, Cause> {
+        // MappedFieldType.failIfNoDocValues (FielddataOperation.SEARCH)
+        if let Some(f) = self.fields.get(field).filter(|f| !f.doc_values && DOC_VALUES_REQUIRED.contains(&f.type_name)) {
+            let mut c = illegal(format!(
+                "Can't load fielddata on [{field}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
+                f.type_name
+            ));
+            let builder = match f.type_name {
+                "keyword" => format!("{SERVER}.index.mapper.KeywordFieldMapper$KeywordFieldType.fielddataBuilder(KeywordFieldMapper.java:1310)"),
+                "boolean" => format!("{SERVER}.index.mapper.BooleanFieldMapper$BooleanFieldType.fielddataBuilder(BooleanFieldMapper.java:470)"),
+                "date" | "date_nanos" => format!("{SERVER}.index.mapper.DateFieldMapper$DateFieldType.fielddataBuilder(DateFieldMapper.java:1129)"),
+                "ip" => format!("{SERVER}.index.mapper.IpFieldMapper$IpFieldType.fielddataBuilder(IpFieldMapper.java:731)"),
+                "geo_point" => format!("{SERVER}.index.mapper.GeoPointFieldMapper$GeoPointFieldType.fielddataBuilder(GeoPointFieldMapper.java:686)"),
+                "scaled_float" => "org.elasticsearch.mapper.extras@9.6.0/org.elasticsearch.index.mapper.extras.ScaledFloatFieldMapper$ScaledFloatFieldType.fielddataBuilder(ScaledFloatFieldMapper.java:512)".to_string(),
+                _ => format!("{SERVER}.index.mapper.NumberFieldMapper$NumberFieldType.fielddataBuilder(NumberFieldMapper.java:2641)"),
+            };
+            c.frames = std::iter::once(format!("{SERVER}.index.mapper.MappedFieldType.failIfNoDocValues(MappedFieldType.java:526)"))
+                .chain(std::iter::once(builder))
+                .chain(
+                    [
+                        "index.fielddata.IndexFieldDataService.getForField(IndexFieldDataService.java:92)",
+                        "index.IndexService.loadFielddata(IndexService.java:1474)",
+                        "index.query.SearchExecutionContext.lambda$setLookupProviders$5(SearchExecutionContext.java:614)",
+                        "search.lookup.SearchLookup.getForField(SearchLookup.java:160)",
+                        "search.lookup.LeafDocLookup.getFactoryForDoc(LeafDocLookup.java:156)",
+                        "search.lookup.LeafDocLookup.get(LeafDocLookup.java:171)",
+                        "search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)",
+                    ]
+                    .iter()
+                    .map(|f| format!("{SERVER}.{f}")),
+                )
+                .collect();
+            return Err(c);
+        }
+        if let Some(f) = self.fields.get(field).filter(|f| !f.doc_values && f.type_name == "_seq_no") {
+            return Err(not_supported(format!("reading [{}] without doc values in scripts", f.type_name)));
+        }
         if let Some(i) = self.columns.borrow().iter().position(|(f, _)| f == field) {
             let class = self.columns.borrow()[i].1.class();
             return Ok(PValue::Host(Rc::new(Handle { handle: i as u64 + 1, class })));
@@ -1111,6 +1186,23 @@ impl Leaf<'_> {
         let Some((class, _)) = field_class(f.type_name) else {
             return Err(not_supported(format!("the field API (field) on a field of type [{}]", f.type_name)));
         };
+        // without doc values, FielddataOperation.SCRIPT reads the source
+        if !f.doc_values {
+            let column = match self.columns.borrow().iter().position(|(name, _)| name == field) {
+                Some(i) => i,
+                None => usize::MAX,
+            };
+            let column = match column {
+                usize::MAX => {
+                    let values = self.source_values(field, f)?;
+                    let mut columns = self.columns.borrow_mut();
+                    columns.push((field.to_string(), Rc::new(values)));
+                    columns.len() - 1
+                }
+                i => i,
+            };
+            return Ok(PValue::Host(Rc::new(Handle { handle: FIELD_FLAG | column as u64, class })));
+        }
         let PValue::Host(h) = self.doc_values(field)? else { unreachable!("a column") };
         Ok(PValue::Host(Rc::new(Handle { handle: FIELD_FLAG | (h.handle() - 1), class })))
     }
@@ -1124,6 +1216,7 @@ impl Leaf<'_> {
                 ("getName", 0) => PValue::str(&field),
                 ("isEmpty", 0) => PValue::Bool(true),
                 ("size", 0) => PValue::Int(0),
+                ("[iterator]", 0) => PValue::list(Vec::new()),
                 ("get", 1) => args[0].clone(),
                 ("get", 2) => args[1].clone(),
                 _ => return None,
@@ -1139,8 +1232,38 @@ impl Leaf<'_> {
             ("getName", 0) => return Some(Ok(PValue::str(&field))),
             ("isEmpty", 0) => return Some(Ok(PValue::Bool(size == 0))),
             ("size", 0) => return Some(Ok(PValue::Int(size as i32))),
+            // Field.iterator: the values as the field class boxes them
+            ("[iterator]", 0) => {
+                let items = (0..size)
+                    .map(|i| {
+                        let value = values.value(doc, i);
+                        match prims {
+                            Some((_, ret)) => painless::value::convert_prim(&value, ret),
+                            None => value,
+                        }
+                    })
+                    .collect();
+                return Some(Ok(PValue::list(items)));
+            }
             ("get", 1) => (Ok(PValue::Int(0)), &args[0]),
             ("get", 2) => (painless::value::cast(args[0].clone(), &Ty::Prim(Prim::Int), false), &args[1]),
+            // HalfFloatDocValuesField: the values as the doubles they are
+            // read as, before the float narrowing of get
+            ("asDoubles", 0) if f.type_name == "half_float" => {
+                return Some(Ok(PValue::list((0..size).map(|i| values.value(doc, i)).collect())));
+            }
+            ("asDouble", 1 | 2) if f.type_name == "half_float" => {
+                let index = match args.len() {
+                    1 => Ok(PValue::Int(0)),
+                    _ => painless::value::cast(args[0].clone(), &Ty::Prim(Prim::Int), false),
+                };
+                let result = index.and_then(|index| {
+                    let index = index.as_i32().unwrap_or(0);
+                    let default = def_argument(&args[args.len() - 1], &Ty::Prim(Prim::Double))?;
+                    Ok(if index < 0 || index as usize >= size { default } else { values.value(doc, index as usize) })
+                });
+                return Some(result);
+            }
             _ => return None,
         };
         // the def call's arguments as the method's parameter types
@@ -1161,6 +1284,88 @@ impl Leaf<'_> {
     }
 
     /// The field's values by document (its IndexFieldData's script values)
+    /// The SourceValueFetcher*IndexFieldData of a field without doc
+    /// values, for every document of the segment: its source values, the
+    /// numbers sorted (duplicates kept), the booleans falses first, the
+    /// keywords sorted (String order) without duplicates (a TreeSet).
+    fn source_values(&self, field: &str, f: &FieldDoc) -> Result<Values, Cause> {
+        let Some(source) = &f.source else {
+            return Err(not_supported(format!("the field API on [{}] field [{field}] without doc values", f.type_name)));
+        };
+        if !f.source_stored {
+            return Err(not_supported(format!("the field API on field [{field}] without doc values in an index without a stored _source")));
+        }
+        let number = self.seg.fields.iter().find(|x| x.name == "_source").map(|x| x.number);
+        let mut per_doc: Vec<Vec<crate::fetch_fields::Fetched>> = Vec::new();
+        for stored in self.seg.stored_documents().map_err(read_failure)? {
+            let bytes = stored.into_iter().find_map(|sf| match sf.value {
+                core_codec_lucene::stored_fields::StoredValue::Binary(b) if Some(sf.field_number) == number => Some(b),
+                _ => None,
+            });
+            per_doc.push(match bytes {
+                Some(b) => {
+                    let node = es_data::json::parse(&b).map_err(|e| read_failure(e.message))?;
+                    source.values(&crate::update::from_node(&node, false)).map_err(|e| Cause::new(&e.error_type, e.reason))?
+                }
+                None => Vec::new(),
+            });
+        }
+        use crate::fetch_fields::Fetched;
+        let double = |v: &Fetched| match v {
+            Fetched::Long(n) => Some(*n as f64),
+            Fetched::Float(x) => Some(f64::from(*x)),
+            Fetched::Double(x) => Some(*x),
+            _ => None,
+        };
+        Ok(match (&f.kind, f.type_name) {
+            (FieldKind::Number(NumberType::Double | NumberType::Float | NumberType::HalfFloat | NumberType::ScaledFloat(_)), _) => {
+                Values::Doubles(
+                    per_doc
+                        .iter()
+                        .map(|vs| {
+                            let mut d: Vec<f64> = vs.iter().filter_map(double).collect();
+                            d.sort_by(f64::total_cmp);
+                            d
+                        })
+                        .collect(),
+                )
+            }
+            (FieldKind::Number(_), _) => Values::Longs(
+                per_doc
+                    .iter()
+                    .map(|vs| {
+                        let mut l: Vec<i64> = vs.iter().filter_map(|v| if let Fetched::Long(n) = v { Some(*n) } else { None }).collect();
+                        l.sort_unstable();
+                        l
+                    })
+                    .collect(),
+            ),
+            (FieldKind::Boolean, _) => Values::Booleans(
+                per_doc
+                    .iter()
+                    .map(|vs| {
+                        let mut b: Vec<bool> = vs.iter().filter_map(|v| if let Fetched::Bool(b) = v { Some(*b) } else { None }).collect();
+                        b.sort_unstable();
+                        b
+                    })
+                    .collect(),
+            ),
+            (FieldKind::Keyword, "keyword") => Values::Strings(
+                per_doc
+                    .iter()
+                    .map(|vs| {
+                        let mut s: Vec<&str> = vs.iter().filter_map(|v| if let Fetched::Str(s) = v { Some(s.as_str()) } else { None }).collect();
+                        // String.compareTo: UTF-16 code units
+                        s.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+                        s.dedup();
+                        s.into_iter().map(Arc::from).collect()
+                    })
+                    .collect(),
+            ),
+            (_, ty) => return Err(not_supported(format!("the field API on [{ty}] field [{field}] without doc values"))),
+        })
+    }
+
     fn read(&self, field: &str, f: &FieldDoc) -> Result<Values, Cause> {
         let numeric = |conv: fn(i64) -> f64| -> Result<Vec<Vec<f64>>, Cause> {
             Ok(match self.seg.numeric_dv_by_doc(field).map_err(read_failure)? {

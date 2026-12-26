@@ -45,6 +45,7 @@ fn ty(name: &str) -> Ty {
         "List" => Ty::class(types::LIST),
         "Collection" => Ty::class(types::COLLECTION),
         "Set" => Ty::class(types::SET),
+        "Iterable" => Ty::class(types::ITERABLE),
         p => Ty::Prim(Prim::from_name(p).expect("a known type name")),
     }
 }
@@ -110,6 +111,7 @@ pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
         ("java.lang.Boolean", "parseBoolean", 1) => sig(&["String"], "boolean"),
         ("java.lang.Boolean", "valueOf", 1) => sig(&["boolean"], "Boolean"),
         ("java.lang.String", "valueOf", 1) => sig(&["def"], "String"),
+        ("java.lang.String", "join", 2) => sig(&["CharSequence", "Iterable"], "String"),
         _ => return None,
     })
 }
@@ -356,6 +358,28 @@ pub fn call_static(class: &str, name: &str, args: &[Value]) -> Result<Value, Cau
         ("java.lang.Double", "compare", 2) => Value::Int(double_compare(d(0), d(1))),
         ("java.lang.Boolean", "parseBoolean", 1) => Value::Bool(matches!(&args[0], Value::Str(s) if s.eq_ignore_ascii_case("true"))),
         ("java.lang.String", "valueOf", 1) => Value::str(&args[0].to_java_string()),
+        // String.join(CharSequence, Iterable): the interpreter passes the
+        // Iterable's elements as a list; each must be a CharSequence
+        ("java.lang.String", "join", 2) => {
+            // Objects.requireNonNull of each (an NPE without a message)
+            let (Value::Str(sep), Value::List(items)) = (&args[0], &args[1]) else {
+                return Err(Cause::null_reason("null_pointer_exception"));
+            };
+            let mut parts = Vec::new();
+            for item in items.borrow().iter() {
+                parts.push(match item {
+                    Value::Str(s) => s.to_string(),
+                    Value::Null => "null".to_string(),
+                    other => {
+                        return Err(crate::value::class_cast(format!(
+                            "class {} cannot be cast to class java.lang.CharSequence",
+                            other.class_name()
+                        )))
+                    }
+                });
+            }
+            Value::str(&parts.join(sep.as_ref()))
+        }
         _ => return Err(Cause::new("unsupported_operation_exception", format!("static method [{class}, {name}/{}] is not supported yet", args.len()))),
     })
 }

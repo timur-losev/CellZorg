@@ -672,6 +672,19 @@ pub fn failure_xcontent(e: &EsException) -> String {
     if e.no_root_cause {
         return format!(r#""error":{{"root_cause":[],{}}}"#, exception_fields(e, false));
     }
+    // SearchPhaseExecutionException.guessRootCauses: each grouped shard
+    // failure's root causes
+    if !e.root_causes.is_empty() {
+        let roots: Vec<String> = e
+            .root_causes
+            .iter()
+            .map(|r| {
+                let r = r.root_cause();
+                format!("{{{}}}", if r.is_elasticsearch { exception_fields(r, true) } else { exception_head(r, true) })
+            })
+            .collect();
+        return format!(r#""error":{{"root_cause":[{}],{}}}"#, roots.join(","), exception_fields(e, false));
+    }
     // ExceptionWithFailureStoreStatus.guessRootCauses: the root causes of
     // an ElasticsearchException cause, which carry no status; otherwise
     // the wrapper itself (the cause, then the status)

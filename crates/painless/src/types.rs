@@ -179,6 +179,8 @@ pub fn supertypes(class: &str) -> &'static [&'static str] {
         HASH_MAP_VALUES | LINKED_VALUES => &[COLLECTION, ITERABLE, OBJECT],
         MAP_ENTRY | HASH_MAP_NODE | LINKED_HASH_MAP_ENTRY => &[MAP_ENTRY, OBJECT],
         MAP => &[MAP, OBJECT],
+        // the field API's Field<T> extends Iterable<T>
+        crate::lookup::FIELD => &[crate::lookup::FIELD, ITERABLE, OBJECT],
         _ => &[OBJECT],
     }
 }

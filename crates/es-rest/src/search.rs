@@ -313,6 +313,50 @@ fn build_deferred(q: Query, reader: &mut IndexReader) -> Result<Query, core_code
 type Kinds = dsl::FieldMap;
 
 /// A QueryShardException names the index it was built against.
+/// SearchPhaseExecutionException(phase, "all shards failed") over the
+/// shards' failures (ShardSearchFailure: shard, index, node, cause). Its
+/// failed_shards and root causes are the failures grouped as
+/// ExceptionsHelper.groupBy groups them (by index, message and cause
+/// class, the first of each kept); it renders no cause (the guessed one
+/// would repeat a shard's). Its status: the first shard status from 502 to
+/// 504, else the last one of 500 or more, else the first failure's.
+fn all_shards_failed(phase: &str, node: &str, failures: Vec<(u32, String, EsException)>) -> EsException {
+    let mut status = None;
+    for (_, _, e) in &failures {
+        if (502..=504).contains(&e.status) {
+            status = Some(e.status);
+            break;
+        } else if e.status >= 500 {
+            status = Some(e.status);
+        }
+    }
+    let status = status.unwrap_or_else(|| failures.first().map_or(503, |(_, _, e)| e.status));
+    let mut grouped: Vec<(u32, String, EsException)> = Vec::new();
+    for f in failures {
+        let same = |g: &(u32, String, EsException)| {
+            g.1 == f.1 && g.2.error_type == f.2.error_type && g.2.reason == f.2.reason && g.2.null_reason == f.2.null_reason
+        };
+        if !grouped.iter().any(same) {
+            grouped.push(f);
+        }
+    }
+    let shards: Vec<String> = grouped
+        .iter()
+        .map(|(shard, index, e)| {
+            format!(
+                r#"{{"shard":{shard},"index":{},"node":{},"reason":{{{}}}}}"#,
+                string(index),
+                string(node),
+                crate::rest::exception_fields(e, false)
+            )
+        })
+        .collect();
+    let mut out = EsException::new("search_phase_execution_exception", "all shards failed", status);
+    out.own_xcontent = Some(format!(r#""phase":{},"grouped":true,"failed_shards":[{}]"#, string(phase), shards.join(",")));
+    out.root_causes = grouped.into_iter().map(|(_, _, e)| e).collect();
+    out
+}
+
 fn shard_exception_of(e: EsException, target: &Target) -> EsException {
     if e.error_type == "query_shard_exception" && !e.metadata.iter().any(|(k, _)| k == "index") {
         e.with_index(&target.name, &target.uuid())
@@ -2848,7 +2892,7 @@ impl Node {
         // a shard whose query phase fails (a value its sort or aggregation
         // cannot convert, say) is a shard failure beside the others
         let mut results: Vec<ShardResult> = Vec::with_capacity(shards.len());
-        let mut shard_failures: Vec<EsException> = Vec::new();
+        let mut shard_failures: Vec<(u32, String, EsException)> = Vec::new();
         // SearchOperationListener (ShardSearchStats) around each shard's
         // query phase, for the shard and the request's stats groups
         let groups = request.url_stats.clone().unwrap_or_else(|| body_stats_groups(&request.body));
@@ -2875,7 +2919,7 @@ impl Node {
                 }
                 // a query built against the shard's reader (over field
                 // patterns) fails there
-                Err(e) => shard_failures.push(shard_exception_of(e, &targets[t])),
+                Err(e) => shard_failures.push((shards[s].0, targets[t].name.clone(), shard_exception_of(e, &targets[t]))),
             }
         }
         // SearchService.executeQueryPhase: the only shard of a search
@@ -2892,15 +2936,16 @@ impl Node {
                 m.post_fetch(&groups, took, failed);
             }
         };
-        if let Some(first) = shard_failures.first() {
+        if let Some((_, _, first)) = shard_failures.first() {
             // (a skipped shard counts as successful)
             if shard_failures.len() == shards.len() && skipped == 0 {
-                // every shard failed: the innermost cause (DIVERGENCES D-0001)
-                return Err(first.clone());
+                // AbstractSearchAsyncAction.executeNextPhase: every shard
+                // failed
+                return Err(all_shards_failed("query", &self.local.id, shard_failures));
             }
             // AbstractSearchAsyncAction: without partial results a failed
             // shard fails the search ("Partial shards failure"), answered
-            // by its cause as above (D-0001)
+            // by its cause (D-0001)
             if allow_partial_search_results == Some(false) {
                 return Err(first.clone());
             }
@@ -3197,7 +3242,11 @@ impl Node {
                 fetch_took[i] = Some(took);
             }
             hit_json.push(hit.map_err(|e| {
-                if shards.len() == 1 {
+                if total_shards == 1 {
+                    // a search of one shard fetches with its query phase
+                    // (SearchService.executeQueryPhase: query and fetch)
+                    all_shards_failed("query", &self.local.id, vec![(shards[0].0, targets[shards[0].1].name.clone(), e)])
+                } else if shards.len() == 1 {
                     // the shard failed: its cause alone (DIVERGENCES D-0001)
                     e
                 } else {
@@ -6071,6 +6120,27 @@ mod validate_query;
 
 #[cfg(test)]
 mod tests {
+
+    /// SearchPhaseExecutionException: the shard failures grouped by index,
+    /// message and type; a 502 to 504 status first, else the last of 500
+    /// or more, else the first failure's
+    #[test]
+    fn all_shards_failed_groups_the_failures() {
+        let bad = |reason: &str| EsException::new("illegal_argument_exception", reason, 400);
+        let e = all_shards_failed("query", "n1", vec![(0, "i".into(), bad("x")), (1, "i".into(), bad("x")), (0, "j".into(), bad("x"))]);
+        assert_eq!((e.error_type.as_str(), e.reason.as_str(), e.status), ("search_phase_execution_exception", "all shards failed", 400));
+        assert_eq!(e.root_causes.len(), 2);
+        let own = e.own_xcontent.as_deref().unwrap();
+        assert!(own.starts_with(r#""phase":"query","grouped":true,"failed_shards":[{"shard":0,"index":"i","node":"n1","reason":{"#), "{own}");
+        assert!(own.contains(r#"{"shard":0,"index":"j","node":"n1""#), "{own}");
+        let status = |statuses: &[u16]| {
+            let failures = statuses.iter().enumerate().map(|(i, &s)| (i as u32, "i".to_string(), EsException::new("e", i.to_string(), s))).collect();
+            all_shards_failed("fetch", "n1", failures).status
+        };
+        assert_eq!(status(&[400, 404]), 400);
+        assert_eq!(status(&[400, 500, 501]), 501);
+        assert_eq!(status(&[500, 503, 502]), 503);
+    }
 
     /// QueryPhaseResultConsumer: a partial reduce each time a result finds
     /// the buffer full, the final reduce besides

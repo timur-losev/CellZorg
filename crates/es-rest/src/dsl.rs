@@ -303,6 +303,9 @@ pub struct MappedField {
     pub index_prefixes: Option<(i32, i32)>,
     /// a text field's index_phrases: its `._index_phrase` sub-field
     pub index_phrases: bool,
+    /// a field without doc values: what a script's field API reads of it
+    /// from the source (fielddataBuilder for FielddataOperation.SCRIPT)
+    pub(crate) script_source: Option<crate::fetch_fields::ScriptSource>,
 }
 
 /// The fields of a search_as_you_type structure
@@ -368,6 +371,7 @@ impl MappedField {
             sayt: None,
             index_prefixes: None,
             index_phrases: false,
+            script_source: None,
         }
     }
 }
@@ -1134,6 +1138,11 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
     fields.aliases = mapping.field_type_alias_paths();
     for (path, f) in fields.iter_mut() {
         if let Some(m) = mapping.lookup(path).filter(|m| m.full_path == *path) {
+            // a script's field API reads a field without doc values from
+            // the source
+            if !f.doc_values {
+                f.script_source = crate::fetch_fields::script_source(m, mapping);
+            }
             if let es_data::mapping::LeafKind::RankFeature(rf) = &m.kind {
                 f.positive_score_impact = rf.positive_score_impact;
             }

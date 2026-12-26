@@ -234,6 +234,14 @@ impl<'p> Interp<'p> {
                 let size = self.invoke(v, "size", &[])?.as_i32().unwrap_or(0);
                 (0..size).map(|i| self.invoke(v, "get", &[Value::Int(i)])).collect()
             }
+            // another Iterable of the host (a Field): its elements, as
+            // its iterator gives them
+            Value::Host(h) => match self.bindings.host_call(h.handle(), "[iterator]", &[]) {
+                Some(Ok(Value::List(l))) => Ok(l.borrow().clone()),
+                Some(Ok(other)) => Err(illegal(format!("Cannot iterate over [{}]", other.class_name()))),
+                Some(Err(e)) => Err(e),
+                None => Err(illegal(format!("Cannot iterate over [{}]", v.class_name()))),
+            },
             other => Err(illegal(format!("Cannot iterate over [{}]", other.class_name()))),
         }
     }
@@ -329,7 +337,11 @@ impl<'p> Interp<'p> {
             }
             E::Static { at, class, name, args } => {
                 self.at = Some(*at);
-                let args = self.eval_all(args, locals)?;
+                let mut args = self.eval_all(args, locals)?;
+                // an Iterable argument is read through its iterator
+                if (class.as_str(), name.as_str(), args.len()) == ("java.lang.String", "join", 2) && !args[1].is_null() {
+                    args[1] = Value::list(self.iterate(&args[1])?);
+                }
                 lookup::call_static(class, name, &args)
             }
             E::Virtual { at, recv, name, args, null_safe, on_def } => {

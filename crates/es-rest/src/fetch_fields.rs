@@ -688,6 +688,42 @@ fn metadata_fetcher(field: &str, format: Option<&str>, index: &str) -> Result<Va
     }
 }
 
+/// What a script's field API reads of a field without doc values: the
+/// SourceValueFetcher*IndexFieldData its type's fielddataBuilder gives a
+/// script (FielddataOperation.SCRIPT), the source values parsed as the
+/// type's source value fetcher parses them (its null value for a null,
+/// ignore_above and the normalizer for a keyword, the scaling of a
+/// scaled_float, a value that does not parse left out). Their order is
+/// the reader's: unsorted here.
+#[derive(Debug, Clone)]
+pub(crate) struct ScriptSource(std::sync::Arc<ValueFetcher>);
+
+impl PartialEq for ScriptSource {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl ScriptSource {
+    /// The field's values in a document's source.
+    pub(crate) fn values(&self, source: &Value) -> Result<Vec<Fetched>, EsException> {
+        let hit = HitData { id: "", ignored: &[], version: None, tsid: None, routing_hash: None, runtime: &[], doc_values: &[] };
+        self.0.fetch_values(source, &hit, &mut Vec::new())
+    }
+}
+
+/// The source fallback of a field without doc values whose type reads
+/// its values from the source in scripts (the numbers, scaled_float,
+/// boolean and keyword served here); None for any other.
+pub(crate) fn script_source(fm: &FieldMapping, mapping: &Mapping) -> Option<ScriptSource> {
+    match fm.kind {
+        LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } | LeafKind::ScaledFloat(_) | LeafKind::Boolean { .. } | LeafKind::Keyword { .. } => {
+            value_fetcher(fm, mapping, &fm.full_path, None).ok().map(|f| ScriptSource(std::sync::Arc::new(f)))
+        }
+        _ => None,
+    }
+}
+
 /// MappedFieldType.valueFetcher(context, format) of a mapped field.
 fn value_fetcher(
     fm: &FieldMapping,

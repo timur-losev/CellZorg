@@ -448,7 +448,7 @@ impl Cx<'_> {
                     self.statements.push(v.at);
                     let value = match &v.value {
                         Some(e) => {
-                            let (ir, vt) = self.expr(e, true)?;
+                            let (ir, vt) = self.expr_for(e, &t)?;
                             Some(self.cast(e.at(), ir, &vt, &t, false, false)?)
                         }
                         None => None,
@@ -473,7 +473,8 @@ impl Cx<'_> {
                         None
                     }
                     Some(e) => {
-                        let (ir, ty) = self.expr(e, true)?;
+                        let ret = self.ret.clone();
+                        let (ir, ty) = self.expr_for(e, &ret)?;
                         // decorateWithCast to the return type: nothing but
                         // void casts to void (def neither)
                         if self.ret == Ty::Void && ty != Ty::Void {
@@ -617,6 +618,41 @@ impl Cx<'_> {
     /// "not a statement" when an expression's value is unused
     fn not_a_statement(at: usize, what: String) -> CompileError {
         CompileError::iae(at, format!("not a statement: {what}"))
+    }
+
+    /// The value of an expression given the type it is converted to (the
+    /// TargetType decoration): an int literal, negated or not, takes a
+    /// byte, char or short target's type when its value fits
+    /// (visitNumeric); any other expression is `expr`'s.
+    fn expr_for(&mut self, e: &Expr, target: &Ty) -> R<(E, Ty)> {
+        if let Ty::Prim(p @ (Prim::Byte | Prim::Char | Prim::Short)) = target {
+            let literal = match e {
+                Expr::Numeric { text, radix, .. } => Some((text.clone(), *radix)),
+                Expr::Unary { op: Op::Sub, expr, .. } => match &**expr {
+                    Expr::Numeric { text, radix, .. } => Some((format!("-{text}"), *radix)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            // an int constant: no suffix (a hex literal's digits may end
+            // in a letter)
+            let int = literal.filter(|(text, radix)| match text.chars().last() {
+                Some(c) if *radix == 16 => !matches!(c, 'l' | 'L'),
+                Some(c) => !c.is_ascii_alphabetic(),
+                None => false,
+            });
+            if let Some(v) = int.and_then(|(text, radix)| parse_radix(&text, radix)).filter(|v| i32::try_from(*v).is_ok()) {
+                let narrowed = match p {
+                    Prim::Byte => i8::try_from(v).ok().map(Const::Byte),
+                    Prim::Char => u16::try_from(v).ok().map(Const::Char),
+                    _ => i16::try_from(v).ok().map(Const::Short),
+                };
+                if let Some(c) = narrowed {
+                    return Ok((E::Const(c), Ty::Prim(*p)));
+                }
+            }
+        }
+        self.expr(e, true)
     }
 
     /// The expression's IR and its type; `read`: whether its value is used
@@ -917,7 +953,7 @@ impl Cx<'_> {
         args.iter()
             .zip(params.iter())
             .map(|(a, p)| {
-                let (ir, ty) = self.expr(a, true)?;
+                let (ir, ty) = self.expr_for(a, p)?;
                 if ty == Ty::Void {
                     return Err(CompileError::iae(a.at(), "Argument(s) cannot be of [void] type when calling method"));
                 }
@@ -1165,7 +1201,10 @@ impl Cx<'_> {
             }
             other => return Err(CompileError::iae(other.at(), "invalid assignment: cannot assign a value to this expression")),
         };
-        let (value, vt) = self.expr(rhs, true)?;
+        let (value, vt) = match op {
+            None => self.expr_for(rhs, &store)?,
+            Some(_) => self.expr(rhs, true)?,
+        };
         // the store writes its debug position after the value; a cast of a
         // reference up to the store's type emits no instruction, so its
         // position, at the same bytecode, comes first in the line table
