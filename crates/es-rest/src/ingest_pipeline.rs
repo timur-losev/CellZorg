@@ -76,6 +76,8 @@ pub(crate) enum Kind {
     Set(SetProcessor),
     Fail(FailProcessor),
     Reroute(RerouteProcessor),
+    /// the ingest-common processors of ingest_mutate.rs
+    Common(crate::ingest_mutate::Common),
     /// PipelineProcessor: the name template, ignore_missing_pipeline
     Pipeline(Template, bool),
     /// OnFailureProcessor: one processor with its own ignore_failure and
@@ -89,6 +91,7 @@ impl Processor {
             Kind::Set(_) => "set",
             Kind::Fail(_) => "fail",
             Kind::Reroute(_) => "reroute",
+            Kind::Common(p) => p.processor_type(),
             Kind::Pipeline(..) => "pipeline",
             Kind::OnFailure(_) => "on_failure",
         }
@@ -323,6 +326,7 @@ fn execute_processor(processor: &Processor, doc: &mut IngestDoc, pipeline: &Pipe
         Kind::Set(p) => p.execute(doc).map(|()| true),
         Kind::Fail(p) => Err(p.execute(doc)),
         Kind::Reroute(p) => p.execute(doc).map(|()| true),
+        Kind::Common(p) => p.execute(doc),
         Kind::OnFailure(inner) => execute_compound(inner, doc, pipeline, cx),
         // PipelineProcessor.execute
         Kind::Pipeline(name, ignore_missing) => {

@@ -149,6 +149,7 @@ dependencies = [
  "core-analysis-lucene",
  "core-codec-lucene",
  "cr-break-iterator",
+ "cr-java-regex",
  "es-codec",
  "es-data",
  "es-index",

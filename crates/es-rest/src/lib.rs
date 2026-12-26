@@ -96,6 +96,7 @@ pub mod hot_threads;
 pub mod inner_hits;
 pub mod ingest;
 pub(crate) mod ingest_doc;
+pub(crate) mod ingest_mutate;
 pub(crate) mod ingest_pipeline;
 pub(crate) mod ingest_processors;
 pub(crate) mod mustache;

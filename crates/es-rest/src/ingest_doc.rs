@@ -4,8 +4,8 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/ingest/IngestDocument.java (the
-//     constructor, getFieldValue, hasField, setFieldValue, resolve, cast,
-//     renderTemplate, executePipeline's pipeline set, getPipelineStack,
+//     constructor, getFieldValue, hasField, setFieldValue, removeField,
+//     appendFieldValue, appendValues, getAllFields, resolve, cast, renderTemplate, executePipeline's pipeline set, getPipelineStack,
 //     updateIndexHistory, reroute, terminate, FieldPath, DelegatingMapView, Errors)
 //   server/src/main/java/org/elasticsearch/ingest/IngestDocMetadata.java
 //     (PROPERTIES, metadataMap, versionTypeValidator)
@@ -456,6 +456,12 @@ impl IngestDoc {
 
     /// hasField(path)
     pub(crate) fn has_field(&self, path: &str) -> Result<bool, EsException> {
+        self.has_field_checked(path, false)
+    }
+
+    /// hasField(path, failOutOfRange): an index outside a list fails
+    /// instead of answering false when failOutOfRange is set.
+    pub(crate) fn has_field_checked(&self, path: &str, fail_out_of_range: bool) -> Result<bool, EsException> {
         let fp = FieldPath::of(path)?;
         let (containers, leaf) = fp.elements.split_at(fp.elements.len() - 1);
         let leaf = &leaf[0];
@@ -474,21 +480,39 @@ impl IngestDoc {
                 Some(JVal::Obj(_)) => field(context.unwrap(), element),
                 Some(JVal::Arr(items)) => match java_parse_int(element) {
                     Some(i) if i >= 0 && (i as usize) < items.len() => Some(&items[i as usize]),
+                    Some(i) if fail_out_of_range => return Err(out_of_bounds(path, i, items.len())),
                     _ => return Ok(false),
                 },
                 _ => return Ok(false),
             };
         }
-        Ok(match context.map(|c| &c.val) {
-            Some(JVal::Obj(fields)) => fields.iter().any(|(k, _)| k == leaf),
-            Some(JVal::Arr(items)) => java_parse_int(leaf).is_some_and(|i| i >= 0 && (i as usize) < items.len()),
-            _ => false,
-        })
+        match context.map(|c| &c.val) {
+            Some(JVal::Obj(fields)) => Ok(fields.iter().any(|(k, _)| k == leaf)),
+            Some(JVal::Arr(items)) => match java_parse_int(leaf) {
+                Some(i) if i >= 0 && (i as usize) < items.len() => Ok(true),
+                Some(i) if fail_out_of_range => Err(out_of_bounds(path, i, items.len())),
+                _ => Ok(false),
+            },
+            _ => Ok(false),
+        }
     }
 
     /// setFieldValue(path, value): every missing container on the way is
     /// created as a map.
     pub(crate) fn set_field_value(&mut self, path: &str, value: JNode) -> Result<(), EsException> {
+        self.update_field(path, Leaf::Set(value))
+    }
+
+    /// appendFieldValue(path, value, allowDuplicates, ignoreEmptyValues):
+    /// the value (each element of a list) added to the list at the path,
+    /// a single value there first made a list of one, a missing one
+    /// created only when something is added.
+    pub(crate) fn append_field_value(&mut self, path: &str, value: JNode, allow_duplicates: bool, ignore_empty_values: bool) -> Result<(), EsException> {
+        self.update_field(path, Leaf::Append { value, allow_duplicates, ignore_empty_values })
+    }
+
+    /// The private setFieldValue(path, value, append, ...) both go through.
+    fn update_field(&mut self, path: &str, value: Leaf) -> Result<(), EsException> {
         let fp = FieldPath::of(path)?;
         let (containers, leaf) = fp.elements.split_at(fp.elements.len() - 1);
         let leaf = &leaf[0];
@@ -500,7 +524,13 @@ impl IngestDoc {
             return set_in(&mut self.source, containers, leaf, value, path);
         }
         if containers.is_empty() {
-            return self.meta_put(leaf, value);
+            return match value {
+                Leaf::Set(value) => self.meta_put(leaf, value),
+                append => match append.apply(self.meta(leaf)) {
+                    Some(value) => self.meta_put(leaf, value),
+                    None => Ok(()),
+                },
+            };
         }
         // a metadata key as a container: a missing one becomes a map
         if self.meta(first).is_none() {
@@ -513,6 +543,51 @@ impl IngestDoc {
             )));
         }
         set_in(&mut copy, &containers[1..], leaf, value, path)
+    }
+
+    /// removeField(path, ignoreMissing)
+    pub(crate) fn remove_field(&mut self, path: &str, ignore_missing: bool) -> Result<(), EsException> {
+        let fp = FieldPath::of(path)?;
+        let (containers, leaf) = fp.elements.split_at(fp.elements.len() - 1);
+        let leaf = &leaf[0];
+        if containers.is_empty() {
+            return match fp.root {
+                Root::Ingest => remove_leaf(&mut self.ingest, leaf, path, ignore_missing),
+                Root::Ctx if is_metadata_key(leaf) => {
+                    if self.meta(leaf).is_none() {
+                        return if ignore_missing { Ok(()) } else { Err(not_present(path, leaf)) };
+                    }
+                    // Metadata.remove: FieldProperty.check(REMOVE)
+                    if matches!(leaf.as_str(), "_version" | "_type") {
+                        return Err(illegal(format!("{leaf} cannot be removed")));
+                    }
+                    self.meta.retain(|(k, _)| k != leaf);
+                    Ok(())
+                }
+                Root::Ctx => remove_leaf(&mut self.source, leaf, path, ignore_missing),
+            };
+        }
+        let first = &containers[0];
+        let start = match fp.root {
+            Root::Ingest => match &mut self.ingest.val {
+                JVal::Obj(fields) => fields.iter_mut().find(|(k, _)| k == first).map(|(_, v)| v),
+                _ => None,
+            },
+            Root::Ctx if is_metadata_key(first) => self.meta.iter_mut().find(|(k, _)| k == first).map(|(_, v)| v),
+            Root::Ctx => match &mut self.source.val {
+                JVal::Obj(fields) => fields.iter_mut().find(|(k, _)| k == first).map(|(_, v)| v),
+                _ => None,
+            },
+        };
+        let resolved = match start {
+            None => Err(not_present(path, first)),
+            Some(v) => resolve_mut(v, &containers[1..], path),
+        };
+        match resolved {
+            Ok(context) => remove_leaf(context, leaf, path, ignore_missing),
+            Err(_) if ignore_missing => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     // -------------------------------------------------------- templates
@@ -669,11 +744,14 @@ fn resolve<'a>(mut context: &'a JNode, elements: &[String], path: &str) -> Resul
 }
 
 /// IngestDocument.setFieldValue below a map.
-fn set_in(context: &mut JNode, containers: &[String], leaf: &str, value: JNode, path: &str) -> Result<(), EsException> {
+fn set_in(context: &mut JNode, containers: &[String], leaf: &str, value: Leaf, path: &str) -> Result<(), EsException> {
     let Some((element, rest)) = containers.split_first() else {
         return match &mut context.val {
             JVal::Obj(fields) => {
-                put(fields, leaf, value);
+                let old = fields.iter().find(|(k, _)| k == leaf).map(|(_, v)| v);
+                if let Some(value) = value.apply(old) {
+                    put(fields, leaf, value);
+                }
                 Ok(())
             }
             JVal::Arr(items) => {
@@ -681,7 +759,11 @@ fn set_in(context: &mut JNode, containers: &[String], leaf: &str, value: JNode, 
                 if index < 0 || index as usize >= items.len() {
                     return Err(out_of_bounds(path, index, items.len()));
                 }
-                items[index as usize] = value;
+                // a list element is never missing: appending to one always
+                // has something to append to
+                if let Some(value) = value.apply(Some(&items[index as usize])) {
+                    items[index as usize] = value;
+                }
                 Ok(())
             }
             _ => Err(cannot_set(path, leaf, Some(context))),
@@ -707,6 +789,158 @@ fn set_in(context: &mut JNode, containers: &[String], leaf: &str, value: JNode, 
             set_in(&mut items[index as usize], rest, leaf, value, path)
         }
         _ => Err(cannot_resolve(path, element, Some(context))),
+    }
+}
+
+/// What setFieldValue does at the leaf.
+enum Leaf {
+    Set(JNode),
+    Append { value: JNode, allow_duplicates: bool, ignore_empty_values: bool },
+}
+
+impl Leaf {
+    /// The value to put at the leaf, given what is there (None for a
+    /// missing key); None to leave the leaf alone.
+    fn apply(self, old: Option<&JNode>) -> Option<JNode> {
+        match self {
+            Leaf::Set(value) => Some(value),
+            Leaf::Append { value, allow_duplicates, ignore_empty_values } => match old {
+                None => {
+                    let mut list = Vec::new();
+                    append_values(&mut list, value, allow_duplicates, ignore_empty_values);
+                    (!list.is_empty()).then(|| node(JVal::Arr(list)))
+                }
+                Some(old) => {
+                    let mut list = match &old.val {
+                        JVal::Arr(items) => items.clone(),
+                        _ => vec![old.clone()],
+                    };
+                    append_values(&mut list, value, allow_duplicates, ignore_empty_values).then(|| node(JVal::Arr(list)))
+                }
+            },
+        }
+    }
+}
+
+/// IngestDocument.appendValues: true when anything was added (else the
+/// document is left as it was, a single value not turned into a list).
+fn append_values(list: &mut Vec<JNode>, value: JNode, allow_duplicates: bool, ignore_empty_values: bool) -> bool {
+    let values = match value.val {
+        JVal::Arr(items) => items,
+        val => vec![node(val)],
+    };
+    let mut appended = false;
+    for v in values {
+        if (allow_duplicates || !list.iter().any(|e| java_equals(e, &v))) && (!ignore_empty_values || value_not_empty(&v)) {
+            list.push(v);
+            appended = true;
+        }
+    }
+    appended
+}
+
+/// Object.equals between two values as XContent reads them: a number
+/// equals only a number of its own class (an Integer never equals a
+/// Long), doubles as Double.equals compares them, lists element by
+/// element and maps entry by entry.
+pub(crate) fn java_equals(a: &JNode, b: &JNode) -> bool {
+    match (&a.val, &b.val) {
+        (JVal::Null, JVal::Null) => true,
+        (JVal::Bool(x), JVal::Bool(y)) => x == y,
+        (JVal::Str(x), JVal::Str(y)) => x == y,
+        (JVal::Num { raw: x, is_int: true }, JVal::Num { raw: y, is_int: true }) => {
+            class_name(a) == class_name(b)
+                && match (x.parse::<i64>(), y.parse::<i64>()) {
+                    (Ok(x), Ok(y)) => x == y,
+                    _ => x.trim_start_matches('+') == y.trim_start_matches('+'),
+                }
+        }
+        (JVal::Num { raw: x, is_int: false }, JVal::Num { raw: y, is_int: false }) => {
+            let (x, y) = (x.parse::<f64>().unwrap_or(f64::NAN), y.parse::<f64>().unwrap_or(f64::NAN));
+            // Double.equals: the bits after NaN canonicalisation
+            (x.is_nan() && y.is_nan()) || x.to_bits() == y.to_bits()
+        }
+        (JVal::Arr(x), JVal::Arr(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| java_equals(x, y)),
+        (JVal::Obj(x), JVal::Obj(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| k == k2 && java_equals(v, v2)))
+        }
+        _ => false,
+    }
+}
+
+fn cannot_remove(path: &str, key: &str, value: Option<&JNode>) -> EsException {
+    illegal(match value.filter(|v| !matches!(v.val, JVal::Null)) {
+        None => format!("cannot remove [{key}] from null as part of path [{path}]"),
+        Some(v) => format!("cannot remove [{key}] from object of type [{}] as part of path [{path}]", class_name(v)),
+    })
+}
+
+/// IngestDocument.resolve over mutable values, for removeField.
+fn resolve_mut<'a>(context: &'a mut JNode, elements: &[String], path: &str) -> Result<&'a mut JNode, EsException> {
+    let Some((element, rest)) = elements.split_first() else {
+        return Ok(context);
+    };
+    if !matches!(context.val, JVal::Null | JVal::Obj(_) | JVal::Arr(_)) {
+        return Err(cannot_resolve(path, element, Some(context)));
+    }
+    let next = match &mut context.val {
+        JVal::Null => return Err(cannot_resolve(path, element, None)),
+        JVal::Obj(fields) => match fields.iter_mut().find(|(k, _)| k == element) {
+            Some((_, v)) => v,
+            None => return Err(not_present(path, element)),
+        },
+        JVal::Arr(items) => {
+            let index = java_parse_int(element).ok_or_else(|| not_integer(path, element))?;
+            if index < 0 || index as usize >= items.len() {
+                return Err(out_of_bounds(path, index, items.len()));
+            }
+            &mut items[index as usize]
+        }
+        _ => unreachable!("a scalar is refused above"),
+    };
+    resolve_mut(next, rest, path)
+}
+
+/// removeField's work at the leaf's container.
+fn remove_leaf(context: &mut JNode, leaf: &str, path: &str, ignore_missing: bool) -> Result<(), EsException> {
+    match &mut context.val {
+        JVal::Null if ignore_missing => Ok(()),
+        JVal::Null => Err(cannot_remove(path, leaf, None)),
+        JVal::Obj(fields) => match fields.iter().position(|(k, _)| k == leaf) {
+            Some(i) => {
+                fields.remove(i);
+                Ok(())
+            }
+            None if ignore_missing => Ok(()),
+            None => Err(not_present(path, leaf)),
+        },
+        JVal::Arr(items) => {
+            let index = match java_parse_int(leaf) {
+                Some(i) => i,
+                None if ignore_missing => -1,
+                None => return Err(not_integer(path, leaf)),
+            };
+            if index < 0 || index as usize >= items.len() {
+                if !ignore_missing {
+                    return Err(out_of_bounds(path, index, items.len()));
+                }
+            } else {
+                items.remove(index as usize);
+            }
+            Ok(())
+        }
+        _ if ignore_missing => Ok(()),
+        _ => Err(cannot_remove(path, leaf, Some(context))),
+    }
+}
+
+/// IngestDocument.getAllFields: every path in the map, maps entered.
+pub(crate) fn all_fields(fields: &[(String, JNode)], prefix: &str, out: &mut Vec<String>) {
+    for (k, v) in fields {
+        out.push(format!("{prefix}{k}"));
+        if let JVal::Obj(inner) = &v.val {
+            all_fields(inner, &format!("{prefix}{k}."), out);
+        }
     }
 }
 

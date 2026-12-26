@@ -383,6 +383,8 @@ pub(crate) struct IngestPhase {
     /// per failed item, what its failure store needs: None when the
     /// failure may not be stored (the source did not parse)
     pub stores: Vec<Option<FailedIngest>>,
+    /// per item: a processor dropped the document
+    pub dropped: Vec<bool>,
     pub took_millis: Option<u128>,
 }
 
@@ -522,6 +524,8 @@ fn update_request_metadata(item: &mut WriteItem, doc: &IngestDoc) -> Result<(), 
 /// How the pipelines of one document ended.
 enum ItemOutcome {
     Kept,
+    /// a processor dropped the document (IngestService: onDropped)
+    Dropped,
     /// failed; with what its failure store needs, when it may be stored
     Failed(EsException, Option<FailedIngest>),
 }
@@ -564,8 +568,7 @@ fn run_item(
         match ran {
             Err(e) => return fail(e, original_index),
             Ok(true) => {}
-            // no processor this node runs drops a document
-            Ok(false) => return fail(EsException::internal("an ingest processor dropped the document"), original_index),
+            Ok(false) => return ItemOutcome::Dropped,
         }
         if let Err(e) = update_request_metadata(item, &doc) {
             return fail(e, original_index);
@@ -664,7 +667,8 @@ fn run_pipelines_with(
         plans[i] = Some((default_pipeline, final_pipeline));
     }
     if !any {
-        return Ok(IngestPhase { failures, stores, took_millis: None });
+        let dropped = vec![false; items.len()];
+        return Ok(IngestPhase { failures, stores, dropped, took_millis: None });
     }
     // getPipelineSubstitutions: a HashMap of the substitutions
     let ids: Vec<&str> = substitutions.iter().map(|(id, _)| id.as_str()).collect();
@@ -694,6 +698,7 @@ fn run_pipelines_with(
         Ok(Some(pipeline))
     };
     let cx = ExecContext { lookup: &lookup, metric: &record_metric };
+    let mut dropped = vec![false; items.len()];
     for (i, item) in items.iter_mut().enumerate() {
         let Some((default_pipeline, final_pipeline)) = plans[i].take() else {
             continue;
@@ -730,9 +735,10 @@ fn run_pipelines_with(
                 failures[i] = Some(e);
                 stores[i] = store;
             }
+            ItemOutcome::Dropped => dropped[i] = true,
         }
     }
-    Ok(IngestPhase { failures, stores, took_millis: Some(started.elapsed().as_millis()) })
+    Ok(IngestPhase { failures, stores, dropped, took_millis: Some(started.elapsed().as_millis()) })
 }
 
 /// XContentBuilder.map over the map XContentParser.map() read: every
@@ -827,7 +833,7 @@ impl<'a> ConfigMap<'a> {
         ConfigMap { entries: fields.iter().map(|(k, v)| (k.as_str(), v)).collect() }
     }
 
-    fn contains_key(&self, key: &str) -> bool {
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
         self.entries.iter().any(|(k, _)| *k == key)
     }
 
@@ -1161,7 +1167,26 @@ fn read_processor(processor_type: &str, value: &JNode) -> Result<Processor, EsEx
 
 /// The processor types this node runs (the processor factories it has),
 /// sorted.
-pub(crate) const PROCESSOR_TYPES: [&str; 4] = ["fail", "pipeline", "reroute", "set"];
+pub(crate) const PROCESSOR_TYPES: [&str; 18] = [
+    "append",
+    "bytes",
+    "dissect",
+    "drop",
+    "fail",
+    "gsub",
+    "join",
+    "lowercase",
+    "pipeline",
+    "remove",
+    "rename",
+    "reroute",
+    "set",
+    "sort",
+    "split",
+    "trim",
+    "uppercase",
+    "urldecode",
+];
 
 fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Result<Processor, EsException> {
     let mut config = ConfigMap::new(fields);
@@ -1190,6 +1215,20 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
         "fail" => FailProcessor::create,
         "reroute" => RerouteProcessor::create,
         "pipeline" => crate::ingest_processors::create_pipeline_processor,
+        "lowercase" => |tag, config| crate::ingest_mutate::StringProcessor::create("lowercase", tag, config),
+        "uppercase" => |tag, config| crate::ingest_mutate::StringProcessor::create("uppercase", tag, config),
+        "trim" => |tag, config| crate::ingest_mutate::StringProcessor::create("trim", tag, config),
+        "urldecode" => |tag, config| crate::ingest_mutate::StringProcessor::create("urldecode", tag, config),
+        "bytes" => |tag, config| crate::ingest_mutate::StringProcessor::create("bytes", tag, config),
+        "gsub" => |tag, config| crate::ingest_mutate::StringProcessor::create("gsub", tag, config),
+        "split" => crate::ingest_mutate::create_split,
+        "join" => crate::ingest_mutate::create_join,
+        "sort" => crate::ingest_mutate::create_sort,
+        "append" => crate::ingest_mutate::AppendProcessor::create,
+        "remove" => crate::ingest_mutate::create_remove,
+        "rename" => crate::ingest_mutate::create_rename,
+        "dissect" => crate::ingest_mutate::create_dissect,
+        "drop" => crate::ingest_mutate::create_drop,
         _ if ES_PROCESSOR_TYPES.contains(&processor_type) => {
             return Err(EsException::not_supported(format!("ingest processors are not supported yet: [{processor_type}]")))
         }
@@ -1358,8 +1397,18 @@ pub fn simulate_ingest(node: &Node, req: &RestRequest) -> Result<Response, EsExc
         }
     }
     let mut docs = Vec::with_capacity(items.len());
-    for (item, failure) in items.iter().zip(phase.failures) {
+    for ((item, failure), dropped) in items.iter().zip(phase.failures).zip(phase.dropped) {
         let id = item.id.as_deref().map(crate::json::string);
+        if dropped {
+            // the noop UpdateResponse of BulkRequestModifier.markItemAsDropped
+            docs.push(format!(
+                r#"{{"doc":{{"_index":{},"_id":{},"_version":{},"result":"noop","_shards":{{"total":0,"successful":0,"failed":0}},"_seq_no":-2,"_primary_term":0}}}}"#,
+                crate::json::string(&item.index),
+                crate::json::string(item.id.as_deref().unwrap_or("auto-generated")),
+                item.request_version()
+            ));
+            continue;
+        }
         if let Some(e) = failure {
             docs.push(format!(
                 r#"{{"doc":{{"_id":{},"_index":{},"error":{{{}}}}}}}"#,

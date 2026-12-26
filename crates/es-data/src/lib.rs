@@ -9,6 +9,7 @@
 pub mod analysis;
 pub mod date;
 pub mod date_formatters;
+pub mod dissect;
 pub mod document;
 pub mod field_array;
 pub mod geo;

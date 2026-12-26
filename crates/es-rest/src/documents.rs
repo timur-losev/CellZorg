@@ -224,6 +224,19 @@ impl WriteItem {
         self.require_data_stream && !self.delete && self.update.is_none()
     }
 
+    /// DocWriteRequest.version: an update request's is always MATCH_ANY,
+    /// a create request's MATCH_ANY reads as MATCH_DELETED
+    /// (IndexRequest.resolveVersionDefaults).
+    pub(crate) fn request_version(&self) -> i64 {
+        if self.update.is_some() {
+            MATCH_ANY
+        } else if self.create && !self.delete && self.version == MATCH_ANY {
+            MATCH_DELETED
+        } else {
+            self.version
+        }
+    }
+
     fn op_name(&self) -> &'static str {
         if self.update.is_some() {
             "update"
@@ -333,11 +346,25 @@ pub struct ItemOutcome {
     /// the document went to a failure store (IndexDocFailureStoreStatus
     /// .USED on the IndexResponse)
     failure_store_used: bool,
+    /// an ingest processor dropped the document
+    /// (BulkRequestModifier.markItemAsDropped: a noop UpdateResponse on no
+    /// shard, without a sequence number)
+    dropped: bool,
 }
 
 impl ItemOutcome {
     /// DocWriteResponse.innerToXContent
     pub(crate) fn response_fields(&self, r: &WriteResult, total: u32) -> String {
+        if self.dropped {
+            return format!(
+                r#""_index":{},"_id":{},"_version":{},"result":"noop","_shards":{{"total":0,"successful":0,"failed":0}},"_seq_no":{},"_primary_term":{}"#,
+                string(&self.index),
+                string(self.id.as_deref().unwrap_or("")),
+                r.version,
+                r.seq_no,
+                r.primary_term
+            );
+        }
         format!(
             r#""_index":{},"_id":{},"_version":{},"result":"{}",{}"_shards":{{"total":{total},"successful":1,"failed":0}},"_seq_no":{},"_primary_term":{}"#,
             string(&self.index),
@@ -798,7 +825,34 @@ pub fn execute_writes_with_ingest(
     let now = crate::resolver::now_millis();
     let mut ingest_failures = ingest.failures;
     redirect_ingest_failures(node, &mut items, &mut ingest_failures, &ingest.stores, now);
-    let outcomes = write_items(node, items, ingest_failures, now, refresh, wait)?;
+    // the dropped items take no further part either
+    let mut dropped: Vec<(usize, ItemOutcome)> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if ingest.dropped[i] {
+            ingest_failures[i] = Some(EsException::internal("dropped by an ingest processor"));
+            let id = item.id.clone().unwrap_or_else(|| "auto-generated".to_string());
+            let result = WriteResult { id: id.clone(), version: item.request_version(), seq_no: -2, primary_term: 0, result: DocResult::Noop };
+            dropped.push((
+                i,
+                ItemOutcome {
+                    op: item.op_name(),
+                    index: item.index.clone(),
+                    id: Some(id),
+                    routing: item.routing.clone(),
+                    result: Ok((result, 0)),
+                    forced_refresh: false,
+                    get: None,
+                    executed_pipelines: None,
+                    failure_store_used: false,
+                    dropped: true,
+                },
+            ));
+        }
+    }
+    let mut outcomes = write_items(node, items, ingest_failures, now, refresh, wait)?;
+    for (i, outcome) in dropped {
+        outcomes[i] = outcome;
+    }
     Ok((outcomes, ingest.took_millis))
 }
 
@@ -920,6 +974,7 @@ fn write_items(
             get: None,
             executed_pipelines: None,
             failure_store_used: false,
+            dropped: false,
         };
         // BulkRequestModifier.markItemAsFailed: failed in the ingest phase
         if let Some(e) = ingest_failures[i].take() {
@@ -1129,7 +1184,8 @@ fn write_items(
                             forced_refresh: false,
                             get: None,
                             executed_pipelines: None,
-            failure_store_used: false,
+                            failure_store_used: false,
+                            dropped: false,
                         });
                         continue;
                     }
@@ -1267,7 +1323,8 @@ fn write_items(
                     forced_refresh: false,
                     get: None,
                     executed_pipelines: None,
-            failure_store_used: false,
+                    failure_store_used: false,
+                    dropped: false,
                 });
             }
             continue;
@@ -1378,6 +1435,7 @@ fn write_items(
                 get,
                 executed_pipelines,
                 failure_store_used,
+                dropped: false,
             });
         }
     }
