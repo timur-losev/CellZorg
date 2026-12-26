@@ -16,7 +16,9 @@
 pub mod ast;
 mod augmentation;
 pub mod compile;
+pub mod dense_vector;
 pub mod error;
+pub mod exceptions;
 pub mod interp;
 pub mod lexer;
 pub mod lookup;
@@ -260,6 +262,33 @@ mod tests {
             }
             Ok(v) => panic!("{source}: {v:?}"),
         }
+    }
+
+    #[test]
+    fn primitive_arrays_are_made_by_size_or_values() {
+        assert_eq!(double("float[] q = new float[3]; q[1] = 2; q[2] = 1.5f; q[0] + q[1] + q[2] + q.length"), 6.5);
+        assert_eq!(double("byte[] b = new byte[] {1, -2, 3}; b[1] * b.length"), -6.0);
+        assert_eq!(double("def a = new long[] {4L, 5L}; a[-1]"), 5.0);
+        assert_eq!(runtime_error("int n = -1; float[] q = new float[n]; q.length", vec![]).1, "negative_array_size_exception");
+        assert_eq!(compile_error("byte[] b = new byte[] {300}; b[0]").2, "Cannot cast from [int] to [byte].");
+        assert_eq!(compile_error("new float[2]; 1").2, "not a statement: result not used from new array");
+    }
+
+    #[test]
+    fn a_catch_takes_the_exceptions_of_its_class() {
+        assert_eq!(double("int z = 0; try { return 1 / z } catch (ArithmeticException e) { return e.getMessage().length() }"), 9.0);
+        assert_eq!(double("int z = 0; try { return 1 / z } catch (NullPointerException e) { return 1 } catch (RuntimeException e) { return 2 }"), 2.0);
+        assert_eq!(double("try { Integer.parseInt('x') } catch (IllegalArgumentException e) { return 3 } return 4"), 3.0);
+        assert_eq!(double("int r = 0; try { r = 1 } catch (Exception e) { r = 2 } r"), 1.0);
+        assert_eq!(double("try { throw new IllegalStateException('s') } catch (Exception e) { return e.toString().length() }"), 34.0);
+        let (_, kind, reason) = runtime_error("int z = 0; try { return 1 / z } catch (NullPointerException e) { return 1 }", vec![]);
+        assert_eq!((kind.as_str(), reason.as_str()), ("arithmetic_exception", "/ by zero"));
+        let (_, kind, reason) = runtime_error("throw new UnsupportedOperationException('no')", vec![]);
+        assert_eq!((kind.as_str(), reason.as_str()), ("unsupported_operation_exception", "no"));
+        assert_eq!(compile_error("try { return 1 } catch (String e) { return 2 }").2, "cannot cast from [java.lang.String] to [java.lang.Exception]");
+        assert_eq!(compile_error("try { return 1 } catch (Exception String) { return 2 }").2, "invalid catch declaration: type [String] cannot be a name");
+        assert_eq!(compile_error("try { return 1 } catch (Foo e) { return 2 }").2, "invalid catch declaration: cannot resolve type [Foo]");
+        assert_eq!(compile_error("try { } catch (Exception e) { return 2 } return 3").2, "extraneous try statement");
     }
 
     #[test]

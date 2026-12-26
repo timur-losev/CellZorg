@@ -135,6 +135,10 @@ pub enum E {
     Conditional { at: usize, cond: Box<E>, then: Box<E>, otherwise: Box<E> },
     Elvis { at: usize, left: Box<E>, right: Box<E> },
     ListInit { at: usize, values: Vec<E> },
+    /// a one-dimensional array of a primitive: its length (an int), or
+    /// its values (each of the component type)
+    NewArray { at: usize, component: Prim, len: Box<E> },
+    ArrayInit { at: usize, component: Prim, values: Vec<E> },
     MapInit { at: usize, keys: Vec<E>, values: Vec<E> },
     NewObj { at: usize, class: String, args: Vec<E> },
     Static { at: usize, class: String, name: String, args: Vec<E> },
@@ -178,6 +182,11 @@ pub enum S {
     /// for each over an Iterable (def: a list or a map's keys)
     Each { at: usize, slot: usize, ty: Ty, iterable: E, body: Vec<S> },
     Return { at: usize, value: Option<E> },
+    /// a try block and its catches: each its exception class, the slot
+    /// of its variable and its block
+    Try { at: usize, body: Vec<S>, catches: Vec<(String, usize, Vec<S>)> },
+    /// throw: an Exception
+    Throw { at: usize, value: E },
     Break,
     Continue,
 }
@@ -397,7 +406,15 @@ impl Cx<'_> {
     /// knows
     fn resolve_type(&self, t: &TypeName) -> R<Ty> {
         if t.dims > 0 {
-            return Err(CompileError::unsupported(t.at, "an array type"));
+            // a one-dimensional array of a primitive (Value::PrimArray);
+            // the others are not served yet
+            if let (1, Some(p)) = (t.dims, Prim::from_name(&t.name)) {
+                return Ok(Ty::Class(format!("{}[]", p.name())));
+            }
+            if matches!(self.type_by_name(&t.name), Some(Ty::Def | Ty::Prim(_) | Ty::Class(_))) {
+                return Err(CompileError::unsupported(t.at, "an array type"));
+            }
+            return Err(CompileError::iae(t.at, format!("cannot resolve type [{}]", t.canonical())));
         }
         self.type_by_name(&t.name).ok_or_else(|| CompileError::iae(t.at, format!("cannot resolve type [{}]", t.canonical())))
     }
@@ -458,6 +475,34 @@ impl Cx<'_> {
         Ok((out, flow))
     }
 
+    /// visitCatch: the variable of an Exception class, and its block (an
+    /// empty one escapes nowhere)
+    fn catch(&mut self, trap: &ast::Trap, last: bool, last_loop: bool) -> R<(String, usize, Vec<S>, Flow)> {
+        let at = trap.at;
+        if lookup::resolve_class(&trap.name).is_some() || Prim::from_name(&trap.name).is_some() || trap.name == "def" {
+            return Err(CompileError::iae(at, format!("invalid catch declaration: type [{}] cannot be a name", trap.name)));
+        }
+        let ty = match trap.ty.dims {
+            0 => self.type_by_name(&trap.ty.name),
+            _ => None,
+        };
+        let Some(ty) = ty else {
+            return Err(CompileError::iae(at, format!("invalid catch declaration: cannot resolve type [{}]", trap.ty.canonical())));
+        };
+        let slot = self.define(at, &trap.name, ty.clone(), false)?;
+        let class = match &ty {
+            Ty::Class(c) if types::supertypes(c).contains(&crate::exceptions::EXCEPTION) => c.clone(),
+            other => {
+                return Err(cce(at, format!("cannot cast from [{}] to [{}]", other.canonical(), crate::exceptions::EXCEPTION)));
+            }
+        };
+        if trap.block.statements.is_empty() {
+            return Ok((class, slot, Vec::new(), Flow::default()));
+        }
+        let (body, flow) = self.sub_block(&trap.block, last, last_loop)?;
+        Ok((class, slot, body, flow))
+    }
+
     fn sub_block(&mut self, b: &ast::Block, last_source: bool, last_loop: bool) -> R<(Vec<S>, Flow)> {
         self.block(b.at, &b.statements, last_source, last_loop)
     }
@@ -503,8 +548,10 @@ impl Cx<'_> {
                 }
             }
             Stmt::Decl { ty, vars, .. } => {
-                let t = self.resolve_type(ty).map_err(|e| {
-                    CompileError::iae(e.offset, format!("invalid declaration: cannot resolve type [{}]", ty.canonical()))
+                // (a type this node does not serve yet is refused as such)
+                let t = self.resolve_type(ty).map_err(|e| match e.cause.kind.as_str() {
+                    "unsupported_operation_exception" => e,
+                    _ => CompileError::iae(e.offset, format!("invalid declaration: cannot resolve type [{}]", ty.canonical())),
                 })?;
                 if t == Ty::Void {
                     return Err(CompileError::iae(ty.at, "invalid declaration: type [void] cannot be a variable"));
@@ -655,8 +702,38 @@ impl Cx<'_> {
                     (S::Continue, Flow { all: true, any_continue: true, ..Flow::default() })
                 }
             }
-            Stmt::Try { at, .. } => return Err(CompileError::unsupported(*at, "a try statement")),
-            Stmt::Throw { at, .. } => return Err(CompileError::unsupported(*at, "a throw statement")),
+            // visitTry and visitCatch: each block in a scope of its own;
+            // the try escapes where its block and every catch do
+            Stmt::Try { at, block, traps } => {
+                if block.statements.is_empty() {
+                    return Err(CompileError::iae(*at, "extraneous try statement"));
+                }
+                self.push_scope();
+                let (body, mut flow) = self.sub_block(block, last, last_loop)?;
+                self.pop_scope();
+                let mut catches = Vec::with_capacity(traps.len());
+                for trap in traps {
+                    self.push_scope();
+                    let caught = self.catch(trap, last, last_loop);
+                    self.pop_scope();
+                    let (class, slot, body, f) = caught?;
+                    flow.method &= f.method;
+                    flow.loop_escape &= f.loop_escape;
+                    flow.all &= f.all;
+                    flow.any_continue |= f.any_continue;
+                    flow.any_break |= f.any_break;
+                    catches.push((class, slot, body));
+                }
+                (S::Try { at: *at, body, catches }, flow)
+            }
+            // visitThrow: the value cast to Exception; the statement
+            // escapes everything
+            Stmt::Throw { at, value } => {
+                let target = Ty::class(crate::exceptions::EXCEPTION);
+                let (e, t) = self.expr_for(value, &target)?;
+                let e = self.cast(value.at(), e, &t, &target, false, false)?;
+                (S::Throw { at: *at, value: e }, Flow::returns())
+            }
         })
     }
 
@@ -883,7 +960,31 @@ impl Cx<'_> {
             }
             Expr::Assign { lhs, rhs, post, op, .. } => self.assign(at, lhs, rhs, *post, *op, read),
             Expr::Regex { .. } => Err(CompileError::unsupported(at, "a regex")),
-            Expr::NewArray { .. } => Err(CompileError::unsupported(at, "an array")),
+            // visitNewArray: an initializer's values cast to the component
+            // type, a size to int
+            Expr::NewArray { ty, values, initialize, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, "result not used from new array".into()));
+                }
+                let Some(component) = types::array_component(ty) else {
+                    return Err(CompileError::unsupported(at, "an array"));
+                };
+                if *initialize {
+                    let target = Ty::Prim(component);
+                    let mut items = Vec::with_capacity(values.len());
+                    for v in values {
+                        let (e, t) = self.expr_for(v, &target)?;
+                        items.push(self.cast(v.at(), e, &t, &target, false, true)?);
+                    }
+                    return Ok((E::ArrayInit { at, component, values: items }, Ty::Class(ty.clone())));
+                }
+                let [size] = values.as_slice() else {
+                    return Err(CompileError::unsupported(at, "an array"));
+                };
+                let (e, t) = self.expr(size, true)?;
+                let len = self.cast(size.at(), e, &t, &Ty::Prim(Prim::Int), false, true)?;
+                Ok((E::NewArray { at, component, len: Box::new(len) }, Ty::Class(ty.clone())))
+            }
             Expr::Lambda { params, body, .. } => {
                 // visitLambda: only as an argument (a def call's has no
                 // target type), never as a statement or a store

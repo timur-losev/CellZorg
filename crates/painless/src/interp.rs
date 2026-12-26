@@ -212,6 +212,30 @@ impl<'p> Interp<'p> {
                 locals[*slot] = v;
                 Ok(Flow::Normal)
             }
+            // a catch takes the error its class covers (crate::exceptions):
+            // the first that does, its variable the exception
+            S::Try { body, catches, .. } => match self.block(body, locals) {
+                Err(c) => {
+                    for (class, slot, catch) in catches {
+                        if let Some(e) = crate::exceptions::caught(&c, class) {
+                            locals[*slot] = e;
+                            return self.block(catch, locals);
+                        }
+                    }
+                    Err(c)
+                }
+                flow => flow,
+            },
+            S::Throw { at, value } => {
+                let thrown = self.eval(value, locals)?;
+                self.at = Some(*at);
+                Err(match &thrown {
+                    Value::Obj(crate::time::Obj::Exception(t)) => crate::exceptions::thrown_cause(t),
+                    // the JVM's athrow of a null (its helpful message names
+                    // the null as Painless's bytecode has it)
+                    _ => Cause::new("null_pointer_exception", "Cannot throw exception because \"null\" is null"),
+                })
+            }
             S::If { cond, then, otherwise, .. } => {
                 if self.truthy(cond, locals)? {
                     self.block(then, locals)
@@ -376,6 +400,20 @@ impl<'p> Interp<'p> {
             E::ListInit { at, values } => {
                 self.at = Some(*at);
                 Ok(Value::list(self.eval_all(values, locals)?))
+            }
+            E::NewArray { at, component, len } => {
+                let len = self.eval(len, locals)?.as_i32().unwrap_or(0);
+                self.at = Some(*at);
+                if len < 0 {
+                    return Err(Cause::new("negative_array_size_exception", len.to_string()));
+                }
+                let items = vec![default_value(&Ty::Prim(*component)); len as usize];
+                Ok(Value::PrimArray(*component, std::rc::Rc::new(std::cell::RefCell::new(items))))
+            }
+            E::ArrayInit { at, component, values } => {
+                let items = self.eval_all(values, locals)?;
+                self.at = Some(*at);
+                Ok(Value::PrimArray(*component, std::rc::Rc::new(std::cell::RefCell::new(items))))
             }
             E::MapInit { at, keys, values } => {
                 self.at = Some(*at);

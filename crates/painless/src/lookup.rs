@@ -58,6 +58,7 @@ fn ty(name: &str) -> Ty {
         "ToDoubleFunction" => Ty::class(TO_DOUBLE_FUNCTION),
         "ObjIntConsumer" => Ty::class(OBJ_INT_CONSUMER),
         "Comparator" => Ty::class(COMPARATOR),
+        "float[]" => Ty::class("float[]"),
         p => Ty::Prim(Prim::from_name(p).expect("a known type name")),
     }
 }
@@ -147,11 +148,13 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
         "ToDoubleFunction" | "java.util.function.ToDoubleFunction" => TO_DOUBLE_FUNCTION,
         "ObjIntConsumer" | "java.util.function.ObjIntConsumer" => OBJ_INT_CONSUMER,
         "Comparator" | "java.util.Comparator" => COMPARATOR,
+        "DenseVector" | "org.elasticsearch.script.field.vectors.DenseVector" => DENSE_VECTOR,
         other => {
             return crate::time::resolve_class(other)
                 .or_else(|| crate::string_builder::resolve_class(other))
                 .or_else(|| crate::net::resolve_class(other))
                 .or_else(|| crate::geo::resolve_class(other))
+                .or_else(|| crate::exceptions::resolve_class(other))
         }
     })
 }
@@ -206,6 +209,7 @@ pub fn nondeterministic(class: &str, name: &str, arity: usize) -> bool {
 
 pub fn static_field(class: &str, name: &str) -> Option<(Ty, Value)> {
     Some(match (class, name) {
+        (DENSE_VECTOR, "EMPTY") => (Ty::class(DENSE_VECTOR), crate::dense_vector::empty()),
         ("java.lang.Math", "PI") => (ty("double"), Value::Double(std::f64::consts::PI)),
         ("java.lang.Math", "E") => (ty("double"), Value::Double(std::f64::consts::E)),
         ("java.lang.Integer", "MAX_VALUE") => (ty("int"), Value::Int(i32::MAX)),
@@ -250,9 +254,13 @@ pub fn dynamic_method(class: &str, name: &str, arity: usize) -> bool {
     class == FIELD
         && matches!(
             (name, arity),
-            ("get", 1 | 2) | ("asDouble" | "asString", 1 | 2) | ("asDoubles" | "asStrings", 0)
+            ("get", 0..=2) | ("asDouble" | "asString", 1 | 2) | ("asDoubles" | "asStrings", 0)
         )
 }
+
+/// The field API's dense vector (org.elasticsearch.script.fields.txt): a
+/// document's vector, or DenseVector.EMPTY
+pub const DENSE_VECTOR: &str = "org.elasticsearch.script.field.vectors.DenseVector";
 
 /// The score context's ScriptTermStats and StatsSummary
 /// (org.elasticsearch.script.score.txt)
@@ -262,7 +270,7 @@ pub const STATS_SUMMARY: &str = "org.elasticsearch.script.StatsSummary";
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX)
+    matches!(class, FIELD | DENSE_VECTOR | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX)
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -270,6 +278,7 @@ fn class_extras(class: &str) -> impl Iterator<Item = &'static str> {
     let extras: &'static [&'static str] = match class {
         "java.lang.CharSequence" => &["java.lang.CharSequence"],
         FIELD => &[FIELD],
+        DENSE_VECTOR => &[DENSE_VECTOR],
         SCRIPT_TERM_STATS => &[SCRIPT_TERM_STATS],
         STATS_SUMMARY => &[STATS_SUMMARY],
         _ => &[],
@@ -317,6 +326,11 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (STATS_SUMMARY, "getMin" | "getMax" | "getAverage" | "getSum", 0) => sig(&[], "double"),
         (STATS_SUMMARY, "getCount", 0) => sig(&[], "long"),
         (FIELD, "isEmpty", 0) => sig(&[], "boolean"),
+        (DENSE_VECTOR, "getMagnitude", 0) => sig(&[], "float"),
+        (DENSE_VECTOR, "dotProduct" | "l1Norm" | "l2Norm" | "cosineSimilarity", 1) => sig(&["Object"], "double"),
+        (DENSE_VECTOR, "getVector", 0) => sig(&[], "float[]"),
+        (DENSE_VECTOR, "isEmpty", 0) => sig(&[], "boolean"),
+        (DENSE_VECTOR, "getDims" | "size", 0) => sig(&[], "int"),
         (FIELD, "size", 0) => sig(&[], "int"),
         ("java.lang.CharSequence", "length", 0) => sig(&[], "int"),
         ("java.lang.CharSequence", "charAt", 1) => sig(&["int"], "char"),
@@ -395,6 +409,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
                 .or_else(|| crate::string_builder::declared(class, name, arity))
                 .or_else(|| crate::net::declared(class, name, arity))
                 .or_else(|| crate::geo::declared(class, name, arity))
+                .or_else(|| crate::exceptions::declared(class, name, arity))
         }
     })
 }
@@ -406,7 +421,8 @@ pub fn constructor(class: &str, arity: usize) -> Option<Sig> {
         (types::HASH_MAP | types::LINKED_HASH_MAP, 1) => Some(sig(&["Map"], "void")),
         _ => crate::string_builder::constructor(class, arity)
             .or_else(|| crate::net::constructor(class, arity))
-            .or_else(|| crate::geo::constructor(class, arity)),
+            .or_else(|| crate::geo::constructor(class, arity))
+            .or_else(|| crate::exceptions::constructor(class, arity)),
     }
 }
 
@@ -421,6 +437,9 @@ pub fn construct(class: &str, args: &[Value]) -> Result<Value, Cause> {
     }
     if class == crate::net::IP_ADDRESS {
         return crate::net::construct(args);
+    }
+    if let Some(thrown) = crate::exceptions::construct(class, args) {
+        return Ok(thrown);
     }
     let hashed = class == types::HASH_MAP;
     Ok(match args {

@@ -4704,7 +4704,7 @@ pub(crate) fn java_time_value(o: &painless::time::Obj) -> Result<String, EsExcep
             "writing a [{}] here is not supported yet",
             painless::time::class_name(o)
         ))),
-        Obj::StringBuilder(_) => Err(EsException::illegal_argument(format!(
+        Obj::StringBuilder(_) | Obj::Exception(_) => Err(EsException::illegal_argument(format!(
             "cannot write xcontent for unknown value of type class {}",
             painless::time::class_name(o)
         ))),

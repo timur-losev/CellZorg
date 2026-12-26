@@ -625,6 +625,7 @@ impl ScoreScript {
             doc: std::cell::Cell::new(0),
             columns: RefCell::new(Vec::new()),
             vectors: RefCell::new(Vec::new()),
+            script_vectors: RefCell::new(Vec::new()),
             empties: RefCell::new(Vec::new()),
             failures: RefCell::new(Vec::new()),
             emitted: RefCell::new(Vec::new()),
@@ -1037,6 +1038,9 @@ fn def_argument(v: &PValue, param: &Ty) -> Result<PValue, Cause> {
         (Ty::Class(t), PValue::Null) if t == painless::net::IP_ADDRESS => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::net::IP_ADDRESS && v.instance_of(painless::net::IP_ADDRESS) => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::net::IP_ADDRESS => Err(class_cast(painless::net::IP_ADDRESS)),
+        (Ty::Class(t), PValue::Null) if t == painless::lookup::DENSE_VECTOR => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::lookup::DENSE_VECTOR && v.instance_of(painless::lookup::DENSE_VECTOR) => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::lookup::DENSE_VECTOR => Err(class_cast(painless::lookup::DENSE_VECTOR)),
         (Ty::Class(t), PValue::Null) if t == painless::geo::GEO_POINT => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::geo::GEO_POINT && v.instance_of(painless::geo::GEO_POINT) => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::geo::GEO_POINT => Err(class_cast(painless::geo::GEO_POINT)),
@@ -1121,6 +1125,32 @@ fn is_field_handle(handle: u64) -> bool {
     !is_map_handle(handle) && !is_term_stats_handle(handle) && handle & (FIELD_FLAG | EMPTY_FLAG) != 0
 }
 
+/// A dense_vector field's doc[name] (DenseVectorScriptDocValues) and
+/// field(name) (its DenseVectorDocValuesField): the flag over the field's
+/// index among the vector columns; a document's DenseVector: the flag,
+/// the column's index from bit 48 and the document below (DenseVector.EMPTY
+/// is Painless's own)
+const VECTOR_DOC_FLAG: u64 = 1 << 42;
+const VECTOR_FIELD_FLAG: u64 = 1 << 43;
+const VECTOR_FLAG: u64 = 1 << 44;
+
+fn is_vector_handle(handle: u64) -> bool {
+    !is_map_handle(handle)
+        && !is_term_stats_handle(handle)
+        && handle & (VECTOR_DOC_FLAG | VECTOR_FIELD_FLAG | VECTOR_FLAG) != 0
+}
+
+/// A dense_vector field scripts read: its vectors by document as the
+/// field keeps them, and under cosine the magnitudes that denormalize an
+/// indexed float field's (1 where a document has none)
+struct VectorColumn {
+    field: String,
+    kind: crate::script_vectors::Kind,
+    dims: usize,
+    raw: Rc<Vec<Option<Vec<u8>>>>,
+    cosine: Option<Vec<f32>>,
+}
+
 /// The field API's class of a field type, and the primitives its get
 /// takes a default as and returns (None: a keyword's String)
 fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> {
@@ -1160,6 +1190,9 @@ impl HostObject for Handle {
     }
 
     fn is_list(&self) -> bool {
+        if is_vector_handle(self.handle) {
+            return self.handle & VECTOR_DOC_FLAG != 0;
+        }
         !is_map_handle(self.handle) && !is_field_handle(self.handle)
     }
 
@@ -1170,8 +1203,13 @@ impl HostObject for Handle {
     fn supertypes(&self) -> Vec<String> {
         let list = ["org.elasticsearch.index.fielddata.ScriptDocValues", "java.util.AbstractList", "java.util.List", "java.util.Collection", "java.lang.Iterable"];
         let field = ["org.elasticsearch.script.field.Field", "java.lang.Iterable"];
+        let vector_field = [crate::script_vectors::FIELD_CLASS, "org.elasticsearch.script.field.Field", "java.lang.Iterable"];
         let names: &[&str] = if is_map_handle(self.handle) {
             &["java.util.Map"]
+        } else if is_vector_handle(self.handle) && self.handle & VECTOR_FIELD_FLAG != 0 {
+            &vector_field
+        } else if is_vector_handle(self.handle) && self.handle & VECTOR_DOC_FLAG == 0 {
+            &[painless::lookup::DENSE_VECTOR]
         } else if is_field_handle(self.handle) {
             &field
         } else {
@@ -1182,6 +1220,13 @@ impl HostObject for Handle {
 
     fn handle(&self) -> u64 {
         self.handle
+    }
+
+    fn to_java_string(&self) -> String {
+        if is_vector_handle(self.handle) && self.handle & VECTOR_FLAG != 0 {
+            return crate::script_vectors::identity_string(self.class, self.handle);
+        }
+        self.class_name()
     }
 }
 
@@ -1294,6 +1339,8 @@ struct Leaf<'a> {
     columns: RefCell<Vec<(String, Rc<Values>)>>,
     /// the dense_vector fields' vectors by document, read so far
     vectors: RefCell<Vec<(String, Rc<Vec<Option<Vec<u8>>>>)>>,
+    /// the dense_vector fields doc[] or field() read, in the order asked
+    script_vectors: RefCell<Vec<Rc<VectorColumn>>>,
     /// the names field(name) asked for that the mapping lacks
     empties: RefCell<Vec<String>>,
     /// a runtime field column's failures by document (its script's, or
@@ -1566,6 +1613,11 @@ impl Leaf<'_> {
     }
 
     fn doc_values(&self, field: &str, via_field: bool) -> Result<PValue, Cause> {
+        if let Some(dv) = self.field_doc(field).and_then(|f| f.vector.clone()) {
+            let column = self.vector_column(field, &dv)?;
+            let class = crate::script_vectors::DOC_VALUES_CLASS;
+            return Ok(PValue::Host(Rc::new(Handle { handle: VECTOR_DOC_FLAG | column as u64, class })));
+        }
         // MappedFieldType.failIfNoDocValues (FielddataOperation.SEARCH)
         if let Some(f) = self.field_doc(field).filter(|f| !f.doc_values && DOC_VALUES_REQUIRED.contains(&f.type_name)) {
             return Err(no_doc_values(field, &f, false));
@@ -1636,6 +1688,11 @@ impl Leaf<'_> {
             empties.push(field.to_string());
             return Ok(PValue::Host(Rc::new(Handle { handle: EMPTY_FLAG | (empties.len() as u64 - 1), class: EMPTY_CLASS })));
         };
+        if let Some(dv) = &f.vector {
+            let column = self.vector_column(field, dv)?;
+            let class = self.script_vectors.borrow()[column].kind.field_class();
+            return Ok(PValue::Host(Rc::new(Handle { handle: VECTOR_FIELD_FLAG | column as u64, class })));
+        }
         let Some((class, _)) = field_class(f.type_name) else {
             return Err(not_supported(format!("the field API (field) on a field of type [{}]", f.type_name)));
         };
@@ -2365,6 +2422,9 @@ impl painless::Bindings for Leaf<'_> {
         if handle == DOC_HANDLE {
             return self.doc_call(name, args);
         }
+        if is_vector_handle(handle) {
+            return self.vector_call(handle, name, args);
+        }
         if is_field_handle(handle) {
             return self.field_call(handle, name, args);
         }
@@ -2671,6 +2731,26 @@ impl Leaf<'_> {
     /// The field's vector of the current document (its vector values, or
     /// its binary doc values when not indexed), read per leaf.
     fn doc_vector(&self, field: &str, dv: &DenseVectorInfo) -> Result<Option<DocVector>, Cause> {
+        let column = self.raw_vectors(field, dv)?;
+        let doc = self.doc.get() as usize;
+        let Some(Some(bytes)) = column.get(doc) else { return Ok(None) };
+        let dims = dv.dims.unwrap_or(0) as usize;
+        Ok(Some(match dv.element {
+            ElementType::Byte | ElementType::Bit => DocVector::Bytes(bytes[..dims.min(bytes.len())].iter().map(|&b| b as i8).collect()),
+            // an unindexed bfloat16 field keeps two bytes a value
+            ElementType::Bfloat16 if !dv.indexed => DocVector::Floats(
+                bytes[..(dims * 2).min(bytes.len())]
+                    .chunks_exact(2)
+                    .map(|c| f32::from_bits((u16::from_le_bytes([c[0], c[1]]) as u32) << 16))
+                    .collect(),
+            ),
+            _ => DocVector::Floats(bytes[..(dims * 4).min(bytes.len())].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()),
+        }))
+    }
+
+    /// The field's vectors by document (its vector values, or its binary
+    /// doc values when not indexed), read once a leaf
+    fn raw_vectors(&self, field: &str, dv: &DenseVectorInfo) -> Result<Rc<Vec<Option<Vec<u8>>>>, Cause> {
         let cached = self.vectors.borrow().iter().find(|(f, _)| f == field).map(|(_, v)| v.clone());
         let column = match cached {
             Some(c) => c,
@@ -2690,20 +2770,92 @@ impl Leaf<'_> {
                 column
             }
         };
+        Ok(column)
+    }
+
+    /// The index of a dense_vector field among those doc[] and field()
+    /// read (its vectors read on first use); a bit vector field is not
+    /// served to scripts yet
+    fn vector_column(&self, field: &str, dv: &DenseVectorInfo) -> Result<usize, Cause> {
+        if let Some(i) = self.script_vectors.borrow().iter().position(|c| c.field == field) {
+            return Ok(i);
+        }
+        let Some(kind) = crate::script_vectors::Kind::of(dv.element, dv.indexed) else {
+            return Err(not_supported(format!("reading the bit vectors of dense_vector field [{field}] in scripts")));
+        };
+        let raw = self.raw_vectors(field, dv)?;
+        // DenormalizedCosineFloatVectorValues.magnitude: the document's
+        // magnitude doc value, else 1 (the vectors vectors_by_doc read are
+        // denormalized by the same)
+        let cosine = match kind == crate::script_vectors::Kind::Knn
+            && matches!(dv.element, ElementType::Float | ElementType::Bfloat16)
+            && dv.similarity == Some(es_data::mapping::dense_vector::VectorSimilarity::Cosine)
+        {
+            true => {
+                let name = format!("{field}{}", es_data::vector_value::COSINE_MAGNITUDE_FIELD_SUFFIX);
+                match self.seg.numeric_dv_by_doc(&name).map_err(read_failure)? {
+                    Some(per_doc) => Some(per_doc.iter().map(|v| v.first().map_or(1.0, |&bits| f32::from_bits(bits as i32 as u32))).collect()),
+                    None => Some(vec![1.0; self.seg.max_doc as usize]),
+                }
+            }
+            false => None,
+        };
+        let column = VectorColumn { field: field.to_string(), kind, dims: dv.dims.unwrap_or(0) as usize, raw, cosine };
+        let mut columns = self.script_vectors.borrow_mut();
+        columns.push(Rc::new(column));
+        Ok(columns.len() - 1)
+    }
+
+    /// A document's DenseVector of a vector column (None: it has none)
+    fn script_vector(&self, column: &VectorColumn, doc: usize) -> Option<crate::script_vectors::ScriptVector> {
+        let raw = column.raw.get(doc)?.as_ref()?;
+        let magnitude = column.cosine.as_ref().and_then(|m| m.get(doc).copied());
+        Some(crate::script_vectors::ScriptVector::decode(column.kind, column.dims, raw, magnitude))
+    }
+
+    /// A method of a dense_vector field's doc[] or field(), or of a
+    /// document's DenseVector
+    fn vector_call(&self, handle: u64, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        use crate::script_vectors as sv;
+        if handle & VECTOR_FLAG != 0 {
+            let column = self.script_vectors.borrow()[((handle & !VECTOR_FLAG) >> 48) as usize].clone();
+            let vector = self.script_vector(&column, (handle & 0xFFFF_FFFF) as usize)?;
+            if let ("toString", 0) = (name, args.len()) {
+                return Some(Ok(PValue::str(&sv::identity_string(vector.kind().vector_class(), handle))));
+            }
+            return sv::vector_call(&vector, name, args);
+        }
+        let index = handle & 0xFFFF_FFFF;
+        let column = self.script_vectors.borrow()[index as usize].clone();
         let doc = self.doc.get() as usize;
-        let Some(Some(bytes)) = column.get(doc) else { return Ok(None) };
-        let dims = dv.dims.unwrap_or(0) as usize;
-        Ok(Some(match dv.element {
-            ElementType::Byte | ElementType::Bit => DocVector::Bytes(bytes[..dims.min(bytes.len())].iter().map(|&b| b as i8).collect()),
-            // an unindexed bfloat16 field keeps two bytes a value
-            ElementType::Bfloat16 if !dv.indexed => DocVector::Floats(
-                bytes[..(dims * 2).min(bytes.len())]
-                    .chunks_exact(2)
-                    .map(|c| f32::from_bits((u16::from_le_bytes([c[0], c[1]]) as u32) << 16))
-                    .collect(),
-            ),
-            _ => DocVector::Floats(bytes[..(dims * 4).min(bytes.len())].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()),
-        }))
+        let vector = self.script_vector(&column, doc);
+        if handle & VECTOR_DOC_FLAG != 0 {
+            return sv::doc_values_call(vector.as_ref(), name, args);
+        }
+        // DenseVectorDocValuesField: get() the document's DenseVector, or
+        // DenseVector.EMPTY; get(default) the default without one
+        let found = |v: &sv::ScriptVector| {
+            let handle = VECTOR_FLAG | (index << 48) | doc as u64;
+            PValue::Host(Rc::new(Handle { handle, class: v.kind().vector_class() }))
+        };
+        Some(match (name, args.len()) {
+            ("getName", 0) => Ok(PValue::str(&column.field)),
+            ("isEmpty", 0) => Ok(PValue::Bool(vector.is_none())),
+            ("size", 0) => Ok(PValue::Int(vector.as_ref().map_or(0, |_| 1))),
+            ("[iterator]", 0) => Err(Cause::new(
+                "unsupported_operation_exception",
+                "Cannot iterate over single valued dense_vector field, use get() instead",
+            )),
+            ("get", 0) => Ok(match &vector {
+                Some(v) => found(v),
+                None => painless::dense_vector::empty(),
+            }),
+            ("get", 1) => def_argument(&args[0], &Ty::class(painless::lookup::DENSE_VECTOR)).map(|default| match &vector {
+                Some(v) => found(v),
+                None => default,
+            }),
+            _ => return None,
+        })
     }
 }
 

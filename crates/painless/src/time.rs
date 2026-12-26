@@ -67,6 +67,8 @@ pub enum Obj {
     /// a GeoPoint and a GeoBoundingBox (crate::geo)
     GeoPoint(Rc<crate::geo::Point>),
     GeoBox(Rc<crate::geo::BoundingBox>),
+    /// an exception a catch took (crate::exceptions)
+    Exception(Rc<crate::exceptions::Thrown>),
 }
 
 /// Object.equals: a ZonedDateTime's by value, a StringBuilder's and an
@@ -81,6 +83,7 @@ impl PartialEq for Obj {
             (Obj::Ip(a), Obj::Ip(b)) => Rc::ptr_eq(a, b),
             (Obj::GeoPoint(a), Obj::GeoPoint(b)) => a == b,
             (Obj::GeoBox(a), Obj::GeoBox(b)) => a == b,
+            (Obj::Exception(a), Obj::Exception(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -452,6 +455,7 @@ pub fn class_name(o: &Obj) -> &'static str {
         Obj::Ip(_) => crate::net::IP_ADDRESS,
         Obj::GeoPoint(_) => crate::geo::GEO_POINT,
         Obj::GeoBox(_) => crate::geo::GEO_BOUNDING_BOX,
+        Obj::Exception(e) => e.class,
     }
 }
 
@@ -464,6 +468,8 @@ pub fn to_java_string(o: &Obj) -> String {
         Obj::Ip(a) => crate::net::to_java_string(a),
         Obj::GeoPoint(p) => p.to_java_string(),
         Obj::GeoBox(b) => b.to_java_string(),
+        Obj::Exception(e) => crate::exceptions::to_java_string(e),
+        Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_string(),
         Obj::Const(CHRONO_FIELD, n) => display(&CHRONO_FIELDS, n).to_string(),
         Obj::Const(CHRONO_UNIT, n) => display(&CHRONO_UNITS, n).to_string(),
         Obj::Const(ISO_FIELD, n) => display(&ISO_FIELD_NAMES, n).to_string(),
@@ -605,6 +611,8 @@ pub fn call(o: &Obj, name: &str, args: &[Value]) -> Result<Value, Cause> {
         Obj::Ip(a) => crate::net::call(a, name, args),
         Obj::GeoPoint(p) => crate::geo::point_call(p, name, args),
         Obj::GeoBox(b) => crate::geo::box_call(b, name, args),
+        Obj::Exception(e) => crate::exceptions::call(e, name, args),
+        Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_call(name, args),
         Obj::Const(class @ (DAY_OF_WEEK | MONTH), n) => calendar_enum_call(class, n, name, args),
         Obj::Const(class, n) => match (name, args.len()) {
             ("name", 0) => Ok(Value::str(n)),
