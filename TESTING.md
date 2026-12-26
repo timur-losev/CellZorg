@@ -423,6 +423,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | the `matrix_stats` aggregation (5526f4a) | 2507 (96.6%): no regressions, no new passes (its suites are outside the main count) |
 | 2026-12-26 | the `scripted_metric` aggregation (1acb82a) | 2507 (96.6%): no regressions, no new passes (its suites are outside the main count) |
 | 2026-12-26 | stored scripts and the script info APIs (6e47c12) | 2509 (96.7%): no regressions, 2 new passes (scripts/20_get_script_context, scripts/25_get_script_languages) |
+| 2026-12-26 | Painless map order and views (d21f82c) | 2509 (96.7%): no regressions, no new passes |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
