@@ -402,6 +402,8 @@ pub(super) fn reduce_single(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduce
 /// anonymous filter's bucket has no key
 pub(super) fn reduce_filters(spec: &AggSpec, f: &FiltersSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
     let keys = f.filters.iter().map(|(k, _)| k.as_str()).chain(f.other.as_deref());
+    // FixedMultiBucketAggregatorsReducer: its buckets, counted first
+    super::buckets::consume((f.filters.len() + usize::from(f.other.is_some())) as i64)?;
     let mut buckets = Vec::with_capacity(f.filters.len() + 1);
     for (i, key) in keys.enumerate() {
         let (mut count, mut lists) = (0, Vec::with_capacity(aggs.len()));

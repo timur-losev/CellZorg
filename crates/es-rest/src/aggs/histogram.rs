@@ -54,12 +54,10 @@ use super::{
     parse_order, reduce_aggs, reduce_aggs_hashed, terms_buckets, token_name, unsupported, AggKind, AggSpec, Bucket, Format,
     Key, OrderBy, Resolved, ShardAgg, Source, TermsOrder,
 };
+use super::buckets;
 use super::reduced::{self, BucketKey, Reduced};
 use crate::dsl::{DslError, FieldTypes};
 use crate::json::{java_double, string};
-
-/// search.max_buckets' default
-const MAX_BUCKETS: usize = 65_536;
 
 /// DoubleBounds: a histogram's extended or hard bounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -918,31 +916,41 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Red
         let count: u64 = held.iter().map(|(c, _)| c).sum();
         let sub_lists: Vec<&[ShardAgg]> = held.into_iter().map(|(_, subs)| subs).collect();
         let subs = reduce_aggs_hashed(&spec.subs, &sub_lists)?;
+        // a bucket counts when kept; one dropped takes back what its
+        // reduce counted
         if count >= min_doc_count as u64 {
+            buckets::consume(1)?;
             buckets.push((key, count, subs));
-        }
-        if buckets.len() > MAX_BUCKETS {
-            return Err(too_many(&spec.name));
+        } else {
+            buckets::consume(-buckets::count_inner(&subs))?;
         }
     }
     if min_doc_count == 0 {
-        let empty_subs = match empty {
-            Some(list) => reduce_aggs(&spec.subs, &[list])?,
-            None => Vec::new(),
-        };
         let keys: Vec<i64> = buckets.iter().map(|b| b.0).collect();
+        // addEmptyBuckets: the empty buckets planned are counted as they
+        // are planned, by REPORT_EMPTY_EVERY, then the rest
         let filled = match &spec.kind {
-            AggKind::Histogram(h) => empty_double_keys(h, &keys, &spec.name)?,
+            AggKind::Histogram(h) => empty_double_keys(h, &keys)?,
             AggKind::DateHistogram(d) => {
                 let rounding = match d.interval {
                     DateInterval::Calendar(unit) => Rounding::of_unit(unit, d.zone.unwrap_or(TimeZone::UTC), 0),
                     DateInterval::Fixed(ms) => Rounding::of_interval(ms, d.zone.unwrap_or(TimeZone::UTC), 0).map_err(iae)?,
                     DateInterval::None => unreachable!("built"),
                 };
-                empty_long_keys(rounding, d.offset, bounds, &keys, &spec.name)?
+                empty_long_keys(rounding, d.offset, bounds, &keys)?
             }
             _ => unreachable!("a histogram"),
         };
+        buckets::consume(filled.len() as i64 % buckets::REPORT_EMPTY_EVERY)?;
+        // then the empty buckets' sub-aggregations, reduced once, and the
+        // empty buckets counted again (by REPORT_EMPTY_EVERY only) as made
+        let empty_subs = match empty {
+            Some(list) => reduce_aggs(&spec.subs, &[list])?,
+            None => Vec::new(),
+        };
+        for _ in 0..filled.len() as i64 / buckets::REPORT_EMPTY_EVERY {
+            buckets::consume(buckets::REPORT_EMPTY_EVERY)?;
+        }
         // the empty keys, in order, merged between the buckets
         let mut all = Vec::with_capacity(buckets.len() + filled.len());
         let mut it = buckets.into_iter().peekable();
@@ -1020,27 +1028,25 @@ pub(super) fn date_text(f: &DateFormatter, millis: i64, zone: TimeZone) -> Resul
         .map_err(|_| iae(format!("Failed formatting value [{millis}] as date with pattern [{}]", f.pattern())))
 }
 
-fn too_many(name: &str) -> DslError {
-    unsupported(format!(
-        "histogram [{name}] of more than [{MAX_BUCKETS}] buckets (search.max_buckets, too_many_buckets_exception) is not supported yet"
-    ))
+/// The empty-bucket planner's counter: every REPORT_EMPTY_EVERY keys
+/// planned are counted against search.max_buckets before more are.
+fn plan_empty<T>(key: T, out: &mut Vec<T>) -> Result<(), DslError> {
+    out.push(key);
+    if out.len() as i64 % buckets::REPORT_EMPTY_EVERY == 0 {
+        buckets::consume(buckets::REPORT_EMPTY_EVERY)?;
+    }
+    Ok(())
 }
 
 /// InternalHistogram.iterateEmptyBuckets: the keys of the empty buckets
 /// (as sortable longs), before, between and after the buckets' keys.
-fn empty_double_keys(h: &HistogramSpec, keys: &[i64], name: &str) -> Result<Vec<i64>, DslError> {
+fn empty_double_keys(h: &HistogramSpec, keys: &[i64]) -> Result<Vec<i64>, DslError> {
     let round = |key: f64| ((key - h.offset) / h.interval).floor() * h.interval + h.offset;
     let next = |key: f64| round(key + h.interval + h.interval / 2.0);
     let min_bound = h.extended.and_then(|b| b.min).unwrap_or(f64::INFINITY);
     let max_bound = h.extended.and_then(|b| b.max).unwrap_or(f64::NEG_INFINITY);
     let mut out = Vec::new();
-    let emit = |key: f64, out: &mut Vec<i64>| -> Result<(), DslError> {
-        out.push(double_to_sortable_long(key));
-        if out.len() + keys.len() > MAX_BUCKETS {
-            return Err(too_many(name));
-        }
-        Ok(())
-    };
+    let emit = |key: f64, out: &mut Vec<i64>| plan_empty(double_to_sortable_long(key), out);
     let as_double = |k: i64| sortable_long_to_double(k);
     if keys.is_empty() {
         let mut key = round(min_bound);
@@ -1082,19 +1088,12 @@ fn empty_long_keys(
     offset: i64,
     bounds: Option<(Option<i64>, Option<i64>)>,
     keys: &[i64],
-    name: &str,
 ) -> Result<Vec<i64>, DslError> {
     let next = |key: i64| -> Result<i64, DslError> {
         Ok(rounding.next_rounding_value(key.wrapping_sub(offset)).map_err(iae)?.wrapping_add(offset))
     };
     let mut out = Vec::new();
-    let emit = |key: i64, out: &mut Vec<i64>| -> Result<(), DslError> {
-        out.push(key);
-        if out.len() + keys.len() > MAX_BUCKETS {
-            return Err(too_many(name));
-        }
-        Ok(())
-    };
+    let emit = |key: i64, out: &mut Vec<i64>| plan_empty(key, out);
     if let Some((min, max)) = bounds {
         match keys.first() {
             None => {
@@ -1176,16 +1175,16 @@ mod tests {
         let keys = |xs: &[f64]| xs.iter().map(|x| double_to_sortable_long(*x)).collect::<Vec<_>>();
         let back = |ks: Vec<i64>| ks.into_iter().map(sortable_long_to_double).collect::<Vec<_>>();
         let h = spec(json!({"field": "n", "interval": 5}));
-        assert_eq!(back(empty_double_keys(&h, &keys(&[0.0, 15.0]), "h").expect("fits")), vec![5.0, 10.0]);
+        assert_eq!(back(empty_double_keys(&h, &keys(&[0.0, 15.0])).expect("fits")), vec![5.0, 10.0]);
         let h = spec(json!({"field": "n", "interval": 5, "extended_bounds": {"min": -7, "max": 26}}));
         assert_eq!(
-            back(empty_double_keys(&h, &keys(&[0.0, 15.0]), "h").expect("fits")),
+            back(empty_double_keys(&h, &keys(&[0.0, 15.0])).expect("fits")),
             vec![-10.0, -5.0, 5.0, 10.0, 20.0, 25.0]
         );
         // no bucket: the bounds alone, from the rounded minimum
-        assert_eq!(back(empty_double_keys(&h, &[], "h").expect("fits")).len(), 8);
+        assert_eq!(back(empty_double_keys(&h, &[]).expect("fits")).len(), 8);
         let h = spec(json!({"field": "n", "interval": 2.5, "offset": 1}));
-        assert_eq!(back(empty_double_keys(&h, &keys(&[-1.5, 6.0]), "h").expect("fits")), vec![1.0, 3.5]);
+        assert_eq!(back(empty_double_keys(&h, &keys(&[-1.5, 6.0])).expect("fits")), vec![1.0, 3.5]);
     }
 
     #[test]
@@ -1193,11 +1192,11 @@ mod tests {
         let month = Rounding::of_unit(DateTimeUnit::MonthOfYear, TimeZone::UTC, 0);
         // 2020-01-01 and 2020-04-01
         let (jan, apr) = (1_577_836_800_000, 1_585_699_200_000);
-        let feb_mar = empty_long_keys(month, 0, None, &[jan, apr], "d").expect("fits");
+        let feb_mar = empty_long_keys(month, 0, None, &[jan, apr]).expect("fits");
         assert_eq!(feb_mar, vec![1_580_515_200_000, 1_583_020_800_000]);
         // extended bounds after the last bucket, with an offset of a day
         let day = 86_400_000;
-        let after = empty_long_keys(month, day, Some((None, Some(apr))), &[jan + day], "d").expect("fits");
+        let after = empty_long_keys(month, day, Some((None, Some(apr))), &[jan + day]).expect("fits");
         assert_eq!(after, vec![1_580_515_200_000 + day, 1_583_020_800_000 + day, apr + day]);
     }
 

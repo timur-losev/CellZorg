@@ -449,6 +449,8 @@ pub(super) fn reduce_ranges(
         })
         .collect();
     let lead = shards[0];
+    // FixedMultiBucketAggregatorsReducer: its buckets, counted first
+    super::buckets::consume(lead.ranges.len() as i64)?;
     let mut buckets = Vec::with_capacity(lead.ranges.len());
     for (i, range) in lead.ranges.iter().enumerate() {
         let count: u64 = shards.iter().map(|s| s.buckets[i].0).sum();

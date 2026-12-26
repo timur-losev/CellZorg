@@ -85,6 +85,12 @@ pub const MAX_KEEPALIVE: &str = "search.max_keep_alive";
 pub const MAX_OPEN_SCROLL_CONTEXT: &str = "search.max_open_scroll_context";
 /// its default
 pub const DEFAULT_MAX_OPEN_SCROLL_CONTEXT: i64 = 500;
+/// MultiBucketConsumerService.MAX_BUCKET_SETTING (int >= 0, Dynamic,
+/// NodeScope): the most buckets the final reduce of a search's
+/// aggregations may create.
+pub const MAX_BUCKETS: &str = "search.max_buckets";
+/// its default (MultiBucketConsumerService.DEFAULT_MAX_BUCKETS)
+pub const DEFAULT_MAX_BUCKETS: i64 = 65_536;
 /// the keep alives' defaults (5m, 24h), as their TimeValues render
 const DEFAULT_KEEPALIVE_DEFAULT: &str = "5m";
 const MAX_KEEPALIVE_DEFAULT: &str = "24h";
@@ -153,7 +159,7 @@ pub const ALLOWED_INLINE_METRIC_SCRIPTS: &str = "search.aggs.allowed_inline_metr
 pub const ALLOWED_STORED_METRIC_SCRIPTS: &str = "search.aggs.allowed_stored_metric_scripts";
 
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 22] = [
+const MODELLED: [&str; 23] = [
     MAX_SYNONYM_RULES,
     MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
@@ -162,6 +168,7 @@ const MODELLED: [&str; 22] = [
     DEFAULT_KEEPALIVE,
     MAX_KEEPALIVE,
     MAX_OPEN_SCROLL_CONTEXT,
+    MAX_BUCKETS,
     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS,
     ALLOW_EXPENSIVE_QUERIES,
     crate::ingest::MAX_PIPELINES,
@@ -250,7 +257,7 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
         REINDEX_PIT_KEEP_ALIVE => parse_reindex_pit_keep_alive(text).map(|_| ()),
-        MAX_OPEN_SCROLL_CONTEXT => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
+        MAX_OPEN_SCROLL_CONTEXT | MAX_BUCKETS => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
         crate::ingest::MAX_PIPELINES => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
         // Setting.byteSizeSetting: ByteSizeValue.parseBytesSizeValue
         crate::ingest::MAX_PIPELINE_SIZE | crate::ingest::MAX_TOTAL_METADATA_SIZE => {
@@ -442,6 +449,13 @@ impl ClusterSettings {
         self.get(MAX_OPEN_SCROLL_CONTEXT)
             .and_then(|t| parse_int_setting(&t, 0, i32::MAX as i64, MAX_OPEN_SCROLL_CONTEXT).ok())
             .unwrap_or(DEFAULT_MAX_OPEN_SCROLL_CONTEXT)
+    }
+
+    /// search.max_buckets
+    pub fn max_buckets(&self) -> i64 {
+        self.get(MAX_BUCKETS)
+            .and_then(|t| parse_int_setting(&t, 0, i32::MAX as i64, MAX_BUCKETS).ok())
+            .unwrap_or(DEFAULT_MAX_BUCKETS)
     }
 
     /// A retention setting's value: getSettingValueOrNull, -1 being none.
@@ -649,6 +663,11 @@ mod tests {
         let ok = update(&ClusterSettings::default(), &none, &raw(&[("archived.foo", None)])).unwrap();
         assert!(!ok.changed);
         assert_eq!(parse_allocation("New_Primaries").unwrap(), Allocation::NewPrimaries);
+        let e = update(&ClusterSettings::default(), &none, &raw(&[(MAX_BUCKETS, Some("-1"))])).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse value [-1] for setting [search.max_buckets] must be >= 0");
+        let ok = update(&ClusterSettings::default(), &none, &raw(&[(MAX_BUCKETS, Some("3"))])).unwrap();
+        assert_eq!(ok.settings.max_buckets(), 3);
+        assert_eq!(ClusterSettings::default().max_buckets(), 65_536);
     }
 
     #[test]

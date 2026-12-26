@@ -241,6 +241,8 @@ pub(super) fn reduce(spec: &AggSpec, p: &IpPrefixSpec, aggs: &[&ShardAgg]) -> Re
             aggs: reduce_aggs(&spec.subs, &lists)?,
         });
     }
+    // InternalIpPrefix.reduce: the buckets it keeps
+    super::buckets::consume(buckets.len() as i64)?;
     Ok(Reduced {
         meta: None,
         name: spec.name.clone(),

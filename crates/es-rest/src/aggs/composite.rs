@@ -53,9 +53,6 @@ use crate::json::string;
 
 pub const NAME: &str = "composite";
 
-/// search.max_buckets' default (MultiBucketConsumerService)
-const MAX_BUCKETS: i32 = 65_536;
-
 /// The fields of CompositeAggregationBuilder.PARSER
 const FIELDS: &[&str] = &["sources", "size", "after"];
 
@@ -666,20 +663,16 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
 /// after value (SingleDimensionValuesSource.setAfter), an
 /// IllegalArgumentException of which fails as an ElasticsearchParseException.
 pub(super) fn create(name: &str, c: &CompositeSpec, built: &mut Built) -> Result<(), DslError> {
-    if c.size > MAX_BUCKETS {
-        let reason = format!(
-            "Trying to create too many buckets. Must be less than or equal to: [{MAX_BUCKETS}] but was [{}]. This limit can be set by changing the [search.max_buckets] cluster level setting.",
-            c.size
-        );
-        let mut e = EsException::new("too_many_buckets_exception", reason.clone(), 400);
-        e.own_xcontent = Some(format!(r#""max_buckets":{MAX_BUCKETS}"#));
-        return Err(DslError {
-            kind: "too_many_buckets_exception",
-            reason,
-            to_query_cause: None,
-            caused_by: Vec::new(),
-            exception: Some(Box::new(e)),
-        });
+    // AggregationContext.maxBuckets: search.max_buckets
+    let limit = super::buckets::limit();
+    if c.size as i64 > limit {
+        return Err(super::buckets::too_many_buckets(
+            format!(
+                "Trying to create too many buckets. Must be less than or equal to: [{limit}] but was [{}]. This limit can be set by changing the [search.max_buckets] cluster level setting.",
+                c.size
+            ),
+            limit,
+        ));
     }
     let Some(after) = &c.after else { return Ok(()) };
     let mut parts = Vec::with_capacity(c.sources.len());
@@ -1293,6 +1286,7 @@ pub(super) fn reduce(spec: &AggSpec, c: &CompositeSpec, aggs: &[&ShardAgg]) -> R
         out.push((&group[0].0.key, group[0].1, count, subs));
         i = j;
     }
+    super::buckets::consume(out.len() as i64)?;
     let mut head = String::new();
     if let Some((key, formats, ..)) = out.last() {
         // validateAfterKey, then the after key's map

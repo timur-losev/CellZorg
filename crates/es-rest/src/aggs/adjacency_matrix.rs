@@ -172,6 +172,8 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
             aggs: reduce_aggs_hashed(&spec.subs, lists)?,
         });
     }
+    // InternalAdjacencyMatrix.reduce: the buckets it keeps
+    super::buckets::consume(buckets.len() as i64)?;
     Ok(Reduced {
         meta: None,
         name: spec.name.clone(),

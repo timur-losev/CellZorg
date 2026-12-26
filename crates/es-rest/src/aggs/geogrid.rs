@@ -47,9 +47,6 @@ use super::reduced::{self, BucketKey, Reduced};
 use crate::dsl::{DslError, FieldTypes};
 use crate::json::string;
 
-/// search.max_buckets' default (MultiBucketConsumerService)
-const MAX_BUCKETS: usize = 65_536;
-
 /// A geohash_grid's or geotile_grid's request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeoGridSpec {
@@ -484,13 +481,8 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
     }
     cells.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
     cells.truncate(g.size as usize);
-    if cells.len() > MAX_BUCKETS {
-        return Err(unsupported(format!(
-            "{} [{}] of more than [{MAX_BUCKETS}] buckets (search.max_buckets, too_many_buckets_exception) is not supported yet",
-            g.name(),
-            spec.name
-        )));
-    }
+    // InternalGeoGrid.reduce: the buckets it keeps
+    super::buckets::consume(cells.len() as i64)?;
     let shown: Vec<reduced::Bucket> = cells
         .into_iter()
         .map(|(key, count, aggs)| {

@@ -95,6 +95,7 @@ use crate::json::{java_double, string};
 mod adjacency_matrix;
 mod rare_terms;
 mod bucket_script;
+pub(crate) mod buckets;
 mod cardinality;
 mod composite;
 mod geo;
@@ -3142,7 +3143,8 @@ pub fn reduce(
     typed_keys: bool,
 ) -> Result<String, DslError> {
     let lists: Vec<&[ShardAgg]> = shards.iter().map(Vec::as_slice).collect();
-    let mut reduced = reduce_aggs(specs, &lists)?;
+    // the final reduce counts the buckets it creates (search.max_buckets)
+    let mut reduced = buckets::final_reduce(|| reduce_aggs(specs, &lists))?;
     // the final reduce's pipelines
     if pipeline::any(specs, pipes) {
         pipeline::reduce_top(&mut reduced, specs, pipes).map_err(pipeline::reduce_failure)?;
@@ -3413,9 +3415,17 @@ fn reduce_terms(
         buckets.sort_by(|a, b| order.compare((&a.0, a.1 .0), (&b.0, b.1 .0)));
     }
     other += buckets.iter().skip(size).map(|b| b.1 .0).sum::<u64>();
+    // TopBucketBuilder: a bucket counts when it enters the top `size`; one
+    // pushed out takes back the inner buckets its reduce counted
+    // (DelayedBucket.nonCompetitive), as does one an order on a
+    // sub-aggregation reduced but did not keep
+    for dropped in reduced.iter().skip(size).flatten() {
+        buckets::consume(-buckets::count_inner(dropped))?;
+    }
     buckets.truncate(size);
     reduced.truncate(size);
     reduced.resize(buckets.len(), None);
+    buckets::consume(buckets.len() as i64)?;
     // reducing a single aggregation has no error, unless it is unbounded
     let error = if sum_error == -1 { -1 } else if n == 1 { 0 } else { sum_error };
     let mut shown = Vec::with_capacity(buckets.len());

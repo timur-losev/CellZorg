@@ -1541,6 +1541,10 @@ pub(super) fn reduce(spec: &AggSpec, s: &SigSpec, aggs: &[&ShardAgg]) -> Result<
         Keys::Bytes(_) => (STRING_TERMS, "SignificantStringTerms"),
         Keys::Long(_) => (LONG_TERMS, "SignificantLongTerms"),
     };
+    // a bucket kept counts against search.max_buckets (ES reduces every
+    // candidate's sub-aggregations and takes back those of the ones it
+    // drops; only the kept ones' are reduced here, which ends the same)
+    super::buckets::consume(top.len() as i64)?;
     let mut buckets = Vec::with_capacity(top.len());
     for at in top {
         let m = &merged[at];

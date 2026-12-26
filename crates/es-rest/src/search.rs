@@ -2205,6 +2205,23 @@ impl Node {
         index: Option<String>,
         params: SearchParams,
         started: Instant,
+        phase: ScrollPhase<'_>,
+    ) -> Result<Response, EsException> {
+        // MultiBucketConsumerService: search.max_buckets as the search
+        // starts bounds its aggregations' buckets
+        let max_buckets = self.indices.as_ref().map(|i| i.cluster_settings()).unwrap_or_default().max_buckets();
+        crate::aggs::buckets::with_limit(max_buckets, || {
+            self.run_search_limited(req, is_search, index, params, started, phase)
+        })
+    }
+
+    fn run_search_limited(
+        &self,
+        req: &RestRequest,
+        is_search: bool,
+        index: Option<String>,
+        params: SearchParams,
+        started: Instant,
         mut phase: ScrollPhase<'_>,
     ) -> Result<Response, EsException> {
         let is_scroll = !matches!(phase, ScrollPhase::None);
