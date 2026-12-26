@@ -598,9 +598,15 @@ fn range(body: &Value, stage: Stage) -> Option<String> {
         }
     }
     if stage == Stage::Built {
-        // timeZone.getId() of the parsed zone: not printed here
-        if o.contains_key("time_zone") {
-            return None;
+        // timeZone.getId() of the parsed zone (a normalized offset id,
+        // "UTC+01:00", or the region id)
+        if let Some(v) = o.get("time_zone") {
+            let text = name_text(v)?;
+            let id = match es_data::java_time::zone_id_of(&text) {
+                Ok(Some(zone)) => zone.id(),
+                _ => es_data::java_time::TimeZone::of(&text)?.region_id()?.to_string(),
+            };
+            f.field("time_zone", string(&id));
         }
         if let Some(Value::String(format)) = o.get("format") {
             if !format.trim().is_empty() {

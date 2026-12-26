@@ -24,6 +24,7 @@
 
 use core_codec_lucene::range_field::{self as rf, RangeRelation};
 use core_codec_lucene::search::Query;
+use es_data::java_time::TimeZone;
 use es_data::range::{Bound, RangeType};
 use serde_json::Value;
 
@@ -62,10 +63,11 @@ pub(crate) fn range_query(
     from: RangeEnd,
     to: RangeEnd,
     relation: RangeRelation,
+    zone: TimeZone,
 ) -> Result<Query, DslError> {
     // SearchExecutionContext.toQuery wraps whatever the field type threw,
     // a date's parse_exception included
-    build(field, ty, indexed, formatter, from, to, relation).map_err(|e| match e.kind {
+    build(field, ty, indexed, formatter, from, to, relation, zone).map_err(|e| match e.kind {
         "parse_exception" => DslError { to_query_cause: Some(e.kind), ..crate::multi_term::failed(e.reason) },
         _ => to_query_failure(e),
     })
@@ -80,7 +82,7 @@ pub(crate) fn term_query(
     formatter: &es_data::date::DateFormatter,
     value: &Value,
 ) -> Result<Query, DslError> {
-    range_query(field, ty, indexed, formatter, (Some(value), true), (Some(value), true), RangeRelation::Intersects)
+    range_query(field, ty, indexed, formatter, (Some(value), true), (Some(value), true), RangeRelation::Intersects, TimeZone::UTC)
 }
 
 fn build(
@@ -91,6 +93,7 @@ fn build(
     from: RangeEnd,
     to: RangeEnd,
     relation: RangeRelation,
+    zone: TimeZone,
 ) -> Result<Query, DslError> {
     if !indexed {
         return Err(err("illegal_argument_exception", format!("Cannot search on field [{field}] since it is not indexed.")));
@@ -100,12 +103,12 @@ fn build(
     let lower = match lower {
         None => ty.min_value(),
         // DATE.rangeQuery: "gt" rounds the lower bound up
-        Some(v) => parse_value(ty, v, formatter, !include_lower)?,
+        Some(v) => parse_value(ty, v, formatter, !include_lower, zone)?,
     };
     let upper = match upper {
         None => ty.max_value(),
         // "lte" rounds the upper bound up
-        Some(v) => parse_value(ty, v, formatter, include_upper)?,
+        Some(v) => parse_value(ty, v, formatter, include_upper, zone)?,
     };
     create_query(field, ty, lower, upper, include_lower, include_upper, relation)
 }
@@ -113,7 +116,7 @@ fn build(
 /// RangeType.parseValue(value, coerce = false, parser): NumberType.parse,
 /// a date through the date math parser (DATE.rangeQuery's own parse),
 /// InetAddresses.forString of an address's text.
-fn parse_value(ty: RangeType, v: &Value, formatter: &es_data::date::DateFormatter, round_up: bool) -> Result<Bound, DslError> {
+fn parse_value(ty: RangeType, v: &Value, formatter: &es_data::date::DateFormatter, round_up: bool, zone: TimeZone) -> Result<Bound, DslError> {
     match ty {
         RangeType::Date => {
             // lowerTerm.toString(): a number as Jackson made it
@@ -127,7 +130,7 @@ fn parse_value(ty: RangeType, v: &Value, formatter: &es_data::date::DateFormatte
                 Value::Bool(b) => b.to_string(),
                 other => return Err(unsupported(format!("a [date_range] query value [{other}] is not supported yet"))),
             };
-            let ms = crate::dsl::parse_date_in(formatter, &text, round_up, es_data::date::Resolution::Milliseconds, None)?;
+            let ms = crate::dsl::parse_date_in_zone(formatter, &text, round_up, es_data::date::Resolution::Milliseconds, zone, None)?;
             Ok(Bound::Long(ms))
         }
         RangeType::Ip => {

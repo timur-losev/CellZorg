@@ -54,8 +54,9 @@
 // Not ported: index.query.default_field (refused at index creation, so
 // always `*`); the node settings indices.query.query_string.* (their
 // defaults: leading wildcards allowed, wildcards not analyzed); a
-// `time_zone` other than UTC on a date field, and `enable_position_increments`
-// set to false, refused as unsupported.
+// `time_zone` that does not parse (ZoneId.of's DateTimeException, a server
+// error there) and `enable_position_increments` set to false, refused as
+// unsupported.
 
 use std::any::Any;
 use std::collections::HashSet;
@@ -70,6 +71,7 @@ use core_codec_lucene::reader::{BoxErr, IndexReader};
 use core_codec_lucene::regexp;
 use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite, RewriteMethod};
 use es_data::analysis::{NamedAnalyzer, Resolved};
+use es_data::java_time::TimeZone;
 use es_index::errors::EsException;
 use serde_json::Value;
 
@@ -128,7 +130,7 @@ pub(crate) struct QueryString {
     minimum_should_match: Option<String>,
     lenient: Option<bool>,
     /// ZoneId.of: its id and offset in seconds
-    time_zone: Option<(String, i32)>,
+    time_zone: Option<(String, TimeZone)>,
     escape: bool,
     max_determinized_states: i32,
     auto_generate_synonyms_phrase_query: bool,
@@ -298,9 +300,12 @@ fn parse(body: &Value) -> Result<QueryString, DslError> {
     // request as a server error, which this port does not model
     if let Some(tz) = time_zone {
         match es_data::java_time::zone_id_of(&tz) {
-            Ok(Some(zone)) => q.time_zone = Some((zone.id(), zone.offset)),
+            Ok(Some(zone)) => q.time_zone = Some((zone.id(), TimeZone::Fixed(zone.offset))),
             Ok(None) => return Err(unsupported(format!("[{NAME}] the invalid [time_zone] [{tz}] is not supported yet"))),
-            Err(m) => return Err(unsupported(format!("[{NAME}] the [time_zone] [{tz}]: {m}"))),
+            Err(_) => match TimeZone::of(&tz) {
+                Some(zone) => q.time_zone = Some((tz.clone(), zone)),
+                None => return Err(unsupported(format!("[{NAME}] the invalid [time_zone] [{tz}] is not supported yet"))),
+            },
         }
     }
     if is_negative(boost) {
@@ -775,16 +780,6 @@ impl QsFactories<'_> {
         self.types.kind(field) == FieldKind::Text
     }
 
-    /// The time zone of a range over a date field: UTC only.
-    fn check_time_zone(&self, field: &str) -> Result<(), DslError> {
-        match &self.q.time_zone {
-            Some((id, offset)) if *offset != 0 => Err(unsupported(format!(
-                "[{NAME}] a [time_zone] of [{id}] over date field [{field}] is not supported yet"
-            ))),
-            _ => Ok(()),
-        }
-    }
-
     /// getRangeQuerySingle
     fn range_single(&self, field: &str, part1: Option<&str>, part2: Option<&str>, start: bool, end: bool) -> R<Query> {
         if self.no_field(field) {
@@ -795,10 +790,10 @@ impl QsFactories<'_> {
             let a = self.analyzer_of(field)?;
             let part1 = part1.map(|p| a.normalize(p));
             let part2 = part2.map(|p| a.normalize(p));
-            if matches!(self.types.kind(field), FieldKind::Date(..)) {
-                self.check_time_zone(field)?;
-            }
-            crate::dsl::text_range_query(field, part1.as_deref(), part2.as_deref(), start, end, self.types)
+            // rangeQuery(part1, part2, startInclusive, endInclusive, null,
+            // timeZone, null, context): every field type receives the zone
+            let zone = self.q.time_zone.as_ref().map_or(TimeZone::UTC, |(_, z)| *z);
+            crate::dsl::text_range_query(field, part1.as_deref(), part2.as_deref(), start, end, zone, self.types)
         })();
         self.lenient_or(r.map_err(Thrown::from), || Query::MatchNone)
     }
@@ -1274,7 +1269,7 @@ mod tests {
         let names: Vec<&str> = q.fields.iter().map(|(f, _)| f.as_str()).collect();
         assert_eq!(names, ["a", "b", "\u{1F600}", "\u{FF21}"]);
         let q = parse(&json!({"query": "a", "time_zone": "+01:00"})).unwrap();
-        assert_eq!(q.time_zone, Some(("+01:00".to_string(), 3600)));
+        assert_eq!(q.time_zone, Some(("+01:00".to_string(), TimeZone::Fixed(3600))));
         assert_eq!(reason(parse(&json!({"query": "a", "time_zone": "+25:00"}))).split(':').next(), Some("unsupported_query_exception"));
     }
 

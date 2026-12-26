@@ -525,7 +525,7 @@ pub(super) fn parse_zone(ty: &str, k: &str, v: &Value) -> Result<TimeZone, DslEr
                 return Err(unsupported(format!("[{ty}] the [time_zone] [{text}] is not supported yet")));
             }
             // ZoneRegion.ofId: a region id the tz database does not have
-            None if region_shaped(text) => {
+            None if es_data::java_time::is_region_id(text) => {
                 return Err(field_failure(
                     ty,
                     k,
@@ -551,16 +551,6 @@ pub(super) fn parse_zone(ty: &str, k: &str, v: &Value) -> Result<TimeZone, DslEr
         }
         other => return Err(type_failure(ty, k, other)),
     })
-}
-
-/// ZoneId.of reads `text` as a region id: not an offset ("+01:00"), not
-/// "UTC", "GMT" or "UT" followed by one, and of the region id syntax
-/// [A-Za-z][A-Za-z0-9~/._+-]+ (ZoneRegion.checkName)
-fn region_shaped(text: &str) -> bool {
-    let offset_based = ["UTC+", "UTC-", "GMT+", "GMT-", "UT+", "UT-"].iter().any(|p| text.starts_with(p));
-    let mut chars = text.chars();
-    let first = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
-    !offset_based && text.len() >= 2 && first && chars.all(|c| c.is_ascii_alphanumeric() || "~/._+-".contains(c))
 }
 
 /// An EsException's type as the static name a DslError cause carries.

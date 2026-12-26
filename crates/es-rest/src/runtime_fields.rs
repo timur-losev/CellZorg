@@ -969,6 +969,7 @@ pub(crate) fn range_query(
     from: Bound,
     to: Bound,
     forced: Option<&DateFormatter>,
+    zone: es_data::java_time::TimeZone,
     types: &FieldTypes,
 ) -> Result<Query, DslError> {
     let rt = field_type(field, types);
@@ -992,7 +993,7 @@ pub(crate) fn range_query(
             let mut lo = i64::MIN;
             let mut hi = i64::MAX;
             if let Some((v, inclusive)) = from {
-                lo = crate::dsl::date_bound(v, !inclusive, parser, es_data::date::Resolution::Milliseconds, Some(types))?;
+                lo = crate::dsl::date_bound_in(v, !inclusive, parser, es_data::date::Resolution::Milliseconds, zone, Some(types))?;
                 if !inclusive {
                     if lo == i64::MAX {
                         return Ok(Query::MatchNone);
@@ -1001,7 +1002,7 @@ pub(crate) fn range_query(
                 }
             }
             if let Some((v, inclusive)) = to {
-                hi = crate::dsl::date_bound(v, inclusive, parser, es_data::date::Resolution::Milliseconds, Some(types))?;
+                hi = crate::dsl::date_bound_in(v, inclusive, parser, es_data::date::Resolution::Milliseconds, zone, Some(types))?;
                 if !inclusive {
                     if hi == i64::MIN {
                         return Ok(Query::MatchNone);

@@ -84,6 +84,7 @@ use std::sync::Arc;
 
 use core_analysis_lucene::Analyzer;
 use es_data::analysis::{IndexAnalyzers, NamedAnalyzer, Resolved};
+use es_data::java_time::TimeZone;
 use es_data::mapping::Echo;
 use core_codec_lucene::field_infos::{DocValuesType, IndexOptions};
 use core_codec_lucene::reader::IndexReader;
@@ -2375,14 +2376,15 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 "range",
                 o,
                 KeyStyle::Manual,
-                &["gte", "gt", "lte", "lt", "format", "boost", "_name", "relation"],
-                &["time_zone"],
+                &["gte", "gt", "lte", "lt", "format", "boost", "_name", "relation", "time_zone"],
+                &[],
             )?;
             let (boost, name) = standard_fields("range", o, body)?;
             // RangeQueryBuilder.relation: checked as the query is parsed;
             // only the range field types read it
             let relation = o.get("relation").map(crate::range_query::parse_relation).transpose()?;
             let forced = range_format(o)?;
+            let zone = range_zone(o)?;
             let kind = types.kind(field);
             let unbounded = {
                 let bounds = range_bounds(o);
@@ -2402,7 +2404,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 _ if unbounded => exists_query(field, types)?,
                 FieldKind::Date(formatter, resolution) => {
                     let lookup = field_lookup(field, types)?;
-                    date_range(field, range_bounds(o), formatter, resolution, forced.as_ref(), lookup, Some(types))?
+                    date_range(field, range_bounds(o), formatter, resolution, forced.as_ref(), zone, lookup, Some(types))?
                 }
                 FieldKind::Number(t) => {
                     let points = field_lookup(field, types)? == Lookup::Terms;
@@ -2429,7 +2431,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     let indexed = types.mapped(field).is_some_and(|m| m.indexed);
                     let parser = forced.as_ref().unwrap_or(formatter);
                     let relation = relation.unwrap_or(core_codec_lucene::range_field::RangeRelation::Intersects);
-                    crate::range_query::range_query(field, rt, indexed, parser, from, to, relation)?
+                    crate::range_query::range_query(field, rt, indexed, parser, from, to, relation, zone)?
                 }
                 FieldKind::Boolean => {
                     let bounds = range_bounds(o);
@@ -2509,7 +2511,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 FieldKind::Unsupported if types.seq_no_on_coordinator(field) => Query::MatchNone,
                 FieldKind::Runtime(_) => {
                     let bounds = range_bounds(o);
-                    crate::runtime_fields::range_query(field, bounds.from, bounds.to, forced.as_ref(), types).map_err(to_query_failure)?
+                    crate::runtime_fields::range_query(field, bounds.from, bounds.to, forced.as_ref(), zone, types).map_err(to_query_failure)?
                 }
                 k => return Err(unsupported(format!("[range] on {k:?} fields is not supported yet"))),
             };
@@ -3386,6 +3388,39 @@ fn range_format(o: &serde_json::Map<String, Value>) -> Result<Option<es_data::da
     }
 }
 
+/// RangeQueryBuilder.timeZone: ZoneId.of the `time_zone` text (UTC when
+/// absent), whose DateTimeException fails as an IllegalArgumentException
+/// wrapping it.
+fn range_zone(o: &serde_json::Map<String, Value>) -> Result<TimeZone, DslError> {
+    let text = match o.get("time_zone") {
+        None => return Ok(TimeZone::UTC),
+        Some(Value::String(s)) => s.clone(),
+        Some(v @ (Value::Number(_) | Value::Bool(_))) => v.to_string(),
+        Some(_) => return Err(unsupported("[range] a [time_zone] that is not a string is not supported yet")),
+    };
+    match TimeZone::of(&text) {
+        Some(zone) => Ok(zone),
+        None => Err(zone_failure(&text)),
+    }
+}
+
+/// The IllegalArgumentException(DateTimeException) of ZoneId.of: an
+/// unknown region id's ZoneRulesException; other malformed ids are not
+/// modeled.
+pub(crate) fn zone_failure(text: &str) -> DslError {
+    if !es_data::java_time::is_region_id(text) || text.starts_with("SystemV/") {
+        return unsupported(format!("the [time_zone] [{text}] is not supported yet"));
+    }
+    let reason = format!("Unknown time-zone ID: {text}");
+    DslError {
+        kind: "illegal_argument_exception",
+        reason: format!("java.time.zone.ZoneRulesException: {reason}"),
+        to_query_cause: None,
+        caused_by: vec![("zone_rules_exception", reason)],
+        exception: None,
+    }
+}
+
 /// DateFieldType.resolveDateMathParser: the range's forced parser, else
 /// epoch_millis when a bound is a number, else the field's.
 pub(crate) fn date_math_parser<'f>(
@@ -3421,6 +3456,26 @@ pub(crate) fn date_bound(
     parse_date_in(parser, &text, round_up, resolution, now)
 }
 
+/// date_bound in the range's time zone
+pub(crate) fn date_bound_in(
+    v: &Value,
+    round_up: bool,
+    parser: &es_data::date::DateFormatter,
+    resolution: es_data::date::Resolution,
+    zone: TimeZone,
+    now: Option<&FieldTypes>,
+) -> Result<i64, DslError> {
+    let text = match v {
+        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => i.to_string(),
+            (None, Some(u)) => u.to_string(),
+            _ => es_data::java_fmt::java_double(n.as_f64().unwrap_or(0.0)),
+        },
+        other => value_to_string(other)?,
+    };
+    parse_date_in_zone(parser, &text, round_up, resolution, zone, now)
+}
+
 /// JavaDateMathParser.parse, then Resolution.convert: a date and its date
 /// math ("now" reads the request's fixed current time; without one it is
 /// refused as not supported), its failure a parse_exception that repeats the formatter's
@@ -3433,6 +3488,18 @@ pub(crate) fn parse_date_in(
     resolution: es_data::date::Resolution,
     now: Option<&FieldTypes>,
 ) -> Result<i64, DslError> {
+    parse_date_in_zone(parser, text, round_up, resolution, TimeZone::UTC, now)
+}
+
+/// parse_date_in with the parser's time zone `zone`
+pub(crate) fn parse_date_in_zone(
+    parser: &es_data::date::DateFormatter,
+    text: &str,
+    round_up: bool,
+    resolution: es_data::date::Resolution,
+    zone: TimeZone,
+    now: Option<&FieldTypes>,
+) -> Result<i64, DslError> {
     use es_data::date::DateMathError;
     // the request's time is read (and the request then not cached) only
     // when the text starts with "now", as JavaDateMathParser calls its
@@ -3441,7 +3508,7 @@ pub(crate) fn parse_date_in(
         Some(millis) => es_data::date::Now::At(millis),
         None => es_data::date::Now::Unsupported,
     };
-    parser.parse_date_math_now(text, now, round_up, resolution, 0).map_err(|e| match e {
+    parser.parse_date_math_now_in(text, now, round_up, resolution, zone).map_err(|e| match e {
         DateMathError::Parse(reason, _) => err("parse_exception", reason),
         DateMathError::Convert(e) => err("illegal_argument_exception", e.message()),
         DateMathError::Unsupported(m) => unsupported(m),
@@ -3457,6 +3524,7 @@ fn date_range(
     formatter: &es_data::date::DateFormatter,
     resolution: es_data::date::Resolution,
     forced: Option<&es_data::date::DateFormatter>,
+    zone: TimeZone,
     lookup: Lookup,
     now: Option<&FieldTypes>,
 ) -> Result<Query, DslError> {
@@ -3464,13 +3532,13 @@ fn date_range(
     let mut lo = i64::MIN;
     let mut hi = i64::MAX;
     if let Some((v, inclusive)) = bounds.from {
-        lo = date_bound(v, !inclusive, parser, resolution, now)?;
+        lo = date_bound_in(v, !inclusive, parser, resolution, zone, now)?;
         if !inclusive {
             lo = lo.wrapping_add(1);
         }
     }
     if let Some((v, inclusive)) = bounds.to {
-        hi = date_bound(v, inclusive, parser, resolution, now)?;
+        hi = date_bound_in(v, inclusive, parser, resolution, zone, now)?;
         if !inclusive {
             hi = hi.wrapping_sub(1);
         }
@@ -3496,6 +3564,7 @@ pub(crate) fn text_range_query(
     upper: Option<&str>,
     include_lower: bool,
     include_upper: bool,
+    zone: TimeZone,
     types: &FieldTypes,
 ) -> Result<Query, DslError> {
     let lower_value = lower.map(|t| Value::String(t.to_string()));
@@ -3507,7 +3576,7 @@ pub(crate) fn text_range_query(
     match types.kind(field) {
         FieldKind::Date(formatter, resolution) => {
             let lookup = field_lookup(field, types)?;
-            date_range(field, bounds, formatter, resolution, None, lookup, Some(types))
+            date_range(field, bounds, formatter, resolution, None, zone, lookup, Some(types))
         }
         FieldKind::Number(t) => {
             let points = field_lookup(field, types)? == Lookup::Terms;
@@ -3531,6 +3600,7 @@ pub(crate) fn text_range_query(
                 (lower_value.as_ref(), include_lower),
                 (upper_value.as_ref(), include_upper),
                 core_codec_lucene::range_field::RangeRelation::Intersects,
+                zone,
             )
         }
         FieldKind::Keyword if types.mapped(field).is_some_and(|m| m.type_name == "flattened") => {
@@ -3546,7 +3616,7 @@ pub(crate) fn text_range_query(
         }
         FieldKind::Id => Err(err("illegal_argument_exception", "Field [_id] of type [_id] does not support range queries")),
         FieldKind::Unsupported if no_range_queries(field, types).is_some() => Err(no_range_queries(field, types).expect("a failure")),
-        FieldKind::Runtime(_) => crate::runtime_fields::range_query(field, bounds.from, bounds.to, None, types),
+        FieldKind::Runtime(_) => crate::runtime_fields::range_query(field, bounds.from, bounds.to, None, zone, types),
         k => Err(unsupported(format!("[query_string] ranges on {k:?} fields are not supported yet"))),
     }
 }
@@ -3636,10 +3706,11 @@ pub(crate) fn date_range_relation(
     let o = spec.as_object().ok_or_else(|| err("parsing_exception", "[range] malformed"))?;
     let bounds = range_bounds(o);
     let forced = range_format(o)?;
+    let zone = range_zone(o)?;
     let parser = date_math_parser(formatter, forced.as_ref(), bounds.has_number());
     let mut from = i64::MIN;
     if let Some((v, inclusive)) = bounds.from {
-        from = date_bound(v, !inclusive, parser, resolution, None)?;
+        from = date_bound_in(v, !inclusive, parser, resolution, zone, None)?;
         if !inclusive {
             if from == i64::MAX {
                 return Ok(Relation::Disjoint);
@@ -3649,7 +3720,7 @@ pub(crate) fn date_range_relation(
     }
     let mut to = i64::MAX;
     if let Some((v, inclusive)) = bounds.to {
-        to = date_bound(v, inclusive, parser, resolution, None)?;
+        to = date_bound_in(v, inclusive, parser, resolution, zone, None)?;
         if !inclusive {
             if to == i64::MIN {
                 return Ok(Relation::Disjoint);

@@ -1763,6 +1763,17 @@ fn fixed_region(id: &str) -> Option<i32> {
     (hours <= max).then_some(sign * hours * 3600)
 }
 
+/// ZoneId.of reads `text` as a region id: not an offset ("+01:00"), not
+/// "UTC", "GMT" or "UT" followed by one, and of the region id syntax
+/// [A-Za-z][A-Za-z0-9~/._+-]+ (an unknown one fails with "Unknown
+/// time-zone ID").
+pub fn is_region_id(text: &str) -> bool {
+    let offset_based = ["UTC+", "UTC-", "GMT+", "GMT-", "UT+", "UT-"].iter().any(|p| text.starts_with(p));
+    let mut chars = text.chars();
+    let first = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+    !offset_based && text.len() >= 2 && first && chars.all(|c| c.is_ascii_alphanumeric() || "~/._+-".contains(c))
+}
+
 /// Whether a region id may name a region of the tz database.
 fn may_be_region(id: &str) -> bool {
     TOP_LEVEL_REGIONS.contains(&id) || REGION_AREAS.iter().any(|a| id.len() > a.len() && id.starts_with(a))

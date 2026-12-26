@@ -1876,6 +1876,34 @@ pub fn locale_string(l: Locale) -> &'static str {
 #[cfg(test)]
 mod tests {
 
+    /// A local date in a region resolves through its gaps and overlaps
+    /// (withZoneSameLocal from UTC), and date math moves the local
+    /// date-time for days and the instant for hours (checked against an
+    /// Elasticsearch 9.6.0 node's range queries).
+    #[test]
+    fn dates_parse_and_move_in_region_zones() {
+        let f = DateFormatter::for_pattern("strict_date_optional_time||epoch_millis").unwrap();
+        let berlin = TimeZone::of("Europe/Berlin").unwrap();
+        let london = TimeZone::of("Europe/London").unwrap();
+        let at = |text: &str, round_up: bool, zone: TimeZone| {
+            f.parse_date_math_now_in(text, Now::Indexing, round_up, Resolution::Milliseconds, zone).unwrap()
+        };
+        let utc = |text: &str| f.parse_date_math(text, false, Resolution::Milliseconds).unwrap();
+        assert_eq!(at("2026-03-29", false, berlin), utc("2026-03-28T23:00:00Z"));
+        // the day the clocks go forward ends at 22:00Z
+        assert_eq!(at("2026-03-29||/d", true, berlin), utc("2026-03-29T21:59:59.999Z"));
+        // 02:30 does not exist that day: 03:30 at +02:00
+        assert_eq!(at("2026-03-29T02:30:00", false, berlin), utc("2026-03-29T01:30:00Z"));
+        // 02:30 occurs twice on 2026-10-25: the earlier, then one hour on
+        assert_eq!(at("2026-10-25T02:30:00", false, berlin), utc("2026-10-25T00:30:00Z"));
+        assert_eq!(at("2026-10-25T02:30:00||+1h", false, berlin), utc("2026-10-25T01:30:00Z"));
+        // where +00:00 is one of the two offsets it is kept
+        assert_eq!(at("2026-10-25T01:30:00", false, london), utc("2026-10-25T01:30:00Z"));
+        // an offset of its own, or an epoch, is not moved by the zone
+        assert_eq!(at("2026-10-25T00:30:00Z", false, berlin), utc("2026-10-25T00:30:00Z"));
+        assert_eq!(at("1774740600000", false, berlin), 1_774_740_600_000);
+    }
+
     /// JavaDateMathParserTests (testBasicMath, testMultipleAdjustments,
     /// testRounding at UTC and fixed offsets, testIllegalMathFormat)
     #[test]
