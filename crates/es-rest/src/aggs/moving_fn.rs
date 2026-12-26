@@ -58,6 +58,22 @@ fn ty(name: &str) -> Ty {
     }
 }
 
+/// The moving function whitelist's bindings, in the order of
+/// MovingFunctionBindings' indices
+pub(crate) fn whitelist_bindings() -> Vec<(String, Sig)> {
+    METHODS
+        .iter()
+        .map(|(name, params)| {
+            (format!("MovingFunctions.{name}"), Sig { params: params.iter().map(|p| ty(p)).collect(), ret: Ty::Prim(Prim::Double) })
+        })
+        .collect()
+}
+
+/// The moving function whitelist's class
+pub(crate) fn whitelist_classes() -> Vec<(String, String)> {
+    vec![("MovingFunctions".into(), "org.elasticsearch.search.aggregations.pipeline.MovingFunctions".into())]
+}
+
 /// MovingFunctionScript.CONTEXT with the moving function whitelist
 pub(super) fn context() -> &'static painless::Context {
     use std::sync::OnceLock;
@@ -65,13 +81,8 @@ pub(super) fn context() -> &'static painless::Context {
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Prim(Prim::Double)),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("values".into(), Ty::class("double[]"))],
-        bindings: METHODS
-            .iter()
-            .map(|(name, params)| {
-                (format!("MovingFunctions.{name}"), Sig { params: params.iter().map(|p| ty(p)).collect(), ret: Ty::Prim(Prim::Double) })
-            })
-            .collect(),
-        classes: vec![("MovingFunctions".into(), "org.elasticsearch.search.aggregations.pipeline.MovingFunctions".into())],
+        bindings: whitelist_bindings(),
+        classes: whitelist_classes(),
     })
 }
 
@@ -183,7 +194,7 @@ pub(super) fn parse_moving_fn(name: &str, b: &Map<String, Value>) -> Result<Pipe
 }
 
 /// The MovingFunctions methods, by their binding index
-struct Functions;
+pub(crate) struct Functions;
 
 impl painless::Bindings for Functions {
     fn call(&self, index: usize, args: &[PValue]) -> Result<PValue, Cause> {

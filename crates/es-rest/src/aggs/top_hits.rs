@@ -222,17 +222,17 @@ impl TopHitsSpec {
 
 /// Each top_hits aggregation of the tree, depth first in request order
 /// (the order search.rs plans them in and `for_each` numbers them).
-pub fn specs(specs: &[AggSpec]) -> Vec<(&str, &TopHitsSpec)> {
+pub fn specs(specs: &[AggSpec]) -> Vec<(&str, &TopHitsSpec, bool)> {
     let mut out = Vec::new();
-    fn walk<'a>(specs: &'a [AggSpec], out: &mut Vec<(&'a str, &'a TopHitsSpec)>) {
+    fn walk<'a>(specs: &'a [AggSpec], nested: bool, out: &mut Vec<(&'a str, &'a TopHitsSpec, bool)>) {
         for s in specs {
             if let AggKind::TopHits(t) = &s.kind {
-                out.push((&s.name, t));
+                out.push((&s.name, t, nested));
             }
-            walk(&s.subs, out);
+            walk(&s.subs, nested || matches!(s.kind, AggKind::Nested(_)), out);
         }
     }
-    walk(specs, &mut out);
+    walk(specs, false, &mut out);
     out
 }
 

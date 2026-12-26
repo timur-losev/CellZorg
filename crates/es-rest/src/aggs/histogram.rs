@@ -6,14 +6,18 @@
 //   bucket/histogram/{HistogramAggregationBuilder,DateHistogramAggregationBuilder,
 //     DateIntervalWrapper,DoubleBounds,LongBounds,AbstractHistogramAggregator,
 //     NumericHistogramAggregator,DateHistogramAggregator,InternalHistogram,
-//     InternalDateHistogram}.java
+//     InternalDateHistogram,RangeHistogramAggregator,
+//     DateRangeHistogramAggregator}.java
+//   support/MissingValues.java (replaceMissing)
 //   bucket/BucketReducer.java, support/ValuesSourceAggregationBuilder.java
 //     (declareFields), support/CoreValuesSourceType.java (getFormatter)
 //   (and libs/x-content/src/main/java/org/elasticsearch/xcontent/{ObjectParser,
 //   support/AbstractXContentParser}.java: field failures, booleanValue, longValue;
 //   search/DocValueFormat.java: RAW.parseLong, DateTime.parseLong and format,
 //   Decimal.format;
-//   index/mapper/MappedFieldType.java: checkNoTimeZone)
+//   index/mapper/MappedFieldType.java: checkNoFormat, checkNoTimeZone;
+//   index/mapper/RangeFieldMapper.java: docValueFormat;
+//   index/mapper/RangeType.java: doubleValue, decodeRanges)
 //
 // The `histogram` and `date_histogram` aggregations. A histogram puts each
 // value v in the bucket floor((v - offset) / interval) * interval + offset;
@@ -33,10 +37,19 @@
 // A number's `format` is a DocValueFormat.Decimal: the keys print in it
 // (key_as_string).
 //
-// Not ported, each an explicit error: `missing`, `script`, `value_type`,
+// With `missing`, a document without values reads the missing value
+// (MissingValues.replaceMissing): a histogram its doubleValue, a date
+// histogram its longValue.
+//
+// Over a range field (RangeHistogramAggregator,
+// DateRangeHistogramAggregator) each of a doc's ranges, clamped to the
+// hard bounds, puts the doc in every bucket from its start's to its end's.
+//
+// Not ported, each an explicit error: `script`, `value_type`, `missing`
+// on a date_nanos field, a range reaching more than 65,536 buckets,
 // bounds given as text with a numeric format other than plain decimal
 // numbers (DecimalFormat.parse), the SystemV/ time zones,
-// date math ("now", "||") in bounds, boolean and range fields,
+// date math ("now", "||") in bounds, boolean fields,
 // and a result of more buckets than search.max_buckets (65536) allows.
 
 use serde_json::{Map, Value};
@@ -115,6 +128,8 @@ pub struct HistogramSpec {
     pub extended: Option<DoubleBounds>,
     pub hard: Option<DoubleBounds>,
     pub format: Option<String>,
+    /// the `missing` value, as parsed (missing::parse)
+    pub missing: Option<Value>,
 }
 
 /// DateIntervalWrapper: no interval yet, a calendar unit or a fixed
@@ -139,6 +154,8 @@ pub struct DateHistogramSpec {
     pub min_doc_count: i64,
     pub extended: Option<LongBounds>,
     pub hard: Option<LongBounds>,
+    /// the `missing` value, as parsed (missing::parse)
+    pub missing: Option<Value>,
 }
 
 /// The DocValueFormat of a histogram's keys.
@@ -398,6 +415,7 @@ pub(super) fn parse_histogram(name: &str, b: &Map<String, Value>) -> Result<(Agg
         extended: None,
         hard: None,
         format: None,
+        missing: None,
     };
     let mut field = None;
     for (k, v) in b {
@@ -417,6 +435,7 @@ pub(super) fn parse_histogram(name: &str, b: &Map<String, Value>) -> Result<(Agg
             "extended_bounds" => spec.extended = Some(double_bounds(ty, k, v)?),
             "hard_bounds" => spec.hard = Some(double_bounds(ty, k, v)?),
             "order" => spec.order = parse_order(ty, v)?,
+            "missing" => spec.missing = Some(super::missing::parse(ty, name, v)?),
             other => return Err(other_option(ty, other)),
         }
     }
@@ -448,6 +467,7 @@ pub(super) fn parse_date_histogram(name: &str, b: &Map<String, Value>) -> Result
         min_doc_count: 0,
         extended: None,
         hard: None,
+        missing: None,
     };
     let mut field = None;
     for (k, v) in b {
@@ -461,6 +481,7 @@ pub(super) fn parse_date_histogram(name: &str, b: &Map<String, Value>) -> Result
             "extended_bounds" => spec.extended = Some(long_bounds(ty, k, v)?),
             "hard_bounds" => spec.hard = Some(long_bounds(ty, k, v)?),
             "order" => spec.order = parse_order(ty, v)?,
+            "missing" => spec.missing = Some(super::missing::parse(ty, name, v)?),
             other => return Err(other_option(ty, other)),
         }
     }
@@ -604,6 +625,10 @@ pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes, ancestor
                     )));
                 }
             }
+            // RangeHistogramAggregator's constructor
+            if let Source::Range(ty @ es_data::range::RangeType::Ip, _) = source {
+                return Err(iae(format!("Expected numeric range type but found non-numeric range [{}]", ty.name())));
+            }
             Ok(Some(Built { format, rounding: None, extended: None, hard: None, single: true }))
         }
         AggKind::DateHistogram(d) => {
@@ -647,6 +672,12 @@ pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes, ancestor
                         d.hard.as_ref().expect("hard").text(),
                         d.extended.as_ref().expect("extended").text()
                     )));
+                }
+            }
+            // DateRangeHistogramAggregator's constructor
+            if let Source::Range(ty, _) = source {
+                if ty != es_data::range::RangeType::Date {
+                    return Err(iae(format!("Expected date range type but found range type [{}]", ty.name())));
                 }
             }
             Ok(Some(Built { format, rounding: Some(rounding), extended, hard, single: true }))
@@ -715,6 +746,26 @@ pub(super) fn numeric_format(
             Some(p) => decimal(p),
             None => Ok(HistFormat::Raw),
         },
+        // RangeFieldType.docValueFormat: a date range's DateTime (its
+        // formatter, or the pattern in its locale; at the time zone, else
+        // UTC); any other range's checkNoFormat and checkNoTimeZone, then RAW
+        Source::Range(es_data::range::RangeType::Date, f) => {
+            let f = match pattern {
+                Some(p) => with_pattern(p, f.locale())?,
+                None => f,
+            };
+            Ok(HistFormat::Date(f, offset))
+        }
+        Source::Range(ty, _) => {
+            let refused = |what: &str| iae(format!("Field [{}] of type [{}] does not support custom {what}", spec.field, ty.name()));
+            if pattern.is_some() {
+                return Err(refused("formats"));
+            }
+            if zone.flatten().is_some() {
+                return Err(refused("time zones"));
+            }
+            Ok(HistFormat::Raw)
+        }
         _ => {
             // NumberFieldType.docValueFormat: checkNoTimeZone, then RAW or
             // a DocValueFormat.Decimal
@@ -829,23 +880,33 @@ pub(super) fn collect_histogram(
         AggKind::DateHistogram(d) => d.min_doc_count,
         _ => unreachable!("a histogram"),
     };
+    let missing = missing_value(spec, r.source, built.format)?;
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
         let mut pairs = Vec::new();
+        if let Source::Range(ty, _) = r.source {
+            collect_ranges(leaf, docs, spec, ty, &built, &mut pairs)?;
+            keyed.push(pairs);
+            continue;
+        }
         let values = match r.source {
             Source::Unmapped => None,
             _ => leaf.seg.numeric_dv_by_doc(&spec.field).map_err(super::internal)?,
         };
-        if let Some(values) = values {
+        if values.is_some() || missing.is_some() {
             let doc_counts = super::DocCounts::load(leaf).map_err(super::internal)?;
             for &d in docs {
                 let n = doc_counts.of(d);
+                let raw: &[i64] = values.as_ref().map_or(&[], |v| v[d as usize].as_slice());
                 match &spec.kind {
                     AggKind::Histogram(h) => {
                         // NumericHistogramAggregator: a doc's values in
                         // order, a repeat of the previous key skipped
                         let mut previous = f64::NEG_INFINITY;
-                        for v in &values[d as usize] {
-                            let x = double_of(r.source, *v)?;
+                        let doubles: Vec<f64> = match missing {
+                            Some(m) if raw.is_empty() => vec![m.double],
+                            _ => raw.iter().map(|&v| double_of(r.source, v)).collect::<Result<_, _>>()?,
+                        };
+                        for x in doubles {
                             let key = ((x - h.offset) / h.interval).floor();
                             if key == previous {
                                 continue;
@@ -861,8 +922,12 @@ pub(super) fn collect_histogram(
                         // DateHistogramAggregator: the long values rounded
                         let rounding = built.rounding.expect("a date histogram's rounding");
                         let mut previous = i64::MIN;
-                        for v in &values[d as usize] {
-                            let rounded = rounding.round(long_of(r.source, *v)?).map_err(iae)?;
+                        let longs: Vec<i64> = match missing {
+                            Some(m) if raw.is_empty() => vec![m.long],
+                            _ => raw.iter().map(|&v| long_of(r.source, v)).collect::<Result<_, _>>()?,
+                        };
+                        for v in longs {
+                            let rounded = rounding.round(v).map_err(iae)?;
                             if rounded == previous {
                                 continue;
                             }
@@ -894,6 +959,156 @@ pub(super) fn collect_histogram(
         None
     };
     Ok(ShardAgg::Histogram { format: built.format, buckets, empty, bounds: built.extended })
+}
+
+/// The most buckets one range of a document may reach before the
+/// collection refuses it (search.max_buckets' default): the buckets of an
+/// unbounded range are counted only once collected.
+const MAX_RANGE_BUCKETS: usize = 65_536;
+
+/// RangeHistogramAggregator and DateRangeHistogramAggregator: each of a
+/// document's ranges (decoded in order of their starts), clamped to the
+/// hard bounds, puts the doc in every bucket from the one of its start to
+/// the one of its end, those an earlier range reached skipped.
+fn collect_ranges(
+    leaf: &core_codec_lucene::reader::Leaf,
+    docs: &[i32],
+    spec: &AggSpec,
+    ty: es_data::range::RangeType,
+    built: &Built,
+    pairs: &mut Vec<(i32, i64, u64)>,
+) -> Result<(), DslError> {
+    use es_data::range::Bound;
+    if docs.is_empty() {
+        return Ok(());
+    }
+    let Some(values) = leaf.seg.binary_dv_by_doc(&spec.field).map_err(super::internal)? else { return Ok(()) };
+    let doc_counts = super::DocCounts::load(leaf).map_err(super::internal)?;
+    let too_many = || {
+        unsupported(format!(
+            "[{}] aggregation [{}] over a range that reaches more than {MAX_RANGE_BUCKETS} buckets is not supported yet",
+            spec.kind.name(),
+            spec.name
+        ))
+    };
+    for &d in docs {
+        let Some(bytes) = &values[d as usize] else { continue };
+        let n = doc_counts.of(d);
+        let ranges = es_data::range::decode_ranges(ty, bytes).map_err(|e| super::internal(e.into()))?;
+        match &spec.kind {
+            AggKind::Histogram(h) => {
+                // RangeType.doubleValue
+                let double = |b: Bound| match b {
+                    Bound::Int(v) => f64::from(v),
+                    Bound::Long(v) => v as f64,
+                    Bound::Float(v) => f64::from(v),
+                    Bound::Double(v) => v,
+                    Bound::Ip(_) => unreachable!("the constructor refuses an ip_range"),
+                };
+                let mut previous = f64::NEG_INFINITY;
+                for range in ranges {
+                    let (mut from, mut to) = (double(range.from), double(range.to));
+                    if let Some(min) = h.hard.and_then(|b| b.min) {
+                        from = from.max(min);
+                    }
+                    if let Some(max) = h.hard.and_then(|b| b.max) {
+                        to = to.min(max);
+                    }
+                    let start = ((from - h.offset) / h.interval).floor();
+                    let end = ((to - h.offset) / h.interval).floor();
+                    if end - start.max(previous) >= MAX_RANGE_BUCKETS as f64 {
+                        return Err(too_many());
+                    }
+                    let mut key = start.max(previous);
+                    while key <= end {
+                        if key != previous {
+                            pairs.push((d, double_to_sortable_long(key * h.interval + h.offset), n));
+                        }
+                        key += 1.0;
+                    }
+                    if end > previous {
+                        previous = end;
+                    }
+                }
+            }
+            AggKind::DateHistogram(_) => {
+                let rounding = built.rounding.expect("a date histogram's rounding");
+                let long = |b: Bound| match b {
+                    Bound::Long(v) => v,
+                    _ => unreachable!("the constructor refuses a range other than a date_range"),
+                };
+                let mut previous = i64::MIN;
+                for range in ranges {
+                    let (mut from, mut to) = (long(range.from), long(range.to));
+                    if let Some((lo, hi)) = built.hard {
+                        if let Some(min) = lo {
+                            from = from.max(min);
+                        }
+                        if let Some(max) = hi {
+                            to = to.min(max);
+                        }
+                    }
+                    let start = rounding.round(from).map_err(iae)?;
+                    let end = rounding.round(to).map_err(iae)?;
+                    let mut key = start.max(previous);
+                    let mut reached = 0usize;
+                    while key <= end {
+                        if key != previous {
+                            reached += 1;
+                            if reached > MAX_RANGE_BUCKETS {
+                                return Err(too_many());
+                            }
+                            pairs.push((d, key, n));
+                        }
+                        let next = rounding.next_rounding_value(key).map_err(iae)?;
+                        if next <= key {
+                            break;
+                        }
+                        key = next;
+                    }
+                    if end > previous {
+                        previous = end;
+                    }
+                }
+            }
+            _ => unreachable!("a histogram"),
+        }
+    }
+    Ok(())
+}
+
+/// The `missing` value of a histogram or date histogram as its numeric
+/// source's replaceMissing reads it: a number as given, a text through
+/// the config's format (a date's parser in its time zone, a Decimal
+/// format, else RAW).
+fn missing_value(spec: &AggSpec, source: Source, format: HistFormat) -> Result<Option<super::missing::Number>, DslError> {
+    let missing = match &spec.kind {
+        AggKind::Histogram(h) => h.missing.as_ref(),
+        AggKind::DateHistogram(d) => d.missing.as_ref(),
+        _ => None,
+    };
+    let Some(v) = missing else { return Ok(None) };
+    // RANGE.replaceMissing
+    if let Source::Range(..) = source {
+        return Err(iae("Can't apply missing values on a class org.elasticsearch.search.aggregations.support.ValuesSource$Range"));
+    }
+    if matches!(source, Source::Long { nanos: true, .. }) {
+        return Err(unsupported(format!("[{}] option [missing] on a date_nanos field is not supported yet", spec.name)));
+    }
+    let format = match format {
+        // DocValueFormat.DateTime.parseLong: the parser in the format's
+        // time zone
+        HistFormat::Date(f, zone) => {
+            if let Value::String(text) = v {
+                let millis = crate::dsl::parse_date_in_zone(f, text, false, Resolution::Milliseconds, zone, None)?;
+                return Ok(Some(super::missing::Number { long: millis, double: millis as f64 }));
+            }
+            Format::Date(f)
+        }
+        HistFormat::Decimal(f) => Format::Decimal(f),
+        HistFormat::Raw => Format::Raw,
+    };
+    super::missing::number(v, format).map(Some)
 }
 
 /// A value of a numeric values source as a double
@@ -1182,6 +1397,13 @@ mod tests {
             AggKind::Histogram(h) => *h,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn missing_is_kept_as_given() {
+        assert_eq!(spec(json!({"field": "n", "interval": 5, "missing": 0})).missing, Some(json!(0)));
+        let e = parse_histogram("h", json!({"field": "n", "interval": 5, "missing": null}).as_object().expect("an object"));
+        assert!(e.is_err());
     }
 
     #[test]

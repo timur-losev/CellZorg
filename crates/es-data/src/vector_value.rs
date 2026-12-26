@@ -921,6 +921,12 @@ impl NestedDocs {
         Some(levels)
     }
 
+    /// The root document a nested document belongs to: the first root
+    /// document at or after it (a root document is its own).
+    pub fn root_of(&self, doc: usize) -> Option<usize> {
+        (doc..self.root.len()).find(|&d| self.root[d])
+    }
+
     /// collectChildren (and NestedInnerHitSubContext.topDocs): the documents
     /// of nested path `path` between the previous document of the parent
     /// level (the roots, or the nested documents of `parent_path`) and

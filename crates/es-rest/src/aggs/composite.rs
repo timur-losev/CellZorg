@@ -307,6 +307,7 @@ fn parse_source(v: &Value) -> Result<SourceSpec, DslError> {
             min_doc_count: 0,
             extended: None,
             hard: None,
+            missing: None,
         })),
         "geotile_grid" => SourceKind::GeoTile { precision: 7, bounds: (f64::NAN, f64::NAN, f64::NAN, f64::NAN) },
         other => {
@@ -591,6 +592,7 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
             extended: None,
             hard: None,
             format: None,
+            missing: None,
         })),
         SourceKind::DateHistogram(d) => AggKind::DateHistogram(d.clone()),
         SourceKind::GeoTile { precision, bounds } => AggKind::GeoGrid(Box::new(geogrid::GeoGridSpec {
@@ -635,6 +637,7 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
     };
     let (reads, format) = match &s.kind {
         SourceKind::Terms => match source {
+            Source::Range(..) => unreachable!("only the histograms resolve a range source"),
             Source::Unmapped => (Reads::Nothing, PartFormat::Raw),
             Source::Bytes(k) => (
                 Reads::Terms,

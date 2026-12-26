@@ -127,10 +127,15 @@ fn scored(kind: &AggKind) -> bool {
     is_sampler(kind) || matches!(kind, AggKind::TopHits(_) | AggKind::ScriptedMetric(_))
 }
 
-/// A sampler below nested or reverse nested docs (which the scorer of the
-/// root docs scores) has no scores to rank by here.
+/// A sampler below nested or reverse nested docs, or a top_hits or
+/// scripted_metric below reverse nested docs, has no scores to rank by
+/// here (a nested aggregation's docs take their parent's score:
+/// NestedAggregator's CachedScorable, attach_scores).
 pub(super) fn check_ancestors(spec: &AggSpec, ancestors: &[&AggKind]) -> Result<(), DslError> {
-    if scored(&spec.kind) && ancestors.iter().any(|a| matches!(a, AggKind::Nested(_) | AggKind::ReverseNested(_))) {
+    let below = |reverse_only: bool| {
+        ancestors.iter().any(|a| matches!(a, AggKind::ReverseNested(_)) || (!reverse_only && matches!(a, AggKind::Nested(_))))
+    };
+    if scored(&spec.kind) && below(!is_sampler(&spec.kind)) {
         return Err(super::unsupported(format!(
             "a [{}] aggregation [{}] below a [nested] or [reverse_nested] aggregation is not supported yet",
             spec.kind.name(),
@@ -138,6 +143,30 @@ pub(super) fn check_ancestors(spec: &AggSpec, ancestors: &[&AggKind]) -> Result<
         )));
     }
     Ok(())
+}
+
+/// Per leaf, each child doc with the score of its parent: the first
+/// parent-level doc after it, when that parent has a score
+fn child_scores(parents: &[Vec<i32>], children: &[Vec<i32>], scores: &[Vec<(i32, f32)>]) -> Vec<Vec<(i32, f32)>> {
+    parents
+        .iter()
+        .zip(children)
+        .zip(scores)
+        .map(|((parents, children), scored)| {
+            let mut out = Vec::new();
+            let mut p = 0;
+            for &child in children {
+                while p < parents.len() && parents[p] <= child {
+                    p += 1;
+                }
+                let Some(&parent) = parents.get(p) else { break };
+                if let Ok(at) = scored.binary_search_by_key(&parent, |&(d, _)| d) {
+                    out.push((child, scored[at].1));
+                }
+            }
+            out
+        })
+        .collect()
 }
 
 /// Hands the request's scores to each sampler of the tree; below a
@@ -150,6 +179,10 @@ pub(super) fn attach_scores(specs: &[AggSpec], resolved: &mut [Resolved], scores
         }
         let below = match spec.kind {
             AggKind::Global => Arc::new(r.docs[0].iter().map(|leaf| leaf.iter().map(|&d| (d, 1.0)).collect()).collect()),
+            // NestedAggregator: the sub-aggregations read the score of the
+            // parent doc each child doc belongs to (its scorer stays on
+            // the parent; the buffering collector caches its score)
+            AggKind::Nested(_) if r.docs.len() == 2 => Arc::new(child_scores(&r.docs[0], &r.docs[1], scores)),
             _ => scores.clone(),
         };
         attach_scores(&spec.subs, &mut r.subs, &below);
@@ -450,6 +483,7 @@ pub(super) fn collect_diversified(
         }
     }
     let hits = match r.source {
+        Source::Range(..) => unreachable!("only the histograms resolve a range source"),
         Source::Bytes(_) => {
             // the factory's KEYWORD supplier: global ordinals unless hinted
             let mode = match &d.execution_hint {
@@ -583,6 +617,16 @@ pub(super) fn reduce_diversified(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn child_docs_take_their_parents_scores() {
+        // leaf: children 0, 1 of root 2 (scored 2.5); child 3 of root 4
+        // (not matched); child 5 of root 6 (scored 1.0)
+        let parents = vec![vec![2, 4, 6]];
+        let children = vec![vec![0, 1, 3, 5]];
+        let scores = vec![vec![(2, 2.5), (6, 1.0)]];
+        assert_eq!(child_scores(&parents, &children, &scores), vec![vec![(0, 2.5), (1, 2.5), (5, 1.0)]]);
+    }
 
     fn top(docs: &[(f32, i64, i64)], num_hits: usize, per_key: usize) -> Vec<i64> {
         let keys: HashMap<i64, i64> = docs.iter().map(|&(_, doc, key)| (doc, key)).collect();

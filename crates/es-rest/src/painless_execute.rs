@@ -8,6 +8,8 @@
 //     context, prepareRamIndex, Response, RestAction)
 //   modules/lang-painless/spi/src/main/java/org/elasticsearch/painless/spi/PainlessTestScript.java
 //     (the painless_test context: params, an Object result)
+//   modules/aggregations/src/main/java/org/elasticsearch/aggregations/AggregationsPainlessExtension.java
+//     (the moving function whitelist in the painless_test context)
 //
 // The painless execute API: a script run in one of the contexts it serves,
 // alone (painless_test) or against a sample document indexed on its own
@@ -580,32 +582,21 @@ fn painless_test(script: &Script) -> Result<String, EsException> {
         script.params.iter().map(|(k, v)| (PValue::str(k), crate::script_score::to_painless(v))).collect(),
     );
     let params = PValue::Map(std::rc::Rc::new(std::cell::RefCell::new(params)));
-    let result = compiled.execute(&[params], &NoBindings).map_err(script_exception)?;
+    let result = compiled.execute(&[params], &crate::aggs::moving_fn::Functions).map_err(script_exception)?;
     Ok(Value::String(result.to_java_string()).to_string())
 }
 
-/// PainlessTestScript.CONTEXT: params, any result
+/// PainlessTestScript.CONTEXT: params, any result; the aggregations
+/// module adds the moving function whitelist
+/// (AggregationsPainlessExtension)
 fn painless_test_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::class("java.lang.Object")),
         globals: vec![("params".into(), Ty::class("java.util.Map"))],
-        bindings: Vec::new(),
-        classes: Vec::new(),
+        bindings: crate::aggs::moving_fn::whitelist_bindings(),
+        classes: crate::aggs::moving_fn::whitelist_classes(),
     })
-}
-
-/// The painless_test context binds no functions
-struct NoBindings;
-
-impl painless::Bindings for NoBindings {
-    fn call(&self, _: usize, _: &[PValue]) -> Result<PValue, painless::Cause> {
-        unreachable!("the painless_test context binds no functions")
-    }
-
-    fn host_call(&self, _: u64, _: &str, _: &[PValue]) -> Option<Result<PValue, painless::Cause>> {
-        None
-    }
 }
 
 /// A double as XContentBuilder writes it (Double.toString; the

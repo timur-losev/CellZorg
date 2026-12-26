@@ -105,7 +105,7 @@ mod geogrid;
 mod histogram;
 mod include_exclude;
 mod missing;
-mod moving_fn;
+pub(crate) mod moving_fn;
 mod nested;
 mod order;
 mod percentiles;
@@ -1586,6 +1586,9 @@ enum Source {
     /// a geo_point field's doc values (CoreValuesSourceType.GEOPOINT, or a
     /// time_series index's position metric: TimeSeriesValuesSourceType.POSITION)
     GeoPoint,
+    /// a range field's binary doc values (CoreValuesSourceType.RANGE), the
+    /// histograms' alone, with the field's date formatter
+    Range(es_data::range::RangeType, &'static DateFormatter),
 }
 
 /// An aggregation's resolved source and its sub-aggregations'.
@@ -2210,6 +2213,13 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             }
             Ok(Source::Bytes(format))
         }
+        // HistogramAggregatorFactory and DateHistogramAggregatorFactory
+        // register RANGE (RangeHistogramAggregator,
+        // DateRangeHistogramAggregator)
+        (AggKind::Histogram(_) | AggKind::DateHistogram(_), None) if matches!(kind, FieldKind::Range(..)) => {
+            let FieldKind::Range(ty, formatter) = kind else { unreachable!("matched") };
+            Ok(Source::Range(ty, formatter))
+        }
         (
             AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::AutoDateHistogram(_) | AggKind::VariableWidthHistogram(_),
             None,
@@ -2752,6 +2762,7 @@ fn collect_terms(
     };
     let mut thresholds = Thresholds { shard_size, shard_min, order, below_min_uncounted: false };
     let (buckets, other) = match r.source {
+        Source::Range(..) => unreachable!("only the histograms resolve a range source"),
         // UnmappedTerms: no values, no missing value to read instead
         Source::Unmapped if opts.missing.is_none() => (TermBuckets::Unmapped, 0),
         // a field with ordinals, or an unmapped field with a missing value:
@@ -3044,6 +3055,7 @@ fn collect_metric(
     // the requested format, resolved, over the source's own
     let requested = r.format;
     let (format, nanos, floating) = match source {
+        Source::Range(..) => unreachable!("only the histograms resolve a range source"),
         Source::Unmapped if missing.is_none() => {
             return Ok(ShardAgg::Metric {
                 format: requested.unwrap_or(Format::Raw),

@@ -353,6 +353,7 @@ fn parse_mad(name: &str, b: &Map<String, Value>) -> Result<(PercentilesSpec, Str
 /// empty NUMERIC source, the value parsed by RAW.
 pub fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpec, p: &PercentilesSpec, r: &Resolved) -> Result<ShardAgg, DslError> {
     let (format, nanos, floating) = match r.source {
+        Source::Range(..) => unreachable!("only the histograms resolve a range source"),
         Source::Unmapped if p.missing.is_none() => {
             return Ok(ShardAgg::Digest { format: r.format.unwrap_or(Format::Raw), digest: None })
         }

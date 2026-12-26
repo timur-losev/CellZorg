@@ -1285,12 +1285,15 @@ const METADATA_FIELDS: &[&str] = &[
 /// SortBuilder.buildSort for one index: each entry's SortField and format;
 /// None when the request does not sort, or sorts by score alone
 /// (descending), which is no sort.
+/// `nested_scope`: built inside a nested aggregation, whose nested scope
+/// spares the nested fields validateMissingNestedPath.
 pub fn build(
     specs: &[SortSpec],
     mapping: Option<&Mapping>,
     types: &crate::dsl::FieldMap,
     index: &str,
     uuid: &str,
+    nested_scope: bool,
 ) -> Result<Option<ShardSort>, EsException> {
     if specs.is_empty() {
         return Ok(None);
@@ -1300,8 +1303,10 @@ pub fn build(
         fields.push(match spec {
             // ScoreSortBuilder.build: SORT_SCORE (relevance first), reversed when ascending
             SortSpec::Score(order) => SortField::score(*order == Order::Asc),
-            SortSpec::Field(f) => build_field(f, mapping, index, uuid, types.limits.allow_unmapped_fields)?,
-            SortSpec::GeoDistance(g) => build_geo_distance(g, mapping, index, uuid, types.limits.allow_unmapped_fields)?,
+            SortSpec::Field(f) => build_field(f, mapping, index, uuid, types.limits.allow_unmapped_fields, nested_scope)?,
+            SortSpec::GeoDistance(g) => {
+                build_geo_distance(g, mapping, index, uuid, types.limits.allow_unmapped_fields, nested_scope)?
+            }
             SortSpec::Script(s) => build_script(s, types)?,
         });
     }
@@ -1315,7 +1320,14 @@ pub fn build(
 /// `allow_unmapped`: index.query.parse.allow_unmapped_fields; when false
 /// an unmapped field fails as SearchExecutionContext.getFieldType does,
 /// unmapped_type or not.
-fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str, allow_unmapped: bool) -> Result<SortField, EsException> {
+fn build_field(
+    f: &FieldSort,
+    mapping: Option<&Mapping>,
+    index: &str,
+    uuid: &str,
+    allow_unmapped: bool,
+    nested_scope: bool,
+) -> Result<SortField, EsException> {
     let reverse = f.order == Order::Desc;
     let base = |name: Option<String>, ty: SortType, source: Source| SortField {
         name,
@@ -1384,9 +1396,10 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
         }
     } else {
         // FieldSortBuilder.nested: validateMissingNestedPath for a mapped
-        // field (no sort here takes a nested context)
+        // field (no sort here takes a nested context), outside a nested
+        // scope
         let mapped = mapping.lookup(&f.field).is_some() || mapping.field_type_alias_paths().contains_key(&f.field);
-        if let Some(parent) = mapped.then(|| mapping.nested_parent(&f.field)).flatten() {
+        if let Some(parent) = (mapped && !nested_scope).then(|| mapping.nested_parent(&f.field)).flatten() {
             let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
             if !in_root {
                 return Err(shard_exception(format!(
@@ -1686,6 +1699,7 @@ fn build_geo_distance(
     index: &str,
     uuid: &str,
     allow_unmapped: bool,
+    nested_scope: bool,
 ) -> Result<SortField, EsException> {
     let reverse = g.order == Order::Desc;
     // localPoints
@@ -1781,8 +1795,8 @@ fn build_geo_distance(
             )))
         }
     };
-    // nested: validateMissingNestedPath
-    if let Some(parent) = mapping.lookup(&g.field).and(mapping.nested_parent(&g.field)) {
+    // nested: validateMissingNestedPath, outside a nested scope
+    if let Some(parent) = mapping.lookup(&g.field).and(mapping.nested_parent(&g.field)).filter(|_| !nested_scope) {
         let in_root = mapping.nested_object(parent).and_then(|o| o.nested).is_some_and(|n| n.include_in_root);
         if !in_root {
             return Err(EsException::new(

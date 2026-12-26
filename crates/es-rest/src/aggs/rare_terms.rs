@@ -218,6 +218,7 @@ pub(super) fn collect(
     let leaves = matching.len();
     let max = s.max_doc_count as u64;
     let keys = match r.source {
+        Source::Range(..) => unreachable!("only the histograms resolve a range source"),
         // UnmappedRareTerms: no values, no missing value to read instead
         Source::Unmapped if s.missing.is_none() => RareKeys::Unmapped,
         Source::Bytes(_) | Source::Unmapped => {

@@ -668,6 +668,7 @@ fn prepare_one(
     let (filter, superset_size) = superset(reader, built, global)?;
     // the supplier
     let mode = match r.source {
+        Source::Range(..) => unreachable!("only the histograms resolve a range source"),
         Source::Bytes(format) => {
             let mut execution = match s.execution_hint.as_deref() {
                 None => None,

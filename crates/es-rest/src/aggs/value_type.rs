@@ -80,7 +80,7 @@ fn source_type(source: Source) -> SourceType {
         Source::Long { format: Format::Date(_), .. } => SourceType::Date,
         Source::Long { format: Format::Boolean, .. } => SourceType::Boolean,
         Source::GeoPoint => SourceType::GeoPoint,
-        Source::Unmapped => SourceType::Other,
+        Source::Unmapped | Source::Range(..) => SourceType::Other,
     }
 }
 

@@ -1664,7 +1664,7 @@ impl ShardRequest {
             }
         }
         // SearchService.parseSource: the sort, then the search_after values
-        let sort = sort::build(&parsed.sort, mapping.as_deref(), &kinds, &target.name, &uuid)?.map(|s| s.track_scores(parsed.track_scores));
+        let sort = sort::build(&parsed.sort, mapping.as_deref(), &kinds, &target.name, &uuid, false)?.map(|s| s.track_scores(parsed.track_scores));
         // SearchAfterBuilder.buildFieldDoc: once the values match the sort
         // in number, a collapse sorts on its field alone
         if let (Some(values), Some(spec), Some(s)) = (&parsed.search_after, &parsed.collapse, &sort) {
@@ -4379,7 +4379,8 @@ impl TopHitsShard<'_> {
     /// doBuild and createInternal: the result window, the script fields
     /// compiled, the sort built, the doc-value fields counted, the fetch
     /// options and the highlighter.
-    fn plan(&self, name: &str, th: &crate::aggs::top_hits::TopHitsSpec) -> Result<TopHitsPlan, EsException> {
+    /// `nested_scope`: the aggregation sits inside a nested aggregation
+    fn plan(&self, name: &str, th: &crate::aggs::top_hits::TopHitsSpec, nested_scope: bool) -> Result<TopHitsPlan, EsException> {
         let (target, kinds) = (self.target, &self.translated.kinds);
         th.check_window(name, target.setting_limit("index.max_inner_result_window"))?;
         // the runtime field uses refuse_runtime_uses refuses in the request
@@ -4416,7 +4417,7 @@ impl TopHitsShard<'_> {
         }
         let mapping = target.mapping();
         let sort = match &th.sort {
-            Some(specs) => sort::build(specs, mapping.as_deref(), kinds, &target.name, &target.uuid())?.map(|s| s.track_scores(th.track_scores)),
+            Some(specs) => sort::build(specs, mapping.as_deref(), kinds, &target.name, &target.uuid(), nested_scope)?.map(|s| s.track_scores(th.track_scores)),
             None => None,
         };
         if let (Some(fields), Some(mapping)) = (&th.docvalue_fields, mapping.as_deref()) {
@@ -4456,7 +4457,7 @@ impl TopHitsShard<'_> {
         // every factory is built, whether a bucket collects or not
         let plans = top_hits::specs(specs)
             .into_iter()
-            .map(|(name, th)| self.plan(name, th))
+            .map(|(name, th, nested_scope)| self.plan(name, th, nested_scope))
             .collect::<Result<Vec<_>, _>>()?;
         let translated = self.translated;
         let max_doc: usize = reader.leaves.iter().map(|l| l.seg.max_doc as usize).sum();
@@ -4520,19 +4521,47 @@ impl TopHitsShard<'_> {
                     explanation: explanation.as_ref(),
                     serialized: false,
                 };
-                let highlight = plan.highlight.as_ref().map(|(p, q)| (p, q, highlight_caches.entry(id).or_default()));
-                let json = fetch_hit(
-                    reader,
-                    stored.entry(id).or_default(),
-                    self.shard,
-                    doc,
-                    (!score.is_nan()).then_some(score),
-                    extra,
-                    &self.target.name,
-                    &plan.fetch,
-                    highlight,
-                    (&inner, &mut inner_state),
-                )?;
+                let json = match nested_identity(reader, self.shard, doc, &translated.nested_parents, &mut inner_state)? {
+                    // FetchPhase.prepareNestedHitContext: a nested doc of the
+                    // aggregation's sub-search renders as a nested hit
+                    Some((leaf_idx, local, root_local)) => {
+                        let fetched = stored.entry(id).or_default();
+                        let (root_id, root) = root_document(reader, fetched, self.shard, leaf_idx, root_local, &plan.fetch, self.field_data)?;
+                        let parent = NestedParent {
+                            leaf: leaf_idx,
+                            doc: root_local,
+                            level: None,
+                            id: &root_id,
+                            id_shown: true,
+                            root: root.as_ref(),
+                        };
+                        let hit = NestedHit {
+                            path: "",
+                            fetch: &plan.fetch,
+                            highlight: plan.highlight.as_ref(),
+                            children: &[],
+                            // keys apart from the inner hits definitions'
+                            id: usize::MAX - id,
+                            sort_mark: plan.sort.is_some(),
+                        };
+                        fetch_nested_hit(reader, self.shard, &self.target.name, &parent, hit, local, score, &inner, &mut inner_state)?
+                    }
+                    None => {
+                        let highlight = plan.highlight.as_ref().map(|(p, q)| (p, q, highlight_caches.entry(id).or_default()));
+                        fetch_hit(
+                            reader,
+                            stored.entry(id).or_default(),
+                            self.shard,
+                            doc,
+                            (!score.is_nan()).then_some(score),
+                            extra,
+                            &self.target.name,
+                            &plan.fetch,
+                            highlight,
+                            (&inner, &mut inner_state),
+                        )?
+                    }
+                };
                 let (head, tail) = match json.split_once(&format!(",{}", top_hits::SORT_MARK)) {
                     Some((h, t)) => (h.to_string(), t.to_string()),
                     None => (json, String::new()),
@@ -4551,6 +4580,73 @@ impl TopHitsShard<'_> {
             Ok(())
         })
     }
+}
+
+/// Whether the doc (global) is a nested document: its segment, its number
+/// there and the root document it belongs to.
+fn nested_identity(
+    reader: &mut IndexReader,
+    shard: usize,
+    doc: i32,
+    nested_parents: &HashMap<String, Option<String>>,
+    state: &mut InnerHitsState,
+) -> Result<Option<(usize, usize, usize)>, EsException> {
+    let leaf_idx = reader.leaves.iter().rposition(|l| l.doc_base <= doc).expect("doc within a leaf");
+    let local = (doc - reader.leaves[leaf_idx].doc_base) as usize;
+    if !state.nested.contains_key(&(shard, leaf_idx)) {
+        let docs = es_data::vector_value::NestedDocs::load(&mut reader.leaves[leaf_idx].seg).map_err(internal)?;
+        state.nested.insert((shard, leaf_idx), docs);
+    }
+    let Some(nested) = &state.nested[&(shard, leaf_idx)] else { return Ok(None) };
+    let parent_of = |p: &str| nested_parents.get(p).cloned().flatten();
+    if nested.identity(local, &parent_of).is_none() {
+        return Ok(None);
+    }
+    let root = nested.root_of(local).ok_or_else(|| internal(format!("nested document [{local}] has no root document")))?;
+    Ok(Some((leaf_idx, local, root)))
+}
+
+/// A root document's _id and source (as the fetch plan loads it), which
+/// its nested hits render (InnerHitSubContext.getRootId, the root's
+/// source NestedIdentity.extractSource reads).
+fn root_document(
+    reader: &mut IndexReader,
+    stored: &mut HashMap<(usize, usize), LeafFetch>,
+    shard: usize,
+    leaf_idx: usize,
+    local: usize,
+    plan: &FetchPlan,
+    field_data: Option<&es_index::fielddata::FieldDataCache>,
+) -> Result<(String, Option<JavaValue>), EsException> {
+    if !stored.contains_key(&(shard, leaf_idx)) {
+        let loaded = load_leaf(reader, leaf_idx, plan, field_data)?;
+        stored.insert((shard, leaf_idx), loaded);
+    }
+    let seg_fields = &reader.leaves[leaf_idx].seg.fields;
+    let fetch = &stored[&(shard, leaf_idx)];
+    let vectors =
+        es_data::vector_value::doc_vectors(&|f| plan.loader.nested_chain(f), &fetch.vectors, fetch.nested.as_ref(), local);
+    let mut id = fetch.synthetic_ids.as_ref().and_then(|ids| ids[local].clone()).unwrap_or_default();
+    let mut loaded = None;
+    for sf in &fetch.docs[local] {
+        let name = seg_fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
+        match (name, &sf.value) {
+            (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
+            (Some("_source"), StoredValue::Binary(b)) if plan.synthetic.is_none() && plan.source_enabled => {
+                loaded = plan.source_phase.load(b, &plan.loader, &vectors, true)?
+            }
+            _ => {}
+        }
+    }
+    if let (Some(synthetic), Some(columns)) = (&plan.synthetic, &fetch.columns) {
+        let source = columns.source_of(synthetic, local, &fetch.docs, seg_fields).map_err(synth_exception)?;
+        loaded = plan.source_phase.load(&source, &plan.loader, &vectors, true)?;
+    }
+    let root = match &loaded {
+        Some(l) => Some(from_node(&es_data::json::parse(l.bytes()).map_err(|e| internal(e.message))?, false)),
+        None => None,
+    };
+    Ok((id, root))
 }
 
 /// What a hit renders after its fields: its sort values, its matched
@@ -5354,13 +5450,39 @@ fn render_inner_hits(
             if h > 0 {
                 out.push(',');
             }
-            let hit = fetch_nested_hit(reader, shard, index, parent, plan, doc, score, cx, state)?;
+            let hit = fetch_nested_hit(reader, shard, index, parent, NestedHit::inner(plan), doc, score, cx, state)?;
             out.push_str(&hit);
         }
         out.push_str("]}}");
     }
     out.push('}');
     Ok(())
+}
+
+/// How a nested hit is fetched: an inner hits definition's, or a top_hits
+/// aggregation's sub-search over nested documents.
+struct NestedHit<'a> {
+    path: &'a str,
+    fetch: &'a FetchPlan,
+    highlight: Option<&'a (crate::highlight::HighlightPlan, crate::highlight::HighlightQuery)>,
+    children: &'a [InnerHitPlan],
+    /// the key of the plan's reads in InnerHitsState
+    id: usize,
+    /// a top hit's: the place of its sort values (top_hits::SORT_MARK)
+    sort_mark: bool,
+}
+
+impl<'a> NestedHit<'a> {
+    fn inner(plan: &'a InnerHitPlan) -> NestedHit<'a> {
+        NestedHit {
+            path: &plan.path,
+            fetch: &plan.fetch,
+            highlight: plan.highlight.as_ref(),
+            children: &plan.children,
+            id: plan.id,
+            sort_mark: false,
+        }
+    }
 }
 
 /// FetchPhase.prepareNestedHitContext, then the fetch sub-phases on a
@@ -5375,7 +5497,7 @@ fn fetch_nested_hit(
     shard: usize,
     index: &str,
     parent: &NestedParent,
-    plan: &InnerHitPlan,
+    plan: NestedHit,
     doc: usize,
     score: f32,
     cx: &InnerHitsCx,
@@ -5405,7 +5527,10 @@ fn fetch_nested_hit(
     // a nested doc has its own _version doc values; its sequence number
     // stays unassigned (rendered when the response parameters ask)
     one.push_str(&version_and_seq_no(&plan.fetch, fetch, doc, cx.seq_no_render));
-    one.push_str(&format!(r#","_score":{}"#, es_data::java_fmt::json_float(score)));
+    match score.is_nan() {
+        true => one.push_str(r#","_score":null"#),
+        false => one.push_str(&format!(r#","_score":{}"#, es_data::java_fmt::json_float(score))),
+    }
     // the wrapped nested source the sub-phases read (Source.empty when the
     // root has none or the path holds no object)
     let wrapped = match parent.root {
@@ -5477,7 +5602,7 @@ fn fetch_nested_hit(
     }
     // HighlightPhase: the nested document, its fields read from the
     // wrapped source (or its own stored fields)
-    if let Some((highlighter, query)) = plan.highlight.as_ref().filter(|(h, _)| h.needs_source()) {
+    if let Some((highlighter, query)) = plan.highlight.filter(|(h, _)| h.needs_source()) {
         let map = wrapped.clone().unwrap_or_else(empty);
         let hit =
             HitData { id: parent.id, ignored: &[], version: None, tsid: None, routing_hash: None, runtime: &[], doc_values: &[] };
@@ -5536,13 +5661,17 @@ fn fetch_nested_hit(
     } else {
         cx.named
     };
+    if plan.sort_mark {
+        one.push(',');
+        one.push_str(crate::aggs::top_hits::SORT_MARK);
+    }
     if let Some(matched) = matched_queries_in(named, &reader.leaves, global, cx.named_scores) {
         one.push(',');
         one.push_str(&matched);
     }
     if !plan.children.is_empty() {
-        let nested = NestedParent { leaf: leaf_idx, doc, level: Some(&plan.path), id: parent.id, id_shown: parent.id_shown, root: parent.root };
-        render_inner_hits(reader, shard, index, &nested, &plan.children, cx, state, &mut one)?;
+        let nested = NestedParent { leaf: leaf_idx, doc, level: Some(plan.path), id: parent.id, id_shown: parent.id_shown, root: parent.root };
+        render_inner_hits(reader, shard, index, &nested, plan.children, cx, state, &mut one)?;
     }
     one.push('}');
     Ok(one)

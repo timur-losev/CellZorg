@@ -333,6 +333,7 @@ pub(super) fn collect_missing(
 ) -> Result<ShardAgg, DslError> {
     if let Some(v) = missing {
         match r.source {
+            Source::Range(..) => unreachable!("only the histograms resolve a range source"),
             Source::Unmapped => {
                 super::missing::bytes(v, super::KeyFormat::Raw)?;
             }
@@ -352,6 +353,7 @@ pub(super) fn collect_missing(
     let mut docs = Vec::with_capacity(matching.len());
     for (i, (leaf, leaf_docs)) in reader.leaves.iter().zip(matching).enumerate() {
         let with_value: Option<Vec<bool>> = match r.source {
+            Source::Range(..) => unreachable!("only the histograms resolve a range source"),
             Source::Unmapped => None,
             Source::Bytes(_) => {
                 leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())?.map(|(ords, _)| ords.iter().map(|o| !o.is_empty()).collect())

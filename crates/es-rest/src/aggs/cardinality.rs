@@ -404,6 +404,7 @@ pub fn collect(
     // then every value hashes as a double)
     let (missing_hash, floating) = match (r.source, missing) {
         (_, None) => (None, false),
+        (Source::Range(..), Some(_)) => unreachable!("only the histograms resolve a range source"),
         (Source::Unmapped, Some(v)) => (Some(bytes_hash(&super::missing::bytes(v, KeyFormat::Raw)?)), false),
         (Source::Bytes(f), Some(v)) => (Some(bytes_hash(&super::missing::bytes(v, f)?)), false),
         (Source::Long { nanos: true, .. }, Some(_)) => {
@@ -424,6 +425,7 @@ pub fn collect(
     };
     for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
         match r.source {
+            Source::Range(..) => unreachable!("only the histograms resolve a range source"),
             Source::Unmapped => {
                 if let (Some(h), false) = (missing_hash, docs.is_empty()) {
                     hll.collect(h);
