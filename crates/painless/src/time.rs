@@ -77,6 +77,8 @@ pub enum Obj {
     NestedDocs(Rc<crate::write_field::Docs>),
     /// a java.util.Iterator (a list's, a single value's, an empty one)
     Iter(Rc<crate::iterator::Iter>),
+    /// the stream API's objects (crate::stream)
+    Stream(Rc<crate::stream::Object>),
     /// an exception a catch took (crate::exceptions)
     Exception(Rc<crate::exceptions::Thrown>),
 }
@@ -101,6 +103,8 @@ impl PartialEq for Obj {
             (Obj::NestedDocument(a), Obj::NestedDocument(b)) => Rc::ptr_eq(a, b),
             (Obj::NestedDocs(a), Obj::NestedDocs(b)) => Rc::ptr_eq(a, b),
             (Obj::Iter(a), Obj::Iter(b)) => Rc::ptr_eq(a, b),
+            // Optional.equals: by value; the others by identity
+            (Obj::Stream(a), Obj::Stream(b)) => a.equals(b).unwrap_or_else(|| Rc::ptr_eq(a, b)),
             (Obj::Exception(a), Obj::Exception(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
@@ -479,6 +483,7 @@ pub fn class_name(o: &Obj) -> &'static str {
         Obj::NestedDocument(_) => crate::write_field::NESTED_DOCUMENT,
         Obj::NestedDocs(_) => crate::write_field::DOCS,
         Obj::Iter(i) => i.class_name(),
+        Obj::Stream(s) => s.class_name(),
         Obj::Exception(e) => e.class,
     }
 }
@@ -499,6 +504,7 @@ pub fn to_java_string(o: &Obj) -> String {
         Obj::NestedDocument(d) => format!("{}@{:x}", crate::write_field::NESTED_DOCUMENT, Rc::as_ptr(d) as usize as u32),
         Obj::NestedDocs(d) => format!("{}@{:x}", crate::write_field::DOCS, Rc::as_ptr(d) as usize as u32),
         Obj::Iter(i) => format!("{}@{:x}", i.class_name(), Rc::as_ptr(i) as usize as u32),
+        Obj::Stream(s) => s.to_java_string(),
         Obj::Exception(e) => crate::exceptions::to_java_string(e),
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_string(),
         Obj::Const(CHRONO_FIELD, n) => display(&CHRONO_FIELDS, n).to_string(),
@@ -648,6 +654,7 @@ pub fn call(o: &Obj, name: &str, args: &[Value]) -> Result<Value, Cause> {
         Obj::NestedDocument(d) => crate::write_field::nested_call(d, name, args),
         Obj::NestedDocs(d) => crate::write_field::docs_call(d, name, args),
         Obj::Iter(i) => crate::iterator::call(i, name, args),
+        Obj::Stream(s) => crate::stream::call(s, name, args),
         Obj::Const(crate::nio::BYTE_ORDER, _) => crate::nio::order_call(name, args),
         Obj::Exception(e) => crate::exceptions::call(e, name, args),
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_call(name, args),

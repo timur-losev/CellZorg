@@ -32,6 +32,7 @@ pub mod time;
 pub mod types;
 pub mod value;
 pub mod iterator;
+pub mod stream;
 pub mod write_field;
 
 pub use compile::Context;

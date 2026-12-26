@@ -299,6 +299,8 @@ pub fn is_java_exception(error_type: &str) -> bool {
             | "invocation_target_exception"
             | "arithmetic_exception"
             | "unsupported_operation_exception"
+            | "no_such_element_exception"
+            | "concurrent_modification_exception"
             | "null_pointer_exception"
             | "class_cast_exception"
             | "date_time_parse_exception"

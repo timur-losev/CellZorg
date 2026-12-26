@@ -528,6 +528,14 @@ impl<'p> Interp<'p> {
                         };
                     }
                 }
+                // the stream API's objects, and the streams of the values
+                // that make them
+                // (one given a lambda links it first, below)
+                if !args.iter().any(|a| matches!(a, Value::Lambda(_))) {
+                    if let Some(v) = self.stream_virtual(&r, name, &args)? {
+                        return Ok(v);
+                    }
+                }
                 // a method given a lambda runs it here
                 if args.iter().any(|a| matches!(a, Value::Lambda(_))) {
                     return self.call_functional(&r, name, args);

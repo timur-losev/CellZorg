@@ -99,7 +99,7 @@ pub fn functional_method(class: &str) -> Option<FunctionalMethod> {
         TO_DOUBLE_FUNCTION => ("applyAsDouble", &["def"], "double"),
         OBJ_INT_CONSUMER => ("accept", &["def", "int"], "void"),
         COMPARATOR => ("compare", &["def", "def"], "int"),
-        _ => return None,
+        other => crate::stream::functional(other)?,
     };
     let s = sig(params, ret);
     Some(FunctionalMethod { name, params: s.params, ret: s.ret })
@@ -158,6 +158,7 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
                 .or_else(|| crate::nio::resolve_class(other))
                 .or_else(|| crate::write_field::resolve_class(other))
                 .or_else(|| crate::iterator::resolve_class(other))
+                .or_else(|| crate::stream::resolve_class(other))
                 .or_else(|| crate::exceptions::resolve_class(other))
         }
     })
@@ -199,7 +200,11 @@ pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
         ("java.lang.Boolean", "valueOf", 1) => sig(&["boolean"], "Boolean"),
         ("java.lang.String", "valueOf", 1) => sig(&["def"], "String"),
         ("java.lang.String", "join", 2) => sig(&["CharSequence", "Iterable"], "String"),
-        _ => return crate::time::static_method(class, name, arity).or_else(|| crate::nio::static_method(class, name, arity)),
+        _ => {
+            return crate::time::static_method(class, name, arity)
+                .or_else(|| crate::nio::static_method(class, name, arity))
+                .or_else(|| crate::stream::static_method(class, name, arity))
+        }
     })
 }
 
@@ -235,7 +240,11 @@ pub fn static_field(class: &str, name: &str) -> Option<(Ty, Value)> {
         ("java.lang.Float", "MIN_EXPONENT") => (ty("int"), Value::Int(-126)),
         ("java.lang.Float", "SIZE") => (ty("int"), Value::Int(32)),
         ("java.lang.Float", "BYTES") => (ty("int"), Value::Int(4)),
-        _ => return crate::time::static_field(class, name).or_else(|| crate::nio::static_field(class, name)),
+        _ => {
+            return crate::time::static_field(class, name)
+                .or_else(|| crate::nio::static_field(class, name))
+                .or_else(|| crate::stream::static_field(class, name))
+        }
     })
 }
 
@@ -279,7 +288,7 @@ pub const INTERVAL: &str = "org.elasticsearch.index.query.IntervalFilterScript.I
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR)
+    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class)
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -423,6 +432,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
                 .or_else(|| crate::nio::declared(class, name, arity))
                 .or_else(|| crate::write_field::declared(class, name, arity))
                 .or_else(|| crate::iterator::declared(class, name, arity))
+                .or_else(|| crate::stream::declared(class, name, arity))
                 .or_else(|| crate::exceptions::declared(class, name, arity))
         }
     })
@@ -436,7 +446,8 @@ pub fn constructor(class: &str, arity: usize) -> Option<Sig> {
         _ => crate::string_builder::constructor(class, arity)
             .or_else(|| crate::net::constructor(class, arity))
             .or_else(|| crate::geo::constructor(class, arity))
-            .or_else(|| crate::exceptions::constructor(class, arity)),
+            .or_else(|| crate::exceptions::constructor(class, arity))
+            .or_else(|| crate::stream::constructor(class, arity)),
     }
 }
 
@@ -454,6 +465,9 @@ pub fn construct(class: &str, args: &[Value]) -> Result<Value, Cause> {
     }
     if let Some(thrown) = crate::exceptions::construct(class, args) {
         return Ok(thrown);
+    }
+    if let Some(made) = crate::stream::construct(class, args) {
+        return Ok(made);
     }
     let hashed = class == types::HASH_MAP;
     Ok(match args {
@@ -489,6 +503,9 @@ pub fn call_static(class: &str, name: &str, args: &[Value]) -> Result<Value, Cau
         return result;
     }
     if let Some(result) = crate::nio::call_static(class, name, args) {
+        return result;
+    }
+    if let Some(result) = crate::stream::call_static(class, name, args) {
         return result;
     }
     let d = |i: usize| args[i].as_f64().unwrap_or(0.0);

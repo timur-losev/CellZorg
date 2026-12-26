@@ -44,7 +44,7 @@ fn not_supported(recv: &Value, name: &str, arity: usize) -> Cause {
 }
 
 /// The ClassCastException of a value cast to a boxed class
-fn cast_failure(v: &Value, to: &str) -> Cause {
+pub(crate) fn cast_failure(v: &Value, to: &str) -> Cause {
     let from = v.class_name();
     Cause::new(
         "class_cast_exception",
@@ -92,7 +92,7 @@ fn not_comparable(class: &str) -> bool {
 
 /// `b.compareTo(a)` as Comparable: a's class's compareTo, the bridge
 /// casting its argument to that class
-fn natural_compare(b: &Value, a: &Value) -> R<i32> {
+pub(crate) fn natural_compare(b: &Value, a: &Value) -> R<i32> {
     if b.is_null() {
         return Err(npe("java.lang.Comparable.compareTo(Object)", "a[runHi]"));
     }
@@ -127,11 +127,13 @@ pub(crate) fn functional_result(v: Value, to: Prim) -> R<Value> {
     let (boxed, unboxer) = match to {
         Prim::Boolean => ("java.lang.Boolean", "intValue"),
         Prim::Int => ("java.lang.Integer", "intValue"),
+        Prim::Long => ("java.lang.Long", "longValue"),
         _ => ("java.lang.Double", "doubleValue"),
     };
     let converted = match (&v, to) {
-        (Value::Bool(_), Prim::Boolean) | (Value::Int(_), Prim::Int) | (Value::Double(_), Prim::Double) => Some(v.clone()),
+        (Value::Bool(_), Prim::Boolean) | (Value::Int(_), Prim::Int) | (Value::Long(_), Prim::Long) | (Value::Double(_), Prim::Double) => Some(v.clone()),
         (Value::Byte(_) | Value::Short(_) | Value::Char(_), Prim::Int) => v.as_i32().map(Value::Int),
+        (Value::Byte(_) | Value::Short(_) | Value::Char(_) | Value::Int(_), Prim::Long) => v.as_i64().map(Value::Long),
         (Value::Byte(_) | Value::Short(_) | Value::Char(_) | Value::Int(_) | Value::Long(_) | Value::Float(_), Prim::Double) => {
             v.as_f64().map(Value::Double)
         }
@@ -226,7 +228,7 @@ impl Interp<'_> {
     }
 
     /// _pollCancellation, once per element, when a check is installed
-    fn poll_element(&mut self) -> R<()> {
+    pub(crate) fn poll_element(&mut self) -> R<()> {
         match &mut self.poll {
             Some(p) => p.poll(),
             None => Ok(()),
@@ -234,7 +236,7 @@ impl Interp<'_> {
     }
 
     /// Predicate.test and BiPredicate.test: the lambda's boolean
-    fn test(&mut self, f: &Value, args: Vec<Value>) -> R<bool> {
+    pub(crate) fn test(&mut self, f: &Value, args: Vec<Value>) -> R<bool> {
         let v = self.call_lambda(f, args)?;
         Ok(matches!(functional_result(v, Prim::Boolean)?, Value::Bool(true)))
     }
@@ -249,6 +251,9 @@ impl Interp<'_> {
         self.link_def_lambdas(recv, name, &args)?;
         if let Value::Obj(crate::time::Obj::WriteField(f)) = recv {
             return self.write_field_functional(f, name, args);
+        }
+        if let Some(v) = self.stream_virtual(recv, name, &args)? {
+            return Ok(v);
         }
         if let (Value::Obj(crate::time::Obj::Iter(i)), "forEachRemaining", [f]) = (recv, name, args.as_slice()) {
             return self.iterator_for_each_remaining(i, f);
@@ -649,7 +654,7 @@ impl Interp<'_> {
     }
 
     /// Collection.add on the collection a collect(Collection, ...) fills
-    fn add_to(into: &Value, v: Value) -> R<()> {
+    pub(crate) fn add_to(into: &Value, v: Value) -> R<()> {
         match into {
             Value::List(l) => {
                 l.borrow_mut().push(v);
@@ -698,7 +703,7 @@ impl Interp<'_> {
     /// `cmp(b, a)` deciding for each a before b: the first call compares
     /// the second element with the first, as TimSort's does. Later calls'
     /// pairs and order differ from TimSort's (DIVERGENCES D-0098).
-    fn merge_sort(&mut self, items: Vec<Value>, cmp: &mut dyn FnMut(&mut Self, &Value, &Value) -> R<i32>) -> R<Vec<Value>> {
+    pub(crate) fn merge_sort(&mut self, items: Vec<Value>, cmp: &mut dyn FnMut(&mut Self, &Value, &Value) -> R<i32>) -> R<Vec<Value>> {
         if items.len() <= 1 {
             return Ok(items);
         }

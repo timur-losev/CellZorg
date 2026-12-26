@@ -139,14 +139,14 @@ pub struct Expect {
 }
 
 impl Expect {
-    fn new(list: &ListRef) -> Expect {
+    pub(crate) fn new(list: &ListRef) -> Expect {
         let watch = Watch::new(list.clone());
         let changes = watch.changes();
         Expect { len: Cell::new(list.borrow().len()), changes: Cell::new(changes), watch }
     }
 
     /// checkForComodification: has the list been changed since?
-    fn changed(&self) -> bool {
+    pub(crate) fn changed(&self) -> bool {
         self.watch.list.borrow().len() != self.len.get() || self.watch.changes() != self.changes.get()
     }
 
