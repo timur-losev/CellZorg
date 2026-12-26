@@ -70,6 +70,8 @@ pub enum Const {
     Str(Arc<str>),
     /// a constant object of its class (an enum's constant, a Locale)
     Obj(&'static str, &'static str),
+    /// a regex literal's Pattern (compiled with the script)
+    Pattern(crate::regex::Compiled),
 }
 
 impl Const {
@@ -86,6 +88,7 @@ impl Const {
             Const::Char(v) => Value::Char(*v),
             Const::Str(s) => Value::Str(s.clone()),
             Const::Obj(class, name) => Value::Obj(crate::time::Obj::Const(class, name)),
+            Const::Pattern(p) => Value::Obj(crate::time::Obj::Pattern(p.0.clone())),
         }
     }
 }
@@ -162,6 +165,9 @@ pub enum E {
     /// a variable a lambda captured, by its position among the captures
     Capture(usize),
     Instanceof { at: usize, expr: Box<E>, class: Ty },
+    /// `text =~ pattern` (find) and `text ==~ pattern`: the text a
+    /// String, the pattern a Pattern
+    RegexOp { at: usize, find: bool, text: Box<E>, pattern: Box<E> },
     /// an assignment; `op` a compound operator (with its promotion and
     /// whether it concatenates), `read` whether its value is used, `post`
     /// whether that value is the one before (x++)
@@ -959,7 +965,14 @@ impl Cx<'_> {
                 self.brace(at, prefix, index)
             }
             Expr::Assign { lhs, rhs, post, op, .. } => self.assign(at, lhs, rhs, *post, *op, read),
-            Expr::Regex { .. } => Err(CompileError::unsupported(at, "a regex")),
+            // visitRegex: a literal read, compiled with the script
+            Expr::Regex { pattern, flags, .. } => {
+                if !read {
+                    return Err(Self::not_a_statement(at, format!("regex constant [{pattern}] with flags [{flags}] not used")));
+                }
+                let compiled = crate::regex::compile_literal(at, pattern, flags)?;
+                Ok((E::Const(Const::Pattern(compiled)), Ty::class(crate::regex::PATTERN)))
+            }
             // visitNewArray: an initializer's values cast to the component
             // type, a size to int
             Expr::NewArray { ty, values, initialize, .. } => {
@@ -1181,7 +1194,13 @@ impl Cx<'_> {
 
     fn binary(&mut self, at: usize, op: Op, left: &Expr, right: &Expr) -> R<(E, Ty)> {
         if matches!(op, Op::Find | Op::Match) {
-            return Err(CompileError::unsupported(at, "a regex"));
+            // the left cast to String, the right to Pattern; a boolean
+            let (l, lt) = self.expr(left, true)?;
+            let (r, rt) = self.expr(right, true)?;
+            let text = self.cast(left.at(), l, &lt, &Ty::class(types::STRING), false, false)?;
+            let pattern = self.cast(right.at(), r, &rt, &Ty::class(crate::regex::PATTERN), false, false)?;
+            let find = op == Op::Find;
+            return Ok((E::RegexOp { at, find, text: Box::new(text), pattern: Box::new(pattern) }, Ty::Prim(Prim::Boolean)));
         }
         let (l, lt) = self.expr(left, true)?;
         let (r, rt) = self.expr(right, true)?;
@@ -1514,6 +1533,12 @@ impl Cx<'_> {
                     }
                     other => return Err(CompileError::iae(*bat, format!("Illegal array access on type [{}].", other.canonical()))),
                 }
+            }
+            Expr::Regex { at: rat, pattern, flags } => {
+                return Err(CompileError::iae(
+                    *rat,
+                    format!("invalid assignment: cannot assign a value to regex constant [{pattern}] with flags [{flags}]"),
+                ))
             }
             other => return Err(CompileError::iae(other.at(), "invalid assignment: cannot assign a value to this expression")),
         };

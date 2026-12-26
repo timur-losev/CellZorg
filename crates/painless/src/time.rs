@@ -81,6 +81,11 @@ pub enum Obj {
     Stream(Rc<crate::stream::Object>),
     /// an exception a catch took (crate::exceptions)
     Exception(Rc<crate::exceptions::Thrown>),
+    /// a java.util.regex Pattern and Matcher, and the Predicate
+    /// Pattern.asPredicate makes (crate::regex)
+    Pattern(cr_java_regex::Pattern),
+    Matcher(Rc<std::cell::RefCell<crate::regex::MatcherObj>>),
+    PatternPredicate(cr_java_regex::Pattern),
 }
 
 /// Object.equals: a ZonedDateTime's by value, a StringBuilder's and an
@@ -106,6 +111,8 @@ impl PartialEq for Obj {
             // Optional.equals: by value; the others by identity
             (Obj::Stream(a), Obj::Stream(b)) => a.equals(b).unwrap_or_else(|| Rc::ptr_eq(a, b)),
             (Obj::Exception(a), Obj::Exception(b)) => Rc::ptr_eq(a, b),
+            (Obj::Pattern(a), Obj::Pattern(b)) | (Obj::PatternPredicate(a), Obj::PatternPredicate(b)) => a.same(b),
+            (Obj::Matcher(a), Obj::Matcher(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -485,6 +492,7 @@ pub fn class_name(o: &Obj) -> &'static str {
         Obj::Iter(i) => i.class_name(),
         Obj::Stream(s) => s.class_name(),
         Obj::Exception(e) => e.class,
+        Obj::Pattern(_) | Obj::Matcher(_) | Obj::PatternPredicate(_) => crate::regex::class_name(o).unwrap_or(OBJECT),
     }
 }
 
@@ -506,6 +514,9 @@ pub fn to_java_string(o: &Obj) -> String {
         Obj::Iter(i) => format!("{}@{:x}", i.class_name(), Rc::as_ptr(i) as usize as u32),
         Obj::Stream(s) => s.to_java_string(),
         Obj::Exception(e) => crate::exceptions::to_java_string(e),
+        Obj::Pattern(p) => p.pattern().to_string(),
+        Obj::Matcher(m) => crate::regex::matcher_string(m),
+        Obj::PatternPredicate(p) => format!("{}@{:x}", crate::regex::PREDICATE_LAMBDA, p.id() as u32),
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_string(),
         Obj::Const(CHRONO_FIELD, n) => display(&CHRONO_FIELDS, n).to_string(),
         Obj::Const(CHRONO_UNIT, n) => display(&CHRONO_UNITS, n).to_string(),
@@ -657,6 +668,12 @@ pub fn call(o: &Obj, name: &str, args: &[Value]) -> Result<Value, Cause> {
         Obj::Stream(s) => crate::stream::call(s, name, args),
         Obj::Const(crate::nio::BYTE_ORDER, _) => crate::nio::order_call(name, args),
         Obj::Exception(e) => crate::exceptions::call(e, name, args),
+        Obj::Pattern(p) => crate::regex::pattern_call(p, name, args),
+        Obj::Matcher(m) => crate::regex::matcher_call(m, name, args),
+        Obj::PatternPredicate(p) => match (name, args) {
+            ("test", [a]) => crate::regex::predicate_test(p, a),
+            (n, a) => Err(not_supported(format!("the method [{}, {n}/{}]", crate::regex::PREDICATE_LAMBDA, a.len()))),
+        },
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_call(name, args),
         Obj::Const(class @ (DAY_OF_WEEK | MONTH), n) => calendar_enum_call(class, n, name, args),
         Obj::Const(class, n) => match (name, args.len()) {

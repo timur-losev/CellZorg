@@ -154,6 +154,9 @@ impl<'p> Interp<'p> {
     /// A lambda's interface method called: its synthetic function given
     /// the captured values, then the arguments (as many as it takes)
     pub(crate) fn call_lambda(&mut self, lambda: &Value, args: Vec<Value>) -> R<Value> {
+        if let (Value::Obj(crate::time::Obj::PatternPredicate(p)), [a]) = (lambda, args.as_slice()) {
+            return crate::regex::predicate_test(p, a);
+        }
         let Value::Lambda(l) = lambda else {
             return Err(Cause::new(
                 "unsupported_operation_exception",
@@ -447,6 +450,13 @@ impl<'p> Interp<'p> {
                     self.eval(otherwise, locals)
                 }
             }
+            // the pattern pushed first, then the text (the call's position
+            // the last its operands wrote)
+            E::RegexOp { find, text, pattern, .. } => {
+                let p = self.eval(pattern, locals)?;
+                let t = self.eval(text, locals)?;
+                crate::regex::operator(&p, &t, *find)
+            }
             E::Elvis { at, left, right } => {
                 self.at = Some(*at);
                 let l = self.eval(left, locals)?;
@@ -513,6 +523,10 @@ impl<'p> Interp<'p> {
                         return Err(null_def(name));
                     }
                     return Err(npe(&format!("Object.{name}()"), "value"));
+                }
+                // Pattern.asPredicate's Predicate
+                if let (Value::Obj(crate::time::Obj::PatternPredicate(p)), "test", [a]) = (&r, name.as_str(), args.as_slice()) {
+                    return crate::regex::predicate_test(p, a);
                 }
                 // a lambda's interface method: the lambda called, its
                 // result as the method returns it

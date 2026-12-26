@@ -222,6 +222,7 @@ impl NodeSettings {
         let mut indexing_pressure: Vec<(&str, &str)> = Vec::new();
         let mut reindex_remote_whitelist = Vec::new();
         let mut reindex_remote_blocklist = Vec::new();
+        let (mut regex_enabled, mut regex_limit_factor) = (None, None);
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
             given.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string()));
@@ -253,10 +254,14 @@ impl NodeSettings {
                 // Setting.stringListSetting: a comma separated value
                 crate::remote_reindex::WHITELIST_KEY => reindex_remote_whitelist = crate::remote_reindex::parse_list_setting(v),
                 crate::remote_reindex::BLOCKLIST_KEY => reindex_remote_blocklist = crate::remote_reindex::parse_list_setting(v),
+                // Painless's node settings (CompilerSettings)
+                "script.painless.regex.enabled" => regex_enabled = Some(v.to_string()),
+                "script.painless.regex.limit-factor" => regex_limit_factor = Some(v.to_string()),
                 _ => return Err(format!("setting [{k}] is not supported yet")),
             }
         }
         disk_watermarks.validate()?;
+        painless::regex::configure(regex_enabled.as_deref(), regex_limit_factor.as_deref())?;
         // Setting.get at IndexingPressure's construction: a value that does
         // not parse fails the node's start
         let get = |key: &str| indexing_pressure.iter().rev().find(|(k, _)| *k == key).map(|(_, v)| v.to_string());

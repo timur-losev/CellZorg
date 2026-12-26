@@ -59,6 +59,7 @@ this is the blueprint the port follows.
 | `plat-ilm`, `plat-ccr`, `plat-async`, `plat-sql`, `plat-inference`, `plat-spatial` | respective OpenSearch repos (Apache) | see FEATURE_MATRIX |
 | `esql` | clean-room | parser/planner/executor; evaluate DataFusion as execution backend |
 | `cr-break-iterator` | clean-room (specs/jdk-break-iterator, black-box JDK probes) | the JDK's Locale.ROOT sentence and word BreakIterator instances (boundaries, random access and their quirks) that the unified highlighter cuts passages with |
+| `cr-java-regex` | clean-room (specs/jdk-regex, black-box JDK probes and measured Unicode tables) | java.util.regex as Painless reaches it: the pattern syntax and its errors, Pattern and Matcher semantics on UTF-16 text, the JDK's Unicode properties and case folding, and the read count the regex limit charges |
 | `server-bin` | — | node binary, config, bootstrap, CLI parity |
 
 Rule: one crate never mixes provenance categories; the license gate runs per

@@ -53,6 +53,10 @@ impl Builder {
     pub fn text(&self) -> String {
         String::from_utf16_lossy(&self.units)
     }
+
+    pub fn units(&self) -> &[u16] {
+        &self.units
+    }
 }
 
 /// new StringBuilder() and new StringBuilder(CharSequence)
@@ -125,8 +129,6 @@ pub fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         ("charAt", 1) => s(vec![int()], Ty::Prim(Prim::Char)),
         ("chars" | "codePoints", 0) => s(vec![], Ty::class(INT_STREAM)),
         ("subSequence", 2) => s(vec![int(), int()], Ty::class(CHAR_SEQUENCE)),
-        // Augmentation's regex replacements on CharSequence
-        ("replaceAll" | "replaceFirst", 2) => s(vec![Ty::Def, Ty::Def], string()),
         // Comparable<StringBuilder>, through Comparable.compareTo(def)
         ("compareTo", 1) => s(vec![Ty::Def], int()),
         ("hashCode", 0) => s(vec![], int()),

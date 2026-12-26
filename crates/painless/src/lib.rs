@@ -23,6 +23,7 @@ pub mod interp;
 pub mod lexer;
 pub mod lookup;
 pub mod parser;
+pub mod regex;
 pub mod cancel;
 pub mod geo;
 pub mod net;
@@ -137,6 +138,61 @@ mod tests {
         assert_eq!(double("int f(int a) { a * 2 } f(4)"), 8.0);
         assert_eq!(double("if (params.m > 2) { return 1 } else { return 2 }"), 1.0);
         assert_eq!(double("if (params.m < 0) { return 1 }"), 0.0);
+    }
+
+    fn text(source: &str) -> String {
+        let ctx = Context { return_type: None, globals: Vec::new(), bindings: Vec::new(), classes: Vec::new() };
+        match compile(source, &ctx).and_then(|s| s.execute(&[], &NoBindings)) {
+            Ok(v) => v.to_java_string(),
+            Err(e) => format!("{}: {}", e.cause.kind, e.cause.reason.unwrap_or_default()),
+        }
+    }
+
+    #[test]
+    fn regexes() {
+        assert_eq!(text("return 'abc' =~ /b/"), "true");
+        assert_eq!(text("return 'abc' ==~ /b/"), "false");
+        assert_eq!(text("return 'abc' ==~ /A.C/i"), "true");
+        assert_eq!(text("def x = 'xyz'; return x =~ /y/"), "true");
+        assert_eq!(text("Matcher m = /(a)(b)?/.matcher('ac'); m.find(); return m.group() + m.group(1) + m.group(2) + m.start(2) + m.groupCount()"), "aanull-12");
+        assert_eq!(text("def m = /a/.matcher('b'); return m.group()"), "illegal_state_exception: No match found");
+        assert_eq!(
+            text("return 'banana'.replaceAll(/a(n)?/, m -> m.group(1) == null ? '<' + m.group() + '>' : m.group(1).toUpperCase())"),
+            "bNN<a>"
+        );
+        assert_eq!(text("return 'banana'.replaceFirst(/a/, m -> m.start() + '/' + m.end())"), "b1/2nana");
+        assert_eq!(text("return 'abc'.replaceAll(/x*/, m -> '[' + m.start() + ']')"), "[0]a[1]b[2]c[3]");
+        assert_eq!(text("return 'banana'.replaceAll(/a/, m -> '$1')"), "b$1n$1n$1");
+        assert_eq!(text("return 'banana'.replaceAll(/z/, m -> 'x')"), "banana");
+        assert_eq!(text("StringBuilder sb = new StringBuilder('banana'); return sb.replaceAll(/a/, m -> 'o')"), "bonono");
+        assert_eq!(text("return 'k=v;a=b'.replaceAll(/(?<k>\\w)=(?<v>\\w)/, m -> m.namedGroup('v') + '=' + m.namedGroup('k'))"), "v=k;b=a");
+        assert_eq!(text("return /a+/.matcher('xaay').replaceAll('<$0>')"), "x<aa>y");
+        assert_eq!(text("return Pattern.quote('a.b') + Matcher.quoteReplacement('$1')"), "\\Qa.b\\E\\$1");
+        assert_eq!(text("return /b+/.asPredicate().test('abc')"), "true");
+        assert_eq!(text("return /(a+)+b/.asPredicate().test('aaaaaaaaaaaaaaaa')"), "false");
+        assert_eq!(text("return /,/.splitAsStream('a,b,,c,,').collect(Collectors.toList())"), "[a, b, , c]");
+        assert_eq!(text("Pattern p = /a/; return p.pattern() + p.flags() + /a/im.flags()"), "a010");
+        assert_eq!(
+            text("return 'aaaaaaaaaaaaaaaaaaaa' =~ /(a+)+b/"),
+            "circuit_breaking_exception: [scripting] Regular expression considered too many characters, pattern: [(a+)+b], limit factor: [6], char limit: [120], wrapped: [aaaaaaaaaaaaaaaaaaaa], this limit can be changed by the [script.painless.regex.limit-factor] setting"
+        );
+        assert_eq!(text("try { return 'aaaaaaaaaaaaaaaaaaaa' =~ /(a+)+b/ } catch (Exception e) { return 'caught' }"), "caught");
+        assert_eq!(text("String s = null; return s =~ /a/"), "null_pointer_exception: Cannot invoke \"java.lang.CharSequence.length()\" because \"wrapped\" is null");
+    }
+
+    #[test]
+    fn regex_compile_errors() {
+        let ctx = Context { return_type: None, globals: Vec::new(), bindings: Vec::new(), classes: Vec::new() };
+        let e = compile("return 'abc' =~ /*a/;", &ctx).err().unwrap();
+        assert_eq!(e.position.map(|p| p.offset), Some(17));
+        assert_eq!(
+            e.cause.reason.as_deref(),
+            Some("invalid regular expression: could not compile regex constant [*a] with flags []: Dangling meta character '*'")
+        );
+        let e = compile("/a/; return 1;", &ctx).err().unwrap();
+        assert_eq!(e.cause.reason.as_deref(), Some("not a statement: regex constant [a] with flags [] not used"));
+        let e = compile("/a/i = 1;", &ctx).err().unwrap();
+        assert_eq!(e.cause.reason.as_deref(), Some("invalid assignment: cannot assign a value to regex constant [a] with flags [i]"));
     }
 
     #[test]

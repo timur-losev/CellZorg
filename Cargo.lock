@@ -69,6 +69,10 @@ name = "cr-break-iterator"
 version = "0.0.1"
 
 [[package]]
+name = "cr-java-regex"
+version = "0.0.1"
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -269,6 +273,7 @@ name = "painless"
 version = "0.0.1"
 dependencies = [
  "core-codec-lucene",
+ "cr-java-regex",
  "es-data",
 ]
 

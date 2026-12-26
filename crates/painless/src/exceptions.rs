@@ -25,6 +25,7 @@ use crate::value::Value;
 
 pub const EXCEPTION: &str = "java.lang.Exception";
 const RUNTIME: &str = "java.lang.RuntimeException";
+const CIRCUIT_BREAKING: &str = "org.elasticsearch.common.breaker.CircuitBreakingException";
 
 /// (class, its superclass) of the whitelisted exceptions this node can
 /// throw at a script, and their ancestors
@@ -69,6 +70,9 @@ pub fn class_of_kind(kind: &str) -> Option<&'static str> {
         "unsupported_temporal_type_exception" => "java.time.temporal.UnsupportedTemporalTypeException",
         "concurrent_modification_exception" => "java.util.ConcurrentModificationException",
         "no_such_element_exception" => "java.util.NoSuchElementException",
+        // the regex limit's (not a whitelisted class: caught as an
+        // Exception)
+        "circuit_breaking_exception" => CIRCUIT_BREAKING,
         _ => return None,
     })
 }
@@ -110,6 +114,7 @@ pub fn supertypes(class: &str) -> Option<&'static [&'static str]> {
         "java.time.DateTimeException" => &["java.time.DateTimeException", RUNTIME, EXCEPTION, types::OBJECT],
         "java.util.ConcurrentModificationException" => &["java.util.ConcurrentModificationException", RUNTIME, EXCEPTION, types::OBJECT],
         "java.util.NoSuchElementException" => &["java.util.NoSuchElementException", RUNTIME, EXCEPTION, types::OBJECT],
+        CIRCUIT_BREAKING => &[CIRCUIT_BREAKING, "org.elasticsearch.ElasticsearchException", RUNTIME, EXCEPTION, types::OBJECT],
         _ => return None,
     })
 }

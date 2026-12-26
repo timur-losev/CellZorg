@@ -1279,6 +1279,11 @@ pub fn of_list(list: ListRef) -> Value {
     head(Shape::Ref, Source::List { list, cursor: 0, bound: None })
 }
 
+/// Pattern.splitAsStream: the pieces, over the JDK's iterator spliterator
+pub fn of_split(items: Vec<Value>) -> Value {
+    of_items(Shape::Ref, Rc::new(RefCell::new(items)), "java.util.Spliterators$IteratorSpliterator")
+}
+
 /// A stream over values a script holds (an array's elements)
 fn of_items(shape: Shape, items: ListRef, class: &'static str) -> Value {
     let end = items.borrow().len();

@@ -620,6 +620,8 @@ impl Value {
             Value::Obj(crate::time::Obj::Ip(a)) => Rc::as_ptr(a) as usize as i32,
             Value::Obj(crate::time::Obj::Exception(e)) => Rc::as_ptr(e) as usize as i32,
             Value::Obj(crate::time::Obj::Stream(s)) => s.hash_code(),
+            Value::Obj(crate::time::Obj::Pattern(p) | crate::time::Obj::PatternPredicate(p)) => p.id() as i32,
+            Value::Obj(crate::time::Obj::Matcher(m)) => Rc::as_ptr(m) as usize as i32,
             Value::Obj(crate::time::Obj::GeoPoint(p)) => p.java_hash_code(),
             Value::Obj(crate::time::Obj::GeoBox(b)) => b.java_hash_code(),
             Value::Obj(crate::time::Obj::ByteBuffer(b)) => b.java_hash_code(),
@@ -732,7 +734,17 @@ pub fn cast(v: Value, to: &Ty, explicit: bool) -> Result<Value, Cause> {
             if v.prim() == Some(Prim::Char) && c == types::STRING && explicit {
                 return Ok(Value::str(&v.to_java_string()));
             }
-            Err(class_cast(format!("class {} cannot be cast to class {}", java_class_binary(&v.class_name()), java_class_binary(c))))
+            // Def.defToStringImplicit and defToStringExplicit: castException
+            // naming the value's unboxed type
+            if c == types::STRING {
+                return Err(class_cast(format!(
+                    "cannot {}cast def [{}] to {}",
+                    if explicit { "explicitly " } else { "implicitly " },
+                    v.unboxed_name(),
+                    c
+                )));
+            }
+            Err(class_cast(jvm_cast_message(&v.class_name(), c)))
         }
     }
 }
@@ -740,6 +752,18 @@ pub fn cast(v: Value, to: &Ty, explicit: bool) -> Result<Value, Cause> {
 /// a class name as the JVM's ClassCastException words it
 fn java_class_binary(name: &str) -> String {
     name.to_string()
+}
+
+/// The JVM's ClassCastException message for a checkcast: the classes,
+/// and their modules where both are the JDK's own (java.base, loaded by
+/// the bootstrap loader; the others' modules are not named here)
+pub(crate) fn jvm_cast_message(from: &str, to: &str) -> String {
+    let (from, to) = (java_class_binary(from), java_class_binary(to));
+    if from.starts_with("java.") && to.starts_with("java.") {
+        format!("class {from} cannot be cast to class {to} ({from} and {to} are in module java.base of loader 'bootstrap')")
+    } else {
+        format!("class {from} cannot be cast to class {to}")
+    }
 }
 
 /// The promoted runtime type of two def operands (DefMath.promote over

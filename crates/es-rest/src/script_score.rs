@@ -1205,7 +1205,16 @@ pub(crate) fn cause_exception(c: &Cause) -> EsException {
     if let Some(script) = &c.script {
         return script_exception((**script).clone());
     }
-    let mut out = EsException::new(&c.kind, c.reason.clone().unwrap_or_default(), 400);
+    let mut out = match c.kind.as_str() {
+        // Painless's regex limit (Augmentation.limitExceeded)
+        "circuit_breaking_exception" => es_index::breaker::circuit_breaking(
+            c.reason.clone().unwrap_or_default(),
+            0,
+            0,
+            es_index::breaker::Durability::Transient,
+        ),
+        _ => EsException::new(&c.kind, c.reason.clone().unwrap_or_default(), 400),
+    };
     out.is_elasticsearch = c.elasticsearch || !es_index::errors::is_java_exception(&c.kind);
     out.null_reason = c.reason.is_none();
     if let Some(inner) = &c.caused_by {

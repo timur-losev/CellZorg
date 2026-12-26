@@ -162,6 +162,10 @@ impl Interp<'_> {
     /// makes on it, which differs with a cancellation check installed
     pub(crate) fn functional_null(&self, class: &str, name: &str) -> Cause {
         let check = self.poll.is_some();
+        // Augmentation's regex replacements wrap the receiver first
+        if matches!(name, "replaceAll" | "replaceFirst") && types::assignable("java.lang.CharSequence", class, &|_| Vec::new()) {
+            return npe("java.lang.CharSequence.length()", "wrapped");
+        }
         let map = types::assignable(types::MAP, class, &|_| Vec::new());
         let called = if map {
             match name {
@@ -260,6 +264,10 @@ impl Interp<'_> {
         }
         if let Value::Map(m) = recv {
             return self.map_functional(recv, m, name, args);
+        }
+        // CharSequence's replaceAll and replaceFirst given a Pattern
+        if let (Value::Str(_) | Value::Obj(crate::time::Obj::StringBuilder(_)), "replaceAll" | "replaceFirst", [p, f]) = (recv, name, args.as_slice()) {
+            return self.regex_replace(recv, name == "replaceAll", p, f);
         }
         let f = args.last().cloned().unwrap_or(Value::Null);
         Ok(match (name, args.len()) {
