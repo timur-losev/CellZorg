@@ -471,15 +471,26 @@ pub(super) fn collect(
 // ---------------------------------------------------------------- reduce
 
 /// A bucket being reduced: the shard results it merges (their
-/// sub-aggregations reduced once, when the buckets are final).
+/// sub-aggregations reduced once, when the buckets are final) and the
+/// order its sub-aggregations have come to (each reduceBucket a
+/// BucketReducer's HashMap over its first bucket's order).
 struct Merging<'a> {
     key: i64,
     count: u64,
     parts: Vec<&'a [ShardAgg]>,
-    /// gone through a BucketReducer (whose sub-aggregations come out in its
-    /// HashMap's order): every bucket but an empty one not merged since
-    /// it was added
-    hashed: bool,
+    order: Vec<usize>,
+}
+
+/// reduceBucket over `group` (non-empty), keyed `key`.
+fn reduce_group<'a>(specs: &[AggSpec], key: i64, group: Vec<Merging<'a>>) -> Merging<'a> {
+    let order = super::hashed_order(specs, &group[0].order, group.len());
+    let mut count = 0;
+    let mut parts = Vec::new();
+    for m in group {
+        count += m.count;
+        parts.extend(m.parts);
+    }
+    Merging { key, count, parts, order }
 }
 
 /// InternalAutoDateHistogram's leader reducer, at the final reduce:
@@ -497,8 +508,10 @@ pub(super) fn reduce(spec: &AggSpec, a: &AutoDateHistogramSpec, aggs: &[&ShardAg
             _ => unreachable!("an auto_date_histogram's shard results are auto_date_histograms"),
         }
     }
+    let specs = &spec.subs;
     let roundings = Roundings::of(a);
     let target = i64::from(a.buckets);
+    let request: Vec<usize> = (0..specs.len()).collect();
     // the first result leads
     let (format, _, _, empty) = parts(aggs[0]);
     // the reduce rounding: the coarsest any shard reached
@@ -513,33 +526,35 @@ pub(super) fn reduce(spec: &AggSpec, a: &AutoDateHistogramSpec, aggs: &[&ShardAg
     // keys that round alike reduced into one bucket keyed by its first
     all.sort_by_key(|b| b.key);
     let mut list: Vec<Merging> = Vec::new();
+    let mut group: Vec<Merging> = Vec::new();
     let mut current = None;
     for b in all {
         let rounded = roundings.round(idx, b.key)?;
-        match list.last_mut() {
-            Some(m) if current == Some(rounded) => {
-                m.count += b.count;
-                m.parts.push(&b.subs);
-            }
-            _ => {
-                list.push(Merging { key: b.key, count: b.count, parts: vec![&b.subs], hashed: true });
-                current = Some(rounded);
-            }
+        if current != Some(rounded) && !group.is_empty() {
+            let key = group[0].key;
+            list.push(reduce_group(specs, key, std::mem::take(&mut group)));
         }
+        current = Some(rounded);
+        group.push(Merging { key: b.key, count: b.count, parts: vec![&b.subs], order: request.clone() });
     }
-    let (list, idx) = merge_if_needed(&roundings, target, list, idx)?;
-    // addEmptyBuckets
-    let (list, idx) = add_empty(&roundings, target, list, idx)?;
-    let (list, idx) = merge_if_needed(&roundings, target, list, idx)?;
-    let (list, inner) = merge_consecutive_if_needed(&roundings, target, list, idx)?;
+    if !group.is_empty() {
+        let key = group[0].key;
+        list.push(reduce_group(specs, key, group));
+    }
+    let (list, idx) = merge_if_needed(specs, &roundings, target, list, idx)?;
+    // addEmptyBuckets (the empty buckets' sub-aggregations reduced as one
+    // result, in request order)
+    let (list, idx) = add_empty(specs, &roundings, target, list, idx)?;
+    let (list, idx) = merge_if_needed(specs, &roundings, target, list, idx)?;
+    let (list, inner) = merge_consecutive_if_needed(specs, &roundings, target, list, idx)?;
     let mut shown = Vec::with_capacity(list.len());
     for m in list {
         let subs = if !m.parts.is_empty() {
-            super::reduce_aggs_hashed(&spec.subs, &m.parts)?
-        } else if m.hashed {
-            super::reduce_aggs_hashed(&spec.subs, &[empty])?
+            super::reduce_aggs_by(specs, &m.parts, &m.order, true)?
+        } else if m.order == request {
+            super::reduce_aggs(specs, &[empty])?
         } else {
-            super::reduce_aggs(&spec.subs, &[empty])?
+            super::reduce_aggs_by(specs, &[empty], &m.order, true)?
         };
         let key_text = match format {
             HistFormat::Raw => m.key.to_string(),
@@ -573,18 +588,22 @@ pub(super) fn reduce(spec: &AggSpec, a: &AutoDateHistogramSpec, aggs: &[&ShardAg
 }
 
 /// mergeBuckets: each bucket's key rounded, runs of equal keys reduced
-/// into one bucket of that key.
-fn merge<'a>(roundings: &Roundings, list: Vec<Merging<'a>>, idx: usize) -> Result<Vec<Merging<'a>>, DslError> {
-    let mut out: Vec<Merging> = Vec::with_capacity(list.len());
-    for m in list {
-        let key = roundings.round(idx, m.key)?;
-        match out.last_mut() {
-            Some(last) if last.key == key => {
-                last.count += m.count;
-                last.parts.extend(m.parts);
-            }
-            _ => out.push(Merging { key, count: m.count, parts: m.parts, hashed: true }),
+/// into one bucket of that key (a run of one too).
+fn merge<'a>(specs: &[AggSpec], roundings: &Roundings, list: Vec<Merging<'a>>, idx: usize) -> Result<Vec<Merging<'a>>, DslError> {
+    let mut out = Vec::with_capacity(list.len());
+    let mut group: Vec<Merging> = Vec::new();
+    let mut key = 0;
+    for mut m in list {
+        let rounded = roundings.round(idx, m.key)?;
+        if !group.is_empty() && rounded != key {
+            out.push(reduce_group(specs, key, std::mem::take(&mut group)));
         }
+        key = rounded;
+        m.key = rounded;
+        group.push(m);
+    }
+    if !group.is_empty() {
+        out.push(reduce_group(specs, key, group));
     }
     Ok(out)
 }
@@ -592,6 +611,7 @@ fn merge<'a>(roundings: &Roundings, list: Vec<Merging<'a>>, idx: usize) -> Resul
 /// mergeBucketsIfNeeded: coarser roundings while the buckets outnumber
 /// what the rounding's largest inner interval allows.
 fn merge_if_needed<'a>(
+    specs: &[AggSpec],
     roundings: &Roundings,
     target: i64,
     mut list: Vec<Merging<'a>>,
@@ -599,7 +619,7 @@ fn merge_if_needed<'a>(
 ) -> Result<(Vec<Merging<'a>>, usize), DslError> {
     while list.len() as i64 > target * roundings.infos[idx].max_inner() && idx < roundings.len() - 1 {
         idx += 1;
-        list = merge(roundings, list, idx)?;
+        list = merge(specs, roundings, list, idx)?;
     }
     Ok((list, idx))
 }
@@ -607,6 +627,7 @@ fn merge_if_needed<'a>(
 /// addEmptyBuckets: the rounding that covers the keys' span in few enough
 /// buckets, the buckets merged to it, and the empty buckets between them.
 fn add_empty<'a>(
+    specs: &[AggSpec],
     roundings: &Roundings,
     target: i64,
     list: Vec<Merging<'a>>,
@@ -616,13 +637,14 @@ fn add_empty<'a>(
         return Ok((list, idx));
     };
     let idx = appropriate_rounding(roundings, first.key, last.key, idx, target)?;
-    let list = merge(roundings, list, idx)?;
+    let list = merge(specs, roundings, list, idx)?;
+    let request: Vec<usize> = (0..specs.len()).collect();
     let mut out: Vec<Merging> = Vec::with_capacity(list.len());
     for m in list {
         if let Some(previous) = out.last() {
             let mut key = roundings.next(idx, previous.key)?;
             while key < m.key {
-                out.push(Merging { key, count: 0, parts: Vec::new(), hashed: false });
+                out.push(Merging { key, count: 0, parts: Vec::new(), order: request.clone() });
                 key = roundings.next(idx, key)?;
             }
         }
@@ -666,6 +688,7 @@ fn appropriate_rounding(roundings: &Roundings, min_key: i64, max_key: i64, idx: 
 /// first of the rounding's inner intervals that brings them within it;
 /// runs of that many buckets merged, keyed by their first's rounded key.
 fn merge_consecutive_if_needed<'a>(
+    specs: &[AggSpec],
     roundings: &Roundings,
     target: i64,
     list: Vec<Merging<'a>>,
@@ -683,16 +706,19 @@ fn merge_consecutive_if_needed<'a>(
     };
     let interval = interval as usize;
     let mut out: Vec<Merging> = Vec::new();
+    let mut group: Vec<Merging> = Vec::new();
     let mut key = 0;
     for (i, m) in list.into_iter().enumerate() {
         if i % interval == 0 {
+            if !group.is_empty() {
+                out.push(reduce_group(specs, key, std::mem::take(&mut group)));
+            }
             key = roundings.round(idx, m.key)?;
-            out.push(Merging { key, count: 0, parts: Vec::new(), hashed: true });
         }
-        let group = out.last_mut().expect("a group");
-        debug_assert_eq!(group.key, key);
-        group.count += m.count;
-        group.parts.extend(m.parts);
+        group.push(m);
+    }
+    if !group.is_empty() {
+        out.push(reduce_group(specs, key, group));
     }
     Ok((out, interval as i64))
 }
@@ -711,7 +737,7 @@ mod tests {
     }
 
     fn merging(keys: &[i64]) -> Vec<Merging<'static>> {
-        keys.iter().map(|&key| Merging { key, count: 1, parts: Vec::new(), hashed: true }).collect()
+        keys.iter().map(|&key| Merging { key, count: 1, parts: Vec::new(), order: Vec::new() }).collect()
     }
 
     #[test]
@@ -729,10 +755,9 @@ mod tests {
     #[test]
     fn days_merge_into_weeks_by_the_inner_interval() {
         let r = Roundings::of(&spec(2));
-        let (list, idx) = add_empty(&r, 2, merging(&[day(0), day(1), day(7), day(8)]), 0).unwrap();
+        let (list, idx) = add_empty(&[], &r, 2, merging(&[day(0), day(1), day(7), day(8)]), 0).unwrap();
         assert_eq!((list.len(), idx), (9, 3));
-        assert!(list.iter().filter(|m| m.count == 0).all(|m| !m.hashed));
-        let (list, inner) = merge_consecutive_if_needed(&r, 2, list, idx).unwrap();
+        let (list, inner) = merge_consecutive_if_needed(&[], &r, 2, list, idx).unwrap();
         assert_eq!(inner, 7);
         let got: Vec<(i64, u64)> = list.iter().map(|m| (m.key, m.count)).collect();
         assert_eq!(got, vec![(day(0), 2), (day(7), 2)]);
@@ -743,7 +768,7 @@ mod tests {
         let r = Roundings::of(&spec(1));
         // 31 seconds exceed one bucket of up to 30 seconds: minutes
         let keys: Vec<i64> = (0..31).map(|s| day(0) + s * 1000).collect();
-        let (list, idx) = merge_if_needed(&r, 1, merging(&keys), 0).unwrap();
+        let (list, idx) = merge_if_needed(&[], &r, 1, merging(&keys), 0).unwrap();
         assert_eq!((list.len(), idx, list[0].count), (1, 1, 31));
     }
 

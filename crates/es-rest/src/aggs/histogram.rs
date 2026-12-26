@@ -659,6 +659,16 @@ pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes, ancestor
             let single = super::auto_date_histogram::from_single(ancestors);
             Ok(Some(Built { format, rounding: None, extended: None, hard: None, single }))
         }
+        // VariableWidthHistogramAggregationBuilder.innerBuild, after the
+        // values source config (its format; a numeric default type)
+        AggKind::VariableWidthHistogram(v) => {
+            let zone = if matches!(source, Source::Unmapped) { None } else { v.zone.map(Some) };
+            let format = numeric_format(spec, source, types, v.format.as_deref(), zone)?;
+            super::variable_width_histogram::check(spec, v, types)?;
+            super::variable_width_histogram::under_nested_check(spec, ancestors)?;
+            let single = super::auto_date_histogram::from_single(ancestors);
+            Ok(Some(Built { format, rounding: None, extended: None, hard: None, single }))
+        }
         _ => Ok(None),
     }
 }
@@ -778,11 +788,18 @@ pub(super) fn parse_long(format: HistFormat, text: &str) -> Result<i64, DslError
 }
 
 /// The checks of aggregator creation, after every factory is built:
-/// AbstractHistogramAggregator's interval (its sub-aggregators are created
-/// first, in its super constructor).
-pub(super) fn creation_checks(specs: &[AggSpec]) -> Result<(), DslError> {
-    for spec in specs {
-        creation_checks(&spec.subs)?;
+/// VariableWidthHistogramAggregatorFactory's cardinality (before the
+/// aggregator and its sub-aggregators exist), AbstractHistogramAggregator's
+/// interval (its sub-aggregators are created first, in its super
+/// constructor).
+/// (`resolved`: the factories, when built)
+pub(super) fn creation_checks(specs: &[AggSpec], resolved: &[Resolved]) -> Result<(), DslError> {
+    for (i, spec) in specs.iter().enumerate() {
+        let r = resolved.get(i);
+        if let (AggKind::VariableWidthHistogram(_), Some(r)) = (&spec.kind, r) {
+            super::variable_width_histogram::creation_check(r)?;
+        }
+        creation_checks(&spec.subs, r.map_or(&[][..], |r| &r.subs))?;
         if let AggKind::Histogram(h) = &spec.kind {
             if h.interval <= 0.0 {
                 return Err(iae(format!("interval must be positive, got: {}", java_double(h.interval))));
@@ -1180,7 +1197,7 @@ mod tests {
         assert_eq!(e.caused_by.last().expect("a cause").1, "max bound [0.0] must be greater than min bound [10.0]");
         // a missing interval passes the parser and fails the aggregator
         let specs = parse_aggs_of(json!({"h": {"histogram": {"field": "n"}}}));
-        assert_eq!(creation_checks(&specs).err().expect("fails").reason, "interval must be positive, got: 0.0");
+        assert_eq!(creation_checks(&specs, &[]).err().expect("fails").reason, "interval must be positive, got: 0.0");
     }
 
     fn parse_aggs_of(v: Value) -> Vec<AggSpec> {

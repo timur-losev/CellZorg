@@ -141,6 +141,7 @@ pub(crate) fn pipeline_script_context(name: &str) -> &'static painless::Context 
 }
 mod value_script;
 mod value_type;
+mod variable_width_histogram;
 mod weighted_avg;
 
 use reduced::{BucketKey, Prop, Reduced};
@@ -151,6 +152,7 @@ pub enum AggKind {
     Histogram(Box<histogram::HistogramSpec>),
     DateHistogram(Box<histogram::DateHistogramSpec>),
     AutoDateHistogram(Box<auto_date_histogram::AutoDateHistogramSpec>),
+    VariableWidthHistogram(Box<variable_width_histogram::VariableWidthHistogramSpec>),
     Min,
     Max,
     Sum,
@@ -572,6 +574,7 @@ impl AggKind {
             AggKind::Histogram(_) => "histogram",
             AggKind::DateHistogram(_) => "date_histogram",
             AggKind::AutoDateHistogram(_) => auto_date_histogram::NAME,
+            AggKind::VariableWidthHistogram(_) => variable_width_histogram::NAME,
             AggKind::Min => "min",
             AggKind::Max => "max",
             AggKind::Sum => "sum",
@@ -617,6 +620,7 @@ impl AggKind {
                 | AggKind::Histogram(_)
                 | AggKind::DateHistogram(_)
                 | AggKind::AutoDateHistogram(_)
+                | AggKind::VariableWidthHistogram(_)
                 | AggKind::GeoGrid(_)
                 | AggKind::Composite(_)
                 | AggKind::Filter(_)
@@ -854,6 +858,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         "histogram" => return histogram::parse_histogram(name, b),
         "date_histogram" => return histogram::parse_date_histogram(name, b),
         "auto_date_histogram" => return auto_date_histogram::parse(name, b),
+        variable_width_histogram::NAME => return variable_width_histogram::parse(name, b),
         "geo_bounds" | "geo_centroid" => return geo::parse(ty, b),
         "geohash_grid" | "geotile_grid" => return geogrid::parse(name, ty, b),
         composite::NAME => return composite::parse(name, b),
@@ -1262,6 +1267,12 @@ pub enum ShardAgg {
         /// the sub-aggregations' empty results (BucketInfo.emptySubAggregations)
         empty: Vec<ShardAgg>,
     },
+    /// InternalVariableWidthHistogram: by centroid ascending, each keyed
+    /// [centroid, min, max]
+    VariableWidthHistogram {
+        format: histogram::HistFormat,
+        buckets: Vec<Bucket<[f64; 3]>>,
+    },
     Metric {
         format: Format,
         /// the field is mapped on the shard (an unmapped min or max cannot
@@ -1350,6 +1361,7 @@ impl ShardAgg {
             ShardAgg::AutoDateHistogram { buckets, empty, .. } => {
                 buckets.iter_mut().map(|b| &mut b.subs).chain(std::iter::once(empty)).collect()
             }
+            ShardAgg::VariableWidthHistogram { buckets, .. } => buckets.iter_mut().map(|b| &mut b.subs).collect(),
             ShardAgg::GeoGrid { buckets } => buckets.iter_mut().map(|b| &mut b.subs).collect(),
             ShardAgg::Composite(c) => c.sub_lists_mut(),
             ShardAgg::Single { aggs, .. } => vec![aggs],
@@ -2092,6 +2104,10 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         AggKind::Percentiles(p) => p.kind != percentiles::Kind::Mad,
         // DiversifiedAggregatorFactory: NUMERIC, DATE and BOOLEAN
         AggKind::Diversified(_) => true,
+        // VariableWidthHistogramAggregatorFactory takes NUMERIC alone: a
+        // boolean (or date) field fails its registry lookup, which comes
+        // after the builder's own checks (variable_width_histogram::check)
+        AggKind::VariableWidthHistogram(_) => true,
         // SignificantTermsAggregatorFactory's numeric supplier: NUMERIC,
         // DATE and BOOLEAN
         AggKind::SignificantTerms(_) => true,
@@ -2148,7 +2164,10 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             }
             Ok(Source::Bytes(format))
         }
-        (AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::AutoDateHistogram(_), None) => numeric(kind).ok_or_else(|| {
+        (
+            AggKind::Histogram(_) | AggKind::DateHistogram(_) | AggKind::AutoDateHistogram(_) | AggKind::VariableWidthHistogram(_),
+            None,
+        ) => numeric(kind).ok_or_else(|| {
             unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))
         }),
         (_, None) => numeric(kind).ok_or_else(|| {
@@ -2241,7 +2260,7 @@ pub fn collect(
     let mut queries = queries.clone();
     let mut resolved = resolve_all(specs, types, index, &[], &mut queries)?;
     single_bucket::check_global(specs, None)?;
-    histogram::creation_checks(specs)?;
+    histogram::creation_checks(specs, &resolved)?;
     create_composites(specs, &mut resolved)?;
     load_text_field_data(reader, specs, &mut resolved, types, field_data)?;
     if let Some(cache) = field_data {
@@ -2483,6 +2502,7 @@ fn collect_level(
             }
             AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::collect_histogram(reader, matching, spec, r, types)?,
             AggKind::AutoDateHistogram(a) => auto_date_histogram::collect(reader, matching, spec, a, r, types)?,
+            AggKind::VariableWidthHistogram(v) => variable_width_histogram::collect(reader, matching, spec, v, r, types)?,
             AggKind::GeoBounds { .. } | AggKind::GeoCentroid => {
                 geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint))?
             }
@@ -3200,19 +3220,37 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
     if specs.is_empty() {
         return Ok(Vec::new());
     }
-    let order: Vec<usize> = if request_order {
-        (0..specs.len()).collect()
+    let request: Vec<usize> = (0..specs.len()).collect();
+    if request_order {
+        reduce_aggs_by(specs, lists, &request, false)
     } else {
-        let mut names = JavaHashSet::with_capacity(specs.len());
-        for _ in lists {
-            for spec in specs {
-                names.compute_if_absent(&spec.name);
-            }
+        reduce_aggs_by(specs, lists, &hashed_order(specs, &request, lists.len()), true)
+    }
+}
+
+/// The order AggregatorsReducer's HashMap gives the aggregations of
+/// `lists` results that each hold them in `order` (indices into `specs`):
+/// sized by the first result's count, filled by computeIfAbsent for every
+/// aggregation of every result. A bucket reduced again (a histogram's
+/// merged buckets) feeds its order to the next reduce.
+fn hashed_order(specs: &[AggSpec], order: &[usize], lists: usize) -> Vec<usize> {
+    if specs.is_empty() {
+        return Vec::new();
+    }
+    let mut names = JavaHashSet::with_capacity(specs.len());
+    for _ in 0..lists {
+        for &i in order {
+            names.compute_if_absent(&specs[i].name);
         }
-        names.iter().map(|name| specs.iter().position(|s| s.name == name).expect("inserted")).collect()
-    };
+    }
+    names.iter().map(|name| specs.iter().position(|s| s.name == name).expect("inserted")).collect()
+}
+
+/// The aggregations of `specs` reduced over `lists`, in `order`; `hashed`:
+/// through an AggregatorsReducer (not a single result's list kept).
+fn reduce_aggs_by(specs: &[AggSpec], lists: &[&[ShardAgg]], order: &[usize], hashed: bool) -> Result<Vec<Reduced>, DslError> {
     let mut parts = Vec::with_capacity(specs.len());
-    for i in order {
+    for &i in order {
         let spec = &specs[i];
         let aggs: Vec<&ShardAgg> = lists.iter().map(|l| &l[i]).collect();
         // the type is the reduced result's writeable name, which
@@ -3222,9 +3260,10 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
             AggKind::Terms { size, order, opts } => reduce_terms(spec, *size, order, opts, &aggs)?,
             AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::reduce_histogram(spec, &aggs)?,
             AggKind::AutoDateHistogram(a) => auto_date_histogram::reduce(spec, a, &aggs)?,
+            AggKind::VariableWidthHistogram(v) => variable_width_histogram::reduce(spec, v, &aggs)?,
             geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => {
                 let class = if matches!(geo, AggKind::GeoCentroid) { "InternalGeoCentroid" } else { "InternalGeoBounds" };
-                Reduced::leaf(name, geo.name(), class, geo::reduce(geo, &aggs, !request_order), Prop::Other)
+                Reduced::leaf(name, geo.name(), class, geo::reduce(geo, &aggs, hashed), Prop::Other)
             }
             AggKind::GeoGrid(_) => geogrid::reduce(spec, &aggs)?,
             AggKind::Composite(c) => composite::reduce(spec, c, &aggs)?,
@@ -3528,6 +3567,7 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Histogram(_)
         | AggKind::DateHistogram(_)
         | AggKind::AutoDateHistogram(_)
+        | AggKind::VariableWidthHistogram(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)
@@ -3765,6 +3805,7 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Histogram(_)
         | AggKind::DateHistogram(_)
         | AggKind::AutoDateHistogram(_)
+        | AggKind::VariableWidthHistogram(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)
