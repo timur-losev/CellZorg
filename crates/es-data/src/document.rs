@@ -815,9 +815,18 @@ fn capture_runtime_value(ctx: &mut Ctx, full: &str, parent: &str, node: &Node) {
                 capture_runtime_value(ctx, full, parent, item);
             }
         }
-        // parseArrayElements parses an object element as an object
+        // an object element is parsed as an object (parse_unmapped)
         JVal::Obj(_) => {}
         _ => ctx.add_ignored_source(full, offset_in(parent), xcontent_data::encode_token(node)),
+    }
+}
+
+/// An array holding an object, at any depth
+fn holds_object(node: &Node) -> bool {
+    match &node.val {
+        JVal::Obj(_) => true,
+        JVal::Arr(items) => items.iter().any(holds_object),
+        _ => false,
     }
 }
 
@@ -2714,6 +2723,21 @@ fn parse_unmapped(
     if rest.is_empty() && !matches!(node.val, JVal::Obj(_)) {
         let full = if obj.full_path.is_empty() { name.to_string() } else { format!("{}.{name}", obj.full_path) };
         if ctx.dynamic.get(&full).is_none() && ctx.mapping.is_runtime_field(&full) {
+            // parseArrayElements hands the NoOpFieldMapper an array's
+            // values one by one (getLeafMapper sees the mapping's mappers
+            // only), but parses an object element as an object, which may
+            // map the path dynamically; the document, parsed again under
+            // the updated mapping, then fails at its first value
+            if let JVal::Arr(items) = &node.val {
+                for item in items {
+                    if holds_object(item) {
+                        parse_unmapped(ctx, obj, name, &[], item, dynamic, true)?;
+                    } else {
+                        capture_runtime_value(ctx, &full, &obj.full_path, item);
+                    }
+                }
+                return Ok(());
+            }
             capture_runtime_value(ctx, &full, &obj.full_path, node);
             return Ok(());
         }
@@ -7759,6 +7783,16 @@ mod tests {
         let shadowing = mapping(json!({"dynamic": "strict", "runtime": {"plain": {"type": "long"}}}));
         let parsed = parse_document(&shadowing, "x", br#"{"plain": ["x", 1, null]}"#, &SEQ).unwrap();
         assert!(parsed.dynamic_update.is_none());
+        // but an object in its array is parsed as an object, which maps the
+        // path dynamically; parsed again under the update, the document
+        // fails at its first value
+        let shadowed = mapping(json!({"runtime": {"r": {"type": "keyword"}}}));
+        let src = br#"{"r": ["x", null, {"a": 1}]}"#;
+        let update = parse_document(&shadowed, "x", src, &SEQ).unwrap().dynamic_update.expect("a mapping update");
+        assert_eq!(update.mappers[0].0, "r");
+        let merged = shadowed.merge_dynamic(&update).unwrap();
+        let e = parse_document(&merged, "x", src, &SEQ).unwrap_err();
+        assert_eq!(e.reason, "[1:8] object mapping for [r] tried to parse field [null] as object, but found a concrete value");
         // a float array of 128 to 4096 values is mapped as a dense_vector
         // field of its length, with the defaults of that dimension count
         let floats: Vec<String> = (0..128).map(|i| format!("{i}.5")).collect();
