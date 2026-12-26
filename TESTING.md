@@ -447,6 +447,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | Scripts read ColumNAR keyword doc values (150682f) | 2512 (96.8%): no regressions, 2 new passes (mapping/60_columnar_runtime_fields) |
 | 2026-12-26 | Painless java.util.stream (2c9ce5a) | 2512 (96.8%): no regressions, no new passes (the 9 stream tests are in the painless module suite: 327/332) |
 | 2026-12-26 | Lookup runtime fields (39ae3b2) | 2514 (96.9%): no regressions, 2 new passes (search/390_lookup_fields) |
+| 2026-12-26 | include_unmapped with nested objects (fa705a9), index.query.parse.allow_unmapped_fields (0610877) | 2519 (97.1%): no regressions, 5 new passes (search/330_fetch_fields nested fields with ignored or unmapped subfields, and knn on a nonexistent field in search.vectors/40_knn_search, 40_knn_search_bfloat16 and 45_knn_search_byte) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
