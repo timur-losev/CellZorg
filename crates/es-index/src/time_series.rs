@@ -244,8 +244,8 @@ pub fn validate_mode_settings(mode: IndexMode, settings: &BTreeMap<String, Setti
     if let Some(key) = sort_conflict(&get) {
         return Err(incompatible(key));
     }
-    // index.slice.enabled is not a setting this node takes; index.dimensions
-    // is private: only a data stream's backing index has it, and it is not
+    // index.slice.enabled is never true here (its validator refuses it with
+    // the slice feature flag off); index.dimensions is private: only a data stream's backing index has it, and it is not
     // named in the message
     if paths.is_empty() && routing_paths(settings.get(crate::settings::INDEX_DIMENSIONS)).is_empty() {
         return Err(EsException::illegal_argument(format!(

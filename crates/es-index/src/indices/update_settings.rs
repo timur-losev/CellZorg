@@ -99,6 +99,8 @@ fn kind(key: &str) -> Option<Kind> {
         k if crate::index_sort::SORT_SETTINGS.contains(&k) => Some(Kind::Final),
         crate::settings::INDEX_MODE | crate::settings::INDEX_ROUTING_PATH => Some(Kind::Final),
         crate::settings::INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS => Some(Kind::Final),
+        // IndexSettings.SLICE_ENABLED: Property.Final
+        crate::settings::INDEX_SLICE_ENABLED => Some(Kind::Final),
         // IndexSettings.INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS_SETTING
         crate::settings::INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS => Some(Kind::Final),
         // IndexSettings.DISABLE_SEQUENCE_NUMBERS
@@ -670,6 +672,7 @@ mod tests {
         };
         assert_eq!(err(&[("index.number_of_shards", Some("2"))], false), "final i setting [index.number_of_shards], not updateable");
         assert_eq!(err(&[("index.number_of_shards", None)], false), "final i setting [index.number_of_shards], not updateable");
+        assert_eq!(err(&[("index.slice.enabled", Some("false"))], false), "final i setting [index.slice.enabled], not updateable");
         assert_eq!(err(&[("index.number_of_routing_shards", Some("2"))], true), "i setting [index.number_of_routing_shards], not dynamically updateable");
         assert_eq!(err(&[("index.foo*", Some("x"))], true), "i setting [index.foo*], not recognized");
         assert_eq!(

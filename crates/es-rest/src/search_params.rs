@@ -430,6 +430,15 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     p.request_cache = req.param_as_opt_bool("request_cache")?;
     p.scroll = req.param_as_time("scroll")?;
     p.routing = search_routing(req)?;
+    // a point-in-time search takes its slice from the `pit` object
+    // (SliceIndexing.parsePitSearchSlice), refused while the slice feature
+    // flag is off, as in a release build
+    if crate::pit::body_pit(&p.body).is_some_and(|pit| pit.slice.is_some()) {
+        if p.routing.is_some() {
+            return Err(EsException::illegal_argument("[routing] is not allowed together with [_slice]"));
+        }
+        return Err(EsException::illegal_argument("request does not support [_slice]"));
+    }
     p.preference = req.param("preference");
     p.indices_options = Some(indices_options(req)?);
     // validateSearchRequest: checkRestTotalHits

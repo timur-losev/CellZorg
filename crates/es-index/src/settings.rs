@@ -1209,6 +1209,23 @@ pub fn param_defaults(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::m
 /// take a routing path (IndexMode.LOGSDB.validateWithOtherSettings).
 pub const INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS: &str = "index.logsdb.route_on_sort_fields";
 
+/// IndexSettings.SLICE_ENABLED (Property.IndexScope, Property.Final): a
+/// boolean, false by default. Its validator refuses true while the
+/// slice_indexing feature flag is off, as it is in a release build and on
+/// this node, so a slice-enabled index cannot be created here.
+pub const INDEX_SLICE_ENABLED: &str = "index.slice.enabled";
+
+/// SLICE_ENABLED's parser and validator with the feature flag off.
+pub fn validate_slice_enabled(value: &str) -> Result<(), EsException> {
+    if parse_bool_setting(value)? {
+        return Err(EsException::illegal_argument(format!(
+            "unknown setting [{INDEX_SLICE_ENABLED}] please check that any required plugins are installed, \
+             or check the breaking changes documentation for removed settings"
+        )));
+    }
+    Ok(())
+}
+
 /// Store.INDEX_STORE_STATS_REFRESH_INTERVAL_SETTING (Property.IndexScope):
 /// how long a shard's store size is reused before the directory is
 /// measured again, 10s by default.
@@ -1404,7 +1421,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 84] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 85] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1466,6 +1483,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 84] = [
     MAPPING_PARAM_SETTINGS[2],
     INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS,
     INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS,
+    INDEX_SLICE_ENABLED,
     crate::translog_settings::TRANSLOG_SETTINGS[0],
     crate::translog_settings::TRANSLOG_SETTINGS[1],
     crate::translog_settings::TRANSLOG_SETTINGS[2],
@@ -1681,6 +1699,7 @@ fn accepted_setting(key: &str) -> bool {
         || key == INDEX_CODEC
         || crate::time_series::SETTINGS.contains(&key)
         || key == INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS
+        || key == INDEX_SLICE_ENABLED
         || COLUMNAR_MAPPING_SETTINGS.contains(&key)
         || MAPPING_LIMIT_SETTINGS.contains(&key)
         || MAPPING_PARAM_SETTINGS.contains(&key)
@@ -1938,6 +1957,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS => {
                     parse_bool_setting(&raw.as_text().expect("not null"))?;
                     out.mode_settings.push((key.clone(), raw.clone()));
+                }
+                INDEX_SLICE_ENABLED => {
+                    let text = raw.as_text().expect("not null");
+                    validate_slice_enabled(&text)?;
+                    out.limit_settings.push((key.clone(), text));
                 }
                 k if COLUMNAR_MAPPING_SETTINGS.contains(&k) => {
                     validate_columnar_mapping_setting(k, &raw.as_text().expect("not null"), read_mode()?)?;
@@ -2199,6 +2223,21 @@ mod tests {
         let get = |k: &str| (k == INDEX_SEARCH_IDLE_AFTER).then(|| "2s".to_string());
         assert_eq!(search_idle_after(&get), std::time::Duration::from_secs(2));
         assert_eq!(search_idle_after(&|_| None), std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn slice_enabled_is_refused_with_the_feature_flag_off() {
+        assert_eq!(validate_slice_enabled("false"), Ok(()));
+        assert_eq!(
+            validate_slice_enabled("true").unwrap_err().reason,
+            "unknown setting [index.slice.enabled] please check that any required plugins are installed, \
+             or check the breaking changes documentation for removed settings"
+        );
+        assert_eq!(
+            validate_slice_enabled("yes").unwrap_err().reason,
+            "Failed to parse value [yes] as only [true] or [false] are allowed."
+        );
+        assert!(is_create_index_setting(INDEX_SLICE_ENABLED));
     }
 
     #[test]

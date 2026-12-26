@@ -1384,6 +1384,10 @@ impl Node {
                 bind(r, &[("index", index)]);
                 ("search", Box::new(|r| self.search_or_count(r, true)))
             }
+            ("GET" | "POST", [index, slice, "_search"]) => {
+                bind(r, &[("index", index), ("_slice", slice)]);
+                ("search", Box::new(|r| self.search_or_count(r, true)))
+            }
             ("GET" | "POST", ["_msearch"]) => ("msearch", Box::new(|r| self.msearch(r))),
             ("GET" | "POST", [index, "_msearch"]) => {
                 bind(r, &[("index", index)]);
@@ -1396,6 +1400,10 @@ impl Node {
             }
             ("GET" | "POST", [index, "_explain", id]) => {
                 bind(r, &[("index", index), ("id", id)]);
+                ("explain", Box::new(|r| self.run_explain(r)))
+            }
+            ("GET" | "POST", [index, slice, "_explain", id]) => {
+                bind(r, &[("index", index), ("_slice", slice), ("id", id)]);
                 ("explain", Box::new(|r| self.run_explain(r)))
             }
             ("GET" | "POST", ["_validate", "query"]) => ("indices.validate_query", Box::new(|r| self.validate_query(r))),
@@ -1424,6 +1432,10 @@ impl Node {
             ("GET" | "POST", ["_count"]) => ("count", Box::new(|r| self.search_or_count(r, false))),
             ("GET" | "POST", [index, "_count"]) => {
                 bind(r, &[("index", index)]);
+                ("count", Box::new(|r| self.search_or_count(r, false)))
+            }
+            ("GET" | "POST", [index, slice, "_count"]) => {
+                bind(r, &[("index", index), ("_slice", slice)]);
                 ("count", Box::new(|r| self.search_or_count(r, false)))
             }
             ("GET", ["_mapping" | "_mappings"]) => ("indices.get_mapping", Box::new(|r| crate::get_index::get_mapping(self, r))),
