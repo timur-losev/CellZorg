@@ -20,12 +20,14 @@
 //   keeps a year-of-era without an era unresolved, builds a time only from an
 //   hour with the finer fields present in order, and cross-checks leftover
 //   fields against the resolved date and time.
-// * Printing formats a date-time at a fixed offset (Elasticsearch prints
-//   instants in UTC, or at a time zone's offset).
+// * Printing formats a date-time at an offset (Elasticsearch prints
+//   instants in UTC, or at a time zone's offset at that instant, which the
+//   tz rules of tz.rs give for a region).
 //
 // Month and day names, AM/PM, eras and quarters are the texts of
-// Locale.ROOT, English, French and German (checked black-box). Region time zone ids (Europe/Paris)
-// need the tz database: parsing one is reported as unsupported, never guessed.
+// Locale.ROOT, English, French and German (checked black-box). A region
+// time zone id (Europe/Paris) in a parsed text is reported as unsupported,
+// never guessed.
 // Pattern letters this port does not implement are refused by `compile`.
 
 use std::collections::BTreeMap;
@@ -1282,6 +1284,91 @@ impl Zone {
     }
 }
 
+/// A ZoneId as a date histogram or a range holds it: a fixed offset (a
+/// ZoneOffset, or an id whose rules are one offset, such as "UTC" or
+/// "Etc/GMT+5"), or a region of the tz database with its rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeZone {
+    /// the offset in seconds
+    Fixed(i32),
+    Region(&'static crate::tz::Region),
+}
+
+impl TimeZone {
+    pub const UTC: TimeZone = TimeZone::Fixed(0);
+
+    /// ZoneId.of(text) (no normalization): None where it throws a
+    /// DateTimeException.
+    pub fn of(text: &str) -> Option<TimeZone> {
+        match zone_id_of(text) {
+            Ok(Some(zone)) => Some(TimeZone::Fixed(zone.offset)),
+            Ok(None) => None,
+            Err(_) => crate::tz::region(text).map(TimeZone::Region),
+        }
+    }
+
+    /// ZoneRules.getOffset(Instant) of an instant in milliseconds: the
+    /// offset in seconds.
+    pub fn offset_at_millis(&self, millis: i64) -> i32 {
+        match self {
+            TimeZone::Fixed(offset) => *offset,
+            TimeZone::Region(r) => r.rules.offset_at(millis.div_euclid(1000)),
+        }
+    }
+
+    /// ZoneRules.getOffset(Instant) of an epoch second.
+    pub fn offset_at_second(&self, epoch_second: i64) -> i32 {
+        match self {
+            TimeZone::Fixed(offset) => *offset,
+            TimeZone::Region(r) => r.rules.offset_at(epoch_second),
+        }
+    }
+
+    /// ZonedDateTime.ofLocal(local, zone, preferredOffset): a local
+    /// date-time (seconds since the epoch read as UTC) and the offset it
+    /// takes. Where the local time occurs twice the preferred offset is
+    /// kept if it is one of the two, else the earlier instant's; a local
+    /// time a gap skips moves later by the length of the gap.
+    pub fn resolve_local(&self, local: i64, preferred: Option<i32>) -> (i64, i32) {
+        use crate::tz::ValidOffsets;
+        match self {
+            TimeZone::Fixed(offset) => (local, *offset),
+            TimeZone::Region(r) => match r.rules.valid_offsets(local) {
+                ValidOffsets::One(offset) => (local, offset),
+                ValidOffsets::Overlap(t) => match preferred {
+                    Some(p) if p == t.before || p == t.after => (local, p),
+                    _ => (local, t.before),
+                },
+                ValidOffsets::Gap(t) => (local + (t.after - t.before) as i64, t.after),
+            },
+        }
+    }
+
+    /// The offset when the rules have only one (ZoneRules.isFixedOffset).
+    pub fn fixed_offset(&self) -> Option<i32> {
+        match self {
+            TimeZone::Fixed(offset) => Some(*offset),
+            TimeZone::Region(r) => r.rules.fixed_offset(),
+        }
+    }
+
+    /// The region's id, None for a fixed offset.
+    pub fn region_id(&self) -> Option<&'static str> {
+        match self {
+            TimeZone::Fixed(_) => None,
+            TimeZone::Region(r) => Some(r.id),
+        }
+    }
+
+    /// ZoneId.getId / toString of a region; of an offset, ZoneOffset's
+    pub fn id(&self) -> String {
+        match self {
+            TimeZone::Fixed(offset) => offset_id(*offset),
+            TimeZone::Region(r) => r.id.to_string(),
+        }
+    }
+}
+
 /// ZoneOffset.getId: "Z", "+01:00", "-05:30:15".
 pub fn offset_id(total: i32) -> String {
     if total == 0 {
@@ -2420,12 +2507,14 @@ impl fmt::Display for Item {
 // Printing
 // ---------------------------------------------------------------------------
 
-/// A date-time at a fixed offset (a ZonedDateTime whose zone is an offset).
+/// A date-time at an offset (a ZonedDateTime), with the id of its zone
+/// when that is a region rather than the offset itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DateTimeValue {
     pub date: Date,
     pub time: Time,
     pub offset: i32,
+    pub region: Option<&'static str>,
 }
 
 impl DateTimeValue {
@@ -2438,6 +2527,7 @@ impl DateTimeValue {
             date: Date::of_epoch_day(days),
             time: Time { hour: (sod / 3600) as u32, minute: (sod / 60 % 60) as u32, second: (sod % 60) as u32, nano: nanos },
             offset,
+            region: None,
         }
     }
 
@@ -2529,7 +2619,10 @@ impl Item {
                     }
                 }
             }
-            Item::ZoneId { .. } => out.push_str(&offset_id(dt.offset)),
+            Item::ZoneId { .. } => match dt.region {
+                Some(id) => out.push_str(id),
+                None => out.push_str(&offset_id(dt.offset)),
+            },
         }
         Ok(())
     }

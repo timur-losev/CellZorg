@@ -433,7 +433,7 @@ pub enum PartFormat {
     RoutingHash,
     /// DocValueFormat.DateTime: its formatter at a fixed offset (seconds),
     /// of a date_nanos field's or a date field's resolution
-    Date { f: &'static DateFormatter, zone: i32, nanos: bool },
+    Date { f: &'static DateFormatter, zone: es_data::java_time::TimeZone, nanos: bool },
     GeoTile,
 }
 
@@ -755,7 +755,7 @@ fn parse_long(format: PartFormat, text: &str) -> Result<i64, AfterFailure> {
             if text.starts_with("now") || text.contains("||") {
                 return Err(AfterFailure::Other(unsupported(format!("date math [{text}] is not supported yet"))));
             }
-            return f.parse_date_math_at(text, false, es_data::date::Resolution::Milliseconds, zone).map_err(|e| match e {
+            return f.parse_date_math_in(text, false, es_data::date::Resolution::Milliseconds, zone).map_err(|e| match e {
                 es_data::date::DateMathError::Parse(reason, cause) => AfterFailure::Other(DslError {
                     kind: "parse_exception",
                     reason,
@@ -958,7 +958,7 @@ fn doc_parts(b: &BuiltSource, s: &SourceSpec, values: &LeafValues, cells: Option
                 Reads::Rounded(rounding) => {
                     let mut previous = None;
                     for &v in vals {
-                        let x = rounding.round(histogram::long_of(b.source, v)?);
+                        let x = rounding.round(histogram::long_of(b.source, v)?).map_err(iae)?;
                         if previous != Some(x) {
                             out.push(Part::Long(x));
                             previous = Some(x);
@@ -1129,21 +1129,6 @@ pub(super) fn collect(
 
 // --------------------------------------------------------------- reduce
 
-/// java.time.ZoneOffset.toString of an offset in seconds.
-fn zone_text(offset: i32) -> String {
-    if offset == 0 {
-        return "Z".into();
-    }
-    let sign = if offset < 0 { '-' } else { '+' };
-    let a = offset.unsigned_abs();
-    let (h, m, s) = (a / 3600, a / 60 % 60, a % 60);
-    if s == 0 {
-        format!("{sign}{h:02}:{m:02}")
-    } else {
-        format!("{sign}{h:02}:{m:02}:{s:02}")
-    }
-}
-
 /// DocValueFormat.toString, as the after key check's message prints it.
 fn format_text(format: PartFormat) -> String {
     match format {
@@ -1152,7 +1137,7 @@ fn format_text(format: PartFormat) -> String {
             "DocValueFormat.DateTime(format[{}] locale[{}], {}, {})",
             f.pattern(),
             es_data::date::locale_string(f.locale()),
-            zone_text(zone),
+            zone.id(),
             if nanos { "NANOSECONDS" } else { "MILLISECONDS" }
         ),
         PartFormat::Boolean => "bool".into(),

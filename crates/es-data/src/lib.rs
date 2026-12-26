@@ -33,5 +33,6 @@ pub mod synthetic;
 pub mod time_series;
 pub mod token_filter;
 pub mod tsid;
+pub mod tz;
 pub mod vector_value;
 pub mod xcontent_data;

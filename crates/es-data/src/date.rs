@@ -51,7 +51,7 @@ use std::sync::OnceLock;
 use crate::date_formatters;
 use crate::java_time::{
     self, check_valid, Builder, Date, DateTimeValue, Field, Formatter, Locale, ParseError as JavaParseError, Resolved,
-    ResolverStyle, Time, Zone,
+    ResolverStyle, Time, TimeZone, Zone,
 };
 
 /// DateFieldMapper.DEFAULT_DATE_TIME_FORMATTER's pattern.
@@ -1204,12 +1204,16 @@ impl Printer {
         }
     }
 
-    /// DateTimeFormatter.format of an instant at `offset`.
-    fn format(&self, seconds: i64, nanos: i64, offset: i32) -> Result<String, String> {
+    /// DateTimeFormatter.format of an instant at `offset`, in the region
+    /// `region` if any.
+    fn format(&self, seconds: i64, nanos: i64, offset: i32, region: Option<&'static str>) -> Result<String, String> {
         match self {
             Printer::Java { formatter, utc } => {
-                let offset = if *utc { 0 } else { offset };
-                formatter.format(&DateTimeValue::of_epoch(seconds, nanos as u32, offset))
+                let dt = match utc {
+                    true => DateTimeValue::of_epoch(seconds, nanos as u32, 0),
+                    false => DateTimeValue { region, ..DateTimeValue::of_epoch(seconds, nanos as u32, offset) },
+                };
+                formatter.format(&dt)
             }
             Printer::EpochMillis => Ok(print_epoch(seconds, nanos, true)),
             Printer::EpochSecond => Ok(print_epoch(seconds, nanos, false)),
@@ -1384,7 +1388,7 @@ impl DateFormatter {
     /// Resolution.toInstant(value).atZone(UTC)); the error is the
     /// DateTimeException's message.
     pub fn format_instant(&self, seconds: i64, nanos: i64) -> Result<String, String> {
-        self.printer.format(seconds, nanos, 0)
+        self.printer.format(seconds, nanos, 0, None)
     }
 
     /// DateFormatter.formatMillis: the instant at the formatter's zone,
@@ -1396,7 +1400,15 @@ impl DateFormatter {
     /// The instant `millis` at `offset` (DocValueFormat.DateTime with a
     /// fixed-offset time zone), printed.
     pub fn format_millis_at(&self, millis: i64, offset: i32) -> Result<String, String> {
-        self.printer.format(millis.div_euclid(1_000), millis.rem_euclid(1_000) * 1_000_000, offset)
+        self.printer.format(millis.div_euclid(1_000), millis.rem_euclid(1_000) * 1_000_000, offset, None)
+    }
+
+    /// The instant `millis` in `zone` (DocValueFormat.DateTime: the
+    /// instant atZone the time zone), printed: at the zone's offset at that
+    /// instant, a zone id pattern printing a region's id.
+    pub fn format_millis_in(&self, millis: i64, zone: TimeZone) -> Result<String, String> {
+        let (seconds, nanos) = (millis.div_euclid(1_000), millis.rem_euclid(1_000) * 1_000_000);
+        self.printer.format(seconds, nanos, zone.offset_at_millis(millis), zone.region_id())
     }
 
     /// DateMathParser.parse of a date without math ("now" and "||" are
@@ -1424,7 +1436,20 @@ impl DateFormatter {
         resolution: Resolution,
         offset: i32,
     ) -> Result<i64, DateMathError> {
-        let (seconds, nano) = self.parse_instant_at(text, round_up, offset)?;
+        self.parse_date_math_in(text, round_up, resolution, TimeZone::Fixed(offset))
+    }
+
+    /// parse_date_math with the parser's time zone `zone`
+    /// (JavaDateMathParser.parse with that ZoneId): the zone of a date
+    /// that does not name its own.
+    pub fn parse_date_math_in(
+        &self,
+        text: &str,
+        round_up: bool,
+        resolution: Resolution,
+        zone: TimeZone,
+    ) -> Result<i64, DateMathError> {
+        let (seconds, nano) = self.parse_instant_in(text, round_up, zone)?;
         resolution.of_instant(seconds, nano).map_err(DateMathError::Convert)
     }
 
@@ -1439,6 +1464,19 @@ impl DateFormatter {
         round_up: bool,
         resolution: Resolution,
         offset: i32,
+    ) -> Result<i64, DateMathError> {
+        self.parse_date_math_now_in(text, now, round_up, resolution, TimeZone::Fixed(offset))
+    }
+
+    /// parse_date_math_now in the time zone `zone`: the math applies to
+    /// the date-time in that zone (ZonedDateTime.ofInstant).
+    pub fn parse_date_math_now_in(
+        &self,
+        text: &str,
+        now: Now,
+        round_up: bool,
+        resolution: Resolution,
+        zone: TimeZone,
     ) -> Result<i64, DateMathError> {
         let (seconds, nano, math) = if text.starts_with("now") {
             match now {
@@ -1459,25 +1497,44 @@ impl DateFormatter {
             }
         } else {
             match text.find("||") {
-                None => return self.parse_date_math_at(text, round_up, resolution, offset),
+                None => return self.parse_date_math_in(text, round_up, resolution, zone),
                 Some(i) => {
-                    let (seconds, nano) = self.parse_instant_at(&text[..i], false, offset)?;
+                    let (seconds, nano) = self.parse_instant_in(&text[..i], false, zone)?;
                     (seconds, nano, &text[i + 2..])
                 }
             }
         };
-        let (seconds, nano) = date_math(math, seconds, nano, round_up, offset)?;
+        let (seconds, nano) = date_math(math, seconds, nano, round_up, zone)?;
         resolution.of_instant(seconds, nano).map_err(DateMathError::Convert)
     }
 
     /// JavaDateMathParser.parseDateTime: the instant (epoch second, nano)
     /// of a date without math.
-    fn parse_instant_at(&self, text: &str, round_up: bool, offset: i32) -> Result<(i64, i64), DateMathError> {
+    ///
+    /// A date without a zone or offset of its own is a local date-time in
+    /// `zone` (DateFormatters.from at UTC, then withZoneSameLocal: where
+    /// the local time occurs twice, +00:00 is kept if it is one of the
+    /// offsets); epoch inputs are instants whatever the zone.
+    fn parse_instant_in(&self, text: &str, round_up: bool, zone: TimeZone) -> Result<(i64, i64), DateMathError> {
         if text.is_empty() {
             return Err(DateMathError::Parse("cannot parse empty datetime".into(), None));
         }
         let parsed = if round_up { self.round_up_parse(text) } else { self.parse(text) };
-        let zoned = parsed.and_then(|a| date_formatters::from(&a, Locale::Root, &Zone::offset(offset)));
+        let zoned = parsed.and_then(|a| match zone {
+            TimeZone::Fixed(offset) => date_formatters::from(&a, Locale::Root, &Zone::offset(offset)),
+            TimeZone::Region(_) => {
+                let own = a.zone().map_err(|m| DateParseError::DateTime(m, None))?.is_some() || a.instant().is_some();
+                let utc = date_formatters::from(&a, Locale::Root, &Zone::offset(0))?;
+                if own {
+                    return Ok(utc);
+                }
+                let (local, offset) = zone.resolve_local(utc.epoch_second(), Some(0));
+                let (day, second) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+                let time = Time { hour: (second / 3600) as u32, minute: (second / 60 % 60) as u32, second: (second % 60) as u32, ..utc.time };
+                let id = zone.region_id().map(str::to_string);
+                Ok(Zoned { date: Date::of_epoch_day(day), time, zone: Zone { id, offset } })
+            }
+        });
         match zoned {
             Ok(z) => Ok((z.epoch_second(), z.time.nano as i64)),
             Err(DateParseError::Unsupported(m)) => Err(DateMathError::Unsupported(m)),
@@ -1508,20 +1565,59 @@ pub enum Now {
     At(i64),
 }
 
-/// JavaDateMathParser.parseMath at a fixed offset: each operation (`+`n
-/// unit, `-`n unit, `/`unit) applied in turn to the date-time at that
-/// offset; a rounding that rounds up ends one millisecond before the next
+/// A ZonedDateTime as date math moves it: the local date (epoch day), time
+/// of day and nano, and the offset.
+struct ZonedMath {
+    day: i64,
+    second_of_day: i64,
+    nano: i64,
+    offset: i32,
+}
+
+impl ZonedMath {
+    fn local(&self) -> i64 {
+        self.day * 86_400 + self.second_of_day
+    }
+
+    fn set_local(&mut self, local: i64) {
+        self.day = local.div_euclid(86_400);
+        self.second_of_day = local.rem_euclid(86_400);
+    }
+
+    /// ZonedDateTime.resolveLocal: the changed local date-time keeps the
+    /// offset where it still is one (always, at a fixed offset)
+    fn resolve(&mut self, zone: TimeZone) {
+        let (local, offset) = zone.resolve_local(self.local(), Some(self.offset));
+        self.set_local(local);
+        self.offset = offset;
+    }
+
+    /// ZonedDateTime.resolveInstant: time-based units move the instant
+    fn plus_instant(&mut self, zone: TimeZone, seconds: i64, nanos: i64) {
+        let nano = self.nano + nanos;
+        let instant = self.local() + seconds + nano.div_euclid(1_000_000_000) - self.offset as i64;
+        self.nano = nano.rem_euclid(1_000_000_000);
+        self.offset = zone.offset_at_second(instant);
+        self.set_local(instant + self.offset as i64);
+    }
+}
+
+/// JavaDateMathParser.parseMath in a time zone: each operation (`+`n
+/// unit, `-`n unit, `/`unit) applied in turn to the date-time in that
+/// zone; a rounding that rounds up ends one millisecond before the next
 /// unit. Years and months keep the day of month where the month allows
-/// it (LocalDate.plusMonths' resolvePreviousValid); the other units move
-/// the instant.
-fn date_math(math: &str, seconds: i64, nano: i64, round_up: bool, offset: i32) -> Result<(i64, i64), DateMathError> {
+/// it (LocalDate.plusMonths' resolvePreviousValid). Rounding and the
+/// date-based units (years, months, weeks, days) change the local
+/// date-time, which then resolves in the zone (each `with` of a rounding
+/// on its own); hours, minutes and seconds move the instant.
+fn date_math(math: &str, seconds: i64, nano: i64, round_up: bool, zone: TimeZone) -> Result<(i64, i64), DateMathError> {
     let quoted = truncate_for_error(math);
     let parse_error = |m: String| DateMathError::Parse(m, None);
     let chars: Vec<char> = math.chars().collect();
-    let local = seconds + offset as i64;
-    let mut day = local.div_euclid(86_400);
-    let mut second_of_day = local.rem_euclid(86_400);
-    let mut nano = nano;
+    // ZonedDateTime.ofInstant
+    let offset = zone.offset_at_second(seconds);
+    let mut z = ZonedMath { day: 0, second_of_day: 0, nano, offset };
+    z.set_local(seconds + offset as i64);
     // LocalDate's year range: beyond it java.time throws DateTimeException
     let in_range = |day: i64| (-999_999_999..=999_999_999).contains(&Date::of_epoch_day(day).year);
     let beyond = || DateMathError::Unsupported(format!("date math [{quoted}] beyond the year range is not supported yet"));
@@ -1572,83 +1668,109 @@ fn date_math(math: &str, seconds: i64, nano: i64, round_up: bool, offset: i32) -
         let unit = chars[i];
         i += 1;
         let n = sign * num;
+        // with(LocalTime.MIN)
+        let midnight = |z: &mut ZonedMath| {
+            (z.second_of_day, z.nano) = (0, 0);
+            z.resolve(zone);
+        };
         match unit {
             'y' => {
                 if round {
-                    let d = Date::of_epoch_day(day);
-                    day = crate::java_time::epoch_day(d.year, 1, 1);
-                    (second_of_day, nano) = (0, 0);
+                    // withDayOfYear(1)
+                    z.day = crate::java_time::epoch_day(Date::of_epoch_day(z.day).year, 1, 1);
+                    z.resolve(zone);
+                    midnight(&mut z);
                     if round_up {
-                        day = plus_months(day, 12)?;
+                        z.day = plus_months(z.day, 12)?;
+                        z.resolve(zone);
                     }
                 } else {
-                    day = plus_months(day, n.checked_mul(12).ok_or_else(beyond)?)?;
+                    z.day = plus_months(z.day, n.checked_mul(12).ok_or_else(beyond)?)?;
+                    z.resolve(zone);
                 }
             }
             'M' => {
                 if round {
-                    let d = Date::of_epoch_day(day);
-                    day = crate::java_time::epoch_day(d.year, d.month, 1);
-                    (second_of_day, nano) = (0, 0);
+                    // withDayOfMonth(1)
+                    let d = Date::of_epoch_day(z.day);
+                    z.day = crate::java_time::epoch_day(d.year, d.month, 1);
+                    z.resolve(zone);
+                    midnight(&mut z);
                     if round_up {
-                        day = plus_months(day, 1)?;
+                        z.day = plus_months(z.day, 1)?;
+                        z.resolve(zone);
                     }
                 } else {
-                    day = plus_months(day, n)?;
+                    z.day = plus_months(z.day, n)?;
+                    z.resolve(zone);
                 }
             }
             'w' => {
                 if round {
                     // TemporalAdjusters.previousOrSame(MONDAY)
-                    day -= Date::of_epoch_day(day).day_of_week() - 1;
-                    (second_of_day, nano) = (0, 0);
+                    z.day -= Date::of_epoch_day(z.day).day_of_week() - 1;
+                    z.resolve(zone);
+                    midnight(&mut z);
                     if round_up {
-                        day += 7;
+                        z.day += 7;
+                        z.resolve(zone);
                     }
                 } else {
-                    day += n * 7;
+                    z.day += n * 7;
+                    z.resolve(zone);
                 }
             }
             'd' => {
                 if round {
-                    (second_of_day, nano) = (0, 0);
+                    midnight(&mut z);
                     if round_up {
-                        day += 1;
+                        z.day += 1;
+                        z.resolve(zone);
                     }
                 } else {
-                    day += n;
+                    z.day += n;
+                    z.resolve(zone);
                 }
             }
             'h' | 'H' => {
                 if round {
-                    second_of_day -= second_of_day % 3_600;
-                    nano = 0;
+                    // withMinute(0), withSecond(0), withNano(0)
+                    z.second_of_day -= z.second_of_day % 3_600 - z.second_of_day % 60;
+                    z.resolve(zone);
+                    z.second_of_day -= z.second_of_day % 60;
+                    z.resolve(zone);
+                    z.nano = 0;
+                    z.resolve(zone);
                     if round_up {
-                        second_of_day += 3_600;
+                        z.plus_instant(zone, 3_600, 0);
                     }
                 } else {
-                    second_of_day += n * 3_600;
+                    z.plus_instant(zone, n * 3_600, 0);
                 }
             }
             'm' => {
                 if round {
-                    second_of_day -= second_of_day % 60;
-                    nano = 0;
+                    // withSecond(0), withNano(0)
+                    z.second_of_day -= z.second_of_day % 60;
+                    z.resolve(zone);
+                    z.nano = 0;
+                    z.resolve(zone);
                     if round_up {
-                        second_of_day += 60;
+                        z.plus_instant(zone, 60, 0);
                     }
                 } else {
-                    second_of_day += n * 60;
+                    z.plus_instant(zone, n * 60, 0);
                 }
             }
             's' => {
                 if round {
-                    nano = 0;
+                    z.nano = 0;
+                    z.resolve(zone);
                     if round_up {
-                        second_of_day += 1;
+                        z.plus_instant(zone, 1, 0);
                     }
                 } else {
-                    second_of_day += n;
+                    z.plus_instant(zone, n, 0);
                 }
             }
             _ => {
@@ -1657,18 +1779,13 @@ fn date_math(math: &str, seconds: i64, nano: i64, round_up: bool, offset: i32) -
         }
         if round && round_up {
             // minus one millisecond: the largest inclusive value
-            nano -= 1_000_000;
+            z.plus_instant(zone, 0, -1_000_000);
         }
-        // normalize the time of day into the date
-        second_of_day += nano.div_euclid(1_000_000_000);
-        nano = nano.rem_euclid(1_000_000_000);
-        day += second_of_day.div_euclid(86_400);
-        second_of_day = second_of_day.rem_euclid(86_400);
-        if !in_range(day) {
+        if !in_range(z.day) {
             return Err(beyond());
         }
     }
-    Ok((day * 86_400 + second_of_day - offset as i64, nano))
+    Ok((z.local() - z.offset as i64, z.nano))
 }
 
 #[derive(Debug, Clone, PartialEq)]

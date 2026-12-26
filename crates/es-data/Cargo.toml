@@ -11,6 +11,8 @@ core-analysis-lucene = { path = "../core-analysis-lucene" }
 core-codec-lucene = { path = "../core-codec-lucene" }
 es-codec = { path = "../es-codec" }
 serde_json = { version = "1", features = ["preserve_order"] }
+# the IANA tz database (public domain data), compiled to TZif
+jiff-tzdb = "=1.0.0"
 
 [[bin]]
 name = "es-index-build"

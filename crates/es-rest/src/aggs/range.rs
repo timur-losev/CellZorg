@@ -73,8 +73,8 @@ pub struct RangeSpec {
     pub format: Option<String>,
     /// the `missing` value
     pub missing: Option<Value>,
-    /// date_range's `time_zone`, a fixed offset in seconds
-    pub zone: Option<i32>,
+    /// date_range's `time_zone`
+    pub zone: Option<es_data::java_time::TimeZone>,
 }
 
 impl RangeSpec {
@@ -220,7 +220,7 @@ fn parse_bound(format: RangeFormat, text: &str, types: &FieldTypes) -> Result<f6
                 Some(ms) => Now::At(ms),
                 None => Now::Unsupported,
             };
-            f.parse_date_math_now(text, now, false, Resolution::Milliseconds, zone).map(|ms| ms as f64).map_err(|e| match e {
+            f.parse_date_math_now_in(text, now, false, Resolution::Milliseconds, zone).map(|ms| ms as f64).map_err(|e| match e {
                 DateMathError::Parse(reason, _) => DslError { kind: "parse_exception", ..super::parsing(reason) },
                 DateMathError::Convert(e) => iae(e.message()),
                 DateMathError::Unsupported(m) => unsupported(m),

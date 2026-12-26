@@ -298,6 +298,7 @@ pub fn is_java_exception(error_type: &str) -> bool {
             | "class_cast_exception"
             | "date_time_parse_exception"
             | "date_time_exception"
+            | "zone_rules_exception"
             | "missing_resource_exception"
             | "x_content_parse_exception"
             | "x_content_e_o_f_exception"

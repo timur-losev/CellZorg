@@ -4,31 +4,43 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   common/Rounding.java (DateTimeUnit, Builder, TimeUnitRounding with its
-//     FixedToMidnightRounding, FixedNotToMidnightRounding and
-//     JavaTimeToMidnightRounding.nextRoundingValue, TimeIntervalRounding with
-//     its FixedRounding and roundKey, OffsetRounding)
+//     FixedToMidnightRounding, FixedNotToMidnightRounding,
+//     JavaTimeToMidnightRounding and JavaTimeNotToMidnightRounding,
+//     TimeIntervalRounding with its FixedRounding, JavaTimeRounding and
+//     roundKey, OffsetRounding)
 //   common/time/DateUtils.java (roundFloor, roundWeekOfWeekYear,
 //     roundMonthOfYear, roundQuarterOfYear, roundYear)
 //   common/LocalTimeOffset.java (utcToLocalTime, localToUtcInThisOffset of a
 //     fixed offset)
 //   search/aggregations/bucket/histogram/DateHistogramAggregationBuilder.java
 //     (DATE_FIELD_UNITS)
+// and, for its tests, server/src/test/java/org/elasticsearch/common/
+// RoundingTests.java (testTimeUnitRoundingDST, the CET, Kathmandu and
+// not-divisible interval cases, the hard nextRoundingValue cases).
 //
 // The rounding of a date histogram: a calendar unit (TimeUnitRounding) or a
 // fixed interval (TimeIntervalRounding) in a time zone, shifted by an
-// offset (OffsetRounding). Only time zones with a fixed offset are modeled
-// (UTC and ZoneOffsets), where Rounding.prepare always picks the fixed
-// preparations: the local time is the UTC time plus the offset, rounded
-// there and shifted back. Zones with transitions need the tz database and
-// are refused by the callers.
+// offset (OffsetRounding). In a zone with one fixed offset the local time
+// is the UTC time plus the offset, rounded there and shifted back. In a
+// region whose offset changes (tz.rs gives its rules) the java.time
+// preparations apply: round the local time, then map it back through the
+// offsets valid there (the first instant of a local midnight a gap skips is
+// the transition's; a sub-day or interval rounding that lands before the
+// last transition retries from just before it).
 //
-// JVM artifact: the prepared-rounding classes, their array of precomputed
-// values (maybeUseArray) and the LocalTimeOffset lookup tree only speed up
-// the same arithmetic; here one value type computes it directly.
+// Rounding.prepare picks, from the range of values a shard holds, either
+// a fixed offset (when no transition falls in it), a LocalTimeOffset
+// lookup over the range's transitions, or the java.time preparation; the
+// first two are speedups whose results equal the java.time preparation's
+// over the range (RoundingTests asserts as much for every unit and
+// interval), as are the precomputed arrays of maybeUseArray. Here the
+// java.time algorithm always computes the value: JVM artifact (a lookup
+// tree and value arrays standing in for the same arithmetic), not ported.
 //
 // Java's long arithmetic wraps; so does this (wrapping operations).
 
-use crate::java_time::{civil, epoch_day};
+use crate::java_time::{civil, epoch_day, TimeZone};
+use crate::tz::{ValidOffsets, ZoneRules};
 
 const DAY_MILLIS: i64 = 86_400_000;
 
@@ -165,27 +177,27 @@ enum Kind {
     Interval(i64),
 }
 
-/// A date histogram's Rounding, prepared: its unit or interval, the time
-/// zone's fixed offset in millis and the offset of an OffsetRounding.
+/// A date histogram's Rounding, prepared: its unit or interval, its time
+/// zone and the offset of an OffsetRounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rounding {
     kind: Kind,
-    zone_millis: i64,
+    zone: TimeZone,
     offset: i64,
 }
 
 impl Rounding {
     /// Rounding.builder(unit).timeZone(zone).offset(offset).build()
-    pub fn of_unit(unit: DateTimeUnit, zone_offset_seconds: i32, offset: i64) -> Rounding {
-        Rounding { kind: Kind::Unit(unit), zone_millis: zone_offset_seconds as i64 * 1000, offset }
+    pub fn of_unit(unit: DateTimeUnit, zone: TimeZone, offset: i64) -> Rounding {
+        Rounding { kind: Kind::Unit(unit), zone, offset }
     }
 
     /// Rounding.builder(TimeValue).timeZone(zone).offset(offset).build()
-    pub fn of_interval(interval: i64, zone_offset_seconds: i32, offset: i64) -> Result<Rounding, String> {
+    pub fn of_interval(interval: i64, zone: TimeZone, offset: i64) -> Result<Rounding, String> {
         if interval < 1 {
             return Err("Zero or negative time interval not supported".into());
         }
-        Ok(Rounding { kind: Kind::Interval(interval), zone_millis: zone_offset_seconds as i64 * 1000, offset })
+        Ok(Rounding { kind: Kind::Interval(interval), zone, offset })
     }
 
     /// Rounding.offset()
@@ -198,46 +210,221 @@ impl Rounding {
         Rounding { offset: 0, ..*self }
     }
 
-    /// Prepared.round: the start of the bucket holding `utc`
-    pub fn round(&self, utc: i64) -> i64 {
-        self.round_in_zone(utc.wrapping_sub(self.offset)).wrapping_add(self.offset)
+    /// Prepared.round: the start of the bucket holding `utc`. The error is
+    /// the message of the IllegalArgumentException a fixed interval throws
+    /// when rounding walks back through too many transitions.
+    pub fn round(&self, utc: i64) -> Result<i64, String> {
+        Ok(self.round_in_zone(utc.wrapping_sub(self.offset))?.wrapping_add(self.offset))
     }
 
     /// Prepared.nextRoundingValue: the start of the bucket after the one
     /// holding `utc`
-    pub fn next_rounding_value(&self, utc: i64) -> i64 {
-        self.next_in_zone(utc.wrapping_sub(self.offset)).wrapping_add(self.offset)
+    pub fn next_rounding_value(&self, utc: i64) -> Result<i64, String> {
+        Ok(self.next_in_zone(utc.wrapping_sub(self.offset))?.wrapping_add(self.offset))
+    }
+
+    fn round_in_zone(&self, utc: i64) -> Result<i64, String> {
+        match self.zone.fixed_offset() {
+            Some(seconds) => Ok(self.round_fixed(utc, seconds as i64 * 1000)),
+            None => self.round_region(utc),
+        }
+    }
+
+    fn next_in_zone(&self, utc: i64) -> Result<i64, String> {
+        match self.zone.fixed_offset() {
+            Some(seconds) => Ok(self.next_fixed(utc, seconds as i64 * 1000)),
+            None => self.next_region(utc),
+        }
     }
 
     /// FixedToMidnightRounding, FixedNotToMidnightRounding, FixedRounding:
     /// round in local time, back to UTC
-    fn round_in_zone(&self, utc: i64) -> i64 {
-        let local = utc.wrapping_add(self.zone_millis);
+    fn round_fixed(&self, utc: i64, zone_millis: i64) -> i64 {
+        let local = utc.wrapping_add(zone_millis);
         let rounded = match self.kind {
             Kind::Unit(unit) => unit.round_floor(local),
             Kind::Interval(interval) => round_key(local, interval).wrapping_mul(interval),
         };
-        rounded.wrapping_sub(self.zone_millis)
+        rounded.wrapping_sub(zone_millis)
     }
 
-    fn next_in_zone(&self, utc: i64) -> i64 {
+    fn next_fixed(&self, utc: i64, zone_millis: i64) -> i64 {
         match self.kind {
             // FixedNotToMidnightRounding: the rounding one unit later
             Kind::Unit(unit) if unit.sub_day_millis().is_some() => {
-                self.round_in_zone(utc.wrapping_add(unit.sub_day_millis().expect("sub-day")))
+                self.round_fixed(utc.wrapping_add(unit.sub_day_millis().expect("sub-day")), zone_millis)
             }
             // JavaTimeToMidnightRounding.nextRoundingValue: the next local
             // midnight of the unit, at the zone's (only) offset
             Kind::Unit(unit) => {
-                let local = utc.wrapping_add(self.zone_millis);
-                unit.next_midnight(unit.round_floor(local)).wrapping_sub(self.zone_millis)
+                let local = utc.wrapping_add(zone_millis);
+                unit.next_midnight(unit.round_floor(local)).wrapping_sub(zone_millis)
             }
             Kind::Interval(interval) => {
-                let local = utc.wrapping_add(self.zone_millis);
-                round_key(local, interval).wrapping_add(1).wrapping_mul(interval).wrapping_sub(self.zone_millis)
+                let local = utc.wrapping_add(zone_millis);
+                round_key(local, interval).wrapping_add(1).wrapping_mul(interval).wrapping_sub(zone_millis)
             }
         }
     }
+
+    /// The rules of a zone whose offset changes
+    fn rules(&self) -> &'static ZoneRules {
+        match self.zone {
+            TimeZone::Region(r) => &r.rules,
+            TimeZone::Fixed(_) => unreachable!("a fixed offset rounds in round_fixed"),
+        }
+    }
+
+    /// JavaTimeToMidnightRounding.round, JavaTimeNotToMidnightRounding.round,
+    /// TimeIntervalRounding.JavaTimeRounding.round
+    fn round_region(&self, utc: i64) -> Result<i64, String> {
+        let rules = self.rules();
+        match self.kind {
+            Kind::Unit(unit) => match unit.sub_day_millis() {
+                None => Ok(first_time_on_day(rules, unit.round_floor(local_of(rules, utc)))),
+                Some(_) => Ok(round_not_to_midnight(rules, unit, utc)),
+            },
+            Kind::Interval(interval) => self.round_interval(rules, interval, utc, 5000),
+        }
+    }
+
+    /// JavaTimeToMidnightRounding.nextRoundingValue,
+    /// AbstractNotToMidnightRounding.nextRoundingValue,
+    /// JavaTimeRounding.nextRoundingValue
+    fn next_region(&self, utc: i64) -> Result<i64, String> {
+        let rules = self.rules();
+        match self.kind {
+            Kind::Unit(unit) => match unit.sub_day_millis() {
+                None => {
+                    let midnight = unit.round_floor(local_of(rules, utc));
+                    Ok(first_time_on_day(rules, unit.next_midnight(midnight)))
+                }
+                Some(unit_millis) => {
+                    let once = round_not_to_midnight(rules, unit, utc.wrapping_add(unit_millis));
+                    if utc < once {
+                        Ok(once)
+                    } else {
+                        Ok(round_not_to_midnight(rules, unit, utc.wrapping_add(2 * unit_millis)))
+                    }
+                }
+            },
+            Kind::Interval(interval) => {
+                // the smallest rounded value above the rounding of `utc`:
+                // step up by the interval, halving the step back and forth
+                // around a transition
+                let previous = self.round_interval(rules, interval, utc, 5000)?;
+                let mut increment = interval;
+                let mut from = previous;
+                let mut iterations = 0;
+                while {
+                    iterations += 1;
+                    iterations < 100
+                } {
+                    from = from.wrapping_add(increment);
+                    let rounded = self.round_interval(rules, interval, from, 5000)?;
+                    if rounded <= previous {
+                        if increment < 0 {
+                            increment = -increment / 2;
+                        }
+                        continue;
+                    }
+                    if self.round_interval(rules, interval, rounded.wrapping_sub(1), 5000)? > previous {
+                        if increment > 0 {
+                            increment = -increment / 2;
+                        }
+                        continue;
+                    }
+                    return Ok(rounded);
+                }
+                self.round_interval(rules, interval, from, 5000)
+            }
+        }
+    }
+
+    /// JavaTimeRounding.round(utcMillis, maxAttempts): round in local
+    /// time, then take the latest offset valid there that does not put the
+    /// result after `utc`; a result before the last transition retries
+    /// from just before that transition.
+    fn round_interval(&self, rules: &ZoneRules, interval: i64, original: i64, max_attempts: u32) -> Result<i64, String> {
+        let mut utc = original;
+        let mut attempts = 0;
+        'attempt: while attempts < max_attempts {
+            let rounded = round_key(local_of(rules, utc), interval).wrapping_mul(interval);
+            let offsets = match valid_offsets(rules, rounded) {
+                Ok(offsets) => offsets,
+                Err(gap_start) => return Ok(gap_start),
+            };
+            let previous = rules.previous_transition_millis(utc.wrapping_add(1)).map(|t| t.epoch_second * 1000);
+            for offset in offsets.iter().rev().flatten() {
+                let instant = rounded.wrapping_sub(*offset as i64 * 1000);
+                if let Some(transition) = previous.filter(|p| instant < *p) {
+                    attempts += 1;
+                    utc = transition - 1;
+                    continue 'attempt;
+                }
+                if utc >= instant {
+                    return Ok(instant);
+                }
+            }
+            let first = offsets[0].expect("one offset at least");
+            return Ok(rounded.wrapping_sub(first as i64 * 1000));
+        }
+        Err(format!(
+            "Rounding[{interval} in {}][java.time] failed to round {utc} down: transitioned backwards through too many daylight savings time transitions",
+            self.zone.id()
+        ))
+    }
+}
+
+/// The local time of an instant in a zone (LocalDateTime.ofInstant), as
+/// milliseconds since the epoch read as UTC
+fn local_of(rules: &ZoneRules, utc: i64) -> i64 {
+    utc.wrapping_add(rules.offset_at(utc.div_euclid(1000)) as i64 * 1000)
+}
+
+/// ZoneRules.getValidOffsets of a local time (milliseconds): one offset,
+/// or two in an overlap (the earlier instant's first); Err with the
+/// instant of the transition (ZoneRules.getTransition) in a gap.
+fn valid_offsets(rules: &ZoneRules, local: i64) -> Result<[Option<i32>; 2], i64> {
+    match rules.valid_offsets(local.div_euclid(1000)) {
+        ValidOffsets::One(offset) => Ok([Some(offset), None]),
+        ValidOffsets::Overlap(t) => Ok([Some(t.before), Some(t.after)]),
+        ValidOffsets::Gap(t) => Err(t.epoch_second * 1000),
+    }
+}
+
+/// JavaTimeToMidnightRounding.firstTimeOnDay: the first instant of a
+/// local midnight, the transition's when a gap skips it
+fn first_time_on_day(rules: &ZoneRules, midnight: i64) -> i64 {
+    match valid_offsets(rules, midnight) {
+        Ok([Some(first), _]) => midnight.wrapping_sub(first as i64 * 1000),
+        Ok([None, _]) => unreachable!("one offset at least"),
+        Err(transition) => transition,
+    }
+}
+
+/// JavaTimeNotToMidnightRounding.round: truncate the local time; a
+/// result before the last transition retries from just before it.
+fn round_not_to_midnight(rules: &ZoneRules, unit: DateTimeUnit, utc: i64) -> i64 {
+    let mut instant = utc;
+    loop {
+        let truncated = truncate_as_local_time(rules, unit, instant);
+        match (truncated, rules.previous_transition_millis(instant)) {
+            (Some(t), None) => return t,
+            (Some(t), Some(p)) if p.epoch_second * 1000 <= t => return t,
+            (_, Some(p)) => instant = p.epoch_second * 1000 - 1,
+            // a truncated time in a gap follows that gap's transition
+            (None, None) => unreachable!("a gap without a transition"),
+        }
+    }
+}
+
+/// JavaTimeNotToMidnightRounding.truncateAsLocalTime: the truncated local
+/// time at the latest valid offset not after `instant`; None in a gap.
+fn truncate_as_local_time(rules: &ZoneRules, unit: DateTimeUnit, instant: i64) -> Option<i64> {
+    let truncated = unit.round_floor(local_of(rules, instant));
+    let offsets = valid_offsets(rules, truncated).ok()?;
+    offsets.iter().rev().flatten().map(|o| truncated.wrapping_sub(*o as i64 * 1000)).find(|r| *r <= instant)
 }
 
 #[cfg(test)]
@@ -250,46 +437,132 @@ mod tests {
     fn calendar_units_round_in_utc() {
         // 2020-02-13T10:20:30.400Z (a Thursday)
         let t = 1_581_589_230_400;
-        let r = |u| Rounding::of_unit(u, 0, 0);
-        assert_eq!(r(DateTimeUnit::SecondOfMinute).round(t), 1_581_589_230_000);
-        assert_eq!(r(DateTimeUnit::MinuteOfHour).round(t), 1_581_589_200_000);
-        assert_eq!(r(DateTimeUnit::HourOfDay).round(t), 1_581_588_000_000);
-        assert_eq!(r(DateTimeUnit::DayOfMonth).round(t), 1_581_552_000_000);
+        let r = |u| Rounding::of_unit(u, TimeZone::UTC, 0);
+        assert_eq!(r(DateTimeUnit::SecondOfMinute).round(t).unwrap(), 1_581_589_230_000);
+        assert_eq!(r(DateTimeUnit::MinuteOfHour).round(t).unwrap(), 1_581_589_200_000);
+        assert_eq!(r(DateTimeUnit::HourOfDay).round(t).unwrap(), 1_581_588_000_000);
+        assert_eq!(r(DateTimeUnit::DayOfMonth).round(t).unwrap(), 1_581_552_000_000);
         // Monday 2020-02-10
-        assert_eq!(r(DateTimeUnit::WeekOfWeekyear).round(t), 1_581_292_800_000);
-        assert_eq!(r(DateTimeUnit::MonthOfYear).round(t), 1_580_515_200_000);
-        assert_eq!(r(DateTimeUnit::QuarterOfYear).round(t), 1_577_836_800_000);
-        assert_eq!(r(DateTimeUnit::YearOfCentury).round(t), 1_577_836_800_000);
+        assert_eq!(r(DateTimeUnit::WeekOfWeekyear).round(t).unwrap(), 1_581_292_800_000);
+        assert_eq!(r(DateTimeUnit::MonthOfYear).round(t).unwrap(), 1_580_515_200_000);
+        assert_eq!(r(DateTimeUnit::QuarterOfYear).round(t).unwrap(), 1_577_836_800_000);
+        assert_eq!(r(DateTimeUnit::YearOfCentury).round(t).unwrap(), 1_577_836_800_000);
         // next: 2020-03-01, 2020-04-01, 2021-01-01, 2020-02-17
-        assert_eq!(r(DateTimeUnit::MonthOfYear).next_rounding_value(t), 1_583_020_800_000);
-        assert_eq!(r(DateTimeUnit::QuarterOfYear).next_rounding_value(t), 1_585_699_200_000);
-        assert_eq!(r(DateTimeUnit::YearOfCentury).next_rounding_value(t), 1_609_459_200_000);
-        assert_eq!(r(DateTimeUnit::WeekOfWeekyear).next_rounding_value(t), 1_581_897_600_000);
-        assert_eq!(r(DateTimeUnit::HourOfDay).next_rounding_value(t), 1_581_591_600_000);
+        assert_eq!(r(DateTimeUnit::MonthOfYear).next_rounding_value(t).unwrap(), 1_583_020_800_000);
+        assert_eq!(r(DateTimeUnit::QuarterOfYear).next_rounding_value(t).unwrap(), 1_585_699_200_000);
+        assert_eq!(r(DateTimeUnit::YearOfCentury).next_rounding_value(t).unwrap(), 1_609_459_200_000);
+        assert_eq!(r(DateTimeUnit::WeekOfWeekyear).next_rounding_value(t).unwrap(), 1_581_897_600_000);
+        assert_eq!(r(DateTimeUnit::HourOfDay).next_rounding_value(t).unwrap(), 1_581_591_600_000);
         // before the epoch: 1969-12-31T23:00:00Z rounds to that day
-        assert_eq!(r(DateTimeUnit::DayOfMonth).round(-H), -24 * H);
-        assert_eq!(r(DateTimeUnit::MonthOfYear).round(-1), -31 * 24 * H);
+        assert_eq!(r(DateTimeUnit::DayOfMonth).round(-H).unwrap(), -24 * H);
+        assert_eq!(r(DateTimeUnit::MonthOfYear).round(-1).unwrap(), -31 * 24 * H);
         // December rolls into the next year
-        assert_eq!(r(DateTimeUnit::MonthOfYear).next_rounding_value(-1), 0);
+        assert_eq!(r(DateTimeUnit::MonthOfYear).next_rounding_value(-1).unwrap(), 0);
     }
 
     #[test]
     fn fixed_zones_and_offsets() {
         // a day at +05:00 starts at 19:00Z the day before
-        let day = Rounding::of_unit(DateTimeUnit::DayOfMonth, 5 * 3600, 0);
-        assert_eq!(day.round(0), -5 * H);
-        assert_eq!(day.next_rounding_value(0), 19 * H);
+        let day = Rounding::of_unit(DateTimeUnit::DayOfMonth, TimeZone::Fixed(5 * 3600), 0);
+        assert_eq!(day.round(0).unwrap(), -5 * H);
+        assert_eq!(day.next_rounding_value(0).unwrap(), 19 * H);
         // an offset shifts the buckets: days starting at 06:00Z
-        let shifted = Rounding::of_unit(DateTimeUnit::DayOfMonth, 0, 6 * H);
-        assert_eq!(shifted.round(5 * H), -18 * H);
-        assert_eq!(shifted.next_rounding_value(5 * H), 6 * H);
-        assert_eq!(shifted.without_offset().round(5 * H), 0);
+        let shifted = Rounding::of_unit(DateTimeUnit::DayOfMonth, TimeZone::UTC, 6 * H);
+        assert_eq!(shifted.round(5 * H).unwrap(), -18 * H);
+        assert_eq!(shifted.next_rounding_value(5 * H).unwrap(), 6 * H);
+        assert_eq!(shifted.without_offset().round(5 * H).unwrap(), 0);
         // fixed intervals floor toward negative infinity
-        let iv = Rounding::of_interval(90 * 60_000, 0, 0).unwrap();
-        assert_eq!(iv.round(-1), -90 * 60_000);
-        assert_eq!(iv.next_rounding_value(0), 90 * 60_000);
-        let iv = Rounding::of_interval(3 * H, -3600, 0).unwrap();
-        assert_eq!(iv.round(0), -2 * H);
-        assert!(Rounding::of_interval(0, 0, 0).is_err());
+        let iv = Rounding::of_interval(90 * 60_000, TimeZone::UTC, 0).unwrap();
+        assert_eq!(iv.round(-1).unwrap(), -90 * 60_000);
+        assert_eq!(iv.next_rounding_value(0).unwrap(), 90 * 60_000);
+        let iv = Rounding::of_interval(3 * H, TimeZone::Fixed(-3600), 0).unwrap();
+        assert_eq!(iv.round(0).unwrap(), -2 * H);
+        assert!(Rounding::of_interval(0, TimeZone::UTC, 0).is_err());
+    }
+
+    /// An instant written "2014-10-26T01:01:01+02:00", in milliseconds
+    fn time(text: &str) -> i64 {
+        let n = |a: usize, b: usize| text[a..b].parse::<i64>().unwrap();
+        let local = (epoch_day(n(0, 4), n(5, 7) as u32, n(8, 10) as u32) * 86_400 + n(11, 13) * 3600 + n(14, 16) * 60 + n(17, 19)) * 1000;
+        let sign = if &text[19..20] == "+" { 1 } else { -1 };
+        local - sign * (n(20, 22) * 3600 + n(23, 25) * 60) * 1000
+    }
+
+    fn zone(id: &str) -> TimeZone {
+        TimeZone::of(id).unwrap_or_else(|| panic!("{id}"))
+    }
+
+    // RoundingTests.testTimeUnitRoundingDST
+    #[test]
+    fn hours_across_daylight_saving_time() {
+        let hour = Rounding::of_unit(DateTimeUnit::HourOfDay, zone("CET"), 0);
+        assert_eq!(hour.round(time("2014-10-26T01:01:01+02:00")).unwrap(), time("2014-10-26T01:00:00+02:00"));
+        assert_eq!(hour.next_rounding_value(time("2014-10-26T01:00:00+02:00")).unwrap(), time("2014-10-26T02:00:00+02:00"));
+        assert_eq!(hour.next_rounding_value(time("2014-10-26T02:00:00+02:00")).unwrap(), time("2014-10-26T02:00:00+01:00"));
+        assert_eq!(hour.round(time("2014-03-30T01:01:01+01:00")).unwrap(), time("2014-03-30T01:00:00+01:00"));
+        assert_eq!(hour.next_rounding_value(time("2014-03-30T01:00:00+01:00")).unwrap(), time("2014-03-30T03:00:00+02:00"));
+        assert_eq!(hour.next_rounding_value(time("2014-03-30T03:00:00+02:00")).unwrap(), time("2014-03-30T04:00:00+02:00"));
+        let chicago = Rounding::of_unit(DateTimeUnit::HourOfDay, zone("America/Chicago"), 0);
+        assert_eq!(chicago.round(time("2014-03-09T03:01:01-05:00")).unwrap(), time("2014-03-09T03:00:00-05:00"));
+        assert_eq!(chicago.round(time("2013-11-03T06:01:01-06:00")).unwrap(), time("2013-11-03T06:00:00-06:00"));
+    }
+
+    #[test]
+    fn days_and_months_start_at_local_midnight() {
+        let berlin = zone("Europe/Berlin");
+        let day = Rounding::of_unit(DateTimeUnit::DayOfMonth, berlin, 0);
+        // winter +01:00, summer +02:00
+        assert_eq!(day.round(time("2026-01-15T12:00:00+00:00")).unwrap(), time("2026-01-15T00:00:00+01:00"));
+        assert_eq!(day.round(time("2026-07-15T12:00:00+00:00")).unwrap(), time("2026-07-15T00:00:00+02:00"));
+        // the day of the switch lasts 23 hours
+        let switch = time("2026-03-29T00:00:00+01:00");
+        assert_eq!(day.next_rounding_value(switch).unwrap(), time("2026-03-30T00:00:00+02:00"));
+        let month = Rounding::of_unit(DateTimeUnit::MonthOfYear, berlin, 0);
+        assert_eq!(month.next_rounding_value(time("2026-03-15T00:00:00+01:00")).unwrap(), time("2026-04-01T00:00:00+02:00"));
+        // a midnight skipped by a gap starts at the transition: Sao Paulo
+        // moved its clocks from 00:00 to 01:00 on 2018-11-04
+        let sao_paulo = Rounding::of_unit(DateTimeUnit::DayOfMonth, zone("America/Sao_Paulo"), 0);
+        assert_eq!(sao_paulo.round(time("2018-11-04T12:00:00-02:00")).unwrap(), time("2018-11-04T01:00:00-02:00"));
+    }
+
+    // RoundingTests.testTimeIntervalCET_DST_End, _DST_Start,
+    // testTimeInterval_Kathmandu_DST_Start, testIntervalRounding_NotDivisibleInteval
+    #[test]
+    fn intervals_across_transitions() {
+        let r = Rounding::of_interval(20 * 60_000, zone("CET"), 0).unwrap();
+        for (at, expected) in [
+            ("2015-10-25T01:55:00+02:00", "2015-10-25T01:40:00+02:00"),
+            ("2015-10-25T02:15:00+02:00", "2015-10-25T02:00:00+02:00"),
+            ("2015-10-25T02:55:00+02:00", "2015-10-25T02:40:00+02:00"),
+            ("2015-10-25T02:15:00+01:00", "2015-10-25T02:00:00+01:00"),
+            ("2015-10-25T03:15:00+01:00", "2015-10-25T03:00:00+01:00"),
+            ("2016-03-27T01:55:00+01:00", "2016-03-27T01:40:00+01:00"),
+            ("2016-03-27T02:00:00+01:00", "2016-03-27T03:00:00+02:00"),
+            ("2016-03-27T03:35:00+02:00", "2016-03-27T03:20:00+02:00"),
+        ] {
+            assert_eq!(r.round(time(at)).unwrap(), time(expected), "{at}");
+        }
+        let r = Rounding::of_interval(20 * 60_000, zone("Asia/Kathmandu"), 0).unwrap();
+        assert_eq!(r.round(time("1985-12-31T23:55:00+05:30")).unwrap(), time("1985-12-31T23:40:00+05:30"));
+        assert_eq!(r.round(time("1986-01-01T00:16:00+05:45")).unwrap(), time("1986-01-01T00:15:00+05:45"));
+        assert_eq!(r.round(time("1986-01-01T00:26:00+05:45")).unwrap(), time("1986-01-01T00:20:00+05:45"));
+        let r = Rounding::of_interval(14 * 60_000, zone("CET"), 0).unwrap();
+        assert_eq!(r.round(time("2016-03-27T01:59:00+01:00")).unwrap(), time("2016-03-27T01:58:00+01:00"));
+        assert_eq!(r.round(time("2016-03-27T03:12:00+02:00")).unwrap(), time("2016-03-27T03:08:00+02:00"));
+    }
+
+    // RoundingTests.testHardNewtonsMethod, testOtherHardNewtonsMethod,
+    // testHugeTimeInterval
+    #[test]
+    fn next_interval_values_and_huge_intervals() {
+        let r = Rounding::of_interval(19_800_000, zone("Asia/Jerusalem"), 0).unwrap();
+        assert_eq!(r.next_rounding_value(1_824_929_914_182).unwrap(), time("2027-10-31T01:30:00+03:00"));
+        let r = Rounding::of_interval(13_800_000, zone("America/Glace_Bay"), 0).unwrap();
+        assert_eq!(r.next_rounding_value(1_383_463_147_373).unwrap(), time("2013-11-03T03:40:00-04:00"));
+        let r = Rounding::of_interval(480_000, zone("Portugal"), 0).unwrap();
+        let rounded = r.round(972_780_720_000).unwrap();
+        assert!(r.next_rounding_value(rounded).unwrap() > rounded);
+        let r = Rounding::of_interval(80_000 * 86_400_000, zone("Asia/Tehran"), 0).unwrap();
+        assert_eq!(r.round(time("2078-11-10T02:51:22+00:00") + 662).unwrap(), time("1970-01-01T00:00:00+03:30"));
     }
 }

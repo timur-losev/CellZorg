@@ -18,7 +18,8 @@
 // The `histogram` and `date_histogram` aggregations. A histogram puts each
 // value v in the bucket floor((v - offset) / interval) * interval + offset;
 // a date histogram puts it in the bucket its Rounding gives (a calendar unit
-// or a fixed interval, in a fixed-offset time zone, shifted by the offset).
+// or a fixed interval, in a time zone, shifted by the offset; a region's
+// daylight saving time transitions as es-data's rounding handles them).
 // A doc counts once per distinct bucket. Each shard returns its buckets by
 // key ascending, with the empty results of the sub-aggregations when
 // min_doc_count is 0 (EmptyBucketInfo). The reduce merges the shards'
@@ -34,8 +35,8 @@
 //
 // Not ported, each an explicit error: `missing`, `script`, `value_type`,
 // bounds given as text with a numeric format other than plain decimal
-// numbers (DecimalFormat.parse), time zones with
-// transitions, date math ("now", "||") in bounds, boolean and range fields,
+// numbers (DecimalFormat.parse), the SystemV/ time zones,
+// date math ("now", "||") in bounds, boolean and range fields,
 // and a result of more buckets than search.max_buckets (65536) allows.
 
 use serde_json::{Map, Value};
@@ -45,6 +46,7 @@ use core_codec_lucene::segment_writer::sortable_long_to_double;
 use es_data::date::{DateFormatter, DateMathError, Resolution};
 use es_data::java_fmt::{java_parse_double, JavaNumberError};
 use es_data::java_text::DecimalFormat;
+use es_data::java_time::TimeZone;
 use es_data::rounding::{DateTimeUnit, Rounding};
 
 use super::{
@@ -131,8 +133,8 @@ pub enum DateInterval {
 pub struct DateHistogramSpec {
     pub interval: DateInterval,
     pub offset: i64,
-    /// the time zone's fixed offset in seconds; None: UTC, unset
-    pub zone: Option<i32>,
+    /// the time zone; None: UTC, unset
+    pub zone: Option<TimeZone>,
     pub format: Option<String>,
     pub order: TermsOrder,
     pub keyed: bool,
@@ -145,8 +147,8 @@ pub struct DateHistogramSpec {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HistFormat {
     Raw,
-    /// DocValueFormat.DateTime: a formatter at a fixed offset (seconds)
-    Date(&'static DateFormatter, i32),
+    /// DocValueFormat.DateTime: a formatter in a time zone
+    Date(&'static DateFormatter, TimeZone),
     /// DocValueFormat.Decimal: a java.text.DecimalFormat pattern
     Decimal(&'static DecimalFormat),
 }
@@ -512,15 +514,25 @@ pub(super) fn date_option(ty: &str, k: &str, v: &Value, spec: &mut DateHistogram
     Ok(true)
 }
 
-/// The aggregation's `time_zone` (ZoneId.of a string, ZoneOffset.ofHours
-/// a number) as its fixed offset in seconds: region zones' rules are not
-/// held yet
-pub(super) fn parse_zone(ty: &str, k: &str, v: &Value) -> Result<i32, DslError> {
+/// The aggregation's `time_zone`: ZoneId.of a string (an offset, a
+/// fixed id or a region of the tz database), ZoneOffset.ofHours a number
+pub(super) fn parse_zone(ty: &str, k: &str, v: &Value) -> Result<TimeZone, DslError> {
     Ok(match v {
-        Value::String(text) => match es_data::java_time::zone_id_of(text) {
-            Ok(Some(zone)) => zone.offset,
-            Ok(None) => return Err(unsupported(format!("[{ty}] the invalid [time_zone] [{text}] is not supported yet"))),
-            Err(m) => return Err(unsupported(format!("[{ty}] the [time_zone] [{text}]: {m}"))),
+        Value::String(text) => match TimeZone::of(text) {
+            Some(zone) => zone,
+            // the SystemV/ zones the JDK still offers
+            None if text.starts_with("SystemV/") => {
+                return Err(unsupported(format!("[{ty}] the [time_zone] [{text}] is not supported yet")));
+            }
+            // ZoneRegion.ofId: a region id the tz database does not have
+            None if region_shaped(text) => {
+                return Err(field_failure(
+                    ty,
+                    k,
+                    vec![("zone_rules_exception", format!("Unknown time-zone ID: {text}"))],
+                ));
+            }
+            None => return Err(unsupported(format!("[{ty}] the invalid [time_zone] [{text}] is not supported yet"))),
         },
         Value::Number(_) => {
             // ZoneOffset.ofHours(intValue)
@@ -535,10 +547,20 @@ pub(super) fn parse_zone(ty: &str, k: &str, v: &Value) -> Result<i32, DslError> 
                     )],
                 ));
             }
-            hours * 3600
+            TimeZone::Fixed(hours * 3600)
         }
         other => return Err(type_failure(ty, k, other)),
     })
+}
+
+/// ZoneId.of reads `text` as a region id: not an offset ("+01:00"), not
+/// "UTC", "GMT" or "UT" followed by one, and of the region id syntax
+/// [A-Za-z][A-Za-z0-9~/._+-]+ (ZoneRegion.checkName)
+fn region_shaped(text: &str) -> bool {
+    let offset_based = ["UTC+", "UTC-", "GMT+", "GMT-", "UT+", "UT-"].iter().any(|p| text.starts_with(p));
+    let mut chars = text.chars();
+    let first = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+    !offset_based && text.len() >= 2 && first && chars.all(|c| c.is_ascii_alphanumeric() || "~/._+-".contains(c))
 }
 
 /// An EsException's type as the static name a DslError cause carries.
@@ -590,7 +612,7 @@ pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes) -> Resul
         }
         AggKind::DateHistogram(d) => {
             let format = numeric_format(spec, source, types, d.format.as_deref(), Some(d.zone))?;
-            let zone = d.zone.unwrap_or(0);
+            let zone = d.zone.unwrap_or(TimeZone::UTC);
             // DateIntervalWrapper.createRounding
             let rounding = match d.interval {
                 DateInterval::None => return Err(iae("Invalid interval specified, must be non-null and non-empty")),
@@ -615,7 +637,8 @@ pub(super) fn build(spec: &AggSpec, source: Source, types: &FieldTypes) -> Resul
                     }
                 }
                 let plain = rounding.without_offset();
-                Ok((min.map(|v| plain.round(v)), max.map(|v| plain.round(v))))
+                let round = |v: Option<i64>| v.map(|v| plain.round(v)).transpose().map_err(iae);
+                Ok((round(min)?, round(max)?))
             };
             let extended = d.extended.as_ref().map(|b| parse(b, "extended_bounds")).transpose()?;
             let hard = d.hard.as_ref().map(|b| parse(b, "hard_bounds")).transpose()?;
@@ -647,14 +670,14 @@ pub(super) fn numeric_format(
     source: Source,
     types: &FieldTypes,
     pattern: Option<&str>,
-    zone: Option<Option<i32>>,
+    zone: Option<Option<TimeZone>>,
 ) -> Result<HistFormat, DslError> {
     let with_pattern = |p: &str, locale| match es_data::date::mapped_formatter(p, locale) {
         Ok(f) => Ok(f),
         Err(es_data::date::FormatError::Invalid(m, _)) => Err(iae(m)),
         Err(es_data::date::FormatError::Unsupported(m)) => Err(unsupported(m)),
     };
-    let offset = zone.flatten().unwrap_or(0);
+    let offset = zone.flatten().unwrap_or(TimeZone::UTC);
     let decimal = |p: &str| match super::decimal_format(p)? {
         Format::Decimal(f) => Ok(HistFormat::Decimal(f)),
         _ => unreachable!("a decimal format"),
@@ -715,7 +738,7 @@ pub(super) fn parse_long(format: HistFormat, text: &str) -> Result<i64, DslError
             if text.starts_with("now") || text.contains("||") {
                 return Err(unsupported(format!("date math [{text}] is not supported yet")));
             }
-            f.parse_date_math_at(text, false, Resolution::Milliseconds, zone).map_err(|e| match e {
+            f.parse_date_math_in(text, false, Resolution::Milliseconds, zone).map_err(|e| match e {
                 DateMathError::Parse(reason, _) => DslError {
                     kind: "parse_exception",
                     reason,
@@ -818,7 +841,7 @@ pub(super) fn collect_histogram(
                         let rounding = built.rounding.expect("a date histogram's rounding");
                         let mut previous = i64::MIN;
                         for v in &values[d as usize] {
-                            let rounded = rounding.round(long_of(r.source, *v)?);
+                            let rounded = rounding.round(long_of(r.source, *v)?).map_err(iae)?;
                             if rounded == previous {
                                 continue;
                             }
@@ -920,8 +943,8 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Red
             AggKind::Histogram(h) => empty_double_keys(h, &keys, &spec.name)?,
             AggKind::DateHistogram(d) => {
                 let rounding = match d.interval {
-                    DateInterval::Calendar(unit) => Rounding::of_unit(unit, d.zone.unwrap_or(0), 0),
-                    DateInterval::Fixed(ms) => Rounding::of_interval(ms, d.zone.unwrap_or(0), 0).map_err(iae)?,
+                    DateInterval::Calendar(unit) => Rounding::of_unit(unit, d.zone.unwrap_or(TimeZone::UTC), 0),
+                    DateInterval::Fixed(ms) => Rounding::of_interval(ms, d.zone.unwrap_or(TimeZone::UTC), 0).map_err(iae)?,
                     DateInterval::None => unreachable!("built"),
                 };
                 empty_long_keys(rounding, d.offset, bounds, &keys, &spec.name)?
@@ -1000,8 +1023,8 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Red
 
 /// DocValueFormat.DateTime.format(long): the instant at the zone,
 /// printed.
-pub(super) fn date_text(f: &DateFormatter, millis: i64, zone: i32) -> Result<String, DslError> {
-    f.format_millis_at(millis, zone)
+pub(super) fn date_text(f: &DateFormatter, millis: i64, zone: TimeZone) -> Result<String, DslError> {
+    f.format_millis_in(millis, zone)
         .map_err(|_| iae(format!("Failed formatting value [{millis}] as date with pattern [{}]", f.pattern())))
 }
 
@@ -1069,7 +1092,9 @@ fn empty_long_keys(
     keys: &[i64],
     name: &str,
 ) -> Result<Vec<i64>, DslError> {
-    let next = |key: i64| rounding.next_rounding_value(key.wrapping_sub(offset)).wrapping_add(offset);
+    let next = |key: i64| -> Result<i64, DslError> {
+        Ok(rounding.next_rounding_value(key.wrapping_sub(offset)).map_err(iae)?.wrapping_add(offset))
+    };
     let mut out = Vec::new();
     let emit = |key: i64, out: &mut Vec<i64>| -> Result<(), DslError> {
         out.push(key);
@@ -1085,7 +1110,7 @@ fn empty_long_keys(
                     let (mut key, max) = (min.wrapping_add(offset), max.wrapping_add(offset));
                     while key <= max {
                         emit(key, &mut out)?;
-                        key = next(key);
+                        key = next(key)?;
                     }
                 }
             }
@@ -1094,26 +1119,26 @@ fn empty_long_keys(
                     let mut key = min.wrapping_add(offset);
                     while key < first {
                         emit(key, &mut out)?;
-                        key = next(key);
+                        key = next(key)?;
                     }
                 }
             }
         }
     }
     for pair in keys.windows(2) {
-        let mut key = next(pair[0]);
+        let mut key = next(pair[0])?;
         while key < pair[1] {
             emit(key, &mut out)?;
-            key = next(key);
+            key = next(key)?;
         }
     }
     if let (Some((_, Some(max))), Some(&last)) = (bounds, keys.last()) {
         let max = max.wrapping_add(offset);
         if max > last {
-            let mut key = next(last);
+            let mut key = next(last)?;
             while key <= max {
                 emit(key, &mut out)?;
-                key = next(key);
+                key = next(key)?;
             }
         }
     }
@@ -1173,7 +1198,7 @@ mod tests {
 
     #[test]
     fn empty_date_buckets_step_by_the_rounding() {
-        let month = Rounding::of_unit(DateTimeUnit::MonthOfYear, 0, 0);
+        let month = Rounding::of_unit(DateTimeUnit::MonthOfYear, TimeZone::UTC, 0);
         // 2020-01-01 and 2020-04-01
         let (jan, apr) = (1_577_836_800_000, 1_585_699_200_000);
         let feb_mar = empty_long_keys(month, 0, None, &[jan, apr], "d").expect("fits");

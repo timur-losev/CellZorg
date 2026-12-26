@@ -339,6 +339,7 @@ fn java_class(error_type: &str) -> String {
         "string_index_out_of_bounds_exception" => "java.lang.StringIndexOutOfBoundsException",
         "date_time_parse_exception" => "java.time.format.DateTimeParseException",
         "date_time_exception" => "java.time.DateTimeException",
+        "zone_rules_exception" => "java.time.zone.ZoneRulesException",
         "too_many_clauses" => "org.apache.lucene.search.IndexSearcher$TooManyClauses",
         "parse_exception" => "org.apache.lucene.queryparser.classic.ParseException",
         "token_mgr_error" => "org.apache.lucene.queryparser.classic.TokenMgrError",
