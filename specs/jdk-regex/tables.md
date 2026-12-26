@@ -434,13 +434,171 @@ message lines are separated by `\r\n`.
 - Rejected with "Unknown character property name": `\p{isDigit}` (lowercase
   `is`), `\p{IsDecimal_Number}` and `\p{IsPosixDigit}`.
 
-## 9. Not measured, and limits
+## 9. Case-insensitive membership rules (p31)
+
+Raw matrix: `probes/p31_case_rule.txt`. Driver: `probes/tools/p31_case_rule.py`
+(about 2 minutes against ES2; `--cached` reuses a scratch cache). Every rule
+below was checked against every measurement in that file. §6 of the file
+scores each rule (0 means no disagreement).
+
+Notation: hex code points. U(c) and L(c) are the simple mappings from
+`tables/to_upper.tsv` and `tables/to_lower.tsv` (identity where absent). The
+**class** of c is K(c) = { x : L(U(x)) = L(U(c)) }.
+
+### 9.1 What was measured
+
+- **Matrix.** It covers the 12 equivalence classes {6B 4B 212A}, {73 53 17F},
+  {69 49 130 131}, {3C3 3A3 3C2}, {3B8 398 3D1 3F4}, {3B9 399 345 1FBE},
+  {E5 C5 212B}, {1C4 1C5 1C6}, {B5 3BC 39C}, {1E61 1E60 1E9B}, {10428 10400}
+  and {DF 1E9E}. Each of the 37 members m appears as `\x{m}`, `[\x{m}]`,
+  `[\x{m}-\x{m}]` and `[^\x{m}]`. The 15 requested ranges and 57 more are
+  probed, 10 of them also negated. Back references are tested as `(.)\1` on
+  c1 c2 (c1 = each member, c2 = each of the 2990 code points that have a
+  simple mapping or are an image of one) and as `(\x{m})\1` on member pairs.
+  The flags are `iu`, `iU`, `i` and `U`. Every pattern is run as a find-all
+  over all code points 0..10FFFF.
+- **Broad `iu`.** 3050 code points p are probed as `\x{p}`, `[\x{p}]`,
+  `[p-p]` and `[p-(p+1)]`, each over 3184 inputs. The candidates are every
+  code point with a simple mapping or titlecase, plus every code point that
+  Python's `unicodedata` (Unicode 14) gives a non-trivial `casefold()` or a
+  singleton canonical decomposition. Python was used **only to choose probe
+  inputs** and to model the rejected folding candidates; no measured fact
+  comes from it.
+- **Blocks.** All 504 ranges `[lo-(lo+FF)]` of planes 0 and 1 run over every
+  code point of planes 0 and 1.
+- **Back references.** `(.)\1` runs on 6150 candidate pairs.
+- **Classes with several items.** 17 classes mix members, ranges, nesting,
+  `&&` and `[^…]`.
+- **Titlecase.** `Character.toTitleCase(char)` was measured over the BMP. It
+  differs from `toUpperCase` only for 1C4–1CC and 1F1–1F3 (the digraphs) and
+  for Georgian 10D0–10FA and 10FD–10FF (title = itself). No rule below needs it.
+
+### 9.2 Literal, one-member class, back reference (`iu`, `iU`)
+
+    c matches p  ⇔  L(U(c)) = L(U(p))          (i.e. c ∈ K(p))
+
+- `\x{p}` and `[\x{p}]` give the same set for all 3050 probed p.
+- A back reference compares the input char with the captured **text**, not
+  with the pattern: `(\x{6B})\1` matches `212A 4B`.
+- The same partition comes from U(L(c)) = U(L(p)): with the measured tables
+  the two give the same classes for every cased code point. The rule involves
+  no titlecase and no folding to several characters.
+- Members of a multi-item class are united (`[\x{4B}a]` = K(4B) ∪ K(61)).
+- `[^…]` is the exact complement of the positive class over 0..10FFFF.
+
+### 9.3 Ranges (`iu`, `iU`)
+
+A range is the union of its single code points:
+
+    c matches [lo-hi]  ⇔  ∃ x ∈ [lo, hi] :
+          x = c  ∨  x = L(c)  ∨  U(L(x)) = U(c)  ∨  (x, c) ∈ FOLD_EXTRA
+    FOLD_EXTRA = { (1FD3, 390), (1FE3, 3B0), (FB05, FB06), (3D1, 3F4) }
+
+Here is the same rule stated per input code point. It was checked to be
+identical over 3184 × 3184 (c, x) pairs.
+
+- **Irregular uppercase.** These are the code points with
+  U(L(c)) ≠ U(c): exactly **130, 3F4, 1E9E, 2126, 212A, 212B**. Such a c
+  matches a range only if c or L(c) lies in it. 3F4 also matches when 3D1
+  lies in it.
+- **Every other c** matches if the range contains any member of K(c).
+- **FOLD_EXTRA in one direction.** 390 also matches when 1FD3 is in the
+  range, 3B0 when 1FE3 is, and FB06 when FB05 is. The reverse never holds:
+  `[\x{390}-\x{390}]` does not match 1FD3. A literal or `[p]` never uses
+  these pairs: `\x{1FD3}` matches only 1FD3.
+
+Consequences:
+- ASCII and non-ASCII ranges follow one rule. No ASCII special case is
+  needed.
+- `[A-Z]` = A–Z a–z 131 17F. 212A and 130 are irregular, and neither they
+  nor their lowercase are in A–Z.
+- `[a-z]` adds 130 and 212A, because L(130) = 69 and L(212A) = 6B.
+- `[\u212a-\u212b]` matches k, K, å and Å, because 212A ∈ K(6B) and
+  212B ∈ K(E5). `[k]` matches 212A by §9.2.
+- `[p-p]` is not `[p]`:
+  - `[49-49]`, `[4B-4B]`, `[C5-C5]`, `[131-131]`, `[398-398]` and
+    `[3A9-3A9]` lack 130, 212A, 212B, 130, 3F4 and 2126 respectively;
+  - `[1FD3-1FD3]`, `[1FE3-1FE3]` and `[FB05-FB05]` add 390, 3B0 and FB06.
+- Nesting, union and `&&` combine these sets as sets:
+  - `[[K-K]]` = {4B 6B};
+  - `[K-K\x{4B}]` = {4B 6B 212A};
+  - `[K-K&&\x{212A}]` = {4B 6B}.
+- `[^lo-hi]` is the exact complement.
+
+FOLD_EXTRA cannot be derived from toUpperCase/toLowerCase. It is a fixed
+four-entry table, measured on Unicode 17 data:
+- 1FD3, 1FE3 and FB05 have no simple mapping at all.
+- 3D1 → 3F4 has a structural twin, 131 → 130, that does **not** match:
+  `[\x{131}-\x{131}]` does not match 130, but `[\x{3D1}-\x{3D1}]` matches 3F4.
+  No rule built only from U and L separates the two.
+
+The four pairs are exactly what the following term adds:
+"c = A(x) or L(c) = A(x)", with A(x) the Unicode simple case folding (C+S) of
+x where it differs from L(x). Every other pair that this term produces is
+already covered by the other terms. This reading is the only explanation
+found; the table is the normative form.
+
+### 9.4 Flag `i` without `u`, flag `U` without `i`
+
+- **`i`:** only the ASCII letters fold, in all four forms. c matches p when
+  c = p, or when both are ASCII letters that differ only in case. c matches a
+  range when c, or its ASCII case partner, is in the range.
+  - `[A-Z]/i` = A–Z a–z;
+  - `[\x{100}-\x{17F}]/i` = just the range;
+  - `\x{212A}/i` = {212A};
+  - `(.)\1/i` folds only ASCII.
+- **`U` alone** implies UNICODE_CASE but not CASE_INSENSITIVE, so nothing
+  folds:
+  - `/\x{6B}/U` = {6B};
+  - `[A-Z]/U` = A–Z;
+  - `(.)\1/U` matches identical pairs only.
+- **`iU` equals `iu`** for every probed pattern, negation and back reference.
+
+### 9.5 Rejected candidates (first counterexamples)
+
+Literal, `[p]` and back reference:
+
+| candidate | counterexample |
+|---|---|
+| c=p ∨ U(c)=U(p) ∨ L(c)=L(p) | `\x{130}` matches 131, and `\x{3D1}` matches 3F4 |
+| c=p ∨ U(c)=U(p) | `\x{6B}` matches 212A |
+| c=p ∨ L(c)=L(p) | `\x{73}` matches 17F |
+| c=p ∨ U(c)=p ∨ L(c)=p | `\x{4B}` matches 212A |
+| simple case folding S(c)=S(p) | `\x{69}` matches 130 and 131. 390 and 1FD3 do not match each other |
+
+Ranges:
+
+| candidate | counterexample |
+|---|---|
+| in(c) ∨ in(U(c)) ∨ in(L(c)) | `[a-z]` matches 131 and 17F. `[\u212a-\u212b]` matches k |
+| … ∨ in(L(U(c))) | `[\u2129-\u212b]` matches 4B 6B C5 E5. `[\u0130-\u0131]` matches 49 69. `[\u0100-\u017f]` matches 49 53 69 73 |
+| … ∨ in(U(L(c))) ∨ in(T(c)) | predicts `[K-K]` ∋ 212A and `[A-Z]` ∋ 130; neither is observed. Still misses k ∈ `[\u212a-\u212b]` |
+| range meets K(c) (range = union of literals) | predicts `[A-Z]` ∋ 130, 212A and `[K-K]` ∋ 212A. Misses 390 and 3B0 ∈ `[\u1f00-\u1fff]` |
+| case-folding closure S(x)=S(c) | `[A-Z]` matches 131; predicts `[K-K]` ∋ 212A |
+| final rule without FOLD_EXTRA | `[\u1f00-\u1fff]` matches 390 and 3B0. `[\u03d1-\u03d1]` matches 3F4 |
+| `[p]` and `[p-p]` treated alike | see the `[p-p]` list in §9.3 |
+
+### 9.6 Limits
+
+- The probe inputs were all code points that have a simple mapping, a
+  titlecase, a Python (Unicode 14) casefold, or a singleton decomposition.
+  The block scan also tests every range start in planes 0–1 against inputs in
+  other blocks. Two kinds of pair remain unprobed:
+  - a pair of code points in the **same** 0x100 block;
+  - a pair where neither code point is in the input set, for example a fold
+    first added after Unicode 14 to a code point that has no simple mapping.
+- Classes that mix several items were checked only on the 17 patterns of
+  `p31_case_rule.txt` §4b.
+- Canonical equivalence (`c`/CANON_EQ) together with `iu` was not probed.
+
+## 10. Not measured, and limits
 
 - `Character.toUpperCase(int)` and `toLowerCase(int)` cannot be called from
   Painless. Supplementary mappings come from the String route; §3.2 gives the
   evidence for it.
-- Titlecase mappings (`toTitleCase`) were not tabulated; no regex construct
-  observed so far needs them.
+- Titlecase mappings (`toTitleCase`) were not tabulated as a table file. The
+  BMP differences from `toUpperCase` are listed in `probes/p31_case_rule.txt`
+  §0. No regex construct needs them (§9).
 - Block and script name acceptance was measured only on the candidate lists
   (§5, §6). A spelling outside those lists cannot be ruled in or out.
 - Emoji properties could be measured only through the regex, because
