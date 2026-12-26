@@ -458,6 +458,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | The random_sampler aggregation, and aggregations and sorts on _ignored (0cc3f6a) | 2521 (97.1%): no change, no regressions; the work shows in the aggregations module suite, 571/641 (+11: all random_sampler tests and all ignored_metadata_field tests) |
 | 2026-12-26 | The time_series aggregation (ffbfac7) | 2521 (97.1%): no change, no regressions; the work shows in the aggregations module suite, 583/641 (+12: every time_series test but its profile) |
 | 2026-12-26 | The capabilities API (4e30935) | 2522 (97.2%): +1 (capabilities/10_basic), no regressions |
+| 2026-12-26 | vectordb creation and dense_vector defaults, terms over long and double, columnar ignore_above in fields and the intervals refusal order (f968d62) | 2526 (97.3%): +4 (270_vectordb_document 2, 610_columnar_ignore_above, 398_columnar_text_without_terms), no regressions; the aggregations module suite 584/641 (+1: Mixing longs and doubles) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
