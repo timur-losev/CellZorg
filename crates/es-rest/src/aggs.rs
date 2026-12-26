@@ -3468,7 +3468,18 @@ fn reduce_terms(
             }),
         });
     };
-    let lead = key_type(terms(aggs[leader]).0).expect("mapped");
+    let mut lead = key_type(terms(aggs[leader]).0).expect("mapped");
+    // LongTerms.getLeaderReducer: a DoubleTerms among the results promotes
+    // every LongTerms to DoubleTerms (convertLongTermsToDouble: each key's
+    // doubleValue, the leader's format); a DoubleTerms leader converts
+    // the LongTerms that follow it. (Promotion between raw and
+    // unsigned_long formats does not arise: unsigned_long terms are not
+    // served.)
+    if let KeyType::Long(f) = lead {
+        if aggs[leader..].iter().any(|a| matches!(terms(a).0, TermBuckets::Double(..))) {
+            lead = KeyType::Double(f);
+        }
+    }
     // the leader's type: StringTerms, LongTerms or DoubleTerms
     let (ty, class) = match lead {
         KeyType::Bytes(_) => ("sterms", "StringTerms"),
@@ -3491,9 +3502,9 @@ fn reduce_terms(
             }
             (KeyType::Bytes(_), Some(KeyType::Bytes(_)))
             | (KeyType::Long(_), Some(KeyType::Long(_)))
-            | (KeyType::Double(_), Some(KeyType::Double(_))) => {}
-            // AggregationErrors.reduceTypeMismatch, or LongTerms reduced
-            // into DoubleTerms
+            | (KeyType::Double(_), Some(KeyType::Double(_)) | Some(KeyType::Long(_))) => {}
+            // AggregationErrors.reduceTypeMismatch: a StringTerms beside
+            // a numeric one
             _ => {
                 return Err(unsupported(format!(
                     "terms aggregation [{name}] over a field of different types in different indices is not supported yet"
@@ -3502,6 +3513,10 @@ fn reduce_terms(
         }
         let mut keyed: Vec<(Key, (u64, &[ShardAgg], i64))> = match buckets {
             TermBuckets::Bytes(_, b) => b.iter().map(|x| (Key::Bytes(x.key.clone()), (x.count, x.subs.as_slice(), 0))).collect(),
+            TermBuckets::Long(_, b) if matches!(lead, KeyType::Double(_)) => b
+                .iter()
+                .map(|x| (Key::Long(double_to_sortable_long(x.key as f64)), (x.count, x.subs.as_slice(), 0)))
+                .collect(),
             TermBuckets::Long(_, b) | TermBuckets::Double(_, b) => {
                 b.iter().map(|x| (Key::Long(x.key), (x.count, x.subs.as_slice(), 0))).collect()
             }
