@@ -229,6 +229,7 @@ impl<'p> Interp<'p> {
         match v {
             Value::Null => Err(npe("Iterable.iterator()", "value")),
             Value::List(l) | Value::PrimArray(_, l) => Ok(l.borrow().clone()),
+            Value::View(..) => Ok(v.view_items()),
             Value::Host(h) if h.is_list() => {
                 let size = self.invoke(v, "size", &[])?.as_i32().unwrap_or(0);
                 (0..size).map(|i| self.invoke(v, "get", &[Value::Int(i)])).collect()
@@ -321,9 +322,10 @@ impl<'p> Interp<'p> {
                 }
                 Ok(map)
             }
-            E::NewObj { at, class } => {
+            E::NewObj { at, class, args } => {
                 self.at = Some(*at);
-                Ok(lookup::construct(class))
+                let args = self.eval_all(args, locals)?;
+                lookup::construct(class, &args)
             }
             E::Static { at, class, name, args } => {
                 self.at = Some(*at);

@@ -35,6 +35,11 @@ impl Cause {
         Cause { kind: kind.to_string(), reason: Some(reason.into()), caused_by: None, frames: Vec::new() }
     }
 
+    /// an exception thrown without a message
+    pub fn null_reason(kind: &str) -> Self {
+        Cause { kind: kind.to_string(), reason: None, caused_by: None, frames: Vec::new() }
+    }
+
     pub fn with_frames(mut self, frames: &[&str]) -> Self {
         self.frames = frames.iter().map(|f| f.to_string()).collect();
         self

@@ -35,8 +35,8 @@
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
-use core_codec_lucene::java_hash::hash_code_order;
 use core_codec_lucene::reader::IndexReader;
+use painless::value::View;
 use painless::{Prim, Ty, Value as PValue};
 use serde_json::{Map, Value};
 
@@ -201,7 +201,7 @@ fn merge_params(agg: &PValue, script: &PValue) -> Result<PValue, DslError> {
             None => combined.push((k.clone(), v.clone())),
         }
     }
-    Ok(PValue::map(combined))
+    Ok(PValue::Map(Rc::new(std::cell::RefCell::new(combined))))
 }
 
 fn json_map(m: &Map<String, Value>) -> PValue {
@@ -268,9 +268,24 @@ pub enum Combined {
     Double(f64),
     Str(Arc<str>),
     List(Vec<Combined>),
-    Map(Vec<(Combined, Combined)>),
+    /// the entries in insertion order, and whether a HashMap (else a
+    /// LinkedHashMap)
+    Map(Vec<(Combined, Combined)>, bool),
+    /// a map's keySet (a Set): the map's entries, and whether a HashMap
+    KeySet(Vec<(Combined, Combined)>, bool),
     /// a byte[], int[], long[], float[] or double[]
     Array(Prim, Vec<Combined>),
+}
+
+/// Class.getName of a nested class from its canonical name
+/// (java.util.HashMap.Node: java.util.HashMap$Node)
+fn binary_name(canonical: &str) -> String {
+    match canonical.rfind('.') {
+        Some(i) if canonical[..i].rsplit('.').next().is_some_and(|outer| outer.starts_with(char::is_uppercase)) => {
+            format!("{}${}", &canonical[..i], &canonical[i + 1..])
+        }
+        _ => canonical.to_string(),
+    }
 }
 
 /// "Cannot write type [X] to stream"
@@ -294,15 +309,27 @@ fn to_combined(v: &PValue) -> Result<Combined, DslError> {
         PValue::List(items) => Combined::List(items.borrow().iter().map(to_combined).collect::<Result<_, _>>()?),
         PValue::Map(m) => Combined::Map(
             m.borrow().iter().map(|(k, v)| Ok((to_combined(k)?, to_combined(v)?))).collect::<Result<_, DslError>>()?,
+            m.borrow().hashed,
         ),
         PValue::PrimArray(p @ (Prim::Byte | Prim::Int | Prim::Long | Prim::Float | Prim::Double), items) => {
             Combined::Array(*p, items.borrow().iter().map(to_combined).collect::<Result<_, _>>()?)
         }
         PValue::PrimArray(..) => return Err(not_writeable(&v.class_name())),
-        PValue::Host(h) => {
+        // checkWriteable: a Set's elements (the keys), a Collection or an
+        // entry has no writer
+        PValue::View(View::Keys, m) => Combined::KeySet(
+            m.borrow().iter().map(|(k, v)| Ok((to_combined(k)?, to_combined(v)?))).collect::<Result<_, DslError>>()?,
+            m.borrow().hashed,
+        ),
+        PValue::View(View::Entries, m) if !m.borrow().is_empty() => {
+            return Err(not_writeable(&PValue::Entry(m.clone(), Box::new(PValue::Null)).class_name()))
+        }
+        PValue::View(View::Entries, m) => Combined::KeySet(Vec::new(), m.borrow().hashed),
+        PValue::View(View::Values, _) | PValue::Entry(..) => return Err(not_writeable(&v.class_name())),
+        PValue::Host(_) => {
             return Err(super::unsupported(format!(
                 "a [{NAME}] combined result holding a [{}] is not supported yet",
-                h.class_name()
+                v.class_name()
             )))
         }
     })
@@ -321,7 +348,14 @@ fn from_combined(c: &Combined) -> PValue {
         Combined::Double(d) => PValue::Double(*d),
         Combined::Str(s) => PValue::Str(s.clone()),
         Combined::List(items) => PValue::list(items.iter().map(from_combined).collect()),
-        Combined::Map(entries) => PValue::map(entries.iter().map(|(k, v)| (from_combined(k), from_combined(v))).collect()),
+        Combined::Map(entries, hashed) | Combined::KeySet(entries, hashed) => {
+            let entries = entries.iter().map(|(k, v)| (from_combined(k), from_combined(v))).collect();
+            let map = if *hashed { PValue::map(entries) } else { PValue::linked_map(entries) };
+            match (c, map) {
+                (Combined::KeySet(..), PValue::Map(m)) => PValue::View(View::Keys, m),
+                (_, map) => map,
+            }
+        }
         Combined::Array(p, items) => {
             PValue::PrimArray(*p, Rc::new(std::cell::RefCell::new(items.iter().map(from_combined).collect())))
         }
@@ -331,7 +365,15 @@ fn from_combined(c: &Combined) -> PValue {
 /// CollectionUtils.deepCopy: maps, lists and arrays copied, scalars shared
 fn deep_copy(v: &PValue) -> PValue {
     match v {
-        PValue::Map(m) => PValue::map(m.borrow().iter().map(|(k, v)| (deep_copy(k), deep_copy(v))).collect()),
+        PValue::Map(m) => {
+            let map = m.borrow();
+            let entries = map.iter().map(|(k, v)| (deep_copy(k), deep_copy(v))).collect();
+            if map.hashed {
+                PValue::map(entries)
+            } else {
+                PValue::linked_map(entries)
+            }
+        }
         PValue::List(items) => PValue::list(items.borrow().iter().map(deep_copy).collect()),
         PValue::PrimArray(p, items) => PValue::PrimArray(*p, Rc::new(std::cell::RefCell::new(items.borrow().clone()))),
         other => other.clone(),
@@ -476,7 +518,7 @@ pub(super) fn reduce(name: &str, spec: &ScriptedSpec, aggs: &[&ShardAgg]) -> Res
         PValue::Char(_) => Props::Other("Character"),
         PValue::Str(_) => Props::Other("String"),
         PValue::List(_) => Props::Other("ArrayList"),
-        PValue::Map(_) => Props::Other("HashMap"),
+        PValue::Map(m) => Props::Other(if m.borrow().hashed { "HashMap" } else { "LinkedHashMap" }),
         PValue::PrimArray(p, _) => Props::Other(match p {
             Prim::Boolean => "boolean[]",
             Prim::Byte => "byte[]",
@@ -487,7 +529,7 @@ pub(super) fn reduce(name: &str, spec: &ScriptedSpec, aggs: &[&ShardAgg]) -> Res
             Prim::Float => "float[]",
             Prim::Double => "double[]",
         }),
-        PValue::Host(_) => Props::Other("Object"),
+        PValue::Host(_) | PValue::View(..) | PValue::Entry(..) => Props::Other("Object"),
     };
     Ok(Reduced::leaf(name, NAME, "InternalScriptedMetric", json, Prop::Scripted(prop)))
 }
@@ -506,7 +548,10 @@ fn check_generic_write(v: &PValue) -> Result<(), DslError> {
             check_generic_write(k)?;
             check_generic_write(v)
         }),
-        PValue::Host(h) => Err(super::unsupported(format!("a [{NAME}] value holding a [{}] is not supported yet", h.class_name()))),
+        // a Set's elements; a Collection or an entry has no writer
+        PValue::View(View::Keys | View::Entries, _) => v.view_items().iter().try_for_each(check_generic_write),
+        PValue::View(View::Values, _) | PValue::Entry(..) => refused(&binary_name(&v.class_name())),
+        PValue::Host(_) => Err(super::unsupported(format!("a [{NAME}] value holding a [{}] is not supported yet", v.class_name()))),
         _ => Ok(()),
     }
 }
@@ -520,9 +565,8 @@ fn write_xcontent(v: &PValue, out: &mut String) -> Result<(), String> {
     match v {
         PValue::Map(map) => {
             let entries = map.borrow();
-            let hashes: Vec<i32> = entries.iter().map(|(k, _)| crate::write_script::java_hash_code(k)).collect();
             out.push('{');
-            for (i, at) in hash_code_order(&hashes).into_iter().enumerate() {
+            for (i, at) in entries.iteration_order().into_iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
@@ -551,7 +595,18 @@ fn write_xcontent(v: &PValue, out: &mut String) -> Result<(), String> {
             let bytes: Vec<u8> = items.borrow().iter().map(|b| if let PValue::Byte(b) = b { *b as u8 } else { 0 }).collect();
             out.push_str(&crate::json::string(&crate::fetch_fields::base64_encode(&bytes)));
         }
-        PValue::Char(_) | PValue::PrimArray(..) | PValue::Host(_) => {
+        // a Set, an Iterable: an array in the map's order
+        PValue::View(..) => {
+            out.push('[');
+            for (i, item) in v.view_items().iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_xcontent(item, out)?;
+            }
+            out.push(']');
+        }
+        PValue::Char(_) | PValue::PrimArray(..) | PValue::Host(_) | PValue::Entry(..) => {
             return Err(format!("cannot write xcontent for unknown value of type class {}", v.class_name()));
         }
         PValue::Null => out.push_str("null"),

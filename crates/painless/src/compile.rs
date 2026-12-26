@@ -127,7 +127,7 @@ pub enum E {
     Elvis { at: usize, left: Box<E>, right: Box<E> },
     ListInit { at: usize, values: Vec<E> },
     MapInit { at: usize, keys: Vec<E>, values: Vec<E> },
-    NewObj { at: usize, class: String },
+    NewObj { at: usize, class: String, args: Vec<E> },
     Static { at: usize, class: String, name: String, args: Vec<E> },
     /// a method on a receiver (dispatched on the value's class)
     /// a method call; `on_def`: the receiver's static type is def (a
@@ -755,10 +755,11 @@ impl Cx<'_> {
                 let Some(class) = lookup::resolve_class(ty) else {
                     return Err(CompileError::iae(at, format!("cannot resolve type [{ty}]")));
                 };
-                if lookup::constructor(class, args.len()).is_none() {
+                let Some(sig) = lookup::constructor(class, args.len()) else {
                     return Err(CompileError::unsupported(at, &format!("constructor [{}, <init>/{}]", class, args.len())));
-                }
-                Ok((E::NewObj { at, class: class.to_string() }, Ty::class(class)))
+                };
+                let args = self.args(args, &sig.params)?;
+                Ok((E::NewObj { at, class: class.to_string(), args }, Ty::class(class)))
             }
             Expr::CallLocal { name, args, .. } => self.call_local(at, name, args),
             Expr::Call { prefix, name, args, null_safe, .. } => self.call(at, prefix, name, args, *null_safe),

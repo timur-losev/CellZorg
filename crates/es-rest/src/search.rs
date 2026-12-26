@@ -4437,7 +4437,7 @@ fn script_value(v: &painless::Value) -> Result<crate::fetch_fields::Fetched, EsE
         P::Byte(_) | P::Short(_) | P::Int(_) | P::Long(_) => Fetched::Long(v.as_i64().unwrap_or(0)),
         P::Float(f) => Fetched::Float(*f),
         P::Double(d) => Fetched::Double(*d),
-        P::Char(_) => Fetched::Str("<unserializable>".into()),
+        P::Char(_) | P::Entry(..) => Fetched::Str("<unserializable>".into()),
         P::Str(_) => Fetched::Str(v.to_java_string()),
         _ => Fetched::Source(script_object(v)?),
     })
@@ -4456,6 +4456,13 @@ fn script_object(v: &painless::Value) -> Result<crate::update::Value, EsExceptio
         P::Double(d) => U::Double(*d),
         P::Str(_) => U::Str(v.to_java_string()),
         P::List(items) => U::List(items.borrow().iter().map(script_object).collect::<Result<_, _>>()?),
+        // a map's view: an Iterable, in the map's order
+        P::View(..) => U::List(v.view_items().iter().map(script_object).collect::<Result<_, _>>()?),
+        // a map with String keys, in its iteration order
+        P::Map(m) if m.borrow().iter().all(|(k, _)| matches!(k, P::Str(_))) => {
+            let entries = m.borrow().ordered().iter().map(|(k, v)| Ok((k.to_java_string(), script_object(v)?))).collect::<Result<_, EsException>>()?;
+            U::Map(crate::update::JMap { entries, hashed: false })
+        }
         other => {
             return Err(EsException::not_supported(format!(
                 "a script field value of class [{}] is not supported yet",
@@ -6116,7 +6123,12 @@ mod tests {
         let nested = script_value(&P::list(vec![P::Long(1), P::Null, P::str("x")])).expect("a list");
         assert!(matches!(nested, Fetched::Source(crate::update::Value::List(ref v)) if v.len() == 3));
         assert!(script_value(&P::list(vec![P::Char(99)])).is_err());
-        assert!(script_value(&P::map(vec![(P::str("x"), P::Int(1))])).is_err());
+        // a HashMap in its table order (mid 9, a 1)
+        let Ok(Fetched::Source(crate::update::Value::Map(m))) = script_value(&P::map(vec![(P::str("mid"), P::Int(1)), (P::str("a"), P::Int(2))])) else {
+            panic!("a map")
+        };
+        assert_eq!(m.entries.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["a", "mid"]);
+        assert!(script_value(&P::map(vec![(P::Int(1), P::Int(1))])).is_err());
     }
 
     #[test]

@@ -453,14 +453,31 @@ impl ScoreScript {
             runtime_field: self.runtime_field.clone(),
         };
         let doc = PValue::Host(Rc::new(Handle { handle: DOC_HANDLE, class: DOC_CLASS }));
-        let mut params: Vec<(PValue, PValue)> = self.params.iter().map(|(k, v)| (PValue::str(k), to_painless(v))).collect();
-        // ScoreScript.PARAMS_FUNCTIONS: reading these two warns in
+        // the request's params as XContentParser.map read them (a HashMap)
+        let given = painless::value::JMap::hash(self.params.iter().map(|(k, v)| (PValue::str(k), to_painless(v))).collect());
+        // `new HashMap<>(params)`, then the lookup's variables put in
+        // ScoreScript's (and FieldScript's, MapScript's) putAll of
+        // docAsMap, or AbstractFieldScript's two puts. docAsMap is a
+        // Map.of, whose iteration order is salted per JVM: the order of
+        // two keys sharing a bucket (_doc and _fields in an 8-bucket
+        // table) is not reproducible, and is taken as listed here.
+        // ScoreScript.PARAMS_FUNCTIONS: reading doc and _doc warns in
         // Elasticsearch (a DynamicMap hook this map lacks: DIVERGENCES D-0006)
-        params.push((PValue::str("doc"), doc.clone()));
-        params.push((PValue::str("_doc"), doc.clone()));
-        params.push((PValue::str("_source"), PValue::Host(Rc::new(Handle { handle: SOURCE_HANDLE, class: SOURCE_CLASS }))));
-        params.push((PValue::str("_fields"), PValue::Host(Rc::new(Handle { handle: FIELDS_HANDLE, class: FIELDS_CLASS }))));
-        LeafScript { leaf, script: &self.script, params: PValue::map(params), doc }
+        let mut params = painless::value::JMap::copy_of(&given, true);
+        let source = PValue::Host(Rc::new(Handle { handle: SOURCE_HANDLE, class: SOURCE_CLASS }));
+        let fields = PValue::Host(Rc::new(Handle { handle: FIELDS_HANDLE, class: FIELDS_CLASS }));
+        if matches!(self.context, ScriptContext::Runtime(_)) {
+            params.put(PValue::str("_source"), source);
+            params.put(PValue::str("_fields"), fields);
+        } else {
+            params.put_all(&[
+                (PValue::str("doc"), doc.clone()),
+                (PValue::str("_doc"), doc.clone()),
+                (PValue::str("_source"), source),
+                (PValue::str("_fields"), fields),
+            ]);
+        }
+        LeafScript { leaf, script: &self.script, params: PValue::Map(Rc::new(RefCell::new(params))), doc }
     }
 }
 
@@ -492,11 +509,11 @@ impl LeafScript<'_> {
         self.leaf.emitted_chars.set(0);
         let params = match source {
             Some(source) => {
+                // the same map, its _source the document's
                 let PValue::Map(m) = &self.params else { unreachable!("params are a map") };
-                let mut entries: Vec<(PValue, PValue)> =
-                    m.borrow().iter().filter(|(k, _)| !matches!(k, PValue::Str(s) if &**s == "_source")).cloned().collect();
-                entries.push((PValue::str("_source"), source));
-                PValue::map(entries)
+                let mut params = m.borrow().clone();
+                params.put(PValue::str("_source"), source);
+                PValue::Map(Rc::new(std::cell::RefCell::new(params)))
             }
             None => self.params.clone(),
         };
@@ -514,22 +531,19 @@ impl LeafScript<'_> {
         self.leaf.doc.set(doc);
         let PValue::Map(base) = params else { unreachable!("params are a map") };
         let PValue::Map(lookup) = &self.params else { unreachable!("params are a map") };
-        let mut entries: painless::value::JMap = base.borrow().clone();
-        for (k, v) in lookup.borrow().iter() {
-            let PValue::Str(key) = k else { continue };
-            if !matches!(&**key, "doc" | "_doc" | "_source" | "_fields") {
-                continue;
-            }
-            let v = match (&**key, &source) {
-                ("_source", Some(source)) => source.clone(),
-                _ => v.clone(),
-            };
-            match entries.iter_mut().find(|(e, _)| matches!(e, PValue::Str(s) if s == key)) {
-                Some(e) => e.1 = v,
-                None => entries.push((k.clone(), v)),
-            }
-        }
-        let globals = [PValue::map(entries), state.clone(), PValue::Double(score), self.doc.clone()];
+        // MapScript: `new HashMap<>(params)`, then putAll(docAsMap)
+        let mut entries = painless::value::JMap::copy_of(&base.borrow(), true);
+        let lookup: Vec<(PValue, PValue)> = lookup
+            .borrow()
+            .iter()
+            .filter(|(k, _)| matches!(k, PValue::Str(key) if matches!(&**key, "doc" | "_doc" | "_source" | "_fields")))
+            .map(|(k, v)| match (k, &source) {
+                (PValue::Str(key), Some(source)) if &**key == "_source" => (k.clone(), source.clone()),
+                _ => (k.clone(), v.clone()),
+            })
+            .collect();
+        entries.put_all(&lookup);
+        let globals = [PValue::Map(Rc::new(std::cell::RefCell::new(entries))), state.clone(), PValue::Double(score), self.doc.clone()];
         self.script.execute(&globals, &self.leaf).map_err(script_exception)?;
         Ok(())
     }
@@ -551,6 +565,8 @@ impl LeafScript<'_> {
         let result = self.script.execute(&globals, &self.leaf).map_err(script_exception)?;
         Ok(match &result {
             PValue::List(items) => items.borrow().clone(),
+            // a map's keySet, values or entrySet: a Collection
+            PValue::View(..) => result.view_items(),
             PValue::Host(h) => {
                 // ScriptDocValues (a Collection) is flattened; a Field (an
                 // Iterable only) is one value, written as a list

@@ -247,6 +247,49 @@ mod tests {
         assert!(compile("$('count', -1)", &ctx).is_ok());
     }
 
+    /// a script returning a value of any type (Object)
+    fn run_object(source: &str) -> Value {
+        let ctx = Context { return_type: Some(Ty::class(types::OBJECT)), ..score_ctx() };
+        let script = compile(source, &ctx).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        script.execute(&[Value::map(Vec::new()), Value::Double(0.0)], &NoBindings).unwrap_or_else(|e| panic!("{source}: {e:?}"))
+    }
+
+    #[test]
+    fn maps_iterate_in_their_java_order() {
+        // String.hashCode buckets of a 16-bucket table: zebra 0, a 1, mid 9
+        let fill = "m.put('mid', 1); m.put('a', 2); m.put('zebra', 3);";
+        let s = |source: String| run_object(&source).to_java_string();
+        assert_eq!(s(format!("Map m = new HashMap(); {fill} return m.keySet()")), "[zebra, a, mid]");
+        assert_eq!(s(format!("Map m = new LinkedHashMap(); {fill} return m.keySet()")), "[mid, a, zebra]");
+        assert_eq!(s(format!("Map m = [:]; {fill} return m")), "{zebra=3, a=2, mid=1}");
+        assert_eq!(s(format!("Map m = [:]; {fill} return m.values()")), "[3, 2, 1]");
+        assert_eq!(s(format!("Map m = [:]; {fill} String out = ''; for (e in m.entrySet()) {{ out += e.getKey() + e.getValue() }} return out")), "zebra3a2mid1");
+        // the views write through
+        assert_eq!(s(format!("Map m = [:]; {fill} m.keySet().remove('a'); return m")), "{zebra=3, mid=1}");
+        assert_eq!(s(format!("Map m = [:]; {fill} for (e in m.entrySet()) {{ e.setValue(e.getValue() * 10) }} return m")), "{zebra=30, a=20, mid=10}");
+        assert_eq!(s(format!("Map m = [:]; {fill} def k = m.keySet(); m.put('b', 4); return k.size() + ' ' + k.contains('b')")), "4 true");
+        assert_eq!(s(format!("Map m = [:]; {fill} return m.values().contains(2) && !m.keySet().contains(2)")), "true");
+        assert_eq!(s(format!("Map m = [:]; {fill} Map.Entry first = null; for (e in m.entrySet()) {{ if (first == null) {{ first = e }} }} return first")), "zebra=3");
+        let e = run("Map m = [:]; m.keySet().add('x'); return 1", vec![]).unwrap_err();
+        assert_eq!((e.cause.kind.as_str(), e.cause.reason.as_deref()), ("unsupported_operation_exception", None));
+    }
+
+    #[test]
+    fn a_hash_map_table_grows_and_never_shrinks() {
+        // Integer keys hash to themselves: 17 and 1 share bucket 1 of 16
+        // buckets, then 17 moves to bucket 17 of 32 once 13 entries are in
+        let mut m = value::JMap::hash(vec![(Value::Int(17), Value::Null), (Value::Int(1), Value::Null)]);
+        assert_eq!(m.iteration_order(), vec![0, 1]);
+        for k in 100..111 {
+            m.put(Value::Int(k), Value::Null);
+        }
+        let order = m.iteration_order();
+        let at = |i: usize| order.iter().position(|&o| o == i);
+        assert!(at(1) < at(0));
+        m.truncate(2);
+        assert_eq!(m.iteration_order(), vec![1, 0]);
+    }
+
     #[test]
     fn runtime_errors_locate_the_failing_node() {
         assert_eq!(runtime_error("params.m / 0", vec![("m", Value::Int(1))]), (6, "arithmetic_exception".into(), "/ by zero".into()));

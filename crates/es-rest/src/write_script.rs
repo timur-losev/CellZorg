@@ -52,7 +52,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use core_codec_lucene::java_hash::{hash_code_order, hash_map_order, string_hash_code};
+use core_codec_lucene::java_hash::hash_map_order;
 use es_data::json::JVal;
 use es_index::errors::EsException;
 use es_index::version_type::VersionType;
@@ -733,7 +733,7 @@ impl Applier {
     /// over its source and metadata, the write changed as the metadata
     /// says; None when the script made it a noop.
     pub(crate) fn apply(&self, hit: &HitMeta, mut item: WriteItem) -> Result<Option<WriteItem>, EsException> {
-        let (source, _) = source_as_map(&item.source, false)?;
+        let source = source_as_map(&item.source, false)?;
         // UpdateByQueryMetadata / ReindexMetadata.metadataMap
         let routing = hit.routing.map(PValue::str).unwrap_or(PValue::Null);
         let map = vec![
@@ -748,7 +748,7 @@ impl Applier {
         // request.setSource(ctxMap.getSource())
         ensure_no_self_references(&source, &metadata)?;
         let mut out = String::new();
-        write_value(&source, &[], &mut out).map_err(EsException::illegal_argument)?;
+        write_value(&source, &mut out).map_err(EsException::illegal_argument)?;
         item.source = out.into_bytes();
         if self.flavor == Flavor::Reindex {
             update_reindex_request(hit, &metadata, &mut item).map_err(|c| crate::script_score::cause_exception(&c))?;
@@ -776,7 +776,7 @@ impl Applier {
     /// document's metadata; the operation it leaves and the source
     /// written back in its maps' iteration order.
     pub(crate) fn update(&self, doc: &UpdateDoc, stored: &[u8]) -> Result<(UpdateOp, Vec<u8>), Ran> {
-        let (source, linked) = source_as_map(stored, true).map_err(Ran::Before)?;
+        let source = source_as_map(stored, true).map_err(Ran::Before)?;
         let string_or_null = |s: Option<&str>| s.map(PValue::str).unwrap_or(PValue::Null);
         // UpdateMetadata.metadataMap
         let map = vec![
@@ -792,7 +792,7 @@ impl Applier {
         // indexRequest.source(updatedSourceAsMap): after executeScript
         ensure_no_self_references(&source, &metadata).map_err(Ran::Write)?;
         let mut out = String::new();
-        write_value(&source, &linked, &mut out).map_err(|e| Ran::Write(EsException::illegal_argument(e)))?;
+        write_value(&source, &mut out).map_err(|e| Ran::Write(EsException::illegal_argument(e)))?;
         // UpdateOpType.lenientFromString(UpdateMetadata.getOp())
         let op = match update_op(self.flavor, &metadata).as_str() {
             "index" => UpdateOp::Index,
@@ -807,7 +807,7 @@ impl Applier {
     /// creates the document (op create, else none: nothing done), and the
     /// source it leaves.
     pub(crate) fn upsert(&self, index: &str, id: &str, upsert: &[u8]) -> Result<(bool, Vec<u8>), Ran> {
-        let (source, _) = source_as_map(upsert, false).map_err(Ran::Before)?;
+        let source = source_as_map(upsert, false).map_err(Ran::Before)?;
         // UpsertMetadata.metadataMap
         let map = vec![
             (INDEX.to_string(), PValue::str(index)),
@@ -818,7 +818,7 @@ impl Applier {
         let (metadata, source) = self.run(map, source)?;
         ensure_no_self_references(&source, &metadata).map_err(Ran::Write)?;
         let mut out = String::new();
-        write_value(&source, &[], &mut out).map_err(|e| Ran::Write(EsException::illegal_argument(e)))?;
+        write_value(&source, &mut out).map_err(|e| Ran::Write(EsException::illegal_argument(e)))?;
         Ok((update_op(self.flavor, &metadata) == "create", out.into_bytes()))
     }
 }
@@ -906,22 +906,16 @@ fn update_reindex_request(hit: &HitMeta, metadata: &Metadata, item: &mut WriteIt
     Ok(())
 }
 
-/// The maps of an ordered source (LinkedHashMaps, which iterate in
-/// insertion order), by identity; every other map is a HashMap.
-type Linked = Vec<Rc<RefCell<painless::value::JMap>>>;
-
 /// IndexSource.sourceAsMap / XContentHelper.convertToMap: the source read
 /// as XContentParser.map (objects as HashMaps) or mapOrdered (as
-/// LinkedHashMaps, returned in `Linked`) reads it: later keys replacing
-/// earlier ones, whole numbers as Integer or Long, others as Double.
-fn source_as_map(source: &[u8], ordered: bool) -> Result<(PValue, Linked), EsException> {
+/// LinkedHashMaps) reads it: later keys replacing earlier ones, whole
+/// numbers as Integer or Long, others as Double.
+fn source_as_map(source: &[u8], ordered: bool) -> Result<PValue, EsException> {
     let root = es_data::json::parse(source).map_err(|e| EsException::internal(format!("an unreadable source: {e:?}")))?;
-    let mut linked = Vec::new();
-    let value = from_json(&root.val, ordered.then_some(&mut linked))?;
-    Ok((value, linked))
+    from_json(&root.val, ordered)
 }
 
-fn from_json(v: &JVal, mut linked: Option<&mut Linked>) -> Result<PValue, EsException> {
+fn from_json(v: &JVal, ordered: bool) -> Result<PValue, EsException> {
     Ok(match v {
         JVal::Null => PValue::Null,
         JVal::Bool(b) => PValue::Bool(*b),
@@ -941,53 +935,26 @@ fn from_json(v: &JVal, mut linked: Option<&mut Linked>) -> Result<PValue, EsExce
         JVal::Arr(items) => {
             let mut out = Vec::with_capacity(items.len());
             for n in items {
-                out.push(from_json(&n.val, linked.as_deref_mut())?);
+                out.push(from_json(&n.val, ordered)?);
             }
             PValue::list(out)
         }
         JVal::Obj(entries) => {
-            let mut map: painless::value::JMap = Vec::with_capacity(entries.len());
+            let mut map: Vec<(PValue, PValue)> = Vec::with_capacity(entries.len());
             for (k, n) in entries {
-                let value = from_json(&n.val, linked.as_deref_mut())?;
+                let value = from_json(&n.val, ordered)?;
                 match map.iter_mut().find(|(key, _)| matches!(key, PValue::Str(s) if &**s == k.as_str())) {
                     Some((_, v)) => *v = value,
                     None => map.push((PValue::str(k), value)),
                 }
             }
-            let map = PValue::map(map);
-            if let (Some(linked), PValue::Map(m)) = (linked, &map) {
-                linked.push(m.clone());
+            if ordered {
+                PValue::linked_map(map)
+            } else {
+                PValue::map(map)
             }
-            map
         }
     })
-}
-
-/// Object.hashCode of a map key, for its HashMap order
-pub(crate) fn java_hash_code(v: &PValue) -> i32 {
-    match v {
-        PValue::Null => 0,
-        PValue::Bool(b) => {
-            if *b {
-                1231
-            } else {
-                1237
-            }
-        }
-        PValue::Byte(b) => *b as i32,
-        PValue::Short(s) => *s as i32,
-        PValue::Char(c) => *c as i32,
-        PValue::Int(i) => *i,
-        PValue::Long(l) => (*l ^ ((*l as u64) >> 32) as i64) as i32,
-        PValue::Float(f) => f.to_bits() as i32,
-        PValue::Double(d) => {
-            let bits = if d.is_nan() { 0x7ff8000000000000u64 } else { d.to_bits() };
-            (bits ^ (bits >> 32)) as i32
-        }
-        PValue::Str(s) => string_hash_code(s),
-        // identity hash codes: no stable order to reproduce
-        _ => 0,
-    }
 }
 
 /// XContentBuilder.ensureNoSelfReferences, run on the source before it is
@@ -1021,7 +988,7 @@ fn ensure_no_self_references(source: &PValue, metadata: &Metadata) -> Result<(),
 
 /// XContentBuilder.map of the source as IndexRequest.source(Map) writes
 /// it, as JSON: each map in its HashMap order, keys by toString.
-fn write_value(v: &PValue, linked: &[Rc<RefCell<painless::value::JMap>>], out: &mut String) -> Result<(), String> {
+fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
     match v {
         PValue::Null => out.push_str("null"),
         PValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -1037,18 +1004,13 @@ fn write_value(v: &PValue, linked: &[Rc<RefCell<painless::value::JMap>>], out: &
                 if i > 0 {
                     out.push(',');
                 }
-                write_value(item, linked, out)?;
+                write_value(item, out)?;
             }
             out.push(']');
         }
         PValue::Map(map) => {
             let entries = map.borrow();
-            let order: Vec<usize> = if linked.iter().any(|l| Rc::ptr_eq(l, map)) {
-                (0..entries.len()).collect()
-            } else {
-                let hashes: Vec<i32> = entries.iter().map(|(k, _)| java_hash_code(k)).collect();
-                hash_code_order(&hashes)
-            };
+            let order = entries.iteration_order();
             out.push('{');
             for (i, at) in order.into_iter().enumerate() {
                 if i > 0 {
@@ -1060,9 +1022,29 @@ fn write_value(v: &PValue, linked: &[Rc<RefCell<painless::value::JMap>>], out: &
                 }
                 out.push_str(&crate::json::string(&k.to_java_string()));
                 out.push(':');
-                write_value(v, linked, out)?;
+                write_value(v, out)?;
             }
             out.push('}');
+        }
+        // a map's view is an Iterable, written as an array in the map's order
+        PValue::View(..) => {
+            out.push('[');
+            for (i, item) in v.view_items().iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_value(item, out)?;
+            }
+            out.push(']');
+        }
+        // Class.toString: the binary name of the nested class
+        PValue::Entry(..) => {
+            let class = v.class_name();
+            let binary = match class.rfind('.') {
+                Some(i) => format!("{}${}", &class[..i], &class[i + 1..]),
+                None => class,
+            };
+            return Err(format!("cannot write xcontent for unknown value of type class {binary}"));
         }
         PValue::Host(h) => return Err(format!("cannot write xcontent for unknown value of type class {}", h.class_name())),
     }

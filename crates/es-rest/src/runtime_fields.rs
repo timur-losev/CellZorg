@@ -397,7 +397,8 @@ pub(crate) fn source_to_painless(v: &SValue) -> PValue {
         SValue::Double(d) => PValue::Double(*d),
         SValue::Str(s) => PValue::str(s),
         SValue::List(items) => PValue::list(items.iter().map(source_to_painless).collect()),
-        SValue::Map(m) => PValue::map(m.entries.iter().map(|(k, v)| (PValue::str(k), source_to_painless(v))).collect()),
+        // Source.source(): an ordered parse, LinkedHashMaps
+        SValue::Map(m) => PValue::linked_map(m.entries.iter().map(|(k, v)| (PValue::str(k), source_to_painless(v))).collect()),
         SValue::Raw(r) => match serde_json::from_str::<Value>(r) {
             Ok(Value::Array(items)) => PValue::list(
                 items.iter().map(|i| i.as_f64().map(PValue::Double).unwrap_or(PValue::Null)).collect(),

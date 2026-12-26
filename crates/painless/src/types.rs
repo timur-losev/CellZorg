@@ -93,6 +93,18 @@ pub const FLOAT: &str = "java.lang.Float";
 pub const DOUBLE: &str = "java.lang.Double";
 pub const MAP: &str = "java.util.Map";
 pub const HASH_MAP: &str = "java.util.HashMap";
+pub const LINKED_HASH_MAP: &str = "java.util.LinkedHashMap";
+pub const SET: &str = "java.util.Set";
+pub const MAP_ENTRY: &str = "java.util.Map.Entry";
+/// the views and entries of the maps (their canonical names)
+pub const HASH_MAP_KEY_SET: &str = "java.util.HashMap.KeySet";
+pub const HASH_MAP_VALUES: &str = "java.util.HashMap.Values";
+pub const HASH_MAP_ENTRY_SET: &str = "java.util.HashMap.EntrySet";
+pub const HASH_MAP_NODE: &str = "java.util.HashMap.Node";
+pub const LINKED_KEY_SET: &str = "java.util.LinkedHashMap.LinkedKeySet";
+pub const LINKED_VALUES: &str = "java.util.LinkedHashMap.LinkedValues";
+pub const LINKED_ENTRY_SET: &str = "java.util.LinkedHashMap.LinkedEntrySet";
+pub const LINKED_HASH_MAP_ENTRY: &str = "java.util.LinkedHashMap.Entry";
 pub const LIST: &str = "java.util.List";
 pub const ARRAY_LIST: &str = "java.util.ArrayList";
 pub const COLLECTION: &str = "java.util.Collection";
@@ -161,6 +173,11 @@ pub fn supertypes(class: &str) -> &'static [&'static str] {
         LIST => &[LIST, COLLECTION, ITERABLE, OBJECT],
         COLLECTION => &[COLLECTION, ITERABLE, OBJECT],
         HASH_MAP => &[HASH_MAP, MAP, OBJECT],
+        LINKED_HASH_MAP => &[LINKED_HASH_MAP, HASH_MAP, MAP, OBJECT],
+        SET => &[SET, COLLECTION, ITERABLE, OBJECT],
+        HASH_MAP_KEY_SET | HASH_MAP_ENTRY_SET | LINKED_KEY_SET | LINKED_ENTRY_SET => &[SET, COLLECTION, ITERABLE, OBJECT],
+        HASH_MAP_VALUES | LINKED_VALUES => &[COLLECTION, ITERABLE, OBJECT],
+        MAP_ENTRY | HASH_MAP_NODE | LINKED_HASH_MAP_ENTRY => &[MAP_ENTRY, OBJECT],
         MAP => &[MAP, OBJECT],
         _ => &[OBJECT],
     }

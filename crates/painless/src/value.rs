@@ -8,6 +8,12 @@
 //   DefMath.java (the operators on def operands: promotion by the
 //     values' runtime classes, eq, lt..., their ClassCastException texts)
 //   Utility.java (charToString, StringTochar)
+// and the JDK classes the core whitelist exposes, as their contract shows
+// through a script: java.util.HashMap (iteration in table order: the
+// hash spread, the 16-bucket start, doubling past 0.75 and never
+// shrinking), LinkedHashMap (insertion order), their keySet, values and
+// entrySet views and entries, and the hashCode of the boxed values,
+// strings, lists and maps.
 //
 // Runtime values. A value carries its Java class: a boxed number keeps
 // its width, a string is a java.lang.String, a list initializer an
@@ -50,8 +56,168 @@ pub trait HostObject {
     }
 }
 
-/// A HashMap of values, in insertion order.
-pub type JMap = Vec<(Value, Value)>;
+/// A java.util.HashMap (`hashed`) or LinkedHashMap of values: its entries
+/// in insertion order, which a LinkedHashMap iterates in and a HashMap
+/// reorders by its table (`iteration_order`). JVM artifact: the table
+/// itself; only its length matters to the order, and it follows from how
+/// the map was built and how large it grew (it never shrinks).
+#[derive(Clone)]
+pub struct JMap {
+    entries: Vec<(Value, Value)>,
+    pub hashed: bool,
+    /// the table's length (0 before the first insertion)
+    capacity: usize,
+    /// before the first insertion: the length the table will be
+    /// allocated with (0 for the default, 16)
+    initial: usize,
+}
+
+/// HashMap.tableSizeFor: the least power of two not below `n`
+fn table_size_for(n: usize) -> usize {
+    n.max(1).next_power_of_two()
+}
+
+/// putMapEntries' size for `n` entries: tableSizeFor(ceil(n / 0.75))
+fn presize(n: usize) -> usize {
+    table_size_for((n * 4).div_ceil(3))
+}
+
+impl JMap {
+    /// `new HashMap<>()` then each entry put in this order
+    pub fn hash(entries: Vec<(Value, Value)>) -> JMap {
+        let mut m = JMap { entries: Vec::with_capacity(entries.len()), hashed: true, capacity: 0, initial: 0 };
+        for (k, v) in entries {
+            m.put(k, v);
+        }
+        m
+    }
+
+    /// `new LinkedHashMap<>()` then each entry put in this order
+    pub fn linked(entries: Vec<(Value, Value)>) -> JMap {
+        JMap { hashed: false, ..JMap::hash(entries) }
+    }
+
+    /// `new HashMap<>(other)` (or LinkedHashMap): the table sized for the
+    /// other's entries, which are put in its iteration order
+    pub fn copy_of(other: &JMap, hashed: bool) -> JMap {
+        let mut m = JMap { entries: Vec::with_capacity(other.len()), hashed, capacity: 0, initial: 0 };
+        m.put_all(&other.ordered());
+        m
+    }
+
+    /// Map.putAll (HashMap.putMapEntries): an unallocated table is sized
+    /// for the entries, an allocated one grown until they fit under its
+    /// threshold; then each is put
+    pub fn put_all(&mut self, entries: &[(Value, Value)]) {
+        let s = entries.len();
+        if s > 0 {
+            if self.capacity == 0 {
+                self.initial = self.initial.max(presize(s));
+            } else {
+                while s * 4 > self.capacity * 3 {
+                    self.capacity *= 2;
+                }
+            }
+        }
+        for (k, v) in entries {
+            self.put(k.clone(), v.clone());
+        }
+    }
+
+    pub fn position(&self, key: &Value) -> Option<usize> {
+        self.entries.iter().position(|(k, _)| k.java_equals(key))
+    }
+
+    pub fn get(&self, key: &Value) -> Option<&Value> {
+        self.position(key).map(|i| &self.entries[i].1)
+    }
+
+    /// Map.put: the previous value (null when there was none)
+    pub fn put(&mut self, key: Value, value: Value) -> Value {
+        match self.position(&key) {
+            Some(i) => std::mem::replace(&mut self.entries[i].1, value),
+            None => {
+                self.entries.push((key, value));
+                self.grow();
+                Value::Null
+            }
+        }
+    }
+
+    /// HashMap.resize as putVal calls it: the table allocated at the
+    /// first insertion, doubled each time the size passes three quarters
+    /// of it
+    fn grow(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+        if self.capacity == 0 {
+            self.capacity = if self.initial == 0 { 16 } else { self.initial };
+        }
+        while self.entries.len() * 4 > self.capacity * 3 {
+            self.capacity *= 2;
+        }
+    }
+
+    /// The entry positions in the order the map iterates them: a
+    /// HashMap's by bucket (hashCode spread by its high half, masked by
+    /// the table length), each bucket's in insertion order.
+    pub fn iteration_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.entries.len()).collect();
+        if self.hashed {
+            // the length the table has once raw insertions are counted
+            let mut capacity = match (self.capacity, self.initial) {
+                (0, 0) => 16,
+                (0, initial) => initial,
+                (capacity, _) => capacity,
+            };
+            while self.entries.len() * 4 > capacity * 3 {
+                capacity *= 2;
+            }
+            let mask = capacity - 1;
+            let bucket = |k: &Value| {
+                let h = k.java_hash_code() as u32;
+                (h ^ (h >> 16)) as usize & mask
+            };
+            let buckets: Vec<usize> = self.entries.iter().map(|(k, _)| bucket(k)).collect();
+            order.sort_by_key(|&i| (buckets[i], i));
+        }
+        order
+    }
+
+    /// the entries, in iteration order
+    pub fn ordered(&self) -> Vec<(Value, Value)> {
+        self.iteration_order().into_iter().map(|i| self.entries[i].clone()).collect()
+    }
+}
+
+/// Raw access to the entries in insertion order. An insertion through it
+/// grows the table when the map is next borrowed mutably or ordered.
+impl std::ops::Deref for JMap {
+    type Target = Vec<(Value, Value)>;
+
+    fn deref(&self) -> &Vec<(Value, Value)> {
+        &self.entries
+    }
+}
+
+impl std::ops::DerefMut for JMap {
+    fn deref_mut(&mut self) -> &mut Vec<(Value, Value)> {
+        self.grow();
+        &mut self.entries
+    }
+}
+
+/// Which view of a map a value is
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum View {
+    /// keySet()
+    Keys,
+    /// values()
+    Values,
+    /// entrySet()
+    Entries,
+}
 
 #[derive(Clone)]
 pub enum Value {
@@ -67,8 +233,13 @@ pub enum Value {
     Str(Arc<str>),
     /// java.util.ArrayList
     List(Rc<RefCell<Vec<Value>>>),
-    /// java.util.HashMap
+    /// java.util.HashMap or LinkedHashMap
     Map(Rc<RefCell<JMap>>),
+    /// a live view of a map: its keySet, values or entrySet
+    View(View, Rc<RefCell<JMap>>),
+    /// a map's entry (Map.Entry), by its key: its value read and written
+    /// through the map
+    Entry(Rc<RefCell<JMap>>, Box<Value>),
     /// an array of a primitive (double[] and the like), its elements of
     /// that primitive
     PrimArray(Prim, Rc<RefCell<Vec<Value>>>),
@@ -100,8 +271,14 @@ impl Value {
         Value::List(Rc::new(RefCell::new(values)))
     }
 
-    pub fn map(entries: JMap) -> Value {
-        Value::Map(Rc::new(RefCell::new(entries)))
+    /// a HashMap
+    pub fn map(entries: Vec<(Value, Value)>) -> Value {
+        Value::Map(Rc::new(RefCell::new(JMap::hash(entries))))
+    }
+
+    /// a LinkedHashMap
+    pub fn linked_map(entries: Vec<(Value, Value)>) -> Value {
+        Value::Map(Rc::new(RefCell::new(JMap::linked(entries))))
     }
 
     /// a double[]
@@ -127,7 +304,20 @@ impl Value {
             Value::Double(_) => types::DOUBLE.into(),
             Value::Str(_) => types::STRING.into(),
             Value::List(_) => types::ARRAY_LIST.into(),
-            Value::Map(_) => types::HASH_MAP.into(),
+            Value::Map(m) => if m.borrow().hashed { types::HASH_MAP } else { types::LINKED_HASH_MAP }.into(),
+            Value::View(view, m) => {
+                let hashed = m.borrow().hashed;
+                match (view, hashed) {
+                    (View::Keys, true) => types::HASH_MAP_KEY_SET,
+                    (View::Keys, false) => types::LINKED_KEY_SET,
+                    (View::Values, true) => types::HASH_MAP_VALUES,
+                    (View::Values, false) => types::LINKED_VALUES,
+                    (View::Entries, true) => types::HASH_MAP_ENTRY_SET,
+                    (View::Entries, false) => types::LINKED_ENTRY_SET,
+                }
+                .into()
+            }
+            Value::Entry(m, _) => if m.borrow().hashed { types::HASH_MAP_NODE } else { types::LINKED_HASH_MAP_ENTRY }.into(),
             Value::PrimArray(p, _) => format!("{}[]", p.name()),
             Value::Host(h) => h.class_name(),
         }
@@ -240,10 +430,15 @@ impl Value {
             Value::Double(v) => java_double(*v),
             Value::Str(s) => s.to_string(),
             Value::List(l) => format!("[{}]", l.borrow().iter().map(Value::to_java_string).collect::<Vec<_>>().join(", ")),
+            // AbstractMap.toString, in iteration order
             Value::Map(m) => format!(
                 "{{{}}}",
-                m.borrow().iter().map(|(k, v)| format!("{}={}", k.to_java_string(), v.to_java_string())).collect::<Vec<_>>().join(", ")
+                m.borrow().ordered().iter().map(|(k, v)| format!("{}={}", k.to_java_string(), v.to_java_string())).collect::<Vec<_>>().join(", ")
             ),
+            // AbstractCollection.toString
+            Value::View(..) => format!("[{}]", self.view_items().iter().map(Value::to_java_string).collect::<Vec<_>>().join(", ")),
+            // HashMap.Node.toString
+            Value::Entry(m, k) => format!("{}={}", k.to_java_string(), m.borrow().get(k).cloned().unwrap_or(Value::Null).to_java_string()),
             // Object.toString: the JVM descriptor and an identity hash,
             // here the address (no identity hash to match)
             Value::PrimArray(p, items) => {
@@ -291,6 +486,19 @@ impl Value {
                 }
             }
             (Value::Host(a), Value::Host(b)) => Rc::ptr_eq(a, b),
+            // AbstractSet.equals: the same size, and each element of one
+            // held by the other; a values view compares by identity
+            (Value::View(va, a), Value::View(vb, b)) if *va == View::Values || *vb == View::Values => va == vb && Rc::ptr_eq(a, b),
+            (Value::View(..), Value::View(..)) => {
+                let (mine, theirs) = (self.view_items(), other.view_items());
+                mine.len() == theirs.len() && mine.iter().all(|x| theirs.iter().any(|y| x.java_equals(y)))
+            }
+            // Map.Entry.equals: the keys and the values equal
+            (Value::Entry(..), Value::Entry(..)) => {
+                let (ka, va) = self.entry_pair();
+                let (kb, vb) = other.entry_pair();
+                ka.java_equals(&kb) && va.java_equals(&vb)
+            }
             // an array's equals is identity
             (Value::PrimArray(_, a), Value::PrimArray(_, b)) => Rc::ptr_eq(a, b),
             _ => false,
@@ -302,11 +510,76 @@ impl Value {
         match (self, other) {
             (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b),
             (Value::Map(a), Value::Map(b)) => Rc::ptr_eq(a, b),
+            // the map hands out one view of each kind
+            (Value::View(va, a), Value::View(vb, b)) => va == vb && Rc::ptr_eq(a, b),
+            (Value::Entry(a, ka), Value::Entry(b, kb)) => Rc::ptr_eq(a, b) && ka.java_equals(kb),
             (Value::PrimArray(_, a), Value::PrimArray(_, b)) => Rc::ptr_eq(a, b),
             (Value::Host(a), Value::Host(b)) => Rc::ptr_eq(a, b),
             (Value::Str(a), Value::Str(b)) => Arc::ptr_eq(a, b) || a == b,
             (Value::Null, Value::Null) => true,
             (a, b) => a.prim().is_some() && a.java_equals(b),
+        }
+    }
+}
+
+impl Value {
+    /// the elements a map view iterates, in the map's order
+    pub fn view_items(&self) -> Vec<Value> {
+        let Value::View(view, m) = self else { return Vec::new() };
+        let map = m.borrow();
+        map.iteration_order()
+            .into_iter()
+            .map(|i| match view {
+                View::Keys => map[i].0.clone(),
+                View::Values => map[i].1.clone(),
+                View::Entries => Value::Entry(m.clone(), Box::new(map[i].0.clone())),
+            })
+            .collect()
+    }
+
+    /// an entry's key and its current value
+    pub fn entry_pair(&self) -> (Value, Value) {
+        match self {
+            Value::Entry(m, k) => ((**k).clone(), m.borrow().get(k).cloned().unwrap_or(Value::Null)),
+            _ => (Value::Null, Value::Null),
+        }
+    }
+
+    /// Object.hashCode for the values whose hash is part of their
+    /// contract; an identity hash (a host object, an array) has none to
+    /// reproduce and counts as 0
+    pub fn java_hash_code(&self) -> i32 {
+        match self {
+            Value::Null => 0,
+            Value::Bool(b) => {
+                if *b {
+                    1231
+                } else {
+                    1237
+                }
+            }
+            Value::Byte(b) => *b as i32,
+            Value::Short(s) => *s as i32,
+            Value::Char(c) => *c as i32,
+            Value::Int(i) => *i,
+            Value::Long(l) => (*l ^ ((*l as u64) >> 32) as i64) as i32,
+            Value::Float(f) => canonical_f32(*f) as i32,
+            Value::Double(d) => {
+                let bits = canonical_f64(*d);
+                (bits ^ (bits >> 32)) as i32
+            }
+            Value::Str(s) => s.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(c as i32)),
+            // List.hashCode
+            Value::List(l) => l.borrow().iter().fold(1i32, |h, v| h.wrapping_mul(31).wrapping_add(v.java_hash_code())),
+            // Map.hashCode: the sum of the entries' key ^ value
+            Value::Map(m) => m.borrow().iter().fold(0i32, |h, (k, v)| h.wrapping_add(k.java_hash_code() ^ v.java_hash_code())),
+            // AbstractSet.hashCode: the sum of the elements'
+            Value::View(View::Keys | View::Entries, _) => self.view_items().iter().fold(0i32, |h, v| h.wrapping_add(v.java_hash_code())),
+            Value::Entry(..) => {
+                let (k, v) = self.entry_pair();
+                k.java_hash_code() ^ v.java_hash_code()
+            }
+            Value::View(View::Values, _) | Value::PrimArray(..) | Value::Host(_) => 0,
         }
     }
 }

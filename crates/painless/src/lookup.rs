@@ -6,7 +6,7 @@
 //   resources/org/elasticsearch/painless/java.lang.txt (Object, Number,
 //     String, CharSequence, Math, Integer, Long, Double, Float, Boolean)
 //   resources/org/elasticsearch/painless/java.util.txt (Collection, List,
-//     ArrayList, Map, HashMap)
+//     ArrayList, Set, Map, Map.Entry, HashMap, LinkedHashMap)
 //   java/org/elasticsearch/painless/api/Augmentation.java (String
 //     contains, indexOf, replace; List getLength)
 //   java/org/elasticsearch/painless/lookup/PainlessLookupBuilder.java (the
@@ -20,7 +20,7 @@
 
 use crate::error::Cause;
 use crate::types::{self, Prim, Ty};
-use crate::value::{npe, Value};
+use crate::value::{npe, Value, View};
 
 /// A method's signature: parameter types and return type
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +44,7 @@ fn ty(name: &str) -> Ty {
         "Map" => Ty::class(types::MAP),
         "List" => Ty::class(types::LIST),
         "Collection" => Ty::class(types::COLLECTION),
+        "Set" => Ty::class(types::SET),
         p => Ty::Prim(Prim::from_name(p).expect("a known type name")),
     }
 }
@@ -75,6 +76,9 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
         "ArrayList" | "java.util.ArrayList" => types::ARRAY_LIST,
         "Map" | "java.util.Map" => types::MAP,
         "HashMap" | "java.util.HashMap" => types::HASH_MAP,
+        "LinkedHashMap" | "java.util.LinkedHashMap" => types::LINKED_HASH_MAP,
+        "Set" | "java.util.Set" => types::SET,
+        "Map.Entry" | "java.util.Map.Entry" => types::MAP_ENTRY,
         _ => return None,
     })
 }
@@ -201,6 +205,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::COLLECTION, "isEmpty", 0) => sig(&[], "boolean"),
         (types::COLLECTION, "size", 0) => sig(&[], "int"),
         (types::COLLECTION, "clear", 0) => sig(&[], "void"),
+        (types::SET, "remove", 1) => sig(&["def"], "boolean"),
         (types::LIST, "get", 1) => sig(&["int"], "def"),
         (types::LIST, "set", 2) => sig(&["int", "def"], "def"),
         (types::LIST, "add", 2) => sig(&["int", "def"], "void"),
@@ -213,6 +218,11 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::MAP, "isEmpty", 0) => sig(&[], "boolean"),
         (types::MAP, "size", 0) => sig(&[], "int"),
         (types::MAP, "clear", 0) => sig(&[], "void"),
+        (types::MAP, "putAll", 1) => sig(&["Map"], "void"),
+        (types::MAP, "keySet" | "entrySet", 0) => sig(&[], "Set"),
+        (types::MAP, "values", 0) => sig(&[], "Collection"),
+        (types::MAP_ENTRY, "getKey" | "getValue", 0) => sig(&[], "def"),
+        (types::MAP_ENTRY, "setValue", 1) => sig(&["def"], "def"),
         _ => return None,
     })
 }
@@ -220,18 +230,30 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
 /// A constructor of a class
 pub fn constructor(class: &str, arity: usize) -> Option<Sig> {
     match (class, arity) {
-        (types::ARRAY_LIST | types::HASH_MAP, 0) => Some(sig(&[], "void")),
+        (types::ARRAY_LIST | types::HASH_MAP | types::LINKED_HASH_MAP, 0) => Some(sig(&[], "void")),
+        (types::HASH_MAP | types::LINKED_HASH_MAP, 1) => Some(sig(&["Map"], "void")),
         _ => None,
     }
 }
 
-/// The value a constructor builds
-pub fn construct(class: &str) -> Value {
-    if class == types::HASH_MAP {
-        Value::map(Vec::new())
-    } else {
-        Value::list(Vec::new())
-    }
+/// The value a constructor builds: an empty list or map, or a copy of
+/// the map its argument is
+pub fn construct(class: &str, args: &[Value]) -> Result<Value, Cause> {
+    let hashed = class == types::HASH_MAP;
+    Ok(match args {
+        [] if class == types::ARRAY_LIST => Value::list(Vec::new()),
+        [] if hashed => Value::map(Vec::new()),
+        [] => Value::linked_map(Vec::new()),
+        [Value::Map(m)] => Value::Map(std::rc::Rc::new(std::cell::RefCell::new(crate::value::JMap::copy_of(&m.borrow(), hashed)))),
+        [Value::Null] => return Err(npe("java.util.Map.size()", "m")),
+        [other] => {
+            return Err(Cause::new(
+                "unsupported_operation_exception",
+                format!("copying a [{}] into a new map is not supported yet", other.class_name()),
+            ))
+        }
+        _ => unreachable!("the constructors take at most one argument"),
+    })
 }
 
 fn java_number_format(s: &str) -> Cause {
@@ -417,33 +439,95 @@ fn run_instance(recv: &Value, name: &str, args: &[Value]) -> Result<Value, Cause
                 ("getOrDefault", 2) => find(&args[0]).map_or_else(|| args[1].clone(), |i| m.borrow()[i].1.clone()),
                 ("containsKey", 1) => Value::Bool(find(&args[0]).is_some()),
                 ("containsValue", 1) => Value::Bool(m.borrow().iter().any(|(_, v)| v.java_equals(&args[0]))),
-                ("put", 2) => match find(&args[0]) {
-                    Some(i) => std::mem::replace(&mut m.borrow_mut()[i].1, args[1].clone()),
-                    None => {
-                        m.borrow_mut().push((args[0].clone(), args[1].clone()));
-                        Value::Null
-                    }
-                },
+                ("put", 2) => m.borrow_mut().put(args[0].clone(), args[1].clone()),
                 ("putIfAbsent", 2) => match find(&args[0]) {
                     Some(i) if !m.borrow()[i].1.is_null() => m.borrow()[i].1.clone(),
                     Some(i) => {
                         m.borrow_mut()[i].1 = args[1].clone();
                         Value::Null
                     }
-                    None => {
-                        m.borrow_mut().push((args[0].clone(), args[1].clone()));
-                        Value::Null
-                    }
+                    None => m.borrow_mut().put(args[0].clone(), args[1].clone()),
                 },
                 ("remove", 1) => match find(&args[0]) {
                     Some(i) => m.borrow_mut().remove(i).1,
                     None => Value::Null,
                 },
+                ("putAll", 1) => match &args[0] {
+                    Value::Map(other) => {
+                        let entries = other.borrow().ordered();
+                        m.borrow_mut().put_all(&entries);
+                        Value::Null
+                    }
+                    Value::Null => return Err(npe("java.util.Map.size()", "m")),
+                    other => {
+                        return Err(Cause::new(
+                            "unsupported_operation_exception",
+                            format!("putting all of a [{}] into a map is not supported yet", other.class_name()),
+                        ))
+                    }
+                },
+                ("keySet", 0) => Value::View(View::Keys, m.clone()),
+                ("values", 0) => Value::View(View::Values, m.clone()),
+                ("entrySet", 0) => Value::View(View::Entries, m.clone()),
                 _ => return Err(unsupported(recv, name, args.len())),
             }
         }
+        // the views write through to their map
+        (Value::View(view, m), _, _) => match (name, args.len()) {
+            ("size", 0) => Value::Int(m.borrow().len() as i32),
+            ("isEmpty", 0) => Value::Bool(m.borrow().is_empty()),
+            ("clear", 0) => {
+                m.borrow_mut().clear();
+                Value::Null
+            }
+            ("contains", 1) => Value::Bool(view_position(*view, m, &args[0]).is_some()),
+            ("remove", 1) if *view != View::Values => match view_position(*view, m, &args[0]) {
+                Some(i) => {
+                    m.borrow_mut().remove(i);
+                    Value::Bool(true)
+                }
+                None => Value::Bool(false),
+            },
+            // AbstractCollection.add
+            ("add", 1) => {
+                return Err(Cause::null_reason("unsupported_operation_exception")
+                    .with_frames(&["java.base/java.util.AbstractCollection.add(AbstractCollection.java:253)"]))
+            }
+            _ => return Err(unsupported(recv, name, args.len())),
+        },
+        (Value::Entry(m, key), _, _) => match (name, args.len()) {
+            ("getKey", 0) => (**key).clone(),
+            ("getValue", 0) => recv.entry_pair().1,
+            ("setValue", 1) => {
+                let mut map = m.borrow_mut();
+                match map.position(key) {
+                    Some(i) => std::mem::replace(&mut map[i].1, args[0].clone()),
+                    None => Value::Null,
+                }
+            }
+            ("hashCode", 0) => Value::Int(recv.java_hash_code()),
+            _ => return Err(unsupported(recv, name, args.len())),
+        },
         _ => return Err(unsupported(recv, name, args.len())),
     })
+}
+
+/// The position in the map of the entry a view holds `item` as: the
+/// key's, the first entry with that value (AbstractCollection.remove
+/// iterates in the map's order), or an equal entry's
+fn view_position(view: View, m: &std::rc::Rc<std::cell::RefCell<crate::value::JMap>>, item: &Value) -> Option<usize> {
+    let map = m.borrow();
+    match view {
+        View::Keys => map.position(item),
+        View::Values => map.iteration_order().into_iter().find(|&i| map[i].1.java_equals(item)),
+        View::Entries => match item {
+            Value::Entry(..) => {
+                let (k, v) = item.entry_pair();
+                map.position(&k).filter(|&i| map[i].1.java_equals(&v))
+            }
+            _ => None,
+        },
+    }
 }
 
 fn unsupported(recv: &Value, name: &str, arity: usize) -> Cause {
