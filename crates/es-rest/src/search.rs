@@ -4675,7 +4675,9 @@ fn script_value(v: &painless::Value) -> Result<crate::fetch_fields::Fetched, EsE
         P::Float(f) => Fetched::Float(*f),
         P::Double(d) => Fetched::Double(*d),
         // DocumentField's writer: a value XContentBuilder cannot write
-        P::Char(_) | P::Entry(..) | P::Obj(painless::time::Obj::StringBuilder(_)) => Fetched::Str("<unserializable>".into()),
+        P::Char(_) | P::Entry(..) | P::Obj(painless::time::Obj::StringBuilder(_) | painless::time::Obj::ByteBuffer(_)) => {
+            Fetched::Str("<unserializable>".into())
+        }
         P::Str(_) => Fetched::Str(v.to_java_string()),
         P::Obj(o) => match geo_xcontent(o) {
             Some(object) => Fetched::Source(object),
@@ -4706,12 +4708,18 @@ pub(crate) fn java_time_value(o: &painless::time::Obj) -> Result<String, EsExcep
         }
         // IPAddress.toXContent: its string
         Obj::Const(..) | Obj::Ip(_) => Ok(painless::time::to_java_string(o)),
+        // XContentElasticsearchExtension's BytesRef writer: a binary value
+        // (base64 in JSON)
+        Obj::BytesRef(r) => match r.slice() {
+            Some(bytes) => Ok(crate::fetch_fields::base64_encode(&bytes)),
+            None => Err(EsException::not_supported("writing a BytesRef whose fields name no bytes")),
+        },
         // objects, which geo_xcontent writes where they are served
         Obj::GeoPoint(_) | Obj::GeoBox(_) => Err(EsException::not_supported(format!(
             "writing a [{}] here is not supported yet",
             painless::time::class_name(o)
         ))),
-        Obj::StringBuilder(_) | Obj::Exception(_) => Err(EsException::illegal_argument(format!(
+        Obj::StringBuilder(_) | Obj::Exception(_) | Obj::ByteBuffer(_) => Err(EsException::illegal_argument(format!(
             "cannot write xcontent for unknown value of type class {}",
             painless::time::class_name(o)
         ))),

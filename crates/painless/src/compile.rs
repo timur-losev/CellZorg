@@ -1405,6 +1405,11 @@ impl Cx<'_> {
                 }
                 Ok((E::DotDef { at, recv: Box::new(recv), name: name.to_string(), null_safe }, Ty::Prim(Prim::Int)))
             }
+            // a public field (BytesRef's), read as Def.lookupGetter does
+            Ty::Class(c) if types::supertypes(c).iter().any(|s| crate::nio::field_type(s, name).is_some()) => {
+                let ty = types::supertypes(c).iter().find_map(|s| crate::nio::field_type(s, name)).expect("a field");
+                Ok((E::DotDef { at, recv: Box::new(recv), name: name.to_string(), null_safe }, ty))
+            }
             Ty::Class(c) => {
                 // a getter (getX / isX), else the map or list shortcut
                 let cap = capitalize(name);
@@ -1479,6 +1484,11 @@ impl Cx<'_> {
                     Ty::Def => (Target::DotDef(Box::new(recv), name.clone()), Ty::Def),
                     Ty::Class(c) if types::assignable(types::MAP, c, &no_host) || types::assignable(types::LIST, c, &no_host) => {
                         (Target::DotDef(Box::new(recv), name.clone()), Ty::Def)
+                    }
+                    // a public field (BytesRef's), stored as its type
+                    Ty::Class(c) if types::supertypes(c).iter().any(|s| crate::nio::field_type(s, name).is_some()) => {
+                        let ty = types::supertypes(c).iter().find_map(|s| crate::nio::field_type(s, name)).expect("a field");
+                        (Target::DotDef(Box::new(recv), name.clone()), ty)
                     }
                     _ => return Err(CompileError::unsupported(*dat, &format!("a field store on [{}]", rt.canonical()))),
                 }

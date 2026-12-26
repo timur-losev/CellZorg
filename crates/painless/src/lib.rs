@@ -26,6 +26,7 @@ pub mod parser;
 pub mod cancel;
 pub mod geo;
 pub mod net;
+pub mod nio;
 pub mod string_builder;
 pub mod time;
 pub mod types;

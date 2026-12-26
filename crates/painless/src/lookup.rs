@@ -155,6 +155,7 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
                 .or_else(|| crate::string_builder::resolve_class(other))
                 .or_else(|| crate::net::resolve_class(other))
                 .or_else(|| crate::geo::resolve_class(other))
+                .or_else(|| crate::nio::resolve_class(other))
                 .or_else(|| crate::exceptions::resolve_class(other))
         }
     })
@@ -196,7 +197,7 @@ pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
         ("java.lang.Boolean", "valueOf", 1) => sig(&["boolean"], "Boolean"),
         ("java.lang.String", "valueOf", 1) => sig(&["def"], "String"),
         ("java.lang.String", "join", 2) => sig(&["CharSequence", "Iterable"], "String"),
-        _ => return crate::time::static_method(class, name, arity),
+        _ => return crate::time::static_method(class, name, arity).or_else(|| crate::nio::static_method(class, name, arity)),
     })
 }
 
@@ -232,7 +233,7 @@ pub fn static_field(class: &str, name: &str) -> Option<(Ty, Value)> {
         ("java.lang.Float", "MIN_EXPONENT") => (ty("int"), Value::Int(-126)),
         ("java.lang.Float", "SIZE") => (ty("int"), Value::Int(32)),
         ("java.lang.Float", "BYTES") => (ty("int"), Value::Int(4)),
-        _ => return crate::time::static_field(class, name),
+        _ => return crate::time::static_field(class, name).or_else(|| crate::nio::static_field(class, name)),
     })
 }
 
@@ -276,7 +277,7 @@ pub const INTERVAL: &str = "org.elasticsearch.index.query.IntervalFilterScript.I
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX)
+    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER)
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -417,6 +418,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
                 .or_else(|| crate::string_builder::declared(class, name, arity))
                 .or_else(|| crate::net::declared(class, name, arity))
                 .or_else(|| crate::geo::declared(class, name, arity))
+                .or_else(|| crate::nio::declared(class, name, arity))
                 .or_else(|| crate::exceptions::declared(class, name, arity))
         }
     })
@@ -480,6 +482,9 @@ fn string_arg(v: &Value) -> Result<String, Cause> {
 /// Runs a static method (arguments already cast to its parameters)
 pub fn call_static(class: &str, name: &str, args: &[Value]) -> Result<Value, Cause> {
     if let Some(result) = crate::time::call_static(class, name, args) {
+        return result;
+    }
+    if let Some(result) = crate::nio::call_static(class, name, args) {
         return result;
     }
     let d = |i: usize| args[i].as_f64().unwrap_or(0.0);
@@ -647,6 +652,9 @@ fn index_out_of_bounds(index: i64, len: usize) -> Cause {
 fn run_instance(recv: &Value, name: &str, args: &[Value]) -> Result<Value, Cause> {
     let int = |i: usize| args[i].as_i32().unwrap_or(0);
     Ok(match (recv, name, args.len()) {
+        // BytesRef's equals and toString read the slice its fields name,
+        // and fail where they name bytes it lacks
+        (Value::Obj(crate::time::Obj::BytesRef(r)), "equals" | "toString", _) => return crate::nio::bytes_ref_call(r, name, args),
         (_, "equals", 1) => Value::Bool(recv.java_equals(&args[0])),
         (_, "toString", 0) => Value::str(&recv.to_java_string()),
         (Value::Obj(o), _, _) => return crate::time::call(o, name, args),

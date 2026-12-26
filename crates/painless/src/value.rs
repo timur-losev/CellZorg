@@ -615,6 +615,7 @@ impl Value {
             Value::Obj(crate::time::Obj::Exception(e)) => Rc::as_ptr(e) as usize as i32,
             Value::Obj(crate::time::Obj::GeoPoint(p)) => p.java_hash_code(),
             Value::Obj(crate::time::Obj::GeoBox(b)) => b.java_hash_code(),
+            Value::Obj(crate::time::Obj::ByteBuffer(b)) => b.java_hash_code(),
             // Instant.hashCode
             Value::Obj(crate::time::Obj::Instant(seconds, nanos)) => {
                 ((*seconds ^ ((*seconds as u64) >> 32) as i64) as i32).wrapping_add(51i32.wrapping_mul(*nanos as i32))

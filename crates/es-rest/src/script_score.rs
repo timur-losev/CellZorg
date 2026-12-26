@@ -59,6 +59,12 @@
 //   index/mapper/flattened/FlattenedFieldMapper.java (fielddataBuilder of the
 //     root and keyed field types), index/mapper/FieldTypeLookup.java
 //     (getFlattenedFieldType: a key below a flattened field)
+//   index/fielddata/ScriptDocValues.java (BytesRefs),
+//   script/field/BinaryDocValuesField.java (a binary field's values: a
+//     BytesRef each to doc[], a ByteBuffer each to the field API) and
+//   index/mapper/BinaryFieldMapper.java (fielddataBuilder: doc values
+//     required; CustomBinaryDocValuesField: a vint count, then each value
+//     as a vint length and its bytes, sorted)
 //
 // The script_score query: the wrapped query's matches scored by a
 // Painless score script, whose double result (as a float) must be a
@@ -961,7 +967,7 @@ fn search_fielddata_frames(builder: String) -> Vec<String> {
 /// search (doc[field]) when the field has no doc values.
 const DOC_VALUES_REQUIRED: &[&str] = &[
     "long", "integer", "short", "byte", "double", "float", "half_float", "scaled_float", "keyword", "boolean", "date", "date_nanos",
-    "ip", "geo_point", "flattened",
+    "ip", "geo_point", "flattened", "binary",
 ];
 
 /// ScriptScoreQuery's scoring of the wrapped query's matches.
@@ -1137,6 +1143,9 @@ fn def_argument(v: &PValue, param: &Ty) -> Result<PValue, Cause> {
         (Ty::Class(t), _) if t == painless::lookup::DENSE_VECTOR && v.instance_of(painless::lookup::DENSE_VECTOR) => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::lookup::DENSE_VECTOR => Err(class_cast(painless::lookup::DENSE_VECTOR)),
         (Ty::Class(t), PValue::Null) if t == painless::geo::GEO_POINT => Ok(v.clone()),
+        (Ty::Class(t), PValue::Null) if t == painless::nio::BYTE_BUFFER => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::nio::BYTE_BUFFER && v.instance_of(painless::nio::BYTE_BUFFER) => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::nio::BYTE_BUFFER => Err(class_cast(painless::nio::BYTE_BUFFER)),
         (Ty::Class(t), _) if t == painless::geo::GEO_POINT && v.instance_of(painless::geo::GEO_POINT) => Ok(v.clone()),
         (Ty::Class(t), _) if t == painless::geo::GEO_POINT => Err(class_cast(painless::geo::GEO_POINT)),
         (Ty::Class(t), _) if t == "java.lang.String" && (boxed || matches!(v, PValue::List(_) | PValue::Map(_))) => {
@@ -1266,6 +1275,7 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "date_nanos" => ("org.elasticsearch.script.field.DateNanosDocValuesField", None),
         "ip" => ("org.elasticsearch.script.field.IpDocValuesField", None),
         "geo_point" => ("org.elasticsearch.script.field.GeoPointDocValuesField", None),
+        "binary" => ("org.elasticsearch.script.field.BinaryDocValuesField", None),
         "_version" => ("org.elasticsearch.script.field.VersionDocValuesField", Some((Prim::Long, Prim::Long))),
         "_seq_no" => ("org.elasticsearch.script.field.SeqNoDocValuesField", Some((Prim::Long, Prim::Long))),
         _ => return None,
@@ -1340,6 +1350,9 @@ enum Values {
     /// a geo_point field's points (lat, lon), decoded from their sorted
     /// encodings: GeoPoint values (ScriptDocValues.GeoPoints)
     Geo(Vec<Vec<(f64, f64)>>),
+    /// a binary field's values (BinaryDocValuesField): a BytesRef each to
+    /// doc[], a ByteBuffer each to the field API
+    Binary(Vec<Vec<Rc<[u8]>>>),
 }
 
 impl Values {
@@ -1351,6 +1364,7 @@ impl Values {
             Values::Strings(_) | Values::Ips(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Strings",
             Values::Dates(..) => "org.elasticsearch.index.fielddata.ScriptDocValues.Dates",
             Values::Geo(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.GeoPoints",
+            Values::Binary(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.BytesRefs",
         }
     }
 
@@ -1362,6 +1376,7 @@ impl Values {
             Values::Strings(v) => v.get(doc).map_or(0, Vec::len),
             Values::Ips(v) => v.get(doc).map_or(0, Vec::len),
             Values::Geo(v) => v.get(doc).map_or(0, Vec::len),
+            Values::Binary(v) => v.get(doc).map_or(0, Vec::len),
         }
     }
 
@@ -1381,6 +1396,7 @@ impl Values {
             Values::Strings(v) => PValue::Str(v[doc][i].clone()),
             Values::Ips(v) => PValue::str(&es_data::inet::to_addr_string(v[doc][i])),
             Values::Geo(v) => painless::geo::point_value(v[doc][i].0, v[doc][i].1),
+            Values::Binary(v) => painless::nio::bytes_ref_value(&v[doc][i]),
         }
     }
 
@@ -1388,6 +1404,7 @@ impl Values {
     fn field_value(&self, doc: usize, i: usize) -> PValue {
         match self {
             Values::Ips(v) => painless::net::ip_value(v[doc][i]),
+            Values::Binary(v) => painless::nio::buffer_value(v[doc][i].clone()),
             _ => self.value(doc, i),
         }
     }
@@ -1403,6 +1420,7 @@ impl Values {
             Values::Strings(_) | Values::Ips(_) => ("Strings", 483, 484, 478),
             Values::Dates(..) => ("Dates", 144, 145, 139),
             Values::Geo(_) => ("GeoPoints", 314, 315, 285),
+            Values::Binary(_) => ("BytesRefs", 507, 508, 501),
         }
     }
 
@@ -1416,11 +1434,27 @@ impl Values {
             Values::Strings(_) | Values::Ips(_) => 471,
             Values::Dates(..) => 128,
             Values::Geo(_) => 275,
+            Values::Binary(_) => 494,
         }
     }
 }
 
 const SERVER: &str = "org.elasticsearch.server@9.6.0/org.elasticsearch";
+
+/// CustomBinaryDocValuesField's blob: a vint count, then each value as a
+/// vint length and its bytes
+fn binary_values(blob: &[u8]) -> Result<Vec<Rc<[u8]>>, Cause> {
+    let corrupt = |e: core_codec_lucene::CorruptIndex| read_failure(e.to_string());
+    let mut input = core_codec_lucene::input::ByteSliceInput::new(blob);
+    let count = input.read_vint().map_err(corrupt)? as usize;
+    let mut out = Vec::with_capacity(count.min(blob.len()));
+    for _ in 0..count {
+        let length = input.read_vint().map_err(corrupt)? as usize;
+        out.push(Rc::from(input.read_bytes(length).map_err(corrupt)?));
+    }
+    Ok(out)
+}
+
 
 /// One leaf's view for the script: the segment, the fields' columns read
 /// so far, the current document.
@@ -1691,6 +1725,7 @@ fn no_doc_values(field: &str, f: &FieldDoc, via_field: bool) -> Cause {
         }
         "flattened" => format!("{SERVER}.index.mapper.flattened.FlattenedFieldMapper$RootFlattenedFieldType.fielddataBuilder(FlattenedFieldMapper.java:1590)"),
         "scaled_float" => "org.elasticsearch.mapper.extras@9.6.0/org.elasticsearch.index.mapper.extras.ScaledFloatFieldMapper$ScaledFloatFieldType.fielddataBuilder(ScaledFloatFieldMapper.java:512)".to_string(),
+        "binary" => format!("{SERVER}.index.mapper.BinaryFieldMapper$BinaryFieldType.fielddataBuilder(BinaryFieldMapper.java:225)"),
         _ => format!("{SERVER}.index.mapper.NumberFieldMapper$NumberFieldType.fielddataBuilder(NumberFieldMapper.java:2641)"),
     };
     c.frames = std::iter::once(format!("{SERVER}.index.mapper.MappedFieldType.failIfNoDocValues(MappedFieldType.java:526)"))
@@ -1835,7 +1870,7 @@ impl Leaf<'_> {
             let column = match column {
                 // IpFieldType and the flattened field types: no source
                 // fallback for scripts (failIfNoDocValues)
-                usize::MAX if matches!(f.type_name, "ip" | "flattened") => {
+                usize::MAX if matches!(f.type_name, "ip" | "flattened" | "binary") => {
                     return Err(no_doc_values(field, &f, true));
                 }
                 usize::MAX => {
@@ -1942,6 +1977,8 @@ impl Leaf<'_> {
                 None if f.type_name == "ip" => (Ty::class(painless::net::IP_ADDRESS), None),
                 // GeoPointDocValuesField.get(GeoPoint)
                 None if f.type_name == "geo_point" => (Ty::class(painless::geo::GEO_POINT), None),
+                // BinaryDocValuesField.get(ByteBuffer)
+                None if f.type_name == "binary" => (Ty::class(painless::nio::BYTE_BUFFER), None),
                 None => (Ty::class("java.lang.String"), None),
             };
             let default = def_argument(default, &param)?;
@@ -2321,6 +2358,15 @@ impl Leaf<'_> {
                 }
                 None => vec![Vec::new(); self.seg.max_doc as usize],
             }),
+            // CustomBinaryIndexFieldData: each document's blob split into
+            // its values (stored sorted)
+            (_, "binary") => Values::Binary(match self.seg.binary_dv_by_doc(field).map_err(read_failure)? {
+                Some(per_doc) => per_doc
+                    .into_iter()
+                    .map(|blob| blob.map_or(Ok(Vec::new()), |b| binary_values(&b)))
+                    .collect::<Result<_, Cause>>()?,
+                None => vec![Vec::new(); self.seg.max_doc as usize],
+            }),
             // LatLonPointIndexFieldData: the sorted encodings, decoded
             (kind, "geo_point") if !matches!(kind, FieldKind::Runtime(_)) => Values::Geo(longs()?.into_iter().map(|v| v.into_iter().map(decode_geo).collect()).collect()),
             // KeyedFlattenedFieldData and the root's sorted set: the values
@@ -2417,9 +2463,10 @@ impl Leaf<'_> {
         Some(Ok(match (name, args.len()) {
             ("getValue", 0) => {
                 if size == 0 {
-                    // Booleans.getValue checks first; the others through get(0)
+                    // Booleans.getValue and BytesRefs.getValue check first;
+                    // the others through get(0)
                     let frames = match *values {
-                        Values::Booleans(_) => vec![throw_if_empty, frame("getValue", value_line)],
+                        Values::Booleans(_) | Values::Binary(_) => vec![throw_if_empty, frame("getValue", value_line)],
                         _ => vec![throw_if_empty, frame("get", get_line), frame("getValue", value_line)],
                     };
                     return Some(Err(empty(frames)));

@@ -694,6 +694,12 @@ impl Interp<'_> {
                 return result;
             }
         }
+        // a public field (BytesRef's)
+        if let Value::Obj(crate::time::Obj::BytesRef(b)) = r {
+            if let Some(v) = crate::nio::bytes_ref_field(b, name) {
+                return Ok(v);
+            }
+        }
         if r.is_map() {
             return self.invoke(r, "get", &[Value::str(name)]);
         }
@@ -713,6 +719,11 @@ impl Interp<'_> {
         }
         if let Some(result) = self.method(r, &format!("set{}", capitalize(name)), std::slice::from_ref(&v)) {
             return result.map(|_| ());
+        }
+        if let Value::Obj(crate::time::Obj::BytesRef(b)) = r {
+            if let Some(result) = crate::nio::set_bytes_ref_field(b, name, v.clone()) {
+                return result;
+            }
         }
         if r.is_map() {
             return self.invoke(r, "put", &[Value::str(name), v]).map(|_| ());
