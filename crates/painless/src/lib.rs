@@ -187,6 +187,60 @@ mod tests {
         }
     }
 
+    /// A class binding `minus(origin, value)`: its instance keeps the
+    /// origin it was made with
+    #[derive(Default)]
+    struct MinusBinding {
+        bound: std::cell::RefCell<Vec<(usize, f64)>>,
+    }
+
+    impl Bindings for MinusBinding {
+        fn call(&self, _: usize, _: &[Value]) -> Result<Value, Cause> {
+            unreachable!("a class binding")
+        }
+
+        fn host_call(&self, _: u64, _: &str, _: &[Value]) -> Option<Result<Value, Cause>> {
+            None
+        }
+
+        fn constructor_arity(&self, _: usize) -> usize {
+            1
+        }
+
+        fn bound(&self, site: usize) -> bool {
+            self.bound.borrow().iter().any(|(s, _)| *s == site)
+        }
+
+        fn construct(&self, site: usize, _: usize, args: &[Value]) -> Result<(), Cause> {
+            self.bound.borrow_mut().push((site, args[0].as_f64().unwrap()));
+            Ok(())
+        }
+
+        fn call_class(&self, site: usize, _: usize, args: &[Value]) -> Result<Value, Cause> {
+            let origin = self.bound.borrow().iter().find(|(s, _)| *s == site).unwrap().1;
+            Ok(Value::Double(args[0].as_f64().unwrap() - origin))
+        }
+    }
+
+    #[test]
+    fn class_bindings_are_made_once_per_call_site() {
+        let ctx = Context {
+            return_type: Some(Ty::Prim(Prim::Double)),
+            globals: Vec::new(),
+            bindings: vec![("minus".into(), Sig { params: vec![Ty::Prim(Prim::Double); 2], ret: Ty::Prim(Prim::Double) })],
+            classes: Vec::new(),
+        };
+        let eval = |source: &str| {
+            let script = compile(source, &ctx).unwrap_or_else(|e| panic!("{source}: {}", e.reason));
+            script.execute(&[], &MinusBinding::default()).unwrap().as_f64().unwrap()
+        };
+        // the origin of the first call stays; its later arguments are not
+        // evaluated (no division by zero)
+        assert_eq!(eval("double t = 0; for (int i = 0; i < 3; ++i) { t += minus(i == 0 ? 1 : 1 / (i - i), 10) } t"), 27.0);
+        // each call site has its own instance
+        assert_eq!(eval("minus(1, 10) + minus(2, 10)"), 17.0);
+    }
+
     #[test]
     fn arrays_index_iterate_and_bind() {
         let ctx = Context {

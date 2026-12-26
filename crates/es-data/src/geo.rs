@@ -589,6 +589,20 @@ pub fn parse_distance_meters(distance: &str) -> Result<f64, crate::java_fmt::Jav
     parse_distance(distance, DistanceUnit::METERS)
 }
 
+/// The text DistanceUnit.Distance.parseDistance gives Double.parseDouble:
+/// the distance without the first unit name that ends it (in the enum's
+/// order), and whether one did.
+pub fn distance_number(distance: &str) -> (&str, bool) {
+    for (_, names) in DISTANCE_UNITS {
+        for name in *names {
+            if let Some(value) = distance.strip_suffix(name) {
+                return (value, true);
+            }
+        }
+    }
+    (distance, false)
+}
+
 /// DistanceUnit.parse(distance, defaultUnit, METERS): a text without a
 /// unit's name at its end is in the default unit.
 pub fn parse_distance(distance: &str, default_unit: DistanceUnit) -> Result<f64, crate::java_fmt::JavaNumberError> {

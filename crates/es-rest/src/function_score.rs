@@ -803,12 +803,15 @@ impl FunctionScore {
 
     /// The function with each random_score function salted for the shard
     /// (RandomScoreFunctionBuilder.doToFunction: the index name's hash
-    /// shifted left by 10, or'ed with the shard id).
+    /// shifted left by 10, or'ed with the shard id), and each script's
+    /// randomScore (ScoreScript._getIndex, _getShardId).
     fn salted(&self, salt: i32) -> FunctionScore {
         let mut out = self.clone();
         for f in &mut out.functions {
-            if let Function::Random { salt: s, .. } = &mut f.function {
-                *s = salt;
+            match &mut f.function {
+                Function::Random { salt: s, .. } => *s = salt,
+                Function::Script(script) => *script = script.salted(salt),
+                _ => {}
             }
         }
         out
@@ -1009,7 +1012,7 @@ fn salted(q: &Query, salt: i32) -> Query {
                     let filters = all(&fs.filters);
                     ScoreFunctionRef(Arc::new(FunctionScore { filters, ..fs.salted(salt) }))
                 }
-                None => function.clone(),
+                None => crate::script_score::salted_function(function, salt).unwrap_or_else(|| function.clone()),
             };
             Query::FunctionScore { query: Box::new(inner), function }
         }
@@ -1035,13 +1038,16 @@ fn salted(q: &Query, salt: i32) -> Query {
     }
 }
 
-/// Whether a query holds a random_score function (salted per shard).
+/// Whether a query holds a random_score function or a score script
+/// (salted per shard: a script's randomScore reads the shard).
 pub(crate) fn has_random_score(q: &Query) -> bool {
     match q {
         Query::FunctionScore { query, function } => {
             has_random_score(query)
+                || crate::script_score::salted_function(function, 0).is_some()
                 || function.0.as_any().downcast_ref::<FunctionScore>().is_some_and(|fs| {
-                    fs.functions.iter().any(|f| matches!(f.function, Function::Random { .. })) || fs.filters.iter().any(has_random_score)
+                    fs.functions.iter().any(|f| matches!(f.function, Function::Random { .. } | Function::Script(_)))
+                        || fs.filters.iter().any(has_random_score)
                 })
         }
         Query::Bool { must, should, must_not, filter, .. } => {

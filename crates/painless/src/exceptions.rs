@@ -51,7 +51,7 @@ const CLASSES: &[(&str, &str)] = &[
 
 /// The class of an error's kind (ElasticsearchException.getExceptionName
 /// of the class), for the kinds a script's own operations throw
-fn class_of_kind(kind: &str) -> Option<&'static str> {
+pub fn class_of_kind(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "arithmetic_exception" => "java.lang.ArithmeticException",
         "array_index_out_of_bounds_exception" => "java.lang.ArrayIndexOutOfBoundsException",

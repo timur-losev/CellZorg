@@ -9,6 +9,16 @@
 // parsing of numeric text: Double.parseDouble / Float.parseFloat, the exact
 // decimals of BigDecimal(String), and BytesRef's rendering in messages.
 
+/// A float as Elasticsearch's JSON writes it: Float.toString, a value
+/// that is not finite in quotes (Jackson's QUOTE_NON_NUMERIC_NUMBERS)
+pub fn json_float(f: f32) -> String {
+    if f.is_finite() {
+        java_float(f)
+    } else {
+        format!("\"{}\"", java_float(f))
+    }
+}
+
 /// Render an f32 exactly like Java's Float.toString (JDK 19+ shortest
 /// representation): plain decimal for decimal exponents -3..=6 (always at
 /// least one fractional digit), otherwise d.dddE[-]n.
@@ -274,6 +284,58 @@ fn java_parse<T: std::str::FromStr>(s: &str) -> Result<T, JavaNumberError> {
         .ok_or_else(|| JavaNumberError::Format(format!("For input string: \"{t}\"")))
 }
 
+/// The stack frames of the NumberFormatException Double.parseDouble
+/// throws for `s`, innermost first, as the JDK that Elasticsearch 9.6.0
+/// bundles reports them. Observed: a text empty once trimmed fails in
+/// readJavaFormatString itself; a symbolic text (after a sign, starting
+/// with I or N) in scanSymbolic, at the line of its first letter; a second
+/// point in checkMultiplePoints; a text without digits, an exponent
+/// without digits, a hexadecimal text and characters after the number
+/// each in check, called from their own line.
+pub fn parse_double_frames(s: &str) -> Vec<String> {
+    const FD: &str = "java.base/jdk.internal.math.FloatingDecimal";
+    let read = |line: u32| format!("{FD}.readJavaFormatString(FloatingDecimal.java:{line})");
+    let check = || format!("{FD}.check(FloatingDecimal.java:1751)");
+    let t = java_trim(s);
+    let body = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let mut frames = if t.is_empty() {
+        vec![read(1319)]
+    } else if body.starts_with('I') || body.starts_with('N') {
+        let line = if body.starts_with('I') { 1335 } else { 1339 };
+        vec![check(), format!("{FD}.scanSymbolic(FloatingDecimal.java:1724)"), read(line)]
+    } else if body.starts_with("0x") || body.starts_with("0X") {
+        vec![check(), read(1407)]
+    } else {
+        let digits_end = body.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(body.len());
+        let mantissa = &body[..digits_end];
+        let rest = &body[digits_end..];
+        let line = if mantissa.matches('.').count() > 1 {
+            0
+        } else if !mantissa.chars().any(|c| c.is_ascii_digit()) {
+            1374
+        } else {
+            match rest.strip_prefix(['e', 'E']) {
+                Some(exp) => {
+                    let exp = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+                    if exp.starts_with(|c: char| c.is_ascii_digit()) {
+                        1415
+                    } else {
+                        1396
+                    }
+                }
+                None => 1415,
+            }
+        };
+        match line {
+            0 => vec![format!("{FD}.checkMultiplePoints(FloatingDecimal.java:1735)"), read(1369)],
+            line => vec![check(), read(line)],
+        }
+    };
+    frames.push(format!("{FD}.parseDouble(FloatingDecimal.java:61)"));
+    frames.push("java.base/java.lang.Double.parseDouble(Double.java:993)".to_string());
+    frames
+}
+
 /// Double.parseDouble: the trimmed text as a decimal literal (optional
 /// sign, digits with an optional point and exponent, an optional f/F/d/D
 /// suffix), NaN or Infinity, correctly rounded.
@@ -418,6 +480,38 @@ impl JavaDecimal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_double_failures_have_the_frames_observed() {
+        let lines = |s: &str| {
+            parse_double_frames(s)
+                .iter()
+                .filter(|f| f.contains("FloatingDecimal.") && !f.contains(".parseDouble("))
+                .map(|f| f.rsplit(':').next().unwrap().trim_end_matches(')').parse::<u32>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        for (s, expected) in [
+            ("", vec![1319]),
+            (" ", vec![1319]),
+            ("abc", vec![1751, 1374]),
+            ("-.", vec![1751, 1374]),
+            ("e5", vec![1751, 1374]),
+            ("--1", vec![1751, 1374]),
+            ("1e", vec![1751, 1396]),
+            ("1.e", vec![1751, 1396]),
+            ("1ee5", vec![1751, 1396]),
+            ("1.5e3z", vec![1751, 1415]),
+            ("1x2", vec![1751, 1415]),
+            (" 1 2", vec![1751, 1415]),
+            ("0x10", vec![1751, 1407]),
+            ("Infinityx", vec![1751, 1724, 1335]),
+            ("N", vec![1751, 1724, 1339]),
+            ("1.2.3", vec![1735, 1369]),
+        ] {
+            assert_eq!(lines(s), expected, "{s:?}");
+        }
+        assert!(parse_double_frames("x").last().unwrap().ends_with("Double.parseDouble(Double.java:993)"));
+    }
 
     #[test]
     fn java_float_formats() {

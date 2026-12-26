@@ -4,7 +4,8 @@
 // Method: direct-port
 // Sources, under modules/lang-painless/src/main/java/org/elasticsearch/painless/:
 //   phase/DefaultIRTreeToASMBytesPhase.java (what each IR node does, and
-//     which nodes write a debug line: writeDebugInfo)
+//     which nodes write a debug line: writeDebugInfo; visitInvokeCallMember:
+//     a class binding's instance made once per call site)
 //   Def.java (dynamic getters, setters, brace loads and stores, method
 //     dispatch and iteration of def receivers; their errors)
 //   DefMath.java (the operators on def operands; through value.rs)
@@ -43,6 +44,32 @@ pub trait Bindings {
     /// the class, which a JVM stack shows as one more frame; a host that
     /// answers None there is asked for `get`.
     fn host_call(&self, handle: u64, name: &str, args: &[Value]) -> Option<Result<Value, Cause>>;
+
+    /// A class binding (a static_import bound_to a class): how many of
+    /// the binding's leading arguments are its constructor's (beyond the
+    /// script instance a constructor may take first); 0 for a static
+    /// function, which `call` runs.
+    fn constructor_arity(&self, _index: usize) -> usize {
+        0
+    }
+
+    /// Whether the script instance holds the instance of the class
+    /// binding called at `site` (the call's offset): each call site has
+    /// its own field, null until the call first runs.
+    fn bound(&self, _site: usize) -> bool {
+        false
+    }
+
+    /// A class binding's constructor at `site`, given its arguments: the
+    /// instance the script instance keeps for the site.
+    fn construct(&self, _site: usize, _index: usize, _args: &[Value]) -> Result<(), Cause> {
+        Err(Cause::new("unsupported_operation_exception", "class bindings are not supported yet"))
+    }
+
+    /// A class binding's method on the instance kept for `site`
+    fn call_class(&self, _site: usize, _index: usize, _args: &[Value]) -> Result<Value, Cause> {
+        Err(Cause::new("unsupported_operation_exception", "class bindings are not supported yet"))
+    }
 }
 
 /// CompilerSettings.maxLoopCounter's default
@@ -479,8 +506,21 @@ impl<'p> Interp<'p> {
             }
             E::Binding { at, index, args } => {
                 self.at = Some(*at);
-                let args = self.eval_all(args, locals)?;
-                self.bindings.call(*index, &args)
+                let arity = self.bindings.constructor_arity(*index);
+                if arity == 0 {
+                    let args = self.eval_all(args, locals)?;
+                    return self.bindings.call(*index, &args);
+                }
+                // a class binding: the instance is made (its arguments
+                // evaluated) only while the call site's field is null,
+                // before the method's arguments are; each argument
+                // writes its own location over the call's
+                if !self.bindings.bound(*at) {
+                    let constructor = self.eval_all(&args[..arity], locals)?;
+                    self.bindings.construct(*at, *index, &constructor)?;
+                }
+                let rest = self.eval_all(&args[arity..], locals)?;
+                self.bindings.call_class(*at, *index, &rest)
             }
             E::Function { at, index, args } => {
                 self.at = Some(*at);

@@ -14,7 +14,8 @@
 //   script/ScriptedMetricAggContexts.java (MapScript: its params with the
 //     lookup vars put in, state, _score, doc)
 //   script/FieldScript.java (the field context: params and doc)
-//   script/ScoreScriptUtils.java (saturation, sigmoid, decayNumeric*)
+//   script/ScoreScriptUtils.java (saturation, sigmoid, the random scores
+//     and the decay functions, class bindings made once per call site)
 //   script/VectorScoreScriptUtils.java (l1norm, l2norm, cosineSimilarity,
 //     dotProduct, hamming over float and byte vectors)
 //   script/field/vectors/{DenseVector,KnnDenseVector,ByteKnnDenseVector}.java
@@ -70,10 +71,10 @@
 // Served: inline Painless scripts; doc values of numeric, boolean and
 // keyword fields (and the size of a date field's), through doc and the
 // field API; the vector functions over float, bfloat16 and byte vectors;
-// saturation, sigmoid and the numeric decay functions; _termStats. Refused (not
-// ignored): stored scripts, other languages, date values, bit vectors,
-// randomScore, the geo and date decay functions, params._source and
-// params._fields.
+// saturation, sigmoid, randomScore and the numeric, geo and date decay
+// functions; _termStats. Refused (not ignored): stored scripts, other
+// languages, bit vectors, randomScore outside a search's query (a
+// rescorer's), params._source and params._fields.
 //
 // JVM artifacts not carried over: a script instance per leaf over doc
 // values advanced document by document; here each leaf reads a field's
@@ -506,6 +507,7 @@ pub(crate) fn compile_for(
         runtime_field: String::new(),
         map: (!map.runtime.is_empty()).then(|| Arc::new(map.clone())),
         chain: Vec::new(),
+        salt: None,
     })
 }
 
@@ -528,6 +530,9 @@ pub(crate) struct ScoreScript {
     /// SearchLookup.fieldChain: the runtime fields whose reading led to
     /// this script (none for a search's own script)
     chain: Vec<String>,
+    /// the shard's salt of randomScore (the index name's hash shifted
+    /// left by 10, or'ed with the shard id), once a search sets it
+    salt: Option<i32>,
 }
 
 impl std::fmt::Debug for ScoreScript {
@@ -547,6 +552,12 @@ impl ScoreScript {
     /// (AbstractFieldScript.fieldName).
     pub(crate) fn set_runtime_field(&mut self, name: &str) {
         self.runtime_field = name.to_string();
+    }
+
+    /// The script salted for the shard that runs it
+    /// (ScoreScript._getIndex and _getShardId, which randomScore reads)
+    pub(crate) fn salted(&self, salt: i32) -> ScoreScript {
+        ScoreScript { salt: Some(salt), ..self.clone() }
     }
 
     /// The chain of runtime fields this script is read for
@@ -659,6 +670,8 @@ impl ScoreScript {
             runtime_field: self.runtime_field.clone(),
             map: self.map.as_ref(),
             chain: &self.chain,
+            salt: self.salt,
+            bound: RefCell::new(Vec::new()),
         };
         let doc = PValue::Host(Rc::new(Handle { handle: DOC_HANDLE, class: DOC_CLASS }));
         // the request's params as XContentParser.map read them (a HashMap)
@@ -963,6 +976,13 @@ impl std::fmt::Debug for ScriptScore {
     }
 }
 
+/// A script_score query's function salted for the shard that runs it
+/// (None for another function)
+pub(crate) fn salted_function(function: &ScoreFunctionRef, salt: i32) -> Option<ScoreFunctionRef> {
+    let s = function.0.as_any().downcast_ref::<ScriptScore>()?;
+    Some(ScoreFunctionRef(Arc::new(ScriptScore { script: s.script.salted(salt), min_score: s.min_score })))
+}
+
 impl EngineFunction for ScriptScore {
     fn queries(&self) -> Vec<Query> {
         Vec::new()
@@ -1165,7 +1185,7 @@ pub(crate) fn cause_exception(c: &Cause) -> EsException {
         return script_exception((**script).clone());
     }
     let mut out = EsException::new(&c.kind, c.reason.clone().unwrap_or_default(), 400);
-    out.is_elasticsearch = !es_index::errors::is_java_exception(&c.kind);
+    out.is_elasticsearch = c.elasticsearch || !es_index::errors::is_java_exception(&c.kind);
     out.null_reason = c.reason.is_none();
     if let Some(inner) = &c.caused_by {
         out.caused_by = Some(Box::new(cause_exception(inner)));
@@ -1434,6 +1454,29 @@ struct Leaf<'a> {
     map: Option<&'a Arc<crate::dsl::FieldMap>>,
     /// SearchLookup.fieldChain
     chain: &'a [String],
+    /// the script's randomScore salt (ScoreScript.salt)
+    salt: Option<i32>,
+    /// the class bindings' instances, by their call sites: the script
+    /// instance's `$class_binding$` fields
+    bound: RefCell<Vec<(usize, Rc<Bound>)>>,
+}
+
+/// The instance of a class binding of the score context
+/// (ScoreScriptUtils, VectorScoreScriptUtils), as its constructor made it
+enum Bound {
+    /// RandomScoreField: the field whose first value is hashed, and the
+    /// salted seed
+    RandomField { field: PValue, seed: i32 },
+    /// RandomScoreDoc: the salted seed
+    RandomDoc { seed: i32 },
+    /// DecayGeo*: the origin, the offset in meters and the scaling
+    Geo { lat: f64, lon: f64, offset: f64, scaling: f64 },
+    /// DecayNumeric*
+    Numeric { origin: f64, offset: f64, scaling: f64 },
+    /// DecayDate*: the origin and offset in milliseconds, the scaling
+    Date { origin: i64, offset: i64, scaling: f64 },
+    /// the vector functions: the query vector and the field, as given
+    Vector(PValue, PValue),
 }
 
 /// SearchLookup.MAX_FIELD_CHAIN_DEPTH
@@ -2450,6 +2493,418 @@ const LIST_METHODS: &[&str] = &[
     "subList", "sum", "toArray",
 ];
 
+/// A Java exception of a ScoreScriptUtils method, thrown at `line` of
+/// the class's `method`
+fn utils_failure(mut cause: Cause, class: &str, method: &str, line: u32) -> Cause {
+    cause.frames.push(format!("{SERVER}.script.ScoreScriptUtils${class}.{method}(ScoreScriptUtils.java:{line})"));
+    cause
+}
+
+const BASE: &str = "org.elasticsearch.base@9.6.0/org.elasticsearch";
+
+/// The lines of a Decay class's constructor statements: the origin's,
+/// the scale's and the offset's
+fn constructor_lines(class: &str) -> [u32; 3] {
+    match class {
+        "DecayGeoLinear" => [98, 99, 102],
+        "DecayGeoExp" => [120, 121, 124],
+        "DecayGeoGauss" => [142, 143, 146],
+        "DecayDateLinear" => [227, 228, 230],
+        "DecayDateExp" => [250, 251, 253],
+        _ => [272, 273, 275],
+    }
+}
+
+/// A failure of a Decay class's constructor in its statement `at` (0:
+/// the origin's, 1: the scale's, 2: the offset's), below `frames`
+fn constructor_failure(mut cause: Cause, frames: Vec<String>, class: &str, at: usize) -> Cause {
+    cause.frames = frames;
+    cause.frames.push(format!("{SERVER}.script.ScoreScriptUtils${class}.<init>(ScoreScriptUtils.java:{})", constructor_lines(class)[at]));
+    cause
+}
+
+/// The frames of GeoUtils.parseGeoPoint(Object, false) failing on the
+/// origin (`null`: none was given), by the failure's message
+fn geo_origin_frames(reason: &str, null: bool) -> Vec<String> {
+    let geo = |s: &str| format!("{SERVER}.common.geo.{s}");
+    let mut frames: Vec<String> = if null {
+        vec![geo("GenericPointParser.parsePoint(GenericPointParser.java:214)")]
+    } else {
+        let inner: &[&str] = if reason == "latitude must be a number" {
+            &["GeoPoint.resetFromCoordinates(GeoPoint.java:94)", "GeoPoint.resetFromString(GeoPoint.java:79)"]
+        } else if reason == "longitude must be a number" {
+            &["GeoPoint.resetFromCoordinates(GeoPoint.java:99)", "GeoPoint.resetFromString(GeoPoint.java:79)"]
+        } else if reason.contains("expected 2 or 3 coordinates") {
+            &["GeoPoint.resetFromCoordinates(GeoPoint.java:87)", "GeoPoint.resetFromString(GeoPoint.java:79)"]
+        } else if reason.contains("found Z value") {
+            &[
+                "GeoPoint.assertZValue(GeoPoint.java:256)",
+                "GeoPoint.resetFromCoordinates(GeoPoint.java:102)",
+                "GeoPoint.resetFromString(GeoPoint.java:79)",
+            ]
+        } else if reason == "Invalid WKT format" {
+            &["GeoPoint.resetFromWKT(GeoPoint.java:112)", "GeoPoint.resetFromString(GeoPoint.java:77)"]
+        } else if reason.contains("supports only POINT") {
+            &["GeoPoint.resetFromWKT(GeoPoint.java:115)", "GeoPoint.resetFromString(GeoPoint.java:77)"]
+        } else {
+            &[
+                "GeoPoint.resetFromGeoHash(GeoPoint.java:148)",
+                "GeoPoint.parseGeoHash(GeoPoint.java:125)",
+                "GeoPoint.resetFromString(GeoPoint.java:81)",
+            ]
+        };
+        let mut frames: Vec<String> = inner.iter().map(|s| geo(s)).collect();
+        frames.push(geo("GeoUtils.lambda$parseGeoPoint$0(GeoUtils.java:417)"));
+        frames.push(geo("GenericPointParser.parsePoint(GenericPointParser.java:212)"));
+        frames
+    };
+    for line in [414, 394, 372] {
+        frames.push(geo(&format!("GeoUtils.parseGeoPoint(GeoUtils.java:{line})")));
+    }
+    frames
+}
+
+/// The frames of DistanceUnit.DEFAULT.parse(text, DEFAULT) failing
+/// (None: the text is null)
+fn distance_frames(text: Option<&str>) -> Vec<String> {
+    let unit = |s: &str| format!("{SERVER}.common.unit.{s}");
+    let mut frames = match text {
+        None => vec![unit("DistanceUnit$Distance.parseDistance(DistanceUnit.java:243)")],
+        Some(t) => {
+            let (number, with_unit) = es_data::geo::distance_number(t);
+            let mut frames = es_data::java_fmt::parse_double_frames(number);
+            let line = if with_unit { 244 } else { 248 };
+            frames.push(unit(&format!("DistanceUnit$Distance.parseDistance(DistanceUnit.java:{line})")));
+            frames
+        }
+    };
+    frames.push(unit("DistanceUnit.parse(DistanceUnit.java:134)"));
+    frames.push(unit("DistanceUnit.parse(DistanceUnit.java:146)"));
+    frames
+}
+
+/// The frames of TimeValue.parseTimeValue failing on `text` with `reason`
+fn time_value_frames(text: &str, reason: &str) -> Vec<String> {
+    if reason.ends_with("unit is missing or unrecognized") {
+        return vec![format!("{BASE}.core.TimeValue.parseTimeValue(TimeValue.java:404)")];
+    }
+    let normalized = text.to_lowercase();
+    let normalized = normalized.trim();
+    // the line of parseTimeValue's call of parse, by the unit's branch
+    let call = if normalized.ends_with("nanos") {
+        384
+    } else if normalized.ends_with("micros") {
+        386
+    } else if normalized.ends_with("ms") {
+        388
+    } else if normalized.ends_with('s') {
+        390
+    } else if text.ends_with('m') {
+        393
+    } else if normalized.ends_with('h') {
+        395
+    } else {
+        397
+    };
+    let line = if reason.ends_with("negative durations are not supported") {
+        416
+    } else if reason.ends_with("fractional time values are not supported") {
+        429
+    } else {
+        431
+    };
+    vec![
+        format!("{BASE}.core.TimeValue.parse(TimeValue.java:{line})"),
+        format!("{BASE}.core.TimeValue.parseTimeValue(TimeValue.java:{call})"),
+    ]
+}
+
+/// The frames of JavaDateMathParser.parse failing on the origin `text`
+/// with `reason`
+fn date_math_frames(text: &str, reason: &str) -> Vec<String> {
+    let parser = |s: &str| format!("{SERVER}.common.time.JavaDateMathParser.{s}");
+    let math = text.find("||").map(|i| &text[i + 2..]);
+    let (inner, call) = if reason == "cannot parse empty datetime" {
+        (Some(parser("parseDateTime(JavaDateMathParser.java:215)")), if math.is_some() { 68 } else { 66 })
+    } else if reason.starts_with("failed to parse date field") {
+        (Some(parser("parseDateTime(JavaDateMathParser.java:243)")), if math.is_some() { 68 } else { 66 })
+    } else {
+        let line = if reason.starts_with("operator not supported") {
+            95
+        } else if reason.starts_with("truncated date math") {
+            match math.unwrap_or("").ends_with(|c: char| c.is_ascii_digit()) {
+                true => 112,
+                false => 100,
+            }
+        } else if reason.starts_with("invalid number") {
+            118
+        } else if reason.starts_with("rounding") {
+            123
+        } else {
+            203
+        };
+        (Some(parser(&format!("parseMath(JavaDateMathParser.java:{line})"))), 72)
+    };
+    let mut frames: Vec<String> = inner.into_iter().collect();
+    frames.push(parser(&format!("parse(JavaDateMathParser.java:{call})")));
+    frames
+}
+
+/// An exception and its causes, outermost first, as (type, reason)
+fn cause_chain(chain: &[(&str, String)]) -> Cause {
+    let mut out: Option<Cause> = None;
+    for (kind, reason) in chain.iter().rev() {
+        let mut c = Cause::new(kind, reason.clone());
+        c.caused_by = out.map(Box::new);
+        out = Some(c);
+    }
+    out.unwrap_or_else(|| Cause::new("exception", ""))
+}
+
+fn es_cause(e: &EsException) -> Cause {
+    let mut c = Cause::new(&e.error_type, e.reason.clone());
+    c.caused_by = e.caused_by.as_deref().map(|e| Box::new(es_cause(e)));
+    c
+}
+
+fn doc_cause(e: &es_data::document::DocError) -> Cause {
+    let mut c = Cause::new(&e.error_type, e.reason.clone());
+    c.caused_by = e.caused_by.as_deref().map(|e| Box::new(doc_cause(e)));
+    c
+}
+
+/// ScoreScriptUtils.RandomScore*.randomScore: the lower 24 bits of the
+/// hash of the text, as a float from 0 to 1
+fn random_score(text: &str, seed: i32) -> f64 {
+    let hash = core_codec_lucene::string_helper::murmurhash3_x86_32(text.as_bytes(), seed);
+    ((hash & 0x00FF_FFFF) as f32 / (1 << 24) as f32) as f64
+}
+
+/// The decay curve of a decay function's name
+fn decay_curve(name: &str) -> &'static str {
+    if name.ends_with("Linear") {
+        "Linear"
+    } else if name.ends_with("Exp") {
+        "Exp"
+    } else {
+        "Gauss"
+    }
+}
+
+/// The scaling of a decay curve (the constructors of the Decay*
+/// classes): `scale` and `decay` as given
+fn decay_scaling(curve: &str, scale: f64, decay: f64) -> f64 {
+    match curve {
+        "Linear" => scale / (1.0 - decay),
+        "Exp" => decay.ln() / scale,
+        _ => 0.5 * java_pow(scale, 2.0) / decay.ln(),
+    }
+}
+
+/// The decay of a distance past the offset (the Decay* methods)
+fn decay_of(curve: &str, scaling: f64, distance: f64) -> f64 {
+    match curve {
+        "Linear" => java_max(0.0, (scaling - distance) / scaling),
+        "Exp" => (scaling * distance).exp(),
+        _ => (0.5 * java_pow(distance, 2.0) / scaling).exp(),
+    }
+}
+
+impl Leaf<'_> {
+    /// The constructor of a score context class binding, given its
+    /// arguments (ScoreScriptUtils, VectorScoreScriptUtils)
+    fn construct_binding(&self, name: &str, args: &[PValue]) -> Result<Bound, Cause> {
+        let text = |i: usize| match &args[i] {
+            PValue::Str(s) => Some(s.to_string()),
+            _ => None,
+        };
+        let d = |i: usize| args[i].as_f64().unwrap_or(0.0);
+        let curve = decay_curve(name);
+        let class = |kind: &str| format!("Decay{kind}{curve}");
+        Ok(match name {
+            "randomScore" => {
+                // ScoreScript._getIndex and _getShardId
+                let Some(salt) = self.salt else {
+                    return Err(not_supported("randomScore outside a search's query"));
+                };
+                let seed = core_codec_lucene::bit_mixer::mix32(salt ^ args[0].as_i32().unwrap_or(0));
+                match args.get(1) {
+                    // RandomScoreField: scoreScript.getDoc().get(fieldName)
+                    Some(field) => {
+                        self.doc_call("get", std::slice::from_ref(field)).unwrap_or_else(|| Ok(PValue::Null)).map_err(|mut e| {
+                            e.frames.push(format!("{SERVER}.script.ScoreScriptUtils$RandomScoreField.<init>(ScoreScriptUtils.java:53)"));
+                            e
+                        })?;
+                        Bound::RandomField { field: field.clone(), seed }
+                    }
+                    None => Bound::RandomDoc { seed },
+                }
+            }
+            "decayNumericLinear" | "decayNumericExp" | "decayNumericGauss" => {
+                Bound::Numeric { origin: d(0), offset: d(2), scaling: decay_scaling(curve, d(1), d(3)) }
+            }
+            "decayGeoLinear" | "decayGeoExp" | "decayGeoGauss" => {
+                let class = class("Geo");
+                // GeoUtils.parseGeoPoint(Object, false) over the text
+                let origin = match text(0) {
+                    Some(t) => Value::String(t),
+                    None => Value::Null,
+                };
+                let bytes = serde_json::to_vec(&origin).unwrap_or_default();
+                let node = es_data::json::parse(&bytes).map_err(|e| not_supported(format!("the origin {e:?}")))?;
+                let origin = es_data::geo::parse_point(&node, false).map_err(|e| {
+                    let frames = geo_origin_frames(&e.reason, text(0).is_none());
+                    constructor_failure(doc_cause(&e), frames, &class, 0)
+                })?;
+                // DistanceUnit.DEFAULT.parse(text, DistanceUnit.DEFAULT)
+                let distance = |i: usize| -> Result<f64, Cause> {
+                    let Some(t) = text(i) else {
+                        let npe = painless::value::npe("String.endsWith(String)", "distance");
+                        return Err(constructor_failure(npe, distance_frames(None), &class, i));
+                    };
+                    es_data::geo::parse_distance(&t, es_data::geo::DistanceUnit::METERS).map_err(|e| match e {
+                        es_data::java_fmt::JavaNumberError::Format(m) => {
+                            constructor_failure(Cause::new("number_format_exception", m), distance_frames(Some(&t)), &class, i)
+                        }
+                        es_data::java_fmt::JavaNumberError::Unsupported(m) => not_supported(m),
+                    })
+                };
+                let scale = distance(1)?;
+                let offset = distance(2)?;
+                Bound::Geo { lat: origin.lat, lon: origin.lon, offset, scaling: decay_scaling(curve, scale, d(3)) }
+            }
+            "decayDateLinear" | "decayDateExp" | "decayDateGauss" => {
+                let class = class("Date");
+                // dateParser.parse(origin, null, false, UTC): the default
+                // date format, no current time
+                let parser = |s: &str| format!("{SERVER}.common.time.JavaDateMathParser.{s}");
+                let Some(origin) = text(0) else {
+                    let npe = painless::value::npe("String.startsWith(String)", "text");
+                    return Err(constructor_failure(npe, vec![parser("parse(JavaDateMathParser.java:55)")], &class, 0));
+                };
+                if origin.starts_with("now") {
+                    let mut c = Cause::new("parse_exception", "could not read the current timestamp");
+                    c.caused_by = Some(Box::new(painless::value::npe("java.util.function.LongSupplier.getAsLong()", "now")));
+                    return Err(constructor_failure(c, vec![parser("parse(JavaDateMathParser.java:60)")], &class, 0));
+                }
+                let text_of_origin = origin.clone();
+                let origin = es_data::date::default_formatter()
+                    .parse_date_math_now_in(
+                        &origin,
+                        es_data::date::Now::Unsupported,
+                        false,
+                        es_data::date::Resolution::Milliseconds,
+                        es_data::java_time::TimeZone::UTC,
+                    )
+                    .map_err(|e| match e {
+                        es_data::date::DateMathError::Parse(reason, cause) => {
+                            let frames = date_math_frames(&text_of_origin, &reason);
+                            let mut c = Cause::new("parse_exception", reason);
+                            c.caused_by = cause.map(|e| Box::new(cause_chain(&e.chain())));
+                            constructor_failure(c, frames, &class, 0)
+                        }
+                        es_data::date::DateMathError::Convert(e) => cause_chain(&e.chain()),
+                        es_data::date::DateMathError::Unsupported(m) => not_supported(m),
+                    })?;
+                // TimeValue.parseTimeValue(text, 24h, "<class>.<name>")
+                let time = |i: usize, setting: &str| -> Result<i64, Cause> {
+                    match text(i) {
+                        None => Ok(24 * 3_600_000),
+                        Some(t) => es_index::rollover::TimeValue::parse(&t, &format!("{class}.{setting}")).map(|v| v.millis()).map_err(|e| {
+                            let at = if setting == "scale" { 1 } else { 2 };
+                            constructor_failure(es_cause(&e), time_value_frames(&t, &e.reason), &class, at)
+                        }),
+                    }
+                };
+                let scale = time(1, "scale")?;
+                let offset = time(2, "offset")?;
+                Bound::Date { origin, offset, scaling: decay_scaling(curve, scale as f64, d(3)) }
+            }
+            "l1norm" | "l2norm" | "cosineSimilarity" | "dotProduct" | "hamming" => Bound::Vector(args[0].clone(), args[1].clone()),
+            other => return Err(not_supported(format!("the score script function [{other}]"))),
+        })
+    }
+
+    /// A score context class binding's method on its instance
+    fn call_binding(&self, name: &str, bound: &Bound, args: &[PValue]) -> Result<PValue, Cause> {
+        let curve = decay_curve(name);
+        Ok(PValue::Double(match bound {
+            Bound::RandomDoc { seed } => {
+                // ScoreScript._getDocBaseId
+                let doc = self.seg.doc_base.wrapping_add(self.doc.get());
+                random_score(&doc.to_string(), *seed)
+            }
+            Bound::RandomField { field, seed } => {
+                // docValues.get(0) at the document, its String.valueOf;
+                // what fails is converted (ExceptionsHelper.convertToElastic)
+                let value = self
+                    .doc_call("get", std::slice::from_ref(field))
+                    .unwrap_or_else(|| Ok(PValue::Null))
+                    .and_then(|values| match values {
+                        PValue::Host(h) => painless::Bindings::host_call(self, h.handle(), "get", &[PValue::Int(0)]).unwrap_or(Ok(PValue::Null)),
+                        other => Ok(other),
+                    })
+                    .map_err(|e| match painless::exceptions::class_of_kind(&e.kind) {
+                        Some(class) => {
+                            let reason = match &e.reason {
+                                Some(r) => format!("{class}: {r}"),
+                                None => class.to_string(),
+                            };
+                            let mut c = Cause::new("exception", reason).with_cause(e);
+                            c.elasticsearch = true;
+                            c.frames = vec![
+                                format!("{SERVER}.ExceptionsHelper.convertToElastic(ExceptionsHelper.java:60)"),
+                                format!("{SERVER}.script.ScoreScriptUtils$RandomScoreField.randomScore(ScoreScriptUtils.java:66)"),
+                            ];
+                            c
+                        }
+                        None => e,
+                    })?;
+                random_score(&value.to_java_string(), *seed)
+            }
+            Bound::Numeric { origin, offset, scaling } => {
+                let value = args[0].as_f64().unwrap_or(0.0);
+                decay_of(curve, *scaling, java_max(0.0, (value - origin).abs() - offset))
+            }
+            Bound::Geo { lat, lon, offset, scaling } => {
+                let point = match &args[0] {
+                    PValue::Obj(painless::time::Obj::GeoPoint(p)) => **p,
+                    _ => {
+                        let line = match curve {
+                            "Linear" => 107,
+                            "Exp" => 129,
+                            _ => 151,
+                        };
+                        let npe = painless::value::npe("org.elasticsearch.common.geo.GeoPoint.lat()", "docValue");
+                        return Err(utils_failure(npe, &format!("DecayGeo{curve}"), name, line));
+                    }
+                };
+                // GeoDistance.ARC.calculate in meters
+                let distance = core_codec_lucene::sloppy_math::haversin_meters(*lat, *lon, point.lat, point.lon);
+                decay_of(curve, *scaling, java_max(0.0, distance - offset))
+            }
+            Bound::Date { origin, offset, scaling } => {
+                let value = match &args[0] {
+                    PValue::Obj(painless::time::Obj::Zoned(z)) => z.seconds.wrapping_mul(1000).wrapping_add((z.nanos / 1_000_000) as i64),
+                    _ => {
+                        let line = match curve {
+                            "Linear" => 236,
+                            "Exp" => 259,
+                            _ => 281,
+                        };
+                        let npe = painless::value::npe("java.time.ZonedDateTime.toInstant()", "docValueDate");
+                        return Err(utils_failure(npe, &format!("DecayDate{curve}"), name, line));
+                    }
+                };
+                let diff = if value >= *origin { value.wrapping_sub(*origin) } else { origin.wrapping_sub(value) };
+                let distance = diff.wrapping_sub(*offset).max(0);
+                decay_of(curve, *scaling, distance as f64)
+            }
+            Bound::Vector(query, field) => return self.vector_function(name, query, field),
+        }))
+    }
+}
+
 impl painless::Bindings for Leaf<'_> {
     fn call(&self, index: usize, args: &[PValue]) -> Result<PValue, Cause> {
         let d = |i: usize| args[i].as_f64().unwrap_or(0.0);
@@ -2461,23 +2916,6 @@ impl painless::Bindings for Leaf<'_> {
                 let (value, k, a) = (d(0), d(1), d(2));
                 Ok(PValue::Double(java_pow(value, a) / (java_pow(k, a) + java_pow(value, a))))
             }
-            // DecayNumeric*: (origin, scale, offset, decay) then the value
-            "decayNumericLinear" | "decayNumericExp" | "decayNumericGauss" => {
-                let (origin, scale, offset, decay, value) = (d(0), d(1), d(2), d(3), d(4));
-                let distance = java_max(0.0, (value - origin).abs() - offset);
-                Ok(PValue::Double(match name {
-                    "decayNumericLinear" => {
-                        let scaling = scale / (1.0 - decay);
-                        java_max(0.0, (scaling - distance) / scaling)
-                    }
-                    "decayNumericExp" => ((decay.ln() / scale) * distance).exp(),
-                    _ => {
-                        let scaling = 0.5 * java_pow(scale, 2.0) / decay.ln();
-                        (0.5 * java_pow(distance, 2.0) / scaling).exp()
-                    }
-                }))
-            }
-            "l1norm" | "l2norm" | "cosineSimilarity" | "dotProduct" | "hamming" => self.vector_function(name, &args[0], &args[1]),
             "emit" => self.emit(args),
             // DateFieldScript.Parse
             "parse" => Err(not_supported("parse in date runtime field scripts")),
@@ -2488,6 +2926,40 @@ impl painless::Bindings for Leaf<'_> {
             },
             other => Err(not_supported(format!("the score script function [{other}]"))),
         }
+    }
+
+    /// The score context's class bindings: every function but
+    /// saturation and sigmoid; randomScore and the vector functions take
+    /// all their arguments in their constructors, the decay functions all
+    /// but the document's value
+    fn constructor_arity(&self, index: usize) -> usize {
+        if self.context != ScriptContext::Score {
+            return 0;
+        }
+        let params = score_context().bindings[index].1.params.len();
+        match binding_name(self.context, index) {
+            "randomScore" | "l1norm" | "l2norm" | "cosineSimilarity" | "dotProduct" | "hamming" => params,
+            name if name.starts_with("decay") => params - 1,
+            _ => 0,
+        }
+    }
+
+    fn bound(&self, site: usize) -> bool {
+        self.bound.borrow().iter().any(|(s, _)| *s == site)
+    }
+
+    fn construct(&self, site: usize, index: usize, args: &[PValue]) -> Result<(), Cause> {
+        let bound = self.construct_binding(binding_name(self.context, index), args)?;
+        self.bound.borrow_mut().push((site, Rc::new(bound)));
+        Ok(())
+    }
+
+    fn call_class(&self, site: usize, index: usize, args: &[PValue]) -> Result<PValue, Cause> {
+        let bound = self.bound.borrow().iter().find(|(s, _)| *s == site).map(|(_, b)| b.clone());
+        let Some(bound) = bound else {
+            return Err(Cause::new("illegal_state_exception", "a class binding called before its construction"));
+        };
+        self.call_binding(binding_name(self.context, index), &bound, args)
     }
 
     fn host_call(&self, handle: u64, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
@@ -3057,6 +3529,21 @@ fn byte_float_function(name: &str, v: &[i8], q: &[f32]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decay_curves_meet_the_decay_at_the_scale() {
+        for curve in ["Linear", "Exp", "Gauss"] {
+            let scaling = decay_scaling(curve, 200.0, 0.5);
+            assert!((decay_of(curve, scaling, 200.0) - 0.5).abs() < 1e-12, "{curve}");
+            assert_eq!(decay_of(curve, scaling, 0.0), 1.0, "{curve}");
+        }
+        assert_eq!(decay_of("Linear", decay_scaling("Linear", 1.0, 0.5), 5.0), 0.0);
+        assert_eq!(decay_curve("decayDateGauss"), "Gauss");
+        let r = random_score("42", 7);
+        assert!((0.0..1.0).contains(&r));
+        assert_eq!(r, random_score("42", 7));
+        assert_ne!(r, random_score("43", 7));
+    }
 
     #[test]
     fn params_read_as_xcontent_maps_them() {

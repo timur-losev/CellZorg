@@ -32,7 +32,6 @@ use crate::dsl::DslError;
 use crate::fetch_doc_fields::StoredFieldsContext;
 use crate::fetch_fields::FieldAndFormat;
 use crate::highlight::HighlightRequest;
-use crate::json::java_float;
 use crate::search::ScriptFieldSpec;
 use crate::sort::{ShardSort, SortSpec, SortValue, SortedHit};
 use crate::source_filter::FetchSourceContext;
@@ -395,7 +394,7 @@ pub(super) fn reduce(spec: &AggSpec, th: &TopHitsSpec, aggs: &[&ShardAgg]) -> Re
     } else {
         format!(r#"{{"value":{total},"relation":"eq"}}"#)
     };
-    let max_json = if max_score.is_nan() { "null".to_string() } else { java_float(max_score) };
+    let max_json = if max_score.is_nan() { "null".to_string() } else { es_data::java_fmt::json_float(max_score) };
     let json = format!(r#"{{"hits":{{"total":{total_json},"max_score":{max_json},"hits":[{}]}}}}"#, hits_json.join(","));
     let props = Props { count: picked.len(), first };
     Ok(Reduced::leaf(&spec.name, NAME, "InternalTopHits", json, Prop::TopHits(Arc::new(props))))

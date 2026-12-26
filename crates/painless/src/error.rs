@@ -34,21 +34,25 @@ pub struct Cause {
     /// (a runtime field's script, read through doc or field), which is
     /// this cause whole
     pub script: Option<Box<ScriptException>>,
+    /// an ElasticsearchException whose name a Java exception's shares
+    /// (ExceptionsHelper.convertToElastic's `exception`), which a root
+    /// cause can be
+    pub elasticsearch: bool,
 }
 
 impl Cause {
     pub fn new(kind: &str, reason: impl Into<String>) -> Self {
-        Cause { kind: kind.to_string(), reason: Some(reason.into()), caused_by: None, frames: Vec::new(), script: None }
+        Cause { kind: kind.to_string(), reason: Some(reason.into()), caused_by: None, frames: Vec::new(), script: None, elasticsearch: false }
     }
 
     /// an exception thrown without a message
     pub fn null_reason(kind: &str) -> Self {
-        Cause { kind: kind.to_string(), reason: None, caused_by: None, frames: Vec::new(), script: None }
+        Cause { kind: kind.to_string(), reason: None, caused_by: None, frames: Vec::new(), script: None, elasticsearch: false }
     }
 
     /// Another script's failure, as the cause of this one's
     pub fn of_script(e: ScriptException) -> Self {
-        Cause { kind: "script_exception".to_string(), reason: Some(e.reason.to_string()), caused_by: None, frames: Vec::new(), script: Some(Box::new(e)) }
+        Cause { kind: "script_exception".to_string(), reason: Some(e.reason.to_string()), caused_by: None, frames: Vec::new(), script: Some(Box::new(e)), elasticsearch: false }
     }
 
     pub fn with_frames(mut self, frames: &[&str]) -> Self {

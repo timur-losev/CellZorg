@@ -207,6 +207,9 @@ pub struct SegmentHandle {
     pub index_sort: Vec<crate::index_sort::SortField>,
     pub del_gen: i64,
     pub fields: Vec<FieldInfo>,
+    /// LeafReaderContext.docBase: the segment's first document in the
+    /// reader that holds it (0 until a reader places it)
+    pub doc_base: i32,
     field_cache: BTreeMap<String, Option<FieldSearchData>>,
     doc_file_cache: BTreeMap<String, Vec<u8>>, // per postings suffix
     /// the postings of fields whose terms are derived, by field: the
@@ -268,6 +271,7 @@ impl SegmentHandle {
             index_sort: si.index_sort,
             del_gen,
             fields,
+            doc_base: 0,
             field_cache: BTreeMap::new(),
             doc_file_cache: BTreeMap::new(),
             derived_postings: BTreeMap::new(),
@@ -296,6 +300,7 @@ impl SegmentHandle {
             index_sort: self.index_sort.clone(),
             del_gen: self.del_gen,
             fields: self.fields.clone(),
+            doc_base: self.doc_base,
             field_cache: BTreeMap::new(),
             doc_file_cache: BTreeMap::new(),
             derived_postings: BTreeMap::new(),
@@ -1284,7 +1289,7 @@ impl IndexReader {
     ) -> Result<IndexReader, BoxErr> {
         let mut leaves = Vec::new();
         let mut doc_base = 0i32;
-        for seg in segments {
+        for mut seg in segments {
             let mut live = seg.hard_live_docs()?;
             if let Some(field) = soft_deletes_field {
                 if let Some(deleted) = seg.numeric_dv_docs(field)? {
@@ -1302,6 +1307,7 @@ impl IndexReader {
                 continue; // SoftDeletesDirectoryReaderWrapper drops numDocs()==0 leaves
             }
             let max_doc = seg.max_doc;
+            seg.doc_base = doc_base;
             leaves.push(Leaf { seg, doc_base, live });
             doc_base += max_doc;
         }
@@ -1321,6 +1327,7 @@ impl IndexReader {
         let mut doc_base = 0i32;
         for (_, mut leaf) in keyed {
             leaf.doc_base = doc_base;
+            leaf.seg.doc_base = doc_base;
             doc_base += leaf.seg.max_doc;
             self.leaves.push(leaf);
         }

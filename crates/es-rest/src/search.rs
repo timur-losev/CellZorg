@@ -3655,7 +3655,7 @@ impl Node {
             200,
             format!(
                 r#"{{{scroll_json}"took":{took},"timed_out":{timed_out},{terminated_early}{num_reduce_phases}{shards_json},"hits":{{{total_json}"max_score":{},"hits":[{}]}}{}{}{profile_json}}}"#,
-                max_score.map(java_float).unwrap_or_else(|| "null".into()),
+                max_score.map(es_data::java_fmt::json_float).unwrap_or_else(|| "null".into()),
                 hit_json.join(","),
                 aggs_json.map(|a| format!(r#","aggregations":{a}"#)).unwrap_or_default(),
                 reduced_suggest.map(|r| format!(",{}", crate::suggest::render(&r, &option_hits, typed_keys))).unwrap_or_default()
@@ -4917,7 +4917,7 @@ fn fetch_hit(
         Some((ords, terms)) => ords[local].iter().map(|&o| String::from_utf8_lossy(&terms[o as usize]).into_owned()).collect(),
         None => Vec::new(),
     };
-    let score = score.map(java_float).unwrap_or_else(|| "null".into());
+    let score = score.map(es_data::java_fmt::json_float).unwrap_or_else(|| "null".into());
     // stored_fields `_none_`: the id loader reads no _id (unless script
     // fields enforce the metadata: ScriptFieldsPhase's StoredFieldsSpec),
     // and no phase fetches the metadata fields
@@ -5160,7 +5160,7 @@ fn render_inner_hits(
         out.push_str(&format!(
             r#"{}:{{"hits":{{{total}"max_score":{},"hits":["#,
             string(&plan.name),
-            top.max_score.map(java_float).unwrap_or_else(|| "null".into())
+            top.max_score.map(es_data::java_fmt::json_float).unwrap_or_else(|| "null".into())
         ));
         for (h, &(doc, score)) in top.docs.iter().enumerate() {
             if h > 0 {
@@ -5217,7 +5217,7 @@ fn fetch_nested_hit(
     // a nested doc has its own _version doc values; its sequence number
     // stays unassigned (rendered when the response parameters ask)
     one.push_str(&version_and_seq_no(&plan.fetch, fetch, doc, cx.seq_no_render));
-    one.push_str(&format!(r#","_score":{}"#, java_float(score)));
+    one.push_str(&format!(r#","_score":{}"#, es_data::java_fmt::json_float(score)));
     // the wrapped nested source the sub-phases read (Source.empty when the
     // root has none or the path holds no object)
     let wrapped = match parent.root {
