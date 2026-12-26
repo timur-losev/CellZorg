@@ -371,6 +371,7 @@ pub(crate) fn compile_for(
                 doc_values: f.doc_values,
                 source: f.script_source.clone(),
                 synthetic: f.script_synthetic.clone(),
+                flattened: f.flattened.map(|layout| Flattened { layout, root: path.clone(), key: None }),
                 source_stored: map.source_stored,
             };
             (path.clone(), doc)
@@ -388,6 +389,7 @@ pub(crate) fn compile_for(
             doc_values: name == "_version" || !map.seq_no_disabled,
             source: None,
             synthetic: None,
+            flattened: None,
             source_stored: map.source_stored,
         });
     }
@@ -709,6 +711,17 @@ struct FieldDoc {
     synthetic: Option<crate::fetch_fields::SyntheticRead>,
     /// the index stores its _source (not synthetic, not disabled)
     source_stored: bool,
+    /// a flattened field, or a key below one
+    flattened: Option<Flattened>,
+}
+
+/// A flattened field's root (RootFlattenedFieldType) or one of its keys
+/// (KeyedFlattenedFieldType)
+#[derive(Clone, Debug, PartialEq)]
+struct Flattened {
+    layout: es_data::mapping::FlattenedLayout,
+    root: String,
+    key: Option<String>,
 }
 
 /// The key of a field API column read from the source (or what keeps
@@ -740,7 +753,7 @@ fn search_fielddata_frames(builder: String) -> Vec<String> {
 /// search (doc[field]) when the field has no doc values.
 const DOC_VALUES_REQUIRED: &[&str] = &[
     "long", "integer", "short", "byte", "double", "float", "half_float", "scaled_float", "keyword", "boolean", "date", "date_nanos",
-    "ip", "geo_point",
+    "ip", "geo_point", "flattened",
 ];
 
 /// ScriptScoreQuery's scoring of the wrapped query's matches.
@@ -1004,6 +1017,7 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "boolean" => ("org.elasticsearch.script.field.BooleanDocValuesField", Some((Prim::Boolean, Prim::Boolean))),
         "keyword" => ("org.elasticsearch.script.field.KeywordDocValuesField", None),
         "text" | "match_only_text" => ("org.elasticsearch.script.field.TextDocValuesField", None),
+        "flattened" => ("org.elasticsearch.script.field.FlattenedDocValuesField", None),
         "date" => ("org.elasticsearch.script.field.DateMillisDocValuesField", None),
         "date_nanos" => ("org.elasticsearch.script.field.DateNanosDocValuesField", None),
         "ip" => ("org.elasticsearch.script.field.IpDocValuesField", None),
@@ -1292,6 +1306,9 @@ fn fork_frames(line: u32, ty: es_data::mapping::runtime::RuntimeType, via_field:
 /// type reads none from the source for the operation, by doc[] (SEARCH)
 /// or by the field API (SCRIPT)
 fn no_doc_values(field: &str, f: &FieldDoc, via_field: bool) -> Cause {
+    // KeyedFlattenedFieldType.name(): the root's keyed field
+    let keyed = f.flattened.as_ref().filter(|fl| fl.key.is_some()).map(|fl| format!("{}._keyed", fl.root));
+    let field = keyed.as_deref().unwrap_or(field);
     let mut c = illegal(format!(
         "Can't load fielddata on [{field}] because fielddata is unsupported on fields of type [{}]. Use doc values instead.",
         f.type_name
@@ -1302,6 +1319,10 @@ fn no_doc_values(field: &str, f: &FieldDoc, via_field: bool) -> Cause {
         "date" | "date_nanos" => format!("{SERVER}.index.mapper.DateFieldMapper$DateFieldType.fielddataBuilder(DateFieldMapper.java:1129)"),
         "ip" => format!("{SERVER}.index.mapper.IpFieldMapper$IpFieldType.fielddataBuilder(IpFieldMapper.java:731)"),
         "geo_point" => format!("{SERVER}.index.mapper.GeoPointFieldMapper$GeoPointFieldType.fielddataBuilder(GeoPointFieldMapper.java:686)"),
+        "flattened" if f.flattened.as_ref().is_some_and(|fl| fl.key.is_some()) => {
+            format!("{SERVER}.index.mapper.flattened.FlattenedFieldMapper$KeyedFlattenedFieldType.fielddataBuilder(FlattenedFieldMapper.java:977)")
+        }
+        "flattened" => format!("{SERVER}.index.mapper.flattened.FlattenedFieldMapper$RootFlattenedFieldType.fielddataBuilder(FlattenedFieldMapper.java:1590)"),
         "scaled_float" => "org.elasticsearch.mapper.extras@9.6.0/org.elasticsearch.index.mapper.extras.ScaledFloatFieldMapper$ScaledFloatFieldType.fielddataBuilder(ScaledFloatFieldMapper.java:512)".to_string(),
         _ => format!("{SERVER}.index.mapper.NumberFieldMapper$NumberFieldType.fielddataBuilder(NumberFieldMapper.java:2641)"),
     };
@@ -1319,12 +1340,35 @@ const MAX_EMITTED_CHARS: i64 = 1024 * 1024;
 
 impl Leaf<'_> {
     /// LeafDocLookup.get: the field's doc values, read once per leaf
+    /// MappingLookup.getFieldType: the mapped field, else a key below a
+    /// flattened field (FieldTypeLookup.getFlattenedFieldType: the
+    /// longest flattened field the name continues)
+    fn field_doc(&self, field: &str) -> Option<std::borrow::Cow<'_, FieldDoc>> {
+        if let Some(f) = self.fields.get(field) {
+            return Some(std::borrow::Cow::Borrowed(f));
+        }
+        let (root, f) = self
+            .fields
+            .iter()
+            .filter(|(path, f)| {
+                f.flattened.as_ref().is_some_and(|fl| fl.key.is_none())
+                    && field.len() > path.len() + 1
+                    && field.starts_with(path.as_str())
+                    && field.as_bytes()[path.len()] == b'.'
+            })
+            .max_by_key(|(path, _)| path.len())?;
+        let key = field[root.len() + 1..].to_string();
+        let mut keyed = f.clone();
+        keyed.flattened = keyed.flattened.map(|fl| Flattened { key: Some(key), ..fl });
+        Some(std::borrow::Cow::Owned(keyed))
+    }
+
     fn doc_values(&self, field: &str, via_field: bool) -> Result<PValue, Cause> {
         // MappedFieldType.failIfNoDocValues (FielddataOperation.SEARCH)
-        if let Some(f) = self.fields.get(field).filter(|f| !f.doc_values && DOC_VALUES_REQUIRED.contains(&f.type_name)) {
-            return Err(no_doc_values(field, f, false));
+        if let Some(f) = self.field_doc(field).filter(|f| !f.doc_values && DOC_VALUES_REQUIRED.contains(&f.type_name)) {
+            return Err(no_doc_values(field, &f, false));
         }
-        if let Some(f) = self.fields.get(field).filter(|f| !f.doc_values && f.type_name == "_seq_no") {
+        if let Some(f) = self.field_doc(field).filter(|f| !f.doc_values && f.type_name == "_seq_no") {
             return Err(not_supported(format!("reading [{}] without doc values in scripts", f.type_name)));
         }
         if let Some(i) = self.columns.borrow().iter().position(|(f, _)| f == field) {
@@ -1338,12 +1382,12 @@ impl Leaf<'_> {
             &format!("{SERVER}.search.lookup.LeafDocLookup.get(LeafDocLookup.java:31)"),
         ]
         .map(|s| s.to_string());
-        let Some(f) = self.fields.get(field) else {
+        let Some(f) = self.field_doc(field) else {
             let mut c = illegal(format!("No field found for [{field}] in mapping"));
             c.frames = lookup_frames.to_vec();
             return Err(c);
         };
-        let (values, failures) = self.read(field, f, via_field)?;
+        let (values, failures) = self.read(field, &f, via_field)?;
         let class = values.class();
         let column = {
             let mut columns = self.columns.borrow_mut();
@@ -1385,7 +1429,7 @@ impl Leaf<'_> {
     /// DocValuesDocReader.field: the field API's view of a field, over the
     /// same column as doc[field]; an EmptyField for a field not mapped
     fn script_field(&self, field: &str) -> Result<PValue, Cause> {
-        let Some(f) = self.fields.get(field) else {
+        let Some(f) = self.field_doc(field) else {
             let mut empties = self.empties.borrow_mut();
             empties.push(field.to_string());
             return Ok(PValue::Host(Rc::new(Handle { handle: EMPTY_FLAG | (empties.len() as u64 - 1), class: EMPTY_CLASS })));
@@ -1412,14 +1456,15 @@ impl Leaf<'_> {
                 None => usize::MAX,
             };
             let column = match column {
-                // IpFieldType: no source fallback for scripts
-                usize::MAX if f.type_name == "ip" => {
-                    return Err(no_doc_values(field, f, true));
+                // IpFieldType and the flattened field types: no source
+                // fallback for scripts (failIfNoDocValues)
+                usize::MAX if matches!(f.type_name, "ip" | "flattened") => {
+                    return Err(no_doc_values(field, &f, true));
                 }
                 usize::MAX => {
                     let values = match &f.synthetic {
                         Some(read) => self.synthetic_values(read)?,
-                        None => self.source_values(field, f)?,
+                        None => self.source_values(field, &f)?,
                     };
                     let mut columns = self.columns.borrow_mut();
                     columns.push((key, Rc::new(values)));
@@ -1451,7 +1496,7 @@ impl Leaf<'_> {
         let column = (handle & !FIELD_FLAG) as usize;
         let (key, values) = self.columns.borrow()[column].clone();
         let field = key.strip_suffix(SCRIPT_COLUMN).unwrap_or(&key).to_string();
-        let f = &self.fields[&field];
+        let f = self.field_doc(&field).expect("a field the script read");
         let (_, prims) = field_class(f.type_name).expect("a field API class");
         let doc = self.doc.get() as usize;
         let size = values.size(doc);
@@ -1901,6 +1946,18 @@ impl Leaf<'_> {
             }),
             // LatLonPointIndexFieldData: the sorted encodings, decoded
             (kind, "geo_point") if !matches!(kind, FieldKind::Runtime(_)) => Values::Geo(longs()?.into_iter().map(|v| v.into_iter().map(decode_geo).collect()).collect()),
+            // KeyedFlattenedFieldData and the root's sorted set: the values
+            // of a key (the root: of every key), each document's in order
+            (_, "flattened") if f.flattened.is_some() => {
+                let fl = f.flattened.as_ref().expect("checked");
+                Values::Strings(match crate::flattened_query::ordinals(self.seg, &fl.root, fl.layout, fl.key.as_deref()).map_err(read_failure)? {
+                    Some((ords, terms)) => {
+                        let terms: Vec<Arc<str>> = terms.iter().map(|t| Arc::from(String::from_utf8_lossy(t).as_ref())).collect();
+                        ords.into_iter().map(|o| o.into_iter().map(|ord| terms[ord as usize].clone()).collect()).collect()
+                    }
+                    None => vec![Vec::new(); self.seg.max_doc as usize],
+                })
+            }
             (FieldKind::Keyword, "keyword") => Values::Strings(match self.seg.ordinal_dv_by_doc(field).map_err(read_failure)? {
                 Some((ords, terms)) => {
                     let terms: Vec<Arc<str>> = terms.iter().map(|t| Arc::from(String::from_utf8_lossy(t).as_ref())).collect();
@@ -2043,7 +2100,7 @@ impl Leaf<'_> {
                     format!("class {} cannot be cast to class java.lang.String", other.class_name()),
                 )),
             },
-            ("containsKey", 1) => Ok(PValue::Bool(matches!(&args[0], PValue::Str(s) if self.fields.contains_key(s.as_ref())))),
+            ("containsKey", 1) => Ok(PValue::Bool(matches!(&args[0], PValue::Str(s) if self.field_doc(s.as_ref()).is_some()))),
             (n, 0) if n.starts_with("get") || n.starts_with("is") => return None,
             (n, arity) => Err(not_supported(format!("the method [{DOC_CLASS}, {n}/{arity}] in scripts"))),
         })
