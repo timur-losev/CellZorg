@@ -455,6 +455,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | YAML responses (`format=yaml`, `Accept: application/yaml`), written as the reference's YAML generator writes them (b769c61) | 2521 (97.1%): +2 (cat.aliases/20_headers and get/50_with_headers, their responses read as YAML), no regressions |
 | 2026-12-26 | The auto_date_histogram aggregation (79e0740) | 2521 (97.1%): no change, no regressions; the work shows in the aggregations module suite, 556/641 (+3: its tests but the one that profiles) |
 | 2026-12-26 | The variable_width_histogram aggregation (41c261a) | 2521 (97.1%): no change, no regressions; the work shows in the aggregations module suite, 560/641 (+4: all its tests) |
+| 2026-12-26 | The random_sampler aggregation, and aggregations and sorts on _ignored (0cc3f6a) | 2521 (97.1%): no change, no regressions; the work shows in the aggregations module suite, 571/641 (+11: all random_sampler tests and all ignored_metadata_field tests) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
