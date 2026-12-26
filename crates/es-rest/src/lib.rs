@@ -98,6 +98,8 @@ pub mod ingest;
 pub mod ingest_simulate;
 pub(crate) mod ingest_doc;
 pub(crate) mod ingest_mutate;
+pub(crate) mod ingest_date;
+pub(crate) mod ingest_network;
 pub(crate) mod ingest_parse;
 pub(crate) mod ingest_pipeline;
 pub(crate) mod ingest_processors;

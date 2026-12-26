@@ -759,6 +759,9 @@ fn run_pipelines_with(
                     if let Err(e) = item.update.as_mut().expect("an update").set_ingested(request.source) {
                         outcome = ItemOutcome::Failed(e, None);
                     }
+                    // the upsert request's pipelines have run (its
+                    // pipeline is the no-op one from here on)
+                    item.pipeline = Some(ingest::NOOP_PIPELINE_NAME.to_string());
                 }
                 // an update's failure is not redirected to a failure store
                 ItemOutcome::Failed(_, store) => *store = None,
@@ -1210,11 +1213,14 @@ pub(crate) fn read_processor(processor_type: &str, value: &JNode) -> Result<Proc
 
 /// The processor types this node runs (the processor factories it has),
 /// sorted.
-pub(crate) const PROCESSOR_TYPES: [&str; 27] = [
+pub(crate) const PROCESSOR_TYPES: [&str; 31] = [
     "append",
     "bytes",
+    "community_id",
     "convert",
     "csv",
+    "date",
+    "date_index_name",
     "dissect",
     "dot_expander",
     "drop",
@@ -1226,6 +1232,7 @@ pub(crate) const PROCESSOR_TYPES: [&str; 27] = [
     "kv",
     "lowercase",
     "pipeline",
+    "recover_failure_document",
     "remove",
     "rename",
     "reroute",
@@ -1289,6 +1296,10 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
         "kv" => crate::ingest_parse::create_kv,
         "foreach" => crate::ingest_parse::create_foreach,
         "uri_parts" => crate::ingest_parse::create_uri_parts,
+        "date" => crate::ingest_date::create_date,
+        "community_id" => crate::ingest_network::create_community_id,
+        "recover_failure_document" => crate::ingest_parse::create_recover_failure_document,
+        "date_index_name" => crate::ingest_date::create_date_index_name,
         _ if ES_PROCESSOR_TYPES.contains(&processor_type) => {
             return Err(EsException::not_supported(format!("ingest processors are not supported yet: [{processor_type}]")))
         }

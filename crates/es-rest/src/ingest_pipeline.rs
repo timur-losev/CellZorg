@@ -99,6 +99,10 @@ pub(crate) enum Kind {
     Parse(crate::ingest_parse::Parse),
     /// ForEachProcessor: a processor run over each element of a field
     ForEach(Box<crate::ingest_parse::ForEach>),
+    /// the date processors of ingest_date.rs
+    Date(Box<crate::ingest_date::DateKind>),
+    /// the network processors of ingest_network.rs
+    Network(Box<crate::ingest_network::CommunityIdProcessor>),
 }
 
 impl Processor {
@@ -122,6 +126,8 @@ impl Processor {
             Kind::OnFailure(_) => "on_failure",
             Kind::Parse(p) => p.processor_type(),
             Kind::ForEach(_) => "foreach",
+            Kind::Date(p) => p.processor_type(),
+            Kind::Network(p) => p.processor_type(),
         }
     }
 }
@@ -401,6 +407,8 @@ pub(crate) fn execute_leaf(processor: &Processor, doc: &mut IngestDoc) -> Result
         Kind::Reroute(p) => p.execute(doc).map(|()| true),
         Kind::Common(p) => p.execute(doc),
         Kind::Parse(p) => p.execute(doc).map(|()| true),
+        Kind::Date(p) => p.execute(doc).map(|()| true),
+        Kind::Network(p) => p.execute(doc).map(|()| true),
         Kind::OnFailure(_) | Kind::Pipeline(..) | Kind::ForEach(_) => unreachable!("a leaf processor"),
     }
 }
@@ -413,7 +421,9 @@ pub(crate) fn execute_detached(processor: &Processor, doc: &mut IngestDoc, cx: &
 
 fn execute_processor(processor: &Processor, doc: &mut IngestDoc, pipeline: Option<&Pipeline>, cx: &ExecContext) -> Result<bool, EsException> {
     match &processor.kind {
-        Kind::Set(_) | Kind::Fail(_) | Kind::Reroute(_) | Kind::Common(_) | Kind::Parse(_) => execute_leaf(processor, doc),
+        Kind::Set(_) | Kind::Fail(_) | Kind::Reroute(_) | Kind::Common(_) | Kind::Parse(_) | Kind::Date(_) | Kind::Network(_) => {
+            execute_leaf(processor, doc)
+        }
         Kind::OnFailure(inner) => execute_compound(inner, doc, pipeline, cx),
         // a foreach's processor, its condition (a ConditionalProcessor
         // around it) checked on each element

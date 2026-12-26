@@ -1526,21 +1526,7 @@ impl DateFormatter {
             return Err(DateMathError::Parse("cannot parse empty datetime".into(), None));
         }
         let parsed = if round_up { self.round_up_parse(text) } else { self.parse(text) };
-        let zoned = parsed.and_then(|a| match zone {
-            TimeZone::Fixed(offset) => date_formatters::from(&a, Locale::Root, &Zone::offset(offset)),
-            TimeZone::Region(_) => {
-                let own = a.zone().map_err(|m| DateParseError::DateTime(m, None))?.is_some() || a.instant().is_some();
-                let utc = date_formatters::from(&a, Locale::Root, &Zone::offset(0))?;
-                if own {
-                    return Ok(utc);
-                }
-                let (local, offset) = zone.resolve_local(utc.epoch_second(), Some(0));
-                let (day, second) = (local.div_euclid(86_400), local.rem_euclid(86_400));
-                let time = Time { hour: (second / 3600) as u32, minute: (second / 60 % 60) as u32, second: (second % 60) as u32, ..utc.time };
-                let id = zone.region_id().map(str::to_string);
-                Ok(Zoned { date: Date::of_epoch_day(day), time, zone: Zone { id, offset } })
-            }
-        });
+        let zoned = parsed.and_then(|a| zoned_in(&a, Locale::Root, zone));
         match zoned {
             Ok(z) => Ok((z.epoch_second(), z.time.nano as i64)),
             Err(DateParseError::Unsupported(m)) => Err(DateMathError::Unsupported(m)),
@@ -1852,6 +1838,33 @@ pub fn mapped_formatter(format: &str, locale: Locale) -> Result<&'static DateFor
     }
     let built: &'static DateFormatter = Box::leak(Box::new(DateFormatter::for_pattern_locale(format, locale)?));
     Ok(*cache.lock().expect("the formatter cache").entry(key).or_insert(built))
+}
+
+/// DateFormatters.from(accessor, locale, zone): the date-time a parse
+/// read, in its own zone, else in `zone` (a local date-time in a region
+/// resolved by its rules).
+fn zoned_in(a: &Accessor, locale: Locale, zone: TimeZone) -> Result<Zoned, DateParseError> {
+    match zone {
+        TimeZone::Fixed(offset) => date_formatters::from(a, locale, &Zone::offset(offset)),
+        TimeZone::Region(_) => {
+            let own = a.zone().map_err(|m| DateParseError::DateTime(m, None))?.is_some() || a.instant().is_some();
+            let utc = date_formatters::from(a, locale, &Zone::offset(0))?;
+            if own {
+                return Ok(utc);
+            }
+            let (local, offset) = zone.resolve_local(utc.epoch_second(), Some(0));
+            let (day, second) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+            let time = Time { hour: (second / 3600) as u32, minute: (second / 60 % 60) as u32, second: (second % 60) as u32, ..utc.time };
+            let id = zone.region_id().map(str::to_string);
+            Ok(Zoned { date: Date::of_epoch_day(day), time, zone: Zone { id, offset } })
+        }
+    }
+}
+
+/// DateFormatters.from(accessor, locale, zone) then withZoneSameInstant:
+/// the instant of what a parse read (epoch second, nano-of-second).
+pub fn instant_in(a: &Accessor, locale: Locale, zone: TimeZone) -> Result<(i64, i64), DateParseError> {
+    zoned_in(a, locale, zone).map(|z| (z.epoch_second(), z.time.nano as i64))
 }
 
 /// LocaleUtils.parse for the locales this port has the texts and week

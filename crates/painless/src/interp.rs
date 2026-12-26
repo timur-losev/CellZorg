@@ -510,6 +510,15 @@ impl<'p> Interp<'p> {
             E::NewObj { at, class, args } => {
                 self.at = Some(*at);
                 let args = self.eval_all(args, locals)?;
+                // a copy of a host map: the entries it iterates, which
+                // the host gives as `[entries]`
+                if let [Value::Host(h)] = args.as_slice() {
+                    if h.is_map() {
+                        if let Some(entries) = self.bindings.host_call(h.handle(), "[entries]", &[]) {
+                            return lookup::construct(class, &[entries?]);
+                        }
+                    }
+                }
                 lookup::construct(class, &args)
             }
             E::Static { at, class, name, args } => {

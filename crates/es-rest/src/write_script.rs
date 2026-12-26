@@ -453,12 +453,8 @@ impl HostObject for Handle {
 
 /// The Map methods of a java.util.Map (and Painless's augmentations of
 /// it) the ctx map does not serve
-const UNSERVED_MAP_METHODS: [&str; 22] = [
-    "keySet",
-    "entrySet",
-    "values",
+const UNSERVED_MAP_METHODS: [&str; 18] = [
     "forEach",
-    "putAll",
     "putIfAbsent",
     "compute",
     "computeIfAbsent",
@@ -655,9 +651,55 @@ impl CtxMap {
             ("size", 0) => Ok(PValue::Int(self.source_size() + self.metadata.borrow().map.len() as i32)),
             ("isEmpty", 0) => Ok(PValue::Bool(self.source_size() + self.metadata.borrow().map.len() as i32 == 0)),
             ("clear", 0) => self.clear().map(|_| PValue::Null),
+            // the views over a copy of the entries (DIVERGENCES D-0110)
+            ("keySet", 0) => Ok(self.view(painless::value::View::Keys)),
+            ("values", 0) => Ok(self.view(painless::value::View::Values)),
+            ("entrySet", 0) => Ok(self.view(painless::value::View::Entries)),
+            // what a copy of the map reads (new HashMap(ctx))
+            ("[entries]", 0) => Ok(PValue::linked_map(self.entries())),
+            // AbstractMap.putAll: put of each entry of the other map
+            ("putAll", 1) => self.put_all(&args[0]).map(|()| PValue::Null),
             (other, _) if UNSERVED_MAP_METHODS.contains(&other) => Err(not_supported(format!("[{other}] on the ctx map of a write script"))),
             _ => return None,
         })
+    }
+
+    /// CtxMap.entrySet's entries in its order: the source's (or the one
+    /// `_source` entry when the source is not reached directly), then the
+    /// metadata's, as a HashSet of their keys iterates them.
+    fn entries(&self) -> Vec<(PValue, PValue)> {
+        let mut out = Vec::new();
+        if self.direct() {
+            if let Some(m) = self.source_map() {
+                out.extend(m.borrow().ordered());
+            }
+        } else {
+            out.push((PValue::str("_source"), self.source.borrow().clone()));
+        }
+        let metadata = self.metadata.borrow();
+        let keys: Vec<&str> = metadata.map.iter().map(|(k, _)| k.as_str()).collect();
+        for i in hash_map_order(&keys) {
+            out.push((PValue::str(keys[i]), metadata.map[i].1.clone()));
+        }
+        out
+    }
+
+    /// keySet, values or entrySet: a view over a copy of the entries
+    fn view(&self, view: painless::value::View) -> PValue {
+        PValue::View(view, Rc::new(RefCell::new(painless::value::JMap::linked(self.entries()))))
+    }
+
+    fn put_all(&self, other: &PValue) -> Result<(), Cause> {
+        let entries = match other {
+            PValue::Map(m) => m.borrow().ordered(),
+            PValue::Host(h) if h.handle() == CTX_HANDLE => self.entries(),
+            PValue::Null => return Err(painless::value::npe("java.util.Map.entrySet()", "m")),
+            other => return Err(not_supported(format!("putAll of a [{}] into the ctx map", other.class_name()))),
+        };
+        for (k, v) in entries {
+            self.put(&k, v)?;
+        }
+        Ok(())
     }
 
     /// CtxMap.size's share of the source: its entries when reached
@@ -945,8 +987,41 @@ fn processors_call(index: usize, args: &[PValue]) -> Result<PValue, Cause> {
             let s = string_arg(&args[0], "String.length()")?;
             crate::ingest_mutate::url_decode(&s).map(|d| PValue::str(&d)).map_err(exception_cause)
         }
-        8 | 9 => Err(not_supported("Processors.communityId")),
+        8 | 9 => {
+            let ip = |v: &PValue| match v {
+                PValue::Null => Ok(None),
+                PValue::Str(s) => Ok(Some(s.to_string())),
+                // the binding's String parameter casts first
+                other => Err(painless::value::class_cast(format!(
+                    "Cannot cast {} to java.lang.String",
+                    other.class_name()
+                ))),
+            };
+            let values = [flow_value(&args[2]), flow_value(&args[3]), flow_value(&args[4]), flow_value(&args[5]), flow_value(&args[6]), flow_value(&args[7])];
+            let seed = match args.get(8) {
+                Some(PValue::Int(s)) => *s,
+                _ => 0,
+            };
+            crate::ingest_network::community_id_of(ip(&args[0])?, ip(&args[1])?, values, seed).map(|s| PValue::str(&s)).map_err(exception_cause)
+        }
         _ => unreachable!("served by the bindings"),
+    }
+}
+
+/// A script's value as CommunityIdProcessor reads a flow's field.
+fn flow_value(v: &PValue) -> crate::ingest_network::FlowValue {
+    use crate::ingest_network::FlowValue;
+    let number = |int_value: i32| FlowValue::Number { int_value, text: v.to_java_string() };
+    match v {
+        PValue::Null => FlowValue::Null,
+        PValue::Str(s) => FlowValue::Str(s.to_string()),
+        PValue::Byte(b) => number(*b as i32),
+        PValue::Short(s) => number(*s as i32),
+        PValue::Int(i) => number(*i),
+        PValue::Long(l) => number(*l as i32),
+        PValue::Float(f) => number(*f as i32),
+        PValue::Double(d) => number(*d as i32),
+        other => FlowValue::Other { class: other.class_name(), text: other.to_java_string() },
     }
 }
 
@@ -974,7 +1049,7 @@ impl CtxMap {
         let PValue::Map(parsed) = parsed else {
             return Err(illegal("cannot add non-map fields to root of document"));
         };
-        let entries: Vec<(PValue, PValue)> = parsed.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let entries: Vec<(PValue, PValue)> = parsed.borrow().ordered();
         for (k, v) in entries {
             match map {
                 PValue::Map(m) => {

@@ -6,13 +6,14 @@
 //   TerminateProcessor.java, DotExpanderProcessor.java, ConvertProcessor.java,
 //   JsonProcessor.java, CsvProcessor.java, CsvParser.java,
 //   KeyValueProcessor.java, ForEachProcessor.java (the asynchronous execute
-//   CompoundProcessor calls), UriPartsProcessor.java,
+//   CompoundProcessor calls), UriPartsProcessor.java, RecoverFailureDocumentProcessor.java,
 // libs/web-utils/src/main/java/org/elasticsearch/web/UriParts.java
 // and server/src/main/java/org/elasticsearch/ingest/ConfigurationUtils.java
 //   (readList, readOptionalList, readMap)
 //
 // The ingest processors that turn a field's text into structure (convert,
-// json, csv, kv, uri_parts, dot_expander), terminate, and foreach, which runs one
+// json, csv, kv, uri_parts, dot_expander), terminate, recover_failure_document
+// (a failure store document back to the one that failed), and foreach, which runs one
 // processor over each element of a list or map. Each reads its
 // configuration as its factory does and changes the document as its
 // execute does, failing with the same messages.
@@ -83,6 +84,7 @@ pub(crate) enum Parse {
     Csv(CsvProcessor),
     Kv(Box<KvProcessor>),
     UriParts { field: String, target_field: String, remove_if_successful: bool, keep_original: bool, ignore_missing: bool },
+    RecoverFailureDocument,
 }
 
 impl Parse {
@@ -95,6 +97,7 @@ impl Parse {
             Parse::Csv(_) => "csv",
             Parse::Kv(_) => "kv",
             Parse::UriParts { .. } => "uri_parts",
+            Parse::RecoverFailureDocument => "recover_failure_document",
         }
     }
 
@@ -139,6 +142,7 @@ impl Parse {
                 }
                 doc.set_field_value(target_field, node(JVal::Obj(parts)))
             }
+            Parse::RecoverFailureDocument => recover_failure_document(doc),
         }
     }
 }
@@ -1016,6 +1020,68 @@ pub(crate) fn uri_parts(text: &str) -> Result<Vec<(String, JNode)>, EsException>
         }
     }
     Ok(parts)
+}
+
+// ------------------------------------------------------------ recover_failure_document
+
+/// RecoverFailureDocumentProcessor.Factory.create
+pub(crate) fn create_recover_failure_document(_tag: Option<&str>, _config: &mut ConfigMap) -> Result<Kind, EsException> {
+    Ok(Kind::Parse(Parse::RecoverFailureDocument))
+}
+
+/// The ClassCastException of a cast to `to`.
+fn class_cast(value: &JNode, to: &str) -> EsException {
+    let class = class_name(value);
+    let reason = format!("class {class} cannot be cast to class {to} ({class} and {to} are in module java.base of loader 'bootstrap')");
+    EsException { status: 500, ..EsException::java("class_cast_exception", reason) }
+}
+
+/// RecoverFailureDocumentProcessor.execute
+fn recover_failure_document(doc: &mut IngestDoc) -> Result<(), EsException> {
+    const PREFIX: &str = "failure store document has unexpected structure, missing required";
+    if !doc.has_field("document")? {
+        return Err(illegal(format!("{PREFIX} [document] field")));
+    }
+    if !doc.has_field("document.source")? {
+        return Err(illegal(format!("{PREFIX} [document.source] field")));
+    }
+    if !doc.has_field("error")? {
+        return Err(illegal(format!("{PREFIX} [error] field")));
+    }
+    // storePreRecoveryData: the ctx map's entries, the document's without
+    // its source
+    let mut pre_recovery: Vec<(String, JNode)> = Vec::new();
+    for (key, value) in doc.source_fields().iter().chain(doc.meta_entries()) {
+        let value = match (&**key, &value.val) {
+            ("document", JVal::Obj(fields)) => node(JVal::Obj(fields.iter().filter(|(k, _)| k != "source").cloned().collect())),
+            _ => value.clone(),
+        };
+        pre_recovery.push((key.clone(), value));
+    }
+    ingest_put(doc, "pre_recovery", Some(node(JVal::Obj(pre_recovery))));
+    let failed = match doc.get_field_value("document", false)? {
+        Some(JNode { val: JVal::Obj(fields), .. }) => fields,
+        Some(other) => return Err(illegal(format!("field [document] of type [{}] cannot be cast to [java.util.Map]", class_name(&other)))),
+        None => return Err(EsException { status: 500, null_reason: true, ..EsException::java("null_pointer_exception", "") }),
+    };
+    let get = |key: &str| failed.iter().find(|(k, _)| k == key).map(|(_, v)| v).filter(|v| !matches!(v.val, JVal::Null));
+    for (key, metadata) in [("index", "_index"), ("routing", "_routing"), ("id", "_id")] {
+        match get(key) {
+            None => {}
+            Some(JNode { val: JVal::Str(s), .. }) => doc.set_field_value(metadata, string_node(s))?,
+            Some(other) => return Err(class_cast(other, "java.lang.String")),
+        }
+    }
+    let source = match get("source") {
+        Some(JNode { val: JVal::Obj(fields), .. }) => fields.clone(),
+        Some(other) => return Err(class_cast(other, "java.util.Map")),
+        // putAll(null)
+        None => return Err(EsException { status: 500, null_reason: true, ..EsException::java("null_pointer_exception", "") }),
+    };
+    let fields = doc.map_fields_mut(None)?;
+    fields.clear();
+    fields.extend(source);
+    Ok(())
 }
 
 // ------------------------------------------------------------ foreach
