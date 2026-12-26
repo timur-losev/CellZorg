@@ -457,6 +457,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | The variable_width_histogram aggregation (41c261a) | 2521 (97.1%): no change, no regressions; the work shows in the aggregations module suite, 560/641 (+4: all its tests) |
 | 2026-12-26 | The random_sampler aggregation, and aggregations and sorts on _ignored (0cc3f6a) | 2521 (97.1%): no change, no regressions; the work shows in the aggregations module suite, 571/641 (+11: all random_sampler tests and all ignored_metadata_field tests) |
 | 2026-12-26 | The time_series aggregation (ffbfac7) | 2521 (97.1%): no change, no regressions; the work shows in the aggregations module suite, 583/641 (+12: every time_series test but its profile) |
+| 2026-12-26 | The capabilities API (4e30935) | 2522 (97.2%): +1 (capabilities/10_basic), no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
