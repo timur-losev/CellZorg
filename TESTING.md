@@ -432,6 +432,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | Objects under runtime field paths mapped; Painless text and match_only_text doc values (ab60abb) | 2509 (96.7%): no regressions, no new passes |
 | 2026-12-26 | Fetch-phase partial results, flattened fields and Float statics in Painless (acf9ccb) | 2509 (96.7%): no regressions, no new passes |
 | 2026-12-26 | Search timeout and Painless script cancellation (86a79a9) | 2509 (96.7%): no regressions, no new passes |
+| 2026-12-26 | Script query and `_script` sort (5ca1fd3) | 2509 (96.7%): no regressions, no new passes |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
