@@ -55,6 +55,9 @@
 //     (the values' order: a TreeSet, a sorted list)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (fielddataBuilder: the search refusal, the synthetic fallback copies)
+//   index/mapper/flattened/FlattenedFieldMapper.java (fielddataBuilder of the
+//     root and keyed field types), index/mapper/FieldTypeLookup.java
+//     (getFlattenedFieldType: a key below a flattened field)
 //
 // The script_score query: the wrapped query's matches scored by a
 // Painless score script, whose double result (as a float) must be a
