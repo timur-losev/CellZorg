@@ -922,7 +922,9 @@ fn value_fetcher(
         LeafKind::Keyword { ignore_above, null_value, normalizer, .. } => {
             no_format(true)?;
             let normalizer = analysis.keyword_normalizer(normalizer.as_deref());
-            source(null_value.clone().map(Value::Str), SourceParse::Keyword { ignore_above: *ignore_above, normalizer })
+            // IgnoreAbove.isNoOp: inert in a strictly columnar index
+            let ignore_above = ignore_above.filter(|_| mapping.mode.columnar.is_none());
+            source(null_value.clone().map(Value::Str), SourceParse::Keyword { ignore_above, normalizer })
         }
         LeafKind::Number { ty: nt, coerce, null_value, .. } => {
             no_format(true)?;

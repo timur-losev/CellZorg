@@ -421,6 +421,9 @@ struct TextType {
     /// answersFromValues: a strictly columnar index's text field without
     /// positions reads its values for them (ReanalyzingIntervalsSource)
     from_values: bool,
+    /// a field answering from its values that indexes no terms at all
+    /// (scansEveryDocument) while the cluster disallows expensive queries
+    expensive_refused: bool,
     /// a match_only_text field indexing terms: the values its intervals
     /// are read from (MatchOnlyTextFieldType.toIntervalsSource)
     values: Option<crate::reanalyzing::Values>,
@@ -549,6 +552,7 @@ fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
                     name: types.resolve(given).to_string(),
                     has_positions: m.indexed && m.has_positions,
                     from_values: m.values.is_some() || m.positions_from_values,
+                    expensive_refused: m.values.is_some() && types.check_expensive(String::new).is_err(),
                     values: None,
                     search_analyzer: a.clone(),
                     index_prefixes: m.index_prefixes,
@@ -562,6 +566,7 @@ fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
                     name: types.resolve(given).to_string(),
                     has_positions: false,
                     from_values: false,
+                    expensive_refused: false,
                     values: Some(p.values(types.resolve(given))?.clone()),
                     search_analyzer: a.clone(),
                     index_prefixes: None,
@@ -631,6 +636,11 @@ fn with_positions(ft: &TextType, source: IntervalsSource) -> Result<IntervalsSou
     if ft.has_positions || ft.values.is_some() {
         Ok(source)
     } else if ft.from_values {
+        // reanalyzeIntervals: nothing narrows the documents a field
+        // without terms reads
+        if ft.expensive_refused {
+            return Err(crate::dsl::expensive::refused(crate::dsl::expensive::not_indexed(&ft.name)));
+        }
         Err(unsupported(format!(
             "[intervals] on the text field [{}], which a strictly columnar index keeps without positions, is not supported yet",
             ft.name
