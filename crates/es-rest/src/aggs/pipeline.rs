@@ -616,7 +616,8 @@ fn cardinality(kind: &AggKind) -> Cardinality {
         | AggKind::Nested(_)
         | AggKind::ReverseNested(_)
         | AggKind::Sampler(_)
-        | AggKind::Diversified(_) => Cardinality::One,
+        | AggKind::Diversified(_)
+        | AggKind::RandomSampler(_) => Cardinality::One,
         AggKind::Filters(_) | AggKind::Range(_) | AggKind::IpRange(_) | AggKind::GeoDistance(_) | AggKind::IpPrefix(_) => {
             Cardinality::Many
         }
@@ -653,6 +654,7 @@ fn builder_class(kind: &AggKind) -> &'static str {
         AggKind::VariableWidthHistogram(_) => {
             "org.elasticsearch.search.aggregations.bucket.histogram.VariableWidthHistogramAggregationBuilder"
         }
+        AggKind::RandomSampler(_) => "org.elasticsearch.search.aggregations.bucket.sampler.random.RandomSamplerAggregationBuilder",
         AggKind::GeoGrid(_) => "org.elasticsearch.search.aggregations.bucket.geogrid.GeoGridAggregationBuilder",
         AggKind::Filter(_) => "org.elasticsearch.search.aggregations.bucket.filter.FilterAggregationBuilder",
         AggKind::Filters(_) => "org.elasticsearch.search.aggregations.bucket.filter.FiltersAggregationBuilder",

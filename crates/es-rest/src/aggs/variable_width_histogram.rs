@@ -476,7 +476,7 @@ pub(super) fn collect(
         let subs = if spec.subs.is_empty() {
             Vec::new()
         } else {
-            collect_level(reader, &docs[slot], &spec.subs, &r.subs, types, None)?
+            collect_level(reader, &docs[slot], &spec.subs, &r.subs, types, super::Top::default())?
         };
         let key = [clusters.centroids[p], clusters.mins[p], clusters.maxes[p]];
         out.push(Bucket { key, count: c.counts[slot], subs });

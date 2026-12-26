@@ -419,7 +419,7 @@ pub(super) fn collect_with(
                 count += docs.iter().map(|&d| counts.of(d)).sum::<u64>();
             }
         }
-        buckets.push((count, collect_level(reader, docs, &spec.subs, &resolved.subs, types, None)?));
+        buckets.push((count, collect_level(reader, docs, &spec.subs, &resolved.subs, types, super::Top::default())?));
     }
     Ok(ShardAgg::Range(Box::new(ShardRange { format: built.format, ranges: built.ranges.clone(), buckets })))
 }
@@ -483,6 +483,8 @@ pub(super) fn reduce_ranges(
                 }
             }
         }
+        // InternalRange.finalizeSampling
+        let count = super::random_sampler::up(count);
         fields.push_str(&format!(r#""doc_count":{count}"#));
         buckets.push(Bucket {
             key_text: key.clone(),

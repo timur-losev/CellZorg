@@ -355,7 +355,7 @@ fn split<K: Ord + Clone>(
     let mut frequent = HashSet::new();
     for (key, count, docs) in order {
         if count <= max {
-            let subs = collect_level(reader, &docs, &spec.subs, &r.subs, types, None)?;
+            let subs = collect_level(reader, &docs, &spec.subs, &r.subs, types, super::Top::default())?;
             buckets.push(Bucket { key, count, subs });
         } else {
             frequent.insert(hash(&key));
@@ -452,6 +452,8 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
     };
     let mut buckets = Vec::with_capacity(rare.len());
     for (k, count, lists) in rare {
+        // InternalMappedRareTerms.finalizeSampling
+        let count = super::random_sampler::up(count);
         // the bucket's key, doc_count, then its aggregations
         let (key_text, key, fields) = match (&k, &leader.keys) {
             (Key::Bytes(b), RareKeys::Bytes(format, _)) => {

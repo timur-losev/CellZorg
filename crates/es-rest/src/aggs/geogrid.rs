@@ -487,6 +487,8 @@ pub(super) fn reduce(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslE
         .into_iter()
         .map(|(key, count, aggs)| {
             let key_text = if g.tile { tile_key(key) } else { es_data::geo::string_encode_long(key) };
+            // InternalGeoGrid.finalizeSampling
+            let count = super::random_sampler::up(count);
             let fields = format!(r#""key":{},"doc_count":{count}"#, string(&key_text));
             reduced::Bucket { key: BucketKey::Text(key_text.clone()), key_text, doc_count: count, fields, aggs }
         })

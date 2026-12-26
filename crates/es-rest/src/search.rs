@@ -1200,7 +1200,7 @@ impl Translated {
         let types = dsl::FieldTypes::Mapping(&self.kinds);
         let slice = self.slice.as_ref().map(|(spec, hashing, by_shard)| spec.to_filter(hashing, *by_shard, slot.0, slot.1));
         let global = crate::nested_helper::build_filtered_query_sliced(Query::MatchAll, self.alias_filter.clone(), slice, &types);
-        Ok(crate::aggs::AggQueries { filters, global })
+        Ok(crate::aggs::AggQueries { filters, global, shard_seed: 0, main: None })
     }
 }
 
@@ -2778,7 +2778,8 @@ impl Node {
                 named = named.into_iter().map(|(n, q)| (n, crate::function_score::salt_for_shard(&q, index, shard_id))).collect();
             }
             let query = &query;
-            let agg_queries = translated.agg_queries(&mut reader, (slots[s], num_shards))?;
+            let mut agg_queries = translated.agg_queries(&mut reader, (slots[s], num_shards))?;
+            agg_queries.shard_seed = crate::aggs::shard_random_seed(&targets[t].name, &targets[t].source.uuid(), shards[s].0 as i32);
             // QueryPhase: the post filter's weight, over the shard's reader
             let post_filter = match &translated.post_filter {
                 Some(q) => Some(build_deferred(q.clone(), &mut reader).map_err(search_failure(q))?),
@@ -2818,6 +2819,13 @@ impl Node {
                         let matching: Vec<Vec<i32>> =
                             collected.agg_docs().iter().map(|leaf| leaf.iter().map(|&(doc, _)| doc).collect()).collect();
                         let types = dsl::FieldTypes::Mapping(kinds);
+                        // a random_sampler below probability 1 samples the
+                        // query's matches that min_score or terminate_after
+                        // keep from the collector it bypasses
+                        let agg_queries = match translated.limits.none() {
+                            true => agg_queries.clone(),
+                            false => crate::aggs::AggQueries { main: Some((*query).clone()), ..agg_queries.clone() },
+                        };
                         Some(crate::aggs::collect(
                             &mut *reader,
                             &matching,

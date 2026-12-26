@@ -165,6 +165,9 @@ pub(crate) struct Histogram {
 pub(crate) struct Single {
     /// the class's simple name
     pub class: &'static str,
+    /// the rendered fields before `doc_count`, each followed by a comma
+    /// (InternalRandomSampler's)
+    pub head: String,
     pub doc_count: u64,
     pub aggs: Vec<Reduced>,
 }
@@ -237,7 +240,7 @@ impl Reduced {
             }
             // InternalSingleBucketAggregation.doXContentBody
             Body::Single(s) => {
-                out.push_str(&format!(r#"{{"doc_count":{}"#, s.doc_count));
+                out.push_str(&format!(r#"{{{}"doc_count":{}"#, s.head, s.doc_count));
                 for agg in &s.aggs {
                     out.push(',');
                     agg.render(typed_keys, out);

@@ -474,11 +474,14 @@ pub(super) struct Built {
 
 /// The parent factory a composite cannot be under
 /// (CompositeAggregationBuilder.validateParentAggregations): the nearest
-/// ancestor that is not a filter or nested aggregation (nor a
-/// random_sampler one, which this port does not have yet), named by its
-/// factory class.
+/// ancestor that is not a filter, nested or random_sampler aggregation,
+/// named by its factory class.
 pub(super) fn check_parent(ancestors: &[&AggKind]) -> Result<(), DslError> {
-    let Some(parent) = ancestors.iter().rev().find(|k| !matches!(k, AggKind::Filter(_) | AggKind::Nested(_))) else { return Ok(()) };
+    let Some(parent) =
+        ancestors.iter().rev().find(|k| !matches!(k, AggKind::Filter(_) | AggKind::Nested(_) | AggKind::RandomSampler(_)))
+    else {
+        return Ok(());
+    };
     let class = match parent {
         AggKind::Terms { .. } => "TermsAggregatorFactory",
         AggKind::Histogram(_) => "HistogramAggregatorFactory",
@@ -495,6 +498,13 @@ pub(super) fn check_parent(ancestors: &[&AggKind]) -> Result<(), DslError> {
         AggKind::GeoDistance(_) => "GeoDistanceRangeAggregatorFactory",
         AggKind::IpPrefix(_) => "IpPrefixAggregatorFactory",
         AggKind::ReverseNested(_) => "ReverseNestedAggregatorFactory",
+        AggKind::Sampler(_) => "SamplerAggregatorFactory",
+        AggKind::Diversified(_) => "DiversifiedAggregatorFactory",
+        AggKind::SignificantTerms(_) => "SignificantTermsAggregatorFactory",
+        AggKind::AdjacencyMatrix(_) => "AdjacencyMatrixAggregatorFactory",
+        AggKind::RareTerms(_) => "RareTermsAggregatorFactory",
+        AggKind::AutoDateHistogram(_) => "AutoDateHistogramAggregatorFactory",
+        AggKind::VariableWidthHistogram(_) => "VariableWidthHistogramAggregatorFactory",
         other => unreachable!("[{}] takes no sub-aggregations", other.name()),
     };
     Err(iae(format!("[{NAME}] aggregation cannot be used with a parent aggregation of type: [{class}]")))
@@ -1115,7 +1125,7 @@ pub(super) fn collect(
     sorted.truncate(c.size as usize);
     let mut buckets = Vec::with_capacity(sorted.len());
     for (key, (count, docs)) in sorted {
-        let subs = if with_subs { collect_level(reader, &docs, &spec.subs, &r.subs, types, None)? } else { Vec::new() };
+        let subs = if with_subs { collect_level(reader, &docs, &spec.subs, &r.subs, types, super::Top::default())? } else { Vec::new() };
         buckets.push(Bucket { key, count, subs });
     }
     let formats = built.sources.iter().map(|b| b.format).collect();
@@ -1295,6 +1305,8 @@ pub(super) fn reduce(spec: &AggSpec, c: &CompositeSpec, aggs: &[&ShardAgg]) -> R
     let mut shown = Vec::with_capacity(out.len());
     for (key, formats, count, aggs) in out {
         let key = key_json(key, formats, &c.sources).map_err(reduce_failure)?;
+        // InternalComposite.finalizeSampling
+        let count = super::random_sampler::up(count);
         let fields = format!(r#""key":{key},"doc_count":{count}"#);
         // getKey: the key's map
         shown.push(reduced::Bucket { key_text: key, key: BucketKey::Other("ArrayMap"), doc_count: count, fields, aggs });

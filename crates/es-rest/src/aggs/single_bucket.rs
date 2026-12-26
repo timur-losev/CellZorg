@@ -249,7 +249,7 @@ pub(super) fn restrict(matching: &[Vec<i32>], bits: &[Vec<bool>]) -> Vec<Vec<i32
 }
 
 /// collectBucket's doc count: each doc's `_doc_count`
-fn doc_count(reader: &IndexReader, docs: &[Vec<i32>]) -> Result<u64, DslError> {
+pub(super) fn doc_count(reader: &IndexReader, docs: &[Vec<i32>]) -> Result<u64, DslError> {
     let mut count = 0;
     for (leaf, docs) in reader.leaves.iter().zip(docs) {
         if docs.is_empty() {
@@ -265,7 +265,7 @@ fn doc_count(reader: &IndexReader, docs: &[Vec<i32>]) -> Result<u64, DslError> {
 pub(super) fn bucket(reader: &IndexReader, docs: &[Vec<i32>], spec: &AggSpec, r: &Resolved, types: &FieldTypes) -> Result<ShardAgg, DslError> {
     Ok(ShardAgg::Single {
         doc_count: doc_count(reader, docs)?,
-        aggs: collect_level(reader, docs, &spec.subs, &r.subs, types, None)?,
+        aggs: collect_level(reader, docs, &spec.subs, &r.subs, types, super::Top::default())?,
     })
 }
 
@@ -393,7 +393,9 @@ pub(super) fn reduce_single(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduce
     }
     let (class, ty) = single_class(&spec.kind);
     let aggs = reduce_aggs(&spec.subs, &lists)?;
-    Ok(Reduced { name: spec.name.clone(), ty, meta: None, body: Body::Single(Single { class, doc_count: count, aggs }) })
+    // InternalFilter.finalizeSampling
+    let doc_count = super::random_sampler::up(count);
+    Ok(Reduced { name: spec.name.clone(), ty, meta: None, body: Body::Single(Single { class, head: String::new(), doc_count, aggs }) })
 }
 
 /// InternalFilters' reduce (FixedMultiBucketAggregatorsReducer: each
@@ -412,6 +414,8 @@ pub(super) fn reduce_filters(spec: &AggSpec, f: &FiltersSpec, aggs: &[&ShardAgg]
             count += shard[i].0;
             lists.push(shard[i].1.as_slice());
         }
+        // InternalFilters.finalizeSampling
+        let count = super::random_sampler::up(count);
         let fields = if f.keyed && !f.keyed_bucket {
             format!(r#""key":{},"doc_count":{count}"#, string(key))
         } else {

@@ -1377,6 +1377,9 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 doc_values: true,
                 stored: true,
             },
+            // IgnoredFieldType.fielddataBuilder: the sorted set doc values of
+            // an index created since 8.15 (every index this node creates)
+            "_ignored" => Resolved { name: meta.to_string(), type_name: "_ignored".into(), kind: Kind::Keyword, doc_values: true, stored: true },
             other => return Err(EsException::not_supported(format!("sorting on the metadata field [{other}] is not supported yet"))),
         }
     } else {

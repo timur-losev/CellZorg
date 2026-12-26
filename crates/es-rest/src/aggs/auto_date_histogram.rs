@@ -458,12 +458,12 @@ pub(super) fn collect(
         let subs = if spec.subs.is_empty() {
             Vec::new()
         } else {
-            collect_level(reader, &docs[o], &spec.subs, &r.subs, types, None)?
+            collect_level(reader, &docs[o], &spec.subs, &r.subs, types, super::Top::default())?
         };
         out.push(Bucket { key: c.keys[o], count: c.counts[o], subs });
     }
     // buildEmptySubAggregations
-    let mut empty = collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, None)?;
+    let mut empty = collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, super::Top::default())?;
     super::empty_scripted_metrics(&spec.subs, &mut empty);
     Ok(ShardAgg::AutoDateHistogram { format: built.format(), buckets: out, idx: c.idx, empty })
 }
@@ -565,9 +565,11 @@ pub(super) fn reduce(spec: &AggSpec, a: &AutoDateHistogramSpec, aggs: &[&ShardAg
         if format != HistFormat::Raw {
             fields.push_str(&format!(r#""key_as_string":{},"#, string(&key_text)));
         }
-        fields.push_str(&format!(r#""key":{},"doc_count":{}"#, m.key, m.count));
+        // InternalAutoDateHistogram.finalizeSampling
+        let count = super::random_sampler::up(m.count);
+        fields.push_str(&format!(r#""key":{},"doc_count":{count}"#, m.key));
         // getKey: a ZonedDateTime
-        shown.push(reduced::Bucket { key_text, key: BucketKey::Date(m.key), doc_count: m.count, fields, aggs: subs });
+        shown.push(reduced::Bucket { key_text, key: BucketKey::Date(m.key), doc_count: count, fields, aggs: subs });
     }
     buckets::consume(shown.len() as i64)?;
     // getInterval: the inner interval and the rounding's unit

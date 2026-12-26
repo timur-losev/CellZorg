@@ -197,7 +197,7 @@ pub(super) fn collect(
     }
     let mut out = Vec::with_capacity(buckets.len());
     for (key, (count, docs)) in buckets {
-        let subs = collect_level(reader, &docs, &spec.subs, &resolved.subs, types, None)?;
+        let subs = collect_level(reader, &docs, &spec.subs, &resolved.subs, types, super::Top::default())?;
         out.push((key, count, subs));
     }
     Ok(ShardAgg::IpPrefix(Box::new(ShardIpPrefix { buckets: out })))

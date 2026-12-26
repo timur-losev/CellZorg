@@ -1332,7 +1332,7 @@ fn finish(
     let mut buckets = Vec::with_capacity(top.len());
     for i in top {
         let docs = std::mem::take(&mut entries[i].2);
-        let subs = collect_level(reader, &docs, &spec.subs, &r.subs, types, None)?;
+        let subs = collect_level(reader, &docs, &spec.subs, &r.subs, types, super::Top::default())?;
         let (key_text, superset_df) = std::mem::take(&mut scored[i]);
         buckets.push(SigBucket {
             key: entries[i].0.clone(),

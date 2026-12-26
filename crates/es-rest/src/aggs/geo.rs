@@ -219,6 +219,8 @@ pub(super) fn reduce(kind: &AggKind, aggs: &[&ShardAgg], reduced: bool) -> Strin
                 // InternalGeoCentroid.copyWith(firstSum, secondSum, totalCount)
                 ((!lat_sum.is_nan()).then(|| (lat_sum / total as f64, lon_sum / total as f64)), total)
             };
+            // InternalCentroid.finalizeSampling: the count scaled up
+            let count = super::random_sampler::up(count);
             match centroid {
                 Some((lat, lon)) => {
                     format!(r#"{{"location":{{"lat":{},"lon":{}}},"count":{count}}}"#, java_double(lat), java_double(lon))

@@ -887,7 +887,7 @@ pub(super) fn collect_histogram(
     let (buckets, _) = terms_buckets(reader, keyed, Vec::new(), spec, r, types, &thresholds)?;
     // EmptyBucketInfo: buildEmptySubAggregations
     let empty = if min_doc_count == 0 {
-        let mut empty = collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, None)?;
+        let mut empty = collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, super::Top::default())?;
         super::empty_scripted_metrics(&spec.subs, &mut empty);
         Some(empty)
     } else {
@@ -1030,6 +1030,8 @@ pub(super) fn reduce_histogram(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Red
             };
             (key.to_string(), text)
         };
+        // InternalHistogram and InternalDateHistogram.finalizeSampling
+        let count = super::random_sampler::up(count);
         let mut fields = String::new();
         if format != HistFormat::Raw {
             fields.push_str(&format!(r#""key_as_string":{},"#, string(&key_text)));

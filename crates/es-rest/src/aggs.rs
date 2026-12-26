@@ -142,6 +142,7 @@ pub(crate) fn pipeline_script_context(name: &str) -> &'static painless::Context 
 mod value_script;
 mod value_type;
 mod variable_width_histogram;
+mod random_sampler;
 mod weighted_avg;
 
 use reduced::{BucketKey, Prop, Reduced};
@@ -153,6 +154,8 @@ pub enum AggKind {
     DateHistogram(Box<histogram::DateHistogramSpec>),
     AutoDateHistogram(Box<auto_date_histogram::AutoDateHistogramSpec>),
     VariableWidthHistogram(Box<variable_width_histogram::VariableWidthHistogramSpec>),
+    /// random_sampler (aggs/random_sampler.rs)
+    RandomSampler(Box<random_sampler::RandomSamplerSpec>),
     Min,
     Max,
     Sum,
@@ -575,6 +578,7 @@ impl AggKind {
             AggKind::DateHistogram(_) => "date_histogram",
             AggKind::AutoDateHistogram(_) => auto_date_histogram::NAME,
             AggKind::VariableWidthHistogram(_) => variable_width_histogram::NAME,
+            AggKind::RandomSampler(_) => random_sampler::NAME,
             AggKind::Min => "min",
             AggKind::Max => "max",
             AggKind::Sum => "sum",
@@ -621,6 +625,7 @@ impl AggKind {
                 | AggKind::DateHistogram(_)
                 | AggKind::AutoDateHistogram(_)
                 | AggKind::VariableWidthHistogram(_)
+                | AggKind::RandomSampler(_)
                 | AggKind::GeoGrid(_)
                 | AggKind::Composite(_)
                 | AggKind::Filter(_)
@@ -859,6 +864,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         "date_histogram" => return histogram::parse_date_histogram(name, b),
         "auto_date_histogram" => return auto_date_histogram::parse(name, b),
         variable_width_histogram::NAME => return variable_width_histogram::parse(name, b),
+        random_sampler::NAME => return random_sampler::parse(b),
         "geo_bounds" | "geo_centroid" => return geo::parse(ty, b),
         "geohash_grid" | "geotile_grid" => return geogrid::parse(name, ty, b),
         composite::NAME => return composite::parse(name, b),
@@ -1601,6 +1607,9 @@ struct Resolved {
     sig: Option<Box<significant::Built>>,
     /// the script values source of a terms or metric aggregation
     values: Option<Box<value_script::Built>>,
+    /// a random_sampler's: the shard's random seed
+    /// (AggregationContext.shardRandomSeed)
+    shard_seed: i32,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
@@ -1628,16 +1637,25 @@ fn resolve_all<'a>(
                 AggKind::ReverseNested(path) => nested::reverse_nested_queries(&spec.name, path.as_deref(), ancestors, types)?,
                 // its background filter is no bucket's query (below)
                 AggKind::SignificantTerms(_) | AggKind::SignificantText(_) => Vec::new(),
+                AggKind::RandomSampler(rs) if rs.probability < 1.0 => queries.main.clone().into_iter().collect(),
                 kind => queries.filters.drain(..single_bucket::query_count(kind)).collect(),
             };
             sampler::check_ancestors(spec, ancestors)?;
+            if let AggKind::RandomSampler(rs) = &spec.kind {
+                random_sampler::check_build(spec, rs, ancestors)?;
+            }
             if let AggKind::Nested(_) = spec.kind {
                 rare_terms::check_below_nested(&spec.name, &spec.subs)?;
             }
             if !own.is_empty()
                 || matches!(
                     spec.kind,
-                    AggKind::Global | AggKind::Nested(_) | AggKind::ReverseNested(_) | AggKind::Sampler(_) | AggKind::TopHits(_)
+                    AggKind::Global
+                        | AggKind::Nested(_)
+                        | AggKind::ReverseNested(_)
+                        | AggKind::Sampler(_)
+                        | AggKind::RandomSampler(_)
+                        | AggKind::TopHits(_)
                 )
             {
                 let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
@@ -1658,6 +1676,7 @@ fn resolve_all<'a>(
                     scores: None,
                     sig: None,
                     values: None,
+                    shard_seed: queries.shard_seed,
                 });
             }
             // SignificantTextAggregationBuilder.doBuild: its background
@@ -1683,6 +1702,7 @@ fn resolve_all<'a>(
                     scores: None,
                     sig,
                     values: None,
+                    shard_seed: 0,
                 });
             }
             // ArrayValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1706,6 +1726,7 @@ fn resolve_all<'a>(
                     scores: None,
                     sig: None,
                     values: None,
+                    shard_seed: 0,
                 });
             }
             // ScriptedMetricAggregationBuilder.doBuild compiles its scripts;
@@ -1731,6 +1752,7 @@ fn resolve_all<'a>(
                     scores: None,
                     sig: None,
                     values: None,
+                    shard_seed: 0,
                 });
             }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1756,6 +1778,7 @@ fn resolve_all<'a>(
                     scores: None,
                     sig: None,
                     values: None,
+                    shard_seed: 0,
                 });
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
@@ -1780,6 +1803,7 @@ fn resolve_all<'a>(
                     scores: None,
                     sig: None,
                     values: None,
+                    shard_seed: 0,
                 });
             }
             // ValuesSourceConfig.internalResolve: createScript first
@@ -1872,6 +1896,7 @@ fn resolve_all<'a>(
                 scores: None,
                 sig,
                 values,
+                shard_seed: 0,
             })
         })
         .collect()
@@ -1938,6 +1963,10 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         // a key of a flattened field (KeyedFlattenedFieldData)
         FieldKind::FlattenedKeyed => Some(("flattened", KeyFormat::Raw)),
         FieldKind::Unsupported if spec.field == es_data::document::TSID_FIELD => Some(("_tsid", KeyFormat::Tsid)),
+        // IgnoredFieldType.fielddataBuilder: the sorted set doc values of an
+        // index created since 8.15 (every index this node creates), as
+        // KEYWORD
+        FieldKind::Unsupported if spec.field == "_ignored" => Some(("_ignored", KeyFormat::Raw)),
         // IndexFieldType and IndexModeFieldType: ConstantIndexFieldData
         FieldKind::Unsupported if spec.field == "_index" && types.is_constant("_index") => Some(("_index", KeyFormat::Raw)),
         FieldKind::Unsupported if spec.field == "_index_mode" && types.is_constant("_index_mode") => Some(("_index_mode", KeyFormat::Raw)),
@@ -2261,6 +2290,7 @@ pub fn collect(
     let mut resolved = resolve_all(specs, types, index, &[], &mut queries)?;
     single_bucket::check_global(specs, None)?;
     histogram::creation_checks(specs, &resolved)?;
+    random_sampler::check_sampled(specs)?;
     create_composites(specs, &mut resolved)?;
     load_text_field_data(reader, specs, &mut resolved, types, field_data)?;
     if let Some(cache) = field_data {
@@ -2273,7 +2303,7 @@ pub fn collect(
         let scores = scores.ok_or_else(|| internal("a sampler without the request's scores".into()))?;
         sampler::attach_scores(specs, &mut resolved, &std::sync::Arc::new(scores.to_vec()));
     }
-    collect_level(reader, matching, specs, &resolved, types, Some(match_all))
+    collect_level(reader, matching, specs, &resolved, types, Top { match_all, points: match_all })
 }
 
 /// The queries a shard's aggregations run (aggs/single_bucket.rs): those
@@ -2285,7 +2315,16 @@ pub fn collect(
 pub struct AggQueries {
     pub filters: Vec<Query>,
     pub global: Query,
+    /// AggregationContext.shardRandomSeed (random_sampler::shard_random_seed)
+    pub shard_seed: i32,
+    /// the request's query, when the query phase collects fewer of its
+    /// matches (min_score, terminate_after): a random_sampler below
+    /// probability 1 samples them all (RandomSamplerAggregator's own
+    /// weight over context.query())
+    pub main: Option<Query>,
 }
+
+pub use random_sampler::shard_random_seed;
 
 pub use single_bucket::filter_queries;
 
@@ -2486,23 +2525,37 @@ fn load_global_ordinals(
 /// The aggregations of one level over `matching` (per leaf, in doc order):
 /// the top level (`top`: whether its query rewrites to match_all) or a
 /// bucket's sub-aggregations (`None`).
+/// Where a level of aggregations sits (AggregatorBase's parent and the
+/// top level query).
+#[derive(Clone, Copy, Default)]
+struct Top {
+    /// the top level, under a match_all query (a terms aggregation's
+    /// filter by filter)
+    match_all: bool,
+    /// the top level or right below a random_sampler, under a match_all
+    /// query: min and max read their segments' points
+    /// (AggregatorBase.pointReaderIfAvailable)
+    points: bool,
+}
+
 fn collect_level(
     reader: &IndexReader,
     matching: &[Vec<i32>],
     specs: &[AggSpec],
     resolved: &[Resolved],
     types: &FieldTypes,
-    top: Option<bool>,
+    top: Top,
 ) -> Result<Vec<ShardAgg>, DslError> {
     let mut out = Vec::with_capacity(specs.len());
     for (spec, r) in specs.iter().zip(resolved) {
         out.push(match &spec.kind {
             AggKind::Terms { size, order, opts } => {
-                collect_terms(reader, matching, spec, r, types, *size, order, opts, top == Some(true))?
+                collect_terms(reader, matching, spec, r, types, *size, order, opts, top.match_all)?
             }
             AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::collect_histogram(reader, matching, spec, r, types)?,
             AggKind::AutoDateHistogram(a) => auto_date_histogram::collect(reader, matching, spec, a, r, types)?,
             AggKind::VariableWidthHistogram(v) => variable_width_histogram::collect(reader, matching, spec, v, r, types)?,
+            AggKind::RandomSampler(rs) => random_sampler::collect(reader, matching, spec, rs, r, types, top)?,
             AggKind::GeoBounds { .. } | AggKind::GeoCentroid => {
                 geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint))?
             }
@@ -2540,7 +2593,7 @@ fn collect_level(
             AggKind::ScriptedMetric(_) => {
                 scripted_metric::collect(reader, matching, r.scripted.as_ref().expect("resolved scripts"), r.scores.as_ref())?
             }
-            _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
+            _ => collect_metric(reader, matching, spec, r, types, top.points)?,
         });
     }
     Ok(out)
@@ -2892,9 +2945,9 @@ fn terms_buckets<K: Ord + std::hash::Hash + Clone>(
     let mut buckets = Vec::with_capacity(top.len());
     for (key, count) in top {
         let subs = match docs.remove(&key) {
-            Some(in_bucket) => collect_level(reader, &in_bucket, &spec.subs, &r.subs, types, None)?,
+            Some(in_bucket) => collect_level(reader, &in_bucket, &spec.subs, &r.subs, types, Top::default())?,
             // an empty bucket's sub-aggregations, over no documents
-            None if with_subs => collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, None)?,
+            None if with_subs => collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, Top::default())?,
             None => Vec::new(),
         };
         buckets.push(Bucket { key, count, subs });
@@ -2921,7 +2974,7 @@ fn terms_buckets_by_path<K: Ord + std::hash::Hash + Clone>(
     let mut candidates = Vec::new();
     for (key, count) in counts.into_iter().filter(|b| b.1 >= thresholds.shard_min) {
         let in_bucket = docs.remove(&key).unwrap_or_else(|| vec![Vec::new(); leaves]);
-        let subs = collect_level(reader, &in_bucket, &spec.subs, &r.subs, types, None)?;
+        let subs = collect_level(reader, &in_bucket, &spec.subs, &r.subs, types, Top::default())?;
         // the sub-aggregators' values for this bucket
         let values = order::sort_values(thresholds.order, &reduce_aggs(&spec.subs, &[subs.as_slice()])?)?;
         candidates.push((Bucket { key, count, subs }, values));
@@ -3068,11 +3121,12 @@ fn collect_metric(
             None => v as f64,
         })
     };
-    // MinAggregator and MaxAggregator, top level over a match_all query on
-    // a field with points: a segment's extreme point, through the type's
-    // point reader (a date_nanos field's parsePointAsMillis), and no doc
-    // collected. Only a date_nanos field's conversion can tell this from
-    // collecting every value, so it is modeled there alone.
+    // MinAggregator and MaxAggregator, top level (or right below a
+    // random_sampler) over a match_all query on a field with points: a
+    // segment's extreme point, through the type's point reader (a
+    // date_nanos field's parsePointAsMillis), and no doc collected: the
+    // extreme of every live doc, whichever docs the query phase collects
+    // (min_score, a random sample).
     // (with a missing value the config no longer aligns with the search
     // index: no point reader)
     if nanos && missing.is_some() {
@@ -3083,11 +3137,7 @@ fn collect_metric(
         Some(v) => Some(missing::number(v, format)?.double),
         None => None,
     };
-    let point_shortcut = nanos
-        && missing.is_none()
-        && top_match_all
-        && matches!(spec.kind, AggKind::Min | AggKind::Max)
-        && types.mapped(&spec.field).is_some_and(|m| m.indexed);
+    let point_shortcut = missing.is_none() && top_match_all && matches!(spec.kind, AggKind::Min | AggKind::Max) && point_reader(types, &spec.field);
     let (mut count, mut min, mut max, mut sum) = (0u64, f64::INFINITY, f64::NEG_INFINITY, Kahan::new());
     let mut sum_of_squares = Kahan::new();
     let mut add = |x: f64| {
@@ -3123,6 +3173,17 @@ fn collect_metric(
         }
     }
     Ok(ShardAgg::Metric { format, mapped: true, count, min, max, sum: sum.value, sum_of_squares: sum_of_squares.value })
+}
+
+/// ValuesSourceConfig.getPointReaderOrNull: a number or date field (not a
+/// script) both indexed with points and with doc values
+/// (NumberFieldType's and DateFieldType's pointReaderIfPossible)
+fn point_reader(types: &FieldTypes, field: &str) -> bool {
+    types.mapped(field).is_some_and(|m| {
+        m.indexed
+            && m.doc_values
+            && matches!(m.type_name, "long" | "integer" | "short" | "byte" | "double" | "float" | "half_float" | "date" | "date_nanos")
+    })
 }
 
 /// MinAggregator.findLeafMinValue / MaxAggregator.findLeafMaxValue over
@@ -3261,6 +3322,7 @@ fn reduce_aggs_by(specs: &[AggSpec], lists: &[&[ShardAgg]], order: &[usize], has
             AggKind::Histogram(_) | AggKind::DateHistogram(_) => histogram::reduce_histogram(spec, &aggs)?,
             AggKind::AutoDateHistogram(a) => auto_date_histogram::reduce(spec, a, &aggs)?,
             AggKind::VariableWidthHistogram(v) => variable_width_histogram::reduce(spec, v, &aggs)?,
+            AggKind::RandomSampler(rs) => random_sampler::reduce(spec, rs, &aggs)?,
             geo @ (AggKind::GeoBounds { .. } | AggKind::GeoCentroid) => {
                 let class = if matches!(geo, AggKind::GeoCentroid) { "InternalGeoCentroid" } else { "InternalGeoBounds" };
                 Reduced::leaf(name, geo.name(), class, geo::reduce(geo, &aggs, hashed), Prop::Other)
@@ -3490,6 +3552,8 @@ fn reduce_terms(
     let error = if sum_error == -1 { -1 } else if n == 1 { 0 } else { sum_error };
     let mut shown = Vec::with_capacity(buckets.len());
     for ((k, (c, lists, bucket_error)), pre) in buckets.iter().zip(reduced) {
+        // AbstractInternalTerms.finalizeSampling: the counts scaled up
+        let c = &random_sampler::up(*c);
         // the bucket's key, doc_count, then its aggregations
         let (key_text, key, mut fields) = match (k, lead) {
             (Key::Bytes(b), KeyType::Bytes(f)) => {
@@ -3528,7 +3592,7 @@ fn reduce_terms(
             _ => unreachable!("keys of the leader's type"),
         };
         if opts.show_error {
-            let e = if sum_error == -1 { -1 } else { bucket_error + sum_error };
+            let e = random_sampler::up_signed(if sum_error == -1 { -1 } else { bucket_error + sum_error });
             fields.push_str(&format!(r#","doc_count_error_upper_bound":{e}"#));
         }
         let aggs = match pre {
@@ -3543,7 +3607,11 @@ fn reduce_terms(
         ty,
         body: reduced::Body::Multi(reduced::Multi {
             class,
-            head: format!(r#""doc_count_error_upper_bound":{error},"sum_other_doc_count":{other},"#),
+            head: format!(
+                r#""doc_count_error_upper_bound":{},"sum_other_doc_count":{},"#,
+                random_sampler::up_signed(error),
+                random_sampler::up(other)
+            ),
             tail: String::new(),
             keyed: false,
             histogram: None,
@@ -3568,6 +3636,7 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::DateHistogram(_)
         | AggKind::AutoDateHistogram(_)
         | AggKind::VariableWidthHistogram(_)
+        | AggKind::RandomSampler(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)
@@ -3753,6 +3822,14 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         sum.add(s);
         sum_of_squares.add(sq);
     }
+    // finalizeSampling: Sum's sum, InternalValueCount's count,
+    // InternalStats' count and sum, InternalExtendedStats' also the
+    // squares' sum, scaled up (each reads only its own)
+    if matches!(kind, AggKind::Sum | AggKind::ValueCount | AggKind::Stats | AggKind::ExtendedStats { .. }) {
+        count = random_sampler::up(count);
+        sum.value = random_sampler::up_double(sum.value);
+        sum_of_squares.value = random_sampler::up_double(sum_of_squares.value);
+    }
     let avg = (count > 0).then(|| sum.value / count as f64);
     let some = |x: f64| x.is_finite().then_some(x);
     // (value_count, the only metric of a boolean source, prints no string)
@@ -3806,6 +3883,7 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::DateHistogram(_)
         | AggKind::AutoDateHistogram(_)
         | AggKind::VariableWidthHistogram(_)
+        | AggKind::RandomSampler(_)
         | AggKind::GeoBounds { .. }
         | AggKind::GeoCentroid
         | AggKind::GeoGrid(_)

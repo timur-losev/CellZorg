@@ -253,7 +253,7 @@ pub(super) fn collect(
                 count += docs.iter().map(|&d| counts.of(d)).sum::<u64>();
             }
         }
-        buckets.push((count, collect_level(reader, docs, &spec.subs, &resolved.subs, types, None)?));
+        buckets.push((count, collect_level(reader, docs, &spec.subs, &resolved.subs, types, super::Top::default())?));
     }
     Ok(ShardAgg::IpRange(Box::new(ShardIpRange { ranges: ranges.clone(), buckets })))
 }
@@ -298,6 +298,8 @@ pub(super) fn reduce(spec: &AggSpec, r: &IpRangeSpec, aggs: &[&ShardAgg]) -> Res
                 fields.push_str(&format!(r#""{name}":{},"#, string(&format_ip(b))));
             }
         }
+        // InternalBinaryRange.finalizeSampling
+        let count = super::random_sampler::up(count);
         fields.push_str(&format!(r#""doc_count":{count}"#));
         buckets.push(Bucket {
             key_text: key.clone(),

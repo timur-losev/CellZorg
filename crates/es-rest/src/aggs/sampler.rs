@@ -201,7 +201,7 @@ pub(super) fn collect_sampler(
     }
     Ok(ShardAgg::Single {
         doc_count: ranked.len() as u64,
-        aggs: collect_level(reader, &docs, &spec.subs, &r.subs, types, None)?,
+        aggs: collect_level(reader, &docs, &spec.subs, &r.subs, types, super::Top::default())?,
     })
 }
 
@@ -545,7 +545,7 @@ pub(super) fn collect_diversified(
     for leaf in &mut sampled {
         leaf.sort_unstable();
     }
-    Ok(ShardAgg::Single { doc_count: hits.len() as u64, aggs: collect_level(reader, &sampled, &spec.subs, &r.subs, types, None)? })
+    Ok(ShardAgg::Single { doc_count: hits.len() as u64, aggs: collect_level(reader, &sampled, &spec.subs, &r.subs, types, super::Top::default())? })
 }
 
 /// InternalSampler's reduce, an UnmappedSampler never leading it: the
@@ -562,7 +562,7 @@ pub(super) fn reduce_diversified(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<R
             name: spec.name.clone(),
             ty: SAMPLER,
             meta: None,
-            body: Body::Single(Single { class: "UnmappedSampler", doc_count: 0, aggs: Vec::new() }),
+            body: Body::Single(Single { class: "UnmappedSampler", head: String::new(), doc_count: 0, aggs: Vec::new() }),
         });
     }
     let (mut count, mut lists) = (0, Vec::with_capacity(mapped.len()));
@@ -576,7 +576,7 @@ pub(super) fn reduce_diversified(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<R
         name: spec.name.clone(),
         ty: SAMPLER,
         meta: None,
-        body: Body::Single(Single { class: "InternalSampler", doc_count: count, aggs }),
+        body: Body::Single(Single { class: "InternalSampler", head: String::new(), doc_count: count, aggs }),
     })
 }
 

@@ -638,7 +638,13 @@ pub(super) fn reduce(name: &str, aggs: &[&ShardAgg]) -> Result<Reduced, DslError
         r.merge(stats);
     }
     // all stats null: an empty MatrixStatsResults
-    let results = running.map(Results::of).unwrap_or_default();
+    let mut results = running.map(Results::of).unwrap_or_default();
+    // InternalMatrixStats.finalizeSampling (MatrixStatsResults): the
+    // counts scaled up after the results are computed
+    results.stats.doc_count = super::random_sampler::up_signed(results.stats.doc_count);
+    for (_, m) in results.stats.fields.iter_mut() {
+        m.count = super::random_sampler::up_signed(m.count);
+    }
     let mut json = format!(r#"{{"doc_count":{}"#, results.stats.doc_count);
     let order = results.field_order();
     if !order.is_empty() {
