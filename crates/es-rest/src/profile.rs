@@ -127,7 +127,7 @@ pub(crate) fn elapsed_nanos(start: std::time::Instant) -> i64 {
 
 /// Maps.capacity: the initial capacity of a HashMap expected to hold
 /// `expected` entries.
-fn maps_capacity(expected: usize) -> usize {
+pub(crate) fn maps_capacity(expected: usize) -> usize {
     if expected < 2 {
         expected + 1
     } else {

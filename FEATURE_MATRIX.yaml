@@ -126,7 +126,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
-    notes: "The adjacency_matrix aggregation (crates/es-rest aggs/adjacency_matrix.rs): the named filters sorted by key, a bucket per filter and per pair of filters (keyed with the separator), the empty ones left out, reduced by key; the limit on the number of filters (the max clause count) and the builder's errors. The pipeline aggregations of this module (bucket_script, bucket_selector, bucket_sort, derivative, moving_fn) are served with the other pipelines (aggs/pipeline.rs); auto_date_histogram, matrix_stats and time_series are not ported yet."
+    notes: "The adjacency_matrix aggregation (crates/es-rest aggs/adjacency_matrix.rs): the named filters sorted by key, a bucket per filter and per pair of filters (keyed with the separator), the empty ones left out, reduced by key; the limit on the number of filters (the max clause count) and the builder's errors. The pipeline aggregations of this module (bucket_script, bucket_selector, bucket_sort, derivative, moving_fn) are served with the other pipelines (aggs/pipeline.rs); auto_date_histogram and time_series are not ported yet. The matrix_stats aggregation (aggs/matrix_stats.rs): the running moments of the docs holding a value of every field (a multi-valued field picked by its mode), merged across shards and normalised into count, mean, variance, skewness, kurtosis, covariance and correlation; the fields in the iteration order of the factory's hash maps; a field that is not numeric fails the shard (DIVERGENCES D-0095); its `format` is an explicit error, as are string `missing` values on date and boolean fields."
   - name: modules-analysis-common
     es_path: modules/analysis-common
     files: 194

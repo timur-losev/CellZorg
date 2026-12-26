@@ -117,6 +117,7 @@ mod dedup;
 mod significant;
 mod single_bucket;
 pub mod top_hits;
+mod matrix_stats;
 mod value_type;
 mod weighted_avg;
 
@@ -184,6 +185,9 @@ pub enum AggKind {
     AdjacencyMatrix(Box<adjacency_matrix::AdjacencySpec>),
     /// RareTermsAggregationBuilder (aggs/rare_terms.rs)
     RareTerms(Box<rare_terms::RareSpec>),
+    /// MatrixStatsAggregationBuilder (aggs/matrix_stats.rs): its fields
+    /// are its own
+    MatrixStats(Box<matrix_stats::MatrixSpec>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -573,6 +577,7 @@ impl AggKind {
             AggKind::TopHits(_) => top_hits::NAME,
             AggKind::AdjacencyMatrix(_) => adjacency_matrix::NAME,
             AggKind::RareTerms(_) => rare_terms::NAME,
+            AggKind::MatrixStats(_) => matrix_stats::NAME,
         }
     }
 
@@ -833,6 +838,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         top_hits::NAME => return top_hits::parse(name, b),
         adjacency_matrix::NAME => return adjacency_matrix::parse(name, b),
         rare_terms::NAME => return rare_terms::parse(name, b),
+        matrix_stats::NAME => return matrix_stats::parse(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -1257,6 +1263,9 @@ pub enum ShardAgg {
     Adjacency(Vec<(String, u64, Vec<ShardAgg>)>),
     /// InternalRareTerms (aggs/rare_terms.rs)
     RareTerms(Box<rare_terms::ShardRare>),
+    /// InternalMatrixStats (aggs/matrix_stats.rs): its running stats, none
+    /// when no doc was collected
+    MatrixStats(Option<Box<matrix_stats::RunningStats>>),
 }
 
 impl ShardAgg {
@@ -1285,6 +1294,7 @@ impl ShardAgg {
             },
             ShardAgg::Metric { .. }
             | ShardAgg::WeightedAvg { .. }
+            | ShardAgg::MatrixStats(_)
             | ShardAgg::GeoBounds { .. }
             | ShardAgg::GeoCentroid { .. }
             | ShardAgg::Cardinality(_)
@@ -1484,6 +1494,8 @@ struct Resolved {
     text: Option<Vec<Arc<LeafOrdinals>>>,
     /// a weighted_avg's value and weight sources
     weighted: Option<weighted_avg::Sources>,
+    /// a matrix_stats' numeric sources
+    matrix: Option<matrix_stats::Sources>,
     /// a composite's sources and after key
     composite: Option<Box<composite::Built>>,
     /// the queries of a filter, filters or global aggregation
@@ -1546,6 +1558,7 @@ fn resolve_all<'a>(
                     subs,
                     text: None,
                     weighted: None,
+                    matrix: None,
                     composite: None,
                     queries: own,
                     docs: Vec::new(),
@@ -1568,6 +1581,7 @@ fn resolve_all<'a>(
                     subs: Vec::new(),
                     text: None,
                     weighted: None,
+                    matrix: None,
                     composite: None,
                     queries: Vec::new(),
                     docs: Vec::new(),
@@ -1576,6 +1590,27 @@ fn resolve_all<'a>(
                     format: None,
                     scores: None,
                     sig,
+                });
+            }
+            // ArrayValuesSourceAggregationBuilder.doBuild resolves each of
+            // its fields
+            if let AggKind::MatrixStats(m) = &spec.kind {
+                let matrix = Some(matrix_stats::resolve(&spec.name, m, types, index)?);
+                return Ok(Resolved {
+                    source: Source::Unmapped,
+                    histogram: None,
+                    subs: Vec::new(),
+                    text: None,
+                    weighted: None,
+                    matrix,
+                    composite: None,
+                    queries: Vec::new(),
+                    docs: Vec::new(),
+                    ranges: None,
+                    ip_ranges: None,
+                    format: None,
+                    scores: None,
+                    sig: None,
                 });
             }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1590,6 +1625,7 @@ fn resolve_all<'a>(
                     subs,
                     text: None,
                     weighted,
+                    matrix: None,
                     composite: None,
                     queries: Vec::new(),
                     docs: Vec::new(),
@@ -1611,6 +1647,7 @@ fn resolve_all<'a>(
                     subs,
                     text: None,
                     weighted: None,
+                    matrix: None,
                     composite: built,
                     queries: Vec::new(),
                     docs: Vec::new(),
@@ -1683,6 +1720,7 @@ fn resolve_all<'a>(
                 subs,
                 text: None,
                 weighted: None,
+                matrix: None,
                 composite: None,
                 queries: Vec::new(),
                 docs: Vec::new(),
@@ -2306,6 +2344,9 @@ fn collect_level(
             }
             AggKind::GeoGrid(_) => geogrid::collect(reader, matching, spec, r, types)?,
             AggKind::Composite(c) => composite::collect(reader, matching, spec, c, r, types)?,
+            AggKind::MatrixStats(m) => {
+                matrix_stats::collect(reader, matching, m, r.matrix.as_ref().expect("resolved sources"))?
+            }
             AggKind::WeightedAvg(w) => weighted_avg::collect(
                 reader,
                 matching,
@@ -3036,6 +3077,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
                 let (json, value) = weighted_avg::reduce(&aggs);
                 Reduced::leaf(name, weighted_avg::NAME, "InternalWeightedAvg", json, Prop::Single(value))
             }
+            AggKind::MatrixStats(_) => matrix_stats::reduce(name, &aggs)?,
             AggKind::Cardinality(_) => {
                 let (json, value) = cardinality::reduce(&aggs);
                 Reduced::leaf(name, cardinality::NAME, "InternalCardinality", json, Prop::Single(value))
@@ -3342,7 +3384,8 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::SignificantText(_)
         | AggKind::TopHits(_)
         | AggKind::AdjacencyMatrix(_)
-        | AggKind::RareTerms(_) => unreachable!("not a numeric metric"),
+        | AggKind::RareTerms(_)
+        | AggKind::MatrixStats(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -3576,7 +3619,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::SignificantText(_)
         | AggKind::TopHits(_)
         | AggKind::AdjacencyMatrix(_)
-        | AggKind::RareTerms(_) => unreachable!(),
+        | AggKind::RareTerms(_)
+        | AggKind::MatrixStats(_) => unreachable!(),
     };
     Ok((json, prop))
 }

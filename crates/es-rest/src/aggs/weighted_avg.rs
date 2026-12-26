@@ -68,6 +68,12 @@ pub struct Side {
     missing: Option<f64>,
 }
 
+impl Side {
+    pub(super) fn new(values: Option<Numeric>, missing: Option<f64>) -> Side {
+        Side { values, missing }
+    }
+}
+
 /// The value and weight sources: NumericMultiValuesSource holds the sides
 /// the request configures.
 #[derive(Clone, Copy, Debug)]
@@ -259,7 +265,7 @@ fn not_found(side: &str) -> DslError {
 
 /// A side's values of each doc of a leaf, as doubles (the missing value
 /// for a doc without any).
-fn leaf_values(
+pub(super) fn leaf_values(
     leaf: &core_codec_lucene::reader::Leaf,
     config: &FieldConfig,
     side: Side,

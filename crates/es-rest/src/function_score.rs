@@ -283,7 +283,7 @@ impl Modifier {
 /// MultiValueMode, as a decay function picks among a document's sorted
 /// distances
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MultiValueMode {
+pub(crate) enum MultiValueMode {
     Sum,
     Avg,
     Median,
@@ -304,7 +304,7 @@ impl MultiValueMode {
     }
 
     /// MultiValueMode.fromString
-    fn from_text(text: &str) -> Result<MultiValueMode, DslError> {
+    pub(crate) fn from_text(text: &str) -> Result<MultiValueMode, DslError> {
         Ok(match text.to_uppercase().as_str() {
             "SUM" => MultiValueMode::Sum,
             "AVG" => MultiValueMode::Avg,
@@ -316,11 +316,13 @@ impl MultiValueMode {
     }
 
     /// pick(SortedNumericDoubleValues) over a document's sorted values
-    fn pick(self, values: &[f64]) -> f64 {
+    pub(crate) fn pick(self, values: &[f64]) -> f64 {
         let count = values.len();
+        // the totals start from 0.0, as Java's do
+        let total = || values.iter().fold(0.0, |t, v| t + v);
         match self {
-            MultiValueMode::Sum => values.iter().sum(),
-            MultiValueMode::Avg => values.iter().sum::<f64>() / count as f64,
+            MultiValueMode::Sum => total(),
+            MultiValueMode::Avg => total() / count as f64,
             MultiValueMode::Median => {
                 let skip = (count - 1) / 2;
                 if count % 2 == 0 {

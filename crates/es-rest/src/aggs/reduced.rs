@@ -56,6 +56,8 @@ pub(crate) enum Prop {
     Multi(ValueOf),
     /// InternalTopHits (aggs/top_hits.rs)
     TopHits(Arc<super::top_hits::Props>),
+    /// InternalMatrixStats (aggs/matrix_stats.rs)
+    Matrix(Arc<super::matrix_stats::Props>),
     /// any other aggregation
     Other,
 }
@@ -348,6 +350,7 @@ fn agg_property<'a>(agg: &'a Reduced, path: &[String]) -> Result<Property<'a>, P
                 _ => Err(unsupported()),
             },
             Prop::TopHits(props) => super::top_hits::property(&agg.name, props, path),
+            Prop::Matrix(results) => super::matrix_stats::property(&agg.name, results, path),
             Prop::Other => match path {
                 [] => Ok(Property::Other(class)),
                 _ => Err(unsupported()),
