@@ -438,6 +438,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | The painless execute API (f7116f2) | 2510 (96.7%): no regressions, 1 new pass (tsdb/150_runtime_fields tsdb_execute_painless_api) |
 | 2026-12-26 | Dense vectors in Painless scripts, primitive arrays and try/catch (08d62b2) | 2510 (96.7%): no regressions, no new passes (the work shows in the lang-painless module suites, which are outside this count) |
 | 2026-12-26 | Scripts in the terms and numeric metric aggregations (2df23f1) | 2510 (96.7%): no regressions, no new passes (9 new passes in the lang-painless module suites, outside this count) |
+| 2026-12-26 | The intervals script filter (e653aa7) | 2510 (96.7%): no regressions, no new passes (4 new passes in the lang-painless module suites, outside this count) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
