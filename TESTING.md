@@ -453,6 +453,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | `search.max_buckets`, counted in the final reduce of every bucket aggregation; `index.slice.enabled` and the `_slice` routes answered as a release build answers them (bbcae06) | 2519 (97.1%): no regressions, no new passes (the 6 slice tests stay failing by design: the reference enables the slice indexing feature flag, a release build does not); the aggregations module suite, outside this run, gains 3 (546 to 549 of 641) |
 | 2026-12-26 | Partial results for shards that fail their query phase, with `search.default_allow_partial_results` honoured and "Partial shards failure" without partial results (3eb570e) | 2519 (97.1%): no regressions, no new passes (the main suites' partial-results tests already passed through the fetch phase); the aggregations module suite, outside this run, gains 4 (549 to 553 of 641) |
 | 2026-12-26 | YAML responses (`format=yaml`, `Accept: application/yaml`), written as the reference's YAML generator writes them (b769c61) | 2521 (97.1%): +2 (cat.aliases/20_headers and get/50_with_headers, their responses read as YAML), no regressions |
+| 2026-12-26 | The auto_date_histogram aggregation (79e0740) | 2521 (97.1%): no change, no regressions; the work shows in the aggregations module suite, 556/641 (+3: its tests but the one that profiles) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
