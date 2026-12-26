@@ -589,9 +589,10 @@ impl Node {
             return Response::close_without_reply();
         }
         // AbstractRestChannel.newBuilder picks the response format; this
-        // node renders JSON only
+        // node renders JSON and YAML (CBOR and Smile are not served)
         let (response_type, by_format, content_type) = r.response_media_type();
-        if response_type.canonical() != XContentType::Json {
+        let yaml = response_type.canonical() == XContentType::Yaml;
+        if response_type.canonical() != XContentType::Json && !yaml {
             let what = match by_format {
                 true => format!("format={}", r.peek_param("format").unwrap_or_default()),
                 false => response_type.media_type_without_parameters().to_string(),
@@ -663,7 +664,14 @@ impl Node {
                 }
             }
         }
-        if r.pretty_requested() && !resp.close_without_reply && !resp.body.is_empty() && !text_body {
+        let has_content_type = resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+        if yaml && !has_content_type && !resp.close_without_reply && !resp.body.is_empty() {
+            // the response's XContent written by the YAML generator (which
+            // has no pretty layout of its own)
+            if let Some(body) = crate::yaml_out::from_json(&resp.body) {
+                resp.body = body;
+            }
+        } else if r.pretty_requested() && !resp.close_without_reply && !resp.body.is_empty() && !text_body {
             resp.body = crate::json::pretty(&resp.body);
         }
         // ResourceHandlingHttpChannel.sendResponse: the route's request, the

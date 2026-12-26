@@ -40,6 +40,7 @@ pub mod modify_data_stream;
 pub mod remote_info;
 pub mod disk_usage;
 pub mod voting_exclusions;
+pub(crate) mod yaml_out;
 pub mod disk_watermarks;
 pub mod documents;
 pub mod failure_store_docs;
