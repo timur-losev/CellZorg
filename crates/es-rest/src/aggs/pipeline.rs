@@ -603,7 +603,9 @@ fn cardinality(kind: &AggKind) -> Cardinality {
         | AggKind::DateHistogram(_)
         | AggKind::GeoGrid(_)
         | AggKind::SignificantTerms(_)
-        | AggKind::SignificantText(_) => Cardinality::Many,
+        | AggKind::SignificantText(_)
+        | AggKind::AdjacencyMatrix(_)
+        | AggKind::RareTerms(_) => Cardinality::Many,
         // CompositeAggregationBuilder: its buckets cannot be used by
         // pipelines
         AggKind::Filter(_)
@@ -660,6 +662,8 @@ fn builder_class(kind: &AggKind) -> &'static str {
         AggKind::SignificantTerms(_) => "org.elasticsearch.search.aggregations.bucket.terms.SignificantTermsAggregationBuilder",
         AggKind::SignificantText(_) => "org.elasticsearch.search.aggregations.bucket.terms.SignificantTextAggregationBuilder",
         AggKind::TopHits(_) => "org.elasticsearch.search.aggregations.metrics.TopHitsAggregationBuilder",
+        AggKind::AdjacencyMatrix(_) => "org.elasticsearch.aggregations.bucket.adjacency.AdjacencyMatrixAggregationBuilder",
+        AggKind::RareTerms(_) => "org.elasticsearch.search.aggregations.bucket.terms.RareTermsAggregationBuilder",
     }
 }
 

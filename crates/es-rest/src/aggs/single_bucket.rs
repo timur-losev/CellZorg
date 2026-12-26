@@ -161,6 +161,11 @@ fn walk<Q>(
     for spec in specs {
         match &spec.kind {
             AggKind::Filter(q) => out.push(translate(q, scope).map_err(DslError::without_to_query_wrapping)?),
+            AggKind::AdjacencyMatrix(a) => {
+                for (_, q) in &a.filters {
+                    out.push(translate(q, scope).map_err(DslError::without_to_query_wrapping)?);
+                }
+            }
             AggKind::Filters(f) => {
                 for (_, q) in &f.filters {
                     out.push(translate(q, scope).map_err(DslError::without_to_query_wrapping)?);
@@ -202,6 +207,7 @@ pub(super) fn query_count(kind: &AggKind) -> usize {
     match kind {
         AggKind::Filter(_) => 1,
         AggKind::Filters(f) => f.filters.len(),
+        AggKind::AdjacencyMatrix(a) => a.filters.len(),
         _ => 0,
     }
 }
@@ -222,7 +228,7 @@ pub(super) fn check_global(specs: &[AggSpec], parent: Option<&str>) -> Result<()
 }
 
 /// Per leaf, whether each doc is in the query's matching docs
-fn member_bits(reader: &IndexReader, docs: &[Vec<i32>]) -> Vec<Vec<bool>> {
+pub(super) fn member_bits(reader: &IndexReader, docs: &[Vec<i32>]) -> Vec<Vec<bool>> {
     reader
         .leaves
         .iter()
@@ -238,7 +244,7 @@ fn member_bits(reader: &IndexReader, docs: &[Vec<i32>]) -> Vec<Vec<bool>> {
 }
 
 /// The docs of `matching` the bits keep, per leaf
-fn restrict(matching: &[Vec<i32>], bits: &[Vec<bool>]) -> Vec<Vec<i32>> {
+pub(super) fn restrict(matching: &[Vec<i32>], bits: &[Vec<bool>]) -> Vec<Vec<i32>> {
     matching.iter().zip(bits).map(|(docs, bits)| docs.iter().copied().filter(|&d| bits[d as usize]).collect()).collect()
 }
 

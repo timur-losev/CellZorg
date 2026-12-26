@@ -92,6 +92,8 @@ use es_data::java_fmt::{java_parse_double, JavaNumberError};
 use crate::dsl::{DslError, FieldKind, FieldTypes, NumberType};
 use crate::json::{java_double, string};
 
+mod adjacency_matrix;
+mod rare_terms;
 mod bucket_script;
 mod cardinality;
 mod composite;
@@ -178,6 +180,10 @@ pub enum AggKind {
     SignificantText(Box<significant::TextSpec>),
     /// TopHitsAggregationBuilder (aggs/top_hits.rs)
     TopHits(Box<top_hits::TopHitsSpec>),
+    /// AdjacencyMatrixAggregationBuilder (aggs/adjacency_matrix.rs)
+    AdjacencyMatrix(Box<adjacency_matrix::AdjacencySpec>),
+    /// RareTermsAggregationBuilder (aggs/rare_terms.rs)
+    RareTerms(Box<rare_terms::RareSpec>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -565,6 +571,8 @@ impl AggKind {
             AggKind::SignificantTerms(_) => significant::NAME,
             AggKind::SignificantText(_) => significant::TEXT_NAME,
             AggKind::TopHits(_) => top_hits::NAME,
+            AggKind::AdjacencyMatrix(_) => adjacency_matrix::NAME,
+            AggKind::RareTerms(_) => rare_terms::NAME,
         }
     }
 
@@ -592,6 +600,8 @@ impl AggKind {
                 | AggKind::Diversified(_)
                 | AggKind::SignificantTerms(_)
                 | AggKind::SignificantText(_)
+                | AggKind::AdjacencyMatrix(_)
+                | AggKind::RareTerms(_)
         )
     }
 }
@@ -776,7 +786,7 @@ fn metric_missing(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> R
 /// (ValuesSourceAggregationBuilder.format and that of
 /// MultiValuesSourceAggregationBuilder: a string)
 fn metric_format(ty: &str, b: &serde_json::Map<String, Value>) -> Result<Option<String>, DslError> {
-    const FORMATTED: [&str; 13] = [
+    const FORMATTED: [&str; 14] = [
         "terms",
         "min",
         "max",
@@ -790,6 +800,7 @@ fn metric_format(ty: &str, b: &serde_json::Map<String, Value>) -> Result<Option<
         percentiles::MAD,
         weighted_avg::NAME,
         significant::NAME,
+        rare_terms::NAME,
     ];
     if !FORMATTED.contains(&ty) {
         return Ok(None);
@@ -820,6 +831,8 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         significant::NAME => return significant::parse(name, b),
         significant::TEXT_NAME => return significant::parse_text(name, b),
         top_hits::NAME => return top_hits::parse(name, b),
+        adjacency_matrix::NAME => return adjacency_matrix::parse(name, b),
+        rare_terms::NAME => return rare_terms::parse(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -1056,7 +1069,12 @@ fn resolve_format(spec: &AggSpec, types: &FieldTypes) -> Result<Option<Format>, 
         return decimal_format(pattern).map(Some);
     }
     Ok(Some(match types.kind(&spec.field) {
-        FieldKind::Unmapped if matches!(spec.kind, AggKind::ValueCount | AggKind::Terms { .. } | AggKind::SignificantTerms(_)) => {
+        FieldKind::Unmapped
+            if matches!(
+                spec.kind,
+                AggKind::ValueCount | AggKind::Terms { .. } | AggKind::SignificantTerms(_) | AggKind::RareTerms(_)
+            ) =>
+        {
             Format::Raw
         }
         FieldKind::Unmapped | FieldKind::Number(_) => decimal_format(pattern)?,
@@ -1234,6 +1252,11 @@ pub enum ShardAgg {
     Significant(Box<significant::ShardSig>),
     /// InternalTopHits (aggs/top_hits.rs)
     TopHits(Box<top_hits::ShardTopHits>),
+    /// InternalAdjacencyMatrix: each non-empty bucket's key, doc count and
+    /// sub-aggregations, the filters' first, then the intersections'
+    Adjacency(Vec<(String, u64, Vec<ShardAgg>)>),
+    /// InternalRareTerms (aggs/rare_terms.rs)
+    RareTerms(Box<rare_terms::ShardRare>),
 }
 
 impl ShardAgg {
@@ -1254,6 +1277,12 @@ impl ShardAgg {
             ShardAgg::IpRange(r) => r.buckets.iter_mut().map(|b| &mut b.1).collect(),
             ShardAgg::IpPrefix(p) => p.buckets.iter_mut().map(|b| &mut b.2).collect(),
             ShardAgg::Significant(s) => s.sub_lists_mut(),
+            ShardAgg::Adjacency(b) => b.iter_mut().map(|b| &mut b.2).collect(),
+            ShardAgg::RareTerms(r) => match &mut r.keys {
+                rare_terms::RareKeys::Unmapped => Vec::new(),
+                rare_terms::RareKeys::Bytes(_, b) => b.iter_mut().map(|b| &mut b.subs).collect(),
+                rare_terms::RareKeys::Long(_, b) => b.iter_mut().map(|b| &mut b.subs).collect(),
+            },
             ShardAgg::Metric { .. }
             | ShardAgg::WeightedAvg { .. }
             | ShardAgg::GeoBounds { .. }
@@ -1501,6 +1530,9 @@ fn resolve_all<'a>(
                 kind => queries.filters.drain(..single_bucket::query_count(kind)).collect(),
             };
             sampler::check_ancestors(spec, ancestors)?;
+            if let AggKind::Nested(_) = spec.kind {
+                rare_terms::check_below_nested(&spec.name, &spec.subs)?;
+            }
             if !own.is_empty()
                 || matches!(
                     spec.kind,
@@ -1603,6 +1635,10 @@ fn resolve_all<'a>(
                     value_type::apply(opts.value_type, opts.missing.is_some(), source, type_name)?
                 }
                 AggKind::SignificantTerms(s) => {
+                    let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
+                    value_type::apply(s.value_type, s.missing.is_some(), source, type_name)?
+                }
+                AggKind::RareTerms(s) => {
                     let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
                     value_type::apply(s.value_type, s.missing.is_some(), source, type_name)?
                 }
@@ -1879,14 +1915,20 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         // SignificantTermsAggregatorFactory's numeric supplier: NUMERIC,
         // DATE and BOOLEAN
         AggKind::SignificantTerms(_) => true,
+        // RareTermsAggregatorFactory's numeric supplier: DATE, BOOLEAN and
+        // NUMERIC
+        AggKind::RareTerms(_) => true,
         _ => false,
     };
     if kind == FieldKind::Boolean && boolean_source {
         return Ok(Source::Long { format: Format::Boolean, nanos: false });
     }
     match (&spec.kind, bytes_source) {
-        (AggKind::Terms { .. } | AggKind::SignificantTerms(_), Some((_, format))) => Ok(Source::Bytes(format)),
-        (AggKind::SignificantTerms(_), None) => numeric(kind).ok_or_else(|| {
+        // RareTermsAggregatorFactory's bytes supplier: KEYWORD and IP
+        (AggKind::Terms { .. } | AggKind::SignificantTerms(_) | AggKind::RareTerms(_), Some((_, format))) => {
+            Ok(Source::Bytes(format))
+        }
+        (AggKind::SignificantTerms(_) | AggKind::RareTerms(_), None) => numeric(kind).ok_or_else(|| {
             unsupported(format!("[{}] aggregation on [{}] ({kind:?}) is not supported yet", spec.kind.name(), spec.field))
         }),
         // DiversifiedAggregatorFactory: KEYWORD (not IP)
@@ -2288,6 +2330,8 @@ fn collect_level(
             AggKind::SignificantTerms(s) => significant::collect(reader, matching, spec, s, r, types)?,
             AggKind::SignificantText(t) => significant::collect_text(reader, matching, spec, t, r, types)?,
             AggKind::TopHits(_) => top_hits::collect(reader, matching, spec, r)?,
+            AggKind::AdjacencyMatrix(a) => adjacency_matrix::collect(reader, matching, spec, a, r, types)?,
+            AggKind::RareTerms(s) => rare_terms::collect(reader, matching, spec, s, r, types)?,
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -3009,6 +3053,8 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
             AggKind::SignificantTerms(s) => significant::reduce(spec, s, &aggs)?,
             AggKind::SignificantText(t) => significant::reduce(spec, &t.sig, &aggs)?,
             AggKind::TopHits(t) => top_hits::reduce(spec, t, &aggs)?,
+            AggKind::AdjacencyMatrix(_) => adjacency_matrix::reduce(spec, &aggs)?,
+            AggKind::RareTerms(_) => rare_terms::reduce(spec, &aggs)?,
             AggKind::Filters(f) => single_bucket::reduce_filters(spec, f, &aggs)?,
             AggKind::Range(r) => range::reduce(spec, r, &aggs)?,
             AggKind::IpRange(r) => ip_range::reduce(spec, r, &aggs)?,
@@ -3294,7 +3340,9 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Diversified(_)
         | AggKind::SignificantTerms(_)
         | AggKind::SignificantText(_)
-        | AggKind::TopHits(_) => unreachable!("not a numeric metric"),
+        | AggKind::TopHits(_)
+        | AggKind::AdjacencyMatrix(_)
+        | AggKind::RareTerms(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -3526,7 +3574,9 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Diversified(_)
         | AggKind::SignificantTerms(_)
         | AggKind::SignificantText(_)
-        | AggKind::TopHits(_) => unreachable!(),
+        | AggKind::TopHits(_)
+        | AggKind::AdjacencyMatrix(_)
+        | AggKind::RareTerms(_) => unreachable!(),
     };
     Ok((json, prop))
 }
