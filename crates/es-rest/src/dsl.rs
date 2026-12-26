@@ -417,6 +417,9 @@ pub struct FieldMap {
     /// the index's runtime fields, the request's runtime_mappings over
     /// them (MappingLookup's runtime field types)
     pub runtime: std::collections::BTreeMap<String, Arc<crate::runtime_fields::RuntimeFieldType>>,
+    /// the lookup runtime fields among them (LookupRuntimeFieldType: no
+    /// script; a plain MappedFieldType whose values the fetch looks up)
+    pub lookup: std::collections::BTreeMap<String, Arc<es_data::mapping::runtime::LookupParams>>,
     /// SourceFieldMapper.isStored: a runtime field reads the stored source
     pub source_stored: bool,
     /// SearchExecutionContext.defaultFields in a strictly columnar index:
@@ -2343,6 +2346,10 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     })?
                 }
                 FieldKind::Runtime(_) => crate::runtime_fields::terms_query(field, arr, types).map_err(to_query_failure)?,
+                // MappedFieldType.termsQuery over LookupRuntimeFieldType.termQuery
+                FieldKind::Unsupported if types.mapped(field).is_some_and(|m| m.type_name == crate::lookup_fields::TYPE) => {
+                    return Err(to_query_failure(crate::lookup_fields::not_searchable(field)))
+                }
                 // MappedFieldType.termsQuery over RankFeatureMetaFieldType.termQuery
                 FieldKind::Unsupported if field == es_data::mapping::rank_feature::FEATURE_FIELD => return Err(feature_meta_query()),
                 k => return Err(unsupported(format!("[terms] on {k:?} fields is not supported yet"))),
@@ -3186,6 +3193,8 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
         // DenseVectorFieldType.termQuery refuse every value
         FieldKind::Unsupported => match types.mapped(field).map(|m| m.type_name) {
             Some("binary") => Err(to_query_failure(err("illegal_argument_exception", "Binary fields do not support searching"))),
+            // LookupRuntimeFieldType.termQuery
+            Some(crate::lookup_fields::TYPE) => Err(to_query_failure(crate::lookup_fields::not_searchable(field))),
             Some("geo_point") => Err(to_query_failure(err(
                 "illegal_argument_exception",
                 format!("Geometry fields do not support exact searching, use dedicated geometry queries instead: [{field}]"),
@@ -3655,7 +3664,9 @@ fn no_range_queries(field: &str, types: &FieldTypes) -> Option<DslError> {
     let ty = types
         .mapped(field)
         .map(|m| m.type_name)
-        .filter(|t| matches!(*t, "binary" | "geo_point" | "dense_vector" | "sparse_vector" | "rank_feature" | "rank_features"))?;
+        .filter(|t| {
+            matches!(*t, "binary" | "geo_point" | "dense_vector" | "sparse_vector" | "rank_feature" | "rank_features" | crate::lookup_fields::TYPE)
+        })?;
     Some(err("illegal_argument_exception", format!("Field [{field}] of type [{ty}] does not support range queries")))
 }
 

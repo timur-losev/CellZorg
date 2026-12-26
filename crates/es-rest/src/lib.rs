@@ -115,6 +115,7 @@ pub mod knn;
 mod knn_search_api;
 pub mod legacy_templates;
 pub mod local_node;
+pub(crate) mod lookup_fields;
 pub mod match_query;
 pub mod media_type;
 pub mod msearch;

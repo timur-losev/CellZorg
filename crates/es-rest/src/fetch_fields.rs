@@ -190,6 +190,10 @@ pub(crate) enum Fetched {
     /// one nested object's fields (NestedValueFetcher's HashMap of field
     /// name below the nested path to values), in HashMap order
     Nested(Vec<(String, Vec<Fetched>)>),
+    /// a lookup of a lookup runtime field (DocumentField's lookupFields),
+    /// which the search resolves once its hits are fetched
+    /// (lookup_fields.rs)
+    Lookup(std::sync::Arc<crate::lookup_fields::LookupField>),
 }
 
 /// A field of a hit: its values and its ignored values (DocumentField).
@@ -286,6 +290,11 @@ enum ValueFetcher {
     /// (TokenCountFieldType), read for the hit's own doc: DocValueFormat
     /// .RAW, or the Decimal format of the requested pattern
     DocValues { field: String, decimal: Option<&'static es_data::java_text::DecimalFormat> },
+    /// LookupRuntimeFieldType's LookupFieldValueFetcher: a lookup for each
+    /// value of the input field (its own fetcher); none outside the hits
+    /// of a search, which alone resolves them (SearchHit.hasLookupFields
+    /// reads the top-level hits only)
+    Lookup { params: std::sync::Arc<es_data::mapping::runtime::LookupParams>, input: Box<FieldFetcher>, resolve: bool },
     /// AbstractGeometryFieldType's ArraySourceValueFetcher for geo_point:
     /// each source value read by the field's point parser, formatted
     GeoPoint { paths: Vec<String>, parser: GeoPointParser, format: GeoFormat },
@@ -382,10 +391,32 @@ impl FieldFetcher {
         index: &str,
         fields: &[FieldAndFormat],
         runtime: &std::collections::BTreeMap<String, std::sync::Arc<crate::runtime_fields::RuntimeFieldType>>,
+        lookup: &std::collections::BTreeMap<String, std::sync::Arc<es_data::mapping::runtime::LookupParams>>,
+        resolve_lookups: bool,
     ) -> Result<FieldFetcher, EsException> {
         // a runtime field shadows the mapped field of its name
-        let mapped: Vec<(&FieldMapping, &str)> =
-            mapped_fields(mapping).into_iter().filter(|(fm, _)| !runtime.contains_key(&fm.full_path)).collect();
+        let mapped: Vec<(&FieldMapping, &str)> = mapped_fields(mapping)
+            .into_iter()
+            .filter(|(fm, _)| !runtime.contains_key(&fm.full_path) && !lookup.contains_key(&fm.full_path))
+            .collect();
+        // LookupRuntimeFieldType.valueFetcher: the input field's own
+        // fetcher (an unmapped input refused)
+        let lookup_fetcher = |name: &str, params: &std::sync::Arc<es_data::mapping::runtime::LookupParams>| -> Result<Resolved, EsException> {
+            let input = FieldAndFormat { field: params.input_field.clone(), format: None, include_unmapped: None };
+            let fetcher = FieldFetcher::create(mapping, index, std::slice::from_ref(&input), runtime, lookup, false)?;
+            match fetcher.contexts.as_slice() {
+                [] => Err(EsException::new(
+                    "query_shard_exception",
+                    format!("No field mapping can be found for the field with name [{}]", params.input_field),
+                    400,
+                )),
+                [(_, ValueFetcher::Nested { .. })] => Err(EsException::not_supported(format!(
+                    "a lookup field [{name}] whose input field [{}] is inside a nested object is not supported yet",
+                    params.input_field
+                ))),
+                _ => Ok(Resolved::Lookup(params.clone(), Box::new(fetcher))),
+            }
+        };
         // FieldTypeLookup's aliases (field aliases, pass-through aliases):
         // fetched as their fields, named as asked
         let aliases: Vec<(String, &FieldMapping, &str)> = mapping
@@ -442,8 +473,15 @@ impl FieldFetcher {
                         resolved.push((name.clone(), Some(f.field.clone()), f.format.clone(), Resolved::Runtime(rt.clone())));
                     }
                 }
+                for (name, params) in lookup {
+                    if all || glob_match(pattern, name) {
+                        resolved.push((name.clone(), Some(f.field.clone()), f.format.clone(), lookup_fetcher(name, params)?));
+                    }
+                }
             } else if let Some(rt) = runtime.get(pattern) {
                 resolved.push((pattern.to_string(), None, f.format.clone(), Resolved::Runtime(rt.clone())));
+            } else if let Some(params) = lookup.get(pattern) {
+                resolved.push((pattern.to_string(), None, f.format.clone(), lookup_fetcher(pattern, params)?));
             } else if let Some(&(fm, source_path)) = mapped.iter().find(|(fm, _)| fm.full_path == pattern) {
                 resolved.push((fm.full_path.clone(), None, f.format.clone(), Resolved::Mapped(fm, source_path)));
             } else if let Some((alias, fm, source_path)) = aliases.iter().find(|(alias, _, _)| alias == pattern) {
@@ -463,7 +501,12 @@ impl FieldFetcher {
         }
         // a stable sort: names resolved twice keep the request's order
         resolved.sort_by(|a, b| a.0.cmp(&b.0));
-        let contexts = Self::contexts(mapping, index, "", resolved)?;
+        let mut contexts = Self::contexts(mapping, index, "", resolved)?;
+        for (_, f) in contexts.iter_mut() {
+            if let ValueFetcher::Lookup { resolve, .. } = f {
+                *resolve = resolve_lookups;
+            }
+        }
         let mapped_names: Vec<String> = contexts.iter().map(|(n, _)| n.clone()).collect();
         let mut dv_fields: Vec<String> = Vec::new();
         doc_value_fields(&contexts, &mut dv_fields);
@@ -514,6 +557,11 @@ impl FieldFetcher {
             if i == 0 {
                 Self::own_contexts(mapping, index, fields, &mut contexts)?;
             } else if !fields.is_empty() {
+                if let Some((name, ..)) = fields.iter().find(|r| matches!(r.3, Resolved::Lookup(..))) {
+                    return Err(EsException::not_supported(format!(
+                        "fetching the lookup field [{name}] inside the nested object [{group_scope}] is not supported yet"
+                    )));
+                }
                 let nested = Self::contexts(mapping, index, &group_scope, fields)?;
                 let names: Vec<String> = nested.iter().map(|(n, _)| n.clone()).collect();
                 let fetcher = FieldFetcher { contexts: nested, unmapped: UnmappedFetcher::new(names, &[]), doc_values: None };
@@ -550,6 +598,9 @@ impl FieldFetcher {
                     None => ValueFetcher::Source { paths: vec![path], null_value: None, parse: SourceParse::Identity },
                 },
                 Resolved::Runtime(rt) => runtime_fetcher(&rt, pattern.as_deref(), format.as_deref())?,
+                // MappedFieldType.valueFetcher's format check is the
+                // type's own: LookupRuntimeFieldType ignores the format
+                Resolved::Lookup(params, input) => ValueFetcher::Lookup { params, input, resolve: false },
                 Resolved::Mapped(fm, source_path) => {
                     value_fetcher(fm, mapping, source_path, format.as_deref()).map_err(|e| match e {
                         BuildError::Invalid(message) => fetch_error(&field, pattern.as_deref(), message),
@@ -605,12 +656,28 @@ impl FieldFetcher {
 
     /// The runtime fields the fetcher reads (the hit's `runtime` values).
     pub(crate) fn runtime_fields(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        for (_, f) in &self.contexts {
+            match f {
+                ValueFetcher::Runtime { name, .. } if !out.contains(&name.as_str()) => out.push(name.as_str()),
+                ValueFetcher::Lookup { input, resolve: true, .. } => {
+                    for name in input.runtime_fields() {
+                        if !out.contains(&name) {
+                            out.push(name);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The lookup runtime fields whose lookups the hits carry
+    pub(crate) fn lookup_fields(&self) -> Vec<&str> {
         self.contexts
             .iter()
-            .filter_map(|(_, f)| match f {
-                ValueFetcher::Runtime { name, .. } => Some(name.as_str()),
-                _ => None,
-            })
+            .filter_map(|(name, f)| matches!(f, ValueFetcher::Lookup { resolve: true, .. }).then_some(name.as_str()))
             .collect()
     }
 
@@ -653,6 +720,8 @@ enum Resolved<'m> {
     Mapped(&'m FieldMapping, &'m str),
     /// a runtime field (AbstractScriptFieldType.valueFetcher)
     Runtime(std::sync::Arc<crate::runtime_fields::RuntimeFieldType>),
+    /// a lookup runtime field, with its input field's fetcher
+    Lookup(std::sync::Arc<es_data::mapping::runtime::LookupParams>, Box<FieldFetcher>),
     /// a key of a flattened field (KeyedFlattenedFieldType), with the
     /// source path it reads (the key under the root field's name, the
     /// alias's field for a key under a field alias)
@@ -1035,6 +1104,7 @@ fn doc_value_fields(contexts: &[(String, ValueFetcher)], out: &mut Vec<String>) 
         match f {
             ValueFetcher::DocValues { field, .. } if !out.contains(field) => out.push(field.clone()),
             ValueFetcher::Nested { fetcher, .. } => doc_value_fields(&fetcher.contexts, out),
+            ValueFetcher::Lookup { input, .. } => doc_value_fields(&input.contexts, out),
             _ => {}
         }
     }
@@ -1043,6 +1113,13 @@ fn doc_value_fields(contexts: &[(String, ValueFetcher)], out: &mut Vec<String>) 
 impl ValueFetcher {
     fn fetch_values(&self, source: &Value, hit: &HitData, ignored: &mut Vec<Value>) -> Result<Vec<Fetched>, EsException> {
         match self {
+            ValueFetcher::Lookup { resolve: false, .. } => Ok(Vec::new()),
+            // LookupFieldValueFetcher.fetchDocumentField: a lookup for each
+            // value of the input (its toString)
+            ValueFetcher::Lookup { params, input, resolve: true } => {
+                let values: Vec<String> = input.fetch(source, hit)?.into_iter().flat_map(|f| f.values).map(|v| fetched_to_string(&v)).collect();
+                Ok(crate::lookup_fields::lookups(params, &values).into_iter().map(Fetched::Lookup).collect())
+            }
             ValueFetcher::DocValues { field, decimal } => {
                 let values = hit.doc_values.iter().find(|f| f.name == *field).map(|f| f.values.clone()).unwrap_or_default();
                 Ok(match decimal {
@@ -1993,6 +2070,19 @@ pub(crate) fn extract_raw_values(path: &str, map: &Value) -> Vec<Value> {
     out
 }
 
+/// A fetched value's toString.
+fn fetched_to_string(v: &Fetched) -> String {
+    match v {
+        Fetched::Str(s) => s.clone(),
+        Fetched::Long(n) => n.to_string(),
+        Fetched::Float(f) => es_data::java_fmt::java_float(*f),
+        Fetched::Double(d) => es_data::java_fmt::java_double(*d),
+        Fetched::Bool(b) => b.to_string(),
+        Fetched::Source(value) => java_to_string(value),
+        Fetched::Nested(_) | Fetched::Lookup(_) => unreachable!("an input field's own values"),
+    }
+}
+
 /// XContentBuilder.value of a fetched value.
 pub(crate) fn write_fetched(v: &Fetched, out: &mut String) {
     match v {
@@ -2002,6 +2092,7 @@ pub(crate) fn write_fetched(v: &Fetched, out: &mut String) {
         Fetched::Double(d) => write_value(&Value::Double(*d), out),
         Fetched::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Fetched::Source(value) => write_value(value, out),
+        Fetched::Lookup(l) => out.push_str(&l.placeholder()),
         Fetched::Nested(entry) => {
             out.push('{');
             for (i, (key, values)) in entry.iter().enumerate() {

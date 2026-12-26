@@ -593,6 +593,7 @@ impl Target<'_> {
         docvalue_fields: Option<&[FieldAndFormat]>,
         script_fields: bool,
         kinds: &Kinds,
+        lookups: bool,
     ) -> Result<FetchPlan, EsException> {
         // FetchContext.buildFetchSourceContext: stored fields or script
         // fields asked for leave the source out unless `_source` is given
@@ -674,7 +675,7 @@ impl Target<'_> {
         });
         let source_phase = SourcePhase::new(adjusted.as_ref().or(fetch));
         let fields = match fields {
-            Some(f) if !f.is_empty() => Some(FieldFetcher::create(&mapping, &self.name, f, &kinds.runtime)?),
+            Some(f) if !f.is_empty() => Some(FieldFetcher::create(&mapping, &self.name, f, &kinds.runtime, &kinds.lookup, lookups)?),
             _ => None,
         };
         // the runtime fields the fields option reads, their scripts
@@ -777,7 +778,7 @@ impl Target<'_> {
             crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
         }
         let fetch =
-            self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref(), false, kinds)?;
+            self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref(), false, kinds, false)?;
         // FetchVersionPhase on the nested docs (their own _version doc values)
         let fetch = FetchPlan { version: o.version, ..fetch };
         // HighlightBuilder.build over the index, highlighting with the
@@ -3336,11 +3337,13 @@ impl Node {
                         docvalue_fields.as_deref(),
                         !tr(t).script_fields.is_empty(),
                         &tr(t).kinds,
+                        !continuing,
                     )
                     .map(|p| {
                         let script_fields = tr(t).script_fields.clone();
                         &*v.insert(FetchPlan { version: tr(t).version, seq_no: tr(t).seq_no, script_fields, ..p })
-                    }),
+                    })
+                    .map_err(|e| shard_exception_of(e, &targets[t])),
             };
             let matched = matched_queries(&results[i], doc, named_queries_score);
             let highlight = match (&tr(t).highlight, highlight_plans.entry(t)) {
@@ -3483,6 +3486,18 @@ impl Node {
                 *hit = crate::collapse::set_inner_hits(hit, &by_name);
             }
         }
+
+        // FetchLookupFieldsPhase (after ExpandSearchPhase): the lookups of
+        // the hits' lookup fields, each a search of its own
+        let lookup_names: std::collections::BTreeSet<String> = plans
+            .values()
+            .filter_map(|p| p.fields.as_ref())
+            .flat_map(|f| f.lookup_fields().into_iter().map(str::to_string))
+            .collect();
+        crate::lookup_fields::resolve(&mut hit_json, &lookup_names, |l| {
+            let params = crate::search_params::compound_search_params(l.search_body().into_bytes())?;
+            self.run_search(req, true, Some(l.index.clone()), params, Instant::now(), ScrollPhase::None).map(|r| r.body)
+        })?;
 
         // the scroll's contexts keep the readers and the last emitted docs
         let take_reader = |r: &mut ShardResult| std::mem::replace(&mut r.reader, IndexReader { leaves: Vec::new(), keep_alive: None, statistics: Default::default() });
@@ -4275,6 +4290,7 @@ impl TopHitsShard<'_> {
             th.docvalue_fields.as_deref(),
             !script_fields.is_empty(),
             kinds,
+            false,
         )?;
         let fetch = FetchPlan { version: th.version, seq_no: th.seq_no_primary_term, script_fields, ..fetch };
         // HighlightBuilder.build; the highlight query defaults to the
@@ -4794,23 +4810,31 @@ fn script_object(v: &painless::Value) -> Result<crate::update::Value, EsExceptio
 /// The uses of a runtime field this node does not serve yet (sorting,
 /// collapsing, highlighting, suggesting, doc value fields), refused.
 fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> Result<(), EsException> {
-    if kinds.runtime.is_empty() {
+    if kinds.runtime.is_empty() && kinds.lookup.is_empty() {
         return Ok(());
     }
     let refuse = |what: &str, field: &str| EsException::not_supported(format!("{what} on runtime field [{field}] is not supported yet"));
-    let matching = |pattern: &str| kinds.runtime.keys().find(|n| es_data::glob::glob_match(pattern, n)).cloned();
+    let is_runtime = |field: &str| kinds.runtime.contains_key(field) || kinds.lookup.contains_key(field);
+    let matching = |pattern: &str| {
+        kinds.runtime.keys().chain(kinds.lookup.keys()).find(|n| es_data::glob::glob_match(pattern, n)).cloned()
+    };
     for s in &parsed.sort {
         let field = match s {
             sort::SortSpec::Field(f) => &f.field,
             sort::SortSpec::GeoDistance(g) => &g.field,
             _ => continue,
         };
-        if kinds.runtime.contains_key(field) {
+        // LookupRuntimeFieldType: MappedFieldType.fielddataBuilder (the
+        // sort's failure on every shard, its cause alone: D-0001)
+        if kinds.lookup.contains_key(field) {
+            return Err(EsException::illegal_argument(crate::lookup_fields::no_fielddata(field)));
+        }
+        if is_runtime(field) {
             return Err(refuse("sorting", field));
         }
     }
     if let Some(field) = parsed.collapse.as_ref().and_then(|c| c.field.as_ref()) {
-        if kinds.runtime.contains_key(field) {
+        if is_runtime(field) {
             return Err(refuse("collapsing", field));
         }
     }
@@ -4820,7 +4844,7 @@ fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> 
         }
     }
     if let Some(s) = &parsed.suggest {
-        if let Some(field) = s.fields().into_iter().find(|f| kinds.runtime.contains_key(*f)) {
+        if let Some(field) = s.fields().into_iter().find(|f| is_runtime(f)) {
             return Err(refuse("suggesting", field));
         }
     }

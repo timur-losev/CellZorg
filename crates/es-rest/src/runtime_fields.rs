@@ -620,8 +620,22 @@ pub(crate) fn install(kinds: &mut FieldMap, fields: &BTreeMap<String, RuntimeFie
             }
             continue;
         }
+        if let Some(params) = f.lookup.as_ref().filter(|_| f.ty == RuntimeType::Lookup) {
+            // a MappedFieldType of no index, no doc values and no text
+            // search: MappedFieldType's defaults answer its queries
+            let mut mapped = crate::dsl::MappedField::new(crate::dsl::FieldKind::Unsupported, crate::dsl::ExistsVia::FieldNames);
+            mapped.type_name = crate::lookup_fields::TYPE;
+            mapped.indexed = false;
+            mapped.doc_values = false;
+            mapped.has_positions = false;
+            kinds.insert(name.clone(), mapped);
+            kinds.runtime.remove(name);
+            kinds.lookup.insert(name.clone(), Arc::new(params.clone()));
+            continue;
+        }
         let mut rt = RuntimeFieldType::from_definition(f).map_err(refused)?;
         rt.name = name.clone();
+        kinds.lookup.remove(name);
         let mut mapped = crate::dsl::MappedField::new(crate::dsl::FieldKind::Runtime(rt.ty), crate::dsl::ExistsVia::FieldExists);
         mapped.type_name = rt.type_name();
         mapped.has_positions = false;

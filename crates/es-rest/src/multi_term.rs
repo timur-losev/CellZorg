@@ -63,7 +63,7 @@ const ALL_FLAGS: i32 = regexp::ALL | regexp::DEPRECATED_COMPLEMENT;
 /// for prefix, wildcard and regexp queries.
 const NON_STRING_TYPES: &[&str] =
     &["long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "binary", "geo_point",
-      "dense_vector", "sparse_vector", "scaled_float"];
+      "dense_vector", "sparse_vector", "scaled_float", crate::lookup_fields::TYPE];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MultiTerm {

@@ -1933,6 +1933,16 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
         // SparseVectorFieldType.fielddataBuilder, which ValuesSourceConfig
         // asks for
         // (and RankFeatureFieldType's, RankFeaturesFieldType's)
+        // LookupRuntimeFieldType: MappedFieldType.fielddataBuilder
+        if m.type_name == crate::lookup_fields::TYPE {
+            return Err(DslError {
+                kind: "illegal_argument_exception",
+                reason: crate::lookup_fields::no_fielddata(&spec.field),
+                to_query_cause: None,
+                caused_by: Vec::new(),
+                exception: None,
+            });
+        }
         if matches!(m.type_name, "sparse_vector" | "rank_feature" | "rank_features") {
             return Err(DslError {
                 kind: "illegal_argument_exception",

@@ -432,7 +432,7 @@ pub(crate) fn is_unindexed_text(field: &str, types: &FieldTypes) -> bool {
 }
 
 /// The types whose TextSearchInfo is NONE, of those mapped here.
-const NO_TEXT_SEARCH: &[&str] = &["binary", "geo_point", "dense_vector"];
+const NO_TEXT_SEARCH: &[&str] = &["binary", "geo_point", "dense_vector", crate::lookup_fields::TYPE];
 
 /// A field whose TextSearchInfo is NONE: it searches no text.
 pub(crate) fn no_text_search(field: &str, types: &FieldTypes) -> bool {
