@@ -67,11 +67,20 @@ pub(crate) struct Compound {
 #[derive(Debug)]
 pub(crate) struct Processor {
     pub(crate) tag: Option<String>,
+    pub(crate) description: Option<String>,
     pub(crate) kind: Kind,
     pub(crate) metric_slot: Option<usize>,
     /// ConditionalProcessor: the processor runs only when its `if`
     /// condition holds
-    pub(crate) condition: Option<Box<crate::write_script::Applier>>,
+    pub(crate) condition: Option<Box<Condition>>,
+}
+
+/// ConditionalProcessor's script: compiled, and its id or source
+/// (getCondition)
+#[derive(Debug)]
+pub(crate) struct Condition {
+    pub(crate) applier: crate::write_script::Applier,
+    pub(crate) source: String,
 }
 
 #[derive(Debug)]
@@ -171,25 +180,30 @@ pub(crate) struct ExecContext<'a> {
     pub(crate) metric: &'a dyn Fn(&str, Option<usize>, MetricEvent),
 }
 
-fn graph_structure(msg: String) -> EsException {
+pub(crate) fn graph_structure(msg: String) -> EsException {
     EsException::new("graph_structure_exception", msg, 500)
 }
 
-fn wrapper_header<'a>(e: &'a EsException, key: &str) -> Option<&'a Vec<String>> {
+pub(crate) fn wrapper_header<'a>(e: &'a EsException, key: &str) -> Option<&'a Vec<String>> {
     e.wrapper_headers.iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
 /// CompoundProcessor.newCompoundProcessorException: the failure wrapped in
 /// an IngestProcessorException carrying the processor's type and tag and
 /// the pipelines running, unless it already is one.
-fn processor_exception(mut e: EsException, processor: &Processor, doc: &IngestDoc) -> EsException {
+fn processor_exception(e: EsException, processor: &Processor, doc: &IngestDoc) -> EsException {
+    typed_processor_exception(e, processor.processor_type(), processor.tag.as_deref(), doc)
+}
+
+/// newCompoundProcessorException for a processor of the given type and tag
+pub(crate) fn typed_processor_exception(mut e: EsException, processor_type: &str, tag: Option<&str>, doc: &IngestDoc) -> EsException {
     if wrapper_header(&e, PROCESSOR_TYPE_HEADER).is_some() {
         return e;
     }
     e.wrapper_headers.clear();
-    e.wrapper_headers.push((PROCESSOR_TYPE_HEADER.to_string(), vec![processor.processor_type().to_string()]));
-    if let Some(tag) = &processor.tag {
-        e.wrapper_headers.push((PROCESSOR_TAG_HEADER.to_string(), vec![tag.clone()]));
+    e.wrapper_headers.push((PROCESSOR_TYPE_HEADER.to_string(), vec![processor_type.to_string()]));
+    if let Some(tag) = tag {
+        e.wrapper_headers.push((PROCESSOR_TAG_HEADER.to_string(), vec![tag.to_string()]));
     }
     let stack = doc.pipeline_stack();
     if !stack.is_empty() {
@@ -201,6 +215,18 @@ fn processor_exception(mut e: EsException, processor: &Processor, doc: &IngestDo
 /// IngestDocument.executePipeline with Pipeline.execute: Ok(true) to keep
 /// the document, Ok(false) when a processor dropped it.
 pub(crate) fn execute_pipeline(doc: &mut IngestDoc, pipeline: &Pipeline, cx: &ExecContext) -> Result<bool, EsException> {
+    run_pipeline(doc, pipeline, cx, &mut |doc| execute_compound(&pipeline.root, doc, pipeline, cx))
+}
+
+/// IngestDocument.executePipeline around a pipeline's processors, which
+/// `body` runs (as Pipeline.execute does, or a simulation's tracking
+/// processors).
+pub(crate) fn run_pipeline(
+    doc: &mut IngestDoc,
+    pipeline: &Pipeline,
+    cx: &ExecContext,
+    body: &mut dyn FnMut(&mut IngestDoc) -> Result<bool, EsException>,
+) -> Result<bool, EsException> {
     // an empty pipeline is skipped, its metrics untouched
     if pipeline.root.processors.is_empty() {
         return Ok(true);
@@ -227,7 +253,7 @@ pub(crate) fn execute_pipeline(doc: &mut IngestDoc, pipeline: &Pipeline, cx: &Ex
             pipeline.id
         )))
     } else {
-        execute_compound(&pipeline.root, doc, pipeline, cx)
+        body(doc)
     };
     record(MetricEvent::Post(started.elapsed().as_nanos()));
     if result.is_err() {
@@ -332,7 +358,7 @@ fn execute_on_failure(compound: &Compound, doc: &mut IngestDoc, cause: EsExcepti
 /// CompoundProcessor.putFailureMetadata: the root cause's message, the
 /// failed processor's type and tag (null when absent) and the pipeline it
 /// ran in.
-fn put_failure_metadata(doc: &mut IngestDoc, cause: &EsException) {
+pub(crate) fn put_failure_metadata(doc: &mut IngestDoc, cause: &EsException) {
     let header = |key| wrapper_header(cause, key).and_then(|v| v.first()).cloned();
     let root = cause.root_cause();
     let message = if root.null_reason { node(JVal::Null) } else { string_node(&root.reason) };
@@ -345,7 +371,7 @@ fn put_failure_metadata(doc: &mut IngestDoc, cause: &EsException) {
     }
 }
 
-fn remove_failure_metadata(doc: &mut IngestDoc) {
+pub(crate) fn remove_failure_metadata(doc: &mut IngestDoc) {
     for key in [ON_FAILURE_MESSAGE_FIELD, ON_FAILURE_PROCESSOR_TYPE_FIELD, ON_FAILURE_PROCESSOR_TAG_FIELD, ON_FAILURE_PIPELINE_FIELD] {
         remove_ingest(doc, key);
     }
@@ -355,16 +381,25 @@ fn remove_failure_metadata(doc: &mut IngestDoc) {
 fn evaluate(processor: &Processor, doc: &IngestDoc) -> Result<bool, EsException> {
     match &processor.condition {
         None => Ok(true),
-        Some(condition) => condition.condition(doc),
+        Some(condition) => condition.applier.condition(doc),
     }
 }
 
-fn execute_processor(processor: &Processor, doc: &mut IngestDoc, pipeline: &Pipeline, cx: &ExecContext) -> Result<bool, EsException> {
+/// A processor that runs on its own (no pipeline, no wrapped processors):
+/// Ok(false) when it dropped the document
+pub(crate) fn execute_leaf(processor: &Processor, doc: &mut IngestDoc) -> Result<bool, EsException> {
     match &processor.kind {
         Kind::Set(p) => p.execute(doc).map(|()| true),
         Kind::Fail(p) => Err(p.execute(doc)),
         Kind::Reroute(p) => p.execute(doc).map(|()| true),
         Kind::Common(p) => p.execute(doc),
+        Kind::OnFailure(_) | Kind::Pipeline(..) => unreachable!("a leaf processor"),
+    }
+}
+
+fn execute_processor(processor: &Processor, doc: &mut IngestDoc, pipeline: &Pipeline, cx: &ExecContext) -> Result<bool, EsException> {
+    match &processor.kind {
+        Kind::Set(_) | Kind::Fail(_) | Kind::Reroute(_) | Kind::Common(_) => execute_leaf(processor, doc),
         Kind::OnFailure(inner) => execute_compound(inner, doc, pipeline, cx),
         // PipelineProcessor.execute
         Kind::Pipeline(name, ignore_missing) => {

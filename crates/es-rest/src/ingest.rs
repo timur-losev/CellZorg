@@ -64,7 +64,7 @@ use std::rc::Rc;
 use crate::action::Node;
 use crate::admin::to_value;
 use crate::ingest_doc::IngestDoc;
-use crate::ingest_pipeline::{execute_pipeline, Compound, ExecContext, Kind, MetricEvent, Pipeline, Processor};
+use crate::ingest_pipeline::{execute_pipeline, Compound, Condition, ExecContext, Kind, MetricEvent, Pipeline, Processor};
 use crate::ingest_processors::{FailProcessor, RerouteProcessor, SetProcessor};
 use crate::documents::WriteItem;
 use crate::http::Response;
@@ -278,7 +278,7 @@ impl IngestMetric {
 }
 
 /// A change to a pipeline's metric (None) or one of its processors'.
-fn record_metric(pipeline: &str, slot: Option<usize>, event: MetricEvent) {
+pub(crate) fn record_metric(pipeline: &str, slot: Option<usize>, event: MetricEvent) {
     let mut s = stats().lock().unwrap();
     match slot {
         None => s.pipelines.entry(pipeline.to_string()).or_default().apply(event),
@@ -294,7 +294,7 @@ fn record_metric(pipeline: &str, slot: Option<usize>, event: MetricEvent) {
 /// pipeline as it now is: kept where the processor at the same place has
 /// the same type (when the number of processors is the same), new ones
 /// otherwise.
-fn reconcile_processor_metrics(pipeline: &Pipeline) {
+pub(crate) fn reconcile_processor_metrics(pipeline: &Pipeline) {
     let types: Vec<&'static str> = pipeline.processor_names().into_iter().map(|(_, t)| t).collect();
     let mut s = stats().lock().unwrap();
     let entry = s.processors.entry(pipeline.id.clone()).or_default();
@@ -330,7 +330,7 @@ fn stored_pipeline(node: &Node, id: &str) -> Option<Pipeline> {
 }
 
 /// Pipeline.create over a stored config.
-fn parse_stored(id: &str, config: &Map<String, Value>) -> Result<Pipeline, EsException> {
+pub(crate) fn parse_stored(id: &str, config: &Map<String, Value>) -> Result<Pipeline, EsException> {
     let bytes = serde_json::to_vec(config).map_err(|e| EsException::internal(e.to_string()))?;
     let fields = crate::legacy_templates::convert_to_map(&bytes)?;
     create_pipeline(id, &fields)
@@ -866,7 +866,7 @@ pub(crate) struct ConfigMap<'a> {
 }
 
 impl<'a> ConfigMap<'a> {
-    fn new(fields: &'a [(String, JNode)]) -> ConfigMap<'a> {
+    pub(crate) fn new(fields: &'a [(String, JNode)]) -> ConfigMap<'a> {
         ConfigMap { entries: fields.iter().map(|(k, v)| (k.as_str(), v)).collect() }
     }
 
@@ -894,7 +894,7 @@ impl<'a> ConfigMap<'a> {
 }
 
 /// The class of a value XContentParser.map() reads.
-fn class_of(n: &JNode) -> &'static str {
+pub(crate) fn class_of(n: &JNode) -> &'static str {
     match &n.val {
         JVal::Obj(_) => "java.util.HashMap",
         _ => java_class(&to_value(n)),
@@ -1234,7 +1234,7 @@ pub(crate) const PROCESSOR_TYPES: [&str; 19] = [
 fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Result<Processor, EsException> {
     let mut config = ConfigMap::new(fields);
     let tag = read_optional_string(None, None, &mut config, "tag")?;
-    read_optional_string(None, tag.as_deref(), &mut config, "description")?;
+    let description = read_optional_string(None, tag.as_deref(), &mut config, "description")?;
     // extractConditional: normalizeScript, then Script.parse
     let mut condition = None;
     if let Some(script) = config.remove("if") {
@@ -1313,12 +1313,13 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
     });
     // newConfigurationException(type, tag, null, e)
     let kind = created.map_err(|e| add_processor_metadata(e, Some(processor_type), tag.as_deref(), None))?;
-    let processor = Processor { tag: tag.clone(), kind, metric_slot: None, condition: None };
+    let processor = Processor { tag: tag.clone(), description: description.clone(), kind, metric_slot: None, condition: None };
     let on_failure = on_failure.unwrap_or_default();
     let mut processor = if !on_failure.is_empty() || ignore_failure {
         // OnFailureProcessor
         Processor {
             tag: None,
+            description: None,
             kind: Kind::OnFailure(Box::new(Compound { ignore_failure, processors: vec![processor], on_failure })),
             metric_slot: None,
             condition: None,
@@ -1332,8 +1333,9 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
     if let Some(script) = condition {
         let compiled = crate::write_script::Applier::compile_ingest(&script, true)
             .map_err(|e| add_processor_metadata(e, Some(processor_type), tag.as_deref(), None))?;
-        processor.condition = Some(Box::new(compiled));
+        processor.condition = Some(Box::new(Condition { applier: compiled, source: script.id_or_code.clone() }));
         processor.tag = tag;
+        processor.description = description;
     }
     Ok(processor)
 }

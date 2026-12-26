@@ -223,6 +223,7 @@ fn check_metadata(key: &str, value: &JNode) -> Result<(), EsException> {
 // ------------------------------------------------------------ the document
 
 /// IngestDocument
+#[derive(Clone)]
 pub(crate) struct IngestDoc {
     /// the source map
     pub(crate) source: JNode,
@@ -310,6 +311,12 @@ impl IngestDoc {
     /// The metadata map's entries.
     pub(crate) fn meta_entries(&self) -> &[(String, JNode)] {
         &self.meta
+    }
+
+    /// A metadata key taken out of the map (one a document was made
+    /// without, such as a simulated document's absent _version_type)
+    pub(crate) fn remove_meta(&mut self, key: &str) {
+        self.meta.retain(|(k, _)| k != key);
     }
 
     /// What a script left of the ctx map: the source (None: kept as it

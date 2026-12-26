@@ -95,6 +95,7 @@ pub mod data_stream_settings;
 pub mod hot_threads;
 pub mod inner_hits;
 pub mod ingest;
+pub mod ingest_simulate;
 pub(crate) mod ingest_doc;
 pub(crate) mod ingest_mutate;
 pub(crate) mod ingest_pipeline;

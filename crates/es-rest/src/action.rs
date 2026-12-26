@@ -429,7 +429,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
     "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
-    "ingest.put_pipeline", "ingest.get_pipeline", "ingest.delete_pipeline", "simulate.ingest",
+    "ingest.put_pipeline", "ingest.get_pipeline", "ingest.delete_pipeline", "simulate.ingest", "ingest.simulate",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.create_data_stream", "indices.get_data_stream", "indices.delete_data_stream", "indices.data_streams_stats", "indices.modify_data_stream",
     "indices.migrate_to_data_stream",
@@ -737,6 +737,14 @@ impl Node {
             ("GET" | "POST", ["_ingest", index, "_simulate"]) if route.api == "simulate.ingest" => {
                 bind(r, &[("index", index)]);
                 ("simulate.ingest", Box::new(|r| crate::ingest::simulate_ingest(self, r)))
+            }
+            // RestSimulatePipelineAction
+            ("GET" | "POST", ["_ingest", "pipeline", "_simulate"]) if route.api == "ingest.simulate" => {
+                ("ingest.simulate", Box::new(|r| crate::ingest_simulate::simulate_pipeline(self, r)))
+            }
+            ("GET" | "POST", ["_ingest", "pipeline", id, "_simulate"]) if route.api == "ingest.simulate" => {
+                bind(r, &[("id", id)]);
+                ("ingest.simulate", Box::new(|r| crate::ingest_simulate::simulate_pipeline(self, r)))
             }
             // RestPutPipelineAction, RestGetPipelineAction, RestDeletePipelineAction
             ("PUT", ["_ingest", "pipeline", id]) if route.api == "ingest.put_pipeline" => {
