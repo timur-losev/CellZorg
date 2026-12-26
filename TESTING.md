@@ -460,6 +460,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | The capabilities API (4e30935) | 2522 (97.2%): +1 (capabilities/10_basic), no regressions |
 | 2026-12-26 | vectordb creation and dense_vector defaults, terms over long and double, columnar ignore_above in fields and the intervals refusal order (f968d62) | 2526 (97.3%): +4 (270_vectordb_document 2, 610_columnar_ignore_above, 398_columnar_text_without_terms), no regressions; the aggregations module suite 584/641 (+1: Mixing longs and doubles) |
 | 2026-12-26 | histograms over range fields and with missing, top_hits under a nested aggregation, MovingFunctions in the painless execute API (77b2562) | 2526 (97.3%): no change in the main suite, no regressions; the aggregations module suite 593/641 (+9: range histograms 4, histogram missing, MovingFunctions, top_hits under nested 3) |
+| 2026-12-26 | system index creation, forcemerge tasks, field caps runtime fields, open-index restore, intervals on text without positions, the nodes info aggregations registry, vectors in a forced synthetic source (758a301) | 2535 (97.7%): no regressions, 9 new passes (field_caps runtime fields, forcemerge with wait_for_completion, resolve index and resolve cluster of a system index, nodes.info 40_aggs, intervals any_of over text without positions, the MMR retriever's diversification field refusal, bit vectors under synthetic source, restore over an open index) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
