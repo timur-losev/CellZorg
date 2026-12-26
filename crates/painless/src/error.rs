@@ -70,6 +70,9 @@ pub struct CompileError {
     pub cause: Cause,
 }
 
+/// The offset of a CompileError that has none
+const UNLOCATED: usize = usize::MAX;
+
 impl CompileError {
     pub fn at(offset: usize, kind: &str, reason: impl Into<String>) -> Self {
         CompileError { offset, cause: Cause::new(kind, reason) }
@@ -77,6 +80,13 @@ impl CompileError {
 
     pub fn iae(offset: usize, reason: impl Into<String>) -> Self {
         CompileError::at(offset, "illegal_argument_exception", reason)
+    }
+
+    /// An exception the compiler throws without a location (not through
+    /// Location.createError): the ScriptException has no position and an
+    /// empty script_stack
+    pub fn unlocated(cause: Cause) -> Self {
+        CompileError { offset: UNLOCATED, cause }
     }
 
     /// A construct this implementation does not run yet.
@@ -123,6 +133,16 @@ fn utf16_slice(source: &str, from: usize, to: usize) -> String {
 
 /// PainlessScriptEngine.convertToScriptException
 pub fn compile_exception(source: &str, error: CompileError) -> ScriptException {
+    if error.offset == UNLOCATED {
+        return ScriptException {
+            reason: "compile error",
+            script_stack: Vec::new(),
+            script: source.to_string(),
+            lang: "painless",
+            position: None,
+            cause: error.cause,
+        };
+    }
     let len = source.encode_utf16().count();
     let offset = utf16_at(source, error.offset);
     let start = offset.saturating_sub(25);

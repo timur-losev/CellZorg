@@ -14,6 +14,7 @@
 // errors are ScriptExceptions as Painless words them.
 
 pub mod ast;
+mod augmentation;
 pub mod compile;
 pub mod error;
 pub mod interp;
@@ -430,5 +431,35 @@ mod tests {
     fn reads_global_reports_score_use() {
         assert!(compile("_score * 2", &score_ctx()).unwrap().reads_global(1));
         assert!(!compile("params.m", &score_ctx()).unwrap().reads_global(1));
+    }
+
+    #[test]
+    fn lambdas_capture_by_value_and_run_where_they_are_given() {
+        // typed: List.removeIf takes a Predicate
+        assert_eq!(double("List l = [1, 2, 3, 4]; int k = 2; l.removeIf(x -> x > k); l.size()"), 2.0);
+        // def: the lambda runs where the call resolves
+        assert_eq!(double("def l = [1, 2, 3]; def t = [0]; l.each(x -> { t[0] += x }); t[0]"), 6.0);
+        assert_eq!(double("def l = [3, 1, 2]; l.sort((a, b) -> b - a); l[0] * 100 + l[1] * 10 + l[2]"), 321.0);
+        assert_eq!(double("def m = ['a': 1, 'b': 2, 'c': 3]; m.findAll((k, v) -> v > 1).size()"), 2.0);
+        assert_eq!(double("def l = [1, 2, 3]; l.collect(x -> x * 2).sum(x -> x)"), 12.0);
+        assert_eq!(double("def l = [7, 'ab']; def t = [0]; l.each(x -> { t[0] += x.hashCode() }); t[0]"), 7.0 + 3105.0);
+        assert_eq!(double("Map m = [:]; m.computeIfAbsent('a', k -> 5); m.merge('a', 2, (o, n) -> o + n); m.a"), 7.0);
+        // a lambda in a lambda captures through the one between
+        assert_eq!(double("def l = [1, 2]; int k = 10; def t = [0]; l.each(x -> l.each(y -> { t[0] += x * y + k })); t[0]"), 49.0);
+    }
+
+    #[test]
+    fn lambda_compile_errors() {
+        assert_eq!(compile_error("List l = [1]; int k = 1; l.removeIf(x -> { k = 2; return true; }); 1").2, "Variable [k] is read-only.");
+        // thrown without a location
+        let e = run("List l = [1]; l.removeIf((x, y) -> true); 1", vec![]).unwrap_err();
+        assert_eq!((e.position, e.script_stack.len()), (None, 0));
+        assert_eq!(e.cause.reason.as_deref(), Some("Incorrect number of parameters for [test] in [java.util.function.Predicate]"));
+        let e = run("List l = [1]; l.removeIf(x -> {}); 1", vec![]).unwrap_err();
+        assert_eq!((e.position, e.cause.kind.as_str(), e.cause.reason), (None, "null_pointer_exception", None));
+        assert_eq!(compile_error("List l = [1]; l.add(x -> 1); 1").2, "Cannot pass lambda to [def], not a functional interface");
+        assert_eq!(compile_error("List l = [1]; int x = 1; l.removeIf(x -> true); 1").2, "variable [x] is already defined");
+        // a lambda is only an argument
+        assert_eq!(compile_error("def f = x -> 1; 1").2, "invalid sequence of tokens near ['->'].");
     }
 }

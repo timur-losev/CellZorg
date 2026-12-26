@@ -1049,6 +1049,8 @@ fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
             return Err(format!("cannot write xcontent for unknown value of type class {binary}"));
         }
         PValue::Host(h) => return Err(format!("cannot write xcontent for unknown value of type class {}", h.class_name())),
+        // a lambda's hidden class has no name to reproduce
+        PValue::Lambda(_) => return Err("writing a lambda into a document is not supported yet".to_string()),
     }
     Ok(())
 }

@@ -13,6 +13,8 @@
 //   phase/DefaultIRTreeToASMBytesPhase.java (writeBranchedLoopGuard: the
 //     cancellation poll in place of the loop counter; cancel.rs)
 //   PainlessScript.java (the offset a runtime error is reported at)
+//   LambdaBootstrap.java (a lambda's call: its captures, then its
+//     arguments, given to the synthetic function)
 //
 // The interpreter of the IR compile.rs builds. JVM artifact: Painless
 // compiles to bytecode and locates a runtime error by the line number
@@ -55,6 +57,9 @@ enum Flow {
 
 pub struct Interp<'p> {
     program: &'p Program,
+    /// where the running lambda's captured values sit among its locals
+    /// (after its own variables)
+    capture_base: usize,
     /// the script's variables, which an assignment rebinds for this run
     globals: Vec<Value>,
     bindings: &'p dyn Bindings,
@@ -63,7 +68,7 @@ pub struct Interp<'p> {
     loop_counter: i64,
     /// the cancellation poll of a script run with a check installed
     /// (which then takes the loop counter's place)
-    poll: Option<crate::cancel::Poll>,
+    pub(crate) poll: Option<crate::cancel::Poll>,
 }
 
 type R<T> = Result<T, Cause>;
@@ -91,7 +96,7 @@ pub fn default_value(ty: &Ty) -> Value {
 impl<'p> Interp<'p> {
     pub fn new(program: &'p Program, globals: &'p [Value], bindings: &'p dyn Bindings) -> Self {
         let poll = crate::cancel::installed().map(crate::cancel::Poll::new);
-        Interp { program, globals: globals.to_vec(), bindings, at: None, loop_counter: MAX_LOOP_COUNTER, poll }
+        Interp { program, capture_base: 0, globals: globals.to_vec(), bindings, at: None, loop_counter: MAX_LOOP_COUNTER, poll }
     }
 
     pub fn run_main(&mut self) -> R<Value> {
@@ -114,6 +119,44 @@ impl<'p> Interp<'p> {
             locals[i] = a;
         }
         match self.block(&f.body, &mut locals)? {
+            Flow::Return(v) => Ok(v),
+            _ => Ok(default_value(&f.ret)),
+        }
+    }
+
+    /// A lambda's interface method called: its synthetic function given
+    /// the captured values, then the arguments (as many as it takes)
+    pub(crate) fn call_lambda(&mut self, lambda: &Value, args: Vec<Value>) -> R<Value> {
+        let Value::Lambda(l) = lambda else {
+            return Err(Cause::new(
+                "unsupported_operation_exception",
+                format!("calling a [{}] as a functional interface is not supported yet", lambda.class_name()),
+            ));
+        };
+        if args.len() != l.arity {
+            return Err(illegal(format!("Incorrect number of parameters for lambda: expected [{}] but found [{}]", l.arity, args.len())));
+        }
+        if let Some(p) = &mut self.poll {
+            p.poll()?;
+        }
+        let f = &self.program.functions[l.function];
+        let mut locals = vec![Value::Null; f.locals + l.captured.len()];
+        for (i, a) in args.into_iter().enumerate() {
+            locals[i] = a;
+        }
+        for (i, c) in l.captured.iter().enumerate() {
+            locals[f.locals + i] = c.clone();
+        }
+        let saved = std::mem::replace(&mut self.capture_base, f.locals);
+        let site = self.at;
+        let flow = self.block(&f.body, &mut locals);
+        self.capture_base = saved;
+        // back in the caller, whose failures stay at the call site (a
+        // failure in the body keeps its own location)
+        if flow.is_ok() {
+            self.at = site;
+        }
+        match flow? {
             Flow::Return(v) => Ok(v),
             _ => Ok(default_value(&f.ret)),
         }
@@ -239,7 +282,7 @@ impl<'p> Interp<'p> {
     }
 
     /// Def.lookupIterator: an Iterable's elements
-    fn iterate(&mut self, v: &Value) -> R<Vec<Value>> {
+    pub(crate) fn iterate(&mut self, v: &Value) -> R<Vec<Value>> {
         match v {
             Value::Null => Err(npe("Iterable.iterator()", "value")),
             Value::List(l) | Value::PrimArray(_, l) => Ok(l.borrow().clone()),
@@ -374,7 +417,27 @@ impl<'p> Interp<'p> {
                     }
                     return Err(npe(&format!("Object.{name}()"), "value"));
                 }
+                // a method given a lambda runs it here
+                if args.iter().any(|a| matches!(a, Value::Lambda(_))) {
+                    return self.call_functional(&r, name, args);
+                }
+                // List.sort(null): the elements' natural order
+                if name == "sort" && args.len() == 1 && args[0].is_null() && matches!(r, Value::List(_)) {
+                    return self.natural_sort(&r);
+                }
                 self.invoke(&r, name, &args)
+            }
+            E::Functional { at, recv, name, args, null_safe, class } => {
+                let r = self.eval(recv, locals)?;
+                if r.is_null() && *null_safe {
+                    return Ok(Value::Null);
+                }
+                self.at = Some(*at);
+                let args = self.eval_all(args, locals)?;
+                if r.is_null() {
+                    return Err(self.functional_null(class, name));
+                }
+                self.call_functional(&r, name, args)
             }
             E::Binding { at, index, args } => {
                 self.at = Some(*at);
@@ -400,6 +463,20 @@ impl<'p> Interp<'p> {
                 let i = self.eval(index, locals)?;
                 self.brace_load(&r, &i)
             }
+            E::Lambda { at, id, function, captures, arity, interface } => {
+                let captured = self.eval_all(captures, locals)?;
+                // the lambda's capture writes the last debug line before
+                // the call it is given: the call fails at the lambda
+                self.at = Some(*at);
+                Ok(Value::Lambda(std::rc::Rc::new(value::Lambda {
+                    id: *id,
+                    function: *function,
+                    captured,
+                    arity: *arity,
+                    interface: interface.clone(),
+                })))
+            }
+            E::Capture(i) => Ok(locals[self.capture_base + i].clone()),
             E::Instanceof { expr, class, .. } => {
                 let v = self.eval(expr, locals)?;
                 Ok(Value::Bool(match class {

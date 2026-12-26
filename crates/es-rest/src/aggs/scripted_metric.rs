@@ -329,7 +329,7 @@ fn to_combined(v: &PValue) -> Result<Combined, DslError> {
         }
         PValue::View(View::Entries, m) => Combined::KeySet(Vec::new(), m.borrow().hashed),
         PValue::View(View::Values, _) | PValue::Entry(..) => return Err(not_writeable(&v.class_name())),
-        PValue::Host(_) => {
+        PValue::Host(_) | PValue::Lambda(_) => {
             return Err(super::unsupported(format!(
                 "a [{NAME}] combined result holding a [{}] is not supported yet",
                 v.class_name()
@@ -532,7 +532,7 @@ pub(super) fn reduce(name: &str, spec: &ScriptedSpec, aggs: &[&ShardAgg]) -> Res
             Prim::Float => "float[]",
             Prim::Double => "double[]",
         }),
-        PValue::Host(_) | PValue::View(..) | PValue::Entry(..) | PValue::Obj(_) => Props::Other("Object"),
+        PValue::Host(_) | PValue::View(..) | PValue::Entry(..) | PValue::Obj(_) | PValue::Lambda(_) => Props::Other("Object"),
     };
     Ok(Reduced::leaf(name, NAME, "InternalScriptedMetric", json, Prop::Scripted(prop)))
 }
@@ -554,7 +554,9 @@ fn check_generic_write(v: &PValue) -> Result<(), DslError> {
         // a Set's elements; a Collection or an entry has no writer
         PValue::View(View::Keys | View::Entries, _) => v.view_items().iter().try_for_each(check_generic_write),
         PValue::View(View::Values, _) | PValue::Entry(..) => refused(&binary_name(&v.class_name())),
-        PValue::Host(_) => Err(super::unsupported(format!("a [{NAME}] value holding a [{}] is not supported yet", v.class_name()))),
+        PValue::Host(_) | PValue::Lambda(_) => {
+            Err(super::unsupported(format!("a [{NAME}] value holding a [{}] is not supported yet", v.class_name())))
+        }
         _ => Ok(()),
     }
 }
@@ -610,7 +612,7 @@ fn write_xcontent(v: &PValue, out: &mut String) -> Result<(), String> {
             }
             out.push(']');
         }
-        PValue::Char(_) | PValue::PrimArray(..) | PValue::Host(_) | PValue::Entry(..) => {
+        PValue::Char(_) | PValue::PrimArray(..) | PValue::Host(_) | PValue::Entry(..) | PValue::Lambda(_) => {
             return Err(format!("cannot write xcontent for unknown value of type class {}", v.class_name()));
         }
         PValue::Null => out.push_str("null"),

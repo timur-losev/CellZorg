@@ -19,20 +19,26 @@
 //     compile)
 //   phase/DefaultIRTreeToASMBytesPhase.java (the debug positions a store
 //     and a cast write, which a runtime error reports)
+//   phase/DefaultSemanticAnalysisPhase.java visitLambda and
+//     symbol/SemanticScope.java LambdaScope (a lambda's target interface,
+//     its parameters and return type, its captured variables read-only)
 //
 // The semantic analysis: the user tree checked and typed into the IR the
 // interpreter runs. Each node keeps the source offset Painless writes as
 // its debug line (DefaultIRTreeToASMBytesPhase.writeDebugInfo), which the
 // interpreter tracks to locate a runtime error. JVM artifact: bytecode
 // generation and invokedynamic call sites, replaced by the IR and the
-// interpreter's dynamic dispatch on def values. Lambdas, function
-// references, regexes, arrays, try/catch and throw are refused as not
-// supported yet.
+// interpreter's dynamic dispatch on def values. A lambda is desugared,
+// as Painless does, into a synthetic function whose leading values are
+// the variables it captures (copied when the lambda is made); JVM
+// artifact: LambdaMetafactory's class per lambda, replaced by a value
+// that names the function and holds the captures. Function references,
+// regexes, arrays, try/catch and throw are refused as not supported yet.
 
 use std::sync::Arc;
 
 use crate::ast::{self, Expr, Op, Stmt, TypeName};
-use crate::error::CompileError;
+use crate::error::{Cause, CompileError};
 use crate::lookup::{self, Sig};
 use crate::types::{self, legal_cast, promote_add, promote_conditional, promote_equality, promote_numeric, promote_unary, promote_xor, Prim, Ty};
 use crate::value::{self, Value};
@@ -142,6 +148,15 @@ pub enum E {
     DotDef { at: usize, recv: Box<E>, name: String, null_safe: bool },
     /// a map or list (or def) receiver's [index]
     Brace { at: usize, recv: Box<E>, index: Box<E> },
+    /// a lambda: the synthetic function, the loads of the variables it
+    /// captures (in the frame that makes it), its interface (None: a def
+    /// lambda, typed where the call it is given resolves)
+    Lambda { at: usize, id: usize, function: usize, captures: Vec<E>, arity: usize, interface: Option<String> },
+    /// a method of a typed receiver given a lambda: `class` is the
+    /// receiver's static class, whose method a null receiver fails in
+    Functional { at: usize, recv: Box<E>, name: String, args: Vec<E>, null_safe: bool, class: String },
+    /// a variable a lambda captured, by its position among the captures
+    Capture(usize),
     Instanceof { at: usize, expr: Box<E>, class: Ty },
     /// an assignment; `op` a compound operator (with its promotion and
     /// whether it concatenates), `read` whether its value is used, `post`
@@ -222,9 +237,45 @@ impl Flow {
     }
 }
 
+/// The scope state of a function body: an enclosing one is saved while a
+/// lambda's body is analyzed
+struct Frame {
+    vars: Vec<Var>,
+    marks: Vec<usize>,
+    next_slot: usize,
+    max_slot: usize,
+    ret: Ty,
+    loop_depth: usize,
+    /// a lambda's captured variables: name, type, load in the enclosing
+    /// frame
+    captures: Vec<(String, Ty, E)>,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Frame {
+            vars: Vec::new(),
+            marks: Vec::new(),
+            next_slot: 0,
+            max_slot: 0,
+            ret: Ty::Void,
+            loop_depth: 0,
+            captures: Vec::new(),
+        }
+    }
+}
+
 struct Cx<'c> {
     ctx: &'c Context,
     functions: Vec<(String, Vec<Ty>, Ty)>,
+    /// the frames enclosing the lambda being analyzed, innermost last
+    outer: Vec<Frame>,
+    /// the current lambda's captures (empty outside a lambda)
+    captures: Vec<(String, Ty, E)>,
+    /// the lambdas' synthetic functions, after the script's functions
+    lambdas: Vec<FnIr>,
+    /// the number of the script's own functions
+    user_functions: usize,
     vars: Vec<Var>,
     marks: Vec<usize>,
     next_slot: usize,
@@ -249,6 +300,10 @@ pub fn compile(source: &ast::Source, ctx: &Context) -> R<Program> {
     let mut cx = Cx {
         ctx,
         functions: Vec::new(),
+        outer: Vec::new(),
+        captures: Vec::new(),
+        lambdas: Vec::new(),
+        user_functions: source.functions.len(),
         vars: Vec::new(),
         marks: Vec::new(),
         next_slot: 0,
@@ -299,6 +354,8 @@ pub fn compile(source: &ast::Source, ctx: &Context) -> R<Program> {
     }
     let (body, _) = cx.block(source.at, &source.statements, true, false)?;
     let main = FnIr { name: "execute".into(), params: vec![], ret, locals: cx.max_slot, body };
+    let mut functions = functions;
+    functions.append(&mut cx.lambdas);
     let mut statements = cx.statements;
     statements.sort_unstable();
     statements.dedup();
@@ -326,7 +383,7 @@ impl Cx<'_> {
 
     /// SemanticScope.defineVariable
     fn define(&mut self, at: usize, name: &str, ty: Ty, read_only: bool) -> R<usize> {
-        if self.vars.iter().any(|v| v.name == name) || self.ctx.globals.iter().any(|(g, _)| g == name) {
+        if self.is_var(name) {
             return Err(CompileError::iae(at, format!("variable [{name}] is already defined")));
         }
         let slot = self.next_slot;
@@ -634,6 +691,10 @@ impl Cx<'_> {
     /// byte, char or short target's type when its value fits
     /// (visitNumeric); any other expression is `expr`'s.
     fn expr_for(&mut self, e: &Expr, target: &Ty) -> R<(E, Ty)> {
+        // a lambda's target type is where its value goes
+        if let Expr::Lambda { at, params, body } = e {
+            return self.lambda(*at, params, body, Some(target));
+        }
         if let Ty::Prim(p @ (Prim::Byte | Prim::Char | Prim::Short)) = target {
             let literal = match e {
                 Expr::Numeric { text, radix, .. } => Some((text.clone(), *radix)),
@@ -705,7 +766,7 @@ impl Cx<'_> {
                     if let Some(t @ Ty::Class(_)) = self.type_by_name(name) {
                         return Err(Self::not_a_statement(at, format!("static type [{}] not used", t.canonical())));
                     }
-                    if self.vars.iter().any(|v| &v.name == name) || self.ctx.globals.iter().any(|(g, _)| g == name) {
+                    if self.is_var(name) {
                         return Err(Self::not_a_statement(at, format!("variable [{name}] not used")));
                     }
                 }
@@ -823,14 +884,131 @@ impl Cx<'_> {
             Expr::Assign { lhs, rhs, post, op, .. } => self.assign(at, lhs, rhs, *post, *op, read),
             Expr::Regex { .. } => Err(CompileError::unsupported(at, "a regex")),
             Expr::NewArray { .. } => Err(CompileError::unsupported(at, "an array")),
-            Expr::Lambda { .. } => Err(CompileError::unsupported(at, "a lambda")),
+            Expr::Lambda { params, body, .. } => {
+                // visitLambda: only as an argument (a def call's has no
+                // target type), never as a statement or a store
+                if !read {
+                    return Err(CompileError::iae(at, "not a statement: lambda not used"));
+                }
+                self.lambda(at, params, body, None)
+            }
             Expr::FunctionRef { .. } => Err(CompileError::unsupported(at, "a function reference")),
         }
     }
 
-    fn symbol(&mut self, at: usize, name: &str) -> R<(E, Ty)> {
+    /// Whether a name is a variable here: of this frame, an enclosing one
+    /// (which a lambda captures) or the script's
+    fn is_var(&self, name: &str) -> bool {
+        self.vars.iter().any(|v| v.name == name)
+            || self.outer.iter().any(|f| f.vars.iter().any(|v| v.name == name))
+            || self.ctx.globals.iter().any(|(g, _)| g == name)
+    }
+
+    /// The current frame's state, swapped with `frame`
+    fn swap_frame(&mut self, mut frame: Frame) -> Frame {
+        std::mem::swap(&mut self.vars, &mut frame.vars);
+        std::mem::swap(&mut self.marks, &mut frame.marks);
+        std::mem::swap(&mut self.next_slot, &mut frame.next_slot);
+        std::mem::swap(&mut self.max_slot, &mut frame.max_slot);
+        std::mem::swap(&mut self.ret, &mut frame.ret);
+        std::mem::swap(&mut self.loop_depth, &mut frame.loop_depth);
+        std::mem::swap(&mut self.captures, &mut frame.captures);
+        frame
+    }
+
+    /// LambdaScope.getVariable: a variable of this frame, else one of an
+    /// enclosing frame, which the lambda captures read-only (each lambda
+    /// between capturing it in turn): its load, type and whether it is
+    /// read-only. None for a script variable or an unknown name.
+    fn load_var(&mut self, name: &str) -> Option<(E, Ty, bool)> {
         if let Some(v) = self.vars.iter().rev().find(|v| v.name == name) {
-            return Ok((E::Local(v.slot), v.ty.clone()));
+            return Some((E::Local(v.slot), v.ty.clone(), v.read_only));
+        }
+        if self.outer.is_empty() {
+            return None;
+        }
+        if let Some(i) = self.captures.iter().position(|(n, _, _)| n == name) {
+            return Some((E::Capture(i), self.captures[i].1.clone(), true));
+        }
+        let parent = self.outer.pop().expect("an enclosing frame");
+        let child = self.swap_frame(parent);
+        let found = self.load_var(name);
+        let parent = self.swap_frame(child);
+        self.outer.push(parent);
+        let (load, ty, _) = found?;
+        self.captures.push((name.to_string(), ty.clone(), load));
+        Some((E::Capture(self.captures.len() - 1), ty, true))
+    }
+
+    /// visitLambda: the lambda typed by its target (None: a def lambda,
+    /// def parameters and a def result), its body analyzed in a scope of
+    /// its own, desugared into a synthetic function
+    fn lambda(&mut self, at: usize, params: &[(Option<TypeName>, String)], body: &ast::LambdaBody, target: Option<&Ty>) -> R<(E, Ty)> {
+        let (interface, ret, param_types, value_ty) = match target {
+            None => (None, Ty::Def, params.iter().map(|_| Ty::Def).collect::<Vec<_>>(), Ty::Def),
+            Some(t) => {
+                let Some(method) = (match t {
+                    Ty::Class(c) => lookup::functional_method(c),
+                    _ => None,
+                }) else {
+                    return Err(CompileError::iae(at, format!("Cannot pass lambda to [{}], not a functional interface", t.canonical())));
+                };
+                let Ty::Class(c) = t else { unreachable!("a class") };
+                // thrown outside Location.createError: no position
+                if method.params.len() != params.len() {
+                    return Err(CompileError::unlocated(Cause::new(
+                        "illegal_argument_exception",
+                        format!("Incorrect number of parameters for [{}] in [{c}]", method.name),
+                    )));
+                }
+                // a void method may ignore the value
+                let ret = if method.ret == Ty::Void { Ty::Def } else { method.ret.clone() };
+                (Some(c.to_string()), ret, method.params.clone(), t.clone())
+            }
+        };
+        let mut types = Vec::with_capacity(params.len());
+        for ((declared, _), inferred) in params.iter().zip(param_types) {
+            types.push(match declared {
+                Some(t) => self.resolve_type(t)?,
+                None => inferred,
+            });
+        }
+        let statements = match body {
+            ast::LambdaBody::Block(b) => b.statements.clone(),
+            // the implicit return is a statement at the lambda's start
+            ast::LambdaBody::Expr(e) => vec![Stmt::Return { at, value: Some((**e).clone()) }],
+        };
+        // an empty body fails the analysis with a NullPointerException
+        // before its "cannot generate empty lambda" check is reached
+        if statements.is_empty() {
+            return Err(CompileError::unlocated(Cause::null_reason("null_pointer_exception")));
+        }
+        // the lambda's own scope
+        let enclosing = self.swap_frame(Frame { ret: ret.clone(), ..Frame::default() });
+        self.outer.push(enclosing);
+        let analyzed = (|| {
+            for ((_, name), ty) in params.iter().zip(&types) {
+                self.define(at, name, ty.clone(), true)?;
+            }
+            self.block(at, &statements, true, false)
+        })();
+        let enclosing = self.outer.pop().expect("the enclosing frame");
+        let lambda = self.swap_frame(enclosing);
+        let (body, flow) = analyzed?;
+        if !flow.method {
+            return Err(CompileError::iae(at, "not all paths return a value for lambda"));
+        }
+        // lambda$synthetic$N: numbered as their analysis completes
+        let id = self.lambdas.len();
+        let function = self.user_functions + id;
+        self.lambdas.push(FnIr { name: format!("lambda${}", self.lambdas.len()), params: types, ret, locals: lambda.max_slot, body });
+        let captures = lambda.captures.into_iter().map(|(_, _, load)| load).collect();
+        Ok((E::Lambda { at, id, function, captures, arity: params.len(), interface }, value_ty))
+    }
+
+    fn symbol(&mut self, at: usize, name: &str) -> R<(E, Ty)> {
+        if let Some((e, ty, _)) = self.load_var(name) {
+            return Ok((e, ty));
         }
         if let Some(i) = self.ctx.globals.iter().position(|(g, _)| g == name) {
             self.reads_global[i] = true;
@@ -962,6 +1140,10 @@ impl Cx<'_> {
         args.iter()
             .zip(params.iter())
             .map(|(a, p)| {
+                // a lambda takes the parameter's type as its target
+                if let Expr::Lambda { at, params: lp, body } = a {
+                    return self.lambda(*at, lp, body, Some(p)).map(|(e, _)| e);
+                }
                 let (ir, ty) = self.expr_for(a, p)?;
                 if ty == Ty::Void {
                     return Err(CompileError::iae(a.at(), "Argument(s) cannot be of [void] type when calling method"));
@@ -1014,8 +1196,7 @@ impl Cx<'_> {
     fn partial_name(&self, e: &Expr) -> Option<String> {
         match e {
             Expr::Symbol { name, .. } => {
-                let known = self.vars.iter().any(|v| &v.name == name)
-                    || self.ctx.globals.iter().any(|(g, _)| g == name)
+                let known = self.is_var(name)
                     || self.ctx.classes.iter().any(|(c, _)| c == name)
                     || lookup::resolve_class(name).is_some();
                 (!known).then(|| name.clone())
@@ -1028,7 +1209,7 @@ impl Cx<'_> {
     /// A prefix naming a static type (a class symbol that is no variable)
     fn static_prefix(&self, prefix: &Expr) -> Option<String> {
         match prefix {
-            Expr::Symbol { name, .. } if !self.vars.iter().any(|v| &v.name == name) && !self.ctx.globals.iter().any(|(g, _)| g == name) => {
+            Expr::Symbol { name, .. } if !self.is_var(name) => {
                 lookup::resolve_class(name).map(str::to_string)
             }
             _ => None,
@@ -1039,7 +1220,7 @@ impl Cx<'_> {
         // a static method of a class the context whitelists, bound as
         // `Class.method`
         if let Expr::Symbol { name: class, .. } = prefix {
-            if !self.vars.iter().any(|v| &v.name == class) && !self.ctx.globals.iter().any(|(g, _)| g == class) {
+            if !self.is_var(class) {
                 let qualified = format!("{class}.{name}");
                 if let Some(index) = self.ctx.bindings.iter().position(|(n, s)| *n == qualified && s.params.len() == args.len()) {
                     let sig = self.ctx.bindings[index].1.clone();
@@ -1085,6 +1266,10 @@ impl Cx<'_> {
                 };
                 let args = self.args(args, &sig.params)?;
                 let ret = if null_safe && sig.ret.is_prim() { Ty::class(sig.ret.prim().expect("prim").boxed()) } else { sig.ret };
+                if args.iter().any(|a| matches!(a, E::Lambda { .. })) {
+                    let class = c.to_string();
+                    return Ok((E::Functional { at, recv: Box::new(recv), name: name.to_string(), args, null_safe, class }, ret));
+                }
                 Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe, on_def: false }, ret))
             }
         }
@@ -1160,11 +1345,12 @@ impl Cx<'_> {
         let mut target_at = None;
         let (target, store) = match lhs {
             Expr::Symbol { name, at: sat } => {
-                if let Some(v) = self.vars.iter().rev().find(|v| &v.name == name) {
-                    if v.read_only {
+                if let Some((load, ty, read_only)) = self.load_var(name) {
+                    if read_only {
                         return Err(CompileError::iae(*sat, format!("Variable [{name}] is read-only.")));
                     }
-                    (Target::Local(v.slot), v.ty.clone())
+                    let E::Local(slot) = load else { unreachable!("a variable of this frame") };
+                    (Target::Local(slot), ty)
                 } else if let Some(i) = self.ctx.globals.iter().position(|(g, _)| g == name) {
                     // a compound assignment reads it
                     if op.is_some() {

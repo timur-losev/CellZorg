@@ -47,8 +47,61 @@ fn ty(name: &str) -> Ty {
         "Collection" => Ty::class(types::COLLECTION),
         "Set" => Ty::class(types::SET),
         "Iterable" => Ty::class(types::ITERABLE),
+        "Map.Entry" => Ty::class(types::MAP_ENTRY),
+        "Predicate" => Ty::class(PREDICATE),
+        "BiPredicate" => Ty::class(BI_PREDICATE),
+        "Consumer" => Ty::class(CONSUMER),
+        "BiConsumer" => Ty::class(BI_CONSUMER),
+        "Function" => Ty::class(FUNCTION),
+        "BiFunction" => Ty::class(BI_FUNCTION),
+        "UnaryOperator" => Ty::class(UNARY_OPERATOR),
+        "ToDoubleFunction" => Ty::class(TO_DOUBLE_FUNCTION),
+        "ObjIntConsumer" => Ty::class(OBJ_INT_CONSUMER),
+        "Comparator" => Ty::class(COMPARATOR),
         p => Ty::Prim(Prim::from_name(p).expect("a known type name")),
     }
+}
+
+/// The functional interfaces a lambda may be given as, by their whitelisted
+/// names (java.util.function.txt, java.util.txt)
+pub const PREDICATE: &str = "java.util.function.Predicate";
+pub const BI_PREDICATE: &str = "java.util.function.BiPredicate";
+pub const CONSUMER: &str = "java.util.function.Consumer";
+pub const BI_CONSUMER: &str = "java.util.function.BiConsumer";
+pub const FUNCTION: &str = "java.util.function.Function";
+pub const BI_FUNCTION: &str = "java.util.function.BiFunction";
+pub const UNARY_OPERATOR: &str = "java.util.function.UnaryOperator";
+pub const BINARY_OPERATOR: &str = "java.util.function.BinaryOperator";
+pub const SUPPLIER: &str = "java.util.function.Supplier";
+pub const TO_DOUBLE_FUNCTION: &str = "java.util.function.ToDoubleFunction";
+pub const OBJ_INT_CONSUMER: &str = "java.util.function.ObjIntConsumer";
+pub const COMPARATOR: &str = "java.util.Comparator";
+
+/// The method a functional interface's lambda implements
+/// (PainlessLookup.lookupFunctionalInterfacePainlessMethod): its name, its
+/// parameters (the erased generics are def) and its return type
+pub struct FunctionalMethod {
+    pub name: &'static str,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+}
+
+pub fn functional_method(class: &str) -> Option<FunctionalMethod> {
+    let (name, params, ret): (&'static str, &[&str], &str) = match class {
+        PREDICATE => ("test", &["def"], "boolean"),
+        BI_PREDICATE => ("test", &["def", "def"], "boolean"),
+        CONSUMER => ("accept", &["def"], "void"),
+        BI_CONSUMER => ("accept", &["def", "def"], "void"),
+        FUNCTION | UNARY_OPERATOR => ("apply", &["def"], "def"),
+        BI_FUNCTION | BINARY_OPERATOR => ("apply", &["def", "def"], "def"),
+        SUPPLIER => ("get", &[], "def"),
+        TO_DOUBLE_FUNCTION => ("applyAsDouble", &["def"], "double"),
+        OBJ_INT_CONSUMER => ("accept", &["def", "int"], "void"),
+        COMPARATOR => ("compare", &["def", "def"], "int"),
+        _ => return None,
+    };
+    let s = sig(params, ret);
+    Some(FunctionalMethod { name, params: s.params, ret: s.ret })
 }
 
 fn sig(params: &[&str], ret: &str) -> Sig {
@@ -82,6 +135,18 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
         "LinkedHashMap" | "java.util.LinkedHashMap" => types::LINKED_HASH_MAP,
         "Set" | "java.util.Set" => types::SET,
         "Map.Entry" | "java.util.Map.Entry" => types::MAP_ENTRY,
+        "Predicate" | "java.util.function.Predicate" => PREDICATE,
+        "BiPredicate" | "java.util.function.BiPredicate" => BI_PREDICATE,
+        "Consumer" | "java.util.function.Consumer" => CONSUMER,
+        "BiConsumer" | "java.util.function.BiConsumer" => BI_CONSUMER,
+        "Function" | "java.util.function.Function" => FUNCTION,
+        "BiFunction" | "java.util.function.BiFunction" => BI_FUNCTION,
+        "UnaryOperator" | "java.util.function.UnaryOperator" => UNARY_OPERATOR,
+        "BinaryOperator" | "java.util.function.BinaryOperator" => BINARY_OPERATOR,
+        "Supplier" | "java.util.function.Supplier" => SUPPLIER,
+        "ToDoubleFunction" | "java.util.function.ToDoubleFunction" => TO_DOUBLE_FUNCTION,
+        "ObjIntConsumer" | "java.util.function.ObjIntConsumer" => OBJ_INT_CONSUMER,
+        "Comparator" | "java.util.Comparator" => COMPARATOR,
         other => {
             return crate::time::resolve_class(other)
                 .or_else(|| crate::string_builder::resolve_class(other))
@@ -223,7 +288,25 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::NUMBER, "shortValue", 0) => sig(&[], "short"),
         (types::NUMBER, "byteValue", 0) => sig(&[], "byte"),
         (types::DOUBLE, "isNaN" | "isInfinite", 0) => sig(&[], "boolean"),
-        (types::INTEGER | types::LONG | types::DOUBLE | types::FLOAT | types::STRING, "compareTo", 1) => {
+        // Object.hashCode where the class defines it by value
+        (
+            types::BOOLEAN
+            | types::BYTE
+            | types::SHORT
+            | types::CHARACTER
+            | types::INTEGER
+            | types::LONG
+            | types::FLOAT
+            | types::DOUBLE
+            | types::STRING,
+            "hashCode",
+            0,
+        ) => sig(&[], "int"),
+        (
+            types::INTEGER | types::LONG | types::DOUBLE | types::FLOAT | types::STRING | types::BOOLEAN | types::BYTE | types::SHORT | types::CHARACTER,
+            "compareTo",
+            1,
+        ) => {
             Sig { params: vec![Ty::class(class)], ret: ty("int") }
         }
         (FIELD, "getName", 0) => sig(&[], "String"),
@@ -246,6 +329,44 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::STRING, "toUpperCase" | "toLowerCase" | "trim", 0) => sig(&[], "String"),
         (types::STRING, "concat", 1) => sig(&["String"], "String"),
         (types::STRING, "replace", 2) => sig(&["CharSequence", "CharSequence"], "String"),
+        // the methods given a lambda (Collection.removeIf, Iterable.forEach,
+        // List.sort and replaceAll, Map.forEach and compute*, and the
+        // Augmentation methods of java.lang.txt and java.util.txt)
+        (types::COLLECTION, "removeIf" | "find" | "findAll" | "split", 1) => match name {
+            "removeIf" => sig(&["Predicate"], "boolean"),
+            "find" => sig(&["Predicate"], "def"),
+            "findAll" | "split" => sig(&["Predicate"], "List"),
+            _ => unreachable!(),
+        },
+        (types::COLLECTION, "collect", 1) => sig(&["Function"], "List"),
+        (types::COLLECTION, "findResult", 1) => sig(&["Function"], "def"),
+        (types::COLLECTION, "findResult", 2) => sig(&["def", "Function"], "def"),
+        (types::COLLECTION, "collect", 2) => sig(&["Collection", "Function"], "def"),
+        (types::ITERABLE, "forEach", 1) => sig(&["Consumer"], "void"),
+        (types::ITERABLE, "each", 1) => sig(&["Consumer"], "def"),
+        (types::ITERABLE, "eachWithIndex", 1) => sig(&["ObjIntConsumer"], "def"),
+        (types::ITERABLE, "any" | "every", 1) => sig(&["Predicate"], "boolean"),
+        (types::ITERABLE, "count", 1) => sig(&["Predicate"], "int"),
+        (types::ITERABLE, "findResults", 1) => sig(&["Function"], "List"),
+        (types::ITERABLE, "groupBy", 1) => sig(&["Function"], "Map"),
+        (types::ITERABLE, "sum", 1) => sig(&["ToDoubleFunction"], "double"),
+        (types::LIST, "replaceAll", 1) => sig(&["UnaryOperator"], "void"),
+        (types::LIST, "sort", 1) => sig(&["Comparator"], "void"),
+        (types::MAP, "forEach", 1) => sig(&["BiConsumer"], "void"),
+        (types::MAP, "each", 1) => sig(&["BiConsumer"], "def"),
+        (types::MAP, "collect" | "findResults", 1) => sig(&["BiFunction"], "List"),
+        (types::MAP, "count", 1) => sig(&["BiPredicate"], "int"),
+        (types::MAP, "every", 1) => sig(&["BiPredicate"], "boolean"),
+        (types::MAP, "find", 1) => sig(&["BiPredicate"], "Map.Entry"),
+        (types::MAP, "findAll", 1) => sig(&["BiPredicate"], "Map"),
+        (types::MAP, "findResult", 1) => sig(&["BiFunction"], "def"),
+        (types::MAP, "findResult", 2) => sig(&["def", "BiFunction"], "def"),
+        (types::MAP, "collect", 2) => sig(&["Collection", "BiFunction"], "def"),
+        (types::MAP, "groupBy", 1) => sig(&["BiFunction"], "Map"),
+        (types::MAP, "replaceAll", 1) => sig(&["BiFunction"], "void"),
+        (types::MAP, "computeIfAbsent", 2) => sig(&["def", "Function"], "def"),
+        (types::MAP, "compute" | "computeIfPresent", 2) => sig(&["def", "BiFunction"], "def"),
+        (types::MAP, "merge", 3) => sig(&["def", "def", "BiFunction"], "def"),
         (types::COLLECTION, "add", 1) => sig(&["def"], "boolean"),
         (types::COLLECTION, "contains", 1) => sig(&["def"], "boolean"),
         (types::COLLECTION, "isEmpty", 0) => sig(&[], "boolean"),
@@ -475,6 +596,23 @@ pub fn call_instance(recv: &Value, name: &str, args: &[Value]) -> Option<Result<
     Some(run_instance(recv, name, args))
 }
 
+/// A boxed class's or String's compareTo: the bridge compareTo(Object)'s
+/// line, the typed compareTo's line and its parameter's name
+pub(crate) fn compare_to_frames(class: &str) -> Option<(&'static str, u32, u32, &'static str)> {
+    Some(match class {
+        types::STRING => ("String", 173, 2406, "anotherString"),
+        types::INTEGER => ("Integer", 73, 1377, "anotherInteger"),
+        types::LONG => ("Long", 72, 1360, "anotherLong"),
+        types::DOUBLE => ("Double", 359, 1487, "anotherDouble"),
+        types::FLOAT => ("Float", 75, 1273, "anotherFloat"),
+        types::BOOLEAN => ("Boolean", 56, 290, "b"),
+        types::CHARACTER => ("Character", 221, 12209, "anotherCharacter"),
+        types::SHORT => ("Short", 61, 505, "anotherShort"),
+        types::BYTE => ("Byte", 61, 499, "anotherByte"),
+        _ => return None,
+    })
+}
+
 fn index_out_of_bounds(index: i64, len: usize) -> Cause {
     Cause::new("index_out_of_bounds_exception", format!("Index {index} out of bounds for length {len}"))
 }
@@ -492,13 +630,30 @@ fn run_instance(recv: &Value, name: &str, args: &[Value]) -> Result<Value, Cause
         (v, "shortValue", 0) => Value::Short(v.as_i32().unwrap_or(0) as i16),
         (v, "byteValue", 0) => Value::Byte(v.as_i32().unwrap_or(0) as i8),
         (Value::Double(v), "isNaN", 0) => Value::Bool(v.is_nan()),
+        (v, "hashCode", 0) if v.prim().is_some() || matches!(v, Value::Str(_)) => Value::Int(v.java_hash_code()),
         (Value::Double(v), "isInfinite", 0) => Value::Bool(v.is_infinite()),
-        (v, "compareTo", 1) if v.prim().is_some() => {
+        (v, "compareTo", 1) if v.prim().is_some() || matches!(v, Value::Str(_)) && args[0].is_null() => {
             if args[0].is_null() {
+                // the typed compareTo reads its argument's field
+                let class = v.class_name();
+                if let Some((simple, _, typed, param)) = compare_to_frames(&class) {
+                    return Err(Cause::new("null_pointer_exception", format!("Cannot read field \"value\" because \"{param}\" is null"))
+                        .with_frames(&[&format!("java.base/java.lang.{simple}.compareTo({simple}.java:{typed})")]));
+                }
                 return Err(npe("compareTo", "anotherValue"));
             }
             Value::Int(match (v, &args[0]) {
                 (Value::Double(_) | Value::Float(_), _) => double_compare(v.as_f64().unwrap_or(0.0), args[0].as_f64().unwrap_or(0.0)),
+                // Boolean.compare
+                (Value::Bool(x), Value::Bool(y)) => match (x, y) {
+                    _ if x == y => 0,
+                    (true, _) => 1,
+                    _ => -1,
+                },
+                // Byte, Short and Character compare by difference
+                (Value::Byte(_) | Value::Short(_) | Value::Char(_), _) => {
+                    (v.as_i64().unwrap_or(0) - args[0].as_i64().unwrap_or(0)) as i32
+                }
                 _ => v.as_i64().cmp(&args[0].as_i64()) as i32,
             })
         }

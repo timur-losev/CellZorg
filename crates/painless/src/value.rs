@@ -247,6 +247,22 @@ pub enum Value {
     /// a value of a java.time class (a ZonedDateTime) or a constant
     /// (ChronoField.YEAR, Locale.ENGLISH)
     Obj(crate::time::Obj),
+    /// a lambda: its synthetic function and the values it captured
+    Lambda(Rc<Lambda>),
+}
+
+/// A lambda's value (LambdaBootstrap's functional object): the synthetic
+/// function the compiler made of its body, the values of the variables it
+/// captured, its number of parameters, and its interface (None for a def
+/// lambda, which takes the one of the method it is given to)
+#[derive(Debug)]
+pub struct Lambda {
+    /// N of lambda$synthetic$N
+    pub id: usize,
+    pub function: usize,
+    pub captured: Vec<Value>,
+    pub arity: usize,
+    pub interface: Option<String>,
 }
 
 impl std::fmt::Debug for Value {
@@ -324,6 +340,9 @@ impl Value {
             Value::PrimArray(p, _) => format!("{}[]", p.name()),
             Value::Host(h) => h.class_name(),
             Value::Obj(o) => crate::time::class_name(o).into(),
+            // the interface it implements (LambdaMetafactory's hidden
+            // class has no name to reproduce)
+            Value::Lambda(l) => l.interface.clone().unwrap_or_else(|| types::OBJECT.to_string()),
         }
     }
 
@@ -460,6 +479,8 @@ impl Value {
             }
             Value::Host(h) => h.to_java_string(),
             Value::Obj(o) => crate::time::to_java_string(o),
+            // Object.toString of the hidden class: its address here
+            Value::Lambda(l) => format!("{}$$Lambda@{:x}", self.class_name(), Rc::as_ptr(l) as usize as u32),
         }
     }
 
@@ -595,7 +616,7 @@ impl Value {
             Value::Obj(crate::time::Obj::GeoBox(b)) => b.java_hash_code(),
             // (ZonedDateTime.hashCode and an enum's identity hash are
             // not reproduced)
-            Value::View(View::Values, _) | Value::PrimArray(..) | Value::Host(_) | Value::Obj(_) => 0,
+            Value::View(View::Values, _) | Value::PrimArray(..) | Value::Host(_) | Value::Obj(_) | Value::Lambda(_) => 0,
         }
     }
 }

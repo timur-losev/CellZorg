@@ -172,6 +172,7 @@ pub fn supertypes(class: &str) -> &'static [&'static str] {
         ARRAY_LIST => &[ARRAY_LIST, LIST, COLLECTION, ITERABLE, OBJECT],
         LIST => &[LIST, COLLECTION, ITERABLE, OBJECT],
         COLLECTION => &[COLLECTION, ITERABLE, OBJECT],
+        ITERABLE => &[ITERABLE, OBJECT],
         HASH_MAP => &[HASH_MAP, MAP, OBJECT],
         LINKED_HASH_MAP => &[LINKED_HASH_MAP, HASH_MAP, MAP, OBJECT],
         SET => &[SET, COLLECTION, ITERABLE, OBJECT],
