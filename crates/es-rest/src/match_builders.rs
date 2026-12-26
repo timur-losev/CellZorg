@@ -646,6 +646,7 @@ fn match_to_query(o: &MatchOptions, kind: MatchType, types: &FieldTypes) -> Resu
 /// A match query: the query (boosted) and its name.
 pub(crate) fn match_query(body: &Value, types: &FieldTypes) -> Result<(Query, Option<String>), DslError> {
     let o = parse_match(body)?;
+    types.require_mapped(o.field)?;
     let q = match_to_query(&o, MatchType::Boolean, types)?;
     Ok((Query::boosted(q, o.boost), o.name))
 }
@@ -653,6 +654,7 @@ pub(crate) fn match_query(body: &Value, types: &FieldTypes) -> Result<(Query, Op
 /// A match_bool_prefix query: the query (boosted) and its name.
 pub(crate) fn match_bool_prefix_query(body: &Value, types: &FieldTypes) -> Result<(Query, Option<String>), DslError> {
     let o = parse_match_bool_prefix(body)?;
+    types.require_mapped(o.field)?;
     let q = match_to_query(&o, MatchType::BooleanPrefix, types)?;
     Ok((Query::boosted(q, o.boost), o.name))
 }
@@ -662,6 +664,7 @@ pub(crate) fn match_bool_prefix_query(body: &Value, types: &FieldTypes) -> Resul
 pub(crate) fn match_phrase_query(body: &Value, types: &FieldTypes) -> Result<(Query, Option<String>), DslError> {
     let o = parse_match_phrase(body)?;
     let named = named_analyzer("match_phrase", &o.analyzer, types)?;
+    types.require_mapped(o.field)?;
     let parser = MatchQueryParser { phrase_slop: o.slop, zero_terms_query: o.zero_terms_query, ..MatchQueryParser::default() };
     let q = parse_field(&parser, MatchType::Phrase, o.field, named.as_deref(), o.value, types).map_err(to_query_failure)?;
     Ok((Query::boosted(built(q), o.boost), o.name))
@@ -671,6 +674,7 @@ pub(crate) fn match_phrase_query(body: &Value, types: &FieldTypes) -> Result<(Qu
 pub(crate) fn match_phrase_prefix_query(body: &Value, types: &FieldTypes) -> Result<(Query, Option<String>), DslError> {
     let o = parse_match_phrase_prefix(body)?;
     let named = named_analyzer("match_phrase_prefix", &o.analyzer, types)?;
+    types.require_mapped(o.field)?;
     let parser = MatchQueryParser {
         phrase_slop: o.slop,
         max_expansions: o.max_expansions,
@@ -737,6 +741,7 @@ pub(crate) fn fuzzy_query(body: &Value, types: &FieldTypes) -> Result<(Query, Op
     let o = parse_fuzzy(body)?;
     // getFieldType: a pass-through alias reaches its source field
     let field = types.resolve(o.field);
+    types.require_mapped(field)?;
     if types.kind(field) == FieldKind::Unmapped {
         return Ok((Query::MatchNone, o.name));
     }

@@ -1501,8 +1501,14 @@ fn to_function(spec: &FunctionSpec, types: &FieldTypes) -> Result<Function, DslE
                         RandomSource::Numeric { field, data: NumericData::Long }
                     } else if !types.is_field_mapped(&field) {
                         if types.has_mappings() {
-                            return Err(unsupported(format!(
-                                "a [random_score] field [{field}] that is not mapped is not supported yet"
+                            // context.index(): [name/uuid]
+                            let crate::dsl::FieldTypes::Mapping(m) = types;
+                            return Err(crate::dsl::to_query_failure(crate::dsl::err(
+                                "illegal_argument_exception",
+                                format!(
+                                    "Field [{field}] is not mapped on [[{}/{}]] and cannot be used as a source of random numbers.",
+                                    m.index_name, m.index_uuid
+                                ),
                             )));
                         }
                         // no mappings: the index is empty anyway
@@ -1570,6 +1576,7 @@ fn now_seed() -> i32 {
 /// DecayFunctionBuilder.parseVariable: the field's type decides how the
 /// parameters parse.
 fn decay(curve: Curve, field: &str, params: &serde_json::Map<String, Value>, mode: MultiValueMode, types: &FieldTypes) -> Result<Function, DslError> {
+    types.require_mapped(field)?;
     // the field must exist, else we cannot read the value for the doc later
     if !types.is_field_mapped(field) {
         return Err(parsing(format!("unknown field [{field}]")));

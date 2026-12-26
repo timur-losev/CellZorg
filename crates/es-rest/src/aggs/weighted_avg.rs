@@ -172,6 +172,7 @@ fn iae(reason: String) -> DslError {
 /// DocValueFormat.RAW.parseDouble).
 fn resolve_side(c: &FieldConfig, types: &FieldTypes, index: &str) -> Result<Side, DslError> {
     // UnsearchableFieldType.fielddataBuilder
+    types.require_mapped(&c.field)?;
     if let Some(e) = types.unsearchable(&c.field) {
         return Err(e);
     }

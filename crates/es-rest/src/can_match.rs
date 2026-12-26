@@ -334,10 +334,12 @@ pub(crate) fn index_expression_matches(project: &Project, index: &str, pattern: 
 }
 
 /// TermQueryBuilder / TermsQueryBuilder.doIndexMetadataRewrite: a field the
-/// mapping does not have matches nothing.
+/// mapping does not have matches nothing (with
+/// index.query.parse.allow_unmapped_fields false getFieldType fails
+/// instead: left to the shard's query, which fails the same way).
 fn unmapped_to_none(field: &str, ctx: &Context) -> Rewritten {
     match ctx.index() {
-        Some(index) if index.types.kind(field) == FieldKind::Unmapped => MatchNone,
+        Some(index) if index.types.kind(field) == FieldKind::Unmapped && index.types.limits().allow_unmapped_fields => MatchNone,
         _ => Other,
     }
 }
@@ -383,6 +385,7 @@ fn rewrite_range(body: &Value, ctx: &Context) -> Rewrite {
         return Ok(Other);
     };
     let relation = match index.types.kind(field) {
+        FieldKind::Unmapped if !index.types.limits().allow_unmapped_fields => Relation::Intersects,
         FieldKind::Unmapped => Relation::Disjoint,
         FieldKind::Date(formatter, resolution) => date_relation(field, spec, formatter, resolution, index, reader)?,
         _ => Relation::Intersects,

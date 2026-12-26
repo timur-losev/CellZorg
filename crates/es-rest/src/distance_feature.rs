@@ -140,6 +140,7 @@ fn parse_geo_point(v: &Value) -> Result<es_data::geo::GeoPoint, DslError> {
 /// SearchExecutionContext.toQuery).
 fn to_query(field: &str, origin: &Origin, pivot: &str, types: &FieldTypes) -> Result<Query, DslError> {
     let field = types.resolve(field);
+    types.require_mapped(field)?;
     let mapped = types.mapped(field);
     let fail = |kind: &'static str, m: String| to_query_failure(err(kind, m));
     // failIfNotIndexedNorDocValuesFallback; `points`: indexType.hasPoints()

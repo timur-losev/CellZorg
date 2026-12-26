@@ -435,11 +435,15 @@ fn to_query(field: &str, rule: &Rule, types: &FieldTypes) -> Result<Query, DslEr
     // (not of their filters: extractFields does not visit them)
     // (getFieldType: a pass-through alias reaches its source field's type,
     // but the IntervalQuery keeps the name the query gives)
+    types.require_mapped(field)?;
     if types.kind(types.resolve(field)) == FieldKind::Unmapped {
         return Ok(Query::MatchNone);
     }
     let mut masked = Vec::new();
     rule.extract_fields(&mut masked);
+    for f in &masked {
+        types.require_mapped(f)?;
+    }
     if masked.iter().any(|f| types.kind(types.resolve(f)) == FieldKind::Unmapped) {
         return Ok(Query::MatchNone);
     }

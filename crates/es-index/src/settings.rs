@@ -1222,6 +1222,17 @@ pub const DEFAULT_STORE_STATS_REFRESH_INTERVAL_MS: TimeMillis = 10_000;
 /// when it names no `lenient` of its own and does not search every field.
 pub const INDEX_QUERY_STRING_LENIENT: &str = "index.query_string.lenient";
 
+/// IndexSettings.ALLOW_UNMAPPED (Property.IndexScope, not dynamic): a
+/// boolean, true by default; false makes the search context's
+/// getFieldType fail on a name the mapping does not have.
+pub const INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS: &str = "index.query.parse.allow_unmapped_fields";
+
+/// Setting.get of index.query.parse.allow_unmapped_fields (validated when
+/// it was set).
+pub fn allow_unmapped_fields(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS).and_then(|v| parse_bool_setting(&v).ok()).unwrap_or(true)
+}
+
 /// Setting.get of index.query_string.lenient (validated when it was set).
 pub fn query_string_lenient(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get(INDEX_QUERY_STRING_LENIENT).and_then(|v| parse_bool_setting(&v).ok()).unwrap_or(false)
@@ -1393,7 +1404,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 83] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 84] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1468,6 +1479,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 83] = [
     crate::merge_scheduler::MERGE_SCHEDULER_SETTINGS[2],
     INDEX_STORE_STATS_REFRESH_INTERVAL,
     INDEX_QUERY_STRING_LENIENT,
+    INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS,
     INDEX_HIGHLIGHT_WEIGHT_MATCHES,
     INDEX_REQUESTS_CACHE_ENABLE,
     INDEX_SEARCH_IDLE_AFTER,
@@ -1680,6 +1692,7 @@ fn accepted_setting(key: &str) -> bool {
         || crate::merge_scheduler::is_merge_scheduler_setting(key)
         || key == INDEX_STORE_STATS_REFRESH_INTERVAL
         || key == INDEX_QUERY_STRING_LENIENT
+        || key == INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS
         || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
         || key == INDEX_REQUESTS_CACHE_ENABLE
         || key == INDEX_SEARCH_IDLE_AFTER
@@ -1984,7 +1997,10 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     parse_time_value(&text, INDEX_STORE_STATS_REFRESH_INTERVAL)?;
                     out.limit_settings.push((key.clone(), text));
                 }
-                INDEX_QUERY_STRING_LENIENT | INDEX_HIGHLIGHT_WEIGHT_MATCHES | INDEX_REQUESTS_CACHE_ENABLE => {
+                INDEX_QUERY_STRING_LENIENT
+                | INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS
+                | INDEX_HIGHLIGHT_WEIGHT_MATCHES
+                | INDEX_REQUESTS_CACHE_ENABLE => {
                     let text = raw.as_text().expect("not null");
                     parse_bool_setting(&text)?;
                     out.limit_settings.push((key.clone(), text));

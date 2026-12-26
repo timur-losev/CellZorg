@@ -207,6 +207,7 @@ fn bytes_source(missing: bool) -> String {
 /// ValuesSourceConfig.resolveUnregistered of one field against the KEYWORD
 /// default, then hasValues: None for an unmapped field without `missing`.
 fn resolve_field(field: &str, missing: Option<&Missing>, types: &FieldTypes, index: &str) -> Result<Option<FieldSource>, DslError> {
+    types.require_mapped(field)?;
     if let Some(e) = types.unsearchable(field) {
         return Err(e);
     }

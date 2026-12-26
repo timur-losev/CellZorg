@@ -1847,6 +1847,7 @@ fn resolve_all<'a>(
 }
 
 fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, DslError> {
+    types.require_mapped(&spec.field)?;
     // UnsearchableFieldType.fielddataBuilder
     if let Some(e) = types.unsearchable(&spec.field) {
         return Err(e);

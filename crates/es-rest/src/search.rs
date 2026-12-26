@@ -854,6 +854,7 @@ impl Target<'_> {
                         .node()
                         .and_then(|n| n.indices.as_ref().map(|i| i.cluster_settings().allow_expensive_queries()))
                         .unwrap_or(true),
+                    allow_unmapped_fields: es_index::settings::allow_unmapped_fields(&get),
                 };
                 Ok(kinds)
             }
@@ -1679,7 +1680,13 @@ impl ShardRequest {
         }
         // CollapseBuilder.build
         let collapse = match &parsed.collapse {
-            Some(spec) if self.is_search => Some(crate::collapse::build(spec, mapping.as_deref(), &target.name)?),
+            Some(spec) if self.is_search => Some(crate::collapse::build(
+                spec,
+                mapping.as_deref(),
+                &target.name,
+                &uuid,
+                kinds.limits.allow_unmapped_fields,
+            )?),
             _ => None,
         };
         // DefaultSearchContext.preProcess (a count asks for no hits)

@@ -1300,8 +1300,8 @@ pub fn build(
         fields.push(match spec {
             // ScoreSortBuilder.build: SORT_SCORE (relevance first), reversed when ascending
             SortSpec::Score(order) => SortField::score(*order == Order::Asc),
-            SortSpec::Field(f) => build_field(f, mapping, index, uuid)?,
-            SortSpec::GeoDistance(g) => build_geo_distance(g, mapping, index, uuid)?,
+            SortSpec::Field(f) => build_field(f, mapping, index, uuid, types.limits.allow_unmapped_fields)?,
+            SortSpec::GeoDistance(g) => build_geo_distance(g, mapping, index, uuid, types.limits.allow_unmapped_fields)?,
             SortSpec::Script(s) => build_script(s, types)?,
         });
     }
@@ -1312,7 +1312,10 @@ pub fn build(
 }
 
 /// FieldSortBuilder.build
-fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str) -> Result<SortField, EsException> {
+/// `allow_unmapped`: index.query.parse.allow_unmapped_fields; when false
+/// an unmapped field fails as SearchExecutionContext.getFieldType does,
+/// unmapped_type or not.
+fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str, allow_unmapped: bool) -> Result<SortField, EsException> {
     let reverse = f.order == Order::Desc;
     let base = |name: Option<String>, ty: SortType, source: Source| SortField {
         name,
@@ -1411,6 +1414,7 @@ fn build_field(f: &FieldSort, mapping: Option<&Mapping>, index: &str, uuid: &str
                 doc_values: fm.doc_values,
                 stored: true,
             },
+            None if !allow_unmapped => return Err(shard_exception(crate::dsl::no_field_mapping(&f.field))),
             None => match &f.unmapped_type {
                 None => return Err(shard_exception(format!("No mapping found for [{}] in order to sort on", f.field))),
                 Some(ty) => anonymous(ty)?,
@@ -1673,7 +1677,13 @@ fn build_script(s: &ScriptSort, types: &crate::dsl::FieldMap) -> Result<SortFiel
     })
 }
 
-fn build_geo_distance(g: &GeoDistanceSort, mapping: Option<&Mapping>, index: &str, uuid: &str) -> Result<SortField, EsException> {
+fn build_geo_distance(
+    g: &GeoDistanceSort,
+    mapping: Option<&Mapping>,
+    index: &str,
+    uuid: &str,
+    allow_unmapped: bool,
+) -> Result<SortField, EsException> {
     let reverse = g.order == Order::Desc;
     // localPoints
     let mut points = g.points.clone();
@@ -1753,6 +1763,11 @@ fn build_geo_distance(g: &GeoDistanceSort, mapping: Option<&Mapping>, index: &st
                 index,
             )?;
             return Err(unable("flattened"));
+        }
+        // SearchExecutionContext.getFieldType with
+        // index.query.parse.allow_unmapped_fields false
+        None if !allow_unmapped => {
+            return Err(EsException::new("query_shard_exception", crate::dsl::no_field_mapping(&g.field), 400).with_index(index, uuid))
         }
         // an unmapped field's LatLonPointIndexFieldData: no values
         None if g.ignore_unmapped => None,

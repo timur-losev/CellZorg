@@ -680,6 +680,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
     if let Some(keyed) = types.flattened_key(field) {
         return keyed_query(p, keyed, types);
     }
+    types.require_mapped(field)?;
     let unmapped = types.kind(field) == FieldKind::Unmapped;
     if let FieldKind::Runtime(ty) = types.kind(field) {
         return runtime_query(p, field, ty, types);

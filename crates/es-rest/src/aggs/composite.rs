@@ -605,6 +605,7 @@ fn build_source(s: &SourceSpec, types: &FieldTypes, index: &str) -> Result<Built
             format: None,
             script: None,
         };
+    types.require_mapped(&field)?;
     let field_kind = types.kind(&field);
     // the registry: histogram and date_histogram take DATE and NUMERIC
     // (and a histogram COUNTER), not BOOLEAN

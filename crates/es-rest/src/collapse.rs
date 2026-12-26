@@ -187,7 +187,15 @@ const METADATA_FIELDS: &[&str] =
     &["_id", "_index", "_routing", "_seq_no", "_version", "_source", "_ignored", "_field_names", "_doc_count", "_nested_path"];
 
 /// CollapseBuilder.build against the index's mapping.
-pub(crate) fn build(spec: &CollapseSpec, mapping: Option<&Mapping>, index: &str) -> Result<CollapsePlan, EsException> {
+/// `allow_unmapped`: index.query.parse.allow_unmapped_fields; when false
+/// an unmapped field fails as SearchExecutionContext.getFieldType does.
+pub(crate) fn build(
+    spec: &CollapseSpec,
+    mapping: Option<&Mapping>,
+    index: &str,
+    uuid: &str,
+    allow_unmapped: bool,
+) -> Result<CollapsePlan, EsException> {
     let Some(field) = &spec.field else {
         return Err(EsException::illegal_argument("no collapse field specified"));
     };
@@ -204,6 +212,9 @@ pub(crate) fn build(spec: &CollapseSpec, mapping: Option<&Mapping>, index: &str)
     }
     let aliases = mapping.field_type_aliases();
     let Some(fm) = mapping.lookup(field).or_else(|| aliases.get(field).copied()) else {
+        if !allow_unmapped {
+            return Err(EsException::new("query_shard_exception", crate::dsl::no_field_mapping(field), 400).with_index(index, uuid));
+        }
         return Err(EsException::illegal_argument(format!("no mapping found for `{field}` in order to collapse on")));
     };
     let ty = match &fm.kind {

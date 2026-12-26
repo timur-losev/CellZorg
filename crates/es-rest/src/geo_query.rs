@@ -549,6 +549,7 @@ pub(crate) fn geo_field_type(
     unmapped: impl FnOnce() -> String,
 ) -> Result<Option<GeoField>, DslError> {
     let field = types.resolve(field_name);
+    types.require_mapped(field_name)?;
     let shard = |m: String| err("query_shard_exception", m);
     match (types.kind(field), types.mapped(field)) {
         (FieldKind::Unmapped, _) => {

@@ -23,6 +23,8 @@
 //     registers; boost, checkNegativeBoost)
 //   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java
 //     (toQuery: "failed to create query")
+//   server/src/main/java/org/elasticsearch/index/query/QueryRewriteContext.java
+//     (getFieldType, failIfFieldMappingNotFound)
 //   server/src/main/java/org/elasticsearch/index/query/support/NestedScope.java (nearestAncestorOf)
 //   server/src/main/java/org/elasticsearch/index/query/InnerHitBuilder.java (PARSER, setFrom, setSize)
 //   server/src/main/java/org/elasticsearch/index/query/InnerHitContextBuilder.java (extractInnerHits)
@@ -523,6 +525,9 @@ pub struct QueryLimits {
     /// search.allow_expensive_queries, the cluster's
     /// (SearchExecutionContext.allowExpensiveQueries)
     pub allow_expensive_queries: bool,
+    /// index.query.parse.allow_unmapped_fields
+    /// (IndexSettings.isDefaultAllowUnmappedFields)
+    pub allow_unmapped_fields: bool,
 }
 
 impl Default for QueryLimits {
@@ -541,6 +546,7 @@ impl Default for QueryLimits {
             max_rescore_window: 10_000,
             version_created: es_codec::index_metadata::INDEX_VERSION_CURRENT,
             allow_expensive_queries: true,
+            allow_unmapped_fields: true,
         }
     }
 }
@@ -658,6 +664,20 @@ impl FieldTypes<'_> {
     pub fn limits(&self) -> QueryLimits {
         let FieldTypes::Mapping(m) = self;
         m.limits
+    }
+
+    /// QueryRewriteContext.getFieldType's failIfFieldMappingNotFound: with
+    /// index.query.parse.allow_unmapped_fields false (the context takes
+    /// the index's default), a name the mapping does not have fails the
+    /// query instead of reaching no field type. The queries that only ask
+    /// whether a field is mapped (exists, the multi-field text queries)
+    /// do not go through it.
+    pub(crate) fn require_mapped(&self, field: &str) -> Result<(), DslError> {
+        let FieldTypes::Mapping(m) = self;
+        if m.parse_only || m.limits.allow_unmapped_fields || self.kind(field) != FieldKind::Unmapped {
+            return Ok(());
+        }
+        Err(err("query_shard_exception", no_field_mapping(field)))
     }
 
     /// SearchExecutionContext.allowExpensiveQueries: `refusal`'s
@@ -1638,6 +1658,11 @@ impl std::fmt::Display for DslError {
 
 impl std::error::Error for DslError {}
 
+/// QueryRewriteContext.failIfFieldMappingNotFound's message.
+pub(crate) fn no_field_mapping(field: &str) -> String {
+    format!("No field mapping can be found for the field with name [{field}]")
+}
+
 pub(crate) fn err(kind: &'static str, reason: impl Into<String>) -> DslError {
     DslError { kind, reason: reason.into(), to_query_cause: None, caused_by: Vec::new(), exception: None }
 }
@@ -2176,6 +2201,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 }
                 other => (other, (1.0, None), false),
             };
+            types.require_mapped(field)?;
             let q = if case_insensitive {
                 crate::multi_term::term_query_case_insensitive(field, value, types)?
             } else {
@@ -2242,6 +2268,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             };
             let (boost, name) = standard_fields("terms", o, body)?;
             let field = types.resolve(field);
+            types.require_mapped(field)?;
             let kind = types.kind(field);
             // doToQuery, once doRewrite left a mapped field with values;
             // wrapped by SearchExecutionContext.toQuery
@@ -2409,6 +2436,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             let relation = o.get("relation").map(crate::range_query::parse_relation).transpose()?;
             let forced = range_format(o)?;
             let zone = range_zone(o)?;
+            types.require_mapped(field)?;
             let kind = types.kind(field);
             let unbounded = {
                 let bounds = range_bounds(o);
@@ -3818,6 +3846,24 @@ mod tests {
         assert!(matches!(parse_query(&json!({"terms": {"u": ["a", "b", "c"]}}), &types), Ok(Query::MatchNone)));
         let e = parse_query(&json!({"ids": {"values": ["1", "2", "3"]}}), &types).unwrap_err();
         assert_eq!(e.reason, "failed to create query: Too many ids specified, allowed max result window is [2]");
+    }
+
+    #[test]
+    fn unmapped_fields_fail_when_the_index_disallows_them() {
+        let mut m = FieldMap::new();
+        m.insert("k".to_string(), MappedField::new(FieldKind::Keyword, ExistsVia::FieldExists));
+        m.limits = QueryLimits { allow_unmapped_fields: false, ..QueryLimits::default() };
+        let types = FieldTypes::Mapping(&m);
+        assert!(parse_query(&json!({"term": {"k": "a"}}), &types).is_ok());
+        for q in [json!({"term": {"u": "a"}}), json!({"match": {"u": "a"}}), json!({"range": {"u": {"gte": 1}}})] {
+            let e = parse_query(&q, &types).unwrap_err();
+            assert_eq!((e.kind, e.reason.as_str()), ("query_shard_exception", "No field mapping can be found for the field with name [u]"));
+        }
+        // exists only asks whether the field is mapped
+        assert!(matches!(parse_query(&json!({"exists": {"field": "u"}}), &types), Ok(Query::MatchNone)));
+        // the default: an unmapped field matches nothing
+        m.limits = QueryLimits::default();
+        assert!(matches!(parse_query(&json!({"term": {"u": "a"}}), &FieldTypes::Mapping(&m)), Ok(Query::MatchNone)));
     }
 
     #[test]

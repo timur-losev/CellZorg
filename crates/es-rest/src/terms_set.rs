@@ -128,6 +128,7 @@ fn to_query(field: &str, values: &[Value], minimum: Option<Minimum>, types: &Fie
     // createTermQueries: the field type's term query of each value, a
     // plain term query on a field that is not mapped
     let field = types.resolve(field);
+    types.require_mapped(field)?;
     let mut queries = Vec::with_capacity(values.len());
     for value in values {
         queries.push(match types.kind(field) {
@@ -170,6 +171,7 @@ fn to_query(field: &str, values: &[Value], minimum: Option<Minimum>, types: &Fie
 /// field with numeric field data
 fn field_source(name: &str, types: &FieldTypes) -> Result<FieldSource, DslError> {
     let name = types.resolve(name);
+    types.require_mapped(name)?;
     let decode = match types.kind(name) {
         FieldKind::Unmapped => {
             return Err(err("query_shard_exception", format!("failed to find minimum_should_match field [{name}]")));

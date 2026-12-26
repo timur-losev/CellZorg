@@ -159,6 +159,7 @@ fn failed_field(parser: &str, field: &str, cause: DslError) -> DslError {
 /// fails (wrapped by SearchExecutionContext.toQuery).
 fn to_query(field: &str, function: ScoreFunction, types: &FieldTypes) -> Result<Query, DslError> {
     let fail = |m: String| to_query_failure(err("illegal_argument_exception", m));
+    types.require_mapped(field)?;
     let resolved = types.resolve(field);
     match types.mapped(resolved) {
         Some(m) if m.type_name == "rank_feature" => {

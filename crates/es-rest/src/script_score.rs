@@ -518,6 +518,7 @@ pub(crate) fn compile_for(
         map: (!map.runtime.is_empty()).then(|| Arc::new(map.clone())),
         chain: Vec::new(),
         salt: None,
+        fail_unmapped: !map.parse_only && !map.limits.allow_unmapped_fields,
     })
 }
 
@@ -543,6 +544,9 @@ pub(crate) struct ScoreScript {
     /// the shard's salt of randomScore (the index name's hash shifted
     /// left by 10, or'ed with the shard id), once a search sets it
     salt: Option<i32>,
+    /// index.query.parse.allow_unmapped_fields is false: the lookup's
+    /// getFieldType fails on an unmapped name, refused here
+    fail_unmapped: bool,
 }
 
 impl std::fmt::Debug for ScoreScript {
@@ -681,6 +685,7 @@ impl ScoreScript {
             map: self.map.as_ref(),
             chain: &self.chain,
             salt: self.salt,
+            fail_unmapped: self.fail_unmapped,
             bound: RefCell::new(Vec::new()),
         };
         let doc = PValue::Host(Rc::new(Handle { handle: DOC_HANDLE, class: DOC_CLASS }));
@@ -1497,6 +1502,8 @@ struct Leaf<'a> {
     chain: &'a [String],
     /// the script's randomScore salt (ScoreScript.salt)
     salt: Option<i32>,
+    /// ScoreScript.fail_unmapped
+    fail_unmapped: bool,
     /// the class bindings' instances, by their call sites: the script
     /// instance's `$class_binding$` fields
     bound: RefCell<Vec<(usize, Rc<Bound>)>>,
@@ -1797,6 +1804,7 @@ impl Leaf<'_> {
         ]
         .map(|s| s.to_string());
         let Some(f) = self.field_doc(field) else {
+            self.refuse_unmapped(field)?;
             let mut c = illegal(format!("No field found for [{field}] in mapping"));
             c.frames = lookup_frames.to_vec();
             return Err(c);
@@ -1840,10 +1848,24 @@ impl Leaf<'_> {
         Err(c)
     }
 
+    /// SearchLookup's field types come from SearchExecutionContext.getFieldType,
+    /// which fails on an unmapped name with
+    /// index.query.parse.allow_unmapped_fields false (a query_shard_exception
+    /// out of the script): refused here, explicitly.
+    fn refuse_unmapped(&self, field: &str) -> Result<(), Cause> {
+        if self.fail_unmapped {
+            return Err(not_supported(format!(
+                "reading the unmapped field [{field}] in a script on an index with [index.query.parse.allow_unmapped_fields] false"
+            )));
+        }
+        Ok(())
+    }
+
     /// DocValuesDocReader.field: the field API's view of a field, over the
     /// same column as doc[field]; an EmptyField for a field not mapped
     fn script_field(&self, field: &str) -> Result<PValue, Cause> {
         let Some(f) = self.field_doc(field) else {
+            self.refuse_unmapped(field)?;
             let mut empties = self.empties.borrow_mut();
             empties.push(field.to_string());
             return Ok(PValue::Host(Rc::new(Handle { handle: EMPTY_FLAG | (empties.len() as u64 - 1), class: EMPTY_CLASS })));
@@ -2543,7 +2565,11 @@ impl Leaf<'_> {
                     format!("class {} cannot be cast to class java.lang.String", other.class_name()),
                 )),
             },
-            ("containsKey", 1) => Ok(PValue::Bool(matches!(&args[0], PValue::Str(s) if self.field_doc(s.as_ref()).is_some()))),
+            ("containsKey", 1) => match &args[0] {
+                PValue::Str(s) if self.field_doc(s.as_ref()).is_some() => Ok(PValue::Bool(true)),
+                PValue::Str(s) => self.refuse_unmapped(s.as_ref()).map(|()| PValue::Bool(false)),
+                _ => Ok(PValue::Bool(false)),
+            },
             (n, 0) if n.starts_with("get") || n.starts_with("is") => return None,
             (n, arity) => Err(not_supported(format!("the method [{DOC_CLASS}, {n}/{arity}] in scripts"))),
         })
@@ -3275,6 +3301,7 @@ impl Leaf<'_> {
             other => other.to_java_string(),
         };
         let Some(f) = self.fields.get(&field) else {
+            self.refuse_unmapped(&field)?;
             return Err(illegal(format!("No field found for [{field}] in mapping")));
         };
         let Some(dv) = &f.vector else {

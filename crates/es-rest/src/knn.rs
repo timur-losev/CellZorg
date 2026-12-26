@@ -1119,6 +1119,9 @@ pub(crate) fn translate(
     // vectors the query reads (DenseVectorFieldType.name())
     let field = types.resolve(request.field.as_deref().expect("checked by the parser")).to_string();
     let Some(mapped) = mapping.lookup(&field) else {
+        if !types.limits().allow_unmapped_fields {
+            return Err(EsException::new("query_shard_exception", dsl::no_field_mapping(&field), 400).with_index(index, index_uuid));
+        }
         return Ok(KnnPlan::NoDocs);
     };
     let LeafKind::DenseVector(dv) = &mapped.kind else {

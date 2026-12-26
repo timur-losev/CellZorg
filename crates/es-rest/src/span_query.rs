@@ -746,7 +746,10 @@ fn to_span(node: &Node, types: &FieldTypes, cx: &mut Cx) -> Result<Option<SpanQu
         }
         Kind::Multi(m) => span_multi(m, types)?,
         Kind::Masking { inner, field } => {
-            SpanQuery::FieldMasking { inner: Box::new(clause(inner, types, cx)?), field: query_field_name(field, types) }
+            // doToQuery: getFieldType before the inner query
+            types.require_mapped(field)?;
+            let inner = Box::new(clause(inner, types, cx)?);
+            SpanQuery::FieldMasking { inner, field: query_field_name(field, types) }
         }
     }))
 }
@@ -764,6 +767,7 @@ fn is_mapped(field: &str, types: &FieldTypes) -> bool {
 fn span_term(field: &str, value: &str, types: &FieldTypes) -> Result<SpanQuery, DslError> {
     let given = field;
     let field = types.resolve(given);
+    types.require_mapped(given)?;
     if !is_mapped(field, types) {
         return Ok(crate::span_rewrite::span_match_no_docs(given, &format!("unmapped field: {given}")));
     }
@@ -850,6 +854,9 @@ fn span_multi(m: &Multi, types: &FieldTypes) -> Result<SpanQuery, DslError> {
     let given = m.field.as_str();
     let field = types.resolve(given);
     let no_match = |reason: &str| crate::span_rewrite::span_match_no_docs(given, reason);
+    if types.flattened_key(field).is_none() {
+        types.require_mapped(given)?;
+    }
     // Rewriteable.rewrite: prefix, wildcard and fuzzy queries (and a range
     // whose field is unmapped: its relation is disjoint) on an unmapped
     // field are match_none; a regexp query's AutomatonQuery on it finds no

@@ -326,6 +326,7 @@ fn field_use(types: &FieldTypes, field: &str) -> Result<FieldUse, DslError> {
     if types.flattened_key(resolved).is_some() {
         return Ok(FieldUse::Other);
     }
+    types.require_mapped(field)?;
     Ok(FieldUse::Unmapped)
 }
 

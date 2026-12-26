@@ -1105,6 +1105,7 @@ pub(super) fn text_source(spec: &AggSpec, types: &FieldTypes, ancestors: &[&AggK
         let e = EsException { is_elasticsearch: false, ..EsException::new("null_pointer_exception", reason, 500) };
         return Err(DslError { exception: Some(Box::new(e)), ..parsing("") });
     }
+    types.require_mapped(&spec.field)?;
     let kind = types.kind(&spec.field);
     match kind {
         // AbstractScriptFieldType: SIMPLE_MATCH_WITHOUT_TERMS
