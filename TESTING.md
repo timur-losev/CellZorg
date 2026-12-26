@@ -425,6 +425,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | stored scripts and the script info APIs (6e47c12) | 2509 (96.7%): no regressions, 2 new passes (scripts/20_get_script_context, scripts/25_get_script_languages) |
 | 2026-12-26 | Painless map order and views (d21f82c) | 2509 (96.7%): no regressions, no new passes |
 | 2026-12-26 | _termStats in score scripts (75c4ea8) | 2509 (96.7%): no regressions, no new passes |
+| 2026-12-26 | Field API breadth and all-shards-failed errors (95ae578) | 2509 (96.7%): no regressions, no new passes |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
