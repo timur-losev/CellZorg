@@ -428,6 +428,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-26 | Field API breadth and all-shards-failed errors (95ae578) | 2509 (96.7%): no regressions, no new passes |
 | 2026-12-26 | Painless java.time values, StringBuilder, fetch failures on every shard (4d8c190) | 2509 (96.7%): no regressions, no new passes |
 | 2026-12-26 | Painless IPAddress, ip doc values, runtime fields read from scripts (81f9d48) | 2509 (96.7%): no regressions, no new passes |
+| 2026-12-26 | Painless geo_point values, GeoPoints doc values, geo_point runtime fields (802e5aa) | 2509 (96.7%): no regressions, no new passes |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
