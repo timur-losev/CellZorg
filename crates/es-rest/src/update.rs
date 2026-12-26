@@ -168,6 +168,34 @@ impl UpdateRequest {
         self.upsert.is_some()
     }
 
+    /// The index request ingest pipelines run on
+    /// (TransportAbstractBulkAction.getIndexWriteRequest): the doc with
+    /// doc_as_upsert, else the upsert document; its source, its version,
+    /// and whether the bulk request's pipeline is its own
+    /// (BulkRequestParser sets it on the upsert request only).
+    pub(crate) fn ingest_target(&self) -> Option<(Vec<u8>, i64, bool)> {
+        if self.doc_as_upsert {
+            self.doc.as_ref().map(|(doc, _)| (doc.clone(), self.doc_version, false))
+        } else {
+            self.upsert.as_ref().map(|upsert| (upsert.clone(), self.upsert_version, true))
+        }
+    }
+
+    /// The source the pipelines wrote back into that index request
+    pub(crate) fn set_ingested(&mut self, source: Vec<u8>) -> Result<(), EsException> {
+        if self.doc_as_upsert {
+            let root = es_data::json::parse(&source).map_err(crate::admin::body_parse_error)?;
+            let map = match from_node(&root, true) {
+                Value::Map(m) => m,
+                _ => return Err(EsException::illegal_argument("the ingested doc is not an object")),
+            };
+            self.doc = Some((source, map));
+        } else {
+            self.upsert = Some(source);
+        }
+        Ok(())
+    }
+
     /// UpdateRequest.fromXContent over a request body or a bulk line: the
     /// parser stops at the end of the root object.
     pub(crate) fn from_body(&mut self, body: &[u8]) -> Result<(), EsException> {

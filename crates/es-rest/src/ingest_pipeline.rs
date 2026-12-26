@@ -69,6 +69,9 @@ pub(crate) struct Processor {
     pub(crate) tag: Option<String>,
     pub(crate) kind: Kind,
     pub(crate) metric_slot: Option<usize>,
+    /// ConditionalProcessor: the processor runs only when its `if`
+    /// condition holds
+    pub(crate) condition: Option<Box<crate::write_script::Applier>>,
 }
 
 #[derive(Debug)]
@@ -86,7 +89,17 @@ pub(crate) enum Kind {
 }
 
 impl Processor {
+    /// Processor.getType: a processor with a condition is a
+    /// ConditionalProcessor
     pub(crate) fn processor_type(&self) -> &'static str {
+        if self.condition.is_some() {
+            return "conditional";
+        }
+        self.kind_type()
+    }
+
+    /// The type of the processor a condition wraps.
+    pub(crate) fn kind_type(&self) -> &'static str {
         match &self.kind {
             Kind::Set(_) => "set",
             Kind::Fail(_) => "fail",
@@ -127,7 +140,7 @@ impl Pipeline {
                     Kind::OnFailure(inner) => &inner.processors[0],
                     _ => p,
                 };
-                let mut name = p.processor_type().to_string();
+                let mut name = p.kind_type().to_string();
                 if let Kind::Pipeline(template, _) = &p.kind {
                     name.push(':');
                     name.push_str(&crate::ingest_doc::render_without_model(template));
@@ -136,7 +149,7 @@ impl Pipeline {
                     name.push(':');
                     name.push_str(tag);
                 }
-                (name, p.processor_type())
+                (name, p.kind_type())
             })
             .collect()
     }
@@ -256,10 +269,22 @@ fn execute_compound(compound: &Compound, doc: &mut IngestDoc, pipeline: &Pipelin
                 (cx.metric)(&pipeline.id, Some(slot), event);
             }
         };
-        record(MetricEvent::Pre);
-        let started = Instant::now();
-        let result = execute_processor(processor, doc, pipeline, cx);
-        record(MetricEvent::Post(started.elapsed().as_nanos()));
+        // ConditionalProcessor.execute: the condition first; the
+        // processor's metrics count only the runs it allowed
+        let result = match evaluate(processor, doc) {
+            Ok(false) => {
+                i += 1;
+                continue;
+            }
+            Ok(true) => {
+                record(MetricEvent::Pre);
+                let started = Instant::now();
+                let result = execute_processor(processor, doc, pipeline, cx);
+                record(MetricEvent::Post(started.elapsed().as_nanos()));
+                result
+            }
+            Err(e) => Err(e),
+        };
         match result {
             Ok(true) => {}
             Ok(false) => return Ok(false),
@@ -286,7 +311,12 @@ fn execute_compound(compound: &Compound, doc: &mut IngestDoc, pipeline: &Pipelin
 fn execute_on_failure(compound: &Compound, doc: &mut IngestDoc, cause: EsException, pipeline: &Pipeline, cx: &ExecContext) -> Result<bool, EsException> {
     put_failure_metadata(doc, &cause);
     for processor in &compound.on_failure {
-        match execute_processor(processor, doc, pipeline, cx) {
+        let result = match evaluate(processor, doc) {
+            Ok(false) => continue,
+            Ok(true) => execute_processor(processor, doc, pipeline, cx),
+            Err(e) => Err(e),
+        };
+        match result {
             Ok(true) => {}
             Ok(false) => return Ok(false),
             Err(e) => {
@@ -318,6 +348,14 @@ fn put_failure_metadata(doc: &mut IngestDoc, cause: &EsException) {
 fn remove_failure_metadata(doc: &mut IngestDoc) {
     for key in [ON_FAILURE_MESSAGE_FIELD, ON_FAILURE_PROCESSOR_TYPE_FIELD, ON_FAILURE_PROCESSOR_TAG_FIELD, ON_FAILURE_PIPELINE_FIELD] {
         remove_ingest(doc, key);
+    }
+}
+
+/// ConditionalProcessor.evaluate: true for a processor without a condition
+fn evaluate(processor: &Processor, doc: &IngestDoc) -> Result<bool, EsException> {
+    match &processor.condition {
+        None => Ok(true),
+        Some(condition) => condition.condition(doc),
     }
 }
 

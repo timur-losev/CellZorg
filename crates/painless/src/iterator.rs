@@ -46,6 +46,8 @@ pub const LIST_ITR: &str = "java.util.ArrayList$Itr";
 pub const SINGLETON_ITR: &str = "java.util.Collections$1";
 /// Collections.emptyIterator()
 pub const EMPTY_ITR: &str = "java.util.Collections$EmptyIterator";
+/// Collections.unmodifiableList(list).iterator()
+pub const UNMODIFIABLE_ITR: &str = "java.util.Collections$UnmodifiableCollection$1";
 
 fn jdk(frames: &[&str]) -> Vec<String> {
     frames.iter().map(|f| format!("java.base/java.util.{f}")).collect()
@@ -169,6 +171,9 @@ pub struct Iter {
     cursor: Cell<usize>,
     last: Cell<Option<usize>>,
     expected: Option<Expect>,
+    /// a list's iterator through Collections.unmodifiableList, whose
+    /// remove fails
+    read_only: bool,
 }
 
 impl std::fmt::Debug for Iter {
@@ -183,11 +188,19 @@ impl Iter {
             Source::List(l) => Some(Expect::new(l)),
             _ => None,
         };
-        Rc::new(Iter { source, cursor: Cell::new(0), last: Cell::new(None), expected })
+        Rc::new(Iter { source, cursor: Cell::new(0), last: Cell::new(None), expected, read_only: false })
     }
 
     pub fn value(source: Source) -> Value {
         Value::Obj(crate::time::Obj::Iter(Iter::new(source)))
+    }
+
+    /// An iterator that cannot change its list (a list's through
+    /// Collections.unmodifiableList; the others cannot change theirs)
+    pub fn read_only_value(source: Source) -> Value {
+        let mut iter = Iter::new(source);
+        Rc::get_mut(&mut iter).expect("a new iterator").read_only = true;
+        Value::Obj(crate::time::Obj::Iter(iter))
     }
 
     fn changed(&self) -> bool {
@@ -196,6 +209,7 @@ impl Iter {
 
     pub fn class_name(&self) -> &'static str {
         match self.source {
+            Source::List(_) if self.read_only => UNMODIFIABLE_ITR,
             Source::List(_) => LIST_ITR,
             Source::Single(_) => SINGLETON_ITR,
             Source::Empty => EMPTY_ITR,
@@ -238,6 +252,9 @@ impl Iter {
 
     pub fn remove(&self) -> Result<(), Cause> {
         match &self.source {
+            Source::List(_) if self.read_only => {
+                Err(fail("unsupported_operation_exception", &["Collections$UnmodifiableCollection$1.remove(Collections.java:1084)"]))
+            }
             Source::List(l) => {
                 let Some(last) = self.last.get() else {
                     return Err(fail("illegal_state_exception", &["ArrayList$Itr.remove(ArrayList.java:1071)"]));
@@ -274,6 +291,7 @@ pub fn supertypes(class: &str) -> Option<&'static [&'static str]> {
         LIST_ITR => &[LIST_ITR, ITERATOR, OBJECT],
         SINGLETON_ITR => &[SINGLETON_ITR, ITERATOR, OBJECT],
         EMPTY_ITR => &[EMPTY_ITR, ITERATOR, OBJECT],
+        UNMODIFIABLE_ITR => &[UNMODIFIABLE_ITR, ITERATOR, OBJECT],
         _ => return None,
     })
 }

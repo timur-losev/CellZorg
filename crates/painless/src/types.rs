@@ -191,6 +191,7 @@ pub fn supertypes(class: &str) -> &'static [&'static str] {
             .or_else(|| crate::geo::supertypes(other))
             .or_else(|| crate::nio::supertypes(other))
             .or_else(|| crate::write_field::supertypes(other))
+            .or_else(|| crate::script_metadata::supertypes(other))
             .or_else(|| crate::iterator::supertypes(other))
             .or_else(|| crate::stream::supertypes(other))
             .or_else(|| crate::exceptions::supertypes(other))

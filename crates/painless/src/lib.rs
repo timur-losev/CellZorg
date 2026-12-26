@@ -15,6 +15,7 @@
 
 pub mod ast;
 mod augmentation;
+mod collections;
 pub mod compile;
 pub mod dense_vector;
 pub mod error;
@@ -35,6 +36,7 @@ pub mod value;
 pub mod iterator;
 pub mod stream;
 pub mod write_field;
+pub mod script_metadata;
 
 pub use compile::Context;
 pub use error::{Cause, Position, ScriptException};
@@ -138,6 +140,20 @@ mod tests {
         assert_eq!(double("int f(int a) { a * 2 } f(4)"), 8.0);
         assert_eq!(double("if (params.m > 2) { return 1 } else { return 2 }"), 1.0);
         assert_eq!(double("if (params.m < 0) { return 1 }"), 0.0);
+    }
+
+    #[test]
+    fn collections_static_methods() {
+        let src = "List l = [3, 1, 2]; Collections.sort(l); double r = l[0] * 100 + l[1] * 10 + l[2]; \
+                   Collections.reverse(l); r += l[0] * 1000; Collections.sort(l, (a, b) -> b - a); r += l[2] * 10000; \
+                   Collections.swap(l, 0, 2); r += l[0] * 100000; Collections.rotate(l, 1); r += l[0] * 1000000; \
+                   return r + Collections.frequency([1, 1, 2], 1) * 10000000 + (int) Collections.max([4, 9, 2]) * 100000000 \
+                   + Collections.indexOfSubList([1, 2, 3, 2, 3], [2, 3]) * 1000000000.0 + Collections.lastIndexOfSubList([1, 2, 3, 2, 3], [2, 3]) * 10000000000.0";
+        // sorted 123; reversed [3,2,1] -> 3; desc [3,2,1] -> l[2]=1; swap -> [1,2,3] -> 1;
+        // rotate -> [3,1,2] -> 3; frequency 2; max 9; indexOf 1; lastIndexOf 3
+        assert_eq!(double(src), 31_923_113_123.0);
+        assert!(run("Collections.emptyList()", vec![]).is_err());
+        assert!(run("List l = [1]; Collections.swap(l, 0, 3); return 1", vec![]).is_err());
     }
 
     fn text(source: &str) -> String {

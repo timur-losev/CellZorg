@@ -7,7 +7,7 @@
 //   TrimProcessor.java, URLDecodeProcessor.java, BytesProcessor.java,
 //   GsubProcessor.java, SplitProcessor.java, JoinProcessor.java, SortProcessor.java,
 //   AppendProcessor.java, RemoveProcessor.java, RenameProcessor.java,
-//   DissectProcessor.java
+//   DissectProcessor.java, ScriptProcessor.java (Factory.create, execute)
 // and server/src/main/java/org/elasticsearch/ingest/DropProcessor.java,
 //   server/src/main/java/org/elasticsearch/ingest/ConfigurationUtils.java
 //   (newConfigurationException over a cause, readStringProperty with a default)
@@ -61,6 +61,8 @@ pub(crate) enum Common {
     Rename { field: Template, target_field: Template, ignore_missing: bool, override_enabled: bool },
     Dissect { field: String, parser: DissectParser, ignore_missing: bool },
     Drop,
+    /// ScriptProcessor: an IngestScript over the document's ctx
+    Script(Box<crate::write_script::Applier>),
 }
 
 impl Common {
@@ -75,6 +77,7 @@ impl Common {
             Common::Rename { .. } => "rename",
             Common::Dissect { .. } => "dissect",
             Common::Drop => "drop",
+            Common::Script(_) => "script",
         }
     }
 
@@ -159,6 +162,7 @@ impl Common {
                 }
             }
             Common::Drop => return Ok(false),
+            Common::Script(script) => script.ingest(doc)?,
         }
         Ok(true)
     }
@@ -308,10 +312,7 @@ impl StringOp {
             // String.trim: the characters up to U+0020 at both ends
             StringOp::Trim => string_node(value.trim_matches(|c: char| c <= ' ')),
             StringOp::UrlDecode => string_node(&url_decode(value)?),
-            StringOp::Bytes => {
-                let bytes = es_index::byte_size::parse_bytes_size_value(value, "Ingest Field")?.bytes;
-                node(JVal::Num { raw: bytes.to_string(), is_int: true })
-            }
+            StringOp::Bytes => node(JVal::Num { raw: parse_bytes(value)?.to_string(), is_int: true }),
             StringOp::Gsub { pattern, replacement } => {
                 let mut m = pattern.matcher(value.encode_utf16().collect(), None);
                 string_node(&String::from_utf16_lossy(&m.replace_all(replacement).map_err(match_error)?))
@@ -416,8 +417,14 @@ fn parse_hex_pair(units: &[u16], begin: usize) -> Result<i32, String> {
     Ok(if negative { -v } else { v })
 }
 
+/// BytesProcessor.apply: ByteSizeValue.parseBytesSizeValue(value, null,
+/// "Ingest Field").getBytes()
+pub(crate) fn parse_bytes(value: &str) -> Result<i64, EsException> {
+    Ok(es_index::byte_size::parse_bytes_size_value(value, "Ingest Field")?.bytes)
+}
+
 /// URLDecoder.decode(value, UTF-8)
-fn url_decode(value: &str) -> Result<String, EsException> {
+pub(crate) fn url_decode(value: &str) -> Result<String, EsException> {
     let units: Vec<u16> = value.encode_utf16().collect();
     let n = units.len();
     let mut out: Vec<u16> = Vec::with_capacity(n);
@@ -612,6 +619,24 @@ pub(crate) fn create_dissect(tag: Option<&str>, config: &mut ConfigMap) -> Resul
         EsException { status: cause.status, ..EsException::new("exception", reason, cause.status) }.with_cause(cause)
     })?;
     Ok(Kind::Common(Common::Dissect { field, parser, ignore_missing }))
+}
+
+/// ScriptProcessor.Factory.create: the configuration read as a Script
+/// (Script.parse over the map written as JSON), its keys taken out, the
+/// script compiled in the ingest context (a failure is the
+/// ScriptException, which the processor's metadata is added to). A stored
+/// script is refused as not supported.
+pub(crate) fn create_script(_tag: Option<&str>, config: &mut ConfigMap) -> Result<Kind, EsException> {
+    let mut json = serde_json::Map::new();
+    for (k, v) in config.entries() {
+        json.insert(k.to_string(), crate::admin::to_value(v));
+    }
+    let script = crate::script::parse_script_json(&serde_json::Value::Object(json))?;
+    for key in ["id", "source", "inline", "lang", "params", "options"] {
+        config.remove(key);
+    }
+    let compiled = crate::write_script::Applier::compile_ingest(&script, false)?;
+    Ok(Kind::Common(Common::Script(Box::new(compiled))))
 }
 
 /// DropProcessor.Factory.create: no configuration.

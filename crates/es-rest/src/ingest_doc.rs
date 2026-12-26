@@ -242,6 +242,9 @@ pub(crate) struct IngestDoc {
     reroute: bool,
     /// set by the terminate processor, which this node does not run yet
     terminate: bool,
+    /// a script left a source that refers to itself: the failure
+    /// IngestDocument.ensureNoSelfReferences raises once the pipeline ends
+    pub(crate) self_reference: Option<EsException>,
 }
 
 /// The time ingest started: (ZonedDateTime.toString, the XContent form).
@@ -280,7 +283,8 @@ impl IngestDoc {
     pub(crate) fn new(index: &str, id: Option<&str>, version: i64, routing: Option<&str>, version_type: VersionType, source: JNode) -> IngestDoc {
         // IngestDocMetadata.metadataMap
         let mut meta = vec![
-            ("_index".to_string(), string_node(index)),
+            // an update's upsert request has no index of its own
+            ("_index".to_string(), if index.is_empty() { node(JVal::Null) } else { string_node(index) }),
             ("_id".to_string(), id.map_or_else(|| node(JVal::Null), string_node)),
             ("_version".to_string(), long_node(version)),
         ];
@@ -297,9 +301,24 @@ impl IngestDoc {
             now_xcontent,
             executed_pipelines: Vec::new(),
             index_history: vec![index.to_string()],
+            self_reference: None,
             reroute: false,
             terminate: false,
         }
+    }
+
+    /// The metadata map's entries.
+    pub(crate) fn meta_entries(&self) -> &[(String, JNode)] {
+        &self.meta
+    }
+
+    /// What a script left of the ctx map: the source (None: kept as it
+    /// was) and the metadata, which its puts checked.
+    pub(crate) fn set_ctx(&mut self, source: Option<JNode>, meta: Vec<(String, JNode)>) {
+        if let Some(source) = source {
+            self.source = source;
+        }
+        self.meta = meta;
     }
 
     /// A metadata value, None for a key not present.

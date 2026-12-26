@@ -573,6 +573,16 @@ fn run_item(
         if let Err(e) = update_request_metadata(item, &doc) {
             return fail(e, original_index);
         }
+        // the self-reference check of a pipeline a script ran in
+        if let Some(cause) = doc.self_reference.take() {
+            let doc_id = item.id.clone().unwrap_or_else(|| "null".to_string());
+            let e = EsException::illegal_argument(format!(
+                "Failed to generate the source document for ingest pipeline [{id}] for document [{}/{doc_id}]",
+                item.index
+            ))
+            .with_cause(cause);
+            return fail(pipeline_exception(&id, e), original_index);
+        }
         let new_index = item.index.clone();
         if new_index != original_index {
             let doc_id = item.id.clone().unwrap_or_else(|| "null".to_string());
@@ -650,17 +660,18 @@ fn run_pipelines_with(
                 p
             }
         };
+        // an update: its upsert document (or doc_as_upsert doc), if any
+        let own_pipeline = match &item.update {
+            Some(u) => match u.ingest_target() {
+                Some((_, _, own)) => own,
+                None => continue,
+            },
+            None => true,
+        };
         // setPipelineOnRequest: the request's own pipeline first
-        let default_pipeline = item.pipeline.clone().unwrap_or(resolved.default_pipeline);
+        let default_pipeline = item.pipeline.clone().filter(|_| own_pipeline).unwrap_or(resolved.default_pipeline);
         let final_pipeline = resolved.final_pipeline;
         if default_pipeline == ingest::NOOP_PIPELINE_NAME && final_pipeline == ingest::NOOP_PIPELINE_NAME {
-            continue;
-        }
-        if item.update.is_some() {
-            // only an upsert (or doc_as_upsert) document has pipelines
-            if item.update.as_ref().is_some_and(|u| u.has_upsert()) {
-                failures[i] = Some(EsException::not_supported("ingest pipelines on the upsert document of an update are not supported yet"));
-            }
             continue;
         }
         any = true;
@@ -705,6 +716,19 @@ fn run_pipelines_with(
         };
         let doc_started = std::time::Instant::now();
         let slots = pipeline_slots(Some(default_pipeline), Some(final_pipeline));
+        // an update's upsert (or doc) index request: no index, id or
+        // routing of its own (UpdateHelper gives it the update's when it
+        // is written), its own version
+        let mut upsert = item.update.as_ref().and_then(|u| u.ingest_target()).map(|(source, version, _)| {
+            let mut request = WriteItem::new(String::new());
+            request.version = version;
+            request.source = source;
+            request
+        });
+        let target: &mut WriteItem = match upsert.as_mut() {
+            Some(request) => request,
+            None => &mut *item,
+        };
         // PipelineIterator.peekFirst: the first pipeline, when it exists
         // (and is not a substitute)
         let first = slots
@@ -715,21 +739,34 @@ fn run_pipelines_with(
             let mut s = stats().lock().unwrap();
             s.total.current += 1;
             if let Some(first) = &first {
-                s.pipelines.entry(first.clone()).or_default().bytes_ingested += ram_bytes_used(item);
+                s.pipelines.entry(first.clone()).or_default().bytes_ingested += ram_bytes_used(target);
             }
         }
-        let outcome = run_item(node, item, slots, &lookup, &cx);
+        let mut outcome = run_item(node, target, slots, &lookup, &cx);
         let elapsed = doc_started.elapsed().as_nanos();
         let mut s = stats().lock().unwrap();
         s.total.current -= 1;
         s.total.count += 1;
         s.total.time_nanos += elapsed;
-        match outcome {
-            ItemOutcome::Kept => {
-                if let Some(first) = &first {
-                    s.pipelines.entry(first.clone()).or_default().bytes_produced += ram_bytes_used(item);
-                }
+        if let ItemOutcome::Kept = outcome {
+            if let Some(first) = &first {
+                s.pipelines.entry(first.clone()).or_default().bytes_produced += ram_bytes_used(target);
             }
+        }
+        if let Some(request) = upsert {
+            match &mut outcome {
+                ItemOutcome::Kept => {
+                    if let Err(e) = item.update.as_mut().expect("an update").set_ingested(request.source) {
+                        outcome = ItemOutcome::Failed(e, None);
+                    }
+                }
+                // an update's failure is not redirected to a failure store
+                ItemOutcome::Failed(_, store) => *store = None,
+                ItemOutcome::Dropped => {}
+            }
+        }
+        match outcome {
+            ItemOutcome::Kept => {}
             ItemOutcome::Failed(e, store) => {
                 s.total.failed += 1;
                 failures[i] = Some(e);
@@ -842,6 +879,11 @@ impl<'a> ConfigMap<'a> {
         let i = self.entries.iter().position(|(k, _)| *k == key)?;
         let (_, v) = self.entries.remove(i);
         (!matches!(v.val, JVal::Null)).then_some(v)
+    }
+
+    /// The entries left, as the map holds them.
+    pub(crate) fn entries(&self) -> Vec<(&'a str, &'a JNode)> {
+        self.entries.clone()
     }
 
     /// The keys left, in HashMap iteration order.
@@ -1167,7 +1209,7 @@ fn read_processor(processor_type: &str, value: &JNode) -> Result<Processor, EsEx
 
 /// The processor types this node runs (the processor factories it has),
 /// sorted.
-pub(crate) const PROCESSOR_TYPES: [&str; 18] = [
+pub(crate) const PROCESSOR_TYPES: [&str; 19] = [
     "append",
     "bytes",
     "dissect",
@@ -1180,6 +1222,7 @@ pub(crate) const PROCESSOR_TYPES: [&str; 18] = [
     "remove",
     "rename",
     "reroute",
+    "script",
     "set",
     "sort",
     "split",
@@ -1193,7 +1236,7 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
     let tag = read_optional_string(None, None, &mut config, "tag")?;
     read_optional_string(None, tag.as_deref(), &mut config, "description")?;
     // extractConditional: normalizeScript, then Script.parse
-    let mut conditional = false;
+    let mut condition = None;
     if let Some(script) = config.remove("if") {
         let normalized = match &script.val {
             JVal::Obj(_) => to_value(script),
@@ -1207,8 +1250,7 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
                 ))
             }
         };
-        crate::script::parse_script_json(&normalized)?;
-        conditional = true;
+        condition = Some(crate::script::parse_script_json(&normalized)?);
     }
     let factory: fn(Option<&str>, &mut ConfigMap) -> Result<Kind, EsException> = match processor_type {
         "set" => SetProcessor::create,
@@ -1229,6 +1271,7 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
         "rename" => crate::ingest_mutate::create_rename,
         "dissect" => crate::ingest_mutate::create_dissect,
         "drop" => crate::ingest_mutate::create_drop,
+        "script" => crate::ingest_mutate::create_script,
         _ if ES_PROCESSOR_TYPES.contains(&processor_type) => {
             return Err(EsException::not_supported(format!("ingest processors are not supported yet: [{processor_type}]")))
         }
@@ -1270,20 +1313,27 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
     });
     // newConfigurationException(type, tag, null, e)
     let kind = created.map_err(|e| add_processor_metadata(e, Some(processor_type), tag.as_deref(), None))?;
-    if conditional {
-        return Err(EsException::not_supported(format!(
-            "conditional ingest processors (the [if] option of processor [{processor_type}]) are not supported yet"
-        )));
-    }
-    let processor = Processor { tag: tag.clone(), kind, metric_slot: None };
+    let processor = Processor { tag: tag.clone(), kind, metric_slot: None, condition: None };
     let on_failure = on_failure.unwrap_or_default();
-    if !on_failure.is_empty() || ignore_failure {
+    let mut processor = if !on_failure.is_empty() || ignore_failure {
         // OnFailureProcessor
-        return Ok(Processor {
+        Processor {
             tag: None,
             kind: Kind::OnFailure(Box::new(Compound { ignore_failure, processors: vec![processor], on_failure })),
             metric_slot: None,
-        });
+            condition: None,
+        }
+    } else {
+        processor
+    };
+    // ConditionalProcessor around it all: its script compiled now (the
+    // failure keeps the processor's own type, which the outer
+    // newConfigurationException puts last)
+    if let Some(script) = condition {
+        let compiled = crate::write_script::Applier::compile_ingest(&script, true)
+            .map_err(|e| add_processor_metadata(e, Some(processor_type), tag.as_deref(), None))?;
+        processor.condition = Some(Box::new(compiled));
+        processor.tag = tag;
     }
     Ok(processor)
 }

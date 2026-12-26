@@ -35,6 +35,8 @@ use crate::types::{Prim, Ty, OBJECT};
 use crate::value::{JMap, Value};
 
 pub const WRITE_FIELD: &str = "org.elasticsearch.script.field.WriteField";
+/// the read-only field of ingest conditionals (WriteField's superclass)
+pub const SOURCE_MAP_FIELD: &str = "org.elasticsearch.script.field.SourceMapField";
 pub const NESTED_DOCUMENT: &str = "org.elasticsearch.script.field.NestedDocument";
 /// the Iterable docs() returns (a lambda of WriteField)
 pub const DOCS: &str = "org.elasticsearch.script.field.WriteField$$Lambda";
@@ -69,6 +71,8 @@ pub struct WriteField {
     root: RefCell<Root>,
     container: RefCell<Option<MapRef>>,
     leaf: RefCell<Option<String>>,
+    /// a SourceMapField: read only, its list iterated unmodifiable
+    read_only: bool,
 }
 
 impl std::fmt::Debug for WriteField {
@@ -191,9 +195,29 @@ impl WriteField {
             root: RefCell::new(root),
             container: RefCell::new(None),
             leaf: RefCell::new(None),
+            read_only: false,
         };
         f.resolve_depth_flat()?;
         Ok(Rc::new(f))
+    }
+
+    /// The class the field is: WriteField, or SourceMapField read only
+    pub fn class_name(&self) -> &'static str {
+        if self.read_only {
+            SOURCE_MAP_FIELD
+        } else {
+            WRITE_FIELD
+        }
+    }
+
+    /// Whether a method is one the field's class has: for a read-only
+    /// field, SourceMapField's read methods, Field's and Object's only
+    pub fn has_method(&self, name: &str, arity: usize) -> bool {
+        !self.read_only
+            || matches!(
+                (name, arity),
+                ("exists" | "iterator" | "getName" | "isEmpty" | "size" | "hashCode" | "toString" | "getClass", 0) | ("get" | "hasValue" | "equals", 1) | ("get", 2)
+            )
     }
 
     fn path(&self) -> String {
@@ -666,6 +690,7 @@ fn relocate(this: &Rc<WriteField>, name: &str, target: &Value) -> Result<Value, 
 pub fn resolve_class(name: &str) -> Option<&'static str> {
     match name {
         "WriteField" | WRITE_FIELD => Some(WRITE_FIELD),
+        "SourceMapField" | SOURCE_MAP_FIELD => Some(SOURCE_MAP_FIELD),
         "NestedDocument" | NESTED_DOCUMENT => Some(NESTED_DOCUMENT),
         _ => None,
     }
@@ -673,7 +698,8 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
 
 pub fn supertypes(class: &str) -> Option<&'static [&'static str]> {
     Some(match class {
-        WRITE_FIELD => &[WRITE_FIELD, crate::lookup::FIELD, ITERABLE, OBJECT],
+        WRITE_FIELD => &[WRITE_FIELD, SOURCE_MAP_FIELD, crate::lookup::FIELD, ITERABLE, OBJECT],
+        SOURCE_MAP_FIELD => &[SOURCE_MAP_FIELD, crate::lookup::FIELD, ITERABLE, OBJECT],
         NESTED_DOCUMENT => &[NESTED_DOCUMENT, OBJECT],
         DOCS => &[DOCS, ITERABLE, OBJECT],
         _ => return None,
@@ -686,6 +712,12 @@ pub fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
     let boolean = || Ty::Prim(Prim::Boolean);
     let int = || Ty::Prim(Prim::Int);
     match (class, name, arity) {
+        // processor_conditional.txt's SourceMapField
+        (SOURCE_MAP_FIELD, "exists", 0) => s(vec![], boolean()),
+        (SOURCE_MAP_FIELD, "iterator", 0) => s(vec![], Ty::class("java.util.Iterator")),
+        (SOURCE_MAP_FIELD, "get", 1) => s(vec![Ty::Def], Ty::Def),
+        (SOURCE_MAP_FIELD, "get", 2) => s(vec![int(), Ty::Def], Ty::Def),
+        (SOURCE_MAP_FIELD, "hasValue", 1) => s(vec![Ty::class("java.util.function.Predicate")], boolean()),
         (WRITE_FIELD, "exists", 0) => s(vec![], boolean()),
         (WRITE_FIELD, "move" | "overwrite" | "set" | "append", 1) => s(vec![Ty::Def], field()),
         (WRITE_FIELD, "remove", 0) => s(vec![], Ty::Void),
@@ -709,6 +741,15 @@ pub fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
     }
 }
 
+/// IngestConditionalScript.field(path): a read-only SourceMapField of the
+/// document's source
+pub fn source_map_field(path: &Value, source: Rc<RefCell<Value>>) -> Result<Value, Cause> {
+    let field = source_field(path, source)?;
+    let Value::Obj(crate::time::Obj::WriteField(mut f)) = field else { return Ok(field) };
+    Rc::get_mut(&mut f).expect("a new field").read_only = true;
+    Ok(Value::Obj(crate::time::Obj::WriteField(f)))
+}
+
 /// WriteScript.field(path): a field of the script's source
 pub fn source_field(path: &Value, source: Rc<RefCell<Value>>) -> Result<Value, Cause> {
     match path {
@@ -717,12 +758,20 @@ pub fn source_field(path: &Value, source: Rc<RefCell<Value>>) -> Result<Value, C
     }
 }
 
+/// Def.lookupMethod's failure for a method the field's class lacks
+pub fn not_found(this: &WriteField, name: &str, arity: usize) -> Cause {
+    Cause::new("illegal_argument_exception", format!("dynamic method [{}, {name}/{arity}] not found", this.class_name()))
+}
+
 fn this_value(this: &Rc<WriteField>) -> Value {
     Value::Obj(crate::time::Obj::WriteField(this.clone()))
 }
 
 /// The methods without a function argument
 pub fn call(this: &Rc<WriteField>, name: &str, args: &[Value]) -> Result<Value, Cause> {
+    if !this.has_method(name, args.len()) {
+        return Err(not_found(this, name, args.len()));
+    }
     Ok(match (name, args.len()) {
         ("getName", 0) => Value::str(&this.path()),
         ("exists", 0) => Value::Bool(this.exists()),
@@ -756,11 +805,19 @@ pub fn call(this: &Rc<WriteField>, name: &str, args: &[Value]) -> Result<Value, 
         ("docs", 0) => return docs(this),
         // SourceMapField.iterator: an empty one, a single value's or the
         // list's own (WriteField.getListIterator), which can remove
-        ("iterator", 0) => crate::iterator::Iter::value(match this.current() {
-            None => crate::iterator::Source::Empty,
-            Some(Value::List(l)) => crate::iterator::Source::List(l),
-            Some(v) => crate::iterator::Source::Single(v),
-        }),
+        ("iterator", 0) => {
+            let source = match this.current() {
+                None => crate::iterator::Source::Empty,
+                Some(Value::List(l)) => crate::iterator::Source::List(l),
+                Some(v) => crate::iterator::Source::Single(v),
+            };
+            // SourceMapField's own: through Collections.unmodifiableList
+            if this.read_only {
+                crate::iterator::Iter::read_only_value(source)
+            } else {
+                crate::iterator::Iter::value(source)
+            }
+        }
         ("hashCode", 0) => Value::Int(Rc::as_ptr(this) as usize as i32),
         (n, a) => return Err(unsupported(format!("the method [{WRITE_FIELD}, {n}/{a}]"))),
     })

@@ -11,7 +11,14 @@
 //     indexChanged, idChanged, routingChanged),
 //   WriteScript.java, UpdateByQueryScript.java, ReindexScript.java,
 //   UpdateCtxMap.java, UpsertCtxMap.java, UpdateMetadata.java,
-//   UpsertMetadata.java, UpdateScript.java
+//   UpsertMetadata.java, UpdateScript.java, IngestScript.java,
+//   IngestConditionalScript.java
+// under server/src/main/java/org/elasticsearch/ingest/: IngestCtxMap.java
+//   (directSourceAccess), IngestDocMetadata.java (PROPERTIES,
+//   versionTypeValidator), IngestDocument.java (getUnmodifiableCtxMap,
+//   ensureNoSelfReferences), ConditionalProcessor.java (evaluate)
+// modules/ingest-common/src/main/java/org/elasticsearch/ingest/common/
+//   Processors.java and its processors_whitelist.txt
 // under modules/reindex/src/main/java/org/elasticsearch/reindex/:
 //   AbstractAsyncBulkByPaginatedSearchAction.java (ScriptApplier.apply,
 //     requestFromOp; IndexRequestWrapper.getSource / setSource),
@@ -25,7 +32,9 @@
 //   (ensureNoSelfReferences)
 // and under modules/lang-painless/src/main/resources/org/elasticsearch/painless/:
 //   org.elasticsearch.script.update_by_query.txt,
-//   org.elasticsearch.script.reindex.txt, org.elasticsearch.script.update.txt
+//   org.elasticsearch.script.reindex.txt, org.elasticsearch.script.update.txt,
+//   org.elasticsearch.script.ingest.txt,
+//   org.elasticsearch.script.processor_conditional.txt
 //   (the Metadata methods each serves)
 //
 // The script of an update by query or a reindex: run on each hit before
@@ -45,6 +54,14 @@
 //
 // The field API (`field(path)`) is painless::write_field's WriteField over
 // the source the script holds (ctx._source, which it may replace).
+//
+// An ingest script's ctx is an IngestCtxMap: the source's own keys at its
+// root beside the ingest metadata (directSourceAccess). A processor's
+// condition reads the same map unmodifiable: a put, remove or clear on ctx
+// fails as UnmodifiableIngestData fails it; the maps and lists inside are
+// copies the condition may change without effect (Elasticsearch wraps them
+// unmodifiable too: DIVERGENCES D-0109), and its field(path) is a
+// WriteField rather than the read-only SourceMapField.
 //
 // Not modelled: metadata() returns a def, so a method it lacks fails when it is
 // called rather than when the script compiles; the cancellation check
@@ -71,6 +88,9 @@ pub(crate) enum Flavor {
     Update,
     /// UpdateScript over an UpsertCtxMap (a scripted upsert)
     Upsert,
+    /// IngestScript over an IngestCtxMap (the script processor), or an
+    /// IngestConditionalScript over its unmodifiable view (a condition)
+    Ingest,
 }
 
 impl Flavor {
@@ -79,6 +99,7 @@ impl Flavor {
             Flavor::UpdateByQuery => "_update_by_query",
             Flavor::Reindex => "_reindex",
             Flavor::Update | Flavor::Upsert => "_update",
+            Flavor::Ingest => "_ingest",
         }
     }
 
@@ -88,6 +109,7 @@ impl Flavor {
             Flavor::Reindex => "org.elasticsearch.script.ReindexMetadata",
             Flavor::Update => "org.elasticsearch.script.UpdateMetadata",
             Flavor::Upsert => "org.elasticsearch.script.UpsertMetadata",
+            Flavor::Ingest => "org.elasticsearch.ingest.IngestDocMetadata",
         }
     }
 
@@ -96,6 +118,7 @@ impl Flavor {
             Flavor::UpdateByQuery | Flavor::Reindex => "org.elasticsearch.script.CtxMap",
             Flavor::Update => "org.elasticsearch.script.UpdateCtxMap",
             Flavor::Upsert => "org.elasticsearch.script.UpsertCtxMap",
+            Flavor::Ingest => "org.elasticsearch.ingest.IngestCtxMap",
         }
     }
 }
@@ -108,6 +131,10 @@ const OP: &str = "op";
 const NOW: &str = "_now";
 const TYPE: &str = "_type";
 const SOURCE: &str = "_source";
+const VERSION_TYPE: &str = "_version_type";
+const IF_SEQ_NO: &str = "_if_seq_no";
+const IF_PRIMARY_TERM: &str = "_if_primary_term";
+const DYNAMIC_TEMPLATES: &str = "_dynamic_templates";
 /// the ops a write script may set, sorted (stringSetValidator's message)
 const OPS: [&str; 3] = ["delete", "index", "noop"];
 
@@ -118,6 +145,7 @@ enum Kind {
     Object,
     String,
     Long,
+    Map,
 }
 
 /// Metadata.FieldProperty
@@ -128,10 +156,12 @@ struct Property {
     writable: bool,
     /// the stringSetValidator of the op
     ops: bool,
+    /// IngestDocMetadata.versionTypeValidator
+    version_type: bool,
 }
 
 const fn prop(kind: Kind, nullable: bool, writable: bool) -> Property {
-    Property { kind, nullable, writable, ops: false }
+    Property { kind, nullable, writable, ops: false, version_type: false }
 }
 
 /// UpdateByQueryMetadata.PROPERTIES, ReindexMetadata.PROPERTIES (the
@@ -140,10 +170,18 @@ const fn prop(kind: Kind, nullable: bool, writable: bool) -> Property {
 fn property(flavor: Flavor, key: &str) -> Option<Property> {
     use Kind::*;
     Some(match (flavor, key) {
+        // IngestDocMetadata.PROPERTIES
+        (Flavor::Ingest, INDEX | ID | ROUTING) => prop(String, true, true),
+        (Flavor::Ingest, VERSION_TYPE) => Property { version_type: true, ..prop(String, true, true) },
+        (Flavor::Ingest, VERSION) => prop(Long, false, true),
+        (Flavor::Ingest, TYPE) => prop(String, true, false),
+        (Flavor::Ingest, IF_SEQ_NO | IF_PRIMARY_TERM) => prop(Long, true, true),
+        (Flavor::Ingest, DYNAMIC_TEMPLATES) => prop(Map, true, true),
+        (Flavor::Ingest, _) => return None,
         // the update contexts validate op in setOp only (UpdateMetadata's
         // leniency)
         (Flavor::Update | Flavor::Upsert, OP) => prop(String, true, true),
-        (_, OP) => Property { kind: String, nullable: false, writable: true, ops: true },
+        (_, OP) => Property { ops: true, ..prop(String, false, true) },
         (_, NOW) => prop(Long, false, false),
         (Flavor::Update, INDEX | ID | ROUTING | TYPE) => prop(String, true, false),
         (Flavor::Update, VERSION) => prop(Long, false, false),
@@ -178,7 +216,11 @@ fn illegal(message: impl Into<String>) -> Cause {
 const FRAME_PREFIX: &str = "org.elasticsearch.server@9.6.0/org.elasticsearch.script.";
 
 fn with_frames(mut c: Cause, frames: &[&str]) -> Cause {
-    c.frames.extend(frames.iter().map(|f| format!("{FRAME_PREFIX}{f}")));
+    c.frames.extend(frames.iter().map(|f| match f.strip_prefix("ingest.") {
+        // a class of org.elasticsearch.ingest
+        Some(_) => format!("org.elasticsearch.server@9.6.0/org.elasticsearch.{f}"),
+        None => format!("{FRAME_PREFIX}{f}"),
+    }));
     c
 }
 
@@ -236,6 +278,7 @@ fn check_type(p: Property, key: &str, value: &PValue) -> Result<(), Cause> {
         Kind::Object => return Ok(()),
         Kind::String => (matches!(value, PValue::Str(_)), "java.lang.String"),
         Kind::Long => (is_number(value), "java.lang.Number"),
+        Kind::Map => (matches!(value, PValue::Map(_)), "java.util.Map"),
     };
     if !assignable {
         let c = illegal(format!(
@@ -258,6 +301,21 @@ fn check_type(p: Property, key: &str, value: &PValue) -> Result<(), Cause> {
                 return Err(with_frames(
                     c,
                     &["Metadata$FieldProperty.lambda$static$0(Metadata.java:352)", "Metadata$FieldProperty.checkType(Metadata.java:407)"],
+                ));
+            }
+        }
+        Kind::String if p.version_type => {
+            let PValue::Str(s) = value else { return Ok(()) };
+            if VersionType::from_string(s).is_err() || &**s == "external_gt" {
+                let c = illegal(format!(
+                    "{key} must be a null or one of [internal, external, external_gte] but was [{s}] with type [java.lang.String]"
+                ));
+                return Err(with_frames(
+                    c,
+                    &[
+                        "ingest.IngestDocMetadata.versionTypeValidator(IngestDocMetadata.java:99)",
+                        "Metadata$FieldProperty.checkType(Metadata.java:407)",
+                    ],
                 ));
             }
         }
@@ -421,24 +479,53 @@ const UNSERVED_MAP_METHODS: [&str; 22] = [
 ];
 
 /// CtxMap over one hit (directSourceAccess false: the source only under
-/// `_source`), with the script's imported methods.
+/// `_source`; true for an ingest document: its keys at the root), with the
+/// script's imported methods.
 struct CtxMap {
     metadata: RefCell<Metadata>,
     /// the source, shared with the script's fields (WriteField's
     /// rootSupplier: ctxMap::getSource)
     source: Rc<RefCell<PValue>>,
+    /// a processor's condition: ctx unmodifiable, field(path) its only
+    /// binding
+    conditional: bool,
+}
+
+/// UnmodifiableIngestData.unsupported
+fn unmodifiable() -> Cause {
+    Cause::new("unsupported_operation_exception", "Mutating ingest documents in conditionals is not supported")
 }
 
 impl CtxMap {
+    /// IngestCtxMap.directSourceAccess
+    fn direct(&self) -> bool {
+        self.metadata.borrow().flavor == Flavor::Ingest
+    }
+
+    /// The source map an ingest ctx reaches directly.
+    fn source_map(&self) -> Option<Rc<RefCell<painless::value::JMap>>> {
+        match &*self.source.borrow() {
+            PValue::Map(m) => Some(m.clone()),
+            _ => None,
+        }
+    }
+
     fn get(&self, key: &PValue) -> PValue {
         match key {
             PValue::Str(s) if self.metadata.borrow().is_available(s) => self.metadata.borrow().get(s),
+            _ if self.direct() => self.source_map().and_then(|m| {
+                let v = m.borrow().get(key).cloned();
+                v
+            }).unwrap_or(PValue::Null),
             PValue::Str(s) if &**s == SOURCE => self.source.borrow().clone(),
             _ => PValue::Null,
         }
     }
 
     fn put(&self, key: &PValue, value: PValue) -> Result<PValue, Cause> {
+        if self.conditional {
+            return Err(unmodifiable());
+        }
         // put(String, Object), reached through the erased bridge method
         let PValue::Str(s) = key else {
             let class = key.class_name();
@@ -450,6 +537,12 @@ impl CtxMap {
         if self.metadata.borrow().is_available(s) {
             let put = self.metadata.borrow_mut().put(s, value);
             return through(put, &["CtxMap.put(CtxMap.java:96)", "CtxMap.put(CtxMap.java:31)"]);
+        }
+        if self.direct() {
+            return Ok(match self.source_map() {
+                Some(m) => m.borrow_mut().put(key.clone(), value),
+                None => PValue::Null,
+            });
         }
         if &**s == SOURCE {
             return through(self.replace_source(value), &["CtxMap.put(CtxMap.java:101)", "CtxMap.put(CtxMap.java:31)"]);
@@ -471,11 +564,22 @@ impl CtxMap {
     }
 
     fn remove(&self, key: &PValue) -> Result<PValue, Cause> {
+        if self.conditional {
+            return Err(unmodifiable());
+        }
         if let PValue::Str(s) = key {
             if self.metadata.borrow().is_available(s) {
                 let removed = self.metadata.borrow_mut().remove(s);
                 return through(removed, &["CtxMap.remove(CtxMap.java:137)"]);
             }
+        }
+        if self.direct() {
+            let Some(m) = self.source_map() else { return Ok(PValue::Null) };
+            let at = m.borrow().position(key);
+            return Ok(match at {
+                Some(at) => m.borrow_mut().remove(at).1,
+                None => PValue::Null,
+            });
         }
         let c = Cause::new("unsupported_operation_exception", format!("Cannot remove key {} from ctx", key.to_java_string()));
         Err(with_frames(c, &["CtxMap.remove(CtxMap.java:143)"]))
@@ -484,6 +588,10 @@ impl CtxMap {
     fn contains_key(&self, key: &PValue) -> bool {
         match key {
             PValue::Str(s) if self.metadata.borrow().is_available(s) => self.metadata.borrow().contains_key(s),
+            PValue::Str(_) if self.direct() => self.source_map().is_some_and(|m| {
+                let found = m.borrow().position(key).is_some();
+                found
+            }),
             PValue::Str(s) => &**s == SOURCE,
             _ => false,
         }
@@ -495,19 +603,35 @@ impl CtxMap {
                 let metadata = self.metadata.borrow();
                 metadata.map.iter().find(|(k, _)| k == &**s).map(|(_, v)| v.clone()).unwrap_or_else(|| default.clone())
             }
+            PValue::Str(_) if self.direct() => {
+                self.source_map().and_then(|m| {
+                let v = m.borrow().get(key).cloned();
+                v
+            }).unwrap_or_else(|| default.clone())
+            }
             PValue::Str(s) if &**s == SOURCE => self.source.borrow().clone(),
             _ => default.clone(),
         }
     }
 
     fn contains_value(&self, value: &PValue) -> bool {
-        let in_metadata = self.metadata.borrow().map.iter().any(|(_, v)| if value.is_null() { v.is_null() } else { value.java_equals(v) });
+        let equal = |v: &PValue| if value.is_null() { v.is_null() } else { value.java_equals(v) };
+        let in_metadata = self.metadata.borrow().map.iter().any(|(_, v)| equal(v));
+        if self.direct() {
+            return in_metadata || self.source_map().is_some_and(|m| {
+                let found = m.borrow().iter().any(|(_, v)| equal(v));
+                found
+            });
+        }
         in_metadata || self.source.borrow().java_equals(value)
     }
 
     /// clear: each metadata key removed in the map's HashMap order (the
     /// first that may not be removed fails), then the source cleared
     fn clear(&self) -> Result<(), Cause> {
+        if self.conditional {
+            return Err(unmodifiable());
+        }
         let keys: Vec<String> = self.metadata.borrow().map.iter().map(|(k, _)| k.clone()).collect();
         let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
         for at in hash_map_order(&refs) {
@@ -528,10 +652,49 @@ impl CtxMap {
             ("containsKey", 1) => Ok(PValue::Bool(self.contains_key(&args[0]))),
             ("containsValue", 1) => Ok(PValue::Bool(self.contains_value(&args[0]))),
             ("getOrDefault", 2) => Ok(self.get_or_default(&args[0], &args[1])),
-            ("size", 0) => Ok(PValue::Int(1 + self.metadata.borrow().map.len() as i32)),
-            ("isEmpty", 0) => Ok(PValue::Bool(false)),
+            ("size", 0) => Ok(PValue::Int(self.source_size() + self.metadata.borrow().map.len() as i32)),
+            ("isEmpty", 0) => Ok(PValue::Bool(self.source_size() + self.metadata.borrow().map.len() as i32 == 0)),
             ("clear", 0) => self.clear().map(|_| PValue::Null),
             (other, _) if UNSERVED_MAP_METHODS.contains(&other) => Err(not_supported(format!("[{other}] on the ctx map of a write script"))),
+            _ => return None,
+        })
+    }
+
+    /// CtxMap.size's share of the source: its entries when reached
+    /// directly, else the one `_source` key
+    fn source_size(&self) -> i32 {
+        if self.direct() {
+            self.source_map().map_or(0, |m| {
+                let n = m.borrow().len() as i32;
+                n
+            })
+        } else {
+            1
+        }
+    }
+
+    /// The Metadata methods of the ingest context's whitelist
+    fn ingest_metadata_call(&self, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        let string = |key: &str| Ok(self.metadata.borrow().get_string(key).map(|s| PValue::str(&s)).unwrap_or(PValue::Null));
+        Some(match (name, args.len()) {
+            ("getIndex", 0) => string(INDEX),
+            ("getId", 0) => string(ID),
+            ("getRouting", 0) => string(ROUTING),
+            ("getVersionType", 0) => string(VERSION_TYPE),
+            ("setIndex", 1) => self.set(INDEX, args[0].clone(), "Metadata.setIndex(Metadata.java:120)"),
+            ("setId", 1) => self.set(ID, args[0].clone(), "Metadata.setId(Metadata.java:128)"),
+            ("setRouting", 1) => self.set(ROUTING, args[0].clone(), "Metadata.setRouting(Metadata.java:136)"),
+            ("setVersionType", 1) => self.set(VERSION_TYPE, args[0].clone(), "Metadata.setVersionType(Metadata.java:144)"),
+            ("getVersion", 0) => match self.metadata.borrow().get_number(VERSION) {
+                Ok(Some(v)) => Ok(PValue::Long(v)),
+                Ok(None) => Err(painless::value::npe("Number.longValue()", "the return value of \"org.elasticsearch.script.Metadata.getNumber(String)\"")),
+                Err(e) => Err(e),
+            },
+            ("setVersion", 1) => match painless::value::cast(args[0].clone(), &Ty::Prim(painless::Prim::Long), false) {
+                Ok(v) => self.set(VERSION, v, "Metadata.setVersion(Metadata.java:152)"),
+                Err(e) => Err(e),
+            },
+            ("getNow", 0) => Err(not_supported("metadata().getNow() (a ZonedDateTime) in an ingest script")),
             _ => return None,
         })
     }
@@ -589,6 +752,9 @@ impl CtxMap {
     /// The Metadata methods the context's whitelist serves
     fn metadata_call(&self, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
         let flavor = self.metadata.borrow().flavor;
+        if flavor == Flavor::Ingest {
+            return self.ingest_metadata_call(name, args);
+        }
         if matches!(flavor, Flavor::Update | Flavor::Upsert) {
             return self.update_metadata_call(flavor, name, args);
         }
@@ -625,6 +791,10 @@ impl CtxMap {
 
 impl painless::Bindings for CtxMap {
     fn call(&self, index: usize, args: &[PValue]) -> Result<PValue, Cause> {
+        if self.conditional {
+            // IngestConditionalScript.field(path), its only binding
+            return painless::write_field::source_map_field(&args[0], self.source.clone());
+        }
         match index {
             // WriteScript.metadata()
             0 => {
@@ -632,7 +802,9 @@ impl painless::Bindings for CtxMap {
                 Ok(PValue::Host(Rc::new(Handle { handle: METADATA_HANDLE, class })))
             }
             // WriteScript.field(path): WriteField
-            _ => painless::write_field::source_field(&args[0], self.source.clone()),
+            1 => painless::write_field::source_field(&args[0], self.source.clone()),
+            // the Processors whitelist of the ingest context
+            n => processors_call(n - 2, args),
         }
     }
 
@@ -650,6 +822,123 @@ impl painless::Bindings for CtxMap {
 /// The context the update, update_by_query and reindex scripts compile in
 pub(crate) fn painless_context() -> &'static painless::Context {
     context()
+}
+
+/// Processors' methods as processors_whitelist.txt declares them, in
+/// the order of the ingest context's bindings after metadata and field
+const PROCESSORS: [(&str, &[&str], &str); 11] = [
+    ("bytes", &["java.lang.String"], "long"),
+    ("lowercase", &["java.lang.String"], "java.lang.String"),
+    ("uppercase", &["java.lang.String"], "java.lang.String"),
+    ("json", &["java.lang.Object"], "java.lang.Object"),
+    ("jsonLenient", &["java.lang.Object"], "java.lang.Object"),
+    ("json", &["java.util.Map", "java.lang.String"], "void"),
+    ("jsonLenient", &["java.util.Map", "java.lang.String"], "void"),
+    ("urlDecode", &["java.lang.String"], "java.lang.String"),
+    (
+        "communityId",
+        &[
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.Object",
+            "java.lang.Object",
+            "java.lang.Object",
+            "java.lang.Object",
+            "java.lang.Object",
+            "java.lang.Object",
+            "int",
+        ],
+        "java.lang.String",
+    ),
+    (
+        "communityId",
+        &[
+            "java.lang.String",
+            "java.lang.String",
+            "java.lang.Object",
+            "java.lang.Object",
+            "java.lang.Object",
+            "java.lang.Object",
+            "java.lang.Object",
+            "java.lang.Object",
+        ],
+        "java.lang.String",
+    ),
+    ("uriParts", &["java.lang.String"], "java.util.Map"),
+];
+
+fn whitelist_ty(name: &str) -> Ty {
+    match name {
+        "void" => Ty::Void,
+        _ => match painless::Prim::from_name(name) {
+            Some(p) => Ty::Prim(p),
+            None => Ty::class(name),
+        },
+    }
+}
+
+/// IngestScript.CONTEXT with the ingest and processors whitelists
+fn ingest_context() -> &'static painless::Context {
+    static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| {
+        let mut bindings = vec![
+            ("metadata".into(), Sig { params: vec![], ret: Ty::class("org.elasticsearch.script.Metadata") }),
+            ("field".into(), Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class(painless::write_field::WRITE_FIELD) }),
+        ];
+        for (name, params, ret) in PROCESSORS {
+            bindings.push((format!("Processors.{name}"), Sig { params: params.iter().map(|p| whitelist_ty(p)).collect(), ret: whitelist_ty(ret) }));
+        }
+        painless::Context {
+            return_type: Some(Ty::Void),
+            globals: vec![("params".into(), Ty::class("java.util.Map")), ("ctx".into(), Ty::class("java.util.Map"))],
+            bindings,
+            classes: vec![("Processors".into(), "org.elasticsearch.ingest.common.Processors".into())],
+        }
+    })
+}
+
+/// IngestConditionalScript.CONTEXT: a boolean over params and ctx
+fn conditional_context() -> &'static painless::Context {
+    static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| painless::Context {
+        return_type: Some(Ty::Prim(painless::Prim::Boolean)),
+        globals: vec![("params".into(), Ty::class("java.util.Map")), ("ctx".into(), Ty::class("java.util.Map"))],
+        bindings: vec![("field".into(), Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class(painless::write_field::SOURCE_MAP_FIELD) })],
+        classes: Vec::new(),
+    })
+}
+
+/// A string argument of a Processors method: null fails as the processor's
+/// apply fails on it.
+fn string_arg(v: &PValue, method: &str) -> Result<String, Cause> {
+    match v {
+        PValue::Str(s) => Ok(s.to_string()),
+        PValue::Null => Err(painless::value::npe(method, "value")),
+        other => Ok(other.to_java_string()),
+    }
+}
+
+fn exception_cause(e: EsException) -> Cause {
+    Cause::new(&e.error_type, e.reason)
+}
+
+/// Processors' static methods, by their place in PROCESSORS
+fn processors_call(index: usize, args: &[PValue]) -> Result<PValue, Cause> {
+    match index {
+        0 => {
+            let s = string_arg(&args[0], "String.toLowerCase(java.util.Locale)")?;
+            crate::ingest_mutate::parse_bytes(&s).map(PValue::Long).map_err(exception_cause)
+        }
+        1 => string_arg(&args[0], "String.toLowerCase(java.util.Locale)").map(|s| PValue::str(&s.to_lowercase())),
+        2 => string_arg(&args[0], "String.toUpperCase(java.util.Locale)").map(|s| PValue::str(&s.to_uppercase())),
+        7 => {
+            let s = string_arg(&args[0], "String.length()")?;
+            crate::ingest_mutate::url_decode(&s).map(|d| PValue::str(&d)).map_err(exception_cause)
+        }
+        3..=6 => Err(not_supported("Processors.json and Processors.jsonLenient")),
+        8 | 9 => Err(not_supported("Processors.communityId")),
+        _ => Err(not_supported("Processors.uriParts")),
+    }
 }
 
 fn context() -> &'static painless::Context {
@@ -679,6 +968,14 @@ pub(crate) struct Applier {
     flavor: Flavor,
     script: painless::Script,
     params: PValue,
+    /// an ingest processor's condition (IngestConditionalScript)
+    conditional: bool,
+}
+
+impl std::fmt::Debug for Applier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Applier({:?}, conditional: {})", self.flavor, self.conditional)
+    }
 }
 
 impl Applier {
@@ -693,7 +990,70 @@ impl Applier {
         }
         let compiled = painless::compile(compilable.source, context()).map_err(crate::script_score::script_exception)?;
         let params = crate::script_score::to_painless(&serde_json::Value::Object(script.params.clone()));
-        Ok(Applier { flavor, script: compiled, params })
+        Ok(Applier { flavor, script: compiled, params, conditional: false })
+    }
+
+    /// scriptService.compile(script, IngestScript.CONTEXT), or
+    /// IngestConditionalScript.CONTEXT for a processor's condition
+    pub(crate) fn compile_ingest(script: &crate::script::Script, conditional: bool) -> Result<Applier, EsException> {
+        let compilable = script.compilable()?;
+        let lang = compilable.lang;
+        if lang != "painless" {
+            let what = if conditional { "the conditions of ingest processors" } else { "the script ingest processor" };
+            return Err(EsException::not_supported(format!("scripts in the [{lang}] language in {what} are not supported yet")));
+        }
+        let ctx = if conditional { conditional_context() } else { ingest_context() };
+        let compiled = painless::compile(compilable.source, ctx).map_err(crate::script_score::script_exception)?;
+        let params = crate::script_score::to_painless(&serde_json::Value::Object(script.params.clone()));
+        Ok(Applier { flavor: Flavor::Ingest, script: compiled, params, conditional })
+    }
+
+    /// The ingest document's ctx: its source (read as a HashMap) and its
+    /// metadata.
+    fn ingest_ctx(doc: &crate::ingest_doc::IngestDoc) -> Result<(Vec<(String, PValue)>, PValue), EsException> {
+        let mut map = Vec::new();
+        for (k, v) in doc.meta_entries() {
+            map.push((k.clone(), from_json(&v.val, false)?));
+        }
+        Ok((map, from_json(&doc.source.val, false)?))
+    }
+
+    /// ScriptProcessor.execute: the script run over the document's ctx
+    /// map; the source and metadata it leaves become the document's. A
+    /// source that refers to itself fails the pipeline once it ends
+    /// (IngestDocument.ensureNoSelfReferences): the document keeps its
+    /// source as it was and carries the failure.
+    pub(crate) fn ingest(&self, doc: &mut crate::ingest_doc::IngestDoc) -> Result<(), EsException> {
+        let (map, source) = Self::ingest_ctx(doc)?;
+        let (metadata, source) = self.run(map, source).map_err(Ran::into_exception)?;
+        let mut meta = Vec::with_capacity(metadata.map.len());
+        for (k, v) in &metadata.map {
+            meta.push((k.clone(), to_node(v)?));
+        }
+        match ensure_no_self_references(&source, &metadata, "source document") {
+            Err(e) => {
+                doc.set_ctx(None, meta);
+                doc.self_reference = Some(e);
+            }
+            Ok(()) => doc.set_ctx(Some(to_node(&source)?), meta),
+        }
+        Ok(())
+    }
+
+    /// ConditionalProcessor.evaluate: the condition over the document's
+    /// unmodifiable ctx map.
+    pub(crate) fn condition(&self, doc: &crate::ingest_doc::IngestDoc) -> Result<bool, EsException> {
+        let (map, source) = Self::ingest_ctx(doc)?;
+        let ctx = CtxMap { metadata: RefCell::new(Metadata { flavor: Flavor::Ingest, map }), source: Rc::new(RefCell::new(source)), conditional: true };
+        let ctx_value = PValue::Host(Rc::new(Handle { handle: CTX_HANDLE, class: "org.elasticsearch.ingest.IngestDocument$UnmodifiableIngestData" }));
+        let result = self.script.execute(&[self.params.clone(), ctx_value], &ctx).map_err(crate::script_score::script_exception)?;
+        match result {
+            PValue::Bool(b) => Ok(b),
+            other => Err(EsException::not_supported(format!(
+                "a processor condition returning a [{}] is not supported",
+                other.class_name()
+            ))),
+        }
     }
 
     /// The script run over a ctx map of the source and this metadata
@@ -722,7 +1082,11 @@ impl Applier {
                 return Err(Ran::Before(EsException::illegal_argument(format!("unexpected metadata [{}] in source", listed.join(", ")))));
             }
         }
-        let ctx = CtxMap { metadata: RefCell::new(Metadata { flavor: self.flavor, map }), source: Rc::new(RefCell::new(source)) };
+        let ctx = CtxMap {
+            metadata: RefCell::new(Metadata { flavor: self.flavor, map }),
+            source: Rc::new(RefCell::new(source)),
+            conditional: self.conditional,
+        };
         let ctx_value = PValue::Host(Rc::new(Handle { handle: CTX_HANDLE, class: self.flavor.ctx_class() }));
         self.script
             .execute(&[self.params.clone(), ctx_value], &ctx)
@@ -748,7 +1112,7 @@ impl Applier {
         ];
         let (metadata, source) = self.run(map, source).map_err(Ran::into_exception)?;
         // request.setSource(ctxMap.getSource())
-        ensure_no_self_references(&source, &metadata)?;
+        ensure_no_self_references(&source, &metadata, "")?;
         let mut out = String::new();
         write_value(&source, &mut out).map_err(EsException::illegal_argument)?;
         item.source = out.into_bytes();
@@ -792,7 +1156,7 @@ impl Applier {
         ];
         let (metadata, source) = self.run(map, source)?;
         // indexRequest.source(updatedSourceAsMap): after executeScript
-        ensure_no_self_references(&source, &metadata).map_err(Ran::Write)?;
+        ensure_no_self_references(&source, &metadata, "").map_err(Ran::Write)?;
         let mut out = String::new();
         write_value(&source, &mut out).map_err(|e| Ran::Write(EsException::illegal_argument(e)))?;
         // UpdateOpType.lenientFromString(UpdateMetadata.getOp())
@@ -818,7 +1182,7 @@ impl Applier {
             (NOW.to_string(), PValue::Long(now_millis())),
         ];
         let (metadata, source) = self.run(map, source)?;
-        ensure_no_self_references(&source, &metadata).map_err(Ran::Write)?;
+        ensure_no_self_references(&source, &metadata, "").map_err(Ran::Write)?;
         let mut out = String::new();
         write_value(&source, &mut out).map_err(|e| Ran::Write(EsException::illegal_argument(e)))?;
         Ok((update_op(self.flavor, &metadata) == "create", out.into_bytes()))
@@ -964,8 +1328,8 @@ fn from_json(v: &JVal, ordered: bool) -> Result<PValue, EsException> {
 /// on the path from the root compared by identity. The ctx map stands
 /// for its values, the metadata and the source (so a source holding ctx
 /// always refers to itself).
-fn ensure_no_self_references(source: &PValue, metadata: &Metadata) -> Result<(), EsException> {
-    fn walk(v: &PValue, source: &PValue, metadata: &Metadata, ancestors: &mut Vec<usize>) -> Result<(), EsException> {
+fn ensure_no_self_references(source: &PValue, metadata: &Metadata, hint: &str) -> Result<(), EsException> {
+    fn walk(v: &PValue, source: &PValue, metadata: &Metadata, ancestors: &mut Vec<usize>, hint: &str) -> Result<(), EsException> {
         let (identity, values): (usize, Vec<PValue>) = match v {
             PValue::Map(m) => (Rc::as_ptr(m) as *const u8 as usize, m.borrow().iter().map(|(_, v)| v.clone()).collect()),
             PValue::List(items) | PValue::PrimArray(_, items) | PValue::RefArray(_, items) => {
@@ -978,16 +1342,28 @@ fn ensure_no_self_references(source: &PValue, metadata: &Metadata) -> Result<(),
             _ => return Ok(()),
         };
         if ancestors.contains(&identity) {
-            return Err(EsException::illegal_argument("Iterable object is self-referencing itself"));
+            return Err(EsException::illegal_argument(if hint.is_empty() {
+                "Iterable object is self-referencing itself".to_string()
+            } else {
+                format!("Iterable object is self-referencing itself ({hint})")
+            }));
         }
         ancestors.push(identity);
         for value in &values {
-            walk(value, source, metadata, ancestors)?;
+            walk(value, source, metadata, ancestors, hint)?;
         }
         ancestors.pop();
         Ok(())
     }
-    walk(source, source, metadata, &mut Vec::new())
+    walk(source, source, metadata, &mut Vec::new(), hint)
+}
+
+/// A value the script left, as the ingest document holds it (written as
+/// XContent and read back).
+fn to_node(v: &PValue) -> Result<es_data::json::Node, EsException> {
+    let mut out = String::new();
+    write_value(v, &mut out).map_err(EsException::illegal_argument)?;
+    es_data::json::parse(out.as_bytes()).map_err(|e| EsException::internal(format!("an unreadable ingest value: {e:?}")))
 }
 
 /// XContentBuilder.map of the source as IndexRequest.source(Map) writes

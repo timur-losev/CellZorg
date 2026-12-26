@@ -515,6 +515,9 @@ impl<'p> Interp<'p> {
             E::Static { at, class, name, args } => {
                 self.at = Some(*at);
                 let mut args = self.eval_all(args, locals)?;
+                if class == crate::collections::COLLECTIONS {
+                    return self.collections_call(name, args);
+                }
                 // an Iterable argument is read through its iterator
                 if (class.as_str(), name.as_str(), args.len()) == ("java.lang.String", "join", 2) && !args[1].is_null() {
                     args[1] = Value::list(self.iterate(&args[1])?);

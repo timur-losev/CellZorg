@@ -254,6 +254,9 @@ impl Interp<'_> {
     pub(crate) fn call_functional(&mut self, recv: &Value, name: &str, args: Vec<Value>) -> R<Value> {
         self.link_def_lambdas(recv, name, &args)?;
         if let Value::Obj(crate::time::Obj::WriteField(f)) = recv {
+            if !f.has_method(name, args.len()) {
+                return Err(crate::write_field::not_found(f, name, args.len()));
+            }
             return self.write_field_functional(f, name, args);
         }
         if let Some(v) = self.stream_virtual(recv, name, &args)? {

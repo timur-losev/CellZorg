@@ -486,7 +486,7 @@ pub fn class_name(o: &Obj) -> &'static str {
         Obj::GeoBox(_) => crate::geo::GEO_BOUNDING_BOX,
         Obj::BytesRef(_) => crate::nio::BYTES_REF,
         Obj::ByteBuffer(_) => crate::nio::HEAP_BYTE_BUFFER,
-        Obj::WriteField(_) => crate::write_field::WRITE_FIELD,
+        Obj::WriteField(f) => f.class_name(),
         Obj::NestedDocument(_) => crate::write_field::NESTED_DOCUMENT,
         Obj::NestedDocs(_) => crate::write_field::DOCS,
         Obj::Iter(i) => i.class_name(),
@@ -508,7 +508,7 @@ pub fn to_java_string(o: &Obj) -> String {
         Obj::BytesRef(r) => crate::nio::bytes_ref_string(r),
         Obj::ByteBuffer(b) => crate::nio::buffer_string(b),
         // Object.toString: the class and an identity hash
-        Obj::WriteField(f) => format!("{}@{:x}", crate::write_field::WRITE_FIELD, Rc::as_ptr(f) as usize as u32),
+        Obj::WriteField(f) => format!("{}@{:x}", f.class_name(), Rc::as_ptr(f) as usize as u32),
         Obj::NestedDocument(d) => format!("{}@{:x}", crate::write_field::NESTED_DOCUMENT, Rc::as_ptr(d) as usize as u32),
         Obj::NestedDocs(d) => format!("{}@{:x}", crate::write_field::DOCS, Rc::as_ptr(d) as usize as u32),
         Obj::Iter(i) => format!("{}@{:x}", i.class_name(), Rc::as_ptr(i) as usize as u32),

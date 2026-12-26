@@ -157,10 +157,12 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
                 .or_else(|| crate::geo::resolve_class(other))
                 .or_else(|| crate::nio::resolve_class(other))
                 .or_else(|| crate::write_field::resolve_class(other))
+                .or_else(|| crate::script_metadata::resolve_class(other))
                 .or_else(|| crate::iterator::resolve_class(other))
                 .or_else(|| crate::stream::resolve_class(other))
                 .or_else(|| crate::exceptions::resolve_class(other))
                 .or_else(|| crate::regex::resolve_class(other))
+                .or_else(|| crate::collections::resolve_class(other))
         }
     })
 }
@@ -206,6 +208,7 @@ pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
                 .or_else(|| crate::nio::static_method(class, name, arity))
                 .or_else(|| crate::stream::static_method(class, name, arity))
                 .or_else(|| crate::regex::static_method(class, name, arity))
+                .or_else(|| crate::collections::static_method(class, name, arity))
         }
     })
 }
@@ -290,7 +293,7 @@ pub const INTERVAL: &str = "org.elasticsearch.index.query.IntervalFilterScript.I
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class) || class.ends_with("[]")
+    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::SOURCE_MAP_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class) || class.ends_with("[]")
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -436,6 +439,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
                 .or_else(|| crate::geo::declared(class, name, arity))
                 .or_else(|| crate::nio::declared(class, name, arity))
                 .or_else(|| crate::write_field::declared(class, name, arity))
+                .or_else(|| crate::script_metadata::declared(class, name, arity))
                 .or_else(|| crate::iterator::declared(class, name, arity))
                 .or_else(|| crate::stream::declared(class, name, arity))
                 .or_else(|| crate::exceptions::declared(class, name, arity))

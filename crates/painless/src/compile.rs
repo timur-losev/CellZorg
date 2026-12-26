@@ -1536,6 +1536,12 @@ impl Cx<'_> {
                         let ty = types::supertypes(c).iter().find_map(|s| crate::nio::field_type(s, name)).expect("a field");
                         (Target::DotDef(Box::new(recv), name.clone()), ty)
                     }
+                    // a setter shortcut (setX, with its getter for a
+                    // compound assignment), stored as the setter's type
+                    Ty::Class(c) if lookup::instance_method(c, &format!("set{}", capitalize(name)), 1).is_some() => {
+                        let sig = lookup::instance_method(c, &format!("set{}", capitalize(name)), 1).expect("a setter");
+                        (Target::DotDef(Box::new(recv), name.clone()), sig.params[0].clone())
+                    }
                     _ => return Err(CompileError::unsupported(*dat, &format!("a field store on [{}]", rt.canonical()))),
                 }
             }
