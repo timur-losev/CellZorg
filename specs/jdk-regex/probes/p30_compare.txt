@@ -1,0 +1,63 @@
+Character.isMirrored(int) == regex table java_mirrored: True
+Character.isWhitespace(int) == regex table java_whitespace: True
+Character.isIdentifierIgnorable(int) == regex table java_identifier_ignorable: True
+Character.isJavaIdentifierStart(int) == regex table java_java_identifier_start: True
+Character.isJavaIdentifierPart(int) == regex table java_java_identifier_part: True
+Character.isUnicodeIdentifierStart(int) == regex table java_unicode_identifier_start: True
+Character.isUnicodeIdentifierPart(int) == regex table java_unicode_identifier_part: True
+Character.isLowerCase(int) == regex table java_lower_case: True
+Character.isUpperCase(int) == regex table java_upper_case: True
+Character.isTitleCase(int) == regex table java_title_case: True
+Character.isLetter(int) == regex table java_letter: True
+Character.isDigit(int) == regex table java_digit: True
+Character.isLetterOrDigit(int) == regex table java_letter_or_digit: True
+Character.isAlphabetic(int) == regex table java_alphabetic: True
+Character.isIdeographic(int) == regex table java_ideographic: True
+Character.isDefined(int) == regex table java_defined: True
+Character.isSpaceChar(int) == regex table java_space_char: True
+Character.isISOControl(int) == regex table java_iso_control: True
+javaLowerCase == IsLowercase: True
+javaUpperCase == IsUppercase: True
+Lower/U == IsLowercase: True
+Upper/U == IsUppercase: True
+javaAlphabetic == IsAlphabetic: True
+Alpha/U == IsAlphabetic: True
+javaIdeographic == IsIdeographic: True
+javaLetter == IsLetter: True
+IsLetter == gc L: True
+javaDigit == IsDigit: True
+IsDigit == gc Nd: True
+\d/U == gc Nd: True
+Digit/U == gc Nd: True
+javaTitleCase == IsTitlecase: True
+IsTitlecase == gc Lt: True
+javaDefined == IsAssigned: True
+IsAssigned == not Cn: True
+IsControl == gc Cc: True
+javaISOControl == gc Cc: True
+Cntrl/U == gc Cc: True
+IsPunctuation == gc P: True
+Punct/U == gc P: True
+javaSpaceChar == gc Z: True
+\s/U == IsWhite_Space: True
+Space/U == IsWhite_Space: True
+javaWhitespace == IsWhite_Space: False  (left-only 4: 1C 1D 1E 1F; right-only 4: 85 A0 2007 202F)
+javaWhitespace == (Z minus 00A0 2007 202F) + 9-D 1C-1F: True
+javaLetterOrDigit == L + Nd: True
+Alnum/U == Alpha/U + Digit/U: True
+\w/U == Alphabetic + Mn + Me + Mc + Nd + Pc + Join_Control: True
+Blank/U == Zs + 0009: True
+XDigit/U == Nd + Hex_Digit: True
+Graph/U == not(White_Space + Cc + Cs + Cn): True
+Print/U == (Graph/U + Blank/U) - Cntrl/U: True
+ASCII/U == 0-7F: True
+IsLowercase ⊇ gc Ll: True
+IsUppercase ⊇ gc Lu: True
+IsAlphabetic ⊇ L + Nl: True
+javaJavaIdentifierStart ⊆ javaJavaIdentifierPart: True
+javaUnicodeIdentifierStart ⊆ javaUnicodeIdentifierPart: True
+javaIdentifierIgnorable ⊆ javaJavaIdentifierPart: True
+javaIdentifierIgnorable == 0-8 E-1B 7F-9F + Cf: True
+javaJavaIdentifierStart == L + Nl + Sc + Pc (+ other?): True
+IsEmoji_Presentation ⊆ IsEmoji: True
+IsEmoji_Modifier ⊆ IsEmoji_Component: True

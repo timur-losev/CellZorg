@@ -1,0 +1,22 @@
+# Members of \p{IsIdeographic}, ranges lo<TAB>hi; regex /\p{IsIdeographic}+/ find-all over all non-surrogate code points per 0x10000 chunk, lone surrogates tested one by one; measured black-box on ES 9.6.0 node via Painless; JDK 27.0.1.1 (OpenJDK 64-Bit Server VM 27.0.1.1+4-22)
+3006	3007
+3021	3029
+3038	303A
+3400	4DBF
+4E00	9FFF
+F900	FA6D
+FA70	FAD9
+16FE4	16FE4
+16FF2	16FF6
+17000	18CD5
+18CFF	18D1E
+18D80	18DF2
+1B170	1B2FB
+20000	2A6DF
+2A700	2B81D
+2B820	2CEAD
+2CEB0	2EBE0
+2EBF0	2EE5D
+2F800	2FA1D
+30000	3134A
+31350	33479

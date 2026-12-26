@@ -1,0 +1,11 @@
+# Members of \s with flag U, ranges lo<TAB>hi; regex /\s+/U find-all over all non-surrogate code points per 0x10000 chunk, lone surrogates tested one by one; measured black-box on ES 9.6.0 node via Painless; JDK 27.0.1.1 (OpenJDK 64-Bit Server VM 27.0.1.1+4-22)
+9	D
+20	20
+85	85
+A0	A0
+1680	1680
+2000	200A
+2028	2029
+202F	202F
+205F	205F
+3000	3000

@@ -1,0 +1,416 @@
+### p30_gc_case.py  (exit 0, 0.3 s)
+gc runs 4144 upper 1505 lower 1488 diffs 103
+
+### p30_sets.py  (exit 0, 3.1 s)
+is_alphabetic                    rows=  761 cps= 147421
+is_lowercase                     rows=  677 cps=   2595
+is_uppercase                     rows=  660 cps=   2006
+is_ideographic                   rows=   21 cps= 110943
+is_white_space                   rows=   10 cps=     25
+is_hex_digit                     rows=   76 cps=    794
+is_join_control                  rows=    1 cps=      2
+is_noncharacter_code_point       rows=   18 cps=     66
+is_emoji                         rows=  151 cps=   1438
+is_emoji_presentation            rows=   81 cps=   1219
+is_emoji_modifier                rows=    1 cps=      5
+is_emoji_modifier_base           rows=   40 cps=    134
+is_emoji_component               rows=   10 cps=    146
+is_extended_pictographic         rows=  156 cps=   2848
+is_letter                        rows=  684 cps= 145672
+is_titlecase                     rows=   10 cps=     31
+is_punctuation                   rows=  199 cps=    856
+is_control                       rows=    2 cps=     65
+is_digit                         rows=   72 cps=    770
+is_assigned                      rows=  735 cps= 299382
+java_mirrored                    rows=  114 cps=    554
+java_whitespace                  rows=    8 cps=     25
+java_identifier_ignorable        rows=   24 cps=    226
+java_java_identifier_start       rows=  708 cps= 145985
+java_java_identifier_part        rows=  828 cps= 149511
+java_unicode_identifier_start    rows=  685 cps= 145917
+java_unicode_identifier_part     rows=  812 cps= 149465
+java_lower_case                  rows=  677 cps=   2595
+java_upper_case                  rows=  660 cps=   2006
+java_title_case                  rows=   10 cps=     31
+java_letter                      rows=  684 cps= 145672
+java_digit                       rows=   72 cps=    770
+java_letter_or_digit             rows=  736 cps= 146442
+java_alphabetic                  rows=  761 cps= 147421
+java_ideographic                 rows=   21 cps= 110943
+java_defined                     rows=  735 cps= 299382
+java_space_char                  rows=    8 cps=     19
+java_iso_control                 rows=    2 cps=     65
+u_w                              rows=  802 cps= 149366
+u_d                              rows=   72 cps=    770
+u_s                              rows=   10 cps=     25
+u_posix_lower                    rows=  677 cps=   2595
+u_posix_upper                    rows=  660 cps=   2006
+u_posix_ascii                    rows=    1 cps=    128
+u_posix_alpha                    rows=  761 cps= 147421
+u_posix_digit                    rows=   72 cps=    770
+u_posix_alnum                    rows=  807 cps= 148191
+u_posix_punct                    rows=  199 cps=    856
+u_posix_graph                    rows=  741 cps= 297250
+u_posix_print                    rows=  737 cps= 297267
+u_posix_blank                    rows=    8 cps=     18
+u_posix_cntrl                    rows=    2 cps=     65
+u_posix_xdigit                   rows=   76 cps=    794
+u_posix_space                    rows=   10 cps=     25
+
+### p30_gc_names.py  (exit 0, 0.4 s)
+getType  0 == \p{Cn} (814730 cps)
+getType  1 == \p{Lu} (1886 cps)
+getType  2 == \p{Ll} (2283 cps)
+getType  3 == \p{Lt} (31 cps)
+getType  4 == \p{Lm} (410 cps)
+getType  5 == \p{Lo} (141062 cps)
+getType  6 == \p{Mn} (2059 cps)
+getType  7 == \p{Me} (13 cps)
+getType  8 == \p{Mc} (471 cps)
+getType  9 == \p{Nd} (770 cps)
+getType 10 == \p{Nl} (239 cps)
+getType 11 == \p{No} (915 cps)
+getType 12 == \p{Zs} (17 cps)
+getType 13 == \p{Zl} (1 cps)
+getType 14 == \p{Zp} (1 cps)
+getType 15 == \p{Cc} (65 cps)
+getType 16 == \p{Cf} (170 cps)
+getType 18 == \p{Co} (137468 cps)
+getType 19 == \p{Cs} (2048 cps)
+getType 20 == \p{Pd} (27 cps)
+getType 21 == \p{Ps} (79 cps)
+getType 22 == \p{Pe} (77 cps)
+getType 23 == \p{Pc} (10 cps)
+getType 24 == \p{Po} (641 cps)
+getType 25 == \p{Sm} (960 cps)
+getType 26 == \p{Sc} (64 cps)
+getType 27 == \p{Sk} (125 cps)
+getType 28 == \p{So} (7468 cps)
+getType 29 == \p{Pi} (12 cps)
+getType 30 == \p{Pf} (10 cps)
+\p{L} == union of L*: True
+\p{M} == union of M*: True
+\p{N} == union of N*: True
+\p{P} == union of P*: True
+\p{S} == union of S*: True
+\p{Z} == union of Z*: True
+\p{C} == union of C*: True
+\p{LC} == Lu|Ll|Lt: True
+\p{LD} == L|Nd: True
+general_category.tsv rows 4144
+
+### p30_scripts.py  (exit 0, 8.8 s)
+scripts.tsv rows 1717
+UnicodeScript.values(): 175 constants
+constants never returned by of(): []
+regex \p{Is<CONSTANT>} vs UnicodeScript.of: 0 mismatches over 175 scripts
+forName candidates 1354, accepted 1027, rejected 327
+case variants agree with forName: True (bad [])
+script_names.tsv rows 342
+regex \p{IsLatin}: OK   forName: LATIN
+regex \p{IsLATIN}: OK   forName: LATIN
+regex \p{Islatn}: OK   forName: LATIN
+regex \p{IsOld_Italic}: OK   forName: OLD_ITALIC
+regex \p{IsOldItalic}: pattern_syntax_exception: Unknown character property name {IsOldItalic} near index 14\r\n\p{IsOldItalic}\r\n              ^   forName: -
+regex \p{IsOld Italic}: pattern_syntax_exception: Unknown character property name {IsOld Italic} near index 15\r\n\p{IsOld Italic}\r\n               ^   forName: -
+regex \p{IsOld-Italic}: pattern_syntax_exception: Unknown character property name {IsOld-Italic} near index 15\r\n\p{IsOld-Italic}\r\n               ^   forName: -
+regex \p{IsOLD_ITALIC}: OK   forName: OLD_ITALIC
+regex \p{IsItal}: OK   forName: OLD_ITALIC
+regex \p{IsQaac}: pattern_syntax_exception: Unknown character property name {IsQaac} near index 9\r\n\p{IsQaac}\r\n         ^   forName: -
+regex \p{IsCopt}: OK   forName: COPTIC
+regex \p{IsCoptic}: OK   forName: COPTIC
+regex \p{IsQaai}: pattern_syntax_exception: Unknown character property name {IsQaai} near index 9\r\n\p{IsQaai}\r\n         ^   forName: -
+regex \p{IsZinh}: OK   forName: INHERITED
+regex \p{IsZyyy}: OK   forName: COMMON
+regex \p{IsZzzz}: OK   forName: UNKNOWN
+regex \p{IsUnknown}: OK   forName: UNKNOWN
+regex \p{IsHrkt}: pattern_syntax_exception: Unknown character property name {IsHrkt} near index 9\r\n\p{IsHrkt}\r\n         ^   forName: -
+regex \p{IsKatakana_Or_Hiragana}: pattern_syntax_exception: Unknown character property name {IsKatakana_Or_Hiragana} near index 25\r\n\p{IsKatakana_Or_Hiragana}\r\n                         ^   forName: -
+regex \p{IsKatakanaOrHiragana}: pattern_syntax_exception: Unknown character property name {IsKatakanaOrHiragana} near index 23\r\n\p{IsKatakanaOrHiragana}\r\n                       ^   forName: -
+regex \p{IsNko}: OK   forName: NKO
+regex \p{IsNkoo}: OK   forName: NKO
+regex \p{IsPhags_Pa}: OK   forName: PHAGS_PA
+regex \p{IsPhagsPa}: pattern_syntax_exception: Unknown character property name {IsPhagsPa} near index 12\r\n\p{IsPhagsPa}\r\n            ^   forName: -
+regex \p{IsPhag}: OK   forName: PHAGS_PA
+regex \p{IsHira}: OK   forName: HIRAGANA
+regex \p{IsSgnw}: OK   forName: SIGNWRITING
+regex \p{IsSignWriting}: OK   forName: SIGNWRITING
+regex \p{IsSign_Writing}: pattern_syntax_exception: Unknown character property name {IsSign_Writing} near index 17\r\n\p{IsSign_Writing}\r\n                 ^   forName: -
+regex \p{IsHang}: OK   forName: HANGUL
+regex \p{IsHangul}: OK   forName: HANGUL
+regex \p{IsZmth}: pattern_syntax_exception: Unknown character property name {IsZmth} near index 9\r\n\p{IsZmth}\r\n         ^   forName: -
+regex \p{IsZsym}: pattern_syntax_exception: Unknown character property name {IsZsym} near index 9\r\n\p{IsZsym}\r\n         ^   forName: -
+regex \p{IsZxxx}: pattern_syntax_exception: Unknown character property name {IsZxxx} near index 9\r\n\p{IsZxxx}\r\n         ^   forName: -
+regex \p{IsLatf}: pattern_syntax_exception: Unknown character property name {IsLatf} near index 9\r\n\p{IsLatf}\r\n         ^   forName: -
+regex \p{IsJpan}: pattern_syntax_exception: Unknown character property name {IsJpan} near index 9\r\n\p{IsJpan}\r\n         ^   forName: -
+regex \p{IsHanb}: pattern_syntax_exception: Unknown character property name {IsHanb} near index 9\r\n\p{IsHanb}\r\n         ^   forName: -
+regex \p{IsKore}: pattern_syntax_exception: Unknown character property name {IsKore} near index 9\r\n\p{IsKore}\r\n         ^   forName: -
+regex \p{IsBrai}: OK   forName: BRAILLE
+regex \p{IsBraille}: OK   forName: BRAILLE
+regex \p{IsCommon}: OK   forName: COMMON
+regex \p{IsInherited}: OK   forName: INHERITED
+regex \p{IsGaray}: OK   forName: GARAY
+regex \p{IsGara}: OK   forName: GARAY
+regex \p{IsToto}: OK   forName: TOTO
+regex \p{IsBeria_Erfe}: OK   forName: BERIA_ERFE
+regex \p{IsBerf}: OK   forName: BERIA_ERFE
+regex \p{IsTai_Yo}: OK   forName: TAI_YO
+regex \p{IsTayo}: OK   forName: TAI_YO
+regex \p{IsSidetic}: OK   forName: SIDETIC
+regex \p{IsSidt}: OK   forName: SIDETIC
+
+
+### p30_blocks.py  (exit 0, 16.2 s)
+blocks.tsv rows 346, covered cps 303808
+distinct blocks returned by of(): 346
+blocks with more than one run: []
+regex \p{In<CONSTANT>} vs UnicodeBlock.of: 0 mismatches over 346 blocks
+forName candidates 3742, accepted 2190, rejected 1552
+accepted constants not returned by of(): ['SURROGATES_AREA']
+Blocks.txt names not accepted as written: []
+case variants agree with forName: True (bad [])
+block_names.tsv rows 804
+regex \p{InGreek}: OK   forName: GREEK
+regex \p{InGREEK}: OK   forName: GREEK
+regex \p{InGreek and Coptic}: OK   forName: GREEK
+regex \p{InGreekandCoptic}: OK   forName: GREEK
+regex \p{InGreek_and_Coptic}: pattern_syntax_exception: Unknown character property name {InGreek_and_Coptic} near index 21\r\n\p{InGreek_and_Coptic}\r\n                     ^   forName: -
+regex \p{InGREEK_AND_COPTIC}: pattern_syntax_exception: Unknown character property name {InGREEK_AND_COPTIC} near index 21\r\n\p{InGREEK_AND_COPTIC}\r\n                     ^   forName: -
+regex \p{InGreek-and-Coptic}: pattern_syntax_exception: Unknown character property name {InGreek-and-Coptic} near index 21\r\n\p{InGreek-and-Coptic}\r\n                     ^   forName: -
+regex \p{InBasic Latin}: OK   forName: BASIC_LATIN
+regex \p{InBasicLatin}: OK   forName: BASIC_LATIN
+regex \p{InBASIC_LATIN}: OK   forName: BASIC_LATIN
+regex \p{InBasic_Latin}: OK   forName: BASIC_LATIN
+regex \p{InASCII}: pattern_syntax_exception: Unknown character property name {InASCII} near index 10\r\n\p{InASCII}\r\n          ^   forName: -
+regex \p{InLatin-1 Supplement}: OK   forName: LATIN_1_SUPPLEMENT
+regex \p{InLatin-1Supplement}: OK   forName: LATIN_1_SUPPLEMENT
+regex \p{InLatin_1_Supplement}: OK   forName: LATIN_1_SUPPLEMENT
+regex \p{InLATIN_1_SUPPLEMENT}: OK   forName: LATIN_1_SUPPLEMENT
+regex \p{InLatin1Supplement}: pattern_syntax_exception: Unknown character property name {InLatin1Supplement} near index 21\r\n\p{InLatin1Supplement}\r\n                     ^   forName: -
+regex \p{InLatin_1_Sup}: pattern_syntax_exception: Unknown character property name {InLatin_1_Sup} near index 16\r\n\p{InLatin_1_Sup}\r\n                ^   forName: -
+regex \p{InLatin_1}: pattern_syntax_exception: Unknown character property name {InLatin_1} near index 12\r\n\p{InLatin_1}\r\n            ^   forName: -
+regex \p{InSurrogates_Area}: OK   forName: SURROGATES_AREA
+regex \p{InSurrogatesArea}: pattern_syntax_exception: Unknown character property name {InSurrogatesArea} near index 19\r\n\p{InSurrogatesArea}\r\n                   ^   forName: -
+regex \p{InHigh Surrogates}: OK   forName: HIGH_SURROGATES
+regex \p{InHIGH_SURROGATES}: OK   forName: HIGH_SURROGATES
+regex \p{InCyrillic Supplementary}: OK   forName: CYRILLIC_SUPPLEMENTARY
+regex \p{InCyrillicSupplementary}: OK   forName: CYRILLIC_SUPPLEMENTARY
+regex \p{InCyrillic_Supplementary}: OK   forName: CYRILLIC_SUPPLEMENTARY
+regex \p{InCyrillic Supplement}: OK   forName: CYRILLIC_SUPPLEMENTARY
+regex \p{InCYRILLIC_SUPPLEMENT}: pattern_syntax_exception: Unknown character property name {InCYRILLIC_SUPPLEMENT} near index 24\r\n\p{InCYRILLIC_SUPPLEMENT}\r\n                        ^   forName: -
+regex \p{InCyrillic_Sup}: pattern_syntax_exception: Unknown character property name {InCyrillic_Sup} near index 17\r\n\p{InCyrillic_Sup}\r\n                 ^   forName: -
+regex \p{InCombining Marks for Symbols}: OK   forName: COMBINING_MARKS_FOR_SYMBOLS
+regex \p{InCombiningMarksforSymbols}: OK   forName: COMBINING_MARKS_FOR_SYMBOLS
+regex \p{InCombining_Marks_For_Symbols}: OK   forName: COMBINING_MARKS_FOR_SYMBOLS
+regex \p{InDiacriticals_For_Symbols}: pattern_syntax_exception: Unknown character property name {InDiacriticals_For_Symbols} near index 29\r\n\p{InDiacriticals_For_Symbols}\r\n                             ^   forName: -
+regex \p{InEmoticons}: OK   forName: EMOTICONS
+regex \p{InArabic Extended-A}: OK   forName: ARABIC_EXTENDED_A
+regex \p{InArabicExtended-A}: OK   forName: ARABIC_EXTENDED_A
+regex \p{InARABIC_EXTENDED_A}: OK   forName: ARABIC_EXTENDED_A
+regex \p{InArabic_Extended_A}: OK   forName: ARABIC_EXTENDED_A
+regex \p{InCJK Unified Ideographs Extension J}: OK   forName: CJK_UNIFIED_IDEOGRAPHS_EXTENSION_J
+regex \p{InCJK_Ext_J}: pattern_syntax_exception: Unknown character property name {InCJK_Ext_J} near index 14\r\n\p{InCJK_Ext_J}\r\n              ^   forName: -
+regex \p{InSidetic}: OK   forName: SIDETIC
+regex \p{InTai Yo}: OK   forName: TAI_YO
+regex \p{InTaiYo}: OK   forName: TAI_YO
+regex \p{InTAI_YO}: OK   forName: TAI_YO
+regex \p{InMisc_Symbols}: pattern_syntax_exception: Unknown character property name {InMisc_Symbols} near index 17\r\n\p{InMisc_Symbols}\r\n                 ^   forName: -
+regex \p{InMiscellaneous Symbols}: OK   forName: MISCELLANEOUS_SYMBOLS
+
+
+### p30_api_sets.py  (exit 0, 1.1 s)
+Character.isMirrored(int) == regex table java_mirrored: True
+Character.isWhitespace(int) == regex table java_whitespace: True
+Character.isIdentifierIgnorable(int) == regex table java_identifier_ignorable: True
+Character.isJavaIdentifierStart(int) == regex table java_java_identifier_start: True
+Character.isJavaIdentifierPart(int) == regex table java_java_identifier_part: True
+Character.isUnicodeIdentifierStart(int) == regex table java_unicode_identifier_start: True
+Character.isUnicodeIdentifierPart(int) == regex table java_unicode_identifier_part: True
+Character.isLowerCase(int) == regex table java_lower_case: True
+Character.isUpperCase(int) == regex table java_upper_case: True
+Character.isTitleCase(int) == regex table java_title_case: True
+Character.isLetter(int) == regex table java_letter: True
+Character.isDigit(int) == regex table java_digit: True
+Character.isLetterOrDigit(int) == regex table java_letter_or_digit: True
+Character.isAlphabetic(int) == regex table java_alphabetic: True
+Character.isIdeographic(int) == regex table java_ideographic: True
+Character.isDefined(int) == regex table java_defined: True
+Character.isSpaceChar(int) == regex table java_space_char: True
+Character.isISOControl(int) == regex table java_iso_control: True
+javaLowerCase == IsLowercase: True
+javaUpperCase == IsUppercase: True
+Lower/U == IsLowercase: True
+Upper/U == IsUppercase: True
+javaAlphabetic == IsAlphabetic: True
+Alpha/U == IsAlphabetic: True
+javaIdeographic == IsIdeographic: True
+javaLetter == IsLetter: True
+IsLetter == gc L: True
+javaDigit == IsDigit: True
+IsDigit == gc Nd: True
+\d/U == gc Nd: True
+Digit/U == gc Nd: True
+javaTitleCase == IsTitlecase: True
+IsTitlecase == gc Lt: True
+javaDefined == IsAssigned: True
+IsAssigned == not Cn: True
+IsControl == gc Cc: True
+javaISOControl == gc Cc: True
+Cntrl/U == gc Cc: True
+IsPunctuation == gc P: True
+Punct/U == gc P: True
+javaSpaceChar == gc Z: True
+\s/U == IsWhite_Space: True
+Space/U == IsWhite_Space: True
+javaWhitespace == IsWhite_Space: False  (left-only 4: 1C 1D 1E 1F; right-only 4: 85 A0 2007 202F)
+javaWhitespace == (Z minus 00A0 2007 202F) + 9-D 1C-1F: True
+javaLetterOrDigit == L + Nd: True
+Alnum/U == Alpha/U + Digit/U: True
+\w/U == Alphabetic + Mn + Me + Mc + Nd + Pc + Join_Control: True
+Blank/U == Zs + 0009: True
+XDigit/U == Nd + Hex_Digit: True
+Graph/U == not(White_Space + Cc + Cs + Cn): True
+Print/U == (Graph/U + Blank/U) - Cntrl/U: True
+ASCII/U == 0-7F: True
+IsLowercase ⊇ gc Ll: True
+IsUppercase ⊇ gc Lu: True
+IsAlphabetic ⊇ L + Nl: True
+javaJavaIdentifierStart ⊆ javaJavaIdentifierPart: True
+javaUnicodeIdentifierStart ⊆ javaUnicodeIdentifierPart: True
+javaIdentifierIgnorable ⊆ javaJavaIdentifierPart: True
+javaIdentifierIgnorable == 0-8 E-1B 7F-9F + Cf: True
+javaJavaIdentifierStart == L + Nl + Sc + Pc (+ other?): True
+IsEmoji_Presentation ⊆ IsEmoji: True
+IsEmoji_Modifier ⊆ IsEmoji_Component: True
+
+
+### p30_questions.py  (exit 0, 0.2 s)
+(see p30_questions.txt)
+
+### p30_verify.py  (exit 0, 0.4 s)
+block_names.tsv                      rows=  804 (name list)
+blocks.tsv                           rows=  346 sorted/non-overlapping True maximal True cps=303808
+gc_numbers.tsv                       rows=   30 (name list)
+general_category.tsv                 rows= 4144 sorted/non-overlapping True maximal True cps=1114112 covers 0..10FFFF exactly once
+is_alphabetic.tsv                    rows=  761 sorted/non-overlapping True maximal True cps=147421
+is_assigned.tsv                      rows=  735 sorted/non-overlapping True maximal True cps=299382
+is_control.tsv                       rows=    2 sorted/non-overlapping True maximal True cps=65
+is_digit.tsv                         rows=   72 sorted/non-overlapping True maximal True cps=770
+is_emoji.tsv                         rows=  151 sorted/non-overlapping True maximal True cps=1438
+is_emoji_component.tsv               rows=   10 sorted/non-overlapping True maximal True cps=146
+is_emoji_modifier.tsv                rows=    1 sorted/non-overlapping True maximal True cps=5
+is_emoji_modifier_base.tsv           rows=   40 sorted/non-overlapping True maximal True cps=134
+is_emoji_presentation.tsv            rows=   81 sorted/non-overlapping True maximal True cps=1219
+is_extended_pictographic.tsv         rows=  156 sorted/non-overlapping True maximal True cps=2848
+is_hex_digit.tsv                     rows=   76 sorted/non-overlapping True maximal True cps=794
+is_ideographic.tsv                   rows=   21 sorted/non-overlapping True maximal True cps=110943
+is_join_control.tsv                  rows=    1 sorted/non-overlapping True maximal True cps=2
+is_letter.tsv                        rows=  684 sorted/non-overlapping True maximal True cps=145672
+is_lowercase.tsv                     rows=  677 sorted/non-overlapping True maximal True cps=2595
+is_noncharacter_code_point.tsv       rows=   18 sorted/non-overlapping True maximal True cps=66
+is_punctuation.tsv                   rows=  199 sorted/non-overlapping True maximal True cps=856
+is_titlecase.tsv                     rows=   10 sorted/non-overlapping True maximal True cps=31
+is_uppercase.tsv                     rows=  660 sorted/non-overlapping True maximal True cps=2006
+is_white_space.tsv                   rows=   10 sorted/non-overlapping True maximal True cps=25
+java_alphabetic.tsv                  rows=  761 sorted/non-overlapping True maximal True cps=147421
+java_defined.tsv                     rows=  735 sorted/non-overlapping True maximal True cps=299382
+java_digit.tsv                       rows=   72 sorted/non-overlapping True maximal True cps=770
+java_identifier_ignorable.tsv        rows=   24 sorted/non-overlapping True maximal True cps=226
+java_ideographic.tsv                 rows=   21 sorted/non-overlapping True maximal True cps=110943
+java_iso_control.tsv                 rows=    2 sorted/non-overlapping True maximal True cps=65
+java_java_identifier_part.tsv        rows=  828 sorted/non-overlapping True maximal True cps=149511
+java_java_identifier_start.tsv       rows=  708 sorted/non-overlapping True maximal True cps=145985
+java_letter.tsv                      rows=  684 sorted/non-overlapping True maximal True cps=145672
+java_letter_or_digit.tsv             rows=  736 sorted/non-overlapping True maximal True cps=146442
+java_lower_case.tsv                  rows=  677 sorted/non-overlapping True maximal True cps=2595
+java_mirrored.tsv                    rows=  114 sorted/non-overlapping True maximal True cps=554
+java_space_char.tsv                  rows=    8 sorted/non-overlapping True maximal True cps=19
+java_title_case.tsv                  rows=   10 sorted/non-overlapping True maximal True cps=31
+java_unicode_identifier_part.tsv     rows=  812 sorted/non-overlapping True maximal True cps=149465
+java_unicode_identifier_start.tsv    rows=  685 sorted/non-overlapping True maximal True cps=145917
+java_upper_case.tsv                  rows=  660 sorted/non-overlapping True maximal True cps=2006
+java_whitespace.tsv                  rows=    8 sorted/non-overlapping True maximal True cps=25
+script_names.tsv                     rows=  342 (name list)
+scripts.tsv                          rows= 1717 sorted/non-overlapping True maximal True cps=1114112 covers 0..10FFFF exactly once
+to_lower.tsv                         rows= 1488 mapping: sorted/unique/non-identity True
+to_upper.tsv                         rows= 1505 mapping: sorted/unique/non-identity True
+u_d.tsv                              rows=   72 sorted/non-overlapping True maximal True cps=770
+u_posix_alnum.tsv                    rows=  807 sorted/non-overlapping True maximal True cps=148191
+u_posix_alpha.tsv                    rows=  761 sorted/non-overlapping True maximal True cps=147421
+u_posix_ascii.tsv                    rows=    1 sorted/non-overlapping True maximal True cps=128
+u_posix_blank.tsv                    rows=    8 sorted/non-overlapping True maximal True cps=18
+u_posix_cntrl.tsv                    rows=    2 sorted/non-overlapping True maximal True cps=65
+u_posix_digit.tsv                    rows=   72 sorted/non-overlapping True maximal True cps=770
+u_posix_graph.tsv                    rows=  741 sorted/non-overlapping True maximal True cps=297250
+u_posix_lower.tsv                    rows=  677 sorted/non-overlapping True maximal True cps=2595
+u_posix_print.tsv                    rows=  737 sorted/non-overlapping True maximal True cps=297267
+u_posix_punct.tsv                    rows=  199 sorted/non-overlapping True maximal True cps=856
+u_posix_space.tsv                    rows=   10 sorted/non-overlapping True maximal True cps=25
+u_posix_upper.tsv                    rows=  660 sorted/non-overlapping True maximal True cps=2006
+u_posix_xdigit.tsv                   rows=   76 sorted/non-overlapping True maximal True cps=794
+u_s.tsv                              rows=   10 sorted/non-overlapping True maximal True cps=25
+u_w.tsv                              rows=  802 sorted/non-overlapping True maximal True cps=149366
+spot is_alphabetic                      108 cps ( 56 members) mismatches: none
+spot is_lowercase                        91 cps ( 17 members) mismatches: none
+spot is_uppercase                        90 cps ( 16 members) mismatches: none
+spot is_ideographic                     111 cps ( 44 members) mismatches: none
+spot is_white_space                      84 cps ( 13 members) mismatches: none
+spot is_hex_digit                       109 cps ( 34 members) mismatches: none
+spot is_join_control                     55 cps (  2 members) mismatches: none
+spot is_noncharacter_code_point          97 cps ( 24 members) mismatches: none
+spot is_emoji                            95 cps ( 20 members) mismatches: none
+spot is_emoji_presentation               95 cps ( 20 members) mismatches: none
+spot is_emoji_modifier                   55 cps (  2 members) mismatches: none
+spot is_emoji_modifier_base             100 cps ( 25 members) mismatches: none
+spot is_emoji_component                  90 cps ( 19 members) mismatches: none
+spot is_extended_pictographic            96 cps ( 21 members) mismatches: none
+spot is_letter                          104 cps ( 44 members) mismatches: none
+spot is_titlecase                        86 cps ( 15 members) mismatches: none
+spot is_punctuation                     102 cps ( 27 members) mismatches: none
+spot is_control                          57 cps (  4 members) mismatches: none
+spot is_digit                           111 cps ( 36 members) mismatches: none
+spot is_assigned                        107 cps ( 59 members) mismatches: none
+spot java_mirrored                      102 cps ( 27 members) mismatches: none
+spot java_whitespace                     81 cps ( 15 members) mismatches: none
+spot java_identifier_ignorable           96 cps ( 23 members) mismatches: none
+spot java_java_identifier_start         104 cps ( 45 members) mismatches: none
+spot java_java_identifier_part          105 cps ( 49 members) mismatches: none
+spot java_unicode_identifier_start      101 cps ( 42 members) mismatches: none
+spot java_unicode_identifier_part       108 cps ( 56 members) mismatches: none
+spot java_lower_case                     89 cps ( 15 members) mismatches: none
+spot java_upper_case                     89 cps ( 14 members) mismatches: none
+spot java_title_case                     86 cps ( 15 members) mismatches: none
+spot java_letter                        106 cps ( 42 members) mismatches: none
+spot java_digit                         108 cps ( 34 members) mismatches: none
+spot java_letter_or_digit               104 cps ( 46 members) mismatches: none
+spot java_alphabetic                    106 cps ( 47 members) mismatches: none
+spot java_ideographic                   107 cps ( 39 members) mismatches: none
+spot java_defined                       108 cps ( 64 members) mismatches: none
+spot java_space_char                     78 cps ( 11 members) mismatches: none
+spot java_iso_control                    59 cps (  6 members) mismatches: none
+spot u_w                                103 cps ( 42 members) mismatches: none
+spot u_d                                108 cps ( 33 members) mismatches: none
+spot u_s                                 85 cps ( 14 members) mismatches: none
+spot u_posix_lower                       91 cps ( 16 members) mismatches: none
+spot u_posix_upper                       87 cps ( 12 members) mismatches: none
+spot u_posix_ascii                       54 cps (  3 members) mismatches: none
+spot u_posix_alpha                      102 cps ( 45 members) mismatches: none
+spot u_posix_digit                      108 cps ( 33 members) mismatches: none
+spot u_posix_alnum                      101 cps ( 46 members) mismatches: none
+spot u_posix_punct                      100 cps ( 25 members) mismatches: none
+spot u_posix_graph                      107 cps ( 58 members) mismatches: none
+spot u_posix_print                      106 cps ( 53 members) mismatches: none
+spot u_posix_blank                       77 cps ( 10 members) mismatches: none
+spot u_posix_cntrl                       59 cps (  6 members) mismatches: none
+spot u_posix_xdigit                     111 cps ( 36 members) mismatches: none
+spot u_posix_space                       85 cps ( 14 members) mismatches: none
+spot general_category.tsv 147 cps mismatches: none
+spot scripts.tsv (UnicodeScript.of, fresh) 187 cps mismatches: none
+spot blocks.tsv (UnicodeBlock.of, fresh) 187 cps mismatches: none
+spot scripts.tsv via regex \p{Is<script>}: 60 cps, all match: True
+spot blocks.tsv via regex \p{In<block>}: 60 cps, all match: True
+spot to_upper/to_lower 90 cps mismatches: none
+spot supplementary mappings via /\x{cp}/iu matching the mapped cp: 40 pairs, all match: True
+TOTAL spot checks 5835, mismatches 0
+
+total 30.6 s

@@ -1,0 +1,149 @@
+== a. \p{IsDigit} with and without U
+/\p{IsDigit}/  on 35 660 6F0 FF15 1D7CE B2 BD 2160 2460  YES: 35 660 6F0 FF15 1D7CE  NO: B2 BD 2160 2460
+/\p{Digit}/  on 35 660 6F0 FF15 1D7CE B2 BD 2160 2460  YES: 35  NO: 660 6F0 FF15 1D7CE B2 BD 2160 2460
+/\p{IsNd}/  on 35 660 6F0 FF15 1D7CE B2 BD 2160 2460  YES: 35 660 6F0 FF15 1D7CE  NO: B2 BD 2160 2460
+/\p{IsDigit}/U  on 35 660 6F0 FF15 1D7CE B2 BD 2160 2460  YES: 35 660 6F0 FF15 1D7CE  NO: B2 BD 2160 2460
+/\p{Digit}/U  on 35 660 6F0 FF15 1D7CE B2 BD 2160 2460  YES: 35 660 6F0 FF15 1D7CE  NO: B2 BD 2160 2460
+/\p{IsNd}/U  on 35 660 6F0 FF15 1D7CE B2 BD 2160 2460  YES: 35 660 6F0 FF15 1D7CE  NO: B2 BD 2160 2460
+
+== b. flags() with U switched off inline
+/(?U-U)a/.flags()  ::  return /(?U-U)a/.flags();  =>  OK "0"
+/(?U)(?-U)a/.flags()  ::  return /(?U)(?-U)a/.flags();  =>  OK "0"
+/(?-u)a/U.flags()  ::  return /(?-u)a/U.flags();  =>  OK "256"
+/(?-U)a/U.flags()  ::  return /(?-U)a/U.flags();  =>  OK "0"
+/(?U)a/.flags()  ::  return /(?U)a/.flags();  =>  OK "320"
+/(?-U)a/.flags()  ::  return /(?-U)a/.flags();  =>  OK "0"
+/a/U.flags()  ::  return /a/U.flags();  =>  OK "320"
+/(?u)a/.flags()  ::  return /(?u)a/.flags();  =>  OK "64"
+/(?U)(?-u)a/.flags()  ::  return /(?U)(?-u)a/.flags();  =>  OK "256"
+/(?u)(?U)(?-U)a/.flags()  ::  return /(?u)(?U)(?-U)a/.flags();  =>  OK "0"
+/(?U)(?-U)a/u.flags()  ::  return /(?U)(?-U)a/u.flags();  =>  OK "0"
+/(?-U)a/uU.flags()  ::  return /(?-U)a/uU.flags();  =>  OK "0"
+/(?U)(?-U)(?u)a/.flags()  ::  return /(?U)(?-U)(?u)a/.flags();  =>  OK "64"
+/(?i)(?U)(?-U)a/.flags()  ::  return /(?i)(?U)(?-U)a/.flags();  =>  OK "2"
+/(?-u)\u00E9/iU  on E9 C9  YES: E9  NO: C9
+/(?U)(?-u)(?i)\u00E9/  on E9 C9  YES: E9  NO: C9
+/(?U)(?-U)(?i)\u00E9/u  on E9 C9  YES: E9  NO: C9
+/(?-U)\u00E9/iuU  on E9 C9  YES: E9  NO: C9
+/(?-U)\u00E9/iU  on E9 C9  YES: E9  NO: C9
+/(?U)(?-U)\w/  on 61 E9 C9 660  YES: 61  NO: E9 C9 660
+/(?U)\w/  on 61 E9 C9 660  YES: 61 E9 C9 660  NO: 
+/(?U-U)\w/  on 61 E9 C9 660  YES: 61  NO: E9 C9 660
+/(?-U)\w/U  on 61 E9 C9 660  YES: 61  NO: E9 C9 660
+/(?-u)\w/U  on 61 E9 C9 660  YES: 61 E9 C9 660  NO: 
+/(?U)(?-U)\p{Alpha}/  on 61 E9 C9 660  YES: 61  NO: E9 C9 660
+/(?U)(?-U)(?i)\u00C9/  on 61 E9 C9 660  YES: C9  NO: 61 E9 660
+/(?U)(?-U)\b\w/  on 61 E9 C9 660  YES: 61  NO: E9 C9 660
+
+== c. case-insensitive Unicode with \w and POSIX classes
+/\w/iu  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 41 61 4B 6B 53 73  NO: 212A 17F C9 E9 2160 2170 24B6 1C5
+/\w/i  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 41 61 4B 6B 53 73  NO: 212A 17F C9 E9 2160 2170 24B6 1C5
+/\w/U  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  NO: 
+/\w/iU  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  NO: 
+/\p{Alpha}/iu  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 41 61 4B 6B 53 73  NO: 212A 17F C9 E9 2160 2170 24B6 1C5
+/\p{Alpha}/i  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 41 61 4B 6B 53 73  NO: 212A 17F C9 E9 2160 2170 24B6 1C5
+/\p{Alpha}/iU  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  NO: 
+/\p{Lower}/iU  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  NO: 
+/\p{Upper}/iU  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  NO: 
+/\p{Lower}/U  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 61 6B 17F 73 E9 2170  NO: 212A 41 4B 53 C9 2160 24B6 1C5
+/\p{Upper}/U  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 212A 41 4B 53 C9 2160 24B6  NO: 61 6B 17F 73 E9 2170 1C5
+/\p{Lower}/iu  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 41 61 4B 6B 53 73  NO: 212A 17F C9 E9 2160 2170 24B6 1C5
+/\p{Upper}/iu  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 41 61 4B 6B 53 73  NO: 212A 17F C9 E9 2160 2170 24B6 1C5
+/[a-z]/iu  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 212A 41 61 4B 6B 17F 53 73  NO: C9 E9 2160 2170 24B6 1C5
+/[A-Z]/iu  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 41 61 4B 6B 17F 53 73  NO: 212A C9 E9 2160 2170 24B6 1C5
+/k/iu  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 212A 4B 6B  NO: 41 61 17F 53 73 C9 E9 2160 2170 24B6 1C5
+/K/iu  on 212A 41 61 4B 6B 17F 53 73 C9 E9 2160 2170 24B6 1C5  YES: 212A 4B 6B  NO: 41 61 17F 53 73 C9 E9 2160 2170 24B6 1C5
+
+== d. \p{javaTitleCase} under i
+/\p{javaTitleCase}/  on 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88  YES: 1C5 1F88  NO: 61 41 1C4 1C6 2160 2170 24B6 2B0 AA
+/\p{javaTitleCase}/i  on 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88  YES: 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88  NO: 
+/\p{javaTitleCase}/iu  on 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88  YES: 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88  NO: 
+/\p{Lt}/i  on 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88  YES: 61 41 1C5 1C4 1C6 1F88  NO: 2160 2170 24B6 2B0 AA
+/\p{IsTitlecase}/i  on 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88  YES: 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88  NO: 
+/\P{javaTitleCase}/i  on 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88  YES:   NO: 61 41 1C5 1C4 1C6 2160 2170 24B6 2B0 AA 1F88
+
+== e. COMMENTS mode between quantifier and suffix
+/a* ?/x  "aaa"  =>  F[0-0"" 1-1"" 2-2"" 3-3""] M[0-3"aaa"] L[0-0""]
+/a*?/  "aaa"  =>  F[0-0"" 1-1"" 2-2"" 3-3""] M[0-3"aaa"] L[0-0""]
+/a* +/x  "aaa"  =>  F[0-3"aaa" 3-3""] M[0-3"aaa"] L[0-3"aaa"]
+/a{1} {2}/x  "aa"  =>  F[0-1"a" 1-2"a"] M[no] L[0-1"a"]
+/a{1} {2}/x  "a"  =>  F[0-1"a"] M[0-1"a"] L[0-1"a"]
+/a{1}{2}/  "aa"  =>  F[0-1"a" 1-2"a"] M[no] L[0-1"a"]
+/a + ?b/x  "aaab"  =>  F[0-4"aaab"] M[0-4"aaab"] L[0-4"aaab"]
+/a {2}/x  "aa"  =>  F[0-2"aa"] M[0-2"aa"] L[0-2"aa"]
+/(a) ?/x  "aa"  =>  F[0-1"a"(0-1) 1-2"a"(1-2) 2-2""(_)] M[no] L[0-1"a"(0-1)]
+/a { 2 }/x  "aa"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [a { 2 }] with flags [x]: Illegal repetition || pattern_syntax_exception: Illegal repetition near index 3\u000D\u000Aa { 2 }\u000D\u000A   ^
+/a{ 2}/x  "aa"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [a{ 2}] with flags [x]: Illegal repetition || pattern_syntax_exception: Illegal repetition near index 2\u000D\u000Aa{ 2}\u000D\u000A  ^
+/a{2 }/x  "aa"  =>  F[0-2"aa"] M[0-2"aa"] L[0-2"aa"]
+/a{2, 3}/x  "aaa"  =>  F[0-3"aaa"] M[0-3"aaa"] L[0-3"aaa"]
+/a* ?/x  =>  compiles: a* ? flags=4
+/a{1} {2}/x  =>  compiles: a{1} {2} flags=4
+/a { 2 }/x  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [a { 2 }] with flags [x]: Illegal repetition" | pattern_syntax_exception: "Illegal repetition near index 3\r\na { 2 }\r\n   ^" | idx(from script position)=3
+/a{ 2}/x  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [a{ 2}] with flags [x]: Illegal repetition" | pattern_syntax_exception: "Illegal repetition near index 2\r\na{ 2}\r\n  ^" | idx(from script position)=2
+/a{2 }/x  =>  compiles: a{2 } flags=4
+/a{2, 3}/x  =>  compiles: a{2, 3} flags=4
+/a{1}{2}/  =>  compiles: a{1}{2} flags=0
+/a* * /x  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [a* * ] with flags [x]: Dangling meta character '*'" | pattern_syntax_exception: "Dangling meta character '*' near index 4\r\na* * \r\n    ^" | idx(from script position)=4
+/a**/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [a**] with flags []: Dangling meta character '*'" | pattern_syntax_exception: "Dangling meta character '*' near index 2\r\na**\r\n  ^" | idx(from script position)=2
+
+== f. error messages and indexes
+/(?i/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [(?i] with flags []: Unknown inline modifier" | pattern_syntax_exception: "Unknown inline modifier near index 3\r\n(?i" | idx(from script position)=3
+/(?i-/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [(?i-] with flags []: Unknown inline modifier" | pattern_syntax_exception: "Unknown inline modifier near index 4\r\n(?i-" | idx(from script position)=4
+/(?i)(?/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [(?i)(?] with flags []: Unknown inline modifier" | pattern_syntax_exception: "Unknown inline modifier near index 6\r\n(?i)(?" | idx(from script position)=6
+/\B{x}/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [\\B{x}] with flags []: Illegal repetition" | pattern_syntax_exception: "Illegal repetition near index 3\r\n\\B{x}\r\n   ^" | idx(from script position)=3
+/\b{x}/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [\\b{x}] with flags []: Illegal repetition" | pattern_syntax_exception: "Illegal repetition near index 3\r\n\\b{x}\r\n   ^" | idx(from script position)=3
+/\b{g}/  =>  compiles: \b{g} flags=0
+/\B{g}/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [\\B{g}] with flags []: Illegal repetition" | pattern_syntax_exception: "Illegal repetition near index 3\r\n\\B{g}\r\n   ^" | idx(from script position)=3
+/\p{IsAll}/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [\\p{IsAll}] with flags []: Unknown character property name {IsAll}" | pattern_syntax_exception: "Unknown character property name {IsAll} near index 8\r\n\\p{IsAll}\r\n        ^" | idx(from script position)=8
+/\p{IsLC}/  =>  compiles: \p{IsLC} flags=0
+/\p{IsLD}/  =>  compiles: \p{IsLD} flags=0
+/\p{gc=LD}/  =>  compiles: \p{gc=LD} flags=0
+/\p{gc=LC}/  =>  compiles: \p{gc=LC} flags=0
+/\p{gc=L}/  =>  compiles: \p{gc=L} flags=0
+/[&&&&]/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [[&&&&]] with flags []: Bad class syntax" | pattern_syntax_exception: "Bad class syntax near index 2\r\n[&&&&]\r\n  ^" | idx(from script position)=2
+/[&&]/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [[&&]] with flags []: Bad class syntax" | pattern_syntax_exception: "Bad class syntax near index 2\r\n[&&]\r\n  ^" | idx(from script position)=2
+/[a-[b]]/  =>  compiles: [a-[b]] flags=0
+/[a-&&b]/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [[a-&&b]] with flags []: Illegal character range" | pattern_syntax_exception: "Illegal character range near index 3\r\n[a-&&b]\r\n   ^" | idx(from script position)=3
+/[a-&]/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [[a-&]] with flags []: Illegal character range" | pattern_syntax_exception: "Illegal character range near index 3\r\n[a-&]\r\n   ^" | idx(from script position)=3
+/[a&&&b]/  =>  compiles: [a&&&b] flags=0
+/[&&a]/  =>  compiles: [&&a] flags=0
+/[a&&]/  =>  compiles: [a&&] flags=0
+/[a-[b]]/  "a"  =>  F[0-1"a"] M[0-1"a"] L[0-1"a"]
+/[a-[b]]/  "b"  =>  F[0-1"b"] M[0-1"b"] L[0-1"b"]
+/[a-[b]]/  "-"  =>  F[0-1"-"] M[0-1"-"] L[0-1"-"]
+/[a-[b]]/  "["  =>  F[] M[no] L[no]
+/[a-[b]]/  "]"  =>  F[] M[no] L[no]
+/[a-[b]]/  "a]"  =>  F[0-1"a"] M[no] L[0-1"a"]
+/[a-[b]]/  "-]"  =>  F[0-1"-"] M[no] L[0-1"-"]
+/[a-[b]]/  "b]"  =>  F[0-1"b"] M[no] L[0-1"b"]
+/[a-&&b]/  "a"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [[a-&&b]] with flags []: Illegal character range || pattern_syntax_exception: Illegal character range near index 3\u000D\u000A[a-&&b]\u000D\u000A   ^
+/[a-&&b]/  "b"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [[a-&&b]] with flags []: Illegal character range || pattern_syntax_exception: Illegal character range near index 3\u000D\u000A[a-&&b]\u000D\u000A   ^
+/[a-&&b]/  "-"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [[a-&&b]] with flags []: Illegal character range || pattern_syntax_exception: Illegal character range near index 3\u000D\u000A[a-&&b]\u000D\u000A   ^
+/[a-&&b]/  "&"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [[a-&&b]] with flags []: Illegal character range || pattern_syntax_exception: Illegal character range near index 3\u000D\u000A[a-&&b]\u000D\u000A   ^
+/[&&&&]/  "&"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [[&&&&]] with flags []: Bad class syntax || pattern_syntax_exception: Bad class syntax near index 2\u000D\u000A[&&&&]\u000D\u000A  ^
+/[&&&&]/  "a"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [[&&&&]] with flags []: Bad class syntax || pattern_syntax_exception: Bad class syntax near index 2\u000D\u000A[&&&&]\u000D\u000A  ^
+/[&&]/  "&"  =>  ERR script_exception: compile error || illegal_argument_exception: invalid regular expression: could not compile regex constant [[&&]] with flags []: Bad class syntax || pattern_syntax_exception: Bad class syntax near index 2\u000D\u000A[&&]\u000D\u000A  ^
+/[a&&]/  "a"  =>  F[0-1"a"] M[0-1"a"] L[0-1"a"]
+/[&&a]/  "a"  =>  F[0-1"a"] M[0-1"a"] L[0-1"a"]
+/[a&&&b]/  "a"  =>  F[0-1"a"] M[0-1"a"] L[0-1"a"]
+/[a&&&b]/  "&"  =>  F[0-1"&"] M[0-1"&"] L[0-1"&"]
+
+== g. acceptance of IsDigit / Digit / IsNd and neighbours
+/\p{IsDigit}/  =>  compiles: \p{IsDigit} flags=0
+/\p{Digit}/  =>  compiles: \p{Digit} flags=0
+/\p{IsNd}/  =>  compiles: \p{IsNd} flags=0
+/\p{Nd}/  =>  compiles: \p{Nd} flags=0
+/\p{isDigit}/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [\\p{isDigit}] with flags []: Unknown character property name {isDigit}" | pattern_syntax_exception: "Unknown character property name {isDigit} near index 10\r\n\\p{isDigit}\r\n          ^" | idx(from script position)=10
+/\p{Isdigit}/  =>  compiles: \p{Isdigit} flags=0
+/\p{IsDIGIT}/  =>  compiles: \p{IsDIGIT} flags=0
+/\p{IsDecimal_Number}/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [\\p{IsDecimal_Number}] with flags []: Unknown character property name {IsDecimal_Number}" | pattern_syntax_exception: "Unknown character property name {IsDecimal_Number} near index 19\r\n\\p{IsDecimal_Number}\r\n                   ^" | idx(from script position)=19
+/\p{gc=Nd}/  =>  compiles: \p{gc=Nd} flags=0
+/\p{IsPosixDigit}/  =>  illegal_argument_exception: "invalid regular expression: could not compile regex constant [\\p{IsPosixDigit}] with flags []: Unknown character property name {IsPosixDigit}" | pattern_syntax_exception: "Unknown character property name {IsPosixDigit} near index 15\r\n\\p{IsPosixDigit}\r\n               ^" | idx(from script position)=15
+
+== extra: \p{InSurrogates_Area} members
+/\p{InSurrogates_Area}/  on 61 D7FF D800 DB7F DB80 DBFF DC00 DFFF E000 (separated by '!')  YES:   NO: 61 D7FF D800 DB7F DB80 DBFF DC00 DFFF E000
+/\p{InHigh_Surrogates}/  on D800 DB7F DB80 DC00 (separated by '!')  YES: D800 DB7F  NO: DB80 DC00
+/\p{InHigh_Private_Use_Surrogates}/  on DB7F DB80 DBFF DC00 (separated by '!')  YES: DB80 DBFF  NO: DB7F DC00
+/\p{InLow_Surrogates}/  on D800 DC00 DFFF (separated by '!')  YES: DC00 DFFF  NO: D800
+/\p{InSurrogates_Area}/  on 10000 1F600 10FFFF F0000  YES:   NO: 10000 1F600 10FFFF F0000
+/[\x{0}-\x{10FFFF}&&\P{InSurrogates_Area}]/  on 61 D800 10000  YES: 61 D800 10000  NO: 

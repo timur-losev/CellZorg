@@ -1,0 +1,59 @@
+scripts.tsv rows 1717
+UnicodeScript.values(): 175 constants
+constants never returned by of(): []
+regex \p{Is<CONSTANT>} vs UnicodeScript.of: 0 mismatches over 175 scripts
+forName candidates 1354, accepted 1027, rejected 327
+rejected: ANATOLIAN HIEROGLYPHS | ANATOLIAN-HIEROGLYPHS | ANATOLIANHIEROGLYPHS | Anatolian Hieroglyphs | Anatolian-Hieroglyphs | AnatolianHieroglyphs | BASSA VAH | BASSA-VAH | BASSAVAH | BERIA ERFE | BERIA-ERFE | BERIAERFE | Bassa Vah | Bassa-Vah | BassaVah | Beria Erfe | Beria-Erfe | BeriaErfe | CANADIAN ABORIGINAL | CANADIAN-ABORIGINAL | CANADIANABORIGINAL | CAUCASIAN ALBANIAN | CAUCASIAN-ALBANIAN | CAUCASIANALBANIAN | CYPRO MINOAN | CYPRO-MINOAN | CYPROMINOAN | Canadian Aboriginal | Canadian-Aboriginal | CanadianAboriginal | Caucasian Albanian | Caucasian-Albanian | CaucasianAlbanian | Cypro Minoan | Cypro-Minoan | CyproMinoan | DIVES AKURU | DIVES-AKURU | DIVESAKURU | Dives Akuru | Dives-Akuru | DivesAkuru | EGYPTIAN HIEROGLYPHS | EGYPTIAN-HIEROGLYPHS | EGYPTIANHIEROGLYPHS | Egyptian Hieroglyphs | Egyptian-Hieroglyphs | EgyptianHieroglyphs | GUNJALA GONDI | GUNJALA-GONDI | GUNJALAGONDI | GURUNG KHEMA | GURUNG-KHEMA | GURUNGKHEMA | Gunjala Gondi | Gunjala-Gondi | GunjalaGondi | Gurung Khema | Gurung-Khema | GurungKhema | HANIFI ROHINGYA | HANIFI-ROHINGYA | HANIFIROHINGYA | HRKT | Hanifi Rohingya | Hanifi-Rohingya | HanifiRohingya | Hrkt | IMPERIAL ARAMAIC | IMPERIAL-ARAMAIC | IMPERIALARAMAIC | INSCRIPTIONAL PAHLAVI | INSCRIPTIONAL PARTHIAN | INSCRIPTIONAL-PAHLAVI | INSCRIPTIONAL-PARTHIAN | INSCRIPTIONALPAHLAVI | INSCRIPTIONALPARTHIAN | Imperial Aramaic | Imperial-Aramaic | ImperialAramaic | Inscriptional Pahlavi | Inscriptional Parthian | Inscriptional-Pahlavi | Inscriptional-Parthian | InscriptionalPahlavi | InscriptionalParthian | KATAKANA_OR_HIRAGANA | KAYAH LI | KAYAH-LI | KAYAHLI | KHITAN SMALL SCRIPT | KHITAN-SMALL-SCRIPT | KHITANSMALLSCRIPT | KIRAT RAI | KIRAT-RAI | KIRATRAI | Katakana Or Hiragana | Katakana-Or-Hiragana | KatakanaOrHiragana | Katakana_Or_Hiragana | Kayah Li | Kayah-Li | KayahLi | Khitan Small Script | Khitan-Small-Script | KhitanSmallScript | Kirat Rai | Kirat-Rai | KiratRai | LINEAR A | LINEAR B | LINEAR-A | LINEAR-B | LINEARA | LINEARB | Linear A | Linear B | Linear-A | Linear-B | LinearA | LinearB | MASARAM GONDI | MASARAM-GONDI | MASARAMGONDI | MEETEI MAYEK | MEETEI-MAYEK | MEETEIMAYEK | MENDE KIKAKUI | MENDE-KIKAKUI | MENDEKIKAKUI | MEROITIC CURSIVE | MEROITIC HIEROGLYPHS | MEROITIC-CURSIVE | MEROITIC-HIEROGLYPHS | MEROITICCURSIVE | MEROITICHIEROGLYPHS | Masaram Gondi | Masaram-Gondi | MasaramGondi | Meetei Mayek | Meetei-Mayek | MeeteiMayek | Mende Kikakui | Mende-Kikakui | MendeKikakui | Meroitic Cursive | Meroitic Hieroglyphs | Meroitic-Cursive | Meroitic-Hieroglyphs | MeroiticCursive | MeroiticHieroglyphs | NAG MUNDARI | NAG-MUNDARI | NAGMUNDARI | NEW TAI LUE | NEW-TAI-LUE | NEWTAILUE | NYIAKENG PUACHUE HMONG | NYIAKENG-PUACHUE-HMONG | NYIAKENGPUACHUEHMONG | Nag Mundari | Nag-Mundari | NagMundari | New Tai Lue | New-Tai-Lue | NewTaiLue | Nyiakeng Puachue Hmong | Nyiakeng-Puachue-Hmong | NyiakengPuachueHmong | OL CHIKI | OL ONAL | OL-CHIKI | OL-ONAL | OLCHIKI | OLD HUNGARIAN | OLD ITALIC | OLD NORTH ARABIAN | OLD PERMIC | OLD PERSIAN | OLD SOGDIAN | OLD SOUTH ARABIAN | OLD TURKIC | OLD UYGHUR | OLD-HUNGARIAN | OLD-ITALIC | OLD-NORTH-ARABIAN | OLD-PERMIC | OLD-PERSIAN | OLD-SOGDIAN | OLD-SOUTH-ARABIAN | OLD-TURKIC | OLD-UYGHUR | OLDHUNGARIAN | OLDITALIC | OLDNORTHARABIAN | OLDPERMIC | OLDPERSIAN | OLDSOGDIAN | OLDSOUTHARABIAN | OLDTURKIC | OLDUYGHUR | OLONAL | Ol Chiki | Ol Onal | Ol-Chiki | Ol-Onal | OlChiki | OlOnal | Old Hungarian | Old Italic | Old North Arabian | Old Permic | Old Persian | Old Sogdian | Old South Arabian | Old Turkic | Old Uyghur | Old-Hungarian | Old-Italic | Old-North-Arabian | Old-Permic | Old-Persian | Old-Sogdian | Old-South-Arabian | Old-Turkic | Old-Uyghur | OldHungarian | OldItalic | OldNorthArabian | OldPermic | OldPersian | OldSogdian | OldSouthArabian | OldTurkic | OldUyghur | PAHAWH HMONG | PAHAWH-HMONG | PAHAWHHMONG | PAU CIN HAU | PAU-CIN-HAU | PAUCINHAU | PHAGS PA | PHAGS-PA | PHAGSPA | PSALTER PAHLAVI | PSALTER-PAHLAVI | PSALTERPAHLAVI | Pahawh Hmong | Pahawh-Hmong | PahawhHmong | Pau Cin Hau | Pau-Cin-Hau | PauCinHau | Phags Pa | Phags-Pa | PhagsPa | Psalter Pahlavi | Psalter-Pahlavi | PsalterPahlavi | QAAC | QAAI | Qaac | Qaai | SORA SOMPENG | SORA-SOMPENG | SORASOMPENG | SYLOTI NAGRI | SYLOTI-NAGRI | SYLOTINAGRI | Sora Sompeng | Sora-Sompeng | SoraSompeng | Syloti Nagri | Syloti-Nagri | SylotiNagri | TAI LE | TAI THAM | TAI VIET | TAI YO | TAI-LE | TAI-THAM | TAI-VIET | TAI-YO | TAILE | TAITHAM | TAIVIET | TAIYO | TOLONG SIKI | TOLONG-SIKI | TOLONGSIKI | TULU TIGALARI | TULU-TIGALARI | TULUTIGALARI | Tai Le | Tai Tham | Tai Viet | Tai Yo | Tai-Le | Tai-Tham | Tai-Viet | Tai-Yo | TaiLe | TaiTham | TaiViet | TaiYo | Tolong Siki | Tolong-Siki | TolongSiki | Tulu Tigalari | Tulu-Tigalari | TuluTigalari | WARANG CITI | WARANG-CITI | WARANGCITI | Warang Citi | Warang-Citi | WarangCiti | ZANABAZAR SQUARE | ZANABAZAR-SQUARE | ZANABAZARSQUARE | Zanabazar Square | Zanabazar-Square | ZanabazarSquare | hrkt | katakana_or_hiragana | qaac | qaai
+case variants agree with forName: True (bad [])
+script_names.tsv rows 342
+regex \p{IsLatin}: OK   forName: LATIN
+regex \p{IsLATIN}: OK   forName: LATIN
+regex \p{Islatn}: OK   forName: LATIN
+regex \p{IsOld_Italic}: OK   forName: OLD_ITALIC
+regex \p{IsOldItalic}: pattern_syntax_exception: Unknown character property name {IsOldItalic} near index 14\r\n\p{IsOldItalic}\r\n              ^   forName: -
+regex \p{IsOld Italic}: pattern_syntax_exception: Unknown character property name {IsOld Italic} near index 15\r\n\p{IsOld Italic}\r\n               ^   forName: -
+regex \p{IsOld-Italic}: pattern_syntax_exception: Unknown character property name {IsOld-Italic} near index 15\r\n\p{IsOld-Italic}\r\n               ^   forName: -
+regex \p{IsOLD_ITALIC}: OK   forName: OLD_ITALIC
+regex \p{IsItal}: OK   forName: OLD_ITALIC
+regex \p{IsQaac}: pattern_syntax_exception: Unknown character property name {IsQaac} near index 9\r\n\p{IsQaac}\r\n         ^   forName: -
+regex \p{IsCopt}: OK   forName: COPTIC
+regex \p{IsCoptic}: OK   forName: COPTIC
+regex \p{IsQaai}: pattern_syntax_exception: Unknown character property name {IsQaai} near index 9\r\n\p{IsQaai}\r\n         ^   forName: -
+regex \p{IsZinh}: OK   forName: INHERITED
+regex \p{IsZyyy}: OK   forName: COMMON
+regex \p{IsZzzz}: OK   forName: UNKNOWN
+regex \p{IsUnknown}: OK   forName: UNKNOWN
+regex \p{IsHrkt}: pattern_syntax_exception: Unknown character property name {IsHrkt} near index 9\r\n\p{IsHrkt}\r\n         ^   forName: -
+regex \p{IsKatakana_Or_Hiragana}: pattern_syntax_exception: Unknown character property name {IsKatakana_Or_Hiragana} near index 25\r\n\p{IsKatakana_Or_Hiragana}\r\n                         ^   forName: -
+regex \p{IsKatakanaOrHiragana}: pattern_syntax_exception: Unknown character property name {IsKatakanaOrHiragana} near index 23\r\n\p{IsKatakanaOrHiragana}\r\n                       ^   forName: -
+regex \p{IsNko}: OK   forName: NKO
+regex \p{IsNkoo}: OK   forName: NKO
+regex \p{IsPhags_Pa}: OK   forName: PHAGS_PA
+regex \p{IsPhagsPa}: pattern_syntax_exception: Unknown character property name {IsPhagsPa} near index 12\r\n\p{IsPhagsPa}\r\n            ^   forName: -
+regex \p{IsPhag}: OK   forName: PHAGS_PA
+regex \p{IsHira}: OK   forName: HIRAGANA
+regex \p{IsSgnw}: OK   forName: SIGNWRITING
+regex \p{IsSignWriting}: OK   forName: SIGNWRITING
+regex \p{IsSign_Writing}: pattern_syntax_exception: Unknown character property name {IsSign_Writing} near index 17\r\n\p{IsSign_Writing}\r\n                 ^   forName: -
+regex \p{IsHang}: OK   forName: HANGUL
+regex \p{IsHangul}: OK   forName: HANGUL
+regex \p{IsZmth}: pattern_syntax_exception: Unknown character property name {IsZmth} near index 9\r\n\p{IsZmth}\r\n         ^   forName: -
+regex \p{IsZsym}: pattern_syntax_exception: Unknown character property name {IsZsym} near index 9\r\n\p{IsZsym}\r\n         ^   forName: -
+regex \p{IsZxxx}: pattern_syntax_exception: Unknown character property name {IsZxxx} near index 9\r\n\p{IsZxxx}\r\n         ^   forName: -
+regex \p{IsLatf}: pattern_syntax_exception: Unknown character property name {IsLatf} near index 9\r\n\p{IsLatf}\r\n         ^   forName: -
+regex \p{IsJpan}: pattern_syntax_exception: Unknown character property name {IsJpan} near index 9\r\n\p{IsJpan}\r\n         ^   forName: -
+regex \p{IsHanb}: pattern_syntax_exception: Unknown character property name {IsHanb} near index 9\r\n\p{IsHanb}\r\n         ^   forName: -
+regex \p{IsKore}: pattern_syntax_exception: Unknown character property name {IsKore} near index 9\r\n\p{IsKore}\r\n         ^   forName: -
+regex \p{IsBrai}: OK   forName: BRAILLE
+regex \p{IsBraille}: OK   forName: BRAILLE
+regex \p{IsCommon}: OK   forName: COMMON
+regex \p{IsInherited}: OK   forName: INHERITED
+regex \p{IsGaray}: OK   forName: GARAY
+regex \p{IsGara}: OK   forName: GARAY
+regex \p{IsToto}: OK   forName: TOTO
+regex \p{IsBeria_Erfe}: OK   forName: BERIA_ERFE
+regex \p{IsBerf}: OK   forName: BERIA_ERFE
+regex \p{IsTai_Yo}: OK   forName: TAI_YO
+regex \p{IsTayo}: OK   forName: TAI_YO
+regex \p{IsSidetic}: OK   forName: SIDETIC
+regex \p{IsSidt}: OK   forName: SIDETIC
