@@ -62,6 +62,8 @@ pub enum Const {
     Double(f64),
     Char(u16),
     Str(Arc<str>),
+    /// a constant object of its class (an enum's constant, a Locale)
+    Obj(&'static str, &'static str),
 }
 
 impl Const {
@@ -77,6 +79,7 @@ impl Const {
             Const::Double(v) => Value::Double(*v),
             Const::Char(v) => Value::Char(*v),
             Const::Str(s) => Value::Str(s.clone()),
+            Const::Obj(class, name) => Value::Obj(crate::time::Obj::Const(class, name)),
         }
     }
 }
@@ -1083,7 +1086,7 @@ impl Cx<'_> {
             let Some((ty, value)) = lookup::static_field(&class, name) else {
                 return Err(CompileError::unsupported(at, &format!("static field [{class}, {name}]")));
             };
-            return Ok((E::Const(const_of(&value)), ty));
+            return Ok((E::Const(const_of(&value).expect("a static field is a constant")), ty));
         }
         // the outermost field access of a partial type name: the name it
         // has grown to is unresolved here
@@ -1301,13 +1304,13 @@ fn fold(e: E) -> R<E> {
         _ => None,
     };
     Ok(match folded {
-        Some(v) if !v.is_null() => E::Const(const_of(&v)),
+        Some(v) if !v.is_null() => const_of(&v).map_or(e, E::Const),
         _ => e,
     })
 }
 
-fn const_of(v: &Value) -> Const {
-    match v {
+fn const_of(v: &Value) -> Option<Const> {
+    Some(match v {
         Value::Bool(b) => Const::Bool(*b),
         Value::Byte(i) => Const::Byte(*i),
         Value::Short(i) => Const::Short(*i),
@@ -1317,8 +1320,9 @@ fn const_of(v: &Value) -> Const {
         Value::Double(f) => Const::Double(*f),
         Value::Char(c) => Const::Char(*c),
         Value::Str(s) => Const::Str(s.clone()),
-        _ => Const::Null,
-    }
+        Value::Obj(crate::time::Obj::Const(class, name)) => Const::Obj(class, name),
+        _ => return None,
+    })
 }
 
 /// ENumeric: an integer literal of the radix, its type from its suffix

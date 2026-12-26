@@ -306,6 +306,9 @@ fn to_combined(v: &PValue) -> Result<Combined, DslError> {
         PValue::Double(d) => Combined::Double(*d),
         PValue::Str(s) => Combined::Str(s.clone()),
         PValue::Char(_) => return Err(not_writeable(&v.class_name())),
+        PValue::Obj(_) => {
+            return Err(super::unsupported(format!("a [{NAME}] state holding a [{}] is not supported yet", v.class_name())))
+        }
         PValue::List(items) => Combined::List(items.borrow().iter().map(to_combined).collect::<Result<_, _>>()?),
         PValue::Map(m) => Combined::Map(
             m.borrow().iter().map(|(k, v)| Ok((to_combined(k)?, to_combined(v)?))).collect::<Result<_, DslError>>()?,
@@ -529,7 +532,7 @@ pub(super) fn reduce(name: &str, spec: &ScriptedSpec, aggs: &[&ShardAgg]) -> Res
             Prim::Float => "float[]",
             Prim::Double => "double[]",
         }),
-        PValue::Host(_) | PValue::View(..) | PValue::Entry(..) => Props::Other("Object"),
+        PValue::Host(_) | PValue::View(..) | PValue::Entry(..) | PValue::Obj(_) => Props::Other("Object"),
     };
     Ok(Reduced::leaf(name, NAME, "InternalScriptedMetric", json, Prop::Scripted(prop)))
 }
@@ -563,6 +566,7 @@ fn check_generic_write(v: &PValue) -> Result<(), DslError> {
 /// refused (DIVERGENCES D-0096).
 fn write_xcontent(v: &PValue, out: &mut String) -> Result<(), String> {
     match v {
+        PValue::Obj(_) => return Err(format!("a [{NAME}] value holding a [{}] cannot be written", v.class_name())),
         PValue::Map(map) => {
             let entries = map.borrow();
             out.push('{');

@@ -244,6 +244,9 @@ pub enum Value {
     /// that primitive
     PrimArray(Prim, Rc<RefCell<Vec<Value>>>),
     Host(Rc<dyn HostObject>),
+    /// a value of a java.time class (a ZonedDateTime) or a constant
+    /// (ChronoField.YEAR, Locale.ENGLISH)
+    Obj(crate::time::Obj),
 }
 
 impl std::fmt::Debug for Value {
@@ -320,6 +323,7 @@ impl Value {
             Value::Entry(m, _) => if m.borrow().hashed { types::HASH_MAP_NODE } else { types::LINKED_HASH_MAP_ENTRY }.into(),
             Value::PrimArray(p, _) => format!("{}[]", p.name()),
             Value::Host(h) => h.class_name(),
+            Value::Obj(o) => crate::time::class_name(o).into(),
         }
     }
 
@@ -455,6 +459,7 @@ impl Value {
                 format!("[{descriptor}@{:x}", Rc::as_ptr(items) as usize as u32)
             }
             Value::Host(h) => h.to_java_string(),
+            Value::Obj(o) => crate::time::to_java_string(o),
         }
     }
 
@@ -501,6 +506,9 @@ impl Value {
             }
             // an array's equals is identity
             (Value::PrimArray(_, a), Value::PrimArray(_, b)) => Rc::ptr_eq(a, b),
+            // ZonedDateTime.equals: the local date-time, offset and zone;
+            // a constant equals itself alone
+            (Value::Obj(a), Value::Obj(b)) => a == b,
             _ => false,
         }
     }
@@ -515,6 +523,8 @@ impl Value {
             (Value::Entry(a, ka), Value::Entry(b, kb)) => Rc::ptr_eq(a, b) && ka.java_equals(kb),
             (Value::PrimArray(_, a), Value::PrimArray(_, b)) => Rc::ptr_eq(a, b),
             (Value::Host(a), Value::Host(b)) => Rc::ptr_eq(a, b),
+            (Value::Obj(crate::time::Obj::Zoned(a)), Value::Obj(crate::time::Obj::Zoned(b))) => Rc::ptr_eq(a, b),
+            (Value::Obj(a), Value::Obj(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => Arc::ptr_eq(a, b) || a == b,
             (Value::Null, Value::Null) => true,
             (a, b) => a.prim().is_some() && a.java_equals(b),
@@ -579,7 +589,10 @@ impl Value {
                 let (k, v) = self.entry_pair();
                 k.java_hash_code() ^ v.java_hash_code()
             }
-            Value::View(View::Values, _) | Value::PrimArray(..) | Value::Host(_) => 0,
+            Value::Obj(crate::time::Obj::StringBuilder(b)) => Rc::as_ptr(b) as usize as i32,
+            // (ZonedDateTime.hashCode and an enum's identity hash are
+            // not reproduced)
+            Value::View(View::Values, _) | Value::PrimArray(..) | Value::Host(_) | Value::Obj(_) => 0,
         }
     }
 }

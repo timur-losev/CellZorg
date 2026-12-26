@@ -279,6 +279,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>, CompileError> {
                         j += 2;
                         continue;
                     }
+                    // matching fails on the character the backslash escapes
+                    if j + 1 < b.len() {
+                        j += 1;
+                    }
                     break;
                 }
                 if b[j] == c {

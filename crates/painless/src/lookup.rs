@@ -80,7 +80,7 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
         "LinkedHashMap" | "java.util.LinkedHashMap" => types::LINKED_HASH_MAP,
         "Set" | "java.util.Set" => types::SET,
         "Map.Entry" | "java.util.Map.Entry" => types::MAP_ENTRY,
-        _ => return None,
+        other => return crate::time::resolve_class(other).or_else(|| crate::string_builder::resolve_class(other)),
     })
 }
 
@@ -112,7 +112,7 @@ pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
         ("java.lang.Boolean", "valueOf", 1) => sig(&["boolean"], "Boolean"),
         ("java.lang.String", "valueOf", 1) => sig(&["def"], "String"),
         ("java.lang.String", "join", 2) => sig(&["CharSequence", "Iterable"], "String"),
-        _ => return None,
+        _ => return crate::time::static_method(class, name, arity),
     })
 }
 
@@ -131,7 +131,7 @@ pub fn static_field(class: &str, name: &str) -> Option<(Ty, Value)> {
         ("java.lang.Double", "POSITIVE_INFINITY") => (ty("double"), Value::Double(f64::INFINITY)),
         ("java.lang.Double", "NEGATIVE_INFINITY") => (ty("double"), Value::Double(f64::NEG_INFINITY)),
         ("java.lang.Float", "MAX_VALUE") => (ty("float"), Value::Float(f32::MAX)),
-        _ => return None,
+        _ => return crate::time::static_field(class, name),
     })
 }
 
@@ -166,7 +166,7 @@ pub const STATS_SUMMARY: &str = "org.elasticsearch.script.StatsSummary";
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | SCRIPT_TERM_STATS | STATS_SUMMARY)
+    matches!(class, FIELD | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER)
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -238,7 +238,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::MAP, "values", 0) => sig(&[], "Collection"),
         (types::MAP_ENTRY, "getKey" | "getValue", 0) => sig(&[], "def"),
         (types::MAP_ENTRY, "setValue", 1) => sig(&["def"], "def"),
-        _ => return None,
+        _ => return crate::time::declared(class, name, arity).or_else(|| crate::string_builder::declared(class, name, arity)),
     })
 }
 
@@ -247,13 +247,16 @@ pub fn constructor(class: &str, arity: usize) -> Option<Sig> {
     match (class, arity) {
         (types::ARRAY_LIST | types::HASH_MAP | types::LINKED_HASH_MAP, 0) => Some(sig(&[], "void")),
         (types::HASH_MAP | types::LINKED_HASH_MAP, 1) => Some(sig(&["Map"], "void")),
-        _ => None,
+        _ => crate::string_builder::constructor(class, arity),
     }
 }
 
 /// The value a constructor builds: an empty list or map, or a copy of
 /// the map its argument is
 pub fn construct(class: &str, args: &[Value]) -> Result<Value, Cause> {
+    if class == crate::string_builder::STRING_BUILDER {
+        return crate::string_builder::construct(args);
+    }
     let hashed = class == types::HASH_MAP;
     Ok(match args {
         [] if class == types::ARRAY_LIST => Value::list(Vec::new()),
@@ -284,6 +287,9 @@ fn string_arg(v: &Value) -> Result<String, Cause> {
 
 /// Runs a static method (arguments already cast to its parameters)
 pub fn call_static(class: &str, name: &str, args: &[Value]) -> Result<Value, Cause> {
+    if let Some(result) = crate::time::call_static(class, name, args) {
+        return result;
+    }
     let d = |i: usize| args[i].as_f64().unwrap_or(0.0);
     Ok(match (class, name, args.len()) {
         ("java.lang.Math", "abs", 1) => Value::Double(d(0).abs()),
@@ -406,6 +412,7 @@ fn run_instance(recv: &Value, name: &str, args: &[Value]) -> Result<Value, Cause
     Ok(match (recv, name, args.len()) {
         (_, "equals", 1) => Value::Bool(recv.java_equals(&args[0])),
         (_, "toString", 0) => Value::str(&recv.to_java_string()),
+        (Value::Obj(o), _, _) => return crate::time::call(o, name, args),
         (v, "intValue", 0) => Value::Int(v.as_i32().unwrap_or(0)),
         (v, "longValue", 0) => Value::Long(v.as_i64().unwrap_or(0)),
         (v, "floatValue", 0) => Value::Float(v.as_f32().unwrap_or(0.0)),

@@ -2420,6 +2420,19 @@ impl Node {
             // a skipped shard counts as successful: some shard failing is
             // then partial results
             if failures.len() == shards.len() && skipped == 0 {
+                // a script compiles on each shard (SearchService.parseSource,
+                // the query and aggregation builders): its compile error is
+                // a shard failure of the query phase
+                if failures.iter().all(|e| e.error_type == "script_exception") {
+                    let failures = shards
+                        .iter()
+                        .map(|&(shard, t)| {
+                            let e = translated[t].as_ref().and_then(|r| r.as_ref().err()).expect("a failure");
+                            (shard, targets[t].name.clone(), e.clone())
+                        })
+                        .collect();
+                    return Err(all_shards_failed("query", &self.local.id, failures));
+                }
                 // every shard failed: the innermost cause (DIVERGENCES D-0001)
                 return Err((*first).clone());
             }
@@ -3118,6 +3131,9 @@ impl Node {
             HashMap::new();
         let mut highlight_caches: HashMap<usize, core_codec_lucene::matches::SegmentDocsCache> = HashMap::new();
         let mut hit_json = Vec::new();
+        // FetchSearchPhase: a shard's fetch fails as a whole, the failure of
+        // its first document (FetchPhase reads them in doc id order)
+        let mut fetch_failures: std::collections::BTreeMap<usize, (i32, EsException)> = Default::default();
         let mut inner_state = InnerHitsState::default();
         // a search of one shard fetches with its query (SearchService:
         // numberOfShards == 1, never with knn, which forces
@@ -3241,21 +3257,43 @@ impl Node {
             } else {
                 fetch_took[i] = Some(took);
             }
-            hit_json.push(hit.map_err(|e| {
-                if total_shards == 1 {
-                    // a search of one shard fetches with its query phase
-                    // (SearchService.executeQueryPhase: query and fetch)
-                    all_shards_failed("query", &self.local.id, vec![(shards[0].0, targets[shards[0].1].name.clone(), e)])
-                } else if shards.len() == 1 {
-                    // the shard failed: its cause alone (DIVERGENCES D-0001)
-                    e
-                } else {
-                    EsException::not_supported(format!(
-                        "a search whose fetch phase fails on a shard (partial results) is not supported yet: {}",
-                        e.reason
-                    ))
+            match hit {
+                Ok(hit) => hit_json.push(hit),
+                Err(e) => {
+                    match fetch_failures.entry(i) {
+                        std::collections::btree_map::Entry::Occupied(mut o) if doc < o.get().0 => *o.get_mut() = (doc, e),
+                        std::collections::btree_map::Entry::Occupied(_) => {}
+                        std::collections::btree_map::Entry::Vacant(v) => {
+                            v.insert((doc, e));
+                        }
+                    }
+                    hit_json.push(String::new());
                 }
-            })?);
+            }
+        }
+        if !fetch_failures.is_empty() {
+            let failed = fetch_failures.len();
+            let mut failures: Vec<(u32, String, EsException)> = fetch_failures
+                .into_iter()
+                .map(|(i, (_, e))| (shards[i].0, targets[shards[i].1].name.clone(), e))
+                .collect();
+            return Err(if total_shards == 1 {
+                // a search of one shard fetches with its query phase
+                // (SearchService.executeQueryPhase: query and fetch)
+                all_shards_failed("query", &self.local.id, failures)
+            } else if shards.len() == 1 {
+                // the shard failed: its cause alone (DIVERGENCES D-0001)
+                failures.remove(0).2
+            } else if failed == total_shards {
+                // AbstractSearchAsyncAction.executeNextPhase: no shard left
+                // successful once the fetch phase is done
+                all_shards_failed("fetch", &self.local.id, failures)
+            } else {
+                EsException::not_supported(format!(
+                    "a search whose fetch phase fails on {failed} of {total_shards} shards (partial results) is not supported yet: {}",
+                    failures[0].2.reason
+                ))
+            });
         }
 
         for (s, took) in fetch_took.into_iter().enumerate() {
@@ -4486,10 +4524,33 @@ fn script_value(v: &painless::Value) -> Result<crate::fetch_fields::Fetched, EsE
         P::Byte(_) | P::Short(_) | P::Int(_) | P::Long(_) => Fetched::Long(v.as_i64().unwrap_or(0)),
         P::Float(f) => Fetched::Float(*f),
         P::Double(d) => Fetched::Double(*d),
-        P::Char(_) | P::Entry(..) => Fetched::Str("<unserializable>".into()),
+        // DocumentField's writer: a value XContentBuilder cannot write
+        P::Char(_) | P::Entry(..) | P::Obj(painless::time::Obj::StringBuilder(_)) => Fetched::Str("<unserializable>".into()),
         P::Str(_) => Fetched::Str(v.to_java_string()),
+        P::Obj(o) => Fetched::Str(java_time_value(o)?),
         _ => Fetched::Source(script_object(v)?),
     })
+}
+
+/// XContentBuilder.unknownValue of a script's object: a ZonedDateTime by
+/// XContentElasticsearchExtension's writer (strict_date_optional_time_nanos),
+/// an enum constant and a Locale by toString; a StringBuilder has no writer
+pub(crate) fn java_time_value(o: &painless::time::Obj) -> Result<String, EsException> {
+    use painless::time::Obj;
+    static FORMATTER: std::sync::OnceLock<es_data::date::DateFormatter> = std::sync::OnceLock::new();
+    match o {
+        Obj::Zoned(z) => {
+            let f = FORMATTER.get_or_init(|| {
+                es_data::date::DateFormatter::for_pattern("strict_date_optional_time_nanos").expect("a built-in format")
+            });
+            f.format_zoned(z.seconds, z.nanos as i64, z.offset, z.region()).map_err(EsException::illegal_argument)
+        }
+        Obj::Const(..) => Ok(painless::time::to_java_string(o)),
+        Obj::StringBuilder(_) => Err(EsException::illegal_argument(format!(
+            "cannot write xcontent for unknown value of type class {}",
+            painless::time::class_name(o)
+        ))),
+    }
 }
 
 /// A value inside a script field's value (null, a list); a char within a
@@ -4504,6 +4565,11 @@ fn script_object(v: &painless::Value) -> Result<crate::update::Value, EsExceptio
         P::Float(f) => U::Raw(java_float(*f)),
         P::Double(d) => U::Double(*d),
         P::Str(_) => U::Str(v.to_java_string()),
+        // fails XContentBuilder midway through the value
+        P::Obj(painless::time::Obj::StringBuilder(_)) => {
+            return Err(EsException::not_supported("a script field value holding a [java.lang.StringBuilder] is not supported yet"))
+        }
+        P::Obj(o) => U::Str(java_time_value(o)?),
         P::List(items) => U::List(items.borrow().iter().map(script_object).collect::<Result<_, _>>()?),
         // a map's view: an Iterable, in the map's order
         P::View(..) => U::List(v.view_items().iter().map(script_object).collect::<Result<_, _>>()?),

@@ -479,6 +479,9 @@ impl Interp<'_> {
             Some(result) => result,
             None => match r {
                 Value::Host(_) => Err(illegal(format!("dynamic method [{}, {name}/{}] not found", r.class_name(), args.len()))),
+                _ if lookup::complete_class(&r.class_name()) => {
+                    Err(illegal(format!("dynamic method [{}, {name}/{}] not found", r.class_name(), args.len())))
+                }
                 _ => Err(Cause::new(
                     "unsupported_operation_exception",
                     format!("dynamic method [{}, {name}/{}] is not supported yet", r.class_name(), args.len()),

@@ -637,9 +637,6 @@ impl LeafScript<'_> {
                         )))
                     }
                 };
-                if matches!(*values, Values::Dates(_)) {
-                    return Err(script_failure("the values of a date field in scripts (ZonedDateTime) is not supported yet"));
-                }
                 let d = doc as usize;
                 let values = (0..values.size(d)).map(|i| values.value(d, i)).collect();
                 if field {
@@ -835,6 +832,9 @@ fn def_argument(v: &PValue, param: &Ty) -> Result<PValue, Cause> {
             )))
         }
         (Ty::Class(t), PValue::Str(_) | PValue::Null) if t == "java.lang.String" => Ok(v.clone()),
+        (Ty::Class(t), PValue::Null) if t == painless::time::ZONED => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::time::ZONED && v.instance_of(painless::time::ZONED) => Ok(v.clone()),
+        (Ty::Class(t), _) if t == painless::time::ZONED => Err(class_cast(painless::time::ZONED)),
         (Ty::Class(t), _) if t == "java.lang.String" && (boxed || matches!(v, PValue::List(_) | PValue::Map(_))) => {
             Err(class_cast("java.lang.String"))
         }
@@ -927,6 +927,8 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "scaled_float" => ("org.elasticsearch.script.field.ScaledFloatDocValuesField", Some((Prim::Double, Prim::Double))),
         "boolean" => ("org.elasticsearch.script.field.BooleanDocValuesField", Some((Prim::Boolean, Prim::Boolean))),
         "keyword" => ("org.elasticsearch.script.field.KeywordDocValuesField", None),
+        "date" => ("org.elasticsearch.script.field.DateMillisDocValuesField", None),
+        "date_nanos" => ("org.elasticsearch.script.field.DateNanosDocValuesField", None),
         "_version" => ("org.elasticsearch.script.field.VersionDocValuesField", Some((Prim::Long, Prim::Long))),
         "_seq_no" => ("org.elasticsearch.script.field.SeqNoDocValuesField", Some((Prim::Long, Prim::Long))),
         _ => return None,
@@ -977,8 +979,9 @@ enum Values {
     Doubles(Vec<Vec<f64>>),
     Booleans(Vec<Vec<bool>>),
     Strings(Vec<Vec<Arc<str>>>),
-    /// epoch milliseconds (ZonedDateTime values are not served)
-    Dates(Vec<Vec<i64>>),
+    /// epoch milliseconds (nanoseconds for a date_nanos field: true), read
+    /// as ZonedDateTime values at UTC
+    Dates(Vec<Vec<i64>>, bool),
 }
 
 impl Values {
@@ -988,13 +991,13 @@ impl Values {
             Values::Doubles(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Doubles",
             Values::Booleans(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Booleans",
             Values::Strings(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Strings",
-            Values::Dates(_) => "org.elasticsearch.index.fielddata.ScriptDocValues.Dates",
+            Values::Dates(..) => "org.elasticsearch.index.fielddata.ScriptDocValues.Dates",
         }
     }
 
     fn size(&self, doc: usize) -> usize {
         match self {
-            Values::Longs(v) | Values::Dates(v) => v.get(doc).map_or(0, Vec::len),
+            Values::Longs(v) | Values::Dates(v, _) => v.get(doc).map_or(0, Vec::len),
             Values::Doubles(v) => v.get(doc).map_or(0, Vec::len),
             Values::Booleans(v) => v.get(doc).map_or(0, Vec::len),
             Values::Strings(v) => v.get(doc).map_or(0, Vec::len),
@@ -1003,7 +1006,15 @@ impl Values {
 
     fn value(&self, doc: usize, i: usize) -> PValue {
         match self {
-            Values::Longs(v) | Values::Dates(v) => PValue::Long(v[doc][i]),
+            Values::Longs(v) => PValue::Long(v[doc][i]),
+            Values::Dates(v, nanos) => {
+                let t = v[doc][i];
+                let zoned = match nanos {
+                    true => painless::time::Zoned::utc(t.div_euclid(1_000_000_000), t.rem_euclid(1_000_000_000) as u32),
+                    false => painless::time::Zoned::utc_millis(t),
+                };
+                PValue::Obj(painless::time::Obj::Zoned(Rc::new(zoned)))
+            }
             Values::Doubles(v) => PValue::Double(v[doc][i]),
             Values::Booleans(v) => PValue::Bool(v[doc][i]),
             Values::Strings(v) => PValue::Str(v[doc][i].clone()),
@@ -1019,7 +1030,7 @@ impl Values {
             Values::Doubles(_) => ("Doubles", 213, 214, 208),
             Values::Booleans(_) => ("Booleans", 405, 406, 399),
             Values::Strings(_) => ("Strings", 483, 484, 478),
-            Values::Dates(_) => ("Dates", 144, 145, 139),
+            Values::Dates(..) => ("Dates", 144, 145, 139),
         }
     }
 
@@ -1031,7 +1042,7 @@ impl Values {
             Values::Doubles(_) => 201,
             Values::Booleans(_) => 392,
             Values::Strings(_) => 471,
-            Values::Dates(_) => 128,
+            Values::Dates(..) => 128,
         }
     }
 }
@@ -1271,6 +1282,8 @@ impl Leaf<'_> {
             let index = index.as_i32().unwrap_or(0);
             let (param, ret) = match prims {
                 Some((param, ret)) => (Ty::Prim(param), Some(ret)),
+                // DateMillisDocValuesField.get(ZonedDateTime)
+                None if matches!(f.type_name, "date" | "date_nanos") => (Ty::class(painless::time::ZONED), None),
                 None => (Ty::class("java.lang.String"), None),
             };
             let default = def_argument(default, &param)?;
@@ -1362,6 +1375,17 @@ impl Leaf<'_> {
                     })
                     .collect(),
             ),
+            (FieldKind::Date(_, resolution), _) => Values::Dates(
+                per_doc
+                    .iter()
+                    .map(|vs| {
+                        let mut l: Vec<i64> = vs.iter().filter_map(|v| if let Fetched::Long(n) = v { Some(*n) } else { None }).collect();
+                        l.sort_unstable();
+                        l
+                    })
+                    .collect(),
+                *resolution == es_data::date::Resolution::Nanoseconds,
+            ),
             (_, ty) => return Err(not_supported(format!("the field API on [{ty}] field [{field}] without doc values"))),
         })
     }
@@ -1389,7 +1413,8 @@ impl Leaf<'_> {
             }
             (FieldKind::Number(_), _) => Values::Longs(longs()?),
             (FieldKind::Boolean, _) => Values::Booleans(longs()?.into_iter().map(|v| v.into_iter().map(|x| x != 0).collect()).collect()),
-            (FieldKind::Date(_, es_data::date::Resolution::Milliseconds), _) => Values::Dates(longs()?),
+            (FieldKind::Date(_, es_data::date::Resolution::Milliseconds), _) => Values::Dates(longs()?, false),
+            (FieldKind::Date(_, es_data::date::Resolution::Nanoseconds), _) => Values::Dates(longs()?, true),
             (FieldKind::Keyword, "keyword") => Values::Strings(match self.seg.ordinal_dv_by_doc(field).map_err(read_failure)? {
                 Some((ords, terms)) => {
                     let terms: Vec<Arc<str>> = terms.iter().map(|t| Arc::from(String::from_utf8_lossy(t).as_ref())).collect();
@@ -1446,8 +1471,6 @@ impl Leaf<'_> {
             c
         };
         let throw_if_empty = format!("{SERVER}.index.fielddata.ScriptDocValues.throwIfEmpty(ScriptDocValues.java:93)");
-        let dates = matches!(*values, Values::Dates(_));
-        let dates_refused = || not_supported("the values of a date field in scripts (ZonedDateTime)");
         if name == "[get]" {
             // List.get: the same, below the bridge method's frame
             let bridge = frame("get", values.bridge_line());
@@ -1467,9 +1490,6 @@ impl Leaf<'_> {
                         _ => vec![throw_if_empty, frame("get", get_line), frame("getValue", value_line)],
                     };
                     return Some(Err(empty(frames)));
-                }
-                if dates {
-                    return Some(Err(dates_refused()));
                 }
                 values.value(doc, 0)
             }
@@ -1495,15 +1515,12 @@ impl Leaf<'_> {
                         format!("Index {i} out of bounds for length {size}"),
                     )));
                 }
-                if dates {
-                    return Some(Err(dates_refused()));
-                }
                 values.value(doc, i as usize)
             }
             ("size" | "getLength", 0) => PValue::Int(size as i32),
             ("isEmpty", 0) => PValue::Bool(size == 0),
-            ("contains", 1) if !dates => PValue::Bool((0..size).any(|i| values.value(doc, i).java_equals(&args[0]))),
-            ("toString", 0) if !dates => {
+            ("contains", 1) => PValue::Bool((0..size).any(|i| values.value(doc, i).java_equals(&args[0]))),
+            ("toString", 0) => {
                 let items: Vec<String> = (0..size).map(|i| values.value(doc, i).to_java_string()).collect();
                 PValue::str(&format!("[{}]", items.join(", ")))
             }

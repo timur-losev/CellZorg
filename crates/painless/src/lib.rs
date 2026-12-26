@@ -20,6 +20,8 @@ pub mod interp;
 pub mod lexer;
 pub mod lookup;
 pub mod parser;
+pub mod string_builder;
+pub mod time;
 pub mod types;
 pub mod value;
 
@@ -227,6 +229,16 @@ mod tests {
         assert_eq!(double("String.join(', ', new ArrayList()).length()"), 0.0);
         let (_, kind, reason) = runtime_error("String.join(',', params.v).length()", vec![("v", Value::list(vec![Value::Int(1)]))]);
         assert_eq!((kind.as_str(), reason.as_str()), ("class_cast_exception", "class java.lang.Integer cannot be cast to class java.lang.CharSequence"));
+    }
+
+    #[test]
+    fn constants_and_string_builders_run() {
+        // an enum constant is a value, not a null
+        assert_eq!(double("ChronoField.ERA.toString().length()"), 3.0);
+        assert_eq!(double("ChronoUnit.DAYS == ChronoUnit.DAYS ? 1 : 0"), 1.0);
+        assert_eq!(double("StringBuilder b = new StringBuilder('ab'); b.append(1).insert(0, b); b.toString().length()"), 6.0);
+        assert_eq!(double("new StringBuilder('a') == new StringBuilder('a') ? 1 : 0"), 0.0);
+        assert_eq!(compile_error("new StringBuilder().isEmpty()").2, "member method [java.lang.StringBuilder, isEmpty/0] not found");
     }
 
     #[test]

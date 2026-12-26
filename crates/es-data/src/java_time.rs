@@ -1198,6 +1198,14 @@ const DE_DAYS_SHORT_STANDALONE: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa",
 const DE_DAYS_NARROW: [&str; 7] = ["M", "D", "M", "D", "F", "S", "S"];
 const DE_QUARTERS_FULL: [&str; 4] = ["1. Quartal", "2. Quartal", "3. Quartal", "4. Quartal"];
 
+/// The text of `value` of `field` (a day of the week, a month) in
+/// `style` and `locale`, as DateTimeFormatterBuilder.appendText prints it;
+/// None where the locale has no text for it (the value is printed).
+pub fn display_text(locale: Locale, field: Field, style: TextStyle, value: i64) -> Option<&'static str> {
+    let (texts, first) = texts(locale, field, style)?;
+    usize::try_from(value - first).ok().and_then(|i| texts.get(i)).copied()
+}
+
 /// The texts of `field` in `style` and `locale`, and the value of the
 /// first text. Locale.ROOT has no full texts (its full style prints the
 /// abbreviated ones), prints narrow months and abbreviated standalone

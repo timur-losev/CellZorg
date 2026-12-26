@@ -234,7 +234,9 @@ enum SourceParse {
     Scaled { factor: f64, null_value: Option<f64> },
     /// DateFieldType: parsed with the field's formatter, printed by
     /// `printer` (the field's, or the requested format with its locale)
-    Date { field: &'static DateFormatter, printer: Cow<'static, DateFormatter>, resolution: es_data::date::Resolution },
+    /// a date printed by the printer, or (no printer) the parsed long a
+    /// script reads (DateFieldType's script source fetcher)
+    Date { field: &'static DateFormatter, printer: Option<Cow<'static, DateFormatter>>, resolution: es_data::date::Resolution },
     Boolean,
     Ip,
     /// RootFlattenedFieldType.valueFetcher: a non-empty map without the
@@ -714,8 +716,16 @@ impl ScriptSource {
 
 /// The source fallback of a field without doc values whose type reads
 /// its values from the source in scripts (the numbers, scaled_float,
-/// boolean and keyword served here); None for any other.
+/// boolean, keyword and dates served here); None for any other.
 pub(crate) fn script_source(fm: &FieldMapping, mapping: &Mapping) -> Option<ScriptSource> {
+    if let LeafKind::Date { formatter, resolution, .. } = &fm.kind {
+        // DateFieldType.sourceValueFetcher: each value parsed (a number
+        // printed first), the parsed null value for a null
+        let null_value = fm.echo.null_value_text.clone().map(Value::Str);
+        let parse = SourceParse::Date { field: formatter, printer: None, resolution: *resolution };
+        let paths = source_paths(mapping, &fm.full_path);
+        return Some(ScriptSource(std::sync::Arc::new(ValueFetcher::Source { paths, null_value, parse })));
+    }
     match fm.kind {
         LeafKind::Number { .. } | LeafKind::FloatingPoint { .. } | LeafKind::ScaledFloat(_) | LeafKind::Boolean { .. } | LeafKind::Keyword { .. } => {
             value_fetcher(fm, mapping, &fm.full_path, None).ok().map(|f| ScriptSource(std::sync::Arc::new(f)))
@@ -804,7 +814,7 @@ fn value_fetcher(
                 Some(f) => Cow::Owned(custom_date_formatter(f, *locale)?),
             };
             let nv = fm.echo.null_value_text.clone().map(Value::Str);
-            source(nv, SourceParse::Date { field: formatter, printer, resolution: *resolution })
+            source(nv, SourceParse::Date { field: formatter, printer: Some(printer), resolution: *resolution })
         }
         LeafKind::DenseVector(dv) => {
             let binary = match format {
@@ -1249,6 +1259,9 @@ impl SourceParse {
                     DateParseError::Unsupported(m) => Bad::NotSupported(m),
                     _ => Bad::Ignore,
                 })?;
+                let Some(printer) = printer else {
+                    return Ok(Some(Fetched::Long(value)));
+                };
                 let (seconds, nanos) = resolution.to_instant(value).map_err(|_| Bad::Ignore)?;
                 Fetched::Str(printer.format_instant(seconds, nanos).map_err(|_| Bad::Ignore)?)
             }
@@ -2075,7 +2088,7 @@ mod tests {
         let p = custom_date_formatter("yyyy/MM/dd||epoch_millis", Locale::English).ok().unwrap();
         let parse = SourceParse::Date {
             field: es_data::date::default_formatter(),
-            printer: Cow::Owned(p),
+            printer: Some(Cow::Owned(p)),
             resolution: es_data::date::Resolution::Milliseconds,
         };
         assert_eq!(parse.parse(&source(r#""1990-12-29T22:30:00.000Z""#)).ok().flatten(), Some(Fetched::Str("1990/12/29".into())));

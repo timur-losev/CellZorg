@@ -998,6 +998,8 @@ fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
         // non-finite numbers are written as strings
         PValue::Float(_) | PValue::Double(_) | PValue::Char(_) => out.push_str(&crate::json::string(&v.to_java_string())),
         PValue::Str(s) => out.push_str(&crate::json::string(s)),
+        // XContentElasticsearchExtension's writers
+        PValue::Obj(o) => out.push_str(&crate::json::string(&crate::search::java_time_value(o).map_err(|e| e.reason)?)),
         PValue::List(items) | PValue::PrimArray(_, items) => {
             out.push('[');
             for (i, item) in items.borrow().iter().enumerate() {

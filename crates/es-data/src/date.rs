@@ -1391,6 +1391,12 @@ impl DateFormatter {
         self.printer.format(seconds, nanos, 0, None)
     }
 
+    /// The printer's text of a ZonedDateTime: the instant at `offset`, a
+    /// zone id pattern printing `region`.
+    pub fn format_zoned(&self, seconds: i64, nanos: i64, offset: i32, region: Option<&'static str>) -> Result<String, String> {
+        self.printer.format(seconds, nanos, offset, region)
+    }
+
     /// DateFormatter.formatMillis: the instant at the formatter's zone,
     /// else UTC. The error is the DateTimeException's message.
     pub fn format_millis(&self, millis: i64) -> Result<String, String> {
