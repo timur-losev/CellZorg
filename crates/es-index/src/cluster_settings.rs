@@ -33,6 +33,9 @@
 //   server/src/main/java/org/elasticsearch/cluster/metadata/DataStreamLifecycleSettings.java
 //     (DATA_STREAMS_DEFAULT_RETENTION_SETTING, DATA_STREAMS_MAX_RETENTION_SETTING,
 //      FAILURE_STORE_DEFAULT_RETENTION_SETTING, their validators, createDataStreamGlobalRetention)
+//   server/src/main/java/org/elasticsearch/search/SearchModule.java
+//     (SCRIPTED_METRICS_AGG_ONLY_ALLOWED_SCRIPTS, SCRIPTED_METRICS_AGG_ALLOWED_INLINE_SCRIPTS,
+//      SCRIPTED_METRICS_AGG_ALLOWED_STORED_SCRIPTS)
 //   server/src/main/java/org/elasticsearch/node/Node.java, cluster/ClusterName.java,
 //     env/Environment.java (the static node settings named here)
 //
@@ -136,8 +139,21 @@ const MIN_RETENTION_MILLIS: i64 = 10_000;
 /// TimeValue.MINUS_ONE: a retention setting's "none"
 const MINUS_ONE: TimeValue = TimeValue { duration: -1, nanos_per_unit: 1_000_000 };
 
+/// SearchModule.SCRIPTED_METRICS_AGG_ONLY_ALLOWED_SCRIPTS (bool, false by
+/// default, Dynamic, NodeScope): whether a scripted_metric aggregation may
+/// only run the scripts the two lists below allow.
+pub const ONLY_ALLOWED_METRIC_SCRIPTS: &str = "search.aggs.only_allowed_metric_scripts";
+/// SearchModule.SCRIPTED_METRICS_AGG_ALLOWED_INLINE_SCRIPTS (a list of
+/// strings, empty by default, Dynamic, NodeScope): the sources of the
+/// inline scripts allowed.
+pub const ALLOWED_INLINE_METRIC_SCRIPTS: &str = "search.aggs.allowed_inline_metric_scripts";
+/// SearchModule.SCRIPTED_METRICS_AGG_ALLOWED_STORED_SCRIPTS (a list of
+/// strings, empty by default, Dynamic, NodeScope): the ids of the stored
+/// scripts allowed.
+pub const ALLOWED_STORED_METRIC_SCRIPTS: &str = "search.aggs.allowed_stored_metric_scripts";
+
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 19] = [
+const MODELLED: [&str; 22] = [
     MAX_SYNONYM_RULES,
     MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
@@ -157,6 +173,9 @@ const MODELLED: [&str; 19] = [
     DATA_STREAMS_DEFAULT_RETENTION,
     DATA_STREAMS_MAX_RETENTION,
     FAILURES_DEFAULT_RETENTION,
+    ONLY_ALLOWED_METRIC_SCRIPTS,
+    ALLOWED_INLINE_METRIC_SCRIPTS,
+    ALLOWED_STORED_METRIC_SCRIPTS,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -222,7 +241,10 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         MAX_SYNONYM_RULES | MAX_SHARDS_PER_NODE | MAX_VOTING_CONFIG_EXCLUSIONS => {
             parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ())
         }
-        DESTRUCTIVE_REQUIRES_NAME | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS | ALLOW_EXPENSIVE_QUERIES => {
+        DESTRUCTIVE_REQUIRES_NAME
+        | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS
+        | ALLOW_EXPENSIVE_QUERIES
+        | ONLY_ALLOWED_METRIC_SCRIPTS => {
             parse_bool_setting(text).map(|_| ())
         }
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
@@ -238,7 +260,7 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         // it unwrapped, with its 500)
         DEFAULT_REPOSITORY => crate::repositories_metadata::validate_default_repository_name(text),
         // Setting.stringListSetting: any list of strings
-        FAILURE_STORE_ENABLED => Ok(()),
+        FAILURE_STORE_ENABLED | ALLOWED_INLINE_METRIC_SCRIPTS | ALLOWED_STORED_METRIC_SCRIPTS => Ok(()),
         // Setting.timeSetting: TimeValue.parseTimeValue, then the
         // validator's validateIsolatedRetentionValue (a set value of at
         // least 10s; -1 is none); the default-against-maximum check runs over
@@ -377,13 +399,32 @@ impl ClusterSettings {
         self.byte_size_value(crate::ingest::MAX_TOTAL_METADATA_SIZE, 25)
     }
 
-    /// search.max_open_scroll_context
     /// DataStreamFailureStoreSettings.setEnabledByNamePatterns: the
-    /// setting's patterns (Settings.getAsList: a string is split at its
-    /// commas as String.split does, which drops trailing empty parts, and
-    /// the parts are trimmed).
+    /// setting's patterns.
     pub fn failure_store_enabled_patterns(&self) -> Vec<String> {
-        match self.transient.get(FAILURE_STORE_ENABLED).or_else(|| self.persistent.get(FAILURE_STORE_ENABLED)) {
+        self.string_list(FAILURE_STORE_ENABLED)
+    }
+
+    /// search.aggs.only_allowed_metric_scripts (false)
+    pub fn only_allowed_metric_scripts(&self) -> bool {
+        self.get(ONLY_ALLOWED_METRIC_SCRIPTS).and_then(|t| parse_bool_setting(&t).ok()).unwrap_or(false)
+    }
+
+    /// search.aggs.allowed_inline_metric_scripts
+    pub fn allowed_inline_metric_scripts(&self) -> Vec<String> {
+        self.string_list(ALLOWED_INLINE_METRIC_SCRIPTS)
+    }
+
+    /// search.aggs.allowed_stored_metric_scripts
+    pub fn allowed_stored_metric_scripts(&self) -> Vec<String> {
+        self.string_list(ALLOWED_STORED_METRIC_SCRIPTS)
+    }
+
+    /// A list setting's value (Settings.getAsList: a string is split at its
+    /// commas as String.split does, which drops trailing empty parts, and
+    /// the parts are trimmed), empty when unset.
+    fn string_list(&self, key: &str) -> Vec<String> {
+        match self.transient.get(key).or_else(|| self.persistent.get(key)) {
             Some(SettingValue::List(l)) => l.clone(),
             Some(SettingValue::Str(s)) => {
                 let mut parts: Vec<&str> = s.split(',').collect();
@@ -396,6 +437,7 @@ impl ClusterSettings {
         }
     }
 
+    /// search.max_open_scroll_context
     pub fn max_open_scroll_context(&self) -> i64 {
         self.get(MAX_OPEN_SCROLL_CONTEXT)
             .and_then(|t| parse_int_setting(&t, 0, i32::MAX as i64, MAX_OPEN_SCROLL_CONTEXT).ok())

@@ -1262,7 +1262,7 @@ pub(super) fn collect_text(
 }
 
 /// Each document's stored `_source`, by doc id (none where it has none)
-fn stored_sources(seg: &core_codec_lucene::reader::SegmentHandle) -> Result<Vec<Option<Vec<u8>>>, DslError> {
+pub(super) fn stored_sources(seg: &core_codec_lucene::reader::SegmentHandle) -> Result<Vec<Option<Vec<u8>>>, DslError> {
     let number = seg.fields.iter().find(|f| f.name == "_source").map(|f| f.number);
     Ok(seg
         .stored_documents()

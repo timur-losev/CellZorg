@@ -10,6 +10,8 @@
 //   phase/DefaultUserTreeToIRTreePhase.java (the casts and dynamic nodes
 //     the IR gets)
 //   symbol/SemanticScope.java (variables and their scopes)
+//   phase/PainlessSemanticAnalysisPhase.java (visitFunction: the execute
+//     arguments and getters declared as writable variables)
 //   node/{ENumeric,EDecimal}.java semantics (constants and their limits)
 //   phase/DefaultConstantFoldingOptimizationPhase.java (the unary, binary,
 //     concatenation, boolean, comparison and cast nodes over constants
@@ -96,6 +98,9 @@ pub enum CompKind {
 #[derive(Clone, Debug)]
 pub enum Target {
     Local(usize),
+    /// a script variable (an execute argument or a getter's value, which
+    /// Painless declares as writable locals of the execute method)
+    Global(usize),
     /// a def receiver's field (setter, map put, list set)
     DotDef(Box<E>, String),
     /// a map or list receiver's brace store, or a def one's
@@ -1084,8 +1089,12 @@ impl Cx<'_> {
                         return Err(CompileError::iae(*sat, format!("Variable [{name}] is read-only.")));
                     }
                     (Target::Local(v.slot), v.ty.clone())
-                } else if self.ctx.globals.iter().any(|(g, _)| g == name) {
-                    return Err(CompileError::iae(*sat, format!("Variable [{name}] is read-only.")));
+                } else if let Some(i) = self.ctx.globals.iter().position(|(g, _)| g == name) {
+                    // a compound assignment reads it
+                    if op.is_some() {
+                        self.reads_global[i] = true;
+                    }
+                    (Target::Global(i), self.ctx.globals[i].1.clone())
                 } else {
                     return Err(CompileError::iae(*sat, format!("cannot resolve symbol [{name}]")));
                 }

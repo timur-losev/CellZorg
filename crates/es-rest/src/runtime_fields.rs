@@ -382,7 +382,7 @@ fn emit_from_object(field: &RuntimeFieldType, v: &SValue, out: &mut Emitted) {
 
 /// params._source as the script reads it (SourceLookup's map: whole
 /// numbers as Integer when they fit, else Long; decimals as Double).
-fn source_to_painless(v: &SValue) -> PValue {
+pub(crate) fn source_to_painless(v: &SValue) -> PValue {
     match v {
         SValue::Null => PValue::Null,
         SValue::Bool(b) => PValue::Bool(*b),

@@ -856,7 +856,9 @@ pub(super) fn collect_histogram(
     let (buckets, _) = terms_buckets(reader, keyed, Vec::new(), spec, r, types, &thresholds)?;
     // EmptyBucketInfo: buildEmptySubAggregations
     let empty = if min_doc_count == 0 {
-        Some(collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, None)?)
+        let mut empty = collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, None)?;
+        super::empty_scripted_metrics(&spec.subs, &mut empty);
+        Some(empty)
     } else {
         None
     };

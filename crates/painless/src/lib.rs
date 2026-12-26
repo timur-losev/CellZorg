@@ -278,6 +278,20 @@ mod tests {
     }
 
     #[test]
+    fn script_variables_are_writable_locals() {
+        // PainlessSemanticAnalysisPhase.visitFunction declares the execute
+        // arguments and getters as writable variables
+        assert_eq!(double("_score = 5; return _score"), 5.0);
+        assert_eq!(double("_score += 1; return _score"), 3.0);
+        assert_eq!(double("params = [:]; params.x = 1.5; return params.x"), 1.5);
+        // a rebinding stays within the run
+        let script = compile("_score = 7; return _score", &score_ctx()).unwrap();
+        let globals = [Value::map(Vec::new()), Value::Double(2.0)];
+        script.execute(&globals, &NoBindings).unwrap();
+        assert!(matches!(globals[1], Value::Double(d) if d == 2.0));
+    }
+
+    #[test]
     fn reads_global_reports_score_use() {
         assert!(compile("_score * 2", &score_ctx()).unwrap().reads_global(1));
         assert!(!compile("params.m", &score_ctx()).unwrap().reads_global(1));

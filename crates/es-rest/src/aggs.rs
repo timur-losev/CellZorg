@@ -118,6 +118,7 @@ mod significant;
 mod single_bucket;
 pub mod top_hits;
 mod matrix_stats;
+mod scripted_metric;
 mod value_type;
 mod weighted_avg;
 
@@ -188,6 +189,8 @@ pub enum AggKind {
     /// MatrixStatsAggregationBuilder (aggs/matrix_stats.rs): its fields
     /// are its own
     MatrixStats(Box<matrix_stats::MatrixSpec>),
+    /// ScriptedMetricAggregationBuilder (aggs/scripted_metric.rs)
+    ScriptedMetric(Box<scripted_metric::ScriptedSpec>),
 }
 
 /// What one element of a bucket order compares (InternalOrder): the
@@ -578,6 +581,7 @@ impl AggKind {
             AggKind::AdjacencyMatrix(_) => adjacency_matrix::NAME,
             AggKind::RareTerms(_) => rare_terms::NAME,
             AggKind::MatrixStats(_) => matrix_stats::NAME,
+            AggKind::ScriptedMetric(_) => scripted_metric::NAME,
         }
     }
 
@@ -762,8 +766,12 @@ fn parse_level(obj: &serde_json::Map<String, Value>, level: usize) -> Result<(Ve
             }
         };
         // ValuesSourceAggregationBuilder.LeafOnly.subAggregations (and
-        // SignificantTextAggregationBuilder's)
-        if subs.is_some() && (!kind.is_bucket() || matches!(kind, AggKind::SignificantText(_))) {
+        // SignificantTextAggregationBuilder's); a scripted_metric builds its
+        // sub-aggregators but collects none and renders none
+        if subs.is_some()
+            && (!kind.is_bucket() || matches!(kind, AggKind::SignificantText(_)))
+            && !matches!(kind, AggKind::ScriptedMetric(_))
+        {
             return Err(DslError {
                 kind: "illegal_argument_exception",
                 reason: format!("Aggregator [{name}] of type [{ty}] cannot accept sub-aggregations"),
@@ -839,6 +847,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         adjacency_matrix::NAME => return adjacency_matrix::parse(name, b),
         rare_terms::NAME => return rare_terms::parse(name, b),
         matrix_stats::NAME => return matrix_stats::parse(name, b),
+        scripted_metric::NAME => return scripted_metric::parse(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
@@ -1266,6 +1275,25 @@ pub enum ShardAgg {
     /// InternalMatrixStats (aggs/matrix_stats.rs): its running stats, none
     /// when no doc was collected
     MatrixStats(Option<Box<matrix_stats::RunningStats>>),
+    /// InternalScriptedMetric (aggs/scripted_metric.rs): the shard's
+    /// combined result
+    ScriptedMetric(Box<scripted_metric::Combined>),
+}
+
+/// buildEmptySubAggregations: a scripted_metric's empty aggregation (a
+/// list of one null) runs no script, where collecting over no docs runs
+/// its init and combine scripts; `aggs`, the results of `specs` over no
+/// docs, take the empty ones, at every depth.
+fn empty_scripted_metrics(specs: &[AggSpec], aggs: &mut [ShardAgg]) {
+    for (spec, agg) in specs.iter().zip(aggs.iter_mut()) {
+        if matches!(spec.kind, AggKind::ScriptedMetric(_)) {
+            *agg = scripted_metric::empty();
+            continue;
+        }
+        for subs in agg.sub_lists_mut() {
+            empty_scripted_metrics(&spec.subs, subs);
+        }
+    }
 }
 
 impl ShardAgg {
@@ -1295,6 +1323,7 @@ impl ShardAgg {
             ShardAgg::Metric { .. }
             | ShardAgg::WeightedAvg { .. }
             | ShardAgg::MatrixStats(_)
+            | ShardAgg::ScriptedMetric(_)
             | ShardAgg::GeoBounds { .. }
             | ShardAgg::GeoCentroid { .. }
             | ShardAgg::Cardinality(_)
@@ -1496,6 +1525,8 @@ struct Resolved {
     weighted: Option<weighted_avg::Sources>,
     /// a matrix_stats' numeric sources
     matrix: Option<matrix_stats::Sources>,
+    /// a scripted_metric's compiled scripts
+    scripted: Option<Box<scripted_metric::Built>>,
     /// a composite's sources and after key
     composite: Option<Box<composite::Built>>,
     /// the queries of a filter, filters or global aggregation
@@ -1559,6 +1590,7 @@ fn resolve_all<'a>(
                     text: None,
                     weighted: None,
                     matrix: None,
+                    scripted: None,
                     composite: None,
                     queries: own,
                     docs: Vec::new(),
@@ -1582,6 +1614,7 @@ fn resolve_all<'a>(
                     text: None,
                     weighted: None,
                     matrix: None,
+                    scripted: None,
                     composite: None,
                     queries: Vec::new(),
                     docs: Vec::new(),
@@ -1603,6 +1636,31 @@ fn resolve_all<'a>(
                     text: None,
                     weighted: None,
                     matrix,
+                    scripted: None,
+                    composite: None,
+                    queries: Vec::new(),
+                    docs: Vec::new(),
+                    ranges: None,
+                    ip_ranges: None,
+                    format: None,
+                    scores: None,
+                    sig: None,
+                });
+            }
+            // ScriptedMetricAggregationBuilder.doBuild compiles its scripts;
+            // its sub-aggregators are built (their factories' failures
+            // surface), never collected
+            if let AggKind::ScriptedMetric(m) = &spec.kind {
+                let scripted = Some(Box::new(scripted_metric::resolve(&spec.name, m, types)?));
+                let subs = resolve_all(&spec.subs, types, index, &below, queries)?;
+                return Ok(Resolved {
+                    source: Source::Unmapped,
+                    histogram: None,
+                    subs,
+                    text: None,
+                    weighted: None,
+                    matrix: None,
+                    scripted,
                     composite: None,
                     queries: Vec::new(),
                     docs: Vec::new(),
@@ -1626,6 +1684,7 @@ fn resolve_all<'a>(
                     text: None,
                     weighted,
                     matrix: None,
+                    scripted: None,
                     composite: None,
                     queries: Vec::new(),
                     docs: Vec::new(),
@@ -1648,6 +1707,7 @@ fn resolve_all<'a>(
                     text: None,
                     weighted: None,
                     matrix: None,
+                    scripted: None,
                     composite: built,
                     queries: Vec::new(),
                     docs: Vec::new(),
@@ -1721,6 +1781,7 @@ fn resolve_all<'a>(
                 text: None,
                 weighted: None,
                 matrix: None,
+                    scripted: None,
                 composite: None,
                 queries: Vec::new(),
                 docs: Vec::new(),
@@ -2373,6 +2434,9 @@ fn collect_level(
             AggKind::TopHits(_) => top_hits::collect(reader, matching, spec, r)?,
             AggKind::AdjacencyMatrix(a) => adjacency_matrix::collect(reader, matching, spec, a, r, types)?,
             AggKind::RareTerms(s) => rare_terms::collect(reader, matching, spec, s, r, types)?,
+            AggKind::ScriptedMetric(_) => {
+                scripted_metric::collect(reader, matching, r.scripted.as_ref().expect("resolved scripts"), r.scores.as_ref())?
+            }
             _ => collect_metric(reader, matching, spec, r, types, top == Some(true))?,
         });
     }
@@ -3078,6 +3142,7 @@ fn reduce_aggs_in(specs: &[AggSpec], lists: &[&[ShardAgg]], request_order: bool)
                 Reduced::leaf(name, weighted_avg::NAME, "InternalWeightedAvg", json, Prop::Single(value))
             }
             AggKind::MatrixStats(_) => matrix_stats::reduce(name, &aggs)?,
+            AggKind::ScriptedMetric(m) => scripted_metric::reduce(name, m, &aggs)?,
             AggKind::Cardinality(_) => {
                 let (json, value) = cardinality::reduce(&aggs);
                 Reduced::leaf(name, cardinality::NAME, "InternalCardinality", json, Prop::Single(value))
@@ -3385,7 +3450,8 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::TopHits(_)
         | AggKind::AdjacencyMatrix(_)
         | AggKind::RareTerms(_)
-        | AggKind::MatrixStats(_) => unreachable!("not a numeric metric"),
+        | AggKind::MatrixStats(_)
+        | AggKind::ScriptedMetric(_) => unreachable!("not a numeric metric"),
     }
 }
 
@@ -3620,7 +3686,8 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::TopHits(_)
         | AggKind::AdjacencyMatrix(_)
         | AggKind::RareTerms(_)
-        | AggKind::MatrixStats(_) => unreachable!(),
+        | AggKind::MatrixStats(_)
+        | AggKind::ScriptedMetric(_) => unreachable!(),
     };
     Ok((json, prop))
 }

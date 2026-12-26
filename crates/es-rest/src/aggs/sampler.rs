@@ -120,9 +120,11 @@ pub fn needs_scores(specs: &[AggSpec]) -> bool {
 
 /// A sampler, or a top_hits aggregation, which keeps its buckets' best
 /// scored docs (TopHitsAggregator.scoreMode: COMPLETE, or for a sort
-/// that reads no score COMPLETE_NO_SCORES; the scores are taken anyway)
+/// that reads no score COMPLETE_NO_SCORES; the scores are taken anyway),
+/// or a scripted_metric (ScriptedMetricAggregator.scoreMode: COMPLETE),
+/// whose map script reads `_score`
 fn scored(kind: &AggKind) -> bool {
-    is_sampler(kind) || matches!(kind, AggKind::TopHits(_))
+    is_sampler(kind) || matches!(kind, AggKind::TopHits(_) | AggKind::ScriptedMetric(_))
 }
 
 /// A sampler below nested or reverse nested docs (which the scorer of the

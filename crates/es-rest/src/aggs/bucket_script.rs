@@ -200,7 +200,7 @@ fn context(selector: bool) -> &'static painless::Context {
 }
 
 /// The contexts import no functions
-struct NoBindings;
+pub(super) struct NoBindings;
 
 impl painless::Bindings for NoBindings {
     fn call(&self, _: usize, _: &[PValue]) -> Result<PValue, Cause> {

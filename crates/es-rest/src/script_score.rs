@@ -10,6 +10,8 @@
 //   common/lucene/search/function/ScriptScoreQuery.java (ScriptScorer: the
 //     score checked and boosted; MinScoreScorer; explain, toString)
 //   script/ScoreScript.java (params, _score, doc)
+//   script/ScriptedMetricAggContexts.java (MapScript: its params with the
+//     lookup vars put in, state, _score, doc)
 //   script/FieldScript.java (the field context: params and doc)
 //   script/ScoreScriptUtils.java (saturation, sigmoid, decayNumeric*)
 //   script/VectorScoreScriptUtils.java (l1norm, l2norm, cosineSimilarity,
@@ -141,13 +143,17 @@ pub(crate) enum ScriptContext {
     /// a runtime field's script (AbstractFieldScript): nothing returned,
     /// its values emitted
     Runtime(es_data::mapping::runtime::RuntimeType),
+    /// a scripted_metric aggregation's map script
+    /// (ScriptedMetricAggContexts.MapScript): nothing returned, its state
+    /// changed
+    AggsMap,
 }
 
 /// The binding names of a context, by index
 fn binding_name(context: ScriptContext, index: usize) -> &'static str {
     use es_data::mapping::runtime::RuntimeType;
     match context {
-        ScriptContext::Field => return ["field"][index],
+        ScriptContext::Field | ScriptContext::AggsMap => return ["field"][index],
         // runtime_scripts::context: emit (the date context's parse), then field
         ScriptContext::Runtime(RuntimeType::Date) => return ["emit", "parse", "field"][index],
         ScriptContext::Runtime(RuntimeType::Composite | RuntimeType::Lookup) => return ["emit", "emit", "field"][index],
@@ -259,6 +265,30 @@ fn build(query: Query, script: &crate::script::Script, min_score: Option<f32>, m
     Ok(Query::FunctionScore { query: Box::new(query), function: ScoreFunctionRef(Arc::new(function)) })
 }
 
+/// The map context of a scripted_metric aggregation
+/// (ScriptedMetricAggContexts.MapScript.CONTEXT, a DocBasedScript): its
+/// params, state, _score and doc, the field API, nothing returned
+fn aggs_map_context() -> &'static painless::Context {
+    static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| {
+        let map = Ty::class("java.util.Map");
+        painless::Context {
+            return_type: Some(Ty::Void),
+            globals: vec![
+                ("params".into(), map.clone()),
+                ("state".into(), map.clone()),
+                ("_score".into(), Ty::Prim(Prim::Double)),
+                ("doc".into(), map),
+            ],
+            bindings: vec![(
+                "field".into(),
+                Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class("org.elasticsearch.script.field.Field") },
+            )],
+            classes: Vec::new(),
+        }
+    })
+}
+
 /// context.compile(script, ScoreScript.CONTEXT) and newFactory: the
 /// script compiled for the score context against the shard's mapping.
 /// What is not served is refused as the `owner`'s; a compile error is
@@ -292,6 +322,7 @@ pub(crate) fn compile_for(
         ScriptContext::Score => score_context(),
         ScriptContext::Field => field_context(),
         ScriptContext::Runtime(ty) => crate::runtime_scripts::context(ty),
+        ScriptContext::AggsMap => aggs_map_context(),
     };
     let compiled = match painless::compile(&script.id_or_code, painless_context) {
         Ok(c) => c,
@@ -397,6 +428,11 @@ impl ScoreScript {
     /// newInstance for a leaf: its params (a copy the script may change,
     /// with LeafSearchLookup's doc, _doc, _source and _fields) and the
     /// doc lookup
+    /// The script's own params
+    pub(crate) fn params(&self) -> &serde_json::Map<String, Value> {
+        &self.params
+    }
+
     pub(crate) fn leaf<'a>(&'a self, seg: &'a SegmentHandle) -> LeafScript<'a> {
         let leaf = Leaf {
             context: self.context,
@@ -462,6 +498,35 @@ impl LeafScript<'_> {
         let globals = [params, self.doc.clone()];
         let failure = self.script.execute(&globals, &self.leaf).err().map(script_exception);
         (std::mem::take(&mut *self.leaf.emitted.borrow_mut()), failure)
+    }
+
+    /// A scripted_metric map script's newInstance for this leaf, then
+    /// setDocument, setScorer and execute on a doc: its params are a copy
+    /// of `params` (a map) with the leaf's lookup vars put in, `state` the
+    /// bucket's state map, `source` the document's params._source (when
+    /// the script reads it). A runtime failure is its script_exception.
+    pub(crate) fn run_map(&self, params: &PValue, doc: i32, score: f64, state: &PValue, source: Option<PValue>) -> Result<(), EsException> {
+        self.leaf.doc.set(doc);
+        let PValue::Map(base) = params else { unreachable!("params are a map") };
+        let PValue::Map(lookup) = &self.params else { unreachable!("params are a map") };
+        let mut entries: painless::value::JMap = base.borrow().clone();
+        for (k, v) in lookup.borrow().iter() {
+            let PValue::Str(key) = k else { continue };
+            if !matches!(&**key, "doc" | "_doc" | "_source" | "_fields") {
+                continue;
+            }
+            let v = match (&**key, &source) {
+                ("_source", Some(source)) => source.clone(),
+                _ => v.clone(),
+            };
+            match entries.iter_mut().find(|(e, _)| matches!(e, PValue::Str(s) if s == key)) {
+                Some(e) => e.1 = v,
+                None => entries.push((k.clone(), v)),
+            }
+        }
+        let globals = [PValue::map(entries), state.clone(), PValue::Double(score), self.doc.clone()];
+        self.script.execute(&globals, &self.leaf).map_err(script_exception)?;
+        Ok(())
     }
 
     /// Whether the script may read params._source: its text names it

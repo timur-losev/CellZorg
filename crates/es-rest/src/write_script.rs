@@ -962,7 +962,7 @@ fn from_json(v: &JVal, mut linked: Option<&mut Linked>) -> Result<PValue, EsExce
 }
 
 /// Object.hashCode of a map key, for its HashMap order
-fn java_hash_code(v: &PValue) -> i32 {
+pub(crate) fn java_hash_code(v: &PValue) -> i32 {
     match v {
         PValue::Null => 0,
         PValue::Bool(b) => {

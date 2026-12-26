@@ -53,7 +53,8 @@ enum Flow {
 
 pub struct Interp<'p> {
     program: &'p Program,
-    globals: &'p [Value],
+    /// the script's variables, which an assignment rebinds for this run
+    globals: Vec<Value>,
     bindings: &'p dyn Bindings,
     /// the source offset of the last debug line
     pub at: Option<usize>,
@@ -84,7 +85,7 @@ pub fn default_value(ty: &Ty) -> Value {
 
 impl<'p> Interp<'p> {
     pub fn new(program: &'p Program, globals: &'p [Value], bindings: &'p dyn Bindings) -> Self {
-        Interp { program, globals, bindings, at: None, loop_counter: MAX_LOOP_COUNTER }
+        Interp { program, globals: globals.to_vec(), bindings, at: None, loop_counter: MAX_LOOP_COUNTER }
     }
 
     pub fn run_main(&mut self) -> R<Value> {
@@ -397,7 +398,7 @@ impl<'p> Interp<'p> {
     ) -> R<Value> {
         // the receiver and index first, then the value (Java's order)
         let (recv, index) = match target {
-            Target::Local(_) => (None, None),
+            Target::Local(_) | Target::Global(_) => (None, None),
             Target::DotDef(r, _) => (Some(self.eval(r, locals)?), None),
             Target::Brace(r, i) => {
                 let r = self.eval(r, locals)?;
@@ -408,6 +409,7 @@ impl<'p> Interp<'p> {
         let old = match (op, target) {
             (None, _) => None,
             (Some(_), Target::Local(slot)) => Some(locals[*slot].clone()),
+            (Some(_), Target::Global(i)) => Some(self.globals.get(*i).cloned().unwrap_or(Value::Null)),
             (Some(_), Target::DotDef(_, name)) => Some(self.getter(recv.as_ref().expect("receiver"), name)?),
             (Some(_), Target::Brace(..)) => Some(self.brace_load(recv.as_ref().expect("receiver"), index.as_ref().expect("index"))?),
         };
@@ -429,6 +431,11 @@ impl<'p> Interp<'p> {
         }
         match target {
             Target::Local(slot) => locals[*slot] = new.clone(),
+            Target::Global(i) => {
+                if let Some(g) = self.globals.get_mut(*i) {
+                    *g = new.clone();
+                }
+            }
             Target::DotDef(_, name) => self.setter(recv.as_ref().expect("receiver"), name, new.clone())?,
             Target::Brace(..) => self.brace_store(recv.as_ref().expect("receiver"), index.as_ref().expect("index"), new.clone())?,
         }
