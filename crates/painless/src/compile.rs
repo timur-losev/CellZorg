@@ -961,6 +961,25 @@ impl Cx<'_> {
         Err(CompileError::iae(at, format!("Unknown call [{name}] with [{}] arguments.", args.len())))
     }
 
+    /// A partial type name: a symbol that is no variable, global or class,
+    /// and the field accesses over it (`foo.bar`), which Painless reads as
+    /// the start of a dotted type name. The node that takes it as a value
+    /// (a field access over it, a call on it, a brace access) reports it
+    /// unresolved at its own position, naming the dotted name so far.
+    fn partial_name(&self, e: &Expr) -> Option<String> {
+        match e {
+            Expr::Symbol { name, .. } => {
+                let known = self.vars.iter().any(|v| &v.name == name)
+                    || self.ctx.globals.iter().any(|(g, _)| g == name)
+                    || self.ctx.classes.iter().any(|(c, _)| c == name)
+                    || lookup::resolve_class(name).is_some();
+                (!known).then(|| name.clone())
+            }
+            Expr::Dot { prefix, name, .. } => self.partial_name(prefix).map(|p| format!("{p}.{name}")),
+            _ => None,
+        }
+    }
+
     /// A prefix naming a static type (a class symbol that is no variable)
     fn static_prefix(&self, prefix: &Expr) -> Option<String> {
         match prefix {
@@ -994,6 +1013,9 @@ impl Cx<'_> {
             let args = self.args(args, &sig.params)?;
             return Ok((E::Static { at, class, name: name.to_string(), args }, sig.ret));
         }
+        if let Some(partial) = self.partial_name(prefix) {
+            return Err(CompileError::iae(at, format!("cannot resolve symbol [{partial}]")));
+        }
         let (recv, rt) = self.expr(prefix, true)?;
         match &rt {
             Ty::Def => {
@@ -1026,6 +1048,11 @@ impl Cx<'_> {
                 return Err(CompileError::unsupported(at, &format!("static field [{class}, {name}]")));
             };
             return Ok((E::Const(const_of(&value)), ty));
+        }
+        // the outermost field access of a partial type name: the name it
+        // has grown to is unresolved here
+        if let Some(partial) = self.partial_name(prefix) {
+            return Err(CompileError::iae(at, format!("cannot resolve symbol [{partial}.{name}]")));
         }
         let (recv, rt) = self.expr(prefix, true)?;
         match &rt {

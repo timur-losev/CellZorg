@@ -219,6 +219,19 @@ mod tests {
         assert_eq!(compile_error("'a' + 1"), (0, "class_cast_exception".into(), "Cannot cast from [java.lang.String] to [double].".into()));
         assert_eq!(compile_error("1 +").2, "unexpected end of script.");
         assert_eq!(compile_error("x + 1").2, "cannot resolve symbol [x]");
+        // a partial type name, reported by the node that takes it as a value
+        for (source, offset, name) in [
+            ("foo.bar()", 3, "foo"),
+            ("foo.bar.baz", 7, "foo.bar.baz"),
+            ("1 + foo.bar.baz()", 11, "foo.bar"),
+            ("foo.bar[1]", 3, "foo.bar"),
+            ("foo.bar(1).baz", 3, "foo"),
+            ("foo?.bar.baz", 8, "foo.bar.baz"),
+            ("foo[0]", 0, "foo"),
+        ] {
+            let (at, kind, reason) = compile_error(source);
+            assert_eq!((at, kind.as_str(), reason), (offset, "illegal_argument_exception", format!("cannot resolve symbol [{name}]")), "{source}");
+        }
         assert_eq!(compile_error("int x = 1; int x = 2; x").2, "variable [x] is already defined");
         assert_eq!(compile_error("1 + 2; 3").2, "not a statement: result not used from addition operation [+]");
         // visitDot, visitBrace, visitSymbol, visitNull

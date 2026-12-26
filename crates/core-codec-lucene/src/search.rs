@@ -546,6 +546,44 @@ pub trait ScoreFunction: std::fmt::Debug + Send + Sync {
         true
     }
 
+    /// Whether the function reads the terms of the wrapped query with
+    /// their statistics (QueryVisitor.termCollector over the query,
+    /// TermStates.build of each term when the weight is created): they
+    /// are then given to `score_leaf_with_terms` and
+    /// `explain_doc_with_terms`.
+    fn needs_term_stats(&self) -> bool {
+        false
+    }
+
+    /// `score_leaf` given the wrapped query's terms (empty unless the
+    /// function needs them).
+    fn score_leaf_with_terms(
+        &self,
+        seg: &mut crate::reader::SegmentHandle,
+        matches: BTreeMap<i32, f32>,
+        query_docs: Vec<Vec<i32>>,
+        boost: f32,
+        _terms: &[crate::term_collector::QueryTerm],
+    ) -> Result<BTreeMap<i32, f32>, BoxErr> {
+        self.score_leaf(seg, matches, query_docs, boost)
+    }
+
+    /// `explain_doc` given the wrapped query's terms (empty unless the
+    /// function needs them).
+    #[allow(clippy::too_many_arguments)]
+    fn explain_doc_with_terms(
+        &self,
+        seg: &mut crate::reader::SegmentHandle,
+        doc: i32,
+        inner: crate::explain::Explanation,
+        query_docs: Vec<Vec<i32>>,
+        query_texts: Vec<String>,
+        boost: f32,
+        _terms: &[crate::term_collector::QueryTerm],
+    ) -> Result<crate::explain::Explanation, BoxErr> {
+        self.explain_doc(seg, doc, inner, query_docs, query_texts, boost)
+    }
+
     /// One leaf's scores: the wrapped query's matches with their scores
     /// (deleted documents included) and the documents of each of
     /// `queries`, giving each match its score; a match left out does not
@@ -808,7 +846,52 @@ pub struct Hit {
 pub(crate) type Matches = BTreeMap<i32, f32>;
 /// Keyed by (field, term or phrase key, boost bits): the same term under
 /// another boost has another weight.
-pub(crate) type ScorerMap = HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>;
+#[derive(Default)]
+pub(crate) struct ScorerMap {
+    scorers: HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>,
+    /// the terms of the wrapped query of each function that reads them
+    /// (`ScoreFunction::needs_term_stats`), by the function's address:
+    /// what the function's weight collects when it is created
+    query_terms: HashMap<usize, Arc<Vec<crate::term_collector::QueryTerm>>>,
+}
+
+impl ScorerMap {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// The terms collected for a function's wrapped query (none for a
+    /// function that does not read them).
+    pub(crate) fn query_terms(&self, function: &ScoreFunctionRef) -> Result<&[crate::term_collector::QueryTerm], BoxErr> {
+        if !function.0.needs_term_stats() {
+            return Ok(&[]);
+        }
+        match self.query_terms.get(&function_key(function)) {
+            Some(terms) => Ok(terms),
+            None => Err("the term statistics of a function's query were not collected with its weight".into()),
+        }
+    }
+}
+
+impl std::ops::Deref for ScorerMap {
+    type Target = HashMap<(String, Vec<u8>, u32), Option<Bm25Scorer>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.scorers
+    }
+}
+
+impl std::ops::DerefMut for ScorerMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.scorers
+    }
+}
+
+/// A function's identity in a weight: the address of its value (a query's
+/// clone shares it).
+fn function_key(function: &ScoreFunctionRef) -> usize {
+    Arc::as_ptr(&function.0) as *const () as usize
+}
 
 /// Phrase scorers are keyed by (field, PHRASE_KEY_MARK + length-prefixed
 /// terms), synonym and multi-phrase scorers by their own marks.
@@ -1115,6 +1198,14 @@ pub(crate) fn build_scorers(
             build_scorers(reader, query, sim, boost, out)?;
             for sub in function.0.queries() {
                 build_scorers(reader, &sub, sim, 1.0, out)?;
+            }
+            // ScriptScoreQuery / FunctionScoreQuery.createWeight: the terms
+            // of the query (the function score query's own, which visits
+            // the wrapped one) for a script that reads _termStats
+            let key = function_key(function);
+            if function.0.needs_term_stats() && !out.query_terms.contains_key(&key) {
+                let terms = crate::term_collector::query_terms(reader, query)?;
+                out.query_terms.insert(key, terms);
             }
         }
     }
@@ -1531,7 +1622,7 @@ pub(crate) fn eval_leaf(
             for sub in function.0.queries() {
                 query_docs.push(eval_leaf(seg, &sub, scorers, 1.0)?.into_keys().collect());
             }
-            function.0.score_leaf(seg, matches, query_docs, own)
+            function.0.score_leaf_with_terms(seg, matches, query_docs, own, scorers.query_terms(function)?)
         }
         Query::DisMax { disjuncts, tie_breaker } => {
             // DisjunctionMaxScorer.score: the disjuncts on the doc in turn;

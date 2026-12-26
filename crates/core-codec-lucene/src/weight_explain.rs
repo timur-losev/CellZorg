@@ -365,7 +365,7 @@ fn explain_in(
                 query_docs.push(eval_leaf(seg, &sub, scorers, 1.0)?.into_keys().collect());
                 query_texts.push(query_string(&sub, "", cx.text));
             }
-            function.0.explain_doc(seg, doc, inner, query_docs, query_texts, own)
+            function.0.explain_doc_with_terms(seg, doc, inner, query_docs, query_texts, own, scorers.query_terms(function)?)
         }
         // BlockJoinWeight.explain / BlockJoinScorer.explain: the best
         // matching child of the block (the worst for score mode Min)

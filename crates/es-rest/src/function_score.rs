@@ -57,6 +57,7 @@
 // over the leaf's scored matches.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use core_codec_lucene::explain::Explanation;
@@ -64,12 +65,14 @@ use core_codec_lucene::half_float::sortable_short_to_half_float;
 use core_codec_lucene::reader::{BoxErr, SegmentHandle};
 use core_codec_lucene::search::{Query, ScoreFunction as EngineFunction, ScoreFunctionRef};
 use core_codec_lucene::segment_writer::{sortable_int_to_float, sortable_long_to_double};
+use core_codec_lucene::term_collector::QueryTerm;
 use es_data::java_fmt::java_double;
 use es_index::errors::EsException;
 use serde_json::Value;
 
 use crate::dsl::{err, unsupported, Cx, DslError, FieldKind, FieldTypes};
 use crate::number_query::NumberType;
+use crate::script_term_stats::TermLeaf;
 
 const NAME: &str = "function_score";
 
@@ -760,7 +763,7 @@ impl FunctionScore {
         Ok(factor)
     }
 
-    fn leaf_values<'a>(&'a self, seg: &'a SegmentHandle) -> Result<Vec<LeafValues<'a>>, BoxErr> {
+    fn leaf_values<'a>(&'a self, seg: &'a SegmentHandle, terms: &Rc<TermLeaf>) -> Result<Vec<LeafValues<'a>>, BoxErr> {
         self.functions
             .iter()
             .map(|f| {
@@ -783,7 +786,16 @@ impl FunctionScore {
                         None => LeafValues::None,
                     },
                     Function::Decay { field, data, .. } => LeafValues::Doubles(data.doubles(seg, field)?),
-                    Function::Script(script) => LeafValues::Script(script.leaf(seg)),
+                    // FunctionScoreQuery.createWeight gives the term
+                    // statistics to the unfiltered script functions only: a
+                    // filtered one (a FilterScoreFunction) that reads
+                    // _termStats fails getLeafScoreFunction
+                    Function::Script(script) if f.filter.is_some() && script.needs_term_stats() => {
+                        let reason = "Cannot invoke \"java.util.function.BiFunction.apply(Object, Object)\" because \"this.termStatsFactory\" is null";
+                        let npe = EsException { is_elasticsearch: false, ..EsException::new("null_pointer_exception", reason, 500) };
+                        return Err(Box::new(npe) as BoxErr);
+                    }
+                    Function::Script(script) => LeafValues::Script(script.leaf_with_terms(seg, terms.clone())),
                 })
             })
             .collect()
@@ -826,15 +838,33 @@ impl EngineFunction for FunctionScore {
         ScoreFunctionRef(Arc::new(FunctionScore { filters: queries, ..self.clone() }))
     }
 
+    /// FunctionScoreQuery.createWeight: the wrapped query's terms are
+    /// collected when an unfiltered script function reads _termStats
+    fn needs_term_stats(&self) -> bool {
+        self.functions.iter().any(|f| f.filter.is_none() && matches!(&f.function, Function::Script(s) if s.needs_term_stats()))
+    }
+
     fn score_leaf(
         &self,
         seg: &mut SegmentHandle,
         matches: BTreeMap<i32, f32>,
         query_docs: Vec<Vec<i32>>,
-        _boost: f32,
+        boost: f32,
     ) -> Result<BTreeMap<i32, f32>, BoxErr> {
+        self.score_leaf_with_terms(seg, matches, query_docs, boost, &[])
+    }
+
+    fn score_leaf_with_terms(
+        &self,
+        seg: &mut SegmentHandle,
+        matches: BTreeMap<i32, f32>,
+        query_docs: Vec<Vec<i32>>,
+        _boost: f32,
+        terms: &[QueryTerm],
+    ) -> Result<BTreeMap<i32, f32>, BoxErr> {
+        let terms = Rc::new(TermLeaf::new(seg, terms)?);
         let seg: &SegmentHandle = seg;
-        let values = self.leaf_values(seg)?;
+        let values = self.leaf_values(seg, &terms)?;
         let in_filter = |f: usize, doc: i32| query_docs[f].binary_search(&doc).is_ok();
         let mut out = BTreeMap::new();
         for (doc, sub_score) in matches {
@@ -870,12 +900,26 @@ impl EngineFunction for FunctionScore {
         inner: Explanation,
         query_docs: Vec<Vec<i32>>,
         query_texts: Vec<String>,
-        _boost: f32,
+        boost: f32,
     ) -> Result<Explanation, BoxErr> {
+        self.explain_doc_with_terms(seg, doc, inner, query_docs, query_texts, boost, &[])
+    }
+
+    fn explain_doc_with_terms(
+        &self,
+        seg: &mut SegmentHandle,
+        doc: i32,
+        inner: Explanation,
+        query_docs: Vec<Vec<i32>>,
+        query_texts: Vec<String>,
+        _boost: f32,
+        terms: &[QueryTerm],
+    ) -> Result<Explanation, BoxErr> {
+        let terms = Rc::new(TermLeaf::new(seg, terms)?);
         let seg: &SegmentHandle = seg;
         let mut explanation = inner;
         if !self.functions.is_empty() {
-            let values = self.leaf_values(seg)?;
+            let values = self.leaf_values(seg, &terms)?;
             let in_filter = |f: usize, doc: i32| query_docs[f].binary_search(&doc).is_ok();
             let single = self.functions.len() == 1 && self.functions[0].filter.is_none();
             let mut explained = Vec::new();

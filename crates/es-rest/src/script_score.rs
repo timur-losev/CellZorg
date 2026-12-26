@@ -9,7 +9,8 @@
 //     doToQuery)
 //   common/lucene/search/function/ScriptScoreQuery.java (ScriptScorer: the
 //     score checked and boosted; MinScoreScorer; explain, toString)
-//   script/ScoreScript.java (params, _score, doc)
+//   script/ScoreScript.java (params, _score, doc, _termStats: its
+//     ScriptTermStats in script_term_stats.rs)
 //   script/ScriptedMetricAggContexts.java (MapScript: its params with the
 //     lookup vars put in, state, _score, doc)
 //   script/FieldScript.java (the field context: params and doc)
@@ -46,7 +47,7 @@
 // Served: inline Painless scripts; doc values of numeric, boolean and
 // keyword fields (and the size of a date field's), through doc and the
 // field API; the vector functions over float, bfloat16 and byte vectors;
-// saturation, sigmoid and the numeric decay functions. Refused (not
+// saturation, sigmoid and the numeric decay functions; _termStats. Refused (not
 // ignored): stored scripts, other languages, date values, bit vectors,
 // randomScore, the geo and date decay functions, params._source and
 // params._fields.
@@ -70,6 +71,7 @@ use painless::{Cause, HostObject, Prim, Sig, Ty, Value as PValue};
 use serde_json::Value;
 
 use crate::dsl::{err, unsupported, Cx, DenseVectorInfo, DslError, FieldKind, FieldTypes};
+use crate::script_term_stats::{is_term_stats_handle, LeafTermStats, TermLeaf, TERM_STATS_CLASS};
 use crate::number_query::NumberType;
 
 const NAME: &str = "script_score";
@@ -89,7 +91,12 @@ fn score_context() -> &'static painless::Context {
         let vector = || sig(vec![object.clone(), string.clone()]);
         painless::Context {
             return_type: Some(double.clone()),
-            globals: vec![("params".into(), map.clone()), ("_score".into(), double.clone()), ("doc".into(), map)],
+            globals: vec![
+                ("params".into(), map.clone()),
+                ("_score".into(), double.clone()),
+                ("doc".into(), map),
+                ("_termStats".into(), Ty::class(TERM_STATS_CLASS)),
+            ],
             bindings: vec![
                 ("saturation".into(), sig(vec![double.clone(), double.clone()])),
                 ("sigmoid".into(), sig(vec![double.clone(), double.clone(), double.clone()])),
@@ -398,10 +405,16 @@ impl ScoreScript {
         self.context == ScriptContext::Score && self.script.reads_global(1)
     }
 
+    /// ScoreScript.LeafFactory.needs_termStats: whether the script reads
+    /// `_termStats` (the score context's fourth global)
+    pub(crate) fn needs_term_stats(&self) -> bool {
+        self.context == ScriptContext::Score && self.script.reads_global(3)
+    }
+
     /// The script's score of a document, checked as ScriptScorer.score
     /// checks it.
-    pub(crate) fn checked_score(&self, seg: &SegmentHandle, doc: i32, sub_score: f32) -> Result<f32, BoxErr> {
-        let score = self.leaf(seg).execute(doc, sub_score)? as f32;
+    fn checked_score(&self, seg: &SegmentHandle, doc: i32, sub_score: f32, terms: Rc<TermLeaf>) -> Result<f32, BoxErr> {
+        let score = self.leaf_with_terms(seg, terms).execute(doc, sub_score)? as f32;
         if score < 0.0 || score.is_nan() {
             return Err(Box::new(EsException::illegal_argument(format!(
                 "script_score script returned an invalid score [{}] for doc [{doc}]. Must be a non-negative score!",
@@ -414,13 +427,19 @@ impl ScoreScript {
     /// ScriptScoreQuery's explanation of the script's score (its weight's
     /// explain, boost 1): the script and, when it reads it, the `_score`
     /// it was given.
-    pub(crate) fn explain_score(
+    pub(crate) fn explain_score(&self, seg: &SegmentHandle, doc: i32, sub: Explanation) -> Result<Explanation, BoxErr> {
+        self.explain_score_with(seg, doc, sub, Rc::new(TermLeaf::default()))
+    }
+
+    /// `explain_score` with the leaf's view of the query's terms
+    pub(crate) fn explain_score_with(
         &self,
         seg: &SegmentHandle,
         doc: i32,
         sub: Explanation,
+        terms: Rc<TermLeaf>,
     ) -> Result<Explanation, BoxErr> {
-        let score = self.checked_score(seg, doc, sub.value.float_value())?;
+        let score = self.checked_score(seg, doc, sub.value.float_value(), terms)?;
         let desc = format!("script score function, computed with script:\"{}\"", self.display);
         Ok(if self.needs_score() {
             let score_exp = Explanation::matched(sub.value, "_score: ", vec![sub]);
@@ -438,8 +457,16 @@ impl ScoreScript {
         &self.params
     }
 
+    /// A leaf instance whose `_termStats` reads no terms (a query without
+    /// terms: the script rescorer's match_all)
     pub(crate) fn leaf<'a>(&'a self, seg: &'a SegmentHandle) -> LeafScript<'a> {
+        self.leaf_with_terms(seg, Rc::new(TermLeaf::default()))
+    }
+
+    /// A leaf instance whose `_termStats` reads `terms`
+    pub(crate) fn leaf_with_terms<'a>(&'a self, seg: &'a SegmentHandle, terms: Rc<TermLeaf>) -> LeafScript<'a> {
         let leaf = Leaf {
+            term_stats: LeafTermStats::new(terms),
             context: self.context,
             seg,
             fields: &self.fields,
@@ -494,7 +521,7 @@ impl LeafScript<'_> {
     /// result; a runtime failure is its script_exception
     pub(crate) fn execute(&self, doc: i32, score: f32) -> Result<f64, BoxErr> {
         self.leaf.doc.set(doc);
-        let globals = [self.params.clone(), PValue::Double(score as f64), self.doc.clone()];
+        let globals = [self.params.clone(), PValue::Double(score as f64), self.doc.clone(), self.leaf.term_stats.value()];
         let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
         Ok(result.as_f64().unwrap_or(0.0))
     }
@@ -646,14 +673,30 @@ impl EngineFunction for ScriptScore {
         self.min_score.is_none()
     }
 
+    fn needs_term_stats(&self) -> bool {
+        self.script.needs_term_stats()
+    }
+
     fn score_leaf(
+        &self,
+        seg: &mut SegmentHandle,
+        matches: BTreeMap<i32, f32>,
+        query_docs: Vec<Vec<i32>>,
+        boost: f32,
+    ) -> Result<BTreeMap<i32, f32>, BoxErr> {
+        self.score_leaf_with_terms(seg, matches, query_docs, boost, &[])
+    }
+
+    fn score_leaf_with_terms(
         &self,
         seg: &mut SegmentHandle,
         matches: BTreeMap<i32, f32>,
         _query_docs: Vec<Vec<i32>>,
         boost: f32,
+        terms: &[core_codec_lucene::term_collector::QueryTerm],
     ) -> Result<BTreeMap<i32, f32>, BoxErr> {
-        let leaf = self.script.leaf(seg);
+        let terms = Rc::new(TermLeaf::new(seg, terms)?);
+        let leaf = self.script.leaf_with_terms(seg, terms);
         let mut out = BTreeMap::new();
         for (d, sub_score) in matches {
             let score = leaf.execute(d, sub_score)? as f32;
@@ -679,11 +722,25 @@ impl EngineFunction for ScriptScore {
         seg: &mut SegmentHandle,
         doc: i32,
         inner: Explanation,
+        query_docs: Vec<Vec<i32>>,
+        query_texts: Vec<String>,
+        boost: f32,
+    ) -> Result<Explanation, BoxErr> {
+        self.explain_doc_with_terms(seg, doc, inner, query_docs, query_texts, boost, &[])
+    }
+
+    fn explain_doc_with_terms(
+        &self,
+        seg: &mut SegmentHandle,
+        doc: i32,
+        inner: Explanation,
         _query_docs: Vec<Vec<i32>>,
         _query_texts: Vec<String>,
         boost: f32,
+        terms: &[core_codec_lucene::term_collector::QueryTerm],
     ) -> Result<Explanation, BoxErr> {
-        let mut explanation = self.script.explain_score(seg, doc, inner)?;
+        let terms = Rc::new(TermLeaf::new(seg, terms)?);
+        let mut explanation = self.script.explain_score_with(seg, doc, inner, terms)?;
         if boost != 1.0 {
             explanation = Explanation::float(
                 boost * explanation.value.float_value(),
@@ -816,7 +873,7 @@ const EMPTY_FLAG: u64 = 1 << 41;
 const EMPTY_CLASS: &str = "org.elasticsearch.script.field.EmptyField";
 
 fn is_field_handle(handle: u64) -> bool {
-    !is_map_handle(handle) && handle & (FIELD_FLAG | EMPTY_FLAG) != 0
+    !is_map_handle(handle) && !is_term_stats_handle(handle) && handle & (FIELD_FLAG | EMPTY_FLAG) != 0
 }
 
 /// The field API's class of a field type, and the primitives its get
@@ -962,6 +1019,8 @@ struct Leaf<'a> {
     emitted_chars: std::cell::Cell<i64>,
     /// the runtime field the script computes (AbstractFieldScript.fieldName)
     runtime_field: String,
+    /// a score script's `_termStats`
+    term_stats: LeafTermStats,
 }
 
 fn illegal(message: impl Into<String>) -> Cause {
@@ -1320,6 +1379,9 @@ impl painless::Bindings for Leaf<'_> {
     }
 
     fn host_call(&self, handle: u64, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        if is_term_stats_handle(handle) {
+            return self.term_stats.call(handle, self.doc.get(), name, args);
+        }
         if handle == DOC_HANDLE {
             return self.doc_call(name, args);
         }

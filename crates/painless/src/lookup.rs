@@ -156,10 +156,15 @@ pub fn dynamic_method(class: &str, name: &str, arity: usize) -> bool {
         )
 }
 
+/// The score context's ScriptTermStats and StatsSummary
+/// (org.elasticsearch.script.score.txt)
+pub const SCRIPT_TERM_STATS: &str = "org.elasticsearch.script.ScriptTermStats";
+pub const STATS_SUMMARY: &str = "org.elasticsearch.script.StatsSummary";
+
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    class == FIELD
+    matches!(class, FIELD | SCRIPT_TERM_STATS | STATS_SUMMARY)
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -167,6 +172,8 @@ fn class_extras(class: &str) -> impl Iterator<Item = &'static str> {
     let extras: &'static [&'static str] = match class {
         "java.lang.CharSequence" => &["java.lang.CharSequence"],
         FIELD => &[FIELD],
+        SCRIPT_TERM_STATS => &[SCRIPT_TERM_STATS],
+        STATS_SUMMARY => &[STATS_SUMMARY],
         _ => &[],
     };
     extras.iter().copied()
@@ -187,6 +194,12 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
             Sig { params: vec![Ty::class(class)], ret: ty("int") }
         }
         (FIELD, "getName", 0) => sig(&[], "String"),
+        (SCRIPT_TERM_STATS, "uniqueTermsCount" | "matchedTermsCount", 0) => sig(&[], "int"),
+        (SCRIPT_TERM_STATS, "docFreq" | "totalTermFreq" | "termFreq" | "termPositions", 0) => {
+            Sig { params: Vec::new(), ret: Ty::class(STATS_SUMMARY) }
+        }
+        (STATS_SUMMARY, "getMin" | "getMax" | "getAverage" | "getSum", 0) => sig(&[], "double"),
+        (STATS_SUMMARY, "getCount", 0) => sig(&[], "long"),
         (FIELD, "isEmpty", 0) => sig(&[], "boolean"),
         (FIELD, "size", 0) => sig(&[], "int"),
         ("java.lang.CharSequence", "length", 0) => sig(&[], "int"),
