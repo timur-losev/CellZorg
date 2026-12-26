@@ -313,15 +313,25 @@ impl<'p> Interp<'p> {
             }
             S::Each { slot, ty, iterable, body, .. } => {
                 let it = self.eval(iterable, locals)?;
-                let items = self.iterate(&it)?;
-                for item in items {
+                let mut walk = self.walk(&it)?;
+                // the iterator's calls are where the iterable left the
+                // location (a local's read sets none)
+                let at = self.at;
+                loop {
+                    let item = match walk.step() {
+                        Ok(Some(item)) => item,
+                        Ok(None) => return Ok(Flow::Normal),
+                        Err(e) => {
+                            self.at = at;
+                            return Err(e);
+                        }
+                    };
                     self.count_loop()?;
                     locals[*slot] = value::cast(item, ty, false)?;
                     if let Some(f) = Self::loop_flow(self.block(body, locals)?) {
                         return Ok(f);
                     }
                 }
-                Ok(Flow::Normal)
             }
             S::Return { value, .. } => Ok(Flow::Return(match value {
                 Some(e) => self.eval(e, locals)?,
@@ -332,12 +342,34 @@ impl<'p> Interp<'p> {
         }
     }
 
+    /// How a for-each loop walks a value: a list, an array and a map's
+    /// view live (iterator.rs), a write field through its iterator, any
+    /// other Iterable through the elements it has when the loop starts
+    pub(crate) fn walk(&mut self, v: &Value) -> R<crate::iterator::Walk> {
+        use crate::iterator::Walk;
+        Ok(match v {
+            Value::List(l) => Walk::list(l.clone()),
+            Value::PrimArray(_, a) => Walk::Array { array: a.clone(), cursor: 0 },
+            Value::View(view, m) => Walk::view(*view, m.clone()),
+            Value::Obj(crate::time::Obj::WriteField(f)) => match f.current() {
+                Some(Value::List(l)) => Walk::list(l),
+                Some(v) => Walk::Items(vec![v].into_iter()),
+                None => Walk::Items(Vec::new().into_iter()),
+            },
+            Value::Obj(crate::time::Obj::NestedDocs(d)) => crate::write_field::docs_walker(d),
+            _ => Walk::Items(self.iterate(v)?.into_iter()),
+        })
+    }
+
     /// Def.lookupIterator: an Iterable's elements
     pub(crate) fn iterate(&mut self, v: &Value) -> R<Vec<Value>> {
         match v {
             Value::Null => Err(npe("Iterable.iterator()", "value")),
             Value::List(l) | Value::PrimArray(_, l) => Ok(l.borrow().clone()),
             Value::View(..) => Ok(v.view_items()),
+            // a write script's field: its values; docs(): its documents
+            Value::Obj(crate::time::Obj::WriteField(f)) => Ok(f.values()),
+            Value::Obj(crate::time::Obj::NestedDocs(d)) => crate::write_field::docs_items(d),
             Value::Host(h) if h.is_list() => {
                 let size = self.invoke(v, "size", &[])?.as_i32().unwrap_or(0);
                 (0..size).map(|i| self.invoke(v, "get", &[Value::Int(i)])).collect()

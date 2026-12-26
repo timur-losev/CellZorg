@@ -70,6 +70,13 @@ pub enum Obj {
     /// a BytesRef and a ByteBuffer (crate::nio)
     BytesRef(Rc<crate::nio::BytesRef>),
     ByteBuffer(Rc<crate::nio::Buffer>),
+    /// a write script's field, a nested document, and the Iterable of
+    /// a field's documents (crate::write_field)
+    WriteField(Rc<crate::write_field::WriteField>),
+    NestedDocument(Rc<crate::write_field::NestedDocument>),
+    NestedDocs(Rc<crate::write_field::Docs>),
+    /// a java.util.Iterator (a list's, a single value's, an empty one)
+    Iter(Rc<crate::iterator::Iter>),
     /// an exception a catch took (crate::exceptions)
     Exception(Rc<crate::exceptions::Thrown>),
 }
@@ -90,6 +97,10 @@ impl PartialEq for Obj {
             // remaining bytes
             (Obj::BytesRef(a), Obj::BytesRef(b)) => crate::nio::bytes_ref_equals(a, b),
             (Obj::ByteBuffer(a), Obj::ByteBuffer(b)) => a.content_equals(b),
+            (Obj::WriteField(a), Obj::WriteField(b)) => Rc::ptr_eq(a, b),
+            (Obj::NestedDocument(a), Obj::NestedDocument(b)) => Rc::ptr_eq(a, b),
+            (Obj::NestedDocs(a), Obj::NestedDocs(b)) => Rc::ptr_eq(a, b),
+            (Obj::Iter(a), Obj::Iter(b)) => Rc::ptr_eq(a, b),
             (Obj::Exception(a), Obj::Exception(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
@@ -464,6 +475,10 @@ pub fn class_name(o: &Obj) -> &'static str {
         Obj::GeoBox(_) => crate::geo::GEO_BOUNDING_BOX,
         Obj::BytesRef(_) => crate::nio::BYTES_REF,
         Obj::ByteBuffer(_) => crate::nio::HEAP_BYTE_BUFFER,
+        Obj::WriteField(_) => crate::write_field::WRITE_FIELD,
+        Obj::NestedDocument(_) => crate::write_field::NESTED_DOCUMENT,
+        Obj::NestedDocs(_) => crate::write_field::DOCS,
+        Obj::Iter(i) => i.class_name(),
         Obj::Exception(e) => e.class,
     }
 }
@@ -479,6 +494,11 @@ pub fn to_java_string(o: &Obj) -> String {
         Obj::GeoBox(b) => b.to_java_string(),
         Obj::BytesRef(r) => crate::nio::bytes_ref_string(r),
         Obj::ByteBuffer(b) => crate::nio::buffer_string(b),
+        // Object.toString: the class and an identity hash
+        Obj::WriteField(f) => format!("{}@{:x}", crate::write_field::WRITE_FIELD, Rc::as_ptr(f) as usize as u32),
+        Obj::NestedDocument(d) => format!("{}@{:x}", crate::write_field::NESTED_DOCUMENT, Rc::as_ptr(d) as usize as u32),
+        Obj::NestedDocs(d) => format!("{}@{:x}", crate::write_field::DOCS, Rc::as_ptr(d) as usize as u32),
+        Obj::Iter(i) => format!("{}@{:x}", i.class_name(), Rc::as_ptr(i) as usize as u32),
         Obj::Exception(e) => crate::exceptions::to_java_string(e),
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_string(),
         Obj::Const(CHRONO_FIELD, n) => display(&CHRONO_FIELDS, n).to_string(),
@@ -624,6 +644,10 @@ pub fn call(o: &Obj, name: &str, args: &[Value]) -> Result<Value, Cause> {
         Obj::GeoBox(b) => crate::geo::box_call(b, name, args),
         Obj::BytesRef(r) => crate::nio::bytes_ref_call(r, name, args),
         Obj::ByteBuffer(b) => crate::nio::buffer_call(b, name, args),
+        Obj::WriteField(f) => crate::write_field::call(f, name, args),
+        Obj::NestedDocument(d) => crate::write_field::nested_call(d, name, args),
+        Obj::NestedDocs(d) => crate::write_field::docs_call(d, name, args),
+        Obj::Iter(i) => crate::iterator::call(i, name, args),
         Obj::Const(crate::nio::BYTE_ORDER, _) => crate::nio::order_call(name, args),
         Obj::Exception(e) => crate::exceptions::call(e, name, args),
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_call(name, args),

@@ -43,8 +43,10 @@
 // through the Painless host bindings, and the iteration methods of the
 // map (keySet, entrySet and the like) are refused as not supported.
 //
-// Not modelled: WriteField (the field API, `field(path)`), refused at run
-// time; metadata() returns a def, so a method it lacks fails when it is
+// The field API (`field(path)`) is painless::write_field's WriteField over
+// the source the script holds (ctx._source, which it may replace).
+//
+// Not modelled: metadata() returns a def, so a method it lacks fails when it is
 // called rather than when the script compiles; the cancellation check
 // inside the script's loops (Painless's loop counter still ends a loop).
 
@@ -422,7 +424,9 @@ const UNSERVED_MAP_METHODS: [&str; 22] = [
 /// `_source`), with the script's imported methods.
 struct CtxMap {
     metadata: RefCell<Metadata>,
-    source: RefCell<PValue>,
+    /// the source, shared with the script's fields (WriteField's
+    /// rootSupplier: ctxMap::getSource)
+    source: Rc<RefCell<PValue>>,
 }
 
 impl CtxMap {
@@ -628,10 +632,7 @@ impl painless::Bindings for CtxMap {
                 Ok(PValue::Host(Rc::new(Handle { handle: METADATA_HANDLE, class })))
             }
             // WriteScript.field(path): WriteField
-            _ => Err(not_supported(format!(
-                "the field API of a write script (field [{}])",
-                args.first().map(PValue::to_java_string).unwrap_or_default()
-            ))),
+            _ => painless::write_field::source_field(&args[0], self.source.clone()),
         }
     }
 
@@ -658,7 +659,7 @@ fn context() -> &'static painless::Context {
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("ctx".into(), Ty::class("java.util.Map"))],
         bindings: vec![
             ("metadata".into(), Sig { params: vec![], ret: Ty::Def }),
-            ("field".into(), Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::Def }),
+            ("field".into(), Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class(painless::write_field::WRITE_FIELD) }),
         ],
         classes: Vec::new(),
     })
@@ -721,12 +722,13 @@ impl Applier {
                 return Err(Ran::Before(EsException::illegal_argument(format!("unexpected metadata [{}] in source", listed.join(", ")))));
             }
         }
-        let ctx = CtxMap { metadata: RefCell::new(Metadata { flavor: self.flavor, map }), source: RefCell::new(source) };
+        let ctx = CtxMap { metadata: RefCell::new(Metadata { flavor: self.flavor, map }), source: Rc::new(RefCell::new(source)) };
         let ctx_value = PValue::Host(Rc::new(Handle { handle: CTX_HANDLE, class: self.flavor.ctx_class() }));
         self.script
             .execute(&[self.params.clone(), ctx_value], &ctx)
             .map_err(|e| Ran::Script(crate::script_score::script_exception(e)))?;
-        Ok((ctx.metadata.into_inner(), ctx.source.into_inner()))
+        let source = ctx.source.borrow().clone();
+        Ok((ctx.metadata.into_inner(), source))
     }
 
     /// ScriptApplier.apply on the write built for a hit: the script run

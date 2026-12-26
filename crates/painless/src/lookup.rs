@@ -156,6 +156,8 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
                 .or_else(|| crate::net::resolve_class(other))
                 .or_else(|| crate::geo::resolve_class(other))
                 .or_else(|| crate::nio::resolve_class(other))
+                .or_else(|| crate::write_field::resolve_class(other))
+                .or_else(|| crate::iterator::resolve_class(other))
                 .or_else(|| crate::exceptions::resolve_class(other))
         }
     })
@@ -277,7 +279,7 @@ pub const INTERVAL: &str = "org.elasticsearch.index.query.IntervalFilterScript.I
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER)
+    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR)
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -419,6 +421,8 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
                 .or_else(|| crate::net::declared(class, name, arity))
                 .or_else(|| crate::geo::declared(class, name, arity))
                 .or_else(|| crate::nio::declared(class, name, arity))
+                .or_else(|| crate::write_field::declared(class, name, arity))
+                .or_else(|| crate::iterator::declared(class, name, arity))
                 .or_else(|| crate::exceptions::declared(class, name, arity))
         }
     })
@@ -698,12 +702,15 @@ fn run_instance(recv: &Value, name: &str, args: &[Value]) -> Result<Value, Cause
             match (name, args.len()) {
                 ("size" | "getLength", 0) => Value::Int(len as i32),
                 ("isEmpty", 0) => Value::Bool(len == 0),
+                ("iterator", 0) => crate::iterator::Iter::value(crate::iterator::Source::List(l.clone())),
                 ("clear", 0) => {
                     l.borrow_mut().clear();
+                    crate::iterator::modified(l);
                     Value::Null
                 }
                 ("add", 1) => {
                     l.borrow_mut().push(args[0].clone());
+                    crate::iterator::modified(l);
                     Value::Bool(true)
                 }
                 ("add", 2) => {
@@ -712,6 +719,7 @@ fn run_instance(recv: &Value, name: &str, args: &[Value]) -> Result<Value, Cause
                         return Err(index_out_of_bounds(i as i64, len));
                     }
                     l.borrow_mut().insert(i as usize, args[1].clone());
+                    crate::iterator::modified(l);
                     Value::Null
                 }
                 ("contains", 1) => Value::Bool(l.borrow().iter().any(|v| v.java_equals(&args[0]))),
@@ -725,7 +733,11 @@ fn run_instance(recv: &Value, name: &str, args: &[Value]) -> Result<Value, Cause
                     let i = i as usize;
                     match name {
                         "get" => l.borrow()[i].clone(),
-                        "remove" => l.borrow_mut().remove(i),
+                        "remove" => {
+                            let v = l.borrow_mut().remove(i);
+                            crate::iterator::modified(l);
+                            v
+                        }
                         _ => std::mem::replace(&mut l.borrow_mut()[i], args[1].clone()),
                     }
                 }

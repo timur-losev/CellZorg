@@ -247,6 +247,12 @@ impl Interp<'_> {
     /// A call of a method given a lambda (`args` holds one)
     pub(crate) fn call_functional(&mut self, recv: &Value, name: &str, args: Vec<Value>) -> R<Value> {
         self.link_def_lambdas(recv, name, &args)?;
+        if let Value::Obj(crate::time::Obj::WriteField(f)) = recv {
+            return self.write_field_functional(f, name, args);
+        }
+        if let (Value::Obj(crate::time::Obj::Iter(i)), "forEachRemaining", [f]) = (recv, name, args.as_slice()) {
+            return self.iterator_for_each_remaining(i, f);
+        }
         if let Value::Map(m) = recv {
             return self.map_functional(recv, m, name, args);
         }
@@ -400,6 +406,7 @@ impl Interp<'_> {
                         }
                         self.poll_element()?;
                     }
+                    crate::iterator::modified(l);
                     Value::Null
                 }
                 _ => return Err(not_supported(recv, name, 1)),
@@ -424,6 +431,7 @@ impl Interp<'_> {
                         }
                     })?;
                     *l.borrow_mut() = sorted;
+                    crate::iterator::modified(l);
                     Value::Null
                 }
                 _ => return Err(not_supported(recv, name, 1)),
@@ -445,6 +453,7 @@ impl Interp<'_> {
                         let t = l.borrow()[i].clone();
                         if self.test(f, vec![t])? {
                             l.borrow_mut().remove(i);
+                            crate::iterator::modified(l);
                             removed = true;
                         } else {
                             i += 1;
@@ -462,6 +471,7 @@ impl Interp<'_> {
                 if removed {
                     let mut kept = keep.into_iter();
                     l.borrow_mut().retain(|_| kept.next().unwrap_or(true));
+                    crate::iterator::modified(l);
                 }
                 Ok(removed)
             }
@@ -643,6 +653,7 @@ impl Interp<'_> {
         match into {
             Value::List(l) => {
                 l.borrow_mut().push(v);
+                crate::iterator::modified(l);
                 Ok(())
             }
             Value::Null => Err(npe("java.util.Collection.add(Object)", "collection")),
@@ -679,6 +690,7 @@ impl Interp<'_> {
             })
         })?;
         *l.borrow_mut() = sorted;
+        crate::iterator::modified(l);
         Ok(Value::Null)
     }
 

@@ -4719,7 +4719,12 @@ pub(crate) fn java_time_value(o: &painless::time::Obj) -> Result<String, EsExcep
             "writing a [{}] here is not supported yet",
             painless::time::class_name(o)
         ))),
-        Obj::StringBuilder(_) | Obj::Exception(_) | Obj::ByteBuffer(_) => Err(EsException::illegal_argument(format!(
+        // a WriteField and docs() are Iterables, written as their elements
+        Obj::WriteField(_) | Obj::NestedDocs(_) => Err(EsException::not_supported(format!(
+            "writing a [{}] as its elements is not supported yet",
+            painless::time::class_name(o)
+        ))),
+        Obj::StringBuilder(_) | Obj::Exception(_) | Obj::ByteBuffer(_) | Obj::NestedDocument(_) | Obj::Iter(_) => Err(EsException::illegal_argument(format!(
             "cannot write xcontent for unknown value of type class {}",
             painless::time::class_name(o)
         ))),

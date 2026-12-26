@@ -92,6 +92,12 @@ impl JMap {
         m
     }
 
+    /// `new HashMap<>(initialCapacity)`, empty: its table allocated at
+    /// tableSizeFor(initialCapacity) on the first put
+    pub fn hash_with_capacity(initial_capacity: usize) -> JMap {
+        JMap { entries: Vec::new(), hashed: true, capacity: 0, initial: table_size_for(initial_capacity) }
+    }
+
     /// `new LinkedHashMap<>()` then each entry put in this order
     pub fn linked(entries: Vec<(Value, Value)>) -> JMap {
         JMap { hashed: false, ..JMap::hash(entries) }

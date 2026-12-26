@@ -31,6 +31,8 @@ pub mod string_builder;
 pub mod time;
 pub mod types;
 pub mod value;
+pub mod iterator;
+pub mod write_field;
 
 pub use compile::Context;
 pub use error::{Cause, Position, ScriptException};
