@@ -19,6 +19,13 @@
 //     extractFromSource, emitFromObject: a point it cannot parse is 0, 0)
 //   server/src/main/java/org/elasticsearch/index/mapper/GeoPointScriptFieldType.java
 //     (termQuery and rangeQuery refused, existsQuery)
+//   server/src/main/java/org/elasticsearch/index/mapper/CompositeRuntimeField.java
+//     (asMappedFieldTypes: the sub-fields, each run by the parent's script)
+//   server/src/main/java/org/elasticsearch/script/CompositeFieldScript.java
+//     (getValues: the values emitted for a sub-field's full name)
+//   server/src/main/java/org/elasticsearch/script/{Long,String,...}FieldScript.java
+//     (leafAdapter; emitFromCompositeScript, StringFieldScript's
+//     emitValueFromCompositeScript)
 //
 // A runtime field's values are computed per document as its query reads
 // them: its script's emits, or, without a script, the values of its name
@@ -61,12 +68,16 @@ pub struct RuntimeFieldType {
     pub(crate) script: Option<crate::script::Script>,
     pub on_error_continue: bool,
     pub formatter: &'static DateFormatter,
+    /// a composite's sub-field: the composite's name, whose script (the
+    /// field's) emits the values of all its sub-fields
+    pub parent: Option<String>,
 }
 
 impl PartialEq for RuntimeFieldType {
     fn eq(&self, o: &Self) -> bool {
         self.name == o.name
             && self.ty == o.ty
+            && self.parent == o.parent
             && self.script == o.script
             && self.on_error_continue == o.on_error_continue
             && std::ptr::eq(self.formatter, o.formatter)
@@ -78,6 +89,8 @@ impl RuntimeFieldType {
     /// kinds this node does not serve in searches yet are refused.
     pub fn from_definition(f: &RuntimeField) -> Result<RuntimeFieldType, String> {
         match f.ty {
+            // a composite is no field type: its sub-fields are
+            // (sub_fields)
             RuntimeType::Composite | RuntimeType::Lookup => {
                 return Err(format!("searching runtime fields of type [{}] is not supported yet", f.ty.name()));
             }
@@ -109,7 +122,25 @@ impl RuntimeFieldType {
             script,
             on_error_continue: f.on_script_error == Some(OnScriptError::Continue),
             formatter,
+            parent: None,
         })
+    }
+
+    /// CompositeRuntimeField.asMappedFieldTypes: a field type for each
+    /// sub-field, named parent.child, run by the composite's script (each
+    /// sub-field takes the parent's on_script_error)
+    pub fn sub_fields(f: &RuntimeField) -> Result<Vec<RuntimeFieldType>, String> {
+        f.children
+            .iter()
+            .map(|child| {
+                let mut c = child.clone();
+                c.script = f.script.clone();
+                let mut rt = RuntimeFieldType::from_definition(&c)?;
+                rt.name = format!("{}.{}", f.name, child.name);
+                rt.parent = Some(f.name.clone());
+                Ok(rt)
+            })
+            .collect()
     }
 
     /// MappedFieldType.typeName
@@ -204,10 +235,16 @@ impl Compiled {
         let script = match &field.script {
             None => None,
             Some(s) => {
-                let mut compiled = crate::script_score::compile_for(ScriptContext::Runtime(field.ty), "runtime field", s, map, |e| {
+                // a sub-field's script is its composite's, compiled in the
+                // composite_field context under the composite's name
+                let context = match field.parent {
+                    Some(_) => ScriptContext::Runtime(RuntimeType::Composite),
+                    None => ScriptContext::Runtime(field.ty),
+                };
+                let mut compiled = crate::script_score::compile_for(context, "runtime field", s, map, |e| {
                     DslError { exception: Some(Box::new(e)), ..err("script_exception", "compile error") }
                 })?;
-                compiled.set_runtime_field(&field.name);
+                compiled.set_runtime_field(field.parent.as_deref().unwrap_or(&field.name));
                 compiled.set_chain(chain);
                 Some(compiled)
             }
@@ -334,10 +371,74 @@ impl LeafValues<'_> {
                 return Err(Box::new(ScriptFailure(failure)));
             }
         }
+        if let Some(parent) = &field.parent {
+            // emitFromCompositeScript: the values emitted under this
+            // sub-field's name, each through emitFromObject
+            for args in &emits {
+                let mut take = |name: &PValue, v: &PValue| {
+                    if format!("{parent}.{}", name.to_java_string()) == field.name {
+                        emit_composite_value(&field, v, &mut out);
+                    }
+                };
+                match args.as_slice() {
+                    [name, value] => take(name, value),
+                    // EmitMap.emit: each entry (a null map emits none)
+                    [PValue::Map(map)] => {
+                        let map = map.borrow();
+                        for at in map.iteration_order() {
+                            let (k, v) = &map[at];
+                            take(k, v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(out);
+        }
         for args in emits {
             emit_value(&field, &args, &mut out);
         }
         Ok(out)
+    }
+}
+
+/// A value a composite's script emitted for a sub-field, as the
+/// sub-field's script takes it: a keyword's toString (null skipped), a
+/// date's Objects.toString parsed, the others' emitFromObject
+fn emit_composite_value(field: &RuntimeFieldType, v: &PValue, out: &mut Emitted) {
+    match out {
+        Emitted::Strings(o) => {
+            if !v.is_null() {
+                o.push(v.to_java_string())
+            }
+        }
+        Emitted::Longs(o) if field.ty == RuntimeType::Date => {
+            if let Ok(n) = field.formatter.parse_millis(&v.to_java_string()) {
+                o.push(n)
+            }
+        }
+        Emitted::GeoPoints(points) => geo_from_object(&painless_to_source(v), points),
+        _ => emit_from_object(field, &painless_to_source(v), out),
+    }
+}
+
+/// A script's value as the Java object emitFromObject reads (a whole
+/// number's text, a map's entries in its iteration order; any other
+/// object by its toString)
+fn painless_to_source(v: &PValue) -> SValue {
+    match v {
+        PValue::Null => SValue::Null,
+        PValue::Bool(b) => SValue::Bool(*b),
+        PValue::Byte(_) | PValue::Short(_) | PValue::Int(_) | PValue::Long(_) => SValue::Integer(v.to_java_string()),
+        PValue::Float(f) => SValue::Double(*f as f64),
+        PValue::Double(d) => SValue::Double(*d),
+        PValue::List(l) => SValue::List(l.borrow().iter().map(painless_to_source).collect()),
+        PValue::Map(m) => {
+            let m = m.borrow();
+            let entries = m.iteration_order().into_iter().map(|i| (m[i].0.to_java_string(), painless_to_source(&m[i].1))).collect();
+            SValue::Map(crate::update::JMap { entries, hashed: m.hashed })
+        }
+        other => SValue::Str(other.to_java_string()),
     }
 }
 
@@ -506,7 +607,20 @@ pub(crate) fn source_to_painless(v: &SValue) -> PValue {
 /// refuses the search).
 pub(crate) fn install(kinds: &mut FieldMap, fields: &BTreeMap<String, RuntimeField>) -> Result<(), EsException> {
     for (name, f) in fields {
-        let mut rt = RuntimeFieldType::from_definition(f).map_err(|reason| EsException::not_supported(format!("{reason} (field [{name}])")))?;
+        let refused = |reason: String| EsException::not_supported(format!("{reason} (field [{name}])"));
+        if f.ty == RuntimeType::Composite {
+            let mut f = f.clone();
+            f.name = name.clone();
+            for rt in RuntimeFieldType::sub_fields(&f).map_err(refused)? {
+                let mut mapped = crate::dsl::MappedField::new(crate::dsl::FieldKind::Runtime(rt.ty), crate::dsl::ExistsVia::FieldExists);
+                mapped.type_name = rt.type_name();
+                mapped.has_positions = false;
+                kinds.insert(rt.name.clone(), mapped);
+                kinds.runtime.insert(rt.name.clone(), Arc::new(rt));
+            }
+            continue;
+        }
+        let mut rt = RuntimeFieldType::from_definition(f).map_err(refused)?;
         rt.name = name.clone();
         let mut mapped = crate::dsl::MappedField::new(crate::dsl::FieldKind::Runtime(rt.ty), crate::dsl::ExistsVia::FieldExists);
         mapped.type_name = rt.type_name();
@@ -1180,6 +1294,38 @@ mod tests {
     }
 
     #[test]
+    fn a_composite_value_reaches_its_sub_field_as_an_object() {
+        let field = |ty| RuntimeFieldType {
+            name: "r.k".into(),
+            ty,
+            script: None,
+            on_error_continue: false,
+            formatter: es_data::date::default_formatter(),
+            parent: Some("r".into()),
+        };
+        let emit = |ty, values: Vec<PValue>| {
+            let f = field(ty);
+            let mut out = Emitted::empty(ty);
+            for v in &values {
+                emit_composite_value(&f, v, &mut out);
+            }
+            out
+        };
+        // a keyword's toString of any object, null skipped
+        let list = PValue::list(vec![PValue::Int(1), PValue::Int(2)]);
+        let map = PValue::map(vec![(PValue::str("a"), PValue::Int(1))]);
+        match emit(RuntimeType::Keyword, vec![PValue::Double(2.5), list, map, PValue::Null]) {
+            Emitted::Strings(v) => assert_eq!(v, ["2.5", "[1, 2]", "{a=1}"]),
+            _ => panic!("strings"),
+        }
+        // a long's objectToLong, coerced; what it cannot read skipped
+        match emit(RuntimeType::Long, vec![PValue::str("7"), PValue::Double(2.9), PValue::str("x"), PValue::Bool(true)]) {
+            Emitted::Longs(v) => assert_eq!(v, [7, 2]),
+            _ => panic!("longs"),
+        }
+    }
+
+    #[test]
     fn string_tests_follow_java_string_semantics() {
         let ci = Test::StringTerm { term: "abc".into(), case_insensitive: true };
         assert!(ci.matches(&strings(&["x", "ABC"])));
@@ -1248,6 +1394,7 @@ mod tests {
             on_error_continue: false,
             formatter: es_data::date::mapped_formatter("strict_date_optional_time||epoch_millis", es_data::java_time::Locale::English)
                 .unwrap(),
+            parent: None,
         };
         let emit = |ty, v: SValue| {
             let mut out = Emitted::empty(ty);

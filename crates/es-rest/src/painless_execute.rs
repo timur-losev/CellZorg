@@ -466,6 +466,7 @@ fn inner_shard_operation(request: &Request, svc: &IndexService) -> Result<String
                 script: Some(request.script.clone()),
                 on_error_continue: false,
                 formatter: es_data::date::default_formatter(),
+                parent: None,
             };
             let compiled = Compiled::new(Arc::new(field), &fields).map_err(dsl_exception)?;
             let seg = &sample.reader().leaves[0].seg;
@@ -516,6 +517,7 @@ fn inner_shard_operation(request: &Request, svc: &IndexService) -> Result<String
                 script: Some(request.script.clone()),
                 on_error_continue: false,
                 formatter: es_data::date::default_formatter(),
+                parent: None,
             };
             let compiled = Compiled::new(Arc::new(field), &fields).map_err(dsl_exception)?;
             let seg = &sample.reader().leaves[0].seg;
