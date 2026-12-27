@@ -28,6 +28,14 @@
 //     (PARSER, its ScoreFunctions' writeTo and readScoreFunction)
 //     (fromXContent, doWriteTo, the StreamInput constructors, doXContent, the
 //     context-free doRewrite)
+//   index/query/{GeoBoundingBox,GeoDistance,GeoShape}QueryBuilder.java,
+//     index/query/AbstractGeometryQueryBuilder.java (doWriteTo, the StreamInput
+//     constructors, the parsed params' boost), index/query/GeoValidationMethod.java,
+//     common/geo/{GeometryIO,GeoBoundingBox,ShapeRelation,SpatialStrategy,
+//     GeoDistance,GeoJson}.java (writeGeometry/readGeometry, getGeoJsonName, the
+//     enums' order), common/unit/DistanceUnit.java (the order),
+//     StreamOutput.writeGeoPoint, and libs/geo/src/main/java/org/elasticsearch/
+//     geometry/{Point,Rectangle,Circle}.java (the EMPTY constructors)
 //   index/query/{Operator,ZeroTermsQueryOption}.java, common/unit/Fuzziness.java,
 //   index/query/RegexpFlag.java, index/query/MultiMatchQueryBuilder.java (Type),
 //   index/search/QueryParserHelper.java (parseFieldsAndWeights)
@@ -345,6 +353,259 @@ pub enum RankFeatureFn {
     Sigmoid { pivot: f32, exponent: f32 },
     Linear,
 }
+
+const SHAPE_RELATIONS: [&str; 4] = ["intersects", "disjoint", "within", "contains"];
+const SPATIAL_STRATEGIES: [&str; 2] = ["term", "recursive"];
+
+// ---------------------------------------------------------------------------
+// GeometryIO
+
+/// GeometryIO.writeGeometry: the GeoJSON type's name in lower case, then
+/// the geometry; points as lon, lat and an optional altitude
+fn write_geometry(out: &mut StreamOut, g: &es_data::geometry::Geometry) {
+    use es_data::geometry::{Geometry, Line, Polygon};
+    fn coordinate(out: &mut StreamOut, lat: f64, lon: f64, alt: f64) {
+        out.write_double(lon);
+        out.write_double(lat);
+        // writeOptionalDouble
+        if alt.is_nan() {
+            out.write_bool(false);
+        } else {
+            out.write_bool(true);
+            out.write_double(alt);
+        }
+    }
+    fn line(out: &mut StreamOut, l: &Line) {
+        out.write_vint(l.x.len() as i32);
+        for i in 0..l.x.len() {
+            coordinate(out, l.y[i], l.x[i], l.z.as_ref().map_or(f64::NAN, |z| z[i]));
+        }
+    }
+    fn polygon(out: &mut StreamOut, p: &Polygon) {
+        line(out, &p.shell);
+        // the orientation, for ShapeBuilder's BWC
+        out.write_bool(true);
+        out.write_vint(p.holes.len() as i32);
+        p.holes.iter().for_each(|h| line(out, h));
+    }
+    out.write_string(geometry_name(g));
+    match g {
+        Geometry::Circle(Some(c)) => {
+            coordinate(out, c.y, c.x, c.z);
+            out.write_double(c.radius_meters);
+            // DistanceUnit.METERS.writeTo: its ordinal as a byte
+            out.write_byte(8);
+        }
+        Geometry::Collection(v) => {
+            out.write_vint(v.len() as i32);
+            v.iter().for_each(|g| write_geometry(out, g));
+        }
+        Geometry::Line(l) => line(out, l),
+        Geometry::MultiLine(v) => {
+            out.write_vint(v.len() as i32);
+            v.iter().for_each(|l| line(out, l));
+        }
+        Geometry::MultiPoint(v) => {
+            out.write_vint(v.len() as i32);
+            v.iter().for_each(|p| coordinate(out, p.y, p.x, p.z));
+        }
+        Geometry::MultiPolygon(v) => {
+            out.write_bool(true);
+            out.write_vint(v.len() as i32);
+            v.iter().for_each(|p| polygon(out, p));
+        }
+        Geometry::Point(Some(p)) => {
+            // the number of points, for ShapeBuilder's BWC
+            out.write_vint(1);
+            coordinate(out, p.y, p.x, p.z);
+        }
+        Geometry::Polygon(p) => polygon(out, p),
+        Geometry::Rectangle(Some(r)) => {
+            coordinate(out, r.max_y, r.min_x, f64::NAN);
+            coordinate(out, r.min_y, r.max_x, f64::NAN);
+        }
+        // the EMPTY instances: their coordinates 0, an empty circle's
+        // radius -1
+        Geometry::Point(None) => {
+            out.write_vint(1);
+            coordinate(out, 0.0, 0.0, f64::NAN);
+        }
+        Geometry::Rectangle(None) => {
+            coordinate(out, 0.0, 0.0, f64::NAN);
+            coordinate(out, 0.0, 0.0, f64::NAN);
+        }
+        Geometry::Circle(None) => {
+            coordinate(out, 0.0, 0.0, f64::NAN);
+            out.write_double(-1.0);
+            out.write_byte(8);
+        }
+        // refused by from_json
+        Geometry::LinearRing(_) => {}
+    }
+}
+
+/// GeoJson.getGeoJsonName, in lower case
+fn geometry_name(g: &es_data::geometry::Geometry) -> &'static str {
+    use es_data::geometry::Geometry;
+    match g {
+        Geometry::Circle(_) => "circle",
+        Geometry::Collection(_) => "geometrycollection",
+        Geometry::Line(_) | Geometry::LinearRing(_) => "linestring",
+        Geometry::MultiLine(_) => "multilinestring",
+        Geometry::MultiPoint(_) => "multipoint",
+        Geometry::MultiPolygon(_) => "multipolygon",
+        Geometry::Point(_) => "point",
+        Geometry::Polygon(_) => "polygon",
+        Geometry::Rectangle(_) => "envelope",
+    }
+}
+
+/// A geometry GeometryIO.writeGeometry cannot write (a linear ring)
+fn unwritable(g: &es_data::geometry::Geometry) -> bool {
+    use es_data::geometry::Geometry;
+    match g {
+        Geometry::LinearRing(_) => true,
+        Geometry::Collection(v) => v.iter().any(unwritable),
+        _ => false,
+    }
+}
+
+/// GeometryIO.readGeometry
+fn read_geometry(input: &mut StreamIn) -> Result<es_data::geometry::Geometry, ReadError> {
+    use es_data::geometry::{Circle, Geometry, Line, Point, Polygon, Rectangle};
+    fn coordinate(input: &mut StreamIn) -> Result<(f64, f64, f64), ReadError> {
+        let lon = input.read_double()?;
+        let lat = input.read_double()?;
+        let alt = if input.read_bool()? { input.read_double()? } else { f64::NAN };
+        Ok((lon, lat, alt))
+    }
+    fn line(input: &mut StreamIn) -> Result<Line, ReadError> {
+        let n = input.read_vint()?.max(0) as usize;
+        let (mut x, mut y, mut z) = (Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n));
+        for _ in 0..n {
+            let (lon, lat, alt) = coordinate(input)?;
+            x.push(lon);
+            y.push(lat);
+            z.push(alt);
+        }
+        let z = (!z.is_empty() && z.iter().all(|a| !a.is_nan())).then_some(z);
+        Ok(Line { x, y, z })
+    }
+    fn polygon(input: &mut StreamIn) -> Result<Polygon, ReadError> {
+        let shell = line(input)?;
+        let orientation = input.read_bool()?;
+        let n = input.read_vint()?.max(0);
+        let mut holes = Vec::new();
+        for _ in 0..n {
+            holes.push(line(input)?);
+        }
+        let mut p = Polygon { shell, holes };
+        if !orientation {
+            // buildLinearRing: a ring of the other orientation reversed
+            for ring in std::iter::once(&mut p.shell).chain(p.holes.iter_mut()) {
+                ring.x.reverse();
+                ring.y.reverse();
+                if let Some(z) = ring.z.as_mut() {
+                    z.reverse();
+                }
+            }
+        }
+        Ok(p)
+    }
+    let name = input.read_string()?;
+    Ok(match name.as_str() {
+        "geometrycollection" => {
+            let n = input.read_vint()?.max(0);
+            let mut v = Vec::new();
+            for _ in 0..n {
+                v.push(read_geometry(input)?);
+            }
+            Geometry::Collection(v)
+        }
+        "polygon" => Geometry::Polygon(polygon(input)?),
+        "point" => {
+            if input.read_vint()? != 1 {
+                return Err(ReadError::Unsupported("geo_shape (a point count other than 1)".into()));
+            }
+            let (x, y, z) = coordinate(input)?;
+            Geometry::Point(Some(Point { x, y, z }))
+        }
+        "linestring" => Geometry::Line(line(input)?),
+        "multilinestring" => {
+            let n = input.read_vint()?.max(0);
+            let mut v = Vec::new();
+            for _ in 0..n {
+                v.push(line(input)?);
+            }
+            Geometry::MultiLine(v)
+        }
+        "multipoint" => {
+            let n = input.read_vint()?.max(0);
+            let mut v = Vec::new();
+            for _ in 0..n {
+                let (x, y, z) = coordinate(input)?;
+                v.push(Point { x, y, z });
+            }
+            Geometry::MultiPoint(v)
+        }
+        "multipolygon" => {
+            let _orientation = input.read_bool()?;
+            let n = input.read_vint()?.max(0);
+            let mut v = Vec::new();
+            for _ in 0..n {
+                v.push(polygon(input)?);
+            }
+            Geometry::MultiPolygon(v)
+        }
+        "envelope" => {
+            let (min_x, max_y, _) = coordinate(input)?;
+            let (max_x, min_y, _) = coordinate(input)?;
+            Geometry::Rectangle(Some(Rectangle { min_x, max_x, max_y, min_y }))
+        }
+        "circle" => {
+            let (x, y, z) = coordinate(input)?;
+            let radius = input.read_double()?;
+            if input.read_byte()? != 8 {
+                return Err(ReadError::Unsupported("geo_shape (a circle radius in a unit other than meters)".into()));
+            }
+            Geometry::Circle(Some(Circle { x, y, z, radius_meters: radius }))
+        }
+        other => return Err(ReadError::Unsupported(format!("geo_shape (a geometry [{other}])"))),
+    })
+}
+
+/// The geometry as GeoJSON, which the query parser reads back
+fn geometry_json(g: &es_data::geometry::Geometry) -> Value {
+    use es_data::geometry::{Geometry, Line};
+    fn position(x: f64, y: f64, z: f64) -> Value {
+        if z.is_nan() {
+            json!([x, y])
+        } else {
+            json!([x, y, z])
+        }
+    }
+    fn line(l: &Line) -> Value {
+        Value::Array((0..l.x.len()).map(|i| position(l.x[i], l.y[i], l.z.as_ref().map_or(f64::NAN, |z| z[i]))).collect())
+    }
+    fn rings(p: &es_data::geometry::Polygon) -> Value {
+        Value::Array(std::iter::once(&p.shell).chain(&p.holes).map(line).collect())
+    }
+    match g {
+        Geometry::Point(Some(p)) => json!({"type": "Point", "coordinates": position(p.x, p.y, p.z)}),
+        Geometry::MultiPoint(v) => json!({"type": "MultiPoint", "coordinates": v.iter().map(|p| position(p.x, p.y, p.z)).collect::<Vec<_>>()}),
+        Geometry::Line(l) => json!({"type": "LineString", "coordinates": line(l)}),
+        Geometry::MultiLine(v) => json!({"type": "MultiLineString", "coordinates": v.iter().map(line).collect::<Vec<_>>()}),
+        Geometry::Polygon(p) => json!({"type": "Polygon", "coordinates": rings(p)}),
+        Geometry::MultiPolygon(v) => json!({"type": "MultiPolygon", "coordinates": v.iter().map(rings).collect::<Vec<_>>()}),
+        Geometry::Rectangle(Some(r)) => json!({"type": "envelope", "coordinates": [[r.min_x, r.max_y], [r.max_x, r.min_y]]}),
+        Geometry::Circle(Some(c)) => json!({"type": "circle", "coordinates": position(c.x, c.y, c.z), "radius": format!("{}m", crate::json::java_double(c.radius_meters))}),
+        Geometry::Collection(v) => json!({"type": "GeometryCollection", "geometries": v.iter().map(geometry_json).collect::<Vec<_>>()}),
+        _ => Value::Null,
+    }
+}
+
+const VALIDATION_METHODS: [&str; 3] = ["COERCE", "IGNORE_MALFORMED", "STRICT"];
+const GEO_DISTANCES: [&str; 2] = ["plane", "arc"];
 
 const SCORE_MODES: [&str; 6] = ["first", "avg", "max", "sum", "min", "multiply"];
 const BOOST_MODES: [&str; 6] = ["multiply", "replace", "sum", "avg", "min", "max"];
@@ -749,6 +1010,32 @@ pub enum Kind {
     RankFeature {
         field: String,
         function: RankFeatureFn,
+    },
+    /// corners as (lat, lon); GeoValidationMethod's ordinal
+    GeoBoundingBox {
+        field: String,
+        top_left: (f64, f64),
+        bottom_right: (f64, f64),
+        validation: i32,
+        ignore_unmapped: bool,
+    },
+    GeoShape {
+        field: String,
+        shape: Box<es_data::geometry::Geometry>,
+        /// ShapeRelation's ordinal
+        relation: i32,
+        ignore_unmapped: bool,
+        /// SpatialStrategy's ordinal
+        strategy: Option<i32>,
+    },
+    GeoDistance {
+        field: String,
+        meters: f64,
+        validation: i32,
+        center: (f64, f64),
+        /// GeoDistance's ordinal (PLANE, ARC)
+        geo_distance: i32,
+        ignore_unmapped: bool,
     },
     TermsSet {
         field: String,
@@ -1502,6 +1789,44 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             Kind::Script(Box::new(ScriptState::from_json(obj.get("script").unwrap_or(&Value::Null))))
         }
         "function_score" => Kind::FunctionScore(Box::new(FunctionScoreState::from_json(&obj, &mut b)?)),
+        // the geo queries as their parsers in geo_query read them
+        "geo_bounding_box" => {
+            top_boost_name(body, &mut b);
+            let s = crate::geo_query::read_bounding_box(body).map_err(|e| Unsupported(format!("geo_bounding_box ({})", e.reason)))?;
+            Kind::GeoBoundingBox {
+                field: s.field,
+                top_left: (s.top_left.lat, s.top_left.lon),
+                bottom_right: (s.bottom_right.lat, s.bottom_right.lon),
+                validation: s.validation.ordinal(),
+                ignore_unmapped: s.ignore_unmapped,
+            }
+        }
+        "geo_shape" => {
+            // ParsedGeometryQueryParams.boost: a float field, 0 unless
+            // given, which the builder takes as its boost
+            b.boost = 0.0;
+            top_boost_name(body, &mut b);
+            let s = crate::geo_shape_query::read_spec(body).map_err(|e| Unsupported(format!("geo_shape ({})", e.reason)))?;
+            // an indexed shape is fetched by rewriteAndFetch, which this
+            // context-free rewrite does not do
+            let shape = s.shape.ok_or_else(|| Unsupported("geo_shape (an indexed shape)".into()))?;
+            if unwritable(&shape) {
+                return Err(Unsupported("geo_shape (a linear ring)".into()));
+            }
+            Kind::GeoShape { field: s.field, shape: Box::new(shape), relation: s.relation, ignore_unmapped: s.ignore_unmapped, strategy: s.strategy }
+        }
+        "geo_distance" => {
+            top_boost_name(body, &mut b);
+            let s = crate::geo_query::read_distance(body).map_err(|e| Unsupported(format!("geo_distance ({})", e.reason)))?;
+            Kind::GeoDistance {
+                field: s.field,
+                meters: s.meters,
+                validation: s.validation.ordinal(),
+                center: (s.center.lat, s.center.lon),
+                geo_distance: s.geo_distance,
+                ignore_unmapped: s.ignore_unmapped,
+            }
+        }
         "script_score" => {
             top_boost_name(body, &mut b);
             Kind::ScriptScore {
@@ -1791,6 +2116,9 @@ impl Builder {
             Kind::ScriptScore { .. } => "script_score",
             Kind::RandomSampling { .. } => "random_sampling",
             Kind::RankFeature { .. } => "rank_feature",
+            Kind::GeoBoundingBox { .. } => "geo_bounding_box",
+            Kind::GeoDistance { .. } => "geo_distance",
+            Kind::GeoShape { .. } => "geo_shape",
             Kind::Script(_) => "script",
             Kind::TermsSet { .. } => "terms_set",
             Kind::DistanceFeature { .. } => "distance_feature",
@@ -1815,6 +2143,14 @@ impl Builder {
     }
 
     /// writeNamedWriteable: the name, then writeTo
+    /// writeNamedWriteable's bytes, which tell two builders apart (their
+    /// fields may hold NaN)
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = StreamOut::new();
+        self.write(&mut out);
+        out.into_bytes()
+    }
+
     pub fn write(&self, out: &mut StreamOut) {
         out.write_string(self.writeable_name());
         // SpanGapQueryBuilder.writeTo: no AbstractQueryBuilder fields
@@ -1954,6 +2290,40 @@ impl Builder {
                 query.write(out);
                 script.write(out);
                 out.write_optional_float(*min_score);
+            }
+            Kind::GeoBoundingBox { field, top_left, bottom_right, validation, ignore_unmapped } => {
+                out.write_string(field);
+                // GeoBoundingBox.writeTo: writeGeoPoint (lat, lon) of each corner
+                for (lat, lon) in [top_left, bottom_right] {
+                    out.write_double(*lat);
+                    out.write_double(*lon);
+                }
+                out.write_vint(*validation);
+                out.write_bool(*ignore_unmapped);
+            }
+            // AbstractGeometryQueryBuilder.doWriteTo, then the strategy
+            Kind::GeoShape { field, shape, relation, ignore_unmapped, strategy } => {
+                out.write_string(field);
+                out.write_bool(true);
+                write_geometry(out, shape);
+                out.write_vint(*relation);
+                out.write_bool(*ignore_unmapped);
+                match strategy {
+                    Some(s) => {
+                        out.write_bool(true);
+                        out.write_vint(*s);
+                    }
+                    None => out.write_bool(false),
+                }
+            }
+            Kind::GeoDistance { field, meters, validation, center, geo_distance, ignore_unmapped } => {
+                out.write_string(field);
+                out.write_double(*meters);
+                out.write_vint(*validation);
+                out.write_double(center.0);
+                out.write_double(center.1);
+                out.write_vint(*geo_distance);
+                out.write_bool(*ignore_unmapped);
             }
             Kind::RandomSampling { probability, seed, hash } => {
                 out.write_double(*probability);
@@ -2284,6 +2654,32 @@ impl Builder {
                 min_score: input.read_optional_float()?,
             },
             "random_sampling" => Kind::RandomSampling { probability: input.read_double()?, seed: input.read_int()?, hash: input.read_int()? },
+            "geo_bounding_box" => Kind::GeoBoundingBox {
+                field: input.read_string()?,
+                top_left: (input.read_double()?, input.read_double()?),
+                bottom_right: (input.read_double()?, input.read_double()?),
+                validation: input.read_vint()?,
+                ignore_unmapped: input.read_bool()?,
+            },
+            "geo_shape" => {
+                let field = input.read_string()?;
+                if !input.read_bool()? {
+                    return Err(ReadError::Unsupported("geo_shape (an indexed shape)".into()));
+                }
+                let shape = Box::new(read_geometry(input)?);
+                let relation = input.read_vint()?;
+                let ignore_unmapped = input.read_bool()?;
+                let strategy = if input.read_bool()? { Some(input.read_vint()?) } else { None };
+                Kind::GeoShape { field, shape, relation, ignore_unmapped, strategy }
+            }
+            "geo_distance" => Kind::GeoDistance {
+                field: input.read_string()?,
+                meters: input.read_double()?,
+                validation: input.read_vint()?,
+                center: (input.read_double()?, input.read_double()?),
+                geo_distance: input.read_vint()?,
+                ignore_unmapped: input.read_bool()?,
+            },
             "rank_feature" => {
                 let field = input.read_string()?;
                 let function = match input.read_byte()? {
@@ -2702,6 +3098,34 @@ impl Builder {
                 if let Some(m) = min_score {
                     o.insert("min_score".into(), float_json(*m));
                 }
+                self.boost_and_name(&mut o);
+            }
+            Kind::GeoBoundingBox { field, top_left, bottom_right, validation, ignore_unmapped } => {
+                o.insert(
+                    field.clone(),
+                    json!({"top_left": {"lat": top_left.0, "lon": top_left.1}, "bottom_right": {"lat": bottom_right.0, "lon": bottom_right.1}}),
+                );
+                o.insert("validation_method".into(), json!(VALIDATION_METHODS[*validation as usize]));
+                o.insert("ignore_unmapped".into(), json!(ignore_unmapped));
+                self.boost_and_name(&mut o);
+            }
+            Kind::GeoShape { field, shape, relation, ignore_unmapped, strategy } => {
+                let mut f = Map::new();
+                f.insert("shape".into(), geometry_json(shape));
+                f.insert("relation".into(), json!(SHAPE_RELATIONS[*relation as usize]));
+                if let Some(s) = strategy {
+                    f.insert("strategy".into(), json!(SPATIAL_STRATEGIES[*s as usize]));
+                }
+                o.insert(field.clone(), Value::Object(f));
+                o.insert("ignore_unmapped".into(), json!(ignore_unmapped));
+                self.boost_and_name(&mut o);
+            }
+            Kind::GeoDistance { field, meters, validation, center, geo_distance, ignore_unmapped } => {
+                o.insert(field.clone(), json!({"lat": center.0, "lon": center.1}));
+                o.insert("distance".into(), json!(meters));
+                o.insert("distance_type".into(), json!(GEO_DISTANCES[*geo_distance as usize]));
+                o.insert("validation_method".into(), json!(VALIDATION_METHODS[*validation as usize]));
+                o.insert("ignore_unmapped".into(), json!(ignore_unmapped));
                 self.boost_and_name(&mut o);
             }
             Kind::RandomSampling { probability, seed, hash } => {
@@ -3231,8 +3655,9 @@ mod tests {
         let mut input = StreamIn::new(&bytes);
         let back = Builder::read(&mut input).unwrap();
         assert_eq!(input.remaining(), 0);
-        assert_eq!(back, b);
-        assert_eq!(from_json(&b.to_json()).unwrap(), b);
+        // by their bytes: a missing altitude is a NaN
+        assert_eq!(back.bytes(), bytes);
+        assert_eq!(from_json(&b.to_json()).unwrap().bytes(), bytes);
         (b, bytes)
     }
 
@@ -3303,6 +3728,43 @@ mod tests {
         round_trip(json!({"rank_feature": {"field": "rf", "sigmoid": {"pivot": 7, "exponent": 0.6}}}));
         round_trip(json!({"rank_feature": {"field": "rf", "linear": {}}}));
         round_trip(json!({"rank_feature": {"field": "rf", "saturation": {"pivot": 8}}}));
+    }
+
+    #[test]
+    fn geo_builders() {
+        let (_, bytes) = round_trip(json!({"geo_bounding_box": {"g": {"top_left": [1.5, 40.0], "bottom_right": "30, 2"}, "boost": 2}}));
+        let mut tail = Vec::new();
+        for d in [40.0f64, 1.5, 30.0, 2.0] {
+            tail.extend_from_slice(&d.to_be_bytes());
+        }
+        tail.extend_from_slice(b"\x02\x00");
+        assert!(bytes.ends_with(&tail));
+        round_trip(json!({"geo_bounding_box": {"g": {"wkt": "BBOX (1, 2, 40, 30)"}, "validation_method": "coerce", "ignore_unmapped": true, "_name": "b"}}));
+        let (b, _) = round_trip(json!({"geo_distance": {"g": {"lat": 40, "lon": 1}, "distance": "2km", "distance_type": "plane"}}));
+        assert!(matches!(b.kind, Kind::GeoDistance { meters, geo_distance: 0, .. } if meters == 2000.0));
+        round_trip(json!({"geo_distance": {"g": "u0", "distance": 12, "unit": "mi", "validation_method": "IGNORE_MALFORMED"}}));
+        // GeometryIO: the type's name, the count of a point's coordinates,
+        // lon, lat, no altitude
+        let (_, bytes) = round_trip(json!({"geo_shape": {"g": {"shape": {"type": "point", "coordinates": [1.5, 2.5]}}}}));
+        let mut tail = b"\x05point\x01".to_vec();
+        tail.extend_from_slice(&1.5f64.to_be_bytes());
+        tail.extend_from_slice(&2.5f64.to_be_bytes());
+        tail.extend_from_slice(b"\x00\x00\x00\x00");
+        assert!(bytes.ends_with(&tail), "{bytes:?}");
+        for shape in [
+            json!("POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 3 2, 3 3, 2 2))"),
+            json!("MULTIPOLYGON (((0 0, 1 0, 1 1, 0 0)), ((5 5, 6 5, 6 6, 5 5)))"),
+            json!("LINESTRING (0 0, 1 1, 2 0)"),
+            json!("MULTILINESTRING ((0 0, 1 1), (2 2, 3 3))"),
+            json!("MULTIPOINT (0 0, 1 1)"),
+            json!("BBOX (-10, 10, 20, -20)"),
+            json!("GEOMETRYCOLLECTION (POINT (1 2), LINESTRING (0 0, 1 1))"),
+            json!({"type": "envelope", "coordinates": [[-1, 2], [3, -4]]}),
+            json!("POINT (1 2 3)"),
+        ] {
+            round_trip(json!({"geo_shape": {"g": {"shape": shape, "relation": "within"}, "_name": "s"}}));
+        }
+        round_trip(json!({"geo_shape": {"g": {"shape": "POINT (1 2)", "strategy": "recursive", "relation": "disjoint"}, "ignore_unmapped": true}}));
     }
 
     #[test]

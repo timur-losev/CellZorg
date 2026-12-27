@@ -45,7 +45,7 @@ const DISTANCE: &str = "geo_distance";
 
 /// GeoValidationMethod
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Validation {
+pub(crate) enum Validation {
     Coerce,
     IgnoreMalformed,
     Strict,
@@ -62,6 +62,15 @@ impl Validation {
                 "illegal_argument_exception",
                 format!("operator needs to be either [COERCE, IGNORE_MALFORMED, STRICT], but not [{op}]"),
             )),
+        }
+    }
+
+    /// the ordinal writeTo writes
+    pub(crate) fn ordinal(self) -> i32 {
+        match self {
+            Validation::Coerce => 0,
+            Validation::IgnoreMalformed => 1,
+            Validation::Strict => 2,
         }
     }
 
@@ -138,6 +147,24 @@ fn is_valid_double(v: f64) -> bool {
 
 /// GeoBoundingBoxQueryBuilder.fromXContent, then doToQuery.
 pub(crate) fn parse_bounding_box(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+    let spec = read_bounding_box(body)?;
+    let o = body.as_object().expect("an object");
+    let (boost, name) = standard_fields(BBOX, o, body)?;
+    let q = bbox_to_query(&spec.field, spec.top_left, spec.bottom_right, spec.validation, spec.ignore_unmapped, types)?;
+    named(cx, BBOX, name, Query::boosted(q, boost))
+}
+
+/// GeoBoundingBoxQueryBuilder's state as fromXContent builds it
+pub(crate) struct BoundingBoxSpec {
+    pub field: String,
+    pub top_left: GeoPoint,
+    pub bottom_right: GeoPoint,
+    pub validation: Validation,
+    pub ignore_unmapped: bool,
+}
+
+/// GeoBoundingBoxQueryBuilder.fromXContent up to the builder's corners
+pub(crate) fn read_bounding_box(body: &Value) -> Result<BoundingBoxSpec, DslError> {
     let o = body.as_object().ok_or_else(|| parsing(format!("[{BBOX}] query malformed, no start_object after query name")))?;
     let mut state = BboxFields { field: None, bbox: None, validation: None, ignore_unmapped: false };
     for (k, v) in o {
@@ -158,10 +185,13 @@ pub(crate) fn parse_bounding_box(body: &Value, types: &FieldTypes, cx: &mut Cx) 
     if top < bottom {
         return Err(iae(format!("top is below bottom corner: {} vs. {}", java_double(top), java_double(bottom))));
     }
-    let (boost, name) = standard_fields(BBOX, o, body)?;
-    let validation = state.validation.unwrap_or(Validation::Strict);
-    let q = bbox_to_query(&field, GeoPoint { lat: top, lon: left }, GeoPoint { lat: bottom, lon: right }, validation, state.ignore_unmapped, types)?;
-    named(cx, BBOX, name, Query::boosted(q, boost))
+    Ok(BoundingBoxSpec {
+        field,
+        top_left: GeoPoint { lat: top, lon: left },
+        bottom_right: GeoPoint { lat: bottom, lon: right },
+        validation: state.validation.unwrap_or(Validation::Strict),
+        ignore_unmapped: state.ignore_unmapped,
+    })
 }
 
 struct BboxFields {
@@ -323,7 +353,28 @@ enum DistanceValue {
 
 /// GeoDistanceQueryBuilder.fromXContent, then doToQuery.
 pub(crate) fn parse_distance(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+    let spec = read_distance(body)?;
+    let o = body.as_object().expect("an object");
+    let (boost, name) = standard_fields(DISTANCE, o, body)?;
+    let q = distance_to_query(&spec.field, spec.center, spec.meters, spec.validation, spec.ignore_unmapped, types)?;
+    named(cx, DISTANCE, name, Query::boosted(q, boost))
+}
+
+/// GeoDistanceQueryBuilder's state as fromXContent builds it
+pub(crate) struct DistanceSpec {
+    pub field: String,
+    pub center: GeoPoint,
+    pub meters: f64,
+    pub validation: Validation,
+    pub ignore_unmapped: bool,
+    /// GeoDistance's ordinal (PLANE, ARC), which the query does not read
+    pub geo_distance: i32,
+}
+
+/// GeoDistanceQueryBuilder.fromXContent up to the builder's distance
+pub(crate) fn read_distance(body: &Value) -> Result<DistanceSpec, DslError> {
     let o = body.as_object().ok_or_else(|| parsing(format!("[{DISTANCE}] query malformed, no start_object after query name")))?;
+    let mut geo_distance = 1;
     let mut point = GeoPoint { lat: f64::NAN, lon: f64::NAN };
     let mut field_name: Option<String> = None;
     let mut distance: Option<DistanceValue> = None;
@@ -381,9 +432,11 @@ pub(crate) fn parse_distance(body: &Value, types: &FieldTypes, cx: &mut Cx) -> R
                 "distance_type" => {
                     // GeoDistance.fromString: the query reads no distance type
                     let t = text(v).unwrap_or_default().to_lowercase();
-                    if t != "plane" && t != "arc" {
-                        return Err(iae(format!("No geo distance for [{t}]")));
-                    }
+                    geo_distance = match t.as_str() {
+                        "plane" => 0,
+                        "arc" => 1,
+                        _ => return Err(iae(format!("No geo distance for [{t}]"))),
+                    };
                 }
                 _ if k.ends_with(".lat") => {
                     point.lat = double_value(v).map_err(|m| number_failure(&m))?;
@@ -438,10 +491,7 @@ pub(crate) fn parse_distance(body: &Value, types: &FieldTypes, cx: &mut Cx) -> R
     if meters <= 0.0 {
         return Err(iae("distance must be greater than zero"));
     }
-    let (boost, name) = standard_fields(DISTANCE, o, body)?;
-    let validation = validation.unwrap_or(Validation::Strict);
-    let q = distance_to_query(&field, point, meters, validation, ignore_unmapped, types)?;
-    named(cx, DISTANCE, name, Query::boosted(q, boost))
+    Ok(DistanceSpec { field, center: point, meters, validation: validation.unwrap_or(Validation::Strict), ignore_unmapped, geo_distance })
 }
 
 /// A NumberFormatException parser.doubleValue() threw

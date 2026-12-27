@@ -98,6 +98,22 @@ struct Params {
 /// GeoShapeQueryBuilder.fromXContent, then doRewrite (the indexed shape's
 /// fetch) and doToQuery.
 pub(crate) fn parse(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+    let (mut p, field, relation) = read_params(body)?;
+    crate::dsl::check_boost(NAME, body, p.boost)?;
+    let shape = match p.shape.take() {
+        Some(shape) => shape,
+        None => match indexed_shape(&p, types)? {
+            Some(shape) => shape,
+            None => return Ok(Query::MatchNone),
+        },
+    };
+    let q = to_query(&field, relation, &shape, p.ignore_unmapped, types)?;
+    named(cx, NAME, p.name, Query::boosted(q, p.boost))
+}
+
+/// parsedParamsFromXContent and the builder's constructors: the
+/// parameters, the field and the relation
+fn read_params(body: &Value) -> Result<(Params, String, ShapeRelation), DslError> {
     let Some(o) = body.as_object() else {
         return Err(err("parsing_exception", format!("[{NAME}] query malformed, no start_object after query name")));
     };
@@ -105,7 +121,6 @@ pub(crate) fn parse(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Que
     for (k, v) in o {
         read_field(&mut p, k, v)?;
     }
-    // the builder's constructors
     let Some(field) = p.field.clone() else { return Err(iae("fieldName is required")) };
     if p.shape.is_none() && p.id.is_none() {
         return Err(iae("either shape or indexedShapeId is required"));
@@ -118,16 +133,30 @@ pub(crate) fn parse(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Que
             relation.name()
         )));
     }
-    crate::dsl::check_boost(NAME, body, p.boost)?;
-    let shape = match p.shape.take() {
-        Some(shape) => shape,
-        None => match indexed_shape(&p, types)? {
-            Some(shape) => shape,
-            None => return Ok(Query::MatchNone),
-        },
+    Ok((p, field, relation))
+}
+
+/// GeoShapeQueryBuilder's state as fromXContent builds it
+pub(crate) struct ShapeSpec {
+    pub field: String,
+    /// None: an indexed shape
+    pub shape: Option<Geometry>,
+    /// ShapeRelation's ordinal
+    pub relation: i32,
+    /// SpatialStrategy's ordinal (TERM, RECURSIVE), if given
+    pub strategy: Option<i32>,
+    pub ignore_unmapped: bool,
+}
+
+pub(crate) fn read_spec(body: &Value) -> Result<ShapeSpec, DslError> {
+    let (p, field, relation) = read_params(body)?;
+    let relation = match relation {
+        ShapeRelation::Intersects => 0,
+        ShapeRelation::Disjoint => 1,
+        ShapeRelation::Within => 2,
+        ShapeRelation::Contains => 3,
     };
-    let q = to_query(&field, relation, &shape, p.ignore_unmapped, types)?;
-    named(cx, NAME, p.name, Query::boosted(q, p.boost))
+    Ok(ShapeSpec { field, shape: p.shape, relation, strategy: p.strategy_term.map(|t| if t { 0 } else { 1 }), ignore_unmapped: p.ignore_unmapped })
 }
 
 /// One field of the query's object, as parsedParamsFromXContent's token

@@ -509,6 +509,13 @@ impl Analyzer<'_> {
                 let s = self.sub(v, Occur::Must, Parent::of(false));
                 self.visit(child, s)?;
             }
+            // IndexOrDocValuesQuery.visit: both queries under a MUST
+            // sub-visitor (a geometry query over points and doc values)
+            Query::LatLon(core_codec_lucene::lat_lon_query::LatLonQuery::IndexOrDocValues { index, dv }) => {
+                let s = self.sub(v, Occur::Must, Parent::of(false));
+                self.visit(index, s)?;
+                self.visit(dv, s)?;
+            }
             Query::FieldExists { .. }
             | Query::PointSet { .. }
             | Query::DocValues { .. }

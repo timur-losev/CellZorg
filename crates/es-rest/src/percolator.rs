@@ -108,7 +108,7 @@ impl es_data::document::PercolatorQueries for Queries {
         let rewritten = query_wire::rewrite(builder.clone());
         // processQuery reads the rewritten builder's query (a clause
         // rewritten to match_none empties its parent)
-        let lucene = if rewritten != builder {
+        let lucene = if rewritten.bytes() != builder.bytes() {
             crate::dsl::parse_query_named_wrapped(&rewritten.to_json(), &FieldTypes::Mapping(&map))
                 .map_err(|e| (doc_error(&crate::action::dsl_exception(e.without_to_query_wrapping())), query.end_location()))?
         } else {
