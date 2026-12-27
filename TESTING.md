@@ -473,6 +473,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | the html_strip char filter and ingest processor, ported from Lucene's HTML scanner (4653733) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 26/131 (+1), ingest-common 173/193 (+1) |
 | 2026-12-27 | 24 more token filters of analysis-common, language normalizers among them (98ec219) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 52/131 (+26) |
 | 2026-12-27 | the analysis-common tokenizers and the classic filter, on a JFlex scanner shared with the standard tokenizer (23f2b70) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 61/131 (+9) |
+| 2026-12-27 | the 30 Snowball stemmers, translated from Lucene's generated Java, with the snowball and stemmer token filters (b4cfeb4) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 63/131 (+2) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
