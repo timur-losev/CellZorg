@@ -9,6 +9,8 @@
 //     MatchAllDocsQuery,MatchNoDocsQuery,PhraseQuery,MultiPhraseQuery,
 //     TermInSetQuery,FieldExistsQuery,PointRangeQuery,PointInSetQuery,
 //     DocAndScoreQuery,IndexSearcher}.java (explain, toString)
+//   core/src/java/org/apache/lucene/search/similarities/Similarity.java
+//     (SimScorer.explain: TermWeight's scorer without scores)
 //   core/src/java/org/apache/lucene/search/LRUQueryCache.java
 //     (CachingWrapperWeight: how a cached non-scoring weight explains)
 //   core/src/java/org/apache/lucene/document/SortedNumericDocValuesRangeQuery.java
@@ -511,6 +513,18 @@ fn explain_unscored(
             bool_explanation(seg, q, clauses, *minimum_should_match, scorers, boost, at, cx, false)
         }
         Query::Boost { query, boost: b } => explain_unscored(seg, query, scorers, b * boost, at, cx),
+        // TermWeight without scores on a searcher without a query cache:
+        // its SimScorer scores 0 and explains as SimScorer.explain does
+        Query::Term { field, term } | Query::TermWithStates { field, term, .. } if !cx.query_cache => {
+            Ok(match term_freq(seg, field, term, at.doc)? {
+                Some(freq) => {
+                    let freq = Explanation::float(freq as f32, "freq, occurrences of term within document", vec![]);
+                    let desc = format!("score(freq={}), with freq of:", crate::explain::java_float(freq.value.float_value()));
+                    weight_explanation(q, at.doc, Explanation::float(0.0, desc, vec![freq]), cx)
+                }
+                None => Explanation::no_match("no matching term", vec![]),
+            })
+        }
         _ => explain_in(seg, q, scorers, boost, at, cx),
     }
 }
@@ -570,10 +584,14 @@ fn bool_explanation(
     let (mut fail, mut match_count, mut should_match_count) = (false, 0, 0);
     for (occur, clause) in clauses(must, should, must_not, filter) {
         let scoring = scores && matches!(occur, Occur::Must | Occur::Should);
-        let e = if !scoring && cx.query_cache {
+        // a clause weighted without scores: through the query cache, else
+        // the clause's own weight created without scores
+        let e = if scoring {
+            explain_in(seg, clause, scorers, boost, at, cx)?
+        } else if cx.query_cache {
             cached_explanation(seg, clause, scorers, boost, at, cx)?
         } else {
-            explain_in(seg, clause, scorers, boost, at, cx)?
+            explain_unscored(seg, clause, scorers, boost, at, cx)?
         };
         if e.matched {
             match occur {

@@ -10,7 +10,7 @@
 //     processQuery's UNKNOWN result, PercolatorFieldType.termQuery)
 //   PercolateQueryBuilder.java (PARSER, the constructors, doRewrite, doToQuery,
 //     createStore, readQueryBuilder, newPercolateSearchContext)
-//   PercolateQuery.java (createWeight: the candidates' scores)
+//   PercolateQuery.java (createWeight: the candidates' scores, explain)
 //   PercolatorMatchedSlotSubFetchPhase.java (the slot and matched queries fields)
 //   PercolatorHighlightSubFetchPhase.java (each slot's highlight fields)
 // and server/src/main/java/org/elasticsearch/index/query/AbstractQueryBuilder.java
@@ -36,7 +36,8 @@ use std::sync::{Arc, Mutex};
 
 use core_codec_lucene::indexing_chain::{DocField, DocValue};
 use core_codec_lucene::reader::{BoxErr, IndexReader};
-use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
+use core_codec_lucene::explain::Explanation;
+use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite, ScoreFunction, ScoreFunctionRef};
 use es_codec::stream::{StreamIn, StreamOut};
 use es_data::document::DocError;
 use es_data::json::{JVal, Node as JNode};
@@ -524,6 +525,22 @@ impl PercolatorDocuments {
         Ok(hits)
     }
 
+    /// percolatorIndexSearcher.explain(query, 0): the query's explanation
+    /// of the index's first document (a nested one where the first
+    /// percolated document holds some), by the searcher's similarity
+    /// (BM25Similarity) and without a query cache
+    fn explain_first(&self, q: &Query, context: &FieldMap) -> Result<Explanation, BoxErr> {
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let text = crate::explain::EsQueryText::new(context);
+        let cx = core_codec_lucene::weight_explain::ExplainContext {
+            sim: core_codec_lucene::search::Similarity::LUCENE_BM25,
+            sim_name: "BM25Similarity",
+            text: &text,
+            query_cache: false,
+        };
+        Ok(core_codec_lucene::weight_explain::explain_docs(index.reader_mut(), q, &cx, &[(0, 0)])?.remove(0))
+    }
+
     /// Lucene.searchWithoutBulkScorer(searcher, query, 1): the top score
     fn top_score(&self, q: &Query) -> Result<Option<f32>, BoxErr> {
         let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
@@ -751,23 +768,35 @@ fn read_query_builder(bytes: &[u8]) -> Result<Value, BoxErr> {
 impl ReaderRewrite for PercolateQuery {
     /// createWeight's scorer over each segment: a candidate matches when
     /// its query matches a percolated document, scoring its top score
+    ///
+    /// Rewritten here into every live document (DocScores) under the
+    /// weight's function (PercolateWeight), which keeps the matches with
+    /// their scores, ignores the boost and explains as the weight does.
     fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
-        let mut by_segment = std::collections::BTreeMap::new();
+        let mut every = std::collections::BTreeMap::new();
+        let mut matched = HashMap::new();
         for leaf in &reader.leaves {
             let stored = self.stored_of(&leaf.seg)?;
             let mut docs = Vec::new();
+            let mut hits = HashMap::new();
             for doc in 0..leaf.seg.max_doc {
                 if leaf.live.as_ref().is_some_and(|l| !l[doc as usize]) {
                     continue;
                 }
+                docs.push((doc, 0.0));
                 let Some((_, query)) = self.stored_query(&stored, doc as usize)? else { continue };
-                if let Some(score) = self.documents.top_score(&self.documents.filtered(query))? {
-                    docs.push((doc, score));
+                if let Some(score) = self.documents.top_score(&self.documents.filtered(query.clone()))? {
+                    hits.insert(doc, (score, query));
                 }
             }
-            by_segment.insert(leaf.seg.seg_name.clone(), docs);
+            every.insert(leaf.seg.seg_name.clone(), docs);
+            matched.insert(leaf.seg.seg_name.clone(), hits);
         }
-        Ok(Query::DocScores(Arc::new(by_segment)))
+        let weight = PercolateWeight { matched, documents: self.documents.clone(), context: self.context.clone() };
+        Ok(Query::FunctionScore {
+            query: Box::new(Query::DocScores(Arc::new(every))),
+            function: ScoreFunctionRef(Arc::new(weight)),
+        })
     }
 
     /// PercolateQuery.equals: identity
@@ -778,6 +807,105 @@ impl ReaderRewrite for PercolateQuery {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+/// PercolateQuery's weight over a reader: each segment's matching
+/// candidates with their scores and stored queries.
+struct PercolateWeight {
+    matched: HashMap<String, HashMap<i32, (f32, Query)>>,
+    documents: Arc<PercolatorDocuments>,
+    context: Arc<FieldMap>,
+}
+
+impl fmt::Debug for PercolateWeight {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PercolateWeight")
+    }
+}
+
+impl PercolateWeight {
+    fn hit(&self, seg: &core_codec_lucene::reader::SegmentHandle, doc: i32) -> Option<&(f32, Query)> {
+        self.matched.get(&seg.seg_name).and_then(|m| m.get(&doc))
+    }
+}
+
+impl ScoreFunction for PercolateWeight {
+    fn queries(&self) -> Vec<Query> {
+        Vec::new()
+    }
+
+    fn with_queries(&self, _queries: Vec<Query>) -> ScoreFunctionRef {
+        ScoreFunctionRef(Arc::new(PercolateWeight {
+            matched: self.matched.clone(),
+            documents: self.documents.clone(),
+            context: self.context.clone(),
+        }))
+    }
+
+    /// createWeight ignores the boost
+    fn keeps_boost(&self) -> bool {
+        true
+    }
+
+    /// a leaf: the candidates are its own
+    fn weights_wrapped(&self) -> bool {
+        false
+    }
+
+    fn score_leaf(
+        &self,
+        seg: &mut core_codec_lucene::reader::SegmentHandle,
+        matches: std::collections::BTreeMap<i32, f32>,
+        _query_docs: Vec<Vec<i32>>,
+        _boost: f32,
+    ) -> Result<std::collections::BTreeMap<i32, f32>, BoxErr> {
+        Ok(matches.into_keys().filter_map(|d| self.hit(seg, d).map(|h| (d, h.0))).collect())
+    }
+
+    /// Weight.explain: a matching candidate scores its top score, detailed
+    /// by its query's explanation of the first percolated document
+    fn explain_doc(
+        &self,
+        seg: &mut core_codec_lucene::reader::SegmentHandle,
+        doc: i32,
+        _inner: Explanation,
+        _query_docs: Vec<Vec<i32>>,
+        _query_texts: Vec<String>,
+        _boost: f32,
+    ) -> Result<Explanation, BoxErr> {
+        Ok(match self.hit(seg, doc) {
+            Some((score, query)) => {
+                Explanation::float(*score, NAME_EXPLAINED, vec![self.documents.explain_first(query, &self.context)?])
+            }
+            None => Explanation::no_match(NAME_EXPLAINED, vec![]),
+        })
+    }
+
+    /// Query.toString reads the candidate query, which is not built here
+    /// (DIVERGENCES D-0121): a placeholder, and the explanations that
+    /// print it are refused (refuse_printed)
+    fn query_string(&self, _inner: &str) -> String {
+        QUERY_STRING.to_string()
+    }
+
+    fn equals(&self, other: &dyn ScoreFunction) -> bool {
+        other.as_any().downcast_ref::<PercolateWeight>().is_some_and(|o| std::ptr::eq(o, self))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// The description of PercolateQuery's weight explanations
+const NAME_EXPLAINED: &str = "PercolateQuery";
+
+/// The placeholder of PercolateQuery.toString
+const QUERY_STRING: &str = "PercolateQuery{\u{0}}";
+
+/// Whether a rewritten query is a percolate query's
+pub(crate) fn is_percolate_weight(function: &ScoreFunctionRef) -> bool {
+    function.0.as_any().is::<PercolateWeight>()
 }
 
 // ---------------------------------------------------------------------------
@@ -807,8 +935,22 @@ fn locate_in(q: &Query, out: &mut Vec<Arc<dyn ReaderRewrite>>) {
     }
 }
 
-/// What is not ported of a percolate query's search: its explanation
-/// (PercolateQuery's weight explain) and its profile
+/// What is not ported of a percolate query's explanation: where it
+/// prints PercolateQuery.toString (a clause weighted without scores
+/// through the query cache, a prohibited clause that matches, a required
+/// clause that does not), which reads the candidate query (DIVERGENCES
+/// D-0121)
+pub(crate) fn refuse_printed(e: &Explanation) -> Result<(), EsException> {
+    if e.description.contains(QUERY_STRING) {
+        return Err(EsException::not_supported(format!(
+            "an explanation printing a [{NAME}] query (a filter or must_not clause, a constant_score query, or a document it does not match) is not supported yet"
+        )));
+    }
+    e.details.iter().try_for_each(refuse_printed)
+}
+
+/// What is not ported of a percolate query's search: its profile, which
+/// prints the candidate query (DIVERGENCES D-0121)
 pub(crate) fn refuse(q: &Query, what: &str) -> Result<(), EsException> {
     match locate(q).is_empty() {
         true => Ok(()),
@@ -975,5 +1117,41 @@ mod tests {
         }
         assert_eq!(names, ["x", "z", "y"]);
         assert!(matches!(from_sub_matches(vec![Matches::NoTerms, Matches::Terms]), Matches::Terms));
+    }
+
+    /// percolatorIndexSearcher.explain(query, 0): BM25Similarity, no query
+    /// cache, so a filter clause's term weight explains unscored
+    #[test]
+    fn explains_a_stored_query_on_the_first_document() {
+        let mapping = Arc::new(
+            Mapping::parse(&serde_json::json!({"properties": {"t": {"type": "text"}, "f": {"type": "keyword"}}})).unwrap(),
+        );
+        let sources = vec![br#"{"t":"quick fox","f":"a"}"#.to_vec()];
+        let index = es_index::sample_index::percolate_index(&mapping, &sources).unwrap();
+        let documents = PercolatorDocuments::new(index, sources).unwrap();
+        let term = |field: &str, text: &str| Query::Term { field: field.into(), term: text.as_bytes().to_vec() };
+        let q = Query::Bool {
+            must: vec![term("t", "fox")],
+            should: vec![],
+            must_not: vec![],
+            filter: vec![term("f", "a")],
+            minimum_should_match: 0,
+        };
+        let e = documents.explain_first(&q, &FieldMap::default()).unwrap();
+        assert!(e.matched);
+        assert_eq!(e.description, "sum of:");
+        assert_eq!(e.details[0].description, "weight(t:fox in 0) [BM25Similarity], result of:");
+        let filter = &e.details[1];
+        assert_eq!(filter.description, "match on required clause, product of:");
+        let unscored = &filter.details[1];
+        assert_eq!(unscored.description, "weight(f:a in 0) [BM25Similarity], result of:");
+        assert_eq!(unscored.value.float_value(), 0.0);
+        assert_eq!(unscored.details[0].description, "score(freq=1.0), with freq of:");
+        assert_eq!(unscored.details[0].details[0].description, "freq, occurrences of term within document");
+        // an explanation printing the query itself is refused
+        let printed = Explanation::no_match(format!("no match on required clause ({QUERY_STRING})"), vec![]);
+        let refused = refuse_printed(&Explanation::no_match("Failure", vec![printed])).unwrap_err();
+        assert_eq!(refused.error_type, "feature_not_supported");
+        assert!(refuse_printed(&e).is_ok());
     }
 }

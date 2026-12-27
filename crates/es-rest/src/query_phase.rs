@@ -157,7 +157,8 @@ fn has_inf_max_score(query: &Query) -> bool {
         Query::ToParentBlockJoin { child, score_mode, .. } => *score_mode != ScoreMode::None || has_inf_max_score(child),
         Query::Bool { must, .. } => must.iter().any(has_inf_max_score),
         Query::Boost { query, .. } => has_inf_max_score(query),
-        Query::FunctionScore { .. } => true,
+        // PercolateQuery visits as a leaf
+        Query::FunctionScore { function, .. } => !crate::percolator::is_percolate_weight(function),
         _ => false,
     }
 }
