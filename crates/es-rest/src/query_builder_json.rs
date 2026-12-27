@@ -99,6 +99,7 @@ fn render(name: &str, body: &Value, stage: Stage) -> Option<String> {
         "constant_score" => constant_score(body, stage)?,
         "dis_max" => dis_max(body, stage)?,
         "boosting" => boosting(body, stage)?,
+        "wrapper" => wrapper(body)?,
         "prefix" => multi_term(MultiTerm::Prefix, body, stage)?,
         "wildcard" => multi_term(MultiTerm::Wildcard, body, stage)?,
         "regexp" => multi_term(MultiTerm::Regexp, body, stage)?,
@@ -762,6 +763,15 @@ fn boosting(body: &Value, stage: Stage) -> Option<String> {
     out.field("negative", render_query(o.get("negative")?)?);
     out.field("negative_boost", java_float(parsed_boost(Some(o.get("negative_boost")?))?));
     print_boost_and_name(&mut out, o, stage, false)?;
+    Some(out.done())
+}
+
+/// WrapperQueryBuilder.doXContent: the source bytes alone, as base64 (no
+/// boost, no name).
+fn wrapper(body: &Value) -> Option<String> {
+    let source = es_data::document::decode_base64_mime(body.get("query")?.as_str()?).ok()?;
+    let mut out = Obj::new();
+    out.field("query", string(&es_codec::smile::base64_std(&source)));
     Some(out.done())
 }
 

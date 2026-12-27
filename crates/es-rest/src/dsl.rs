@@ -2187,6 +2187,19 @@ thread_local! {
     static QUERY_USAGE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// parseTopLevelQuery inside a request being parsed (a wrapper query's
+/// source, which its rewrite reads): a nested depth and a clause count of
+/// its own, and none of its queries tracked as the search's usage (its
+/// queryNameConsumer does nothing).
+pub(crate) fn parse_top_level_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+    let (depth, clauses) = (std::mem::take(&mut cx.depth), std::mem::take(&mut cx.clauses));
+    let usage = QUERY_USAGE.with(|u| u.replace(None));
+    let q = parse_query_in(v, types, cx);
+    QUERY_USAGE.with(|u| u.replace(usage));
+    (cx.depth, cx.clauses) = (depth, clauses);
+    q
+}
+
 /// Runs `f`, collecting the names of the queries it parses (as
 /// parseTopLevelQuery's queryNameConsumer receives them).
 pub(crate) fn collecting_query_usage<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
@@ -2340,6 +2353,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         }
         "constant_score" => parse_constant_score(body, types, cx),
         "boosting" => crate::boosting_query::parse(body, types, cx),
+        "wrapper" => crate::wrapper_query::parse(body, types, cx),
         "function_score" => crate::function_score::parse(body, types, cx),
         "script_score" => crate::script_score::parse(body, types, cx),
         "distance_feature" => crate::distance_feature::parse(body, types, cx),

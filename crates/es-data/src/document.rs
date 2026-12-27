@@ -5716,7 +5716,7 @@ fn encode_binary_doc_value(mut values: Vec<Vec<u8>>) -> Vec<u8> {
 /// rules were taken from a live 9.6.0 node): the standard alphabet in
 /// 4-character units, padding required, whitespace (any char <= 0x20)
 /// only between units, units after a padded one decoded on.
-fn decode_base64_mime(s: &str) -> Result<Vec<u8>, String> {
+pub fn decode_base64_mime(s: &str) -> Result<Vec<u8>, String> {
     const PREFIX: &str = "Failed to decode VALUE_STRING as base64 (MIME-NO-LINEFEEDS)";
     fn value(c: char) -> Option<u32> {
         Some(match c {

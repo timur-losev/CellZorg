@@ -900,6 +900,9 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
                 ignore_unmapped: obj.get("ignore_unmapped").is_some_and(bool_value),
             }
         }
+        // the builder stored is the rewritten one: WrapperQueryBuilder's
+        // rewrite is the query of its source (the search DSL checked it)
+        "wrapper" => return crate::wrapper_query::rewritten_json(body).ok_or_else(|| Unsupported("wrapper".into())).and_then(|v| from_json(&v)),
         other => return Err(Unsupported(other.to_string())),
     };
     Ok(b)
