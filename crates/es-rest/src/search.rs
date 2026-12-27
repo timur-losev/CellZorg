@@ -2588,13 +2588,16 @@ impl Node {
             // then partial results
             if failures.len() == shards.len() && skipped == 0 {
                 // a script compiles on each shard (SearchService.parseSource,
-                // the query and aggregation builders): its compile error,
-                // bare or as a query builder's "failed to create query", is
-                // a shard failure of the query phase
+                // the query and aggregation builders): its compile error
+                // (or ScriptCache's general_script_exception around an
+                // engine's other failure), bare or as a query builder's
+                // "failed to create query", is a shard failure of the query
+                // phase
+                let script_failure = |t: &str| t == "script_exception" || t == "general_script_exception";
                 let compile_error = |e: &EsException| {
-                    e.error_type == "script_exception"
+                    script_failure(&e.error_type)
                         || (e.error_type == "query_shard_exception"
-                            && e.caused_by.as_ref().is_some_and(|c| c.error_type == "script_exception"))
+                            && e.caused_by.as_ref().is_some_and(|c| script_failure(&c.error_type)))
                 };
                 if failures.iter().all(|e| compile_error(e)) {
                     let failures = shards

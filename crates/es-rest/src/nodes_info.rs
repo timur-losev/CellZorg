@@ -16,8 +16,9 @@
 //   plugins/PluginDescriptor.java (toXContent),
 //   action/admin/cluster/node/info/PluginsAndModules.java (getModuleInfos)
 // and modules/{aggregations,analysis-common,data-streams,dot-prefix-validation,
-//   ingest-common,ingest-otel,lang-mustache,lang-painless,mapper-extras,
-//   rank-eval,reindex,rest-root,runtime-fields-common,streams}/build.gradle (the esplugin descriptions and classnames)
+//   ingest-common,ingest-otel,lang-expression,lang-mustache,lang-painless,
+//   mapper-extras,parent-join,rank-eval,reindex,rest-root,
+//   runtime-fields-common,streams}/build.gradle (the esplugin descriptions and classnames)
 //
 // `GET /_nodes[/{node_id}][/{metric}]`: the one node of this cluster.
 // The sections describe this node, not a JVM's:
@@ -59,7 +60,7 @@ const MODULE_JAVA_VERSION: &str = "21";
 
 /// The modules of the default distribution whose features this node
 /// serves, in part (FEATURE_MATRIX), by name.
-const MODULES: [Module; 14] = [
+const MODULES: [Module; 16] = [
     Module {
         name: "aggregations",
         description: "Adds \"built in\" aggregations to Elasticsearch.",
@@ -97,6 +98,12 @@ const MODULES: [Module; 14] = [
         extended_plugins: &["ingest-common"],
     },
     Module {
+        name: "lang-expression",
+        description: "Lucene expressions integration for Elasticsearch",
+        classname: "org.elasticsearch.script.expression.ExpressionPlugin",
+        extended_plugins: &[],
+    },
+    Module {
         name: "lang-mustache",
         description: "Mustache scripting integration for Elasticsearch",
         classname: "org.elasticsearch.script.mustache.MustachePlugin",
@@ -112,6 +119,12 @@ const MODULES: [Module; 14] = [
         name: "mapper-extras",
         description: "Adds advanced field mappers",
         classname: "org.elasticsearch.index.mapper.extras.MapperExtrasPlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "parent-join",
+        description: "This module adds the support parent-child queries and aggregations",
+        classname: "org.elasticsearch.join.ParentJoinPlugin",
         extended_plugins: &[],
     },
     Module {

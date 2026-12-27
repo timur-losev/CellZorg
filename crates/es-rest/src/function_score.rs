@@ -427,7 +427,7 @@ struct FilterFunction {
 
 /// The numeric values a function reads, by how the field keeps them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NumericData {
+pub(crate) enum NumericData {
     Long,
     Double,
     Float,
@@ -443,7 +443,7 @@ enum NumericData {
 impl NumericData {
     /// The field data of a field a function reads as numbers
     /// (IndexNumericFieldData), None for a type not served.
-    fn of(kind: FieldKind, field: &str) -> Option<NumericData> {
+    pub(crate) fn of(kind: FieldKind, field: &str) -> Option<NumericData> {
         if field == "_seq_no" {
             return Some(NumericData::Long);
         }
@@ -460,7 +460,7 @@ impl NumericData {
     }
 
     /// Each document's values as doubles (getDoubleValues), sorted.
-    fn doubles(self, seg: &SegmentHandle, field: &str) -> Result<Vec<Vec<f64>>, BoxErr> {
+    pub(crate) fn doubles(self, seg: &SegmentHandle, field: &str) -> Result<Vec<Vec<f64>>, BoxErr> {
         let Some(per_doc) = seg.numeric_dv_by_doc(field)? else {
             return Ok(vec![Vec::new(); seg.max_doc as usize]);
         };

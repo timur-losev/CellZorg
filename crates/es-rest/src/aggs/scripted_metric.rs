@@ -227,7 +227,7 @@ pub(super) fn resolve(name: &str, spec: &ScriptedSpec, types: &FieldTypes) -> Re
         return Err(iae(format!("[{REDUCE_SCRIPT}] must not be null: [{name}]")));
     };
     let init = match &spec.init {
-        Some(s) => Some((compile_in(NAME, s, init_context())?, s.params.clone())),
+        Some(s) => Some((compile_in(NAME, "aggs_init", s, init_context())?, s.params.clone())),
         None => None,
     };
     let crate::dsl::FieldTypes::Mapping(field_map) = types;
@@ -241,7 +241,7 @@ pub(super) fn resolve(name: &str, spec: &ScriptedSpec, types: &FieldTypes) -> Re
             "a [{NAME}] map script reading the _source of an index whose source is not stored is not supported yet"
         )));
     }
-    let combine = (compile_in(NAME, combine, combine_context())?, combine.params.clone());
+    let combine = (compile_in(NAME, "aggs_combine", combine, combine_context())?, combine.params.clone());
     let params = spec.params.clone().unwrap_or_default();
     // createInternal: the reduce script's params merged with the
     // aggregation's; State: the map, combine and init scripts' (each
@@ -510,7 +510,7 @@ pub(super) fn reduce(name: &str, spec: &ScriptedSpec, aggs: &[&ShardAgg]) -> Res
             from_combined(c)
         })
         .collect();
-    let compiled = compile_in(NAME, reduce, reduce_context()).map_err(reduce_failure)?;
+    let compiled = compile_in(NAME, "aggs_reduce", reduce, reduce_context()).map_err(reduce_failure)?;
     let params = merge_params(&json_map(spec.params.as_ref().unwrap_or(&Map::new())), &json_map(&reduce.params))
         .map_err(reduce_failure)?;
     let result = compiled.execute(&[params, PValue::list(states)], &NoBindings).map_err(|e| reduce_failure(script_error(e)))?;

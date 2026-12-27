@@ -469,7 +469,7 @@ pub(super) fn reduce(
 ) -> Result<(), DslError> {
     let PipeKind::MovingFn { script, window, shift } = &p.kind else { unreachable!("a moving_fn") };
     let format = super::pipeline::output_format(p)?;
-    let compiled = super::bucket_script::compile_in(MOVING_FN, script, context())?;
+    let compiled = super::bucket_script::compile_in(MOVING_FN, "moving-function", script, context())?;
     // one params map for every bucket
     let params = super::bucket_script::params(script, Vec::new());
     let path = super::pipeline::path_list(&p.paths[0])?;

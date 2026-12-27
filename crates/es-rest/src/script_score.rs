@@ -482,18 +482,33 @@ pub(crate) fn compile_for(
         Err(e) => return Err(failed(e)),
     };
     let lang = compilable.lang;
-    if lang != "painless" {
-        return Err(unsupported(format!("[{owner}] scripts in the [{lang}] language are not supported yet")));
-    }
-    let compiled = match painless::compile(compilable.source, painless_context(context)) {
-        Ok(c) => c,
-        Err(e) => return Err(failed(script_exception(e))),
+    let engine = match lang {
+        "painless" => {
+            let compiled = match painless::compile(compilable.source, painless_context(context)) {
+                Ok(c) => c,
+                Err(e) => return Err(failed(script_exception(e))),
+            };
+            // SearchExecutionContext.compile: a script that is not
+            // deterministic makes the request uncacheable
+            if !compiled.is_result_deterministic() {
+                map.now_used.mark();
+            }
+            Engine::Painless(Arc::new(compiled))
+        }
+        // ExpressionScriptEngine: compiled, then bound by the context's
+        // factory against the shard's field types (every expression is
+        // deterministic)
+        crate::lang_expression::LANG => {
+            let label = crate::lang_expression::script_label(script);
+            let bound = crate::lang_expression::compile(compilable.source, context, &label)
+                .and_then(|expr| crate::lang_expression::bind(expr, context, &script.params, map));
+            match bound {
+                Ok(b) => Engine::Expression(Arc::new(b)),
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        _ => return Err(unsupported(format!("[{owner}] scripts in the [{lang}] language are not supported yet"))),
     };
-    // SearchExecutionContext.compile: a script that is not deterministic
-    // makes the request uncacheable
-    if !compiled.is_result_deterministic() {
-        map.now_used.mark();
-    }
     let fields = map
         .iter()
         .map(|(path, f)| {
@@ -531,7 +546,7 @@ pub(crate) fn compile_for(
     }
     Ok(ScoreScript {
         context,
-        script: Arc::new(compiled),
+        script: engine,
         params: script.params.clone(),
         fields: Arc::new(fields),
         index: map.index_name.clone(),
@@ -549,7 +564,7 @@ pub(crate) fn compile_for(
 #[derive(Clone)]
 pub(crate) struct ScoreScript {
     context: ScriptContext,
-    script: Arc<painless::Script>,
+    script: Engine,
     params: serde_json::Map<String, Value>,
     fields: Arc<BTreeMap<String, FieldDoc>>,
     index: String,
@@ -569,6 +584,31 @@ pub(crate) struct ScoreScript {
     /// index.query.parse.allow_unmapped_fields is false: the lookup's
     /// getFieldType fails on an unmapped name, refused here
     fail_unmapped: bool,
+}
+
+/// The script engine a script compiled with
+#[derive(Clone)]
+enum Engine {
+    Painless(Arc<painless::Script>),
+    Expression(Arc<crate::lang_expression::Bound>),
+}
+
+impl Engine {
+    fn source(&self) -> &str {
+        match self {
+            Engine::Painless(s) => s.source(),
+            Engine::Expression(e) => e.source(),
+        }
+    }
+
+    /// Whether the script reads a global of its context: of an
+    /// expression, the score (the score and sort contexts' second)
+    fn reads_global(&self, index: usize) -> bool {
+        match self {
+            Engine::Painless(s) => s.reads_global(index),
+            Engine::Expression(e) => index == 1 && e.needs_score(),
+        }
+    }
 }
 
 impl std::fmt::Debug for ScoreScript {
@@ -603,7 +643,7 @@ impl ScoreScript {
 
     /// Whether the script may read params._source (LeafScript's).
     pub(crate) fn reads_source(&self) -> bool {
-        self.script.source().contains("_source")
+        matches!(self.script, Engine::Painless(_)) && self.script.source().contains("_source")
     }
 
     /// The Script as Script.toString prints it
@@ -741,19 +781,33 @@ impl ScoreScript {
                 (PValue::str("_fields"), fields),
             ]);
         }
-        LeafScript { leaf, script: &self.script, params: PValue::Map(Rc::new(RefCell::new(params))), doc }
+        let expr = match &self.script {
+            Engine::Expression(e) => Some(e.leaf(seg)),
+            Engine::Painless(_) => None,
+        };
+        LeafScript { leaf, script: &self.script, expr, params: PValue::Map(Rc::new(RefCell::new(params))), doc }
     }
 }
 
 /// A score script's instance for one leaf (ScoreScript).
 pub(crate) struct LeafScript<'a> {
     leaf: Leaf<'a>,
-    script: &'a painless::Script,
+    script: &'a Engine,
+    /// an expression's instance for the segment
+    expr: Option<crate::lang_expression::LeafExpr<'a>>,
     params: PValue,
     doc: PValue,
 }
 
 impl LeafScript<'_> {
+    /// The Painless script (an expression is answered before)
+    fn painless(&self) -> &painless::Script {
+        match self.script {
+            Engine::Painless(s) => s,
+            Engine::Expression(_) => unreachable!("an expression is evaluated by its own instance"),
+        }
+    }
+
     /// An index-time script's document: reading one of these fields'
     /// doc values first needs its script run (UNRESOLVED_FIELD)
     pub(crate) fn set_unresolved(&self, fields: Vec<String>) {
@@ -763,9 +817,12 @@ impl LeafScript<'_> {
     /// setDocument, the scorer's score, then execute: the script's double
     /// result; a runtime failure is its script_exception
     pub(crate) fn execute(&self, doc: i32, score: f32) -> Result<f64, BoxErr> {
+        if let Some(e) = &self.expr {
+            return e.evaluate(doc, score as f64, 0.0);
+        }
         self.leaf.doc.set(doc);
         let globals = [self.params.clone(), PValue::Double(score as f64), self.doc.clone(), self.leaf.term_stats.value()];
-        let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
+        let result = self.painless().execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
         Ok(result.as_f64().unwrap_or(0.0))
     }
 
@@ -773,27 +830,41 @@ impl LeafScript<'_> {
     /// (a double, or a String or null); a runtime failure is its
     /// script_exception
     pub(crate) fn sort_value(&self, doc: i32, score: f32) -> Result<PValue, BoxErr> {
+        if let Some(e) = &self.expr {
+            // ExpressionNumberSortScript reads `_score` from the constant
+            // 0 its values were built with: setScorer never reaches them
+            return Ok(PValue::Double(e.evaluate(doc, 0.0, 0.0)?));
+        }
         self.leaf.doc.set(doc);
         let globals = [self.params.clone(), PValue::Double(score as f64), self.doc.clone()];
-        self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)
+        self.painless().execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)
     }
 
     /// A terms_set script's setDocument, then execute: its Number as
     /// runAsLong reads it, None for a null (advanceExact finds no value);
     /// a runtime failure is its script_exception
     pub(crate) fn minimum_match(&self, doc: i32) -> Result<Option<i64>, BoxErr> {
+        if let Some(e) = &self.expr {
+            // runAsLong: the Double's longValue
+            return Ok(Some(e.evaluate(doc, 0.0, 0.0)? as i64));
+        }
         self.leaf.doc.set(doc);
         let globals = [self.params.clone(), self.doc.clone()];
-        let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
+        let result = self.painless().execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
         Ok(result.as_i64())
     }
 
     /// A filter script's setDocument, then execute: whether the document
     /// matches; a runtime failure is its script_exception
     pub(crate) fn filter(&self, doc: i32) -> Result<bool, BoxErr> {
+        if let Some(e) = &self.expr {
+            // newFilterScript: the score script's value is not 0 (it has
+            // no scorer: its _score reads 0)
+            return Ok(e.evaluate(doc, 0.0, 0.0)? != 0.0);
+        }
         self.leaf.doc.set(doc);
         let globals = [self.params.clone(), self.doc.clone()];
-        let result = self.script.execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
+        let result = self.painless().execute(&globals, &self.leaf).map_err(|e| Box::new(script_exception(e)) as BoxErr)?;
         Ok(matches!(result, PValue::Bool(true)))
     }
 
@@ -816,7 +887,7 @@ impl LeafScript<'_> {
             None => self.params.clone(),
         };
         let globals = [params, self.doc.clone()];
-        let failure = self.script.execute(&globals, &self.leaf).err();
+        let failure = self.painless().execute(&globals, &self.leaf).err();
         (std::mem::take(&mut *self.leaf.emitted.borrow_mut()), failure)
     }
 
@@ -842,7 +913,7 @@ impl LeafScript<'_> {
             .collect();
         entries.put_all(&lookup);
         let globals = [PValue::Map(Rc::new(std::cell::RefCell::new(entries))), state.clone(), PValue::Double(score), self.doc.clone()];
-        self.script.execute(&globals, &self.leaf).map_err(script_exception)?;
+        self.painless().execute(&globals, &self.leaf).map_err(script_exception)?;
         Ok(())
     }
 
@@ -851,6 +922,27 @@ impl LeafScript<'_> {
     /// document's params._source (when the script reads it). A runtime
     /// failure is its script_exception.
     pub(crate) fn agg_value(&self, doc: i32, score: f64, value: PValue, source: Option<PValue>) -> Result<PValue, EsException> {
+        if let Some(e) = &self.expr {
+            // setNextAggregationValue: a Number, when the expression reads
+            // `_value`
+            // a java.lang.Number (a Character is not one)
+            let given = match &value {
+                PValue::Char(_) => None,
+                other => other.as_f64(),
+            };
+            let given = match given {
+                Some(v) => v,
+                None if e.reads_value() => {
+                    return Err(EsException::new(
+                        "general_script_exception",
+                        format!("Cannot use expression with text variable using {}", crate::lang_expression::shown()),
+                        400,
+                    ))
+                }
+                None => 0.0,
+            };
+            return e.evaluate(doc, score, given).map(PValue::Double).map_err(crate::runtime_fields::read_failure);
+        }
         self.leaf.doc.set(doc);
         let params = match source {
             Some(source) => {
@@ -863,7 +955,7 @@ impl LeafScript<'_> {
             None => self.params.clone(),
         };
         let globals = [params, self.doc.clone(), PValue::Double(score), value];
-        self.script.execute(&globals, &self.leaf).map_err(script_exception)
+        self.painless().execute(&globals, &self.leaf).map_err(script_exception)
     }
 
     /// The elements of a value that is a java.util.Collection or an array
@@ -900,16 +992,19 @@ impl LeafScript<'_> {
     /// never spells the key cannot read it but through a key it builds at
     /// run time, which this does not follow)
     pub(crate) fn reads_source(&self) -> bool {
-        self.script.source().contains("_source")
+        self.expr.is_none() && self.script.source().contains("_source")
     }
 
     /// A field script's execute on a document, as ScriptFieldsPhase keeps
     /// it: a Collection's elements (a field's doc values included), else
     /// the value alone. A runtime failure is the script's script_exception.
     pub(crate) fn field_values(&self, doc: i32) -> Result<Vec<PValue>, EsException> {
+        if let Some(e) = &self.expr {
+            return Ok(vec![PValue::Double(e.evaluate(doc, 0.0, 0.0).map_err(crate::runtime_fields::read_failure)?)]);
+        }
         self.leaf.doc.set(doc);
         let globals = [self.params.clone(), self.doc.clone()];
-        let result = self.script.execute(&globals, &self.leaf).map_err(script_exception)?;
+        let result = self.painless().execute(&globals, &self.leaf).map_err(script_exception)?;
         Ok(match &result {
             PValue::List(items) => items.borrow().clone(),
             // a map's keySet, values or entrySet: a Collection
@@ -3346,7 +3441,7 @@ fn encode_geo_frames(lat: f64, lon: f64, single: bool) -> Result<i64, Cause> {
 }
 
 /// MultiGeoPointValues.nextValue: an encoding as (lat, lon)
-fn decode_geo(encoded: i64) -> (f64, f64) {
+pub(crate) fn decode_geo(encoded: i64) -> (f64, f64) {
     (
         core_codec_lucene::geo_encoding::decode_latitude((encoded >> 32) as i32),
         core_codec_lucene::geo_encoding::decode_longitude(encoded as i32),

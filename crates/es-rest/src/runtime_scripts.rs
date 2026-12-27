@@ -95,8 +95,16 @@ pub(crate) fn context(ty: RuntimeType) -> &'static painless::Context {
 pub fn compile(ty: RuntimeType, script: &RuntimeScript) -> Result<(), CompileFailure> {
     match script.lang.as_str() {
         "painless" => {}
+        // the expression engine compiles the script, then refuses the
+        // context
+        crate::lang_expression::LANG => {
+            let label = format!("inline script [{}]", script.source);
+            let failure = crate::lang_expression::compile(&script.source, crate::script_score::ScriptContext::Runtime(ty), &label)
+                .expect_err("the expression engine serves no runtime field context");
+            return Err(CompileFailure::Error(error_cause(failure)));
+        }
         // the other script engines of the default distribution
-        "expression" | "mustache" => {
+        "mustache" => {
             return Err(CompileFailure::Unsupported(format!(
                 "runtime field scripts in the [{}] language are not supported yet",
                 script.lang
@@ -312,7 +320,15 @@ mod tests {
         }
         let Some(CompileFailure::Error(e)) = failure(RuntimeType::Keyword, "emit('a')", "nope") else { panic!() };
         assert_eq!(e.reason.as_deref(), Some("script_lang not supported [nope]"));
-        assert!(matches!(failure(RuntimeType::Keyword, "emit('a')", "expression"), Some(CompileFailure::Unsupported(_))));
+        // the expression engine compiles, then refuses the context
+        let Some(CompileFailure::Error(e)) = failure(RuntimeType::Keyword, "emit('a')", "expression") else { panic!() };
+        assert_eq!(e.reason.as_deref(), Some("compile error"));
+        let Some(CompileFailure::Error(e)) = failure(RuntimeType::Long, "1", "expression") else { panic!() };
+        assert_eq!(e.reason.as_deref(), Some("Failed to compile inline script [1] using lang [expression]"));
+        assert_eq!(
+            e.caused_by.and_then(|c| c.reason),
+            Some("expression engine does not know how to handle script context [long_field]".to_string())
+        );
     }
 
     /// grok and dissect run while the script compiles; their failures as

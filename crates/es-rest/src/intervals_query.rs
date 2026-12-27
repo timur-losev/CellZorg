@@ -871,6 +871,10 @@ impl IntervalScript {
         };
         let compilable = script.compilable().map_err(failed)?;
         let lang = compilable.lang;
+        if lang == crate::lang_expression::LANG {
+            let label = crate::lang_expression::script_label(script);
+            return Err(failed(crate::lang_expression::refuse_context(compilable.source, &label, "interval")));
+        }
         if lang != "painless" {
             return Err(unsupported(format!("[intervals] scripts in the [{lang}] language are not supported yet")));
         }

@@ -213,14 +213,54 @@ impl painless::Bindings for NoBindings {
     }
 }
 
-/// scriptService.compile(script, context): what is not served is refused
-pub(super) fn compile_in(ty: &str, script: &Script, ctx: &painless::Context) -> Result<painless::Script, DslError> {
+/// scriptService.compile(script, context): what is not served is refused.
+/// `context` is the script context's name (ScriptContext.name), which
+/// the expression engine names as it refuses it.
+pub(super) fn compile_in(ty: &str, context: &str, script: &Script, ctx: &painless::Context) -> Result<painless::Script, DslError> {
     let compilable = script.compilable().map_err(|e| DslError { exception: Some(Box::new(e)), ..parsing("") })?;
     let lang = compilable.lang;
+    if lang == crate::lang_expression::LANG {
+        let label = crate::lang_expression::script_label(script);
+        let e = crate::lang_expression::refuse_context(compilable.source, &label, context);
+        return Err(DslError { kind: "script_exception", exception: Some(Box::new(e)), ..parsing("") });
+    }
     if lang != "painless" {
         return Err(unsupported(format!("[{ty}] scripts in the [{lang}] language are not supported yet")));
     }
     painless::compile(compilable.source, ctx).map_err(script_error)
+}
+
+/// A bucket script compiled by its engine
+enum Compiled {
+    Painless(painless::Script),
+    Expression(core_codec_lucene::expressions::Expression),
+}
+
+/// compile_in, with the expression engine too
+fn compile_bucket(ty: &str, script: &Script, selector: bool) -> Result<Compiled, DslError> {
+    let compilable = script.compilable().map_err(|e| DslError { exception: Some(Box::new(e)), ..parsing("") })?;
+    if compilable.lang == crate::lang_expression::LANG {
+        return crate::lang_expression::compile_source(compilable.source, &crate::lang_expression::script_label(script))
+            .map(Compiled::Expression)
+            .map_err(|e| DslError { kind: "script_exception", exception: Some(Box::new(e)), ..parsing("") });
+    }
+    let name = if selector { "aggregation_selector" } else { "bucket_aggregation" };
+    compile_in(ty, name, script, context(selector)).map(Compiled::Painless)
+}
+
+/// The params an expression's bucket script is given, in the HashMap's
+/// order (as `params` orders them): each a Number's double, else None
+fn expression_params(script: &Script, values: Vec<(&str, Option<f64>)>) -> Vec<(String, Option<f64>)> {
+    let mut entries: Vec<(String, Option<f64>)> =
+        script.params.iter().map(|(k, v)| (k.clone(), v.as_f64().filter(|_| v.is_number()))).collect();
+    for (k, v) in values {
+        match entries.iter_mut().find(|(e, _)| e == k) {
+            Some(e) => e.1 = v,
+            None => entries.push((k.to_string(), v)),
+        }
+    }
+    let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+    hash_map_order(&keys).into_iter().map(|i| entries[i].clone()).collect()
 }
 
 pub(super) fn script_error(e: painless::ScriptException) -> DslError {
@@ -259,7 +299,7 @@ pub(super) fn reduce(
         _ => unreachable!("a scripted pipeline"),
     };
     let format = super::pipeline::output_format(p)?;
-    let compiled = compile_in(p.ty, script, context(selector))?;
+    let compiled = compile_bucket(p.ty, script, selector)?;
     // the variables in the HashMap's order
     let names: Vec<&str> = vars.iter().map(|(k, _)| k.as_str()).collect();
     let var_order = hash_map_order(&names);
@@ -282,8 +322,22 @@ pub(super) fn reduce(
             kept.push(bucket);
             continue;
         }
-        let globals = [params(script, values)];
-        let returned = compiled.execute(&globals, &NoBindings).map_err(script_error)?;
+        let returned = match &compiled {
+            Compiled::Painless(compiled) => {
+                let globals = [params(script, values)];
+                compiled.execute(&globals, &NoBindings).map_err(script_error)?
+            }
+            Compiled::Expression(expr) => {
+                let value = crate::lang_expression::bucket_value(expr, &expression_params(script, values))
+                    .map_err(|e| DslError { exception: Some(Box::new(e)), ..parsing("") })?;
+                // the selector's value is 1.0
+                if selector {
+                    PValue::Bool(value == 1.0)
+                } else {
+                    PValue::Double(value)
+                }
+            }
+        };
         if selector {
             if let PValue::Bool(true) = returned {
                 kept.push(bucket);

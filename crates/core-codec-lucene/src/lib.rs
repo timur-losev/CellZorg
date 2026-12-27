@@ -21,6 +21,7 @@ pub mod explain;
 pub mod dv_updates;
 pub mod dv_writer;
 pub mod distance_feature;
+pub mod expressions;
 pub mod feature_field;
 pub mod field_infos;
 pub mod field_numbers;
