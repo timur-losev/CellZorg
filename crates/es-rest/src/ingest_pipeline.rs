@@ -271,14 +271,9 @@ pub(crate) fn run_pipeline(
     };
     record(MetricEvent::Pre);
     let started = Instant::now();
-    let result = if pipeline.flexible {
-        Err(EsException::not_supported(format!(
-            "running ingest pipeline [{}] with the flexible field access pattern is not supported yet",
-            pipeline.id
-        )))
-    } else {
-        body(doc)
-    };
+    doc.push_access_pattern(pipeline.flexible);
+    let result = body(doc);
+    doc.pop_access_pattern();
     record(MetricEvent::Post(started.elapsed().as_nanos()));
     if result.is_err() {
         record(MetricEvent::Failed);

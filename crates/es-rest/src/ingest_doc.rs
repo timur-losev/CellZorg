@@ -6,7 +6,8 @@
 //   server/src/main/java/org/elasticsearch/ingest/IngestDocument.java (the
 //     constructor, getFieldValue, hasField, setFieldValue, removeField,
 //     appendFieldValue, appendValues, getAllFields, resolve, cast, renderTemplate, executePipeline's pipeline set, getPipelineStack,
-//     updateIndexHistory, reroute, terminate, FieldPath, DelegatingMapView, Errors)
+//     updateIndexHistory, reroute, terminate, FieldPath, DelegatingMapView, Errors,
+//     the FLEXIBLE branches and the access pattern stack)
 //   server/src/main/java/org/elasticsearch/ingest/IngestDocMetadata.java
 //     (PROPERTIES, metadataMap, versionTypeValidator)
 //   server/src/main/java/org/elasticsearch/script/Metadata.java
@@ -128,14 +129,24 @@ enum Root {
     Ingest,
 }
 
-/// IngestDocument.FieldPath for the classic access pattern.
+/// IngestDocument.FieldPath: the path split on dots, for the access
+/// pattern of the pipeline running (flexible: no element may hold a
+/// square bracket either).
 struct FieldPath {
     root: Root,
     elements: Vec<String>,
 }
 
+/// What a flexible walk ended on (see IngestDoc::flexible_route): a map
+/// (the root context included), a list, or anything else (null included).
+enum Tail {
+    Map,
+    List,
+    Other(JNode),
+}
+
 impl FieldPath {
-    fn of(path: &str) -> Result<FieldPath, EsException> {
+    fn of(path: &str, flexible: bool) -> Result<FieldPath, EsException> {
         if path.is_empty() {
             return Err(illegal("path cannot be null nor empty".into()));
         }
@@ -148,7 +159,7 @@ impl FieldPath {
         while elements.last().is_some_and(String::is_empty) {
             elements.pop();
         }
-        if elements.iter().any(String::is_empty) {
+        if elements.iter().any(|e| e.is_empty() || (flexible && (e.contains('[') || e.contains(']')))) {
             return Err(illegal(format!("path [{path}] is not valid")));
         }
         if elements.is_empty() {
@@ -238,6 +249,9 @@ pub(crate) struct IngestDoc {
     now_xcontent: String,
     /// the pipelines running, outermost first (a LinkedHashSet)
     executed_pipelines: Vec<String>,
+    /// the field access pattern of each pipeline running, innermost last
+    /// (accessPatternStack): true for flexible; classic when empty
+    access_patterns: Vec<bool>,
     /// the indices the document was sent to (a LinkedHashSet)
     index_history: Vec<String>,
     reroute: bool,
@@ -302,6 +316,7 @@ impl IngestDoc {
             now_to_string,
             now_xcontent,
             executed_pipelines: Vec::new(),
+            access_patterns: Vec::new(),
             index_history: vec![index.to_string()],
             self_reference: None,
             reroute: false,
@@ -396,6 +411,105 @@ impl IngestDoc {
         self.executed_pipelines.retain(|p| p != id);
     }
 
+    /// accessPatternStack.push: the field access pattern of a pipeline
+    /// starting (true for flexible)
+    pub(crate) fn push_access_pattern(&mut self, flexible: bool) {
+        self.access_patterns.push(flexible);
+    }
+
+    /// accessPatternStack.poll, once the pipeline ends
+    pub(crate) fn pop_access_pattern(&mut self) {
+        self.access_patterns.pop();
+    }
+
+    /// getCurrentAccessPatternSafe() == FLEXIBLE
+    fn flexible(&self) -> bool {
+        self.access_patterns.last().copied().unwrap_or(false)
+    }
+
+    /// The path parsed for the current access pattern (the outer error);
+    /// under the flexible one, walked as well (flexible_route, the inner
+    /// error).
+    #[allow(clippy::type_complexity)]
+    fn field_path(&self, path: &str) -> Result<Result<(FieldPath, Tail), EsException>, EsException> {
+        let fp = FieldPath::of(path, self.flexible())?;
+        Ok(if self.flexible() { self.flexible_route(fp, path) } else { Ok((fp, Tail::Map)) })
+    }
+
+    /// The flexible access pattern's walk through a path's containers
+    /// (the FLEXIBLE branches of hasField, setFieldValue and resolve): an
+    /// element missing from a map is joined by dots with the elements
+    /// after it until a key of that map matches, and when none does, the
+    /// elements left become a prefix of the leaf key; a list cannot be
+    /// walked through. The path comes back as the keys found (each present
+    /// in the map before it) and the leaf key, with what the keys lead to,
+    /// so the classic code can do the rest; a walk through null, a list or
+    /// a scalar fails as resolve fails.
+    ///
+    /// Walking the containers alone also serves getFieldValue, which
+    /// resolves the leaf the same way: when the joined keys run past the
+    /// last container, the key they make is the leaf key looked up.
+    fn flexible_route(&self, fp: FieldPath, path: &str) -> Result<(FieldPath, Tail), EsException> {
+        let FieldPath { root, elements } = fp;
+        let last = elements.len() - 1;
+        let lookup = |context: Option<&JNode>, key: &str| -> Option<JNode> {
+            match context {
+                None => match root {
+                    Root::Ingest => field(&self.ingest, key).cloned(),
+                    Root::Ctx => self.ctx_get(key).cloned(),
+                },
+                Some(map) => field(map, key).cloned(),
+            }
+        };
+        let mut keys: Vec<String> = Vec::new();
+        let mut leaf = elements[last].clone();
+        // None: the root context
+        let mut context: Option<JNode> = None;
+        let mut i = 0;
+        while i < last {
+            let element = &elements[i];
+            match context.as_ref().map(|c| &c.val) {
+                None | Some(JVal::Obj(_)) => {}
+                Some(JVal::Arr(_)) => return Err(illegal(format!("path [{path}] is not valid"))),
+                Some(_) => return Err(cannot_resolve(path, element, context.as_ref())),
+            }
+            if let Some(found) = lookup(context.as_ref(), element) {
+                keys.push(element.clone());
+                context = Some(found);
+            } else {
+                let mut combined = element.clone();
+                let mut found = None;
+                for j in i + 1..last {
+                    combined = format!("{combined}.{}", elements[j]);
+                    if let Some(f) = lookup(context.as_ref(), &combined) {
+                        found = Some((j, f));
+                        break;
+                    }
+                }
+                match found {
+                    Some((j, f)) => {
+                        keys.push(combined);
+                        context = Some(f);
+                        i = j;
+                    }
+                    None => {
+                        leaf = format!("{combined}.{leaf}");
+                        break;
+                    }
+                }
+            }
+            i += 1;
+        }
+        let tail = match context {
+            None => Tail::Map,
+            Some(JNode { val: JVal::Obj(_), .. }) => Tail::Map,
+            Some(JNode { val: JVal::Arr(_), .. }) => Tail::List,
+            Some(other) => Tail::Other(other),
+        };
+        keys.push(leaf);
+        Ok((FieldPath { root, elements: keys }, tail))
+    }
+
     /// getPipelineStack: the pipelines running, innermost first
     pub(crate) fn pipeline_stack(&self) -> Vec<String> {
         self.executed_pipelines.iter().rev().cloned().collect()
@@ -450,7 +564,11 @@ impl IngestDoc {
                 _ => unreachable!("the source is a map"),
             };
         };
-        let fp = FieldPath::of(path)?;
+        let fp = match self.field_path(path)?? {
+            (fp, Tail::Map) => fp,
+            (_, Tail::List) => return Err(illegal(format!("path [{path}] is not valid"))),
+            (fp, Tail::Other(context)) => return Err(cannot_resolve(path, &fp.elements[fp.elements.len() - 1], Some(&context))),
+        };
         let first = &fp.elements[0];
         let start = match fp.root {
             Root::Ingest => match &mut self.ingest.val {
@@ -498,7 +616,20 @@ impl IngestDoc {
     /// getFieldValue(path, Object.class, ignoreMissing): None when missing
     /// and ignoreMissing (or when the value is null).
     pub(crate) fn get_field_value(&self, path: &str, ignore_missing: bool) -> Result<Option<JNode>, EsException> {
-        let fp = FieldPath::of(path)?;
+        let fp = match self.field_path(path)? {
+            Ok((fp, Tail::Map)) => fp,
+            Ok((fp, tail)) => {
+                let leaf = &fp.elements[fp.elements.len() - 1];
+                return match tail {
+                    _ if ignore_missing => Ok(None),
+                    Tail::List => Err(illegal(format!("path [{path}] is not valid"))),
+                    Tail::Other(context) => Err(cannot_resolve(path, leaf, Some(&context))),
+                    Tail::Map => unreachable!("matched above"),
+                };
+            }
+            Err(_) if ignore_missing => return Ok(None),
+            Err(e) => return Err(e),
+        };
         let first = &fp.elements[0];
         let start = match fp.root {
             Root::Ingest => field(&self.ingest, first),
@@ -536,7 +667,11 @@ impl IngestDoc {
     /// hasField(path, failOutOfRange): an index outside a list fails
     /// instead of answering false when failOutOfRange is set.
     pub(crate) fn has_field_checked(&self, path: &str, fail_out_of_range: bool) -> Result<bool, EsException> {
-        let fp = FieldPath::of(path)?;
+        let fp = match self.field_path(path)? {
+            Ok((fp, Tail::Map)) => fp,
+            // the flexible walk: a list, null or a scalar holds no field
+            _ => return Ok(false),
+        };
         let (containers, leaf) = fp.elements.split_at(fp.elements.len() - 1);
         let leaf = &leaf[0];
         if containers.is_empty() {
@@ -587,7 +722,11 @@ impl IngestDoc {
 
     /// The private setFieldValue(path, value, append, ...) both go through.
     fn update_field(&mut self, path: &str, value: Leaf) -> Result<(), EsException> {
-        let fp = FieldPath::of(path)?;
+        let fp = match self.field_path(path)?? {
+            (fp, Tail::Map) => fp,
+            (_, Tail::List) => return Err(illegal(format!("path [{path}] is not valid"))),
+            (fp, Tail::Other(context)) => return Err(cannot_set(path, &fp.elements[fp.elements.len() - 1], Some(&context))),
+        };
         let (containers, leaf) = fp.elements.split_at(fp.elements.len() - 1);
         let leaf = &leaf[0];
         if fp.root == Root::Ingest {
@@ -621,7 +760,14 @@ impl IngestDoc {
 
     /// removeField(path, ignoreMissing)
     pub(crate) fn remove_field(&mut self, path: &str, ignore_missing: bool) -> Result<(), EsException> {
-        let fp = FieldPath::of(path)?;
+        let fp = match self.field_path(path)? {
+            Ok((fp, Tail::Map)) => fp,
+            // a failed flexible walk: nothing found, nothing to remove
+            _ if ignore_missing => return Ok(()),
+            Ok((_, Tail::List)) => return Err(illegal(format!("path [{path}] is not valid"))),
+            Ok((fp, Tail::Other(context))) => return Err(cannot_remove(path, &fp.elements[fp.elements.len() - 1], Some(&context))),
+            Err(e) => return Err(e),
+        };
         let (containers, leaf) = fp.elements.split_at(fp.elements.len() - 1);
         let leaf = &leaf[0];
         if containers.is_empty() {
@@ -1152,6 +1298,75 @@ mod tests {
         assert_eq!(get(&d, "a..b"), Err("path [a..b] is not valid".into()));
         assert!(d.has_field("a.b.1.c").unwrap() && !d.has_field("a.b.2").unwrap() && d.has_field("n").unwrap());
         assert!(d.has_field("_ingest.timestamp").unwrap());
+    }
+
+    fn flexible(source: &str) -> IngestDoc {
+        let mut d = doc(source);
+        d.push_access_pattern(true);
+        d
+    }
+
+    fn source_of(d: &IngestDoc) -> String {
+        let mut out = String::new();
+        es_data::json::copy_structure(&d.source, &mut out);
+        out
+    }
+
+    const DOTTED: [&str; 5] = [
+        r#"{"foo":"bar"}"#,
+        r#"{"a":{"b":{"c":{"d":0}}}}"#,
+        r#"{"a.b.c.d":0}"#,
+        r#"{"a.b":{"c.d":0}}"#,
+        r#"{"a":{"b.c":{"d":0}}}"#,
+    ];
+
+    #[test]
+    fn flexible_paths_join_missing_elements_with_dots() {
+        // writes: an existing key of any dotting is replaced, a missing one
+        // is added with the dots the path has left
+        let expected = [
+            r#"{"foo":"bar","a.b.c.d":"1"}"#,
+            r#"{"a":{"b":{"c":{"d":"1"}}}}"#,
+            r#"{"a.b.c.d":"1"}"#,
+            r#"{"a.b":{"c.d":"1"}}"#,
+            r#"{"a":{"b.c":{"d":"1"}}}"#,
+        ];
+        for (source, want) in DOTTED.iter().zip(expected) {
+            let mut d = flexible(source);
+            d.set_field_value("a.b.c.d", node(JVal::Str("1".into()))).unwrap();
+            assert_eq!(source_of(&d), want);
+        }
+        for source in &DOTTED[1..] {
+            let mut d = flexible(source);
+            assert_eq!(get(&d, "a.b.c.d"), Ok(Some("0".into())), "{source}");
+            assert!(d.has_field("a.b.c.d").unwrap(), "{source}");
+            d.remove_field("a.b.c.d", false).unwrap();
+            assert!(!d.has_field("a.b.c.d").unwrap(), "{source}");
+        }
+        let d = flexible(DOTTED[0]);
+        assert!(!d.has_field("a.b.c.d").unwrap());
+        assert_eq!(get(&d, "a.b.c.d"), Err("field [a.b.c.d] not present as part of path [a.b.c.d]".into()));
+        // the classic pattern does not join
+        assert_eq!(get(&doc(DOTTED[2]), "a.b.c.d"), Err("field [a] not present as part of path [a.b.c.d]".into()));
+    }
+
+    #[test]
+    fn flexible_paths_refuse_lists_and_brackets() {
+        let mut d = flexible(r#"{"a":[{"b":1}],"s":"x"}"#);
+        assert_eq!(get(&d, "a.0.b"), Err("path [a.0.b] is not valid".into()));
+        assert_eq!(get(&d, "a[0]"), Err("path [a[0]] is not valid".into()));
+        assert!(!d.has_field("a.0").unwrap());
+        assert_eq!(d.set_field_value("a.0", node(JVal::Null)).unwrap_err().reason, "path [a.0] is not valid");
+        assert_eq!(d.remove_field("a.0", false).unwrap_err().reason, "path [a.0] is not valid");
+        d.remove_field("a.0", true).unwrap();
+        assert_eq!(get(&d, "s.t"), Err("cannot resolve [t] from object of type [java.lang.String] as part of path [s.t]".into()));
+        assert_eq!(
+            d.set_field_value("s.t", node(JVal::Null)).unwrap_err().reason,
+            "cannot set [t] with parent object of type [java.lang.String] as part of path [s.t]"
+        );
+        assert_eq!(d.get_field_value("s.t", true).unwrap(), None);
+        d.pop_access_pattern();
+        assert_eq!(get(&d, "a.0.b"), Ok(Some("1".into())));
     }
 
     #[test]

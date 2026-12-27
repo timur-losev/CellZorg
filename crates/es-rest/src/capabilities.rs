@@ -151,7 +151,7 @@ fn supported_capabilities(api: &str) -> &'static [&'static str] {
             "failure_store.lifecycle.frozen_after_rejected",
         ],
         // RestPutPipelineAction
-        "ingest.put_pipeline" => &["pipeline_tracking_info"],
+        "ingest.put_pipeline" => &["pipeline_tracking_info", "field_access_pattern.flexible"],
         // RestPutSynonymsAction (SynonymCapabilities)
         "synonyms.put_synonym" => &["synonyms_refresh_param"],
         // RestCreateIndexAction (CreateIndexCapabilities; not
