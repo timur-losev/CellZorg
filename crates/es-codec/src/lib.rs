@@ -35,6 +35,7 @@ pub mod settings_tree;
 pub mod smile;
 pub mod smile_gen;
 pub mod state_format;
+pub mod stream;
 pub mod synthetic_id;
 pub mod translog;
 pub mod translog_ops;

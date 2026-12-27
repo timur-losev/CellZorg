@@ -57,7 +57,7 @@ use crate::dsl::{boost_value, check_boost, err, name_text, unsupported, value_to
 
 /// RegexpFlag.ALL (RegexpQueryBuilder.DEFAULT_FLAGS_VALUE): every syntax
 /// flag, the deprecated complement included
-const ALL_FLAGS: i32 = regexp::ALL | regexp::DEPRECATED_COMPLEMENT;
+pub(crate) const ALL_FLAGS: i32 = regexp::ALL | regexp::DEPRECATED_COMPLEMENT;
 
 /// The mapped types whose query factories are MappedFieldType's defaults
 /// for prefix, wildcard and regexp queries.

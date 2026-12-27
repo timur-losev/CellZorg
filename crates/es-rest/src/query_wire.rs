@@ -1,0 +1,1578 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources (server/src/main/java/org/elasticsearch/...):
+//   index/query/AbstractQueryBuilder.java (writeTo, the StreamInput constructor,
+//     rewrite's inherited name and boost, maybeConvertToBytesRef/ToString,
+//     writeQueries/readQueries, boostAndQueryNameToXContent)
+//   index/query/{MatchAll,MatchNone,Term,BaseTerm,Terms,Match,MatchPhrase,Bool,Range,
+//     Exists,Prefix,Wildcard,Regexp,Ids,ConstantScore,DisMax,Boosting,Nested,
+//     QueryString}QueryBuilder.java (fromXContent, doWriteTo, the StreamInput
+//     constructors, doXContent, the context-free doRewrite)
+//   index/query/{Operator,ZeroTermsQueryOption}.java, common/unit/Fuzziness.java,
+//   index/query/RegexpFlag.java, index/query/MultiMatchQueryBuilder.java (Type),
+//   index/search/QueryParserHelper.java (parseFieldsAndWeights)
+//   common/io/stream/StreamOutput.java (writeNamedWriteable: the name, then the body)
+//
+// A query builder as the transport layer and the percolator's stored
+// queries serialize it (writeNamedWriteable). Requests reach this engine as
+// JSON, which its query parser checks; `from_json` builds the builder state
+// fromXContent gives the same (already valid) JSON — the value types
+// (objectBytes: a string as a BytesRef, a number as Integer, Long,
+// BigInteger or Double; objectText: a string as a String) and the defaults —,
+// `write`/`read` are doWriteTo and the StreamInput constructor, `to_json` is
+// toXContent, which the query parser reads back, and `rewrite` the rewrite a
+// QueryRewriteContext without a shard performs (an empty bool is match_all,
+// a match_none clause empties its parent). A builder outside this set is
+// refused as not supported.
+
+use es_codec::stream::{Generic, StreamError, StreamIn, StreamOut};
+use serde_json::{json, Map, Value};
+
+/// A builder outside the ported set (its name)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unsupported(pub String);
+
+/// The ordinals of MultiMatchQueryBuilder.Type
+const MULTI_MATCH_TYPES: [&str; 6] = ["best_fields", "most_fields", "cross_fields", "phrase", "phrase_prefix", "bool_prefix"];
+
+/// RegexpFlag.ALL: RegExp.ALL | RegExp.DEPRECATED_COMPLEMENT
+const DEFAULT_REGEXP_FLAGS: i32 = crate::multi_term::ALL_FLAGS;
+/// Operations.DEFAULT_DETERMINIZE_WORK_LIMIT
+const DEFAULT_MAX_DETERMINIZED_STATES: i32 = 10000;
+/// FuzzyQuery.defaultMaxExpansions
+const DEFAULT_MAX_EXPANSIONS: i32 = 50;
+
+/// Fuzziness: its text and, for AUTO:low,high other than 3,6, the bounds
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fuzziness {
+    pub text: String,
+    pub custom: Option<(i32, i32)>,
+}
+
+impl Fuzziness {
+    fn auto() -> Fuzziness {
+        Fuzziness { text: "AUTO".into(), custom: None }
+    }
+
+    /// Fuzziness.parse of a value the query parser accepted
+    fn parse(v: &Value) -> Fuzziness {
+        match v {
+            Value::Number(n) => Fuzziness { text: edits(n.as_f64().unwrap_or(0.0) as i32), custom: None },
+            other => {
+                let upper = text(other).to_uppercase();
+                if upper == "AUTO" {
+                    return Fuzziness::auto();
+                }
+                if let Some(rest) = upper.strip_prefix("AUTO:") {
+                    let mut parts = rest.split(',').map(|p| p.parse::<i32>().unwrap_or(0));
+                    let (low, high) = (parts.next().unwrap_or(3), parts.next().unwrap_or(6));
+                    return Fuzziness { text: "AUTO".into(), custom: ((low, high) != (3, 6)).then_some((low, high)) };
+                }
+                Fuzziness { text: edits(upper.parse::<f32>().unwrap_or(0.0) as i32), custom: None }
+            }
+        }
+    }
+
+    fn as_string(&self) -> String {
+        match self.custom {
+            Some((low, high)) => format!("{}:{low},{high}", self.text),
+            None => self.text.clone(),
+        }
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_string(&self.text);
+        match self.custom {
+            Some((low, high)) => {
+                out.write_bool(true);
+                out.write_vint(low);
+                out.write_vint(high);
+            }
+            None => out.write_bool(false),
+        }
+    }
+
+    fn read(input: &mut StreamIn) -> Result<Fuzziness, StreamError> {
+        let text = input.read_string()?;
+        let custom = if input.read_bool()? { Some((input.read_vint()?, input.read_vint()?)) } else { None };
+        Ok(Fuzziness { text, custom })
+    }
+}
+
+/// Fuzziness.fromEdits
+fn edits(n: i32) -> String {
+    n.to_string()
+}
+
+/// One query builder: AbstractQueryBuilder's boost and name, and its own state
+#[derive(Debug, Clone, PartialEq)]
+pub struct Builder {
+    pub boost: f32,
+    pub name: Option<String>,
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    MatchAll,
+    MatchNone {
+        reason: Option<String>,
+    },
+    Term {
+        field: String,
+        value: Generic,
+        case_insensitive: bool,
+    },
+    /// a TermsQueryBuilder with inline values (BinaryValues)
+    Terms {
+        field: String,
+        values: Vec<Generic>,
+    },
+    Match {
+        field: String,
+        value: Generic,
+        operator_and: bool,
+        prefix_length: i32,
+        max_expansions: i32,
+        fuzzy_transpositions: bool,
+        lenient: bool,
+        zero_terms_all: bool,
+        analyzer: Option<String>,
+        minimum_should_match: Option<String>,
+        fuzzy_rewrite: Option<String>,
+        fuzziness: Option<Fuzziness>,
+        auto_generate_synonyms_phrase_query: bool,
+    },
+    MatchPhrase {
+        field: String,
+        value: Generic,
+        slop: i32,
+        zero_terms_all: bool,
+        analyzer: Option<String>,
+    },
+    Bool {
+        must: Vec<Builder>,
+        must_not: Vec<Builder>,
+        should: Vec<Builder>,
+        filter: Vec<Builder>,
+        adjust_pure_negative: bool,
+        minimum_should_match: Option<String>,
+    },
+    Range {
+        field: String,
+        from: Generic,
+        to: Generic,
+        include_lower: bool,
+        include_upper: bool,
+        time_zone: Option<String>,
+        format: Option<String>,
+        relation: Option<String>,
+    },
+    Exists {
+        field: String,
+    },
+    Prefix {
+        field: String,
+        value: String,
+        rewrite: Option<String>,
+        case_insensitive: bool,
+    },
+    Wildcard {
+        field: String,
+        value: String,
+        rewrite: Option<String>,
+        case_insensitive: bool,
+        force_string_match: bool,
+    },
+    Regexp {
+        field: String,
+        value: String,
+        flags: i32,
+        max_determinized_states: i32,
+        rewrite: Option<String>,
+        case_insensitive: bool,
+    },
+    Ids {
+        ids: Vec<String>,
+    },
+    ConstantScore {
+        filter: Box<Builder>,
+    },
+    DisMax {
+        queries: Vec<Builder>,
+        tie_breaker: f32,
+    },
+    Boosting {
+        positive: Box<Builder>,
+        negative: Box<Builder>,
+        negative_boost: f32,
+    },
+    QueryString(Box<QueryString>),
+    Nested {
+        path: String,
+        query: Box<Builder>,
+        /// the ordinal of Lucene's join ScoreMode (None, Avg, Max, Total, Min)
+        score_mode: i32,
+        ignore_unmapped: bool,
+    },
+}
+
+/// NestedQueryBuilder.scoreModeAsString, by ScoreMode ordinal
+const NESTED_SCORE_MODES: [&str; 5] = ["none", "avg", "max", "sum", "min"];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryString {
+    pub query: String,
+    pub default_field: Option<String>,
+    /// a TreeMap: sorted by field name
+    pub fields: Vec<(String, f32)>,
+    pub operator_and: bool,
+    pub analyzer: Option<String>,
+    pub quote_analyzer: Option<String>,
+    pub quote_field_suffix: Option<String>,
+    pub allow_leading_wildcard: Option<bool>,
+    pub analyze_wildcard: Option<bool>,
+    pub enable_position_increments: bool,
+    pub fuzziness: Fuzziness,
+    pub fuzzy_prefix_length: i32,
+    pub fuzzy_max_expansions: i32,
+    pub fuzzy_rewrite: Option<String>,
+    pub phrase_slop: i32,
+    /// the MultiMatchQueryBuilder.Type ordinal
+    pub r#type: usize,
+    pub tie_breaker: Option<f32>,
+    pub rewrite: Option<String>,
+    pub minimum_should_match: Option<String>,
+    pub lenient: Option<bool>,
+    pub time_zone: Option<String>,
+    pub escape: bool,
+    pub max_determinized_states: i32,
+    pub auto_generate_synonyms_phrase_query: bool,
+    pub fuzzy_transpositions: bool,
+}
+
+// ---------------------------------------------------------------------------
+// XContentParser value conversions
+
+/// parser.text(): a string as is, a number or boolean by its text
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn text_or_null(v: &Value) -> Option<String> {
+    (!v.is_null()).then(|| text(v))
+}
+
+/// A JSON number as Jackson types it: INT, LONG, BIG_INTEGER or DOUBLE
+fn number(n: &serde_json::Number) -> Generic {
+    if let Some(i) = n.as_i64() {
+        match i32::try_from(i) {
+            Ok(i) => Generic::Int(i),
+            Err(_) => Generic::Long(i),
+        }
+    } else if let Some(u) = n.as_u64() {
+        Generic::BigInteger(u.to_string())
+    } else {
+        Generic::Double(n.as_f64().unwrap_or(0.0))
+    }
+}
+
+/// parser.objectText()
+fn object_text(v: &Value) -> Generic {
+    match v {
+        Value::String(s) => Generic::String(s.clone()),
+        Value::Number(n) => number(n),
+        Value::Bool(b) => Generic::Bool(*b),
+        _ => Generic::Null,
+    }
+}
+
+/// maybeConvertToBytesRef(parser.objectBytes())
+fn object_bytes(v: &Value) -> Generic {
+    match object_text(v) {
+        Generic::String(s) | Generic::BigInteger(s) => Generic::BytesRef(s.into_bytes()),
+        other => other,
+    }
+}
+
+fn float_value(v: &Value) -> f32 {
+    match v {
+        Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
+        other => text(other).trim().parse::<f32>().unwrap_or(0.0),
+    }
+}
+
+fn int_value(v: &Value) -> i32 {
+    match v {
+        Value::Number(n) => n.as_i64().map(|i| i as i32).unwrap_or_else(|| n.as_f64().unwrap_or(0.0) as i32),
+        other => {
+            let t = text(other);
+            t.trim().parse::<i32>().unwrap_or_else(|_| t.trim().parse::<f64>().unwrap_or(0.0) as i32)
+        }
+    }
+}
+
+fn bool_value(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        other => text(other) == "true",
+    }
+}
+
+/// maybeConvertToString of a generic value, as XContentBuilder writes it
+fn generic_json(g: &Generic) -> Value {
+    match g {
+        Generic::Null => Value::Null,
+        Generic::String(s) | Generic::Text(s) | Generic::BigInteger(s) => Value::String(s.clone()),
+        Generic::BytesRef(b) | Generic::BytesReference(b) => Value::String(String::from_utf8_lossy(b).into_owned()),
+        Generic::Int(i) => json!(i),
+        Generic::Long(l) => json!(l),
+        Generic::Short(s) => json!(s),
+        Generic::Byte(b) => json!(b),
+        Generic::Date(ms) => json!(ms),
+        Generic::Float(f) => float_json(*f),
+        Generic::Double(d) => json!(d),
+        Generic::Bool(b) => json!(b),
+        Generic::List(l) | Generic::Array(l) => Value::Array(l.iter().map(generic_json).collect()),
+        Generic::Set { values, .. } => Value::Array(values.iter().map(generic_json).collect()),
+        Generic::Map { entries, .. } => {
+            Value::Object(entries.iter().map(|(k, v)| (generic_json(k).as_str().map(str::to_string).unwrap_or_else(|| generic_json(k).to_string()), generic_json(v))).collect())
+        }
+        Generic::ByteArray(b) => Value::Array(b.iter().map(|x| json!(x)).collect()),
+        Generic::GeoPoint(lat, lon) => json!({"lat": lat, "lon": lon}),
+        Generic::ZonedDateTime { zone, seconds, nanos } => json!(format!("{seconds}.{nanos:09}[{zone}]")),
+    }
+}
+
+/// a float as its shortest decimal, so the query parser reads it back exactly
+fn float_json(f: f32) -> Value {
+    let shortest: f64 = format!("{f}").parse().unwrap_or(f as f64);
+    json!(shortest)
+}
+
+/// Java's Float.toString for the ordinary range ("1.0", "0.7")
+fn java_float(f: f32) -> String {
+    let s = format!("{f}");
+    if s.contains('.') || s.contains('e') || s.contains("inf") || s.contains("NaN") {
+        s
+    } else {
+        format!("{s}.0")
+    }
+}
+
+/// ZoneId.of(text).getId()
+fn zone_id(text: &str) -> String {
+    match es_data::java_time::zone_id_of(text) {
+        Ok(Some(zone)) => zone.id(),
+        _ => text.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// fromXContent
+
+/// The one field of a query keyed by its field (`{"f": ...}`), and its value
+fn field_entry(body: &Value) -> (String, Value) {
+    body.as_object()
+        .and_then(|o| o.iter().find(|(k, _)| k.as_str() != "boost" && k.as_str() != "_name"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .unwrap_or_default()
+}
+
+/// The boost and _name next to the field of a field-keyed query; `inner`
+/// holds them when the field's value is an object
+fn top_boost_name(body: &Value, b: &mut Builder) {
+    if let Some(o) = body.as_object() {
+        if let Some(v) = o.get("boost") {
+            b.boost = float_value(v);
+        }
+        if let Some(v) = o.get("_name") {
+            b.name = Some(text(v));
+        }
+    }
+}
+
+fn inner_boost_name(inner: &Map<String, Value>, b: &mut Builder) {
+    if let Some(v) = inner.get("boost") {
+        b.boost = float_value(v);
+    }
+    if let Some(v) = inner.get("_name") {
+        b.name = Some(text(v));
+    }
+}
+
+/// parseInnerQueryBuilder over JSON the query parser accepted:
+/// `{"<name>": <body>}`
+pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
+    let (name, body) = v.as_object().and_then(|o| o.iter().next()).ok_or_else(|| Unsupported(String::new()))?;
+    let mut b = Builder { boost: 1.0, name: None, kind: Kind::MatchAll };
+    let obj = body.as_object().cloned().unwrap_or_default();
+    b.kind = match name.as_str() {
+        "match_all" => {
+            top_boost_name(body, &mut b);
+            Kind::MatchAll
+        }
+        "match_none" => {
+            top_boost_name(body, &mut b);
+            Kind::MatchNone { reason: None }
+        }
+        "term" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            match value.as_object() {
+                Some(inner) => {
+                    inner_boost_name(inner, &mut b);
+                    let v = inner.get("value").or_else(|| inner.get("term")).unwrap_or(&Value::Null);
+                    Kind::Term {
+                        field,
+                        value: object_bytes(v),
+                        case_insensitive: inner.get("case_insensitive").is_some_and(bool_value),
+                    }
+                }
+                None => Kind::Term { field, value: object_bytes(&value), case_insensitive: false },
+            }
+        }
+        "terms" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            match value.as_array() {
+                Some(values) => Kind::Terms { field, values: values.iter().map(object_bytes).collect() },
+                None => return Err(Unsupported("terms lookup".into())),
+            }
+        }
+        "match" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            match value.as_object() {
+                Some(inner) => {
+                    inner_boost_name(inner, &mut b);
+                    let get = |k: &str| inner.get(k);
+                    Kind::Match {
+                        field,
+                        value: object_text(get("query").unwrap_or(&Value::Null)),
+                        operator_and: get("operator").is_some_and(|v| text(v).eq_ignore_ascii_case("and")),
+                        prefix_length: get("prefix_length").map(int_value).unwrap_or(0),
+                        max_expansions: get("max_expansions").map(int_value).unwrap_or(DEFAULT_MAX_EXPANSIONS),
+                        fuzzy_transpositions: get("fuzzy_transpositions").map(bool_value).unwrap_or(true),
+                        lenient: get("lenient").is_some_and(bool_value),
+                        zero_terms_all: get("zero_terms_query").is_some_and(|v| text(v).eq_ignore_ascii_case("all")),
+                        analyzer: get("analyzer").map(text),
+                        minimum_should_match: get("minimum_should_match").and_then(text_or_null),
+                        fuzzy_rewrite: get("fuzzy_rewrite").and_then(text_or_null),
+                        fuzziness: get("fuzziness").map(Fuzziness::parse),
+                        auto_generate_synonyms_phrase_query: get("auto_generate_synonyms_phrase_query")
+                            .map(bool_value)
+                            .unwrap_or(true),
+                    }
+                }
+                None => Kind::Match {
+                    field,
+                    value: object_text(&value),
+                    operator_and: false,
+                    prefix_length: 0,
+                    max_expansions: DEFAULT_MAX_EXPANSIONS,
+                    fuzzy_transpositions: true,
+                    lenient: false,
+                    zero_terms_all: false,
+                    analyzer: None,
+                    minimum_should_match: None,
+                    fuzzy_rewrite: None,
+                    fuzziness: None,
+                    auto_generate_synonyms_phrase_query: true,
+                },
+            }
+        }
+        "match_phrase" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            match value.as_object() {
+                Some(inner) => {
+                    inner_boost_name(inner, &mut b);
+                    Kind::MatchPhrase {
+                        field,
+                        value: object_text(inner.get("query").unwrap_or(&Value::Null)),
+                        slop: inner.get("slop").map(int_value).unwrap_or(0),
+                        zero_terms_all: inner.get("zero_terms_query").is_some_and(|v| text(v).eq_ignore_ascii_case("all")),
+                        analyzer: inner.get("analyzer").map(text),
+                    }
+                }
+                None => Kind::MatchPhrase { field, value: object_text(&value), slop: 0, zero_terms_all: false, analyzer: None },
+            }
+        }
+        "bool" => {
+            top_boost_name(body, &mut b);
+            let clauses = |k: &str| -> Result<Vec<Builder>, Unsupported> {
+                match obj.get(k) {
+                    None | Some(Value::Null) => Ok(Vec::new()),
+                    Some(Value::Array(a)) => a.iter().map(from_json).collect(),
+                    Some(one) => Ok(vec![from_json(one)?]),
+                }
+            };
+            Kind::Bool {
+                must: clauses("must")?,
+                must_not: clauses("must_not")?,
+                should: clauses("should")?,
+                filter: clauses("filter")?,
+                adjust_pure_negative: obj.get("adjust_pure_negative").map(bool_value).unwrap_or(true),
+                minimum_should_match: obj.get("minimum_should_match").and_then(text_or_null),
+            }
+        }
+        "range" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            let inner = value.as_object().cloned().unwrap_or_default();
+            inner_boost_name(&inner, &mut b);
+            let (mut from, mut to, mut include_lower, mut include_upper) = (Generic::Null, Generic::Null, true, true);
+            // in the order of the request: a later bound replaces an earlier one
+            for (k, v) in &inner {
+                match k.as_str() {
+                    "gt" => (from, include_lower) = (object_bytes(v), false),
+                    "gte" => (from, include_lower) = (object_bytes(v), true),
+                    "lt" => (to, include_upper) = (object_bytes(v), false),
+                    "lte" => (to, include_upper) = (object_bytes(v), true),
+                    _ => {}
+                }
+            }
+            Kind::Range {
+                field,
+                from,
+                to,
+                include_lower,
+                include_upper,
+                time_zone: inner.get("time_zone").map(|v| zone_id(&text(v))),
+                format: inner.get("format").map(text),
+                relation: inner.get("relation").map(|v| text(v).to_lowercase()),
+            }
+        }
+        "exists" => {
+            top_boost_name(body, &mut b);
+            Kind::Exists { field: obj.get("field").map(text).unwrap_or_default() }
+        }
+        "prefix" | "wildcard" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            let (value, rewrite, case_insensitive) = match value.as_object() {
+                Some(inner) => {
+                    inner_boost_name(inner, &mut b);
+                    let key = if name == "prefix" { "prefix" } else { "wildcard" };
+                    let v = inner.get(key).or_else(|| inner.get("value")).and_then(text_or_null).unwrap_or_default();
+                    (v, inner.get("rewrite").and_then(text_or_null), inner.get("case_insensitive").is_some_and(bool_value))
+                }
+                None => (text(&value), None, false),
+            };
+            if name == "prefix" {
+                Kind::Prefix { field, value, rewrite, case_insensitive }
+            } else {
+                Kind::Wildcard { field, value, rewrite, case_insensitive, force_string_match: false }
+            }
+        }
+        "regexp" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            match value.as_object() {
+                Some(inner) => {
+                    inner_boost_name(inner, &mut b);
+                    let mut flags = DEFAULT_REGEXP_FLAGS;
+                    for (k, v) in inner {
+                        match k.as_str() {
+                            "flags" => flags = crate::multi_term::resolve_flags(text_or_null(v).as_deref()).unwrap_or(DEFAULT_REGEXP_FLAGS),
+                            "flags_value" => flags = int_value(v),
+                            _ => {}
+                        }
+                    }
+                    Kind::Regexp {
+                        field,
+                        value: inner.get("value").and_then(text_or_null).unwrap_or_default(),
+                        flags,
+                        max_determinized_states: inner
+                            .get("max_determinized_states")
+                            .map(int_value)
+                            .unwrap_or(DEFAULT_MAX_DETERMINIZED_STATES),
+                        rewrite: inner.get("rewrite").and_then(text_or_null),
+                        case_insensitive: inner.get("case_insensitive").is_some_and(bool_value),
+                    }
+                }
+                None => Kind::Regexp {
+                    field,
+                    value: text(&value),
+                    flags: DEFAULT_REGEXP_FLAGS,
+                    max_determinized_states: DEFAULT_MAX_DETERMINIZED_STATES,
+                    rewrite: None,
+                    case_insensitive: false,
+                },
+            }
+        }
+        "ids" => {
+            top_boost_name(body, &mut b);
+            let mut ids: Vec<String> = Vec::new();
+            for v in obj.get("values").and_then(Value::as_array).into_iter().flatten() {
+                // a LinkedHashSet: the first occurrence keeps its place
+                let id = text(v);
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            Kind::Ids { ids }
+        }
+        "constant_score" => {
+            top_boost_name(body, &mut b);
+            Kind::ConstantScore { filter: Box::new(from_json(obj.get("filter").unwrap_or(&Value::Null))?) }
+        }
+        "dis_max" => {
+            top_boost_name(body, &mut b);
+            let queries = obj.get("queries").and_then(Value::as_array).into_iter().flatten().map(from_json).collect::<Result<_, _>>()?;
+            Kind::DisMax { queries, tie_breaker: obj.get("tie_breaker").map(float_value).unwrap_or(0.0) }
+        }
+        "boosting" => {
+            top_boost_name(body, &mut b);
+            Kind::Boosting {
+                positive: Box::new(from_json(obj.get("positive").unwrap_or(&Value::Null))?),
+                negative: Box::new(from_json(obj.get("negative").unwrap_or(&Value::Null))?),
+                negative_boost: obj.get("negative_boost").map(float_value).unwrap_or(-1.0),
+            }
+        }
+        "query_string" => {
+            top_boost_name(body, &mut b);
+            Kind::QueryString(Box::new(query_string_from_json(&obj)))
+        }
+        "nested" => {
+            top_boost_name(body, &mut b);
+            // the inner hits' InnerHitBuilder is not ported
+            if obj.contains_key("inner_hits") {
+                return Err(Unsupported("nested (with inner_hits)".into()));
+            }
+            let score_mode = obj.get("score_mode").map(text).map_or(1, |m| NESTED_SCORE_MODES.iter().position(|s| *s == m).unwrap_or(1));
+            Kind::Nested {
+                path: obj.get("path").map(text).unwrap_or_default(),
+                query: Box::new(from_json(obj.get("query").unwrap_or(&Value::Null))?),
+                score_mode: score_mode as i32,
+                ignore_unmapped: obj.get("ignore_unmapped").is_some_and(bool_value),
+            }
+        }
+        other => return Err(Unsupported(other.to_string())),
+    };
+    Ok(b)
+}
+
+/// QueryParserHelper.parseFieldsAndWeights into the builder's TreeMap
+fn fields_and_weights(fields: &[String]) -> Vec<(String, f32)> {
+    let mut map: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
+    for field in fields {
+        let (name, mut boost) = match field.find('^') {
+            Some(i) => (field[..i].to_string(), field[i + 1..].parse::<f32>().unwrap_or(1.0)),
+            None => (field.clone(), 1.0),
+        };
+        // "handle duplicates": the lookup is by the entry as written, boost included
+        if let Some(prev) = map.get(field.as_str()) {
+            boost *= prev;
+        }
+        map.insert(name, boost);
+    }
+    map.into_iter().collect()
+}
+
+fn query_string_from_json(o: &Map<String, Value>) -> QueryString {
+    let get = |k: &str| o.get(k);
+    let fields: Vec<String> = get("fields").and_then(Value::as_array).into_iter().flatten().map(text).collect();
+    QueryString {
+        query: get("query").map(text).unwrap_or_default(),
+        default_field: get("default_field").map(text),
+        fields: fields_and_weights(&fields),
+        operator_and: get("default_operator").is_some_and(|v| text(v).eq_ignore_ascii_case("and")),
+        analyzer: get("analyzer").map(text),
+        quote_analyzer: get("quote_analyzer").map(text),
+        quote_field_suffix: get("quote_field_suffix").and_then(text_or_null),
+        allow_leading_wildcard: get("allow_leading_wildcard").map(bool_value),
+        analyze_wildcard: get("analyze_wildcard").map(bool_value),
+        enable_position_increments: get("enable_position_increments").map(bool_value).unwrap_or(true),
+        fuzziness: get("fuzziness").map(Fuzziness::parse).unwrap_or_else(Fuzziness::auto),
+        fuzzy_prefix_length: get("fuzzy_prefix_length").map(int_value).unwrap_or(0),
+        fuzzy_max_expansions: get("fuzzy_max_expansions").map(int_value).unwrap_or(DEFAULT_MAX_EXPANSIONS),
+        fuzzy_rewrite: get("fuzzy_rewrite").and_then(text_or_null),
+        phrase_slop: get("phrase_slop").map(int_value).unwrap_or(0),
+        r#type: get("type").map(|v| multi_match_type(&text(v))).unwrap_or(0),
+        tie_breaker: get("tie_breaker").map(float_value),
+        rewrite: get("rewrite").and_then(text_or_null),
+        minimum_should_match: get("minimum_should_match").and_then(text_or_null),
+        lenient: get("lenient").map(bool_value),
+        time_zone: get("time_zone").map(|v| zone_id(&text(v))),
+        escape: get("escape").is_some_and(bool_value),
+        max_determinized_states: get("max_determinized_states").map(int_value).unwrap_or(DEFAULT_MAX_DETERMINIZED_STATES),
+        auto_generate_synonyms_phrase_query: get("auto_generate_synonyms_phrase_query").map(bool_value).unwrap_or(true),
+        fuzzy_transpositions: get("fuzzy_transpositions").map(bool_value).unwrap_or(true),
+    }
+}
+
+/// MultiMatchQueryBuilder.Type.parse (its names and their aliases)
+fn multi_match_type(t: &str) -> usize {
+    match t.to_lowercase().as_str() {
+        "most_fields" | "mostfields" => 1,
+        "cross_fields" | "crossfields" => 2,
+        "phrase" => 3,
+        "phrase_prefix" | "phraseprefix" => 4,
+        "bool_prefix" | "boolprefix" => 5,
+        _ => 0,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// writeNamedWriteable / readNamedWriteable
+
+impl Builder {
+    pub fn writeable_name(&self) -> &'static str {
+        match &self.kind {
+            Kind::MatchAll => "match_all",
+            Kind::MatchNone { .. } => "match_none",
+            Kind::Term { .. } => "term",
+            Kind::Terms { .. } => "terms",
+            Kind::Match { .. } => "match",
+            Kind::MatchPhrase { .. } => "match_phrase",
+            Kind::Bool { .. } => "bool",
+            Kind::Range { .. } => "range",
+            Kind::Exists { .. } => "exists",
+            Kind::Prefix { .. } => "prefix",
+            Kind::Wildcard { .. } => "wildcard",
+            Kind::Regexp { .. } => "regexp",
+            Kind::Ids { .. } => "ids",
+            Kind::ConstantScore { .. } => "constant_score",
+            Kind::Nested { .. } => "nested",
+            Kind::DisMax { .. } => "dis_max",
+            Kind::Boosting { .. } => "boosting",
+            Kind::QueryString(_) => "query_string",
+        }
+    }
+
+    /// writeNamedWriteable: the name, then writeTo
+    pub fn write(&self, out: &mut StreamOut) {
+        out.write_string(self.writeable_name());
+        out.write_float(self.boost);
+        out.write_optional_string(self.name.as_deref());
+        match &self.kind {
+            Kind::MatchAll => {}
+            Kind::MatchNone { reason } => out.write_optional_string(reason.as_deref()),
+            Kind::Term { field, value, case_insensitive } => {
+                out.write_string(field);
+                out.write_generic(value);
+                out.write_bool(*case_insensitive);
+            }
+            Kind::Terms { field, values } => {
+                out.write_string(field);
+                // termsLookup: none
+                out.write_bool(false);
+                // BinaryValues: a BytesReference of the generic list
+                let mut list = StreamOut::new();
+                list.write_byte(7);
+                list.write_vint(values.len() as i32);
+                values.iter().for_each(|v| list.write_generic(v));
+                out.write_bool(true);
+                out.write_byte_array(&list.into_bytes());
+            }
+            Kind::Match {
+                field,
+                value,
+                operator_and,
+                prefix_length,
+                max_expansions,
+                fuzzy_transpositions,
+                lenient,
+                zero_terms_all,
+                analyzer,
+                minimum_should_match,
+                fuzzy_rewrite,
+                fuzziness,
+                auto_generate_synonyms_phrase_query,
+            } => {
+                out.write_string(field);
+                out.write_generic(value);
+                out.write_enum(*operator_and as usize);
+                out.write_vint(*prefix_length);
+                out.write_vint(*max_expansions);
+                out.write_bool(*fuzzy_transpositions);
+                out.write_bool(*lenient);
+                out.write_vint(*zero_terms_all as i32);
+                out.write_optional_string(analyzer.as_deref());
+                out.write_optional_string(minimum_should_match.as_deref());
+                out.write_optional_string(fuzzy_rewrite.as_deref());
+                match fuzziness {
+                    Some(f) => {
+                        out.write_bool(true);
+                        f.write(out);
+                    }
+                    None => out.write_bool(false),
+                }
+                out.write_bool(*auto_generate_synonyms_phrase_query);
+            }
+            Kind::MatchPhrase { field, value, slop, zero_terms_all, analyzer } => {
+                out.write_string(field);
+                out.write_generic(value);
+                out.write_vint(*slop);
+                out.write_vint(*zero_terms_all as i32);
+                out.write_optional_string(analyzer.as_deref());
+            }
+            Kind::Bool { must, must_not, should, filter, adjust_pure_negative, minimum_should_match } => {
+                for clauses in [must, must_not, should, filter] {
+                    out.write_vint(clauses.len() as i32);
+                    clauses.iter().for_each(|c| c.write(out));
+                }
+                out.write_bool(*adjust_pure_negative);
+                out.write_optional_string(minimum_should_match.as_deref());
+            }
+            Kind::Range { field, from, to, include_lower, include_upper, time_zone, format, relation } => {
+                out.write_string(field);
+                out.write_generic(from);
+                out.write_generic(to);
+                out.write_bool(*include_lower);
+                out.write_bool(*include_upper);
+                out.write_optional_string(time_zone.as_deref());
+                out.write_optional_string(format.as_deref());
+                out.write_optional_string(relation.as_deref());
+            }
+            Kind::Exists { field } => out.write_string(field),
+            Kind::Prefix { field, value, rewrite, case_insensitive } => {
+                out.write_string(field);
+                out.write_string(value);
+                out.write_optional_string(rewrite.as_deref());
+                out.write_bool(*case_insensitive);
+            }
+            Kind::Wildcard { field, value, rewrite, case_insensitive, force_string_match } => {
+                out.write_string(field);
+                out.write_string(value);
+                out.write_optional_string(rewrite.as_deref());
+                out.write_bool(*case_insensitive);
+                // expressionTransportSupported: every version this node writes
+                out.write_bool(*force_string_match);
+            }
+            Kind::Regexp { field, value, flags, max_determinized_states, rewrite, case_insensitive } => {
+                out.write_string(field);
+                out.write_string(value);
+                out.write_vint(*flags);
+                out.write_vint(*max_determinized_states);
+                out.write_optional_string(rewrite.as_deref());
+                out.write_bool(*case_insensitive);
+            }
+            Kind::Ids { ids } => out.write_string_collection(ids),
+            Kind::ConstantScore { filter } => filter.write(out),
+            Kind::Nested { path, query, score_mode, ignore_unmapped } => {
+                out.write_string(path);
+                out.write_vint(*score_mode);
+                query.write(out);
+                // writeOptionalWriteable(innerHitBuilder): none
+                out.write_bool(false);
+                out.write_bool(*ignore_unmapped);
+            }
+            Kind::DisMax { queries, tie_breaker } => {
+                out.write_vint(queries.len() as i32);
+                queries.iter().for_each(|q| q.write(out));
+                out.write_float(*tie_breaker);
+            }
+            Kind::Boosting { positive, negative, negative_boost } => {
+                positive.write(out);
+                negative.write(out);
+                out.write_float(*negative_boost);
+            }
+            Kind::QueryString(q) => {
+                out.write_string(&q.query);
+                out.write_optional_string(q.default_field.as_deref());
+                out.write_vint(q.fields.len() as i32);
+                for (f, w) in &q.fields {
+                    out.write_string(f);
+                    out.write_float(*w);
+                }
+                out.write_enum(q.operator_and as usize);
+                out.write_optional_string(q.analyzer.as_deref());
+                out.write_optional_string(q.quote_analyzer.as_deref());
+                out.write_optional_string(q.quote_field_suffix.as_deref());
+                out.write_optional_bool(q.allow_leading_wildcard);
+                out.write_optional_bool(q.analyze_wildcard);
+                out.write_bool(q.enable_position_increments);
+                q.fuzziness.write(out);
+                out.write_vint(q.fuzzy_prefix_length);
+                out.write_vint(q.fuzzy_max_expansions);
+                out.write_optional_string(q.fuzzy_rewrite.as_deref());
+                out.write_vint(q.phrase_slop);
+                out.write_vint(q.r#type as i32);
+                out.write_optional_float(q.tie_breaker);
+                out.write_optional_string(q.rewrite.as_deref());
+                out.write_optional_string(q.minimum_should_match.as_deref());
+                out.write_optional_bool(q.lenient);
+                out.write_optional_string(q.time_zone.as_deref());
+                out.write_bool(q.escape);
+                out.write_vint(q.max_determinized_states);
+                out.write_bool(q.auto_generate_synonyms_phrase_query);
+                out.write_bool(q.fuzzy_transpositions);
+            }
+        }
+    }
+
+    /// readNamedWriteable(QueryBuilder.class)
+    pub fn read(input: &mut StreamIn) -> Result<Builder, ReadError> {
+        let name = input.read_string()?;
+        let boost = input.read_float()?;
+        let query_name = input.read_optional_string()?;
+        let kind = match name.as_str() {
+            "match_all" => Kind::MatchAll,
+            "match_none" => Kind::MatchNone { reason: input.read_optional_string()? },
+            "term" => Kind::Term { field: input.read_string()?, value: input.read_generic()?, case_insensitive: input.read_bool()? },
+            "terms" => {
+                let field = input.read_string()?;
+                if input.read_bool()? {
+                    return Err(ReadError::Unsupported("terms lookup".into()));
+                }
+                let mut values = Vec::new();
+                if input.read_bool()? {
+                    let bytes = input.read_byte_array()?;
+                    let mut list = StreamIn::new(&bytes);
+                    match list.read_generic()? {
+                        Generic::List(v) => values = v,
+                        other => return Err(StreamError(format!("unexpected terms values {other:?}")).into()),
+                    }
+                }
+                Kind::Terms { field, values }
+            }
+            "match" => Kind::Match {
+                field: input.read_string()?,
+                value: input.read_generic()?,
+                operator_and: input.read_enum(2)? == 1,
+                prefix_length: input.read_vint()?,
+                max_expansions: input.read_vint()?,
+                fuzzy_transpositions: input.read_bool()?,
+                lenient: input.read_bool()?,
+                zero_terms_all: input.read_enum(2)? == 1,
+                analyzer: input.read_optional_string()?,
+                minimum_should_match: input.read_optional_string()?,
+                fuzzy_rewrite: input.read_optional_string()?,
+                fuzziness: if input.read_bool()? { Some(Fuzziness::read(input)?) } else { None },
+                auto_generate_synonyms_phrase_query: input.read_bool()?,
+            },
+            "match_phrase" => Kind::MatchPhrase {
+                field: input.read_string()?,
+                value: input.read_generic()?,
+                slop: input.read_vint()?,
+                zero_terms_all: input.read_enum(2)? == 1,
+                analyzer: input.read_optional_string()?,
+            },
+            "bool" => {
+                let mut lists = Vec::with_capacity(4);
+                for _ in 0..4 {
+                    let n = input.read_vint()?;
+                    let mut clauses = Vec::new();
+                    for _ in 0..n.max(0) {
+                        clauses.push(Builder::read(input)?);
+                    }
+                    lists.push(clauses);
+                }
+                let filter = lists.pop().unwrap_or_default();
+                let should = lists.pop().unwrap_or_default();
+                let must_not = lists.pop().unwrap_or_default();
+                let must = lists.pop().unwrap_or_default();
+                Kind::Bool {
+                    must,
+                    must_not,
+                    should,
+                    filter,
+                    adjust_pure_negative: input.read_bool()?,
+                    minimum_should_match: input.read_optional_string()?,
+                }
+            }
+            "range" => Kind::Range {
+                field: input.read_string()?,
+                from: input.read_generic()?,
+                to: input.read_generic()?,
+                include_lower: input.read_bool()?,
+                include_upper: input.read_bool()?,
+                time_zone: input.read_optional_string()?,
+                format: input.read_optional_string()?,
+                relation: input.read_optional_string()?,
+            },
+            "exists" => Kind::Exists { field: input.read_string()? },
+            "prefix" => Kind::Prefix {
+                field: input.read_string()?,
+                value: input.read_string()?,
+                rewrite: input.read_optional_string()?,
+                case_insensitive: input.read_bool()?,
+            },
+            "wildcard" => Kind::Wildcard {
+                field: input.read_string()?,
+                value: input.read_string()?,
+                rewrite: input.read_optional_string()?,
+                case_insensitive: input.read_bool()?,
+                force_string_match: input.read_bool()?,
+            },
+            "regexp" => Kind::Regexp {
+                field: input.read_string()?,
+                value: input.read_string()?,
+                flags: input.read_vint()?,
+                max_determinized_states: input.read_vint()?,
+                rewrite: input.read_optional_string()?,
+                case_insensitive: input.read_bool()?,
+            },
+            "ids" => Kind::Ids { ids: input.read_string_collection()? },
+            "constant_score" => Kind::ConstantScore { filter: Box::new(Builder::read(input)?) },
+            "nested" => {
+                let path = input.read_string()?;
+                let score_mode = input.read_vint()?;
+                let query = Box::new(Builder::read(input)?);
+                if input.read_bool()? {
+                    return Err(ReadError::Unsupported("nested (with inner_hits)".into()));
+                }
+                Kind::Nested { path, query, score_mode, ignore_unmapped: input.read_bool()? }
+            }
+            "dis_max" => {
+                let n = input.read_vint()?;
+                let mut queries = Vec::new();
+                for _ in 0..n.max(0) {
+                    queries.push(Builder::read(input)?);
+                }
+                Kind::DisMax { queries, tie_breaker: input.read_float()? }
+            }
+            "boosting" => Kind::Boosting {
+                positive: Box::new(Builder::read(input)?),
+                negative: Box::new(Builder::read(input)?),
+                negative_boost: input.read_float()?,
+            },
+            "query_string" => {
+                let query = input.read_string()?;
+                let default_field = input.read_optional_string()?;
+                let n = input.read_vint()?;
+                let mut fields = Vec::new();
+                for _ in 0..n.max(0) {
+                    let f = input.read_string()?;
+                    fields.push((f, input.read_float()?));
+                }
+                Kind::QueryString(Box::new(QueryString {
+                    query,
+                    default_field,
+                    fields,
+                    operator_and: input.read_enum(2)? == 1,
+                    analyzer: input.read_optional_string()?,
+                    quote_analyzer: input.read_optional_string()?,
+                    quote_field_suffix: input.read_optional_string()?,
+                    allow_leading_wildcard: input.read_optional_bool()?,
+                    analyze_wildcard: input.read_optional_bool()?,
+                    enable_position_increments: input.read_bool()?,
+                    fuzziness: Fuzziness::read(input)?,
+                    fuzzy_prefix_length: input.read_vint()?,
+                    fuzzy_max_expansions: input.read_vint()?,
+                    fuzzy_rewrite: input.read_optional_string()?,
+                    phrase_slop: input.read_vint()?,
+                    r#type: input.read_enum(MULTI_MATCH_TYPES.len())?,
+                    tie_breaker: input.read_optional_float()?,
+                    rewrite: input.read_optional_string()?,
+                    minimum_should_match: input.read_optional_string()?,
+                    lenient: input.read_optional_bool()?,
+                    time_zone: input.read_optional_string()?,
+                    escape: input.read_bool()?,
+                    max_determinized_states: input.read_vint()?,
+                    auto_generate_synonyms_phrase_query: input.read_bool()?,
+                    fuzzy_transpositions: input.read_bool()?,
+                }))
+            }
+            other => return Err(ReadError::Unsupported(other.to_string())),
+        };
+        Ok(Builder { boost, name: query_name, kind })
+    }
+
+    // -----------------------------------------------------------------------
+    // toXContent
+
+    fn boost_and_name(&self, o: &mut Map<String, Value>) {
+        o.insert("boost".into(), float_json(self.boost));
+        if let Some(n) = &self.name {
+            o.insert("_name".into(), json!(n));
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let name = self.writeable_name();
+        let mut o = Map::new();
+        match &self.kind {
+            Kind::MatchAll | Kind::MatchNone { .. } => self.boost_and_name(&mut o),
+            Kind::Term { field, value, case_insensitive } => {
+                let mut f = Map::new();
+                f.insert("value".into(), generic_json(value));
+                if *case_insensitive {
+                    f.insert("case_insensitive".into(), json!(true));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
+            Kind::Terms { field, values } => {
+                o.insert(field.clone(), Value::Array(values.iter().map(generic_json).collect()));
+                self.boost_and_name(&mut o);
+            }
+            Kind::Match {
+                field,
+                value,
+                operator_and,
+                prefix_length,
+                max_expansions,
+                fuzzy_transpositions,
+                lenient,
+                zero_terms_all,
+                analyzer,
+                minimum_should_match,
+                fuzzy_rewrite,
+                fuzziness,
+                auto_generate_synonyms_phrase_query,
+            } => {
+                let mut f = Map::new();
+                f.insert("query".into(), generic_json(value));
+                if *operator_and {
+                    f.insert("operator".into(), json!("AND"));
+                }
+                if let Some(a) = analyzer {
+                    f.insert("analyzer".into(), json!(a));
+                }
+                if let Some(fz) = fuzziness {
+                    f.insert("fuzziness".into(), json!(fz.as_string()));
+                }
+                if *prefix_length != 0 {
+                    f.insert("prefix_length".into(), json!(prefix_length));
+                }
+                if *max_expansions != DEFAULT_MAX_EXPANSIONS {
+                    f.insert("max_expansions".into(), json!(max_expansions));
+                }
+                if let Some(m) = minimum_should_match {
+                    f.insert("minimum_should_match".into(), json!(m));
+                }
+                if let Some(r) = fuzzy_rewrite {
+                    f.insert("fuzzy_rewrite".into(), json!(r));
+                }
+                if !fuzzy_transpositions {
+                    f.insert("fuzzy_transpositions".into(), json!(false));
+                }
+                if *lenient {
+                    f.insert("lenient".into(), json!(true));
+                }
+                if *zero_terms_all {
+                    f.insert("zero_terms_query".into(), json!("ALL"));
+                }
+                if !auto_generate_synonyms_phrase_query {
+                    f.insert("auto_generate_synonyms_phrase_query".into(), json!(false));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
+            Kind::MatchPhrase { field, value, slop, zero_terms_all, analyzer } => {
+                let mut f = Map::new();
+                f.insert("query".into(), generic_json(value));
+                if let Some(a) = analyzer {
+                    f.insert("analyzer".into(), json!(a));
+                }
+                if *slop != 0 {
+                    f.insert("slop".into(), json!(slop));
+                }
+                if *zero_terms_all {
+                    f.insert("zero_terms_query".into(), json!("ALL"));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
+            Kind::Bool { must, must_not, should, filter, adjust_pure_negative, minimum_should_match } => {
+                for (key, clauses) in [("must", must), ("filter", filter), ("must_not", must_not), ("should", should)] {
+                    if !clauses.is_empty() {
+                        o.insert(key.into(), Value::Array(clauses.iter().map(Builder::to_json).collect()));
+                    }
+                }
+                if !adjust_pure_negative {
+                    o.insert("adjust_pure_negative".into(), json!(false));
+                }
+                if let Some(m) = minimum_should_match {
+                    o.insert("minimum_should_match".into(), json!(m));
+                }
+                self.boost_and_name(&mut o);
+            }
+            Kind::Range { field, from, to, include_lower, include_upper, time_zone, format, relation } => {
+                let mut f = Map::new();
+                if *from != Generic::Null {
+                    f.insert(if *include_lower { "gte" } else { "gt" }.into(), generic_json(from));
+                }
+                if *to != Generic::Null {
+                    f.insert(if *include_upper { "lte" } else { "lt" }.into(), generic_json(to));
+                }
+                if let Some(z) = time_zone {
+                    f.insert("time_zone".into(), json!(z));
+                }
+                if let Some(fm) = format.as_ref().filter(|f| !f.trim().is_empty()) {
+                    f.insert("format".into(), json!(fm));
+                }
+                if let Some(r) = relation {
+                    f.insert("relation".into(), json!(r));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
+            Kind::Exists { field } => {
+                o.insert("field".into(), json!(field));
+                self.boost_and_name(&mut o);
+            }
+            Kind::Prefix { field, value, rewrite, case_insensitive } | Kind::Wildcard { field, value, rewrite, case_insensitive, .. } => {
+                let mut f = Map::new();
+                f.insert(if name == "prefix" { "value" } else { "wildcard" }.into(), json!(value));
+                if let Some(r) = rewrite {
+                    f.insert("rewrite".into(), json!(r));
+                }
+                if *case_insensitive {
+                    f.insert("case_insensitive".into(), json!(true));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
+            Kind::Regexp { field, value, flags, max_determinized_states, rewrite, case_insensitive } => {
+                let mut f = Map::new();
+                f.insert("value".into(), json!(value));
+                f.insert("flags_value".into(), json!(flags));
+                if *case_insensitive {
+                    f.insert("case_insensitive".into(), json!(true));
+                }
+                f.insert("max_determinized_states".into(), json!(max_determinized_states));
+                if let Some(r) = rewrite {
+                    f.insert("rewrite".into(), json!(r));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
+            Kind::Ids { ids } => {
+                o.insert("values".into(), json!(ids));
+                self.boost_and_name(&mut o);
+            }
+            Kind::ConstantScore { filter } => {
+                o.insert("filter".into(), filter.to_json());
+                self.boost_and_name(&mut o);
+            }
+            Kind::Nested { path, query, score_mode, ignore_unmapped } => {
+                o.insert("query".into(), query.to_json());
+                o.insert("path".into(), json!(path));
+                o.insert("ignore_unmapped".into(), json!(ignore_unmapped));
+                let mode = NESTED_SCORE_MODES.get(*score_mode as usize).copied().unwrap_or("avg");
+                o.insert("score_mode".into(), json!(mode));
+                self.boost_and_name(&mut o);
+            }
+            Kind::DisMax { queries, tie_breaker } => {
+                o.insert("tie_breaker".into(), float_json(*tie_breaker));
+                o.insert("queries".into(), Value::Array(queries.iter().map(Builder::to_json).collect()));
+                self.boost_and_name(&mut o);
+            }
+            Kind::Boosting { positive, negative, negative_boost } => {
+                o.insert("positive".into(), positive.to_json());
+                o.insert("negative".into(), negative.to_json());
+                o.insert("negative_boost".into(), float_json(*negative_boost));
+                self.boost_and_name(&mut o);
+            }
+            Kind::QueryString(q) => query_string_json(q, &mut o, self),
+        }
+        json!({ name: Value::Object(o) })
+    }
+}
+
+fn query_string_json(q: &QueryString, o: &mut Map<String, Value>, b: &Builder) {
+    o.insert("query".into(), json!(q.query));
+    if let Some(d) = &q.default_field {
+        o.insert("default_field".into(), json!(d));
+    }
+    o.insert("fields".into(), Value::Array(q.fields.iter().map(|(f, w)| json!(format!("{f}^{}", java_float(*w)))).collect()));
+    if q.r#type != 0 {
+        o.insert("type".into(), json!(MULTI_MATCH_TYPES[q.r#type]));
+    }
+    if let Some(t) = q.tie_breaker {
+        o.insert("tie_breaker".into(), float_json(t));
+    }
+    if q.operator_and {
+        o.insert("default_operator".into(), json!("and"));
+    }
+    if let Some(a) = &q.analyzer {
+        o.insert("analyzer".into(), json!(a));
+    }
+    if let Some(a) = &q.quote_analyzer {
+        o.insert("quote_analyzer".into(), json!(a));
+    }
+    if q.max_determinized_states != DEFAULT_MAX_DETERMINIZED_STATES {
+        o.insert("max_determinized_states".into(), json!(q.max_determinized_states));
+    }
+    if let Some(v) = q.allow_leading_wildcard {
+        o.insert("allow_leading_wildcard".into(), json!(v));
+    }
+    if !q.enable_position_increments {
+        o.insert("enable_position_increments".into(), json!(false));
+    }
+    if q.fuzziness != Fuzziness::auto() {
+        o.insert("fuzziness".into(), json!(q.fuzziness.as_string()));
+    }
+    if q.fuzzy_prefix_length != 0 {
+        o.insert("fuzzy_prefix_length".into(), json!(q.fuzzy_prefix_length));
+    }
+    if q.fuzzy_max_expansions != DEFAULT_MAX_EXPANSIONS {
+        o.insert("fuzzy_max_expansions".into(), json!(q.fuzzy_max_expansions));
+    }
+    if let Some(r) = &q.fuzzy_rewrite {
+        o.insert("fuzzy_rewrite".into(), json!(r));
+    }
+    if q.phrase_slop != 0 {
+        o.insert("phrase_slop".into(), json!(q.phrase_slop));
+    }
+    if let Some(v) = q.analyze_wildcard {
+        o.insert("analyze_wildcard".into(), json!(v));
+    }
+    if let Some(r) = &q.rewrite {
+        o.insert("rewrite".into(), json!(r));
+    }
+    if let Some(m) = &q.minimum_should_match {
+        o.insert("minimum_should_match".into(), json!(m));
+    }
+    if let Some(s) = &q.quote_field_suffix {
+        o.insert("quote_field_suffix".into(), json!(s));
+    }
+    if let Some(v) = q.lenient {
+        o.insert("lenient".into(), json!(v));
+    }
+    if let Some(z) = &q.time_zone {
+        o.insert("time_zone".into(), json!(z));
+    }
+    if q.escape {
+        o.insert("escape".into(), json!(true));
+    }
+    if !q.auto_generate_synonyms_phrase_query {
+        o.insert("auto_generate_synonyms_phrase_query".into(), json!(false));
+    }
+    if !q.fuzzy_transpositions {
+        o.insert("fuzzy_transpositions".into(), json!(false));
+    }
+    b.boost_and_name(o);
+}
+
+/// Why stored bytes could not be read
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadError {
+    Stream(StreamError),
+    /// a builder outside the ported set
+    Unsupported(String),
+}
+
+impl From<StreamError> for ReadError {
+    fn from(e: StreamError) -> ReadError {
+        ReadError::Stream(e)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rewriteable.rewrite with a QueryRewriteContext that has no shard
+
+fn match_none_of(query: &str) -> Builder {
+    Builder {
+        boost: 1.0,
+        name: None,
+        kind: Kind::MatchNone { reason: Some(format!("The \"{query}\" query was rewritten to a \"match_none\" query.")) },
+    }
+}
+
+/// AbstractQueryBuilder.rewrite: doRewrite, a rewritten builder inheriting
+/// the name and boost it lacks; Rewriteable.rewrite repeats it until it
+/// changes nothing
+pub fn rewrite(b: Builder) -> Builder {
+    let mut current = b;
+    loop {
+        let (next, changed) = rewrite_once(&current);
+        if !changed {
+            return current;
+        }
+        current = next;
+    }
+}
+
+fn rewrite_once(b: &Builder) -> (Builder, bool) {
+    let Some(mut rewritten) = do_rewrite(b) else {
+        return (b.clone(), false);
+    };
+    if b.name.is_some() && rewritten.name.is_none() {
+        rewritten.name = b.name.clone();
+    }
+    if b.boost != 1.0 && rewritten.boost == 1.0 {
+        rewritten.boost = b.boost;
+    }
+    (rewritten, true)
+}
+
+/// a clause's rewrite: the builder and whether it changed
+fn rewrite_clause(c: &Builder) -> (Builder, bool) {
+    rewrite_once(c)
+}
+
+/// doRewrite; None where it returns `this`
+fn do_rewrite(b: &Builder) -> Option<Builder> {
+    match &b.kind {
+        Kind::Terms { values, .. } if values.is_empty() => Some(match_none_of("terms")),
+        Kind::Ids { ids } if ids.is_empty() => Some(match_none_of("ids")),
+        Kind::Bool { must, must_not, should, filter, adjust_pure_negative, minimum_should_match } => {
+            if must.len() + must_not.len() + should.len() + filter.len() == 0 {
+                return Some(Builder { boost: b.boost, name: b.name.clone(), kind: Kind::MatchAll });
+            }
+            let mut changed = false;
+            let mut map = |clauses: &[Builder]| -> Vec<Builder> {
+                clauses
+                    .iter()
+                    .map(|c| {
+                        let (r, ch) = rewrite_clause(c);
+                        changed |= ch;
+                        r
+                    })
+                    .collect()
+            };
+            let (new_must, new_must_not, new_filter, new_should) = (map(must), map(must_not), map(filter), map(should));
+            let is_none = |c: &Builder| matches!(c.kind, Kind::MatchNone { .. });
+            if must.is_empty() && filter.is_empty() && !should.is_empty() && must_not.is_empty() && new_should.iter().all(is_none) {
+                return Some(match_none_of("bool"));
+            }
+            if new_must.iter().any(is_none) || new_filter.iter().any(is_none) || new_must_not.iter().any(|c| matches!(c.kind, Kind::MatchAll)) {
+                return Some(match_none_of("bool"));
+            }
+            changed.then(|| Builder {
+                boost: b.boost,
+                name: b.name.clone(),
+                kind: Kind::Bool {
+                    must: new_must,
+                    must_not: new_must_not,
+                    should: new_should,
+                    filter: new_filter,
+                    adjust_pure_negative: *adjust_pure_negative,
+                    minimum_should_match: minimum_should_match.clone(),
+                },
+            })
+        }
+        Kind::ConstantScore { filter } => {
+            let (r, changed) = rewrite_clause(filter);
+            if matches!(r.kind, Kind::MatchNone { .. }) {
+                return Some(r);
+            }
+            changed.then(|| Builder { boost: 1.0, name: None, kind: Kind::ConstantScore { filter: Box::new(r) } })
+        }
+        // NestedQueryBuilder.doRewrite: the inner query rewritten
+        Kind::Nested { path, query, score_mode, ignore_unmapped } => {
+            let (r, changed) = rewrite_clause(query);
+            changed.then(|| Builder {
+                boost: 1.0,
+                name: None,
+                kind: Kind::Nested { path: path.clone(), query: Box::new(r), score_mode: *score_mode, ignore_unmapped: *ignore_unmapped },
+            })
+        }
+        Kind::DisMax { queries, tie_breaker } => {
+            let mut changed = false;
+            let new: Vec<Builder> = queries
+                .iter()
+                .map(|q| {
+                    let (r, ch) = rewrite_clause(q);
+                    changed |= ch;
+                    r
+                })
+                .collect();
+            changed.then(|| Builder { boost: b.boost, name: b.name.clone(), kind: Kind::DisMax { queries: new, tie_breaker: *tie_breaker } })
+        }
+        Kind::Boosting { positive, negative, negative_boost } => {
+            let (p, pc) = rewrite_clause(positive);
+            if matches!(p.kind, Kind::MatchNone { .. }) {
+                return Some(p);
+            }
+            let (n, nc) = rewrite_clause(negative);
+            (pc || nc).then(|| Builder {
+                boost: 1.0,
+                name: None,
+                kind: Kind::Boosting { positive: Box::new(p), negative: Box::new(n), negative_boost: *negative_boost },
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip(v: Value) -> (Builder, Vec<u8>) {
+        let b = from_json(&v).unwrap();
+        let mut out = StreamOut::new();
+        b.write(&mut out);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        let back = Builder::read(&mut input).unwrap();
+        assert_eq!(input.remaining(), 0);
+        assert_eq!(back, b);
+        assert_eq!(from_json(&b.to_json()).unwrap(), b);
+        (b, bytes)
+    }
+
+    #[test]
+    fn match_all_bytes() {
+        let (_, bytes) = round_trip(json!({"match_all": {}}));
+        // "match_all", boost 1.0f, no name
+        let mut expected = vec![9];
+        expected.extend_from_slice(b"match_all");
+        expected.extend_from_slice(&[0x3f, 0x80, 0, 0, 0]);
+        assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn builders_round_trip() {
+        round_trip(json!({"term": {"f": "v"}}));
+        round_trip(json!({"term": {"f": {"value": 5, "boost": 2, "_name": "n", "case_insensitive": true}}}));
+        round_trip(json!({"terms": {"f": ["a", 1, 3000000000_i64, 1.5]}}));
+        round_trip(json!({"match": {"f": {"query": "a b", "operator": "and", "fuzziness": "AUTO:2,5", "zero_terms_query": "all"}}}));
+        round_trip(json!({"match_phrase": {"f": {"query": "a b", "slop": 2}}}));
+        round_trip(json!({"range": {"f": {"gte": 3, "lt": "x", "time_zone": "+1", "format": "yyyy"}}}));
+        round_trip(json!({"bool": {"should": [{"exists": {"field": "f"}}], "filter": {"ids": {"values": ["1", "1", "2"]}}, "minimum_should_match": 1}}));
+        round_trip(json!({"prefix": {"f": "ab"}}));
+        round_trip(json!({"wildcard": {"f": {"value": "a*", "case_insensitive": true}}}));
+        round_trip(json!({"regexp": {"f": {"value": "a.*", "flags": "INTERSECTION|EMPTY"}}}));
+        round_trip(json!({"constant_score": {"filter": {"match_all": {}}, "boost": 3}}));
+        round_trip(json!({"nested": {"path": "o", "query": {"term": {"o.k": "z"}}, "score_mode": "sum", "ignore_unmapped": true}}));
+        round_trip(json!({"dis_max": {"queries": [{"match_none": {}}], "tie_breaker": 0.7}}));
+        round_trip(json!({"boosting": {"positive": {"match_all": {}}, "negative": {"match_none": {}}, "negative_boost": 0.2}}));
+        round_trip(json!({"query_string": {"query": "fire*", "fields": ["b^2", "a"], "_name": "q"}}));
+    }
+
+    #[test]
+    fn nested_bytes() {
+        // the stored query of {"nested":{"path":"o","query":{"term":{"o.k":"z"}}}},
+        // as ES2 indexed it (its docvalue, past the transport version)
+        let (_, bytes) = round_trip(json!({"nested": {"path": "o", "query": {"term": {"o.k": "z"}}}}));
+        let mut expected = vec![6];
+        expected.extend_from_slice(b"nested");
+        expected.extend_from_slice(&[0x3f, 0x80, 0, 0, 0, 1, b'o', 1, 4]);
+        expected.extend_from_slice(b"term");
+        expected.extend_from_slice(&[0x3f, 0x80, 0, 0, 0, 3]);
+        expected.extend_from_slice(b"o.k");
+        expected.extend_from_slice(&[0x15, 1, b'z', 0, 0, 0]);
+        assert_eq!(bytes, expected);
+        assert!(from_json(&json!({"nested": {"path": "o", "query": {"match_all": {}}, "inner_hits": {}}})).is_err());
+    }
+
+    #[test]
+    fn value_types() {
+        let b = from_json(&json!({"range": {"f": {"gte": "a", "lte": 3000000000_i64}}})).unwrap();
+        let Kind::Range { from, to, time_zone, .. } = &b.kind else { panic!() };
+        assert_eq!((from, to, time_zone), (&Generic::BytesRef(b"a".to_vec()), &Generic::Long(3000000000), &None));
+        let b = from_json(&json!({"match": {"f": 3}})).unwrap();
+        let Kind::Match { value, .. } = &b.kind else { panic!() };
+        assert_eq!(value, &Generic::Int(3));
+        let b = from_json(&json!({"range": {"f": {"gte": 1, "time_zone": "+1"}}})).unwrap();
+        let Kind::Range { time_zone, .. } = &b.kind else { panic!() };
+        assert_eq!(time_zone.as_deref(), Some("+01:00"));
+    }
+
+    #[test]
+    fn rewrites() {
+        let r = rewrite(from_json(&json!({"bool": {"_name": "x"}})).unwrap());
+        assert_eq!((r.kind, r.name.as_deref()), (Kind::MatchAll, Some("x")));
+        let r = rewrite(from_json(&json!({"bool": {"must": [{"terms": {"f": []}}], "boost": 2}})).unwrap());
+        assert_eq!(r.kind, Kind::MatchNone { reason: Some("The \"bool\" query was rewritten to a \"match_none\" query.".into()) });
+        assert_eq!(r.boost, 2.0);
+        let r = rewrite(from_json(&json!({"constant_score": {"filter": {"bool": {}}, "_name": "c"}})).unwrap());
+        assert_eq!(r.name.as_deref(), Some("c"));
+        assert!(matches!(&r.kind, Kind::ConstantScore { filter } if filter.kind == Kind::MatchAll));
+    }
+}
+

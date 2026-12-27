@@ -363,6 +363,12 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
                 leaf(sub, false, time_series, out);
             }
         }
+        // and a percolator field's internal fields
+        if let LeafKind::Percolator(p) = &f.kind {
+            for sub in &p.fields {
+                leaf(sub, false, time_series, out);
+            }
+        }
     }
     fn walk<'m>(o: &'m ObjectMapping, time_series: bool, out: &mut Vec<FieldType<'m>>) {
         for m in o.properties.values() {

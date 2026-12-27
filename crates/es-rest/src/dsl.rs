@@ -395,7 +395,7 @@ const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
     "double_range", "date_range", "ip_range", "match_only_text", "sparse_vector", "rank_feature", "rank_features",
-    "scaled_float", "search_as_you_type", "prefix", "join", "parent",
+    "scaled_float", "search_as_you_type", "prefix", "join", "parent", "percolator",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -1074,7 +1074,9 @@ fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
     let flag = |k: &str, default: bool| def.get(k).and_then(Value::as_bool).unwrap_or(default);
     // a completion field has neither doc values nor (in its
     // TextSearchInfo) norms, nor has a sparse_vector one (SIMPLE_MATCH_ONLY)
-    if ty == "completion" || ty == "sparse_vector" {
+    // nor has a percolator one (MappedFieldType.existsQuery's term on
+    // _field_names)
+    if ty == "completion" || ty == "sparse_vector" || ty == "percolator" {
         return ExistsVia::FieldNames;
     }
     if ty == "rank_feature" {
@@ -1569,6 +1571,21 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis:
                     }
                     out.join = Some(crate::join_query::JoinInfo { field: path.clone(), relations });
                 }
+                // PercolatorFieldMapper's internal fields (its mapper's
+                // iterator), as Builder.build makes them
+                if ty == es_data::mapping::percolator::PERCOLATOR {
+                    use es_data::mapping::percolator as p;
+                    let subs = [
+                        (p::EXTRACTED_TERMS, "keyword", serde_json::json!({"doc_values": false})),
+                        (p::EXTRACTION_RESULT, "keyword", serde_json::json!({"doc_values": false})),
+                        (p::QUERY_BUILDER_FIELD, "binary", serde_json::json!({"doc_values": true})),
+                        (p::MINIMUM_SHOULD_MATCH_FIELD, "integer", serde_json::json!({"index": false})),
+                        (p::RANGE_FIELD, "ip_range", serde_json::json!({"doc_values": false})),
+                    ];
+                    for (name, sub_ty, sdef) in subs {
+                        out.insert(format!("{path}.{name}"), field(sub_ty, &sdef));
+                    }
+                }
                 out.insert(path.clone(), f);
             }
             _ => {}
@@ -1915,6 +1932,12 @@ pub fn parse_knn_filter(v: &Value, types: &FieldTypes, scope: &[String]) -> Resu
     };
     let query = parse_query_in(v, types, &mut cx)?;
     Ok((query, cx.knn_scopes))
+}
+
+/// A query whose named queries are accepted, not kept: one built only
+/// for its matches (a percolator's stored query).
+pub(crate) fn parse_query_names_dropped(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
+    parse_alias_filter_scoped(v, types, &[])
 }
 
 /// parse_alias_filter in a nested scope (an aggregation's filter under
@@ -2815,6 +2838,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         "nested" => parse_nested(body, types, cx),
         "parent_id" => crate::join_query::parse_parent_id(body, types, cx),
         "bitmap_terms" => crate::bitmap_terms::parse(body, types, cx),
+        "percolate" => crate::percolator::parse(body, types, cx),
         "has_child" => crate::join_query::parse_has_child(body, types, cx),
         "has_parent" => crate::join_query::parse_has_parent(body, types, cx),
         "prefix" | "wildcard" | "regexp" => {
@@ -3351,6 +3375,10 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
                 "illegal_argument_exception",
                 "Queries on [rank_feature] fields are not supported",
             ))),
+            // PercolatorFieldType.termQuery
+            Some("percolator") => {
+                Err(err("query_shard_exception", "Percolator fields are not searchable directly, use a percolate query instead"))
+            }
             _ => Err(unsupported(format!("term query on field [{field}] of this type is not supported yet"))),
         },
     }

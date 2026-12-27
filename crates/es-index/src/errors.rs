@@ -356,7 +356,18 @@ impl EsException {
             EngineError::VersionConflict { reason } => {
                 EsException::new("version_conflict_engine_exception", reason, 409).with_shard(index, uuid, shard)
             }
-            EngineError::Document(d) => d.into(),
+            EngineError::Document(d) => {
+                // a QueryShardException (a percolator query's) names the
+                // index of its context
+                fn index_queries(e: EsException, index: &str, uuid: &str) -> EsException {
+                    let mut e = if e.error_type == "query_shard_exception" { e.with_index(index, uuid) } else { e };
+                    if let Some(c) = e.caused_by.take() {
+                        e.caused_by = Some(Box::new(index_queries(*c, index, uuid)));
+                    }
+                    e
+                }
+                index_queries(d.into(), index, uuid)
+            }
             EngineError::MappingUpdateRequired(u) => {
                 let paths: Vec<&str> = u.mappers.iter().map(|(p, _)| p.as_str()).collect();
                 EsException::internal(format!("mapping updates are still required after applying them: {paths:?}"))

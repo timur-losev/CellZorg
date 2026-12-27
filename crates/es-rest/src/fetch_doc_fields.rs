@@ -622,6 +622,11 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         LeafKind::SparseVector(_) | LeafKind::RankFeature(_) | LeafKind::RankFeatures { .. } => {
             return Err(EsException::internal(format!("the {} field [{}] stores no values", fm.kind.type_name(), fm.full_path)))
         }
+        // a percolator field stores nothing itself (its query builder
+        // field keeps doc values only)
+        LeafKind::Percolator(_) => {
+            return Err(EsException::internal(format!("the percolator field [{}] stores no values", fm.full_path)))
+        }
         LeafKind::GeoPoint { .. } | LeafKind::DenseVector(_) | LeafKind::Completion(_) => {
             return Err(EsException::not_supported(format!(
                 "the stored values of the [{}] field [{}] are not supported yet",

@@ -81,19 +81,37 @@ pub fn sample_index(mapping: &Arc<Mapping>, source: &[u8]) -> Result<SampleIndex
     let parsed = parse_routed_document(mapping, id, routing.as_deref(), source, &seq).map_err(SampleError::Document)?;
     let root = parsed.fields;
 
+    write_index(mapping, "cz-painless-execute", &[root])
+}
+
+/// PercolateQueryBuilder.doToQuery's index of the documents to percolate:
+/// each source parsed with the index's mapping under the id `_temp_id`
+/// (SearchExecutionContext.parseDocument), nested documents included, the
+/// blocks written in the order given (createMultiDocumentSearcher; one
+/// root document without nested ones is MemoryIndex.fromDocument, whose
+/// reader answers the same). The first source that does not parse fails it.
+pub fn percolate_index(mapping: &Arc<Mapping>, sources: &[Vec<u8>]) -> Result<SampleIndex, SampleError> {
+    let seq = SeqNos { version: 1, seq_no: UNASSIGNED_SEQ_NO, primary_term: 0 };
+    let mut docs = Vec::new();
+    for source in sources {
+        let parsed = parse_routed_document(mapping, Some("_temp_id"), None, source, &seq).map_err(SampleError::Document)?;
+        docs.extend(parsed.nested);
+        docs.push(parsed.fields);
+    }
+    write_index(mapping, "cz-percolate", &docs)
+}
+
+/// The documents written to a scratch directory and a reader opened on it
+fn write_index(mapping: &Arc<Mapping>, prefix: &str, docs: &[Vec<core_codec_lucene::indexing_chain::DocField>]) -> Result<SampleIndex, SampleError> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "cz-painless-execute-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let mut index = SampleIndex { dir: dir.clone(), reader: None };
     es_codec::register_formats();
     // new IndexWriterConfig(defaultAnalyzer): no soft deletes, no sort
     let config =
         WriterConfig { soft_deletes_field: None, retention_field: None, index_sort: Vec::new(), parent_field: None, keep_commits: false };
     let mut writer = IndexWriter::create(&dir, crate::engine::standalone_codec(mapping.clone()), config)?;
-    writer.add_documents(&[root], &es_norm).map_err(SampleError::Rejected)?;
+    writer.add_documents(docs, &es_norm).map_err(SampleError::Rejected)?;
     let mut keep_none = || i64::MAX;
     writer.commit(Vec::new(), &mut keep_none)?;
     drop(writer);

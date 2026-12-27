@@ -201,6 +201,9 @@ fn params(f: &FieldMapping) -> Vec<Param> {
         // meta
         LeafKind::Join(_) => vec![Param::updateable("eager_global_ordinals"), Param::updateable("relations"), Param::updateable("meta")],
         LeafKind::ParentId { .. } => vec![],
+        // PercolatorFieldMapper.Builder: meta alone, which its type parser
+        // never reads
+        LeafKind::Percolator(_) => vec![Param::updateable("meta")],
         LeafKind::Keyword { null_value, norms, index_options, normalizer, skip_original_value, .. } => vec![
             index,
             doc_values(false),

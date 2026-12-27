@@ -1981,6 +1981,9 @@ struct ShardResult {
     profile: Option<crate::profile::ShardQueryProfile>,
     /// QuerySearchResult.searchTimedOut
     timed_out: bool,
+    /// the percolate queries of the shard's query, which the fetch phase
+    /// names the matched documents of (PercolatorMatchedSlotSubFetchPhase)
+    percolate: Vec<Arc<dyn core_codec_lucene::search::ReaderRewrite>>,
 }
 
 /// A shard's request cache entry: its counters, the mapping and reader
@@ -3119,6 +3122,9 @@ impl Node {
                     named_scores.push((name.clone(), scores_by_leaf(&mut reader, q, ES_DEFAULT_SIMILARITY).map_err(search_failure(q))?));
                 }
             }
+            if translated.profile {
+                crate::percolator::refuse(query, "profiling")?;
+            }
             let profile = match translated.profile {
                 true => Some(profile_query_phase(&mut reader, query, translated, is_search, size, &rescored, knn_count > 0, collect_nanos)?),
                 false => None,
@@ -3156,6 +3162,7 @@ impl Node {
                 explain,
                 profile,
                 timed_out: shard_timed_out,
+                percolate: crate::percolator::locate(query),
             })
         };
         // a shard whose query phase fails (a value its sort or aggregation
@@ -3496,6 +3503,7 @@ impl Node {
                     .map_err(|e| shard_exception_of(e, &targets[t])),
             };
             let matched = matched_queries(&results[i], doc, named_queries_score);
+            let percolate = results[i].percolate.clone();
             let highlight = match (&tr(t).highlight, highlight_plans.entry(t)) {
                 (None, _) => Ok(None),
                 (Some(_), Entry::Occupied(e)) => Ok(Some(&*e.into_mut())),
@@ -3511,6 +3519,7 @@ impl Node {
                 let extra = HitExtras {
                     sort_values: w.sort.as_deref(),
                     matched: matched.as_deref(),
+                    percolate: &percolate,
                     explanation: explained.as_ref(),
                     serialized,
                 };
@@ -4505,6 +4514,7 @@ impl TopHitsShard<'_> {
                 field_data: self.field_data,
             };
             let mut hits = Vec::with_capacity(docs.len());
+            let percolate = crate::percolator::locate(self.query);
             for (doc, score, values) in docs {
                 let explanation = match th.explain {
                     true => {
@@ -4518,6 +4528,7 @@ impl TopHitsShard<'_> {
                 let extra = HitExtras {
                     sort_values: plan.sort.is_some().then_some(top_hits::SORT_MARK),
                     matched: matched.as_deref(),
+                    percolate: &percolate,
                     explanation: explanation.as_ref(),
                     serialized: false,
                 };
@@ -4654,6 +4665,8 @@ fn root_document(
 struct HitExtras<'a> {
     sort_values: Option<&'a str>,
     matched: Option<&'a str>,
+    /// the percolate queries of the search the hit is of
+    percolate: &'a [Arc<dyn core_codec_lucene::search::ReaderRewrite>],
     /// the hit's explanation (ExplainPhase): its shard, node and JSON
     explanation: Option<&'a (String, String, String)>,
     /// the hit reaches the response serialized (a fetch phase of its own)
@@ -5195,6 +5208,11 @@ fn fetch_hit(
     (inner, inner_state): (&InnerHitsCx, &mut InnerHitsState),
 ) -> Result<String, EsException> {
     let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
+    // PercolatorHighlightSubFetchPhase (the percolated documents' fields)
+    // is not ported
+    if highlight.is_some() && !extra.percolate.is_empty() {
+        return Err(EsException::not_supported("highlighting the documents of a [percolate] query is not supported yet"));
+    }
     if plan.source_refused {
         return Err(EsException::illegal_argument(format!(
             "unable to fetch fields from _source field: _source is disabled in the mappings for index [{index}]"
@@ -5281,7 +5299,11 @@ fn fetch_hit(
         }
         None => Vec::new(),
     };
-    let early = script_fields(plan, &leaf.seg, local, early)?;
+    let mut early = script_fields(plan, &leaf.seg, local, early)?;
+    // PercolatorMatchedSlotSubFetchPhase
+    if !extra.percolate.is_empty() {
+        early.extend(crate::percolator::hit_fields(extra.percolate, &leaf.seg, local as i32)?);
+    }
     let fetched = match fields {
         Some(fetcher) => {
             // the fields read the source as a map (an ordered parse)
@@ -5615,7 +5637,8 @@ fn render_join_inner_hits(
             out.push(',');
         }
         let matched = matched_queries_in(cx.named, &reader.leaves, doc, cx.named_scores);
-        let extra = HitExtras { sort_values: None, matched: matched.as_deref(), explanation: None, serialized: cx.serialized };
+        let extra =
+            HitExtras { sort_values: None, matched: matched.as_deref(), percolate: &[], explanation: None, serialized: cx.serialized };
         let highlight = plan.highlight.as_ref().map(|(p, q)| (p, q, &mut cache));
         match fetch_hit(reader, &mut stored, shard, doc, Some(score), extra, index, &plan.fetch, highlight, (&inner, state)) {
             Ok(hit) => out.push_str(&hit),

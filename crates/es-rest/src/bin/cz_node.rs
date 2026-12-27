@@ -41,6 +41,7 @@ fn main() {
     es_rest::action::install_breakers();
     es_rest::analysis_scripts::install();
     es_rest::index_time_scripts::install();
+    es_rest::percolator::install();
     es_index::indexing_pressure::install(settings.indexing_pressure);
     eprintln!("  node.name [{}], cluster.name [{}]", settings.node_name, settings.cluster_name);
     let node = if args[1] == "--data" {

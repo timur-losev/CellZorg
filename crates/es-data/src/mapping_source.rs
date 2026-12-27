@@ -276,6 +276,12 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             out.extend(crate::mapping::join::render(j));
             return;
         }
+        // PercolatorFieldMapper: the type alone
+        LeafKind::Percolator(_) => {
+            out.clear();
+            out.extend(crate::mapping::percolator::render());
+            return;
+        }
         // ParentIdFieldMapper: never rendered (an internal field of the
         // join field)
         LeafKind::ParentId { .. } => {}

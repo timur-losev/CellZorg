@@ -4491,6 +4491,58 @@ fn index_date(ctx: &mut Ctx, f: &FieldMapping, ts: i64) -> Result<(), DocError> 
 }
 
 // ---------------------------------------------------------------------------
+// PercolatorFieldMapper.parse
+
+/// What turns a percolator field's query into the fields it indexes (the
+/// query parser lives above this crate, which the node installs once).
+pub trait PercolatorQueries: Send + Sync {
+    /// The query (the field's value as sent) parsed, rewritten, checked
+    /// against the mapping and indexed: the Lucene fields of the internal
+    /// fields of `percolator`. A failure is the mapper's exception and the
+    /// location the parser stood at when it was thrown.
+    fn parse(
+        &self,
+        mapping: &Mapping,
+        percolator: &crate::mapping::percolator::Percolator,
+        query: &Node,
+    ) -> Result<Vec<DocField>, (DocError, String)>;
+}
+
+static PERCOLATOR_QUERIES: std::sync::OnceLock<Box<dyn PercolatorQueries>> = std::sync::OnceLock::new();
+
+/// Install what indexes percolator queries (once; later calls are ignored).
+pub fn install_percolator_queries(queries: Box<dyn PercolatorQueries>) {
+    let _ = PERCOLATOR_QUERIES.set(queries);
+}
+
+/// PercolatorFieldMapper.parse: one query per document (a second, as in an
+/// array of objects, fails), its fields indexed by the installed query
+/// parser; processQuery adds the field's name to _field_names when it
+/// indexes the minimum_should_match field (an analyzed query), not when
+/// the extraction failed.
+fn parse_percolator(
+    ctx: &mut Ctx,
+    f: &FieldMapping,
+    p: &crate::mapping::percolator::Percolator,
+    node: &Node,
+) -> Result<(), (DocError, String)> {
+    let at = node.location();
+    if ctx.fields.iter().any(|d| d.name == p.query_builder_field()) {
+        return Err((DocError::iae("a document can only contain one percolator query"), at));
+    }
+    let Some(queries) = PERCOLATOR_QUERIES.get() else {
+        return Err((DocError::new("feature_not_supported", format!("indexing the percolator field [{}] is not supported yet", f.full_path)), at));
+    };
+    let fields = queries.parse(ctx.mapping, p, node)?;
+    let analyzed = fields.iter().any(|d| d.name == p.minimum_should_match_field());
+    ctx.fields.extend(fields);
+    if analyzed {
+        ctx.add_to_field_names(&f.full_path);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // DocumentParser.executeIndexTimeScripts
 
 /// What runs the field scripts of a mapping (FieldMapper.executeScript) on
@@ -4662,6 +4714,8 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
         }
         // ParentJoinFieldMapper.parse: likewise
         LeafKind::Join(j) => return parse_join(ctx, f, j, node).map_err(|(cause, at)| failed_to_parse(&at, cause)),
+        // PercolatorFieldMapper.parse: likewise
+        LeafKind::Percolator(p) => return parse_percolator(ctx, f, p, node).map_err(|(cause, at)| failed_to_parse(&at, cause)),
         LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, at)| {
             match at {
                 Some(n) => node = n,
@@ -5763,6 +5817,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
         LeafKind::SparseVector(_) => unreachable!("sparse_vector values are parsed by parse_sparse_vector"),
         LeafKind::RankFeatures { .. } => unreachable!("rank_features values are parsed by parse_rank_features"),
         LeafKind::Join(_) => unreachable!("join values are parsed by parse_join"),
+        LeafKind::Percolator(_) => unreachable!("percolator values are parsed by parse_percolator"),
         // ParentIdFieldMapper: no value of its own (the join field indexes
         // into it)
         LeafKind::ParentId { .. } => {

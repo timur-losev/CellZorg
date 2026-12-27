@@ -361,6 +361,10 @@ pub(crate) fn mapped_fields(mapping: &Mapping) -> Vec<(&FieldMapping, &str)> {
                     if let LeafKind::Join(j) = &f.kind {
                         out.extend(j.parent_ids.iter().map(|sub| (sub, sub.full_path.as_str())));
                     }
+                    // a percolator field's internal fields
+                    if let LeafKind::Percolator(p) = &f.kind {
+                        out.extend(p.fields.iter().map(|sub| (sub, sub.full_path.as_str())));
+                    }
                 }
                 Mapper::Object(child) => walk(child, out),
                 Mapper::Alias(_) => {}
@@ -1029,7 +1033,8 @@ fn value_fetcher(
                 }
             }
         }
-        LeafKind::Completion(_) => {
+        // PercolatorFieldType.valueFetcher: SourceValueFetcher.identity
+        LeafKind::Completion(_) | LeafKind::Percolator(_) => {
             no_format(true)?;
             ValueFetcher::RawArray { paths }
         }

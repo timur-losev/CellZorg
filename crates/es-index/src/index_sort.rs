@@ -521,6 +521,7 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
             }
             // without doc values: refused above
             LeafKind::Completion(_) => unreachable!("a completion field has no doc values"),
+            LeafKind::Percolator(_) => unreachable!("a percolator field has no doc values"),
         };
         sort.push(sort_field);
     }

@@ -1,0 +1,849 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources (modules/percolator/src/main/java/org/elasticsearch/percolator/...):
+//   PercolatorFieldMapper.java (parse, parseQueryBuilder, createQueryBuilderField,
+//     processQuery's UNKNOWN result, PercolatorFieldType.termQuery)
+//   PercolateQueryBuilder.java (PARSER, the constructors, doRewrite, doToQuery,
+//     createStore, readQueryBuilder, newPercolateSearchContext)
+//   PercolateQuery.java (createWeight: the candidates' scores)
+//   PercolatorMatchedSlotSubFetchPhase.java (the slot and matched queries fields)
+// and server/src/main/java/org/elasticsearch/index/query/AbstractQueryBuilder.java
+// (parseTopLevelQuery's query name consumer, parseInnerQueryBuilder),
+// server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java
+// (CustomBinaryDocValuesField's encoding), lucene/core 10.5.2
+// search/NamedMatches.java (findNamedMatches), search/MatchesUtils.java
+// (fromSubMatches), search/BooleanWeight.java and DisjunctionMaxQuery.java
+// (matches).
+//
+// The percolator: a field that indexes a query (the query builder
+// serialized as the transport layer writes it, beside what QueryAnalyzer
+// extracts of it), the percolate query that runs the stored queries of an
+// index against documents given in the request (or fetched), and the
+// fetch sub phase that names the documents (slots) each hit matched and
+// the named queries of it that matched them. QueryAnalyzer is not ported
+// yet: every query is indexed as its UNKNOWN result (extraction_result
+// `failed`), so every stored query is a candidate verified against the
+// documents (DIVERGENCES D-0121).
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use core_codec_lucene::indexing_chain::{DocField, DocValue, IndexOptions, InvertValue};
+use core_codec_lucene::reader::{BoxErr, IndexReader};
+use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
+use es_codec::stream::{StreamIn, StreamOut};
+use es_data::document::DocError;
+use es_data::json::{JVal, Node as JNode};
+use es_data::mapping::percolator::{Percolator, EXTRACTION_FAILED};
+use es_data::mapping::Mapping;
+use es_index::errors::EsException;
+use es_index::sample_index::{SampleError, SampleIndex};
+use serde_json::Value;
+
+use crate::dsl::{check_value_type, err, Cx, DslError, FieldKind, FieldMap, FieldTypes, ValueType};
+use crate::fetch_fields::{DocumentField, Fetched};
+use crate::query_wire;
+
+const NAME: &str = "percolate";
+
+/// TransportVersion.current() of 9.6.0, which createQueryBuilderField
+/// writes before the query builder (an index created on or after 8.8.0)
+const TRANSPORT_VERSION: i32 = 9_610_006;
+
+/// PercolatorMatchedSlotSubFetchPhase.FIELD_NAME_PREFIX
+const SLOT_FIELD_PREFIX: &str = "_percolator_document_slot";
+
+/// Install what indexes percolator queries (once, at node start).
+pub fn install() {
+    es_data::document::install_percolator_queries(Box::new(Queries));
+}
+
+// ---------------------------------------------------------------------------
+// PercolatorFieldMapper.parse
+
+struct Queries;
+
+fn doc_err(kind: &str, reason: impl Into<String>) -> DocError {
+    DocError { error_type: kind.to_string(), reason: reason.into(), caused_by: None, java: false, parse_location: None }
+}
+
+fn doc_error(e: &EsException) -> DocError {
+    DocError {
+        caused_by: e.caused_by.as_deref().map(|c| Box::new(doc_error(c))),
+        java: !e.is_elasticsearch,
+        ..doc_err(&e.error_type, e.reason.clone())
+    }
+}
+
+impl es_data::document::PercolatorQueries for Queries {
+    fn parse(&self, mapping: &Mapping, p: &Percolator, query: &JNode) -> Result<Vec<DocField>, (DocError, String)> {
+        let value = parse_query_builder(query)?;
+        // the query as the percolate context builds it (no unmapped
+        // fields): its parse and toQuery failures, the latter thrown once
+        // the parser stands at the query's end
+        let map = percolate_context(mapping);
+        // (QueryBuilder.toQuery: no SearchExecutionContext.toQuery
+        // wrapping)
+        crate::dsl::parse_query_names_dropped(&value, &FieldTypes::Mapping(&map))
+            .map_err(|e| (doc_error(&crate::action::dsl_exception(e.without_to_query_wrapping())), query.end_location()))?;
+        // Rewriteable.rewriteAndFetch without a shard, then
+        // createQueryBuilderField
+        let builder = query_wire::from_json(&value).map_err(|u| {
+            let e = EsException::not_supported(format!("a percolator query holding a [{}] query is not supported yet", u.0));
+            (doc_error(&e), query.end_location())
+        })?;
+        let builder = query_wire::rewrite(builder);
+        let mut out = StreamOut::new();
+        out.write_vint(TRANSPORT_VERSION);
+        builder.write(&mut out);
+        let bytes = out.into_bytes();
+        // BinaryFieldMapper.indexValue: CustomBinaryDocValuesField, the
+        // count of values, then each one's length and bytes
+        let mut dv = StreamOut::new();
+        dv.write_vint(1);
+        dv.write_vint(bytes.len() as i32);
+        dv.write_bytes(&bytes);
+        let mut qb = DocField::new(p.query_builder_field());
+        qb.doc_value = Some(DocValue::Binary(dv.into_bytes()));
+        // processQuery: QueryAnalyzer's UNKNOWN result
+        let mut failed = DocField::new(p.extraction_result_field());
+        failed.invert = Some((IndexOptions::Docs, true, InvertValue::Term(EXTRACTION_FAILED.as_bytes().to_vec())));
+        Ok(vec![qb, failed])
+    }
+}
+
+/// PercolatorFieldMapper.parseQueryBuilder: parseTopLevelQuery over the
+/// field's value, refusing has_child, has_parent and knn as each is
+/// parsed. The value as JSON.
+fn parse_query_builder(query: &JNode) -> Result<Value, (DocError, String)> {
+    match &query.val {
+        JVal::Obj(entries) if entries.is_empty() => {
+            // parseInnerQueryBuilder: '{}' at its END_OBJECT
+            let at = query.end_location();
+            return Err((doc_err("illegal_argument_exception", format!("query malformed, empty clause found at [{at}]")), at));
+        }
+        JVal::Obj(_) => {}
+        other => {
+            // the token after the value: where nextToken left the parser
+            let width = match other {
+                JVal::Null => 4,
+                JVal::Bool(b) => if *b { 4 } else { 5 },
+                JVal::Num { raw, .. } => raw.len(),
+                JVal::Str(s) => serde_json::to_string(s).map(|s| s.len()).unwrap_or(0),
+                JVal::Arr(_) | JVal::Obj(_) => 0,
+            };
+            let (line, col) = (query.line, query.column + width);
+            let e = DocError {
+                parse_location: Some((line, col)),
+                ..doc_err("parsing_exception", "[_na] query malformed, must start with start_object")
+            };
+            return Err((e, format!("{line}:{col}")));
+        }
+    }
+    refuse_queries(query)?;
+    Ok(node_value(query))
+}
+
+/// The queries parseQueryBuilder's consumer refuses, met in the order
+/// they finish parsing (inner queries first); one inside a bool clause is
+/// rethrown by bool's ObjectParser as the failure of that field.
+fn refuse_queries(q: &JNode) -> Result<(), (DocError, String)> {
+    let JVal::Obj(entries) = &q.val else { return Ok(()) };
+    let Some((name, body)) = entries.first() else { return Ok(()) };
+    if let JVal::Obj(fields) = &body.val {
+        for (key, v) in fields {
+            let inner: Vec<&JNode> = match (name.as_str(), key.as_str()) {
+                ("bool", "must" | "should" | "filter" | "must_not") | ("dis_max", "queries") => elements(v),
+                ("constant_score", "filter")
+                | ("boosting", "positive" | "negative")
+                | ("function_score" | "nested" | "has_child" | "has_parent" | "script_score" | "field_masking_span", "query") => vec![v],
+                ("function_score", "functions") => elements(v)
+                    .into_iter()
+                    .filter_map(|f| match &f.val {
+                        JVal::Obj(o) => o.iter().find(|(k, _)| k == "filter").map(|(_, n)| n),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            for i in inner {
+                refuse_queries(i).map_err(|(e, at)| match name.as_str() {
+                    "bool" => (
+                        DocError {
+                            caused_by: Some(Box::new(e)),
+                            ..doc_err("x_content_parse_exception", format!("[{at}] [bool] failed to parse field [{key}]"))
+                        },
+                        at,
+                    ),
+                    _ => (e, at),
+                })?;
+            }
+        }
+    }
+    match name.as_str() {
+        "has_child" | "has_parent" | "knn" => Err((
+            doc_err("illegal_argument_exception", format!("the [{name}] query is unsupported inside a percolator query")),
+            body.end_location(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn elements(v: &JNode) -> Vec<&JNode> {
+    match &v.val {
+        JVal::Arr(items) => items.iter().collect(),
+        _ => vec![v],
+    }
+}
+
+/// A parsed value as JSON (its numbers as serde reads their text)
+fn node_value(n: &JNode) -> Value {
+    match &n.val {
+        JVal::Null => Value::Null,
+        JVal::Bool(b) => Value::Bool(*b),
+        JVal::Num { raw, .. } => serde_json::from_str(raw).unwrap_or(Value::Null),
+        JVal::Str(s) => Value::String(s.clone()),
+        JVal::Arr(items) => Value::Array(items.iter().map(node_value).collect()),
+        JVal::Obj(entries) => Value::Object(entries.iter().map(|(k, v)| (k.clone(), node_value(v))).collect()),
+    }
+}
+
+thread_local! {
+    /// the percolate field types of the mappings this thread indexed
+    /// queries for, by the mapping source's hash
+    static CONTEXTS: std::cell::RefCell<HashMap<u64, Arc<FieldMap>>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// PercolateQueryBuilder.newPercolateSearchContext over the mapping:
+/// unmapped fields refused (index.percolator.map_unmapped_fields_as_text
+/// is not supported, so never mapped as text)
+fn percolate_context(mapping: &Mapping) -> Arc<FieldMap> {
+    let source = es_data::mapping_source::mapping_source_bytes(mapping);
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut h);
+        h.finish()
+    };
+    if let Some(m) = CONTEXTS.with(|c| c.borrow().get(&key).cloned()) {
+        return m;
+    }
+    let value: Value = serde_json::from_slice(&source).unwrap_or_default();
+    let mut map: FieldMap = crate::dsl::kinds_from_mapping_with(&value, &mapping.analysis);
+    crate::dsl::index_flags_from(&mut map, mapping);
+    map.limits.allow_unmapped_fields = false;
+    let map = Arc::new(map);
+    CONTEXTS.with(|c| {
+        let mut cache = c.borrow_mut();
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(key, map.clone());
+    });
+    map
+}
+
+// ---------------------------------------------------------------------------
+// PercolateQueryBuilder
+
+/// Where the documents to percolate come from
+enum Documents {
+    /// `document` or `documents`, each copied as JSON (parseDocument)
+    Given(Vec<Vec<u8>>),
+    /// `index` and `id`: the indexed document, fetched by the rewrite
+    Indexed { index: String, id: String, routing: Option<String> },
+}
+
+/// PercolateQueryBuilder.fromXContent, doRewrite and doToQuery
+pub(crate) fn parse(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
+    let obj = body
+        .as_object()
+        .ok_or_else(|| err("parsing_exception", format!("[{NAME}] query malformed, no start_object after query name")))?;
+    let (mut field, mut document, mut documents, mut id, mut index, mut routing) = (None, None, None, None, None, None);
+    let (mut version, mut set_name, mut query_name, mut boost) = (None, None, None, 1.0f32);
+    // the members of the exclusive (and required) set, as they came
+    let mut exclusive: Vec<&str> = Vec::new();
+    let string = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    for (k, v) in obj {
+        let ty = match k.as_str() {
+            "field" | "id" | "index" | "routing" | "preference" | "name" | "_name" => ValueType::String,
+            "document" => ValueType::Object,
+            "documents" => ValueType::ObjectArray,
+            // declareLong and declareFloat take a number or a string
+            "version" | "boost" => ValueType::Float,
+            _ => return Err(err("x_content_parse_exception", format!("[{NAME}] unknown field [{k}]"))),
+        };
+        check_value_type(NAME, k, ty, v)?;
+        if matches!(k.as_str(), "document" | "documents" | "id") {
+            exclusive.push(k);
+        }
+        match k.as_str() {
+            "field" => field = Some(string(v)),
+            "id" => id = Some(string(v)),
+            "index" => index = Some(string(v)),
+            "routing" => routing = Some(string(v)),
+            // TransportGetAction on one node: every preference reads the
+            // only copy there is
+            "preference" => {}
+            "name" => set_name = Some(string(v)),
+            "_name" => query_name = Some(string(v)),
+            "document" => document = Some(serde_json::to_vec(v).expect("JSON")),
+            "documents" => {
+                documents = Some(match v {
+                    Value::Array(items) => items.iter().map(|d| serde_json::to_vec(d).expect("JSON")).collect(),
+                    one => vec![serde_json::to_vec(one).expect("JSON")],
+                })
+            }
+            "version" => {
+                version = Some(match v {
+                    Value::Number(n) => n.as_i64().ok_or_else(|| err("x_content_parse_exception", format!("[{NAME}] failed to parse field [version]")))?,
+                    other => string(other)
+                        .parse::<i64>()
+                        .map_err(|_| err("x_content_parse_exception", format!("[{NAME}] failed to parse field [version]")))?,
+                })
+            }
+            _ => boost = crate::dsl::boost_value(NAME, v)?,
+        }
+    }
+    // ObjectParser.parse: the exclusive, then the required field sets;
+    // ConstructingObjectParser: the missing constructor arguments, then
+    // the constructor
+    if exclusive.len() > 1 {
+        return Err(err(
+            "illegal_argument_exception",
+            format!("The following fields are not allowed together: [{}] ", exclusive.join(", ")),
+        ));
+    }
+    if exclusive.is_empty() {
+        return Err(err("illegal_argument_exception", "Required one of fields [document, documents, id], but none were specified."));
+    }
+    let Some(field) = field else {
+        return Err(err("illegal_argument_exception", "Required [field]"));
+    };
+    let built = |reason: &str| DslError {
+        caused_by: vec![("illegal_argument_exception", reason.to_string())],
+        ..err("x_content_parse_exception", format!("Failed to build [{NAME}] after last required field arrived"))
+    };
+    let source = match (id, document, documents) {
+        (Some(id), ..) => {
+            let Some(index) = index else { return Err(built("[index] is a required argument")) };
+            if version.is_some() {
+                return Err(crate::dsl::unsupported(format!(
+                    "the [version] of the indexed document of a [{NAME}] query is not supported yet"
+                )));
+            }
+            Documents::Indexed { index, id, routing }
+        }
+        (None, Some(d), _) => Documents::Given(vec![d]),
+        (None, None, Some(ds)) => Documents::Given(ds),
+        (None, None, None) => unreachable!("one of the required set"),
+    };
+    crate::dsl::check_boost(NAME, body, boost)?;
+    let FieldTypes::Mapping(map) = types;
+    // doRewrite: no documents makes it a get of no index and no id; the
+    // coordinator fetches an indexed document once
+    if matches!(&source, Documents::Given(d) if d.is_empty()) {
+        let mut e = EsException::new("action_request_validation_exception", "Validation Failed: 1: index is missing;2: id is missing;", 400);
+        e.is_elasticsearch = true;
+        return Err(DslError { exception: Some(Box::new(e)), ..err("exception", "") });
+    }
+    // the coordinator's mapping-free parse only checks the body (the
+    // indexed document is fetched once the indices are resolved)
+    if map.parse_only || map.coordinator {
+        return crate::dsl::named(cx, NAME, query_name, Query::MatchAll);
+    }
+    let sources = match source {
+        Documents::Given(d) => d,
+        Documents::Indexed { index, id, routing } => {
+            let key = (index.clone(), id.clone(), routing);
+            let whole = |e: EsException| DslError { exception: Some(Box::new(e)), ..err("exception", "") };
+            match types.client().document_source(&key).map_err(whole)? {
+                None => {
+                    return Err(whole(EsException::new(
+                        "resource_not_found_exception",
+                        format!("indexed document [{index}/{id}] couldn't be found"),
+                        404,
+                    )))
+                }
+                Some(s) if s.is_empty() => {
+                    return Err(whole(EsException::illegal_argument(format!("indexed document [{index}/{id}] source disabled"))))
+                }
+                Some(s) => vec![s],
+            }
+        }
+    };
+    let query = to_query(&field, set_name, sources, map)?;
+    // PercolateQuery's weight scores without the boost
+    crate::dsl::named(cx, NAME, query_name, query)
+}
+
+/// doToQuery
+fn to_query(field: &str, set_name: Option<String>, sources: Vec<Vec<u8>>, map: &FieldMap) -> Result<Query, DslError> {
+    if !map.limits.allow_expensive_queries {
+        return Err(crate::dsl::expensive::refused(format!(
+            "[{NAME}] queries cannot be executed when 'search.allow_expensive_queries' is set to false."
+        )));
+    }
+    let Some(mapped) = map.get(field) else {
+        return Err(err("query_shard_exception", format!("field [{field}] does not exist")));
+    };
+    if mapped.type_name != es_data::mapping::percolator::PERCOLATOR {
+        return Err(err(
+            "query_shard_exception",
+            format!("expected field [{field}] to be of type [percolator], but is of type [{}]", mapped.type_name),
+        ));
+    }
+    let node = map.client.node().filter(|_| !map.index_name.is_empty()).ok_or_else(|| {
+        crate::dsl::unsupported(format!("a [{NAME}] query on an index given by its directory is not supported yet"))
+    })?;
+    let whole = |e: EsException| DslError { exception: Some(Box::new(e)), ..err("exception", "") };
+    let (svc, _) = crate::documents::resolve_get_index(&node, &map.index_name, None).map_err(whole)?;
+    let mapping = svc.mapping();
+    let Some(es_data::mapping::LeafKind::Percolator(p)) = mapping.lookup(field).map(|f| &f.kind) else {
+        return Err(err("query_shard_exception", format!("field [{field}] does not exist")));
+    };
+    let qb_field = p.query_builder_field().to_string();
+    // SearchExecutionContext.parseDocument of each, under toQuery's
+    // QueryShardException
+    let index = es_index::sample_index::percolate_index(&mapping, &sources).map_err(|e| {
+        let thrown = match e {
+            SampleError::Document(d) => EsException::from(d),
+            SampleError::Rejected(reason) => EsException::illegal_argument(reason),
+            SampleError::Io(e) => EsException::internal(e.to_string()),
+        };
+        let mut failed = EsException::new("query_shard_exception", format!("failed to create query: {}", thrown.reason), 400);
+        failed.caused_by = Some(Box::new(thrown));
+        whole(failed)
+    })?;
+    let mut context = map.clone();
+    context.limits.allow_unmapped_fields = false;
+    let documents = Arc::new(PercolatorDocuments::new(index).map_err(|e| whole(EsException::internal(e.to_string())))?);
+    let name = set_name.unwrap_or_else(|| field.to_string());
+    Ok(Query::Custom(CustomQuery(Arc::new(PercolateQuery {
+        name,
+        qb_field,
+        documents,
+        context: Arc::new(context),
+        stored: Mutex::new(HashMap::new()),
+    }))))
+}
+
+/// The index of the documents percolated (MemoryIndex or the
+/// multi-document searcher), with its root documents by slot when it
+/// holds nested ones
+struct PercolatorDocuments {
+    index: Mutex<SampleIndex>,
+    max_doc: i32,
+    /// buildRootDocsSlots: the root documents' ids, when some documents
+    /// are nested ones (they are excluded from the stored queries' matches)
+    root_docs: Option<Vec<i32>>,
+}
+
+impl PercolatorDocuments {
+    fn new(mut index: SampleIndex) -> Result<PercolatorDocuments, BoxErr> {
+        let reader = index.reader_mut();
+        let max_doc: i32 = reader.leaves.iter().map(|l| l.seg.max_doc).sum();
+        let mut roots: Vec<i32> =
+            core_codec_lucene::search::search(reader, &crate::nested_helper::non_nested_filter(), max_doc.max(1) as usize)?
+                .into_iter()
+                .map(|h| h.doc)
+                .collect();
+        roots.sort_unstable();
+        let root_docs = (roots.len() as i32 != max_doc).then_some(roots);
+        Ok(PercolatorDocuments { index: Mutex::new(index), max_doc, root_docs })
+    }
+
+    /// filterNestedDocs: a stored query matches root documents only
+    fn filtered(&self, q: Query) -> Query {
+        match self.root_docs {
+            Some(_) => Query::Bool {
+                must: vec![q],
+                should: vec![],
+                must_not: vec![],
+                filter: vec![crate::nested_helper::non_nested_filter()],
+                minimum_should_match: 0,
+            },
+            None => q,
+        }
+    }
+
+    /// The documents a query matches, by doc id, with their scores
+    fn matches(&self, q: &Query) -> Result<Vec<(i32, f32)>, BoxErr> {
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let reader: &mut IndexReader = index.reader_mut();
+        let mut hits: Vec<(i32, f32)> =
+            core_codec_lucene::search::search(reader, q, self.max_doc.max(1) as usize)?.into_iter().map(|h| (h.doc, h.score)).collect();
+        hits.sort_by_key(|h| h.0);
+        Ok(hits)
+    }
+
+    /// Lucene.searchWithoutBulkScorer(searcher, query, 1): the top score
+    fn top_score(&self, q: &Query) -> Result<Option<f32>, BoxErr> {
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(core_codec_lucene::search::search(index.reader_mut(), q, 1)?.first().map(|h| h.score))
+    }
+}
+
+/// PercolateQuery: each document of the index holding a stored query (a
+/// candidate) matches when its query matches one of the percolated
+/// documents, scoring as the best of them does
+struct PercolateQuery {
+    /// the query's name (`name`, else the field's), for the slot field
+    name: String,
+    /// the percolator field's query_builder_field
+    qb_field: String,
+    documents: Arc<PercolatorDocuments>,
+    /// the percolate context the stored queries are built in
+    context: Arc<FieldMap>,
+    /// each segment's stored queries, read once
+    stored: Mutex<HashMap<String, Arc<Vec<Option<Vec<u8>>>>>>,
+}
+
+impl fmt::Debug for PercolateQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PercolateQuery").field("name", &self.name).field("field", &self.qb_field).finish()
+    }
+}
+
+impl PercolateQuery {
+    /// The stored queries of a segment (BinaryDocValues by doc)
+    fn stored_of(&self, seg: &core_codec_lucene::reader::SegmentHandle) -> Result<Arc<Vec<Option<Vec<u8>>>>, BoxErr> {
+        if let Some(s) = self.stored.lock().unwrap_or_else(|e| e.into_inner()).get(&seg.seg_name) {
+            return Ok(s.clone());
+        }
+        let values = Arc::new(seg.binary_dv_by_doc(&self.qb_field)?.unwrap_or_default());
+        self.stored.lock().unwrap_or_else(|e| e.into_inner()).insert(seg.seg_name.clone(), values.clone());
+        Ok(values)
+    }
+
+    /// createStore's query of a document: its stored builder read, then
+    /// built in the percolate context (None: no stored query)
+    fn stored_query(&self, stored: &[Option<Vec<u8>>], doc: usize) -> Result<Option<(Value, Query)>, BoxErr> {
+        let Some(Some(bytes)) = stored.get(doc) else { return Ok(None) };
+        let json = read_query_builder(bytes)?;
+        let query = crate::dsl::parse_query_names_dropped(&json, &FieldTypes::Mapping(&self.context)).map_err(|e| Box::new(e) as BoxErr)?;
+        Ok(Some((json, query)))
+    }
+
+    /// PercolatorMatchedSlotSubFetchPhase.process for one hit: the slots
+    /// of the documents its query matches and, for each, its named
+    /// queries that matched (none: the hit holds no stored query or
+    /// matches no document)
+    fn fetch_fields(&self, seg: &core_codec_lucene::reader::SegmentHandle, doc: i32, single: bool) -> Result<Vec<DocumentField>, BoxErr> {
+        let stored = self.stored_of(seg)?;
+        let Some((json, query)) = self.stored_query(&stored, doc as usize)? else { return Ok(Vec::new()) };
+        let matched = self.documents.matches(&self.documents.filtered(query))?;
+        if matched.is_empty() {
+            return Ok(Vec::new());
+        }
+        let field = if single { SLOT_FIELD_PREFIX.to_string() } else { format!("{SLOT_FIELD_PREFIX}_{}", self.name) };
+        let slots: Vec<i64> = matched
+            .iter()
+            .map(|&(d, _)| match &self.documents.root_docs {
+                // Arrays.binarySearch of a root document
+                Some(roots) => roots.binary_search(&d).map(|i| i as i64).unwrap_or_else(|i| -(i as i64) - 1),
+                None => d as i64,
+            })
+            .collect();
+        let mut out = vec![DocumentField { name: field.clone(), values: slots.iter().map(|&s| Fetched::Long(s)).collect(), ignored: Vec::new() }];
+        for (i, &(d, _)) in matched.iter().enumerate() {
+            let names = self.named_matches(&json, d)?;
+            if names.is_empty() {
+                continue;
+            }
+            out.push(DocumentField {
+                name: format!("{field}_{}_matched_queries", slots[i]),
+                values: names.into_iter().map(Fetched::Str).collect(),
+                ignored: Vec::new(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// NamedMatches.findNamedMatches(weight.matches(doc)): the names of
+    /// the query's named queries the document matches, breadth first
+    fn named_matches(&self, json: &Value, doc: i32) -> Result<Vec<String>, BoxErr> {
+        let Some(tree) = self.matches_of(json, doc)? else { return Ok(Vec::new()) };
+        let mut names = Vec::new();
+        let mut queue = std::collections::VecDeque::from([tree]);
+        while let Some(m) = queue.pop_front() {
+            match m {
+                Matches::Named(name, inner) => {
+                    names.push(name);
+                    queue.push_back(*inner);
+                }
+                Matches::Sub(subs) => queue.extend(subs),
+                Matches::Terms | Matches::NoTerms => {}
+            }
+        }
+        Ok(names)
+    }
+
+    /// Weight.matches of a query (as JSON) for a document of the
+    /// percolated index: None when it does not match the document
+    fn matches_of(&self, q: &Value, doc: i32) -> Result<Option<Matches>, BoxErr> {
+        let Some((name, body)) = q.as_object().and_then(|o| o.iter().next()) else { return Ok(None) };
+        let built = crate::dsl::parse_query_names_dropped(q, &FieldTypes::Mapping(&self.context)).map_err(|e| Box::new(e) as BoxErr)?;
+        if !self.documents.matches(&self.documents.filtered(built))?.iter().any(|&(d, _)| d == doc) {
+            return Ok(None);
+        }
+        let clauses = |keys: &[&str]| -> Vec<&Value> {
+            keys.iter()
+                .filter_map(|k| body.get(*k))
+                .flat_map(|v| match v {
+                    Value::Array(items) => items.iter().collect::<Vec<_>>(),
+                    one => vec![one],
+                })
+                .collect()
+        };
+        let inner = match name.as_str() {
+            // BooleanQuery's clauses as BoolQueryBuilder adds them (must,
+            // must_not, should, filter): those that match (a prohibited one
+            // has none)
+            "bool" | "dis_max" => {
+                let subs = match name.as_str() {
+                    "bool" => clauses(&["must", "should", "filter"]),
+                    _ => clauses(&["queries"]),
+                };
+                let mut found = Vec::new();
+                for s in subs {
+                    if let Some(m) = self.matches_of(s, doc)? {
+                        found.push(m);
+                    }
+                }
+                from_sub_matches(found)
+            }
+            "constant_score" => match clauses(&["filter"]).first() {
+                Some(f) => self.matches_of(f, doc)?.unwrap_or(Matches::NoTerms),
+                None => Matches::NoTerms,
+            },
+            "boosting" | "function_score" => {
+                let key = if name == "boosting" { "positive" } else { "query" };
+                match clauses(&[key]).first() {
+                    Some(f) => self.matches_of(f, doc)?.unwrap_or(Matches::NoTerms),
+                    None => Matches::NoTerms,
+                }
+            }
+            // ConstantScoreWeight's default: a match without terms
+            "match_all" | "range" | "exists" => Matches::NoTerms,
+            _ => match leaf_field(body).map(|f| FieldTypes::Mapping(&self.context).kind(f)) {
+                Some(FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Ip) => Matches::NoTerms,
+                _ => Matches::Terms,
+            },
+        };
+        Ok(Some(match query_name(body) {
+            Some(n) => Matches::Named(n.to_string(), Box::new(inner)),
+            None => inner,
+        }))
+    }
+}
+
+/// A query's `_name` as toXContent writes it: in its body, or in the
+/// object of the field a field-keyed query (match, range, wildcard, ...)
+/// is written under
+fn query_name(body: &Value) -> Option<&str> {
+    if let Some(n) = body.get("_name").and_then(Value::as_str) {
+        return Some(n);
+    }
+    let obj = body.as_object()?;
+    match obj.len() {
+        1 => obj.values().next()?.get("_name").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+/// The field a leaf query's body is keyed by
+fn leaf_field(body: &Value) -> Option<&str> {
+    body.as_object()?.keys().map(String::as_str).find(|k| !matches!(*k, "boost" | "_name"))
+}
+
+/// A Matches tree as far as findNamedMatches reads it
+enum Matches {
+    /// NamedMatches over the query's own
+    Named(String, Box<Matches>),
+    /// MatchesUtils.fromSubMatches of two or more
+    Sub(Vec<Matches>),
+    Terms,
+    /// MatchesUtils.MATCH_WITH_NO_TERMS
+    NoTerms,
+}
+
+/// MatchesUtils.fromSubMatches (of a non-empty list)
+fn from_sub_matches(subs: Vec<Matches>) -> Matches {
+    let with_terms = subs.iter().filter(|m| !matches!(m, Matches::NoTerms)).count();
+    match with_terms {
+        0 => Matches::NoTerms,
+        1 => subs.into_iter().find(|m| !matches!(m, Matches::NoTerms)).expect("one"),
+        _ => Matches::Sub(subs),
+    }
+}
+
+/// readQueryBuilder: the binary doc value's count and length, the
+/// transport version, then the named writeable (a version this node
+/// cannot read is refused: the fallback re-parses the source)
+fn read_query_builder(bytes: &[u8]) -> Result<Value, BoxErr> {
+    let mut input = StreamIn::new(bytes);
+    let corrupt = |e: es_codec::stream::StreamError| -> BoxErr { format!("a stored percolator query that does not read: {}", e.0).into() };
+    let _count = input.read_vint().map_err(corrupt)?;
+    let _length = input.read_vint().map_err(corrupt)?;
+    let version = input.read_vint().map_err(corrupt)?;
+    if version != TRANSPORT_VERSION {
+        return Err(Box::new(EsException::not_supported(format!(
+            "reading a percolator query stored with the transport version [{version}] is not supported yet"
+        ))));
+    }
+    match query_wire::Builder::read(&mut input) {
+        Ok(b) => Ok(b.to_json()),
+        Err(query_wire::ReadError::Stream(e)) => Err(corrupt(e)),
+        Err(query_wire::ReadError::Unsupported(name)) => {
+            Err(Box::new(EsException::not_supported(format!("reading a percolator query holding a [{name}] query is not supported yet"))))
+        }
+    }
+}
+
+impl ReaderRewrite for PercolateQuery {
+    /// createWeight's scorer over each segment: a candidate matches when
+    /// its query matches a percolated document, scoring its top score
+    fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        let mut by_segment = std::collections::BTreeMap::new();
+        for leaf in &reader.leaves {
+            let stored = self.stored_of(&leaf.seg)?;
+            let mut docs = Vec::new();
+            for doc in 0..leaf.seg.max_doc {
+                if leaf.live.as_ref().is_some_and(|l| !l[doc as usize]) {
+                    continue;
+                }
+                let Some((_, query)) = self.stored_query(&stored, doc as usize)? else { continue };
+                if let Some(score) = self.documents.top_score(&self.documents.filtered(query))? {
+                    docs.push((doc, score));
+                }
+            }
+            by_segment.insert(leaf.seg.seg_name.clone(), docs);
+        }
+        Ok(Query::DocScores(Arc::new(by_segment)))
+    }
+
+    /// PercolateQuery.equals: identity
+    fn equals(&self, other: &dyn ReaderRewrite) -> bool {
+        other.as_any().downcast_ref::<PercolateQuery>().is_some_and(|o| std::ptr::eq(o, self))
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PercolatorMatchedSlotSubFetchPhase
+
+/// The percolate queries of a query, as locatePercolatorQuery finds them
+/// (under bool, dis_max, constant_score, boost and function_score)
+pub(crate) fn locate(q: &Query) -> Vec<Arc<dyn ReaderRewrite>> {
+    let mut out = Vec::new();
+    locate_in(q, &mut out);
+    out
+}
+
+fn locate_in(q: &Query, out: &mut Vec<Arc<dyn ReaderRewrite>>) {
+    match q {
+        Query::Custom(CustomQuery(c)) if c.as_any().is::<PercolateQuery>() => out.push(c.clone()),
+        Query::Bool { must, should, must_not, filter, .. } => {
+            for c in must.iter().chain(should).chain(must_not).chain(filter) {
+                locate_in(c, out);
+            }
+        }
+        Query::DisMax { disjuncts, .. } => disjuncts.iter().for_each(|c| locate_in(c, out)),
+        Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => {
+            locate_in(inner, out)
+        }
+        _ => {}
+    }
+}
+
+/// What is not ported of a percolate query's search: its explanation
+/// (PercolateQuery's weight explain) and its profile
+pub(crate) fn refuse(q: &Query, what: &str) -> Result<(), EsException> {
+    match locate(q).is_empty() {
+        true => Ok(()),
+        false => Err(EsException::not_supported(format!("{what} a [{NAME}] query is not supported yet"))),
+    }
+}
+
+/// The slot fields of a hit for the percolate queries of its search
+pub(crate) fn hit_fields(
+    queries: &[Arc<dyn ReaderRewrite>],
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    doc: i32,
+) -> Result<Vec<DocumentField>, EsException> {
+    let mut out = Vec::new();
+    for q in queries {
+        let pq = q.as_any().downcast_ref::<PercolateQuery>().expect("located");
+        let fields = pq.fetch_fields(seg, doc, queries.len() == 1).map_err(|e| {
+            crate::search::runtime_failure(e.as_ref(), &Query::MatchAll).unwrap_or_else(|| EsException::internal(e.to_string()))
+        })?;
+        out.extend(fields);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(s: &str) -> JNode {
+        es_data::json::parse(s.as_bytes()).unwrap()
+    }
+
+    fn query_of(doc: &str) -> JNode {
+        match node(doc).val {
+            JVal::Obj(mut e) => e.remove(0).1,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn refuses_join_and_knn_queries() {
+        let (e, at) = parse_query_builder(&query_of(r#"{"q":{"has_child":{"type":"x","query":{"match_all":{}}}}}"#)).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.reason.as_str(), at.as_str()), ("illegal_argument_exception", "the [has_child] query is unsupported inside a percolator query", "1:55"));
+        let (e, at) = parse_query_builder(&query_of(r#"{"q":{"bool":{"must":{"has_child":{"type":"x","query":{"match_all":{}}}}}}}"#)).unwrap_err();
+        assert_eq!((e.reason.as_str(), at.as_str()), ("[1:71] [bool] failed to parse field [must]", "1:71"));
+        assert_eq!(e.caused_by.unwrap().reason, "the [has_child] query is unsupported inside a percolator query");
+        let (e, at) = parse_query_builder(&query_of(r#"{"q":{"dis_max":{"queries":[{"has_child":{"type":"x","query":{"match_all":{}}}}]}}}"#)).unwrap_err();
+        assert_eq!((e.error_type.as_str(), at.as_str()), ("illegal_argument_exception", "1:78"));
+        assert!(parse_query_builder(&query_of(r#"{"q":{"term":{"knn":"x"}}}"#)).is_ok());
+    }
+
+    #[test]
+    fn malformed_queries() {
+        let (e, at) = parse_query_builder(&query_of(r#"{"q":"str"}"#)).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.parse_location, at.as_str()), ("parsing_exception", Some((1, 11)), "1:11"));
+        let (e, at) = parse_query_builder(&query_of(r#"{"q":{}}"#)).unwrap_err();
+        assert_eq!((e.reason.as_str(), at.as_str()), ("query malformed, empty clause found at [1:7]", "1:7"));
+    }
+
+    #[test]
+    fn breadth_first_names() {
+        let tree = from_sub_matches(vec![
+            Matches::Named("x".into(), Box::new(Matches::Named("y".into(), Box::new(Matches::Terms)))),
+            Matches::NoTerms,
+            Matches::Named("z".into(), Box::new(Matches::NoTerms)),
+        ]);
+        let mut names = Vec::new();
+        let mut queue = std::collections::VecDeque::from([tree]);
+        while let Some(m) = queue.pop_front() {
+            match m {
+                Matches::Named(n, inner) => {
+                    names.push(n);
+                    queue.push_back(*inner);
+                }
+                Matches::Sub(s) => queue.extend(s),
+                _ => {}
+            }
+        }
+        assert_eq!(names, ["x", "z", "y"]);
+        assert!(matches!(from_sub_matches(vec![Matches::NoTerms, Matches::Terms]), Matches::Terms));
+    }
+}

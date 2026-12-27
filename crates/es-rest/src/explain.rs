@@ -238,6 +238,7 @@ pub(crate) fn explain_doc(
     doc: i32,
     cx: &ExplainContext,
 ) -> Result<Explanation, EsException> {
+    crate::percolator::refuse(query, "explaining")?;
     let leaf = reader.leaves.partition_point(|l| l.doc_base <= doc) - 1;
     let local = doc - reader.leaves[leaf].doc_base;
     let mut out = explain_docs(reader, query, cx, &[(leaf, local)]).map_err(|e| explain_failure(e, query))?;

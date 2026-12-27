@@ -114,6 +114,7 @@ pub mod dynamic_template;
 pub mod runtime;
 pub mod rank_feature;
 pub mod join;
+pub mod percolator;
 pub mod scaled_float;
 pub mod sparse_vector;
 pub mod token_count;
@@ -320,6 +321,8 @@ pub enum LeafKind {
     /// ParentJoinFieldMapper (parent-join): the relation name indexed as a
     /// term with a sorted doc value; its parent id fields ride along
     Join(Box<join::Join>),
+    /// PercolatorFieldMapper: a stored query and its internal fields
+    Percolator(Box<percolator::Percolator>),
     /// ParentIdFieldMapper (parent-join): `<join>#<parent>`, a parent's id
     /// indexed as a term with a sorted doc value
     ParentId { eager_global_ordinals: bool },
@@ -446,6 +449,7 @@ impl LeafKind {
             LeafKind::RankFeature(_) => rank_feature::RANK_FEATURE,
             LeafKind::RankFeatures { .. } => rank_feature::RANK_FEATURES,
             LeafKind::Join(_) => join::JOIN,
+            LeafKind::Percolator(_) => percolator::PERCOLATOR,
             LeafKind::ParentId { .. } => join::PARENT,
             LeafKind::Completion(_) => "completion",
             LeafKind::Flattened(_) => "flattened",
@@ -727,6 +731,7 @@ impl FieldMapping {
         let props: &[FieldMapping] = match &self.kind {
             LeafKind::Flattened(fl) => &fl.properties,
             LeafKind::Join(j) => &j.parent_ids,
+            LeafKind::Percolator(p) => &p.fields,
             _ => &[],
         };
         self.multi_fields.iter().chain(props)
@@ -737,6 +742,7 @@ impl FieldMapping {
         let props: &mut [FieldMapping] = match &mut self.kind {
             LeafKind::Flattened(fl) => &mut fl.properties,
             LeafKind::Join(j) => &mut j.parent_ids,
+            LeafKind::Percolator(p) => &mut p.fields,
             _ => &mut [],
         };
         self.multi_fields.iter_mut().chain(props)
@@ -2123,7 +2129,8 @@ impl Mapping {
         // IndexSettings.isIndexDisabledByDefault
         let disabled = self.mode.columnar.is_some_and(|c| c.index_disabled_by_default);
         match &f.kind {
-            LeafKind::Binary => false,
+            // PercolatorFieldType: IndexType.NONE
+            LeafKind::Binary | LeafKind::Percolator(_) => false,
             LeafKind::Keyword { .. } | LeafKind::Ip { .. } | LeafKind::Boolean { .. } => !disabled && !self.time_series_skippers(),
             // the timestamp is indexed unless a strictly columnar index
             // gives it a skipper instead
@@ -4148,6 +4155,9 @@ fn parse_mapper(
     }
     if ty == join::JOIN {
         return join::parse(full, name, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
+    }
+    if ty == percolator::PERCOLATOR {
+        return percolator::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
     }
     if SUPPORTED_LEAF_TYPES.contains(&ty) {
         return parse_leaf(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
