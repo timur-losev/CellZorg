@@ -25,6 +25,7 @@ use crate::ascii_folding_table::FOLDING;
 use crate::char_filter::{CharFilter, Filtered};
 use crate::filters::{self, JavaPattern};
 use crate::normalizers;
+use crate::language::{self, StemmerOverrideMap};
 use crate::tokenizers::{self, Dfa};
 use crate::core::{char_tokenize, java_is_letter, java_is_whitespace, keyword_analyze};
 use crate::ngram::{ngram_tokenize, CharClass};
@@ -306,6 +307,16 @@ pub enum TokenFilter {
     IndicNormalization,
     /// SerbianNormalizationFilter
     SerbianNormalization,
+    /// IrishLowerCaseFilter
+    IrishLowerCase,
+    /// TurkishLowerCaseFilter
+    TurkishLowerCase,
+    /// GreekLowerCaseFilter
+    GreekLowerCase,
+    /// RomanianNormalizationFilter
+    RomanianNormalization,
+    /// StemmerOverrideFilter(input, map)
+    StemmerOverride(Arc<StemmerOverrideMap>),
     /// A filter defined outside Lucene (an Elasticsearch one)
     Extension(Extension),
 }
@@ -344,6 +355,7 @@ impl TokenFilter {
             TokenFilter::KeywordMarker { .. }
                 | TokenFilter::PorterStem
                 | TokenFilter::Snowball(_)
+                | TokenFilter::StemmerOverride(_)
                 | TokenFilter::Truncate { .. }
                 | TokenFilter::HindiNormalization
                 | TokenFilter::BengaliNormalization
@@ -402,6 +414,11 @@ impl TokenFilter {
             TokenFilter::BengaliNormalization => normalizers::bengali_normalization(input),
             TokenFilter::IndicNormalization => normalizers::indic_normalization(input),
             TokenFilter::SerbianNormalization => normalizers::serbian_normalization(input),
+            TokenFilter::IrishLowerCase => language::irish_lower_case(input),
+            TokenFilter::TurkishLowerCase => language::turkish_lower_case(input),
+            TokenFilter::GreekLowerCase => language::greek_lower_case(input),
+            TokenFilter::RomanianNormalization => language::romanian_normalization(input),
+            TokenFilter::StemmerOverride(map) => language::stemmer_override(input, map),
             TokenFilter::Extension(Extension(filter)) => filter.apply(input),
             TokenFilter::KeywordMarker { keywords } => {
                 let mut input = input;

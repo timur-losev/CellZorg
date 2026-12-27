@@ -85,6 +85,7 @@ use crate::analysis_filters::{CharGroupTokenizer, LowerCaseTokenizer, UniqueToke
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
+use core_analysis_lucene::stopwords;
 use core_codec_lucene::java_hash::JavaHashSet;
 use core_analysis_lucene::synonym::{self, RuleError, RuleSink, SynonymMapBuilder};
 use core_analysis_lucene::standard::{java_to_lower, java_to_upper, DEFAULT_MAX_TOKEN_LENGTH};
@@ -282,7 +283,11 @@ const PORTED_TOKENIZERS: &[&str] = &[
     "PathHierarchy", "pattern", "simple_pattern", "simple_pattern_split", "lowercase", "char_group", "classic",
     "uax_url_email",
 ];
-const PORTED_ANALYZERS: &[&str] = &["default", "standard", "keyword", "whitespace", "simple", "stop", "english"];
+const PORTED_ANALYZERS: &[&str] = &[
+    "default", "standard", "keyword", "whitespace", "simple", "stop", "english", "snowball", "fingerprint", "pattern", "chinese", "armenian", "basque",
+    "catalan", "danish", "dutch", "estonian", "finnish", "hungarian", "irish", "lithuanian", "norwegian", "romanian",
+    "russian", "serbian", "swedish", "turkish",
+];
 
 /// IndexSettings.MAX_NGRAM_DIFF_SETTING's default
 pub const DEFAULT_MAX_NGRAM_DIFF: i32 = 1;
@@ -842,13 +847,24 @@ fn parse_stop_words(s: &ComponentSettings, default: &[&str], ignore_case: bool) 
     if s.contains_key("stopwords_path") {
         return Err(AnalysisError::NotSupported("[stopwords_path] is not supported yet".into()));
     }
-    Ok(CharArraySet::new(default.iter().copied(), ignore_case))
+    // the default set as it is: Lucene's sets (WordlistLoader's, and
+    // ENGLISH_STOP_WORDS_SET) are case-sensitive
+    Ok(CharArraySet::new(default.iter().copied(), false))
 }
 
-/// The named stop word sets of Analysis.NAMED_STOP_WORDS (`_english_` is
-/// ported; the others are the stop sets of Lucene's language analyzers).
+/// Analysis.parseStemExclusion with an empty default: `_none_` or no
+/// setting is none, a list is the words (case-sensitive).
+fn parse_stem_exclusion(s: &ComponentSettings) -> CharArraySet {
+    match get(s, "stem_exclusion").as_deref() {
+        Some("_none_") | None => CharArraySet::new([], false),
+        Some(_) => CharArraySet::new(get_as_list(s, "stem_exclusion").iter().map(String::as_str), false),
+    }
+}
+
+/// The named stop word sets of Analysis.NAMED_STOP_WORDS: `_english_`
+/// and `_<language>_`, the default stop set of each language analyzer.
 fn named_stop_words(word: &str) -> Result<Option<&'static [&'static str]>, AnalysisError> {
-    const OTHERS: &[&str] = &[
+    const NAMED: &[&str] = &[
         "_arabic_", "_armenian_", "_basque_", "_bengali_", "_brazilian_", "_bulgarian_", "_catalan_", "_czech_",
         "_danish_", "_dutch_", "_estonian_", "_finnish_", "_french_", "_galician_", "_german_", "_greek_", "_hindi_",
         "_hungarian_", "_indonesian_", "_irish_", "_italian_", "_latvian_", "_lithuanian_", "_norwegian_",
@@ -858,8 +874,9 @@ fn named_stop_words(word: &str) -> Result<Option<&'static [&'static str]>, Analy
     if word == "_english_" {
         return Ok(Some(ENGLISH_STOP_WORDS));
     }
-    if OTHERS.contains(&word) {
-        return Err(AnalysisError::NotSupported(format!("the [{word}] stop words are not supported yet")));
+    if NAMED.contains(&word) {
+        let language = &word[1..word.len() - 1];
+        return Ok(Some(stopwords::default_set(language).expect("a generated stop word set")));
     }
     Ok(None)
 }
@@ -1035,9 +1052,9 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
             let lang = get(s, "language").map(|l| l.into_owned());
             let create = match lang.as_deref() {
                 None => Ok(vec![TokenFilter::LowerCase]),
-                Some(l) if ["greek", "irish", "turkish"].iter().any(|x| l.eq_ignore_ascii_case(x)) => {
-                    Err(AnalysisError::NotSupported(format!("the [{l}] lowercase filter is not supported yet")))
-                }
+                Some(l) if java_equals_ignore_case(l, "greek") => Ok(vec![TokenFilter::GreekLowerCase]),
+                Some(l) if java_equals_ignore_case(l, "irish") => Ok(vec![TokenFilter::IrishLowerCase]),
+                Some(l) if java_equals_ignore_case(l, "turkish") => Ok(vec![TokenFilter::TurkishLowerCase]),
                 Some(l) => Err(AnalysisError::iae(format!("language [{l}] not support for lower case"))),
             };
             TokenFilterFactory {
@@ -1191,18 +1208,7 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
         }
         // FingerprintTokenFilterFactory: FingerprintAnalyzerProvider.parseSeparator
         "fingerprint" => {
-            let separator = match get(s, "separator") {
-                None => u16::from(b' '),
-                Some(sep) => {
-                    let units: Vec<u16> = sep.encode_utf16().collect();
-                    if units.len() != 1 {
-                        return Err(AnalysisError::iae(format!(
-                            "Setting [separator] must be a single, non-null character. [{sep}] was provided."
-                        )));
-                    }
-                    units[0]
-                }
-            };
+            let separator = parse_separator(s)?;
             let max_output_size = get_as_int(s, "max_output_size", 255)?;
             no_synonyms(name, Ok(vec![TokenFilter::Fingerprint { max_output_size, separator }]))
         }
@@ -2076,11 +2082,7 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
         // exclusions)
         "english" => {
             let stop_words = parse_stop_words(s, ENGLISH_STOP_WORDS, get_as_boolean(s, "stopwords_case", false)?)?;
-            // Analysis.parseStemExclusion
-            let exclusions = match get(s, "stem_exclusion").as_deref() {
-                Some("_none_") | None => CharArraySet::new([], false),
-                Some(_) => CharArraySet::new(get_as_list(s, "stem_exclusion").iter().map(String::as_str), false),
-            };
+            let exclusions = parse_stem_exclusion(s);
             let mut filters = vec![
                 TokenFilter::EnglishPossessive,
                 TokenFilter::LowerCase,
@@ -2093,11 +2095,174 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
             let chain = Chain::new(Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 }, filters);
             NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), lower)
         }
+        // ChineseAnalyzerProvider: StandardAnalyzer(ENGLISH_STOP_WORDS_SET),
+        // whatever the settings say
+        "chinese" => {
+            let stop_words = CharArraySet::new(ENGLISH_STOP_WORDS.iter().copied(), false);
+            let chain = Chain::new(
+                Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 },
+                vec![TokenFilter::LowerCase, TokenFilter::Stop { stop_words: Arc::new(stop_words) }],
+            );
+            NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), lower)
+        }
+        "snowball" => snowball_analyzer(name, s)?,
+        "fingerprint" => fingerprint_analyzer(name, s)?,
+        "pattern" => pattern_analyzer(name, s)?,
+        "armenian" | "basque" | "catalan" | "danish" | "dutch" | "estonian" | "finnish" | "hungarian" | "irish"
+        | "lithuanian" | "norwegian" | "romanian" | "russian" | "serbian" | "swedish" | "turkish" => {
+            language_analyzer(kind, name, s)?
+        }
         "keyword" => NamedAnalyzer::built_in(name, Analyzer::Keyword, Vec::new()),
         "whitespace" => NamedAnalyzer::built_in(name, Analyzer::Whitespace, Vec::new()),
         "simple" => NamedAnalyzer::built_in(name, Analyzer::Simple, lower),
         _ => unreachable!("every ported analyzer type is handled"),
     })
+}
+
+/// FingerprintAnalyzerProvider.parseSeparator: one UTF-16 unit, a space
+/// by default.
+fn parse_separator(s: &ComponentSettings) -> Result<u16, AnalysisError> {
+    match get(s, "separator") {
+        None => Ok(u16::from(b' ')),
+        Some(sep) => {
+            let units: Vec<u16> = sep.encode_utf16().collect();
+            if units.len() != 1 {
+                return Err(AnalysisError::iae(format!(
+                    "Setting [separator] must be a single, non-null character. [{sep}] was provided."
+                )));
+            }
+            Ok(units[0])
+        }
+    }
+}
+
+/// FingerprintAnalyzerProvider: FingerprintAnalyzer(stop words (none by
+/// default), separator, max_output_size), which has no normalize.
+fn fingerprint_analyzer(name: &str, s: &ComponentSettings) -> Result<NamedAnalyzer, AnalysisError> {
+    let separator = parse_separator(s)?;
+    let max_output_size = get_as_int(s, "max_output_size", 255)?;
+    let stop_words = parse_stop_words(s, &[], get_as_boolean(s, "stopwords_case", false)?)?;
+    let filters = vec![
+        TokenFilter::LowerCase,
+        TokenFilter::AsciiFolding { preserve_original: false },
+        TokenFilter::Stop { stop_words: Arc::new(stop_words) },
+        TokenFilter::Fingerprint { max_output_size, separator },
+    ];
+    let chain = Chain::new(Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 }, filters);
+    Ok(NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), Vec::new()))
+}
+
+/// PatternAnalyzerProvider: PatternAnalyzer(pattern (\W+ by default) with
+/// its flags, lowercase (true by default), stop words (none by default)):
+/// PatternTokenizer(pattern, -1), the lower casing, the stop words.
+fn pattern_analyzer(name: &str, s: &ComponentSettings) -> Result<NamedAnalyzer, AnalysisError> {
+    let lowercase = get_as_boolean(s, "lowercase", true)?;
+    let stop_words = parse_stop_words(s, &[], get_as_boolean(s, "stopwords_case", false)?)?;
+    let pattern = get(s, "pattern").map(|p| p.into_owned()).unwrap_or_else(|| "\\W+".into());
+    let pattern = regex_compile(&pattern, get(s, "flags").as_deref())?;
+    let mut filters = Vec::new();
+    if lowercase {
+        filters.push(TokenFilter::LowerCase);
+    }
+    filters.push(TokenFilter::Stop { stop_words: Arc::new(stop_words) });
+    let tokenizer = Tokenizer::Pattern { pattern: JavaPattern(Arc::new(pattern)), group: -1 };
+    let chain = Chain::new(tokenizer, filters);
+    let normalize = if lowercase { vec![TokenFilter::LowerCase] } else { Vec::new() };
+    Ok(NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), normalize))
+}
+
+/// SnowballAnalyzerProvider: SnowballAnalyzer(language, stop words) of the
+/// `language` (or `name`) setting, English by default; the default stop
+/// words are those of the English, Dutch, German and French analyzers.
+fn snowball_analyzer(name: &str, s: &ComponentSettings) -> Result<NamedAnalyzer, AnalysisError> {
+    let language = get(s, "language").or_else(|| get(s, "name")).map_or("English".to_string(), |l| l.into_owned());
+    let default: &[&str] = match language.as_str() {
+        "English" => ENGLISH_STOP_WORDS,
+        "Dutch" => stopwords::default_set("dutch").expect("the dutch stop words"),
+        "German" | "German2" => stopwords::default_set("german").expect("the german stop words"),
+        "French" => stopwords::default_set("french").expect("the french stop words"),
+        _ => &[],
+    };
+    let stop_words = parse_stop_words(s, default, get_as_boolean(s, "stopwords_case", false)?)?;
+    // SnowballFilter(input, name): no stemmer class of the name fails when
+    // the analyzer's components are built
+    let snowball = snowball_filter(&language)?;
+    let mut filters = Vec::new();
+    if language == "English" || language == "Porter" || language == "Lovins" {
+        filters.push(TokenFilter::EnglishPossessive);
+    }
+    filters.push(if language == "Turkish" { TokenFilter::TurkishLowerCase } else { TokenFilter::LowerCase });
+    filters.push(TokenFilter::Stop { stop_words: Arc::new(stop_words) });
+    filters.push(snowball);
+    let chain = Chain::new(Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 }, filters);
+    // SnowballAnalyzer has no normalize: Analyzer's leaves terms as they are
+    Ok(NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), Vec::new()))
+}
+
+/// The <Language>AnalyzerProvider of a language analyzer whose Lucene
+/// analyzer stems with Snowball: <Language>Analyzer(stop words, stem
+/// exclusions) - StandardTokenizer, the language's lower casing, its stop
+/// words (the language's own by default), the stem exclusions marked
+/// keywords, its Snowball stemmer.
+fn language_analyzer(language: &str, name: &str, s: &ComponentSettings) -> Result<NamedAnalyzer, AnalysisError> {
+    use core_analysis_lucene::language::{
+        StemmerOverrideMap, CATALAN_ARTICLES, DUTCH_STEM_DICT, IRISH_ARTICLES, IRISH_HYPHENATIONS,
+    };
+    let default = stopwords::default_set(language).expect("a language analyzer's stop words");
+    let stop_words = parse_stop_words(s, default, get_as_boolean(s, "stopwords_case", false)?)?;
+    let exclusions = parse_stem_exclusion(s);
+    let set = |words: &[&str]| Arc::new(CharArraySet::new(words.iter().copied(), true));
+    let class = capitalize(language);
+    let mut filters = Vec::new();
+    let normalize = match language {
+        "catalan" => {
+            filters.extend([TokenFilter::Elision { articles: set(CATALAN_ARTICLES) }, TokenFilter::LowerCase]);
+            vec![TokenFilter::Elision { articles: set(CATALAN_ARTICLES) }, TokenFilter::LowerCase]
+        }
+        "irish" => {
+            filters.extend([
+                TokenFilter::Stop { stop_words: set(IRISH_HYPHENATIONS) },
+                TokenFilter::Elision { articles: set(IRISH_ARTICLES) },
+                TokenFilter::IrishLowerCase,
+            ]);
+            vec![TokenFilter::Elision { articles: set(IRISH_ARTICLES) }, TokenFilter::IrishLowerCase]
+        }
+        "turkish" => {
+            filters.extend([TokenFilter::Apostrophe, TokenFilter::TurkishLowerCase]);
+            vec![TokenFilter::TurkishLowerCase]
+        }
+        "romanian" => {
+            filters.push(TokenFilter::LowerCase);
+            vec![TokenFilter::LowerCase, TokenFilter::RomanianNormalization]
+        }
+        _ => {
+            filters.push(TokenFilter::LowerCase);
+            vec![TokenFilter::LowerCase]
+        }
+    };
+    filters.push(TokenFilter::Stop { stop_words: Arc::new(stop_words) });
+    // RomanianAnalyzer normalizes after the stop words (the index versions
+    // before Lucene 10, which did not, are not created here)
+    if language == "romanian" {
+        filters.push(TokenFilter::RomanianNormalization);
+    }
+    if !exclusions.is_empty() {
+        filters.push(TokenFilter::KeywordMarker { keywords: Arc::new(exclusions) });
+    }
+    if language == "dutch" {
+        // DutchAnalyzer.DEFAULT_STEM_DICT, built case-sensitive
+        let mut map = StemmerOverrideMap::new(false);
+        for (word, stem) in DUTCH_STEM_DICT {
+            map.add(word, stem);
+        }
+        filters.push(TokenFilter::StemmerOverride(Arc::new(map)));
+    }
+    filters.push(TokenFilter::Snowball(class.into()));
+    if language == "serbian" {
+        filters.push(TokenFilter::SerbianNormalization);
+    }
+    let chain = Chain::new(Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 }, filters);
+    Ok(NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), normalize))
 }
 
 /// The components an index's settings define, by name.
