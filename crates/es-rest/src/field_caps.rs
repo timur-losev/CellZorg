@@ -357,6 +357,12 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
                 leaf(sub, false, time_series, out);
             }
         }
+        // so are a join field's parent id fields (its mapper's iterator)
+        if let LeafKind::Join(j) = &f.kind {
+            for sub in &j.parent_ids {
+                leaf(sub, false, time_series, out);
+            }
+        }
     }
     fn walk<'m>(o: &'m ObjectMapping, time_series: bool, out: &mut Vec<FieldType<'m>>) {
         for m in o.properties.values() {

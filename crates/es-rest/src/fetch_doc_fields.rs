@@ -607,6 +607,8 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         | LeafKind::Keyword { .. }
         | LeafKind::MatchOnlyText
         | LeafKind::Flattened(_)
+        | LeafKind::Join(_)
+        | LeafKind::ParentId { .. }
         | LeafKind::Range { .. } => Display::Text,
         LeafKind::Number { .. } | LeafKind::TokenCount(_) => Display::Integer,
         LeafKind::FloatingPoint { ty: FloatType::Double, .. } => Display::Double,
@@ -813,6 +815,9 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         // IpFieldType.fielddataBuilder with binary doc values
         LeafKind::Ip { .. } if fm.binary_ip().is_some() => DocValue::Columnar { field, split: crate::dsl::ip_split(), ip: true },
         LeafKind::Keyword { .. } => DocValue::Terms { field, ip: false },
+        // JoinFieldType / ParentIdFieldType: SortedSetOrdinalsIndexFieldData
+        // over their SORTED doc values
+        LeafKind::Join(_) | LeafKind::ParentId { .. } => DocValue::Terms { field, ip: false },
         LeafKind::Ip { .. } => DocValue::Terms { field, ip: true },
         LeafKind::Number { .. } | LeafKind::TokenCount(_) => DocValue::Long(field, decimal),
         LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty, decimal),

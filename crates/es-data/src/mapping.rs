@@ -113,6 +113,7 @@ pub mod dense_vector;
 pub mod dynamic_template;
 pub mod runtime;
 pub mod rank_feature;
+pub mod join;
 pub mod scaled_float;
 pub mod sparse_vector;
 pub mod token_count;
@@ -314,6 +315,12 @@ pub enum LeafKind {
     /// RankFeatureFieldMapper (mapper-extras): each value a FeatureField
     /// of the `_feature` field named after the field
     RankFeature(Box<rank_feature::RankFeature>),
+    /// ParentJoinFieldMapper (parent-join): the relation name indexed as a
+    /// term with a sorted doc value; its parent id fields ride along
+    Join(Box<join::Join>),
+    /// ParentIdFieldMapper (parent-join): `<join>#<parent>`, a parent's id
+    /// indexed as a term with a sorted doc value
+    ParentId { eager_global_ordinals: bool },
     /// RankFeaturesFieldMapper (mapper-extras): each key of the object a
     /// FeatureField of the field; `positive_given`: as given
     RankFeatures { positive_score_impact: bool, positive_given: Option<bool> },
@@ -436,6 +443,8 @@ impl LeafKind {
             LeafKind::SparseVector(_) => "sparse_vector",
             LeafKind::RankFeature(_) => rank_feature::RANK_FEATURE,
             LeafKind::RankFeatures { .. } => rank_feature::RANK_FEATURES,
+            LeafKind::Join(_) => join::JOIN,
+            LeafKind::ParentId { .. } => join::PARENT,
             LeafKind::Completion(_) => "completion",
             LeafKind::Flattened(_) => "flattened",
         }
@@ -715,6 +724,7 @@ impl FieldMapping {
     pub fn sub_fields(&self) -> impl Iterator<Item = &FieldMapping> {
         let props: &[FieldMapping] = match &self.kind {
             LeafKind::Flattened(fl) => &fl.properties,
+            LeafKind::Join(j) => &j.parent_ids,
             _ => &[],
         };
         self.multi_fields.iter().chain(props)
@@ -724,6 +734,7 @@ impl FieldMapping {
     pub fn sub_fields_mut(&mut self) -> impl Iterator<Item = &mut FieldMapping> {
         let props: &mut [FieldMapping] = match &mut self.kind {
             LeafKind::Flattened(fl) => &mut fl.properties,
+            LeafKind::Join(j) => &mut j.parent_ids,
             _ => &mut [],
         };
         self.multi_fields.iter_mut().chain(props)
@@ -1641,6 +1652,10 @@ struct Pending {
     /// the index mode is a vectordb one (IndexMode.isVectorDb): the
     /// dense_vector builder's defaults
     vectordb: bool,
+    /// a mapping update's builders, built outside MapperService
+    /// .parseMapping: a failure of their build is not wrapped in its
+    /// "Failed to parse mapping: ..."
+    update: bool,
 }
 
 impl Pending {
@@ -2562,7 +2577,7 @@ impl Mapping {
         let obj = v.as_object().unwrap_or(&empty);
         match obj.iter().next() {
             Some((k, inner)) if k == "_doc" => match inner {
-                Value::Object(inner) => Self::parse_root_builders(inner, analysis, flat_paths, columnar, vectordb),
+                Value::Object(inner) => Self::parse_root_builders(inner, analysis, flat_paths, columnar, vectordb, true),
                 // RootObjectMapper.parse removes "subobjects" from the null map
                 Value::Null => Err(failed(
                     "null_pointer_exception",
@@ -2578,7 +2593,7 @@ impl Mapping {
                     ))
                 }
             },
-            _ => Self::parse_root_builders(obj, analysis, flat_paths, columnar, vectordb),
+            _ => Self::parse_root_builders(obj, analysis, flat_paths, columnar, vectordb, true),
         }
     }
 
@@ -2607,7 +2622,7 @@ impl Mapping {
         columnar: Option<ColumnarDefaults>,
         vectordb: bool,
     ) -> Result<Mapping, MappingError> {
-        match Self::parse_root_builders(obj, analysis, Default::default(), columnar, vectordb)? {
+        match Self::parse_root_builders(obj, analysis, Default::default(), columnar, vectordb, false)? {
             (mut m, None) => {
                 // MapperService.applyFieldsBudget merges the builders into
                 // an empty root, flattening its children when it has
@@ -2633,8 +2648,9 @@ impl Mapping {
         flat_paths: std::collections::BTreeSet<String>,
         columnar: Option<ColumnarDefaults>,
         vectordb: bool,
+        update: bool,
     ) -> Result<(Mapping, Option<MappingError>), MappingError> {
-        let mut pending = Pending { analysis: analysis.clone(), flat_paths, columnar, vectordb, ..Pending::default() };
+        let mut pending = Pending { analysis: analysis.clone(), flat_paths, columnar, vectordb, update, ..Pending::default() };
         let mut root = ObjectMapping::new("");
         root.columnar = columnar.is_some();
         let mut m = Mapping {
@@ -4128,6 +4144,9 @@ fn parse_mapper(
     if ty == rank_feature::RANK_FEATURE || ty == rank_feature::RANK_FEATURES {
         return rank_feature::parse(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
     }
+    if ty == join::JOIN {
+        return join::parse(full, name, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
+    }
     if SUPPORTED_LEAF_TYPES.contains(&ty) {
         return parse_leaf(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
     }
@@ -5503,6 +5522,8 @@ fn parse_multi_fields(
             out.push(completion::parse(&sub_full, sub, def, true, pending)?);
         } else if ty == rank_feature::RANK_FEATURE {
             out.push(rank_feature::parse(&sub_full, sub, &ty, def, true, pending)?);
+        } else if ty == join::JOIN {
+            out.push(join::parse(&sub_full, sub, def, true, pending)?);
         } else if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {
             out.push(parse_leaf(&sub_full, sub, &ty, def, true, pending)?);
         } else {

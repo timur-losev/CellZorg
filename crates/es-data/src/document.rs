@@ -341,6 +341,8 @@ struct ColumnarPayload {
 struct Ctx<'a> {
     /// the request's _id (None: a time_series index derives it)
     id: Option<&'a str>,
+    /// DocumentParserContext.routing: the request's routing
+    routing: Option<&'a str>,
     mapping: &'a Mapping,
     /// DocumentParserContext.getRoutingFields: the dimension values of a
     /// time_series document (None in other index modes)
@@ -1286,6 +1288,7 @@ pub fn parse_request_document(
     };
     let mut ctx = Ctx {
         id,
+        routing,
         mapping,
         // IndexMode.TIME_SERIES.buildRoutingFields: RoutingPathFields for an
         // index routed by its routing path, Noop for one that builds its
@@ -4149,6 +4152,105 @@ fn parse_rank_features(ctx: &mut Ctx, f: &FieldMapping, positive: bool, node: &N
     Ok(())
 }
 
+/// ParentIdFieldMapper.indexValue (and the join field's own value):
+/// StringField(name, value, Store.NO) and a SortedDocValuesField
+fn join_term(ctx: &mut Ctx, name: &str, value: &str) {
+    let mut field = DocField::new(name);
+    field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(value.as_bytes().to_vec())));
+    field.doc_value = Some(DocValue::Sorted(value.as_bytes().to_vec()));
+    ctx.fields.push(field);
+}
+
+/// ParentJoinFieldMapper.parse: a relation name, or an object with the
+/// name and (for a child) the parent's id; a child's parent id goes to
+/// `<join>#<parent>`, a parent's own id to `<join>#<its name>`, then the
+/// name to the join field. Failures stand at the parser's token.
+fn parse_join(ctx: &mut Ctx, f: &FieldMapping, j: &crate::mapping::join::Join, node: &Node) -> Result<(), (DocError, String)> {
+    let full = f.full_path.as_str();
+    let mut name: Option<String> = None;
+    let mut parent: Option<String> = None;
+    let end = match &node.val {
+        JVal::Obj(entries) => {
+            // the loop reads every token up to the object's end: array
+            // brackets, booleans and nulls are passed over, the strings and
+            // numbers of an array count as values of its field
+            fn read(
+                key: &str,
+                v: &Node,
+                full: &str,
+                name: &mut Option<String>,
+                parent: &mut Option<String>,
+            ) -> Result<(), (DocError, String)> {
+                let unknown = || (DocError::iae(format!("unknown field name [{key}] in join field [{full}]")), v.location());
+                match &v.val {
+                    JVal::Str(t) => match key {
+                        "name" => *name = Some(t.clone()),
+                        "parent" => *parent = Some(t.clone()),
+                        _ => return Err(unknown()),
+                    },
+                    JVal::Num { raw, is_int } => match key {
+                        "parent" => *parent = Some(java_number_string(raw, *is_int)),
+                        _ => return Err(unknown()),
+                    },
+                    JVal::Arr(items) => items.iter().try_for_each(|i| read(key, i, full, name, parent))?,
+                    JVal::Obj(_) => {
+                        // the inner object's end would end the loop early,
+                        // leaving the rest to the document parser
+                        return Err((
+                            DocError::new(
+                                "feature_not_supported",
+                                format!("an object inside the value of join field [{full}] is not supported yet"),
+                            ),
+                            v.location(),
+                        ));
+                    }
+                    JVal::Null | JVal::Bool(_) => {}
+                }
+                Ok(())
+            }
+            for (key, v) in entries {
+                read(key, v, full, &mut name, &mut parent)?;
+            }
+            node.end_location()
+        }
+        JVal::Str(t) => {
+            name = Some(t.clone());
+            node.location()
+        }
+        other => {
+            return Err((
+                DocError::new(
+                    "illegal_state_exception",
+                    format!("[{full}] expected START_OBJECT or VALUE_STRING but was: {}", other.token_name()),
+                ),
+                node.location(),
+            ))
+        }
+    };
+    let fail = |m: String| (DocError::iae(m), end.clone());
+    let Some(name) = name else {
+        return Err(fail(format!("null join name in field [{full}]")));
+    };
+    if !j.known_relation(&name) {
+        return Err(fail(format!("unknown join name [{name}] for field [{full}]")));
+    }
+    if let Some(of) = j.parent_of(&name) {
+        let Some(parent) = parent else {
+            return Err(fail(format!("[parent] is missing for join field [{full}]")));
+        };
+        if ctx.routing.is_none() {
+            return Err(fail(format!("[routing] is missing for join field [{full}]")));
+        }
+        join_term(ctx, &crate::mapping::join::parent_id_field(full, of), &parent);
+    }
+    if j.parent_type_exists(&name) {
+        let id = ctx.id.unwrap_or_default().to_string();
+        join_term(ctx, &crate::mapping::join::parent_id_field(full, &name), &id);
+    }
+    join_term(ctx, full, &name);
+    Ok(())
+}
+
 /// FeatureField.setFeatureValue's checks, then tokenStream's term
 /// frequency: the float's bits shifted right by 15.
 fn feature_freq(field: &str, feature: &str, value: f32) -> Result<u32, DocError> {
@@ -4555,6 +4657,8 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
         LeafKind::RankFeatures { positive_score_impact, .. } => {
             return parse_rank_features(ctx, f, *positive_score_impact, node).map_err(|(cause, at)| failed_to_parse(&at, cause))
         }
+        // ParentJoinFieldMapper.parse: likewise
+        LeafKind::Join(j) => return parse_join(ctx, f, j, node).map_err(|(cause, at)| failed_to_parse(&at, cause)),
         LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, at)| {
             match at {
                 Some(n) => node = n,
@@ -5655,6 +5759,12 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
         LeafKind::Range { .. } => parse_range_field(ctx, f, node).map_err(|(cause, _)| cause)?,
         LeafKind::SparseVector(_) => unreachable!("sparse_vector values are parsed by parse_sparse_vector"),
         LeafKind::RankFeatures { .. } => unreachable!("rank_features values are parsed by parse_rank_features"),
+        LeafKind::Join(_) => unreachable!("join values are parsed by parse_join"),
+        // ParentIdFieldMapper: no value of its own (the join field indexes
+        // into it)
+        LeafKind::ParentId { .. } => {
+            return Err(DocError::new("feature_not_supported", format!("indexing a value into the parent id field [{name}] is not supported yet")))
+        }
         // RankFeatureFieldMapper.parseCreateField: the float (the null
         // value for a null, else nothing), one per document, inverted
         // without a positive impact, as a feature of _feature named after

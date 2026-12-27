@@ -511,6 +511,14 @@ pub fn build_index_sort(specs: &[SortSpec], mapping: &Mapping, index: &str) -> R
                     "an index sort on the binary field [{field}] is not supported yet"
                 )))
             }
+            // JoinFieldType / ParentIdFieldType: ordinals over SORTED doc
+            // values, which a SortedSetSortField index sort would read
+            LeafKind::Join(_) | LeafKind::ParentId { .. } => {
+                return Err(EsException::not_supported(format!(
+                    "an index sort on the [{}] field [{field}] is not supported yet",
+                    ft.kind.type_name()
+                )))
+            }
             // without doc values: refused above
             LeafKind::Completion(_) => unreachable!("a completion field has no doc values"),
         };

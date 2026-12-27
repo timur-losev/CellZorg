@@ -1428,6 +1428,9 @@ fn field_support(f: &FieldMapping, offsets: OffsetsOf) -> Result<Support, String
         // FieldMapper.syntheticSourceSupport's default: the value kept as
         // ignored source
         LeafKind::RankFeature(_) | LeafKind::RankFeatures { .. } => Ok(Support::Fallback),
+        // ParentJoinFieldMapper: FieldMapper's default, the value kept as
+        // ignored source; its parent id fields take no value of their own
+        LeafKind::Join(_) | LeafKind::ParentId { .. } => Ok(Support::Fallback),
         // MatchOnlyTextFieldMapper.syntheticFieldLoaderFromDocValues, as
         // text's; without doc values syntheticFieldLoader, as text's (its
         // stored copies are UTF-8 bytes)

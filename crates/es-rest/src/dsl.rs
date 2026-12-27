@@ -391,7 +391,7 @@ const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
     "double_range", "date_range", "ip_range", "match_only_text", "sparse_vector", "rank_feature", "rank_features",
-    "scaled_float", "search_as_you_type", "prefix",
+    "scaled_float", "search_as_you_type", "prefix", "join", "parent",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -1373,8 +1373,9 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     let indexed = mapped_indexed(def);
     match ty {
         "text" | "search_as_you_type" if indexed => FieldKind::Text,
-        // RootFlattenedFieldType: a StringFieldType over the root's terms
-        "keyword" | "flattened" => FieldKind::Keyword,
+        // RootFlattenedFieldType: a StringFieldType over the root's terms;
+        // JoinFieldType and ParentIdFieldType likewise (SIMPLE_MATCH_ONLY)
+        "keyword" | "flattened" | "join" | "parent" => FieldKind::Keyword,
         "boolean" => FieldKind::Boolean,
         "date" | "date_nanos" => date_kind(ty, def),
         "ip" => FieldKind::Ip,
@@ -1544,6 +1545,13 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis:
                 let mut f = field(ty, def);
                 if ty == es_data::mapping::SEARCH_AS_YOU_TYPE {
                     sayt_fields(&path, def, &mut f, out);
+                }
+                // ParentJoinFieldMapper's parent id fields, `<join>#<parent>`
+                if ty == es_data::mapping::join::JOIN {
+                    for parent in def.get("relations").and_then(Value::as_object).into_iter().flat_map(|r| r.keys()) {
+                        let id_field = es_data::mapping::join::parent_id_field(&path, parent);
+                        out.insert(id_field, field(es_data::mapping::join::PARENT, &Value::Object(Default::default())));
+                    }
                 }
                 out.insert(path.clone(), f);
             }

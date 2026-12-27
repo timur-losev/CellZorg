@@ -2328,6 +2328,8 @@ impl IndicesService {
             settings.mode_settings.iter().find(|(n, _)| n == crate::settings::INDEX_DIMENSIONS).map(|(_, raw)| raw),
         );
         let tsid_dimensions = (!dimensions.is_empty()).then_some((dimensions, INDEX_VERSION_CURRENT));
+        // ParentJoinFieldMapper.PARSER: checkIndexCompatibility
+        check_join_compatibility(&req.name, settings.routing_partition_size() != 1, !routing_paths.is_empty(), &mapping)?;
         mapping.time_series = time_series_settings(&req.name, &given_setting, routing_paths, tsid_dimensions)?;
         // IdFieldMapper.PARSER: a time_series index's _id is not configurable
         if mapping.time_series.is_some() && mapping.metadata.id_mode.is_some() {
@@ -3669,6 +3671,9 @@ pub(crate) fn check_field_mappers(mapping: &Mapping) -> Result<(), EsException> 
     if let Some(message) = mapping.copy_to_error() {
         return Err(EsException::illegal_argument(message));
     }
+    if let Some(message) = es_data::mapping::join::more_than_one_join_field(mapping) {
+        return Err(EsException::illegal_argument(message));
+    }
     if let Some(message) = mapping.dimension_in_nested() {
         return Err(EsException::illegal_argument(message));
     }
@@ -3699,12 +3704,13 @@ pub(crate) fn check_metadata_field_names(mapping: &Mapping, time_series: bool) -
 /// DocumentMapper.validate with the index mode's checks (a time_series
 /// index's IndexMode.validateMapping and routing paths).
 fn check_merged_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), EsException> {
+    let partition = crate::routing::partition_size(meta).map_err(EsException::internal)?;
+    check_join_compatibility(&meta.name, partition != 1, !meta_routing_paths(meta).is_empty(), mapping)?;
     crate::index_sort::validate_runtime_shadowing(&index_sort_specs(meta)?, mapping)?;
     let get = |k: &str| meta.setting(k).map(str::to_string);
     let time_series = crate::settings::settings_index_mode(&get) == crate::settings::IndexMode::TimeSeries;
     check_metadata_field_names(mapping, time_series)?;
     check_field_mappers(mapping)?;
-    let partition = crate::routing::partition_size(meta).map_err(EsException::internal)?;
     check_partitioned_mapping(&meta.name, partition, mapping)?;
     let index_mode = crate::settings::settings_index_mode(&get);
     if index_mode.is_strict_columnar() {
@@ -3716,6 +3722,27 @@ fn check_merged_mapping(meta: &IndexMetadata, mapping: &Mapping) -> Result<(), E
     check_runtime_shadowing(mapping)?;
     crate::time_series::validate_mapping(mapping, get(crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD).as_deref())?;
     crate::time_series::validate_routing_paths(mapping, &meta_routing_paths(meta))
+}
+
+/// ParentJoinFieldMapper.checkIndexCompatibility, as its type parser runs:
+/// no join field in a partitioned index, nor in one with a routing path
+/// (an IllegalStateException MapperService wraps).
+fn check_join_compatibility(index: &str, partitioned: bool, routing_path: bool, mapping: &Mapping) -> Result<(), EsException> {
+    let join = mapping.root.properties.values().find_map(|m| match m {
+        es_data::mapping::Mapper::Leaf(f) if matches!(f.kind, es_data::mapping::LeafKind::Join(_)) => Some(f.full_path.as_str()),
+        _ => None,
+    });
+    let (Some(field), true) = (join, partitioned || routing_path) else {
+        return Ok(());
+    };
+    let message = match partitioned {
+        true => format!("cannot create join field [{field}] for the partitioned index [{index}]"),
+        false => format!("cannot create join field [{field}] for the index [{index}] with routing_path"),
+    };
+    Err(mapping_exception(es_data::mapping::MappingError {
+        cause_type: "illegal_state_exception",
+        ..es_data::mapping::MappingError::parse(format!("Failed to parse mapping: {message}"))
+    }))
 }
 
 /// IndexMetadata.Builder.build: a partition size other than 1 must stay

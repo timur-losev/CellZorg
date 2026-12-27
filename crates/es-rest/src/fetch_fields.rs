@@ -357,6 +357,10 @@ pub(crate) fn mapped_fields(mapping: &Mapping) -> Vec<(&FieldMapping, &str)> {
                     if let LeafKind::Flattened(fl) = &f.kind {
                         out.extend(fl.properties.iter().map(|sub| (sub, sub.full_path.as_str())));
                     }
+                    // a join field's parent id fields
+                    if let LeafKind::Join(j) = &f.kind {
+                        out.extend(j.parent_ids.iter().map(|sub| (sub, sub.full_path.as_str())));
+                    }
                 }
                 Mapper::Object(child) => walk(child, out),
                 Mapper::Alias(_) => {}
@@ -948,6 +952,13 @@ fn value_fetcher(
             no_format(false)?;
             source(None, SourceParse::Identity)
         }
+        // JoinFieldType.valueFetcher: SourceValueFetcher.identity
+        LeafKind::Join(_) => {
+            no_format(true)?;
+            source(None, SourceParse::Identity)
+        }
+        // ParentIdFieldType.valueFetcher: ValueFetcher.EMPTY
+        LeafKind::ParentId { .. } => ValueFetcher::Empty,
         // RankFeatureFieldType.valueFetcher: the source values as floats
         // (objectToFloat), the null value for a null
         LeafKind::RankFeature(rf) => {

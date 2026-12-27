@@ -196,6 +196,11 @@ fn params(f: &FieldMapping) -> Vec<Param> {
     let script = Param::nullable("script", f.script.as_ref().map(|s| s.to_java_string()));
     let on_script_error = Param::updateable("on_script_error");
     let mut list = match &f.kind {
+        // ParentJoinFieldMapper.Builder: eager_global_ordinals (updateable),
+        // relations (its own merge validator, checkRelationsConflicts),
+        // meta
+        LeafKind::Join(_) => vec![Param::updateable("eager_global_ordinals"), Param::updateable("relations"), Param::updateable("meta")],
+        LeafKind::ParentId { .. } => vec![],
         LeafKind::Keyword { null_value, norms, index_options, normalizer, skip_original_value, .. } => vec![
             index,
             doc_values(false),
@@ -527,9 +532,10 @@ fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Bu
         }
         _ => None,
     };
-    let conflicts: Vec<String> = match &dense {
-        Some(merge) => merge.conflicts.clone(),
-        None => params(existing)
+    let conflicts: Vec<String> = match (&dense, &existing.kind, &incoming.kind) {
+        (Some(merge), _, _) => merge.conflicts.clone(),
+        (None, LeafKind::Join(mine), LeafKind::Join(theirs)) => crate::mapping::join::relation_conflicts(mine, theirs),
+        (None, _, _) => params(existing)
             .iter()
             .zip(params(incoming).iter())
             .filter(|(mine, theirs)| !mine.accepts(theirs))
@@ -598,6 +604,10 @@ fn merge_field(existing: &FieldMapping, incoming: &FieldMapping, budget: &mut Bu
     let mut merged = FieldMapping { full_path: existing.full_path.clone(), multi_fields: subs, seq: existing.seq, ..incoming.clone() };
     if let (Some(props), LeafKind::Flattened(fl)) = (properties, &mut merged.kind) {
         fl.properties = props;
+    }
+    // the parent id fields the merged relations build
+    if let LeafKind::Join(j) = &mut merged.kind {
+        j.parent_ids.iter_mut().for_each(|p| p.seq = existing.seq);
     }
     Ok(merged)
 }

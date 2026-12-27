@@ -270,6 +270,15 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
     };
     put("type", f.kind.type_name().into());
     match &f.kind {
+        // ParentJoinFieldMapper.doXContentBody: its own body, nothing else
+        LeafKind::Join(j) => {
+            out.clear();
+            out.extend(crate::mapping::join::render(j));
+            return;
+        }
+        // ParentIdFieldMapper: never rendered (an internal field of the
+        // join field)
+        LeafKind::ParentId { .. } => {}
         LeafKind::Keyword {
             ignore_above,
             null_value,

@@ -1224,6 +1224,8 @@ impl Kind {
             // RootFlattenedFieldType.fielddataBuilder with root doc values:
             // SortedSetOrdinalsIndexFieldData, as a keyword's
             LeafKind::Flattened(_) => Kind::Keyword,
+            // JoinFieldType / ParentIdFieldType: SortedSetOrdinalsIndexFieldData
+            LeafKind::Join(_) | LeafKind::ParentId { .. } => Kind::Keyword,
         }
     }
 
