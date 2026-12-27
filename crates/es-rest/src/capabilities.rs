@@ -10,7 +10,8 @@
 //     supportedCapabilities defaults), common/Strings.java (splitStringByCommaToArray)
 //   the supportedQueryParameters() of RestClusterStatsAction, RestDeleteSnapshotAction,
 //     RestGetSnapshotsAction, RestNodesCapabilitiesAction, and of
-//     modules/data-streams/.../rest/RestGetDataStreamsAction.java
+//     modules/data-streams/.../rest/RestGetDataStreamsAction.java and
+//     modules/streams/.../rest/streams/logs/{RestSetLogStreamsEnabledAction,RestStreamsStatusAction}.java
 //   the supportedCapabilities() of the handlers named in `supported_capabilities`
 //
 // GET /_capabilities: whether this node serves a method and path with the
@@ -41,6 +42,9 @@ fn supported_query_parameters(api: &str) -> Option<&'static [&'static str]> {
         "cluster.stats" => &["include_remotes", "nodeId", "timeout"],
         // RestDeleteSnapshotAction
         "snapshot.delete" => &["master_timeout", "wait_for_completion"],
+        // RestSetLogStreamsEnabledAction, RestStreamsStatusAction
+        "streams.logs_enable" | "streams.logs_disable" => &["master_timeout", "timeout", "name"],
+        "streams.status" => &["master_timeout"],
         // RestGetSnapshotsAction
         "snapshot.get" => &[
             "master_timeout",
@@ -167,6 +171,10 @@ fn supported_capabilities(api: &str) -> &'static [&'static str] {
         ],
         // RestPutMappingAction
         "indices.put_mapping" => &["reject_runtime_field_shadowing_sort_field"],
+        // RestSetLogStreamsEnabledAction, RestStreamsStatusAction
+        "streams.logs_enable" | "streams.logs_disable" | "streams.status" => &["stream_split"],
+        // RestGetReindexAction, RestListReindexAction, RestCancelReindexAction
+        "reindex_get" | "reindex_list" | "reindex_cancel" => &["reindex_management_api"],
         _ => &[],
     }
 }

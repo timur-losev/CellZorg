@@ -17,7 +17,7 @@
 //   action/admin/cluster/node/info/PluginsAndModules.java (getModuleInfos)
 // and modules/{aggregations,analysis-common,data-streams,dot-prefix-validation,
 //   ingest-common,ingest-otel,lang-mustache,lang-painless,mapper-extras,
-//   rank-eval,reindex,rest-root,runtime-fields-common}/build.gradle (the esplugin descriptions and classnames)
+//   rank-eval,reindex,rest-root,runtime-fields-common,streams}/build.gradle (the esplugin descriptions and classnames)
 //
 // `GET /_nodes[/{node_id}][/{metric}]`: the one node of this cluster.
 // The sections describe this node, not a JVM's:
@@ -59,7 +59,7 @@ const MODULE_JAVA_VERSION: &str = "21";
 
 /// The modules of the default distribution whose features this node
 /// serves, in part (FEATURE_MATRIX), by name.
-const MODULES: [Module; 13] = [
+const MODULES: [Module; 14] = [
     Module {
         name: "aggregations",
         description: "Adds \"built in\" aggregations to Elasticsearch.",
@@ -137,6 +137,12 @@ const MODULES: [Module; 13] = [
         description: "Module for runtime fields features and extensions that have large dependencies",
         classname: "org.elasticsearch.runtimefields.RuntimeFieldsCommonPlugin",
         extended_plugins: &["lang-painless"],
+    },
+    Module {
+        name: "streams",
+        description: "The module adds support for the wired streams functionality including logs ingest",
+        classname: "org.elasticsearch.rest.streams.StreamsPlugin",
+        extended_plugins: &[],
     },
 ];
 

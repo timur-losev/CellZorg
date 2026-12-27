@@ -1361,6 +1361,18 @@ impl Node {
             }
             // RestReindexAction
             ("POST", ["_reindex"]) if route.api == "reindex" => ("reindex", Box::new(|r| crate::reindex::reindex(self, r))),
+            // RestListReindexAction, RestGetReindexAction, RestCancelReindexAction
+            ("GET", ["_reindex"]) if route.api == "reindex_list" => {
+                ("reindex_list", Box::new(|r| crate::reindex_management::list_reindex(self, r)))
+            }
+            ("GET", ["_reindex", task_id]) if route.api == "reindex_get" => {
+                bind(r, &[("task_id", task_id)]);
+                ("reindex_get", Box::new(|r| crate::reindex_management::get_reindex(self, r)))
+            }
+            ("POST", ["_reindex", task_id, "_cancel"]) if route.api == "reindex_cancel" => {
+                bind(r, &[("task_id", task_id)]);
+                ("reindex_cancel", Box::new(|r| crate::reindex_management::cancel_reindex(self, r)))
+            }
             // RestReindexRethrottleAction, RestUpdateAndDeleteByQueryRethrottleAction
             ("POST", ["_reindex", task_id, "_rethrottle"]) if route.api == "reindex_rethrottle" => {
                 bind(r, &[("task_id", task_id)]);
@@ -1450,6 +1462,16 @@ impl Node {
                 bind(r, &[("index", index), ("_slice", slice)]);
                 ("search", Box::new(|r| self.search_or_count(r, true)))
             }
+            // RestSetLogStreamsEnabledAction, RestStreamsStatusAction
+            ("POST", ["_streams", name, "_enable"]) => {
+                bind(r, &[("name", name)]);
+                ("streams.logs_enable", Box::new(|r| crate::streams::set_enabled(self, r, true)))
+            }
+            ("POST", ["_streams", name, "_disable"]) => {
+                bind(r, &[("name", name)]);
+                ("streams.logs_disable", Box::new(|r| crate::streams::set_enabled(self, r, false)))
+            }
+            ("GET", ["_streams", "status"]) => ("streams.status", Box::new(|r| crate::streams::status(self, r))),
             ("GET" | "POST", ["_rank_eval"]) => ("rank_eval", Box::new(|r| self.rank_eval(r))),
             ("GET" | "POST", [index, "_rank_eval"]) => {
                 bind(r, &[("index", index)]);

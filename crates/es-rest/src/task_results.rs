@@ -271,7 +271,7 @@ fn task_info(b: &mut XContentBuilder, task: &JNode, text: &str) -> Result<(), Es
 }
 
 /// The JSON text of a parsed value, as the source holds it.
-fn raw_text(text: &str, n: &JNode) -> Result<String, EsException> {
+pub(crate) fn raw_text(text: &str, n: &JNode) -> Result<String, EsException> {
     let mut line_starts = vec![0usize];
     line_starts.extend(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1));
     let offset = |line: usize, column: usize| line_starts.get(line.checked_sub(1)?).map(|s| s + column - 1);

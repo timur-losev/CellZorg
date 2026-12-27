@@ -60,6 +60,7 @@ pub mod shard_stats;
 pub mod simulate_templates;
 pub mod stats;
 pub mod stored_scripts;
+pub mod streams;
 pub mod templates;
 pub mod store_metadata;
 pub mod time_series;

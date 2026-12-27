@@ -806,12 +806,13 @@ pub fn execute_writes(
     wait: &ActiveShardWait,
     charge: crate::write_pressure::CoordinatingCharge,
 ) -> Result<Vec<ItemOutcome>, EsException> {
-    execute_writes_with_ingest(node, items, refresh, wait, charge).map(|(outcomes, _)| outcomes)
+    execute_writes_with_ingest(node, items, refresh, wait, charge, &[]).map(|(outcomes, _)| outcomes)
 }
 
 /// execute_writes, with how long the ingest phase took (None: no item had
-/// an ingest pipeline): the items' pipelines run first
-/// (TransportAbstractBulkAction.applyPipelines), and an item they fail
+/// an ingest pipeline): the streams checks first (doStreamsChecks, over
+/// the request's parameter names `params_used`), then the items' pipelines
+/// (TransportAbstractBulkAction.applyPipelines); an item either fails
 /// takes no further part.
 pub fn execute_writes_with_ingest(
     node: &Node,
@@ -819,9 +820,18 @@ pub fn execute_writes_with_ingest(
     refresh: RefreshPolicy,
     wait: &ActiveShardWait,
     charge: crate::write_pressure::CoordinatingCharge,
+    params_used: &[String],
 ) -> Result<(Vec<ItemOutcome>, Option<u128>), EsException> {
     let _coordinating = crate::write_pressure::mark_coordinating(node, &items, charge)?;
-    let ingest = crate::ingest::run_pipelines(node, &mut items)?;
+    let stream_failures = crate::streams::check_items(node, &items, params_used);
+    let skip: Vec<bool> = stream_failures.iter().map(Option::is_some).collect();
+    let mut ingest = crate::ingest::run_pipelines(node, &mut items, &skip)?;
+    for (i, failure) in stream_failures.into_iter().enumerate() {
+        if let Some(e) = failure {
+            ingest.failures[i] = Some(e);
+            ingest.stores[i] = Some(crate::ingest::FailedIngest::unchanged(&items[i]));
+        }
+    }
     let now = crate::resolver::now_millis();
     let mut ingest_failures = ingest.failures;
     redirect_ingest_failures(node, &mut items, &mut ingest_failures, &ingest.stores, now);
@@ -1605,6 +1615,12 @@ pub fn index_document(node: &Node, req: &RestRequest, handler: IndexHandler) -> 
     }
     let source = req.required_content()?.to_vec();
     let index = req.param("index").unwrap_or_default();
+    // the create and auto-id handlers put op_type in the parameters first
+    let mut params_used: Vec<String> = req.param_order().to_vec();
+    if handler != IndexHandler::Index && !params_used.iter().any(|p| p == "op_type") {
+        params_used.push("op_type".to_string());
+    }
+    crate::streams::validate_index_params(node, &index, &params_used)?;
     let mut item = WriteItem::new(index);
     item.id = req.param("id");
     item.routing = parse_routing(req)?;
@@ -2557,8 +2573,10 @@ pub fn bulk(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     }
     let wait = ActiveShardWait { count: wait_for, timeout_ms, timeout };
     // RestBulkAction streams its body: IncrementalBulkService charges the items
+    // BulkRequest.requestParamsUsed: the request's parameter names
+    let params_used: Vec<String> = req.param_order().to_vec();
     let (outcomes, ingest_took) =
-        execute_writes_with_ingest(node, parsed, refresh, &wait, crate::write_pressure::CoordinatingCharge::Streamed)?;
+        execute_writes_with_ingest(node, parsed, refresh, &wait, crate::write_pressure::CoordinatingCharge::Streamed, &params_used)?;
     let errors = outcomes.iter().any(|o| o.result.is_err());
     let items: Vec<String> = outcomes.iter().map(ItemOutcome::bulk_item).collect();
     // BulkResponse.toXContent: ingest_took when the ingest phase ran

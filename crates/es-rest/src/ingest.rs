@@ -408,6 +408,20 @@ struct OriginalMetadata {
 }
 
 impl FailedIngest {
+    /// An item that failed before any pipeline ran, as it is.
+    pub(crate) fn unchanged(item: &WriteItem) -> FailedIngest {
+        FailedIngest {
+            failed_index: item.index.clone(),
+            original: OriginalMetadata {
+                index: item.index.clone(),
+                id: item.id.clone(),
+                routing: item.routing.clone(),
+                version: item.version,
+                version_type: item.version_type,
+            },
+        }
+    }
+
     /// updateIndexRequestMetadata(indexRequest, originalDocumentMetadata)
     pub(crate) fn restore(&self, item: &mut WriteItem) {
         let o = &self.original;
@@ -476,8 +490,9 @@ fn target_pipelines(node: &Node, index: &str, create: bool) -> Result<ingest::Pi
 /// a map (IndexRequest.sourceAsMap: HashMaps) and written back from it. A
 /// missing pipeline, a processor's failure, or a source that does not
 /// parse fails the item.
-pub(crate) fn run_pipelines(node: &Node, items: &mut [WriteItem]) -> Result<IngestPhase, EsException> {
-    run_pipelines_with(node, items, &[])
+/// The items `skip` marks (failed before the ingest phase) run none.
+pub(crate) fn run_pipelines(node: &Node, items: &mut [WriteItem], skip: &[bool]) -> Result<IngestPhase, EsException> {
+    run_pipelines_with(node, items, &[], skip)
 }
 
 /// IngestPipelineException(pipeline, cause): the cause, wrapped with the
@@ -609,6 +624,21 @@ fn run_item(
                     original_index,
                 );
             }
+            // no pipeline sends a document into a child stream of an
+            // enabled stream it has not passed through
+            if let Some(parent) = crate::streams::rerouted_into_child_stream(node, &new_index, doc.index_history()) {
+                return fail(
+                    pipeline_exception(
+                        &id,
+                        EsException::illegal_argument(format!(
+                            "Pipeline [{id}] can't change the target index (from [{original_index}] to [{}] child stream [{new_index}]) History: [{}]",
+                            parent.stream_name(),
+                            doc.index_history().join(", ")
+                        )),
+                    ),
+                    original_index,
+                );
+            }
             if !doc.update_index_history(&new_index) {
                 let mut cycle = doc.index_history().to_vec();
                 cycle.push(new_index.clone());
@@ -652,6 +682,7 @@ fn run_pipelines_with(
     node: &Node,
     items: &mut [WriteItem],
     substitutions: &[(String, Vec<(String, JNode)>)],
+    skip: &[bool],
 ) -> Result<IngestPhase, EsException> {
     let mut failures: Vec<Option<EsException>> = vec![None; items.len()];
     let mut stores: Vec<Option<FailedIngest>> = vec![None; items.len()];
@@ -660,7 +691,7 @@ fn run_pipelines_with(
     let mut plans: Vec<Option<(String, String)>> = vec![None; items.len()];
     let mut any = false;
     for (i, item) in items.iter().enumerate() {
-        if item.delete {
+        if item.delete || skip.get(i) == Some(&true) {
             continue;
         }
         let key = (item.index.clone(), item.create);
@@ -1499,7 +1530,7 @@ pub fn simulate_ingest(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     let mut items = crate::documents::simulate_items(&lines, default_index, default_pipeline, req.media.rest_api_version == Some(8))?;
 
     // TransportAbstractBulkAction.applyPipelines, then doInternalExecute
-    let phase = run_pipelines_with(node, &mut items, &substitutions)?;
+    let phase = run_pipelines_with(node, &mut items, &substitutions, &[])?;
     if let Some(t) = merge_type.as_deref() {
         if t != "index" && t != "template" {
             return Err(EsException::illegal_argument(format!("Unsupported merge type '{t}'. Valid values are 'index' and 'template'.")));

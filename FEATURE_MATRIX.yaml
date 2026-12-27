@@ -312,6 +312,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
+    notes: "Slice 1 (2026-12-27, es-rest reindex_management.rs): GET /_reindex/{task_id} (wait_for_completion, timeout), GET /_reindex (detailed) and POST /_reindex/{task_id}/_cancel (wait_for_completion, default true) over the tasks APIs: only reindex parent tasks are found (any other task, a missing one or one on another node is a resource_not_found_exception, Reindex operation [id] not found or reindex task [id] either not found or completed), each rendered with the fields GetReindexResponse exposes, the description reduced to the remote address, sources and destination (DESCRIPTION_PATTERN), a cancel that waits answering the finished task with cancelled true. No task relocates here, so the original task id is the id. Local probe: 9 of 9 requests identical. Module YAML suite: 11 of 11."
   - name: modules-repository-azure
     es_path: modules/repository-azure
     files: 35
@@ -369,6 +370,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
+    notes: "Slice 1 (2026-12-27, es-index streams.rs, es-rest streams.rs): POST /_streams/{name}/_enable and /_disable (logs, logs.ecs, logs.otel; logs with its deprecation warning; enabling refused with 409 while an index of the stream name or a child name exists) and GET /_streams/status, the state kept as the project custom streams (StreamsMetadata: logs_enabled, logs_ecs_enabled, logs_otel_enabled); the write checks of TransportAbstractBulkAction.doStreamsChecks before the ingest phase (no direct write to a child stream of an enabled stream, no pipeline of the request's own when writing to a stream, only STREAMS_ALLOWED_PARAMS among the request's parameters, listed in the order of its RequestParams), the index API's own parameter check, and IngestService's refusal of a pipeline that sends a document into a child stream it has not passed through. The streams APIs carry visibility feature_flag in the specification, yet modules/streams registers them unconditionally and a release 9.6.0 node serves them, so they are routed (tools/gen_rest_routes.py). Local probe: 12 of 12 requests identical. Module YAML suite: 19 of 25; the other 6 tear down with streams.logs_disable name logs and no allowed warning, and Elasticsearch 9.6.0 sends the deprecation warning on every such call too (black-box), so they fail against it alike."
   - name: modules-systemd
     es_path: modules/systemd
     files: 3

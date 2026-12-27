@@ -61,6 +61,8 @@ struct TasksRequest {
     detailed: bool,
     wait_for_completion: bool,
     timeout: Option<Duration>,
+    /// CancelTasksRequest.excludeChildTasks: no task with a parent matches
+    exclude_child_tasks: bool,
 }
 
 impl TasksRequest {
@@ -93,7 +95,7 @@ fn split(req: &RestRequest, name: &str) -> Vec<String> {
 }
 
 /// RestUtils.getTimeout
-fn timeout(req: &RestRequest) -> Result<Option<Duration>, EsException> {
+pub(crate) fn timeout(req: &RestRequest) -> Result<Option<Duration>, EsException> {
     Ok(req.param_as_time("timeout")?.map(|t| Duration::from_millis(t.max(0) as u64)))
 }
 
@@ -105,7 +107,7 @@ fn list_request(req: &RestRequest) -> Result<TasksRequest, EsException> {
     let parent = TaskId::parse(req.param("parent_task_id").as_deref())?;
     let wait_for_completion = req.param_as_bool("wait_for_completion", false)?;
     let timeout = timeout(req)?;
-    Ok(TasksRequest { nodes, actions, target: TaskId::empty(), parent, detailed, wait_for_completion, timeout })
+    Ok(TasksRequest { nodes, actions, target: TaskId::empty(), parent, detailed, wait_for_completion, timeout, exclude_child_tasks: false })
 }
 
 /// What the nodes answered: task infos, the tasks the operation failed
@@ -222,6 +224,7 @@ impl TasksRequest {
             detailed: self.detailed,
             wait_for_completion: self.wait_for_completion,
             timeout: self.timeout,
+            exclude_child_tasks: self.exclude_child_tasks,
         }
     }
 }
@@ -230,7 +233,7 @@ impl TasksRequest {
 
 /// BaseTasksResponse.toXContentCommon: the task failures
 /// (TaskOperationFailure.toXContent), then the node failures
-fn common(b: &mut XContentBuilder, response: &TasksResponse, local_node_id: &str) {
+pub(crate) fn common(b: &mut XContentBuilder, response: &TasksResponse, local_node_id: &str) {
     if !response.task_failures.is_empty() {
         b.start_array("task_failures");
         for (task_id, e) in &response.task_failures {
@@ -402,13 +405,25 @@ pub fn cancel_tasks(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let wait_for_completion = req.param_as_bool("wait_for_completion", false)?;
     req.finish_prepare()?;
     check_group_by(&group_by)?;
-    let request =
-        TasksRequest { nodes, actions, target, parent, detailed: false, wait_for_completion, timeout: None };
+    let request = TasksRequest {
+        nodes,
+        actions,
+        target,
+        parent,
+        detailed: false,
+        wait_for_completion,
+        timeout: None,
+        exclude_child_tasks: false,
+    };
     request.validate()?;
+    let response = cancel(node, &request);
+    Ok(Response::json(200, render(node, &response, &group_by, req.human())))
+}
 
-    // TransportCancelTasksAction.doExecute: a request that can match a
-    // relocatable action runs twice, the first time without waiting, and
-    // the passes are merged (the second wins)
+/// TransportCancelTasksAction.doExecute: a request that can match a
+/// relocatable action runs twice, the first time without waiting, and the
+/// passes are merged (the second wins).
+fn cancel(node: &Node, request: &TasksRequest) -> TasksResponse {
     let mut response = if RELOCATABLE_ACTIONS.iter().any(|a| request.can_match_action(a)) {
         let first = cancel_pass(node, &TasksRequest { wait_for_completion: false, ..request.clone_fields() });
         let second = cancel_pass(node, &request);
@@ -424,7 +439,39 @@ pub fn cancel_tasks(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
             EsException::new("resource_not_found_exception", format!("task [{target}] is not found"), 404),
         ));
     }
-    Ok(Response::json(200, render(node, &response, &group_by, req.human())))
+    response
+}
+
+/// TransportListTasksAction for the tasks of `actions`, detailed or not,
+/// without waiting.
+pub(crate) fn list_actions(node: &Node, actions: &[&str], detailed: bool) -> TasksResponse {
+    let request = TasksRequest {
+        nodes: Vec::new(),
+        actions: actions.iter().map(|a| a.to_string()).collect(),
+        target: TaskId::empty(),
+        parent: TaskId::empty(),
+        detailed,
+        wait_for_completion: false,
+        timeout: None,
+        exclude_child_tasks: false,
+    };
+    list(node, &request)
+}
+
+/// TransportCancelTasksAction for one target task of `actions`, its child
+/// tasks excluded, without waiting.
+pub(crate) fn cancel_target(node: &Node, target: &TaskId, actions: &[&str]) -> TasksResponse {
+    let request = TasksRequest {
+        nodes: Vec::new(),
+        actions: actions.iter().map(|a| a.to_string()).collect(),
+        target: target.clone(),
+        parent: TaskId::empty(),
+        detailed: false,
+        wait_for_completion: false,
+        timeout: None,
+        exclude_child_tasks: true,
+    };
+    cancel(node, &request)
 }
 
 /// mergeResponses: the second pass's tasks, then those only the first
@@ -486,7 +533,9 @@ fn cancel_pass(node: &Node, request: &TasksRequest) -> TasksResponse {
 /// request matches.
 fn cancellable_targets(node: &Node, request: &TasksRequest) -> Result<Vec<Arc<Task>>, EsException> {
     // CancelTasksRequest.match: cancellable and matching action and parent
-    let matches = |t: &Task| t.cancellable && request.matches_action_and_parent(t);
+    let matches = |t: &Task| {
+        t.cancellable && request.matches_action_and_parent(t) && !(request.exclude_child_tasks && t.parent.is_set())
+    };
     if request.target.is_set() {
         let target = &request.target;
         // a task of this node: another node's task is never found here
@@ -517,13 +566,24 @@ pub fn get_task(node: &Node, req: &RestRequest) -> Result<Response, EsException>
     if !task_id.is_set() {
         return Err(EsException::validation(&["task id is required".to_string()]));
     }
-    // TransportGetTaskAction.doExecute
-    let human = req.human();
+    task_result_body(node, &task_id, wait_for_completion, timeout, req.human()).map(|body| Response::json(200, body))
+}
+
+/// TransportGetTaskAction.doExecute for a set task id: the TaskResult as
+/// GetTaskResponse renders it.
+pub(crate) fn task_result_body(
+    node: &Node,
+    task_id: &TaskId,
+    wait_for_completion: bool,
+    timeout: Option<Duration>,
+    human: bool,
+) -> Result<String, EsException> {
+    let task_id = task_id.clone();
     if task_id.node_id != node.local.id {
         // the node is not part of the cluster: look the task up in the
         // results index
         return match crate::task_results::finished_task(node, &task_id, human) {
-            Ok(body) => Ok(Response::json(200, body)),
+            Ok(body) => Ok(body),
             Err(e) if e.error_type == "resource_not_found_exception" => Err(EsException::new(
                 "resource_not_found_exception",
                 format!(
@@ -537,7 +597,7 @@ pub fn get_task(node: &Node, req: &RestRequest) -> Result<Response, EsException>
         };
     }
     let Some(running) = node.tasks.get(task_id.id) else {
-        return crate::task_results::finished_task(node, &task_id, human).map(|body| Response::json(200, body));
+        return crate::task_results::finished_task(node, &task_id, human);
     };
     if wait_for_completion {
         let timeout = timeout.unwrap_or(DEFAULT_WAIT_TIMEOUT);
@@ -548,13 +608,13 @@ pub fn get_task(node: &Node, req: &RestRequest) -> Result<Response, EsException>
         // when the wait ended, completed
         let info = running.info(&node.local.id, true);
         return match crate::task_results::finished_task(node, &task_id, human) {
-            Ok(body) => Ok(Response::json(200, body)),
-            Err(e) if e.error_type == "resource_not_found_exception" => Ok(Response::json(200, task_result(true, &info, human))),
+            Ok(body) => Ok(body),
+            Err(e) if e.error_type == "resource_not_found_exception" => Ok(task_result(true, &info, human)),
             Err(e) => Err(e),
         };
     }
     let info = running.info(&node.local.id, true);
-    Ok(Response::json(200, task_result(false, &info, req.human())))
+    Ok(task_result(false, &info, human))
 }
 
 /// TaskResult.innerToXContent of a result without error or response
