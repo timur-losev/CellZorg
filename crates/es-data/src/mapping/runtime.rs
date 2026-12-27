@@ -317,6 +317,12 @@ fn compile(ty: RuntimeType, script: &RuntimeScript, pending: &mut Pending) -> Re
     }
 }
 
+/// A mapped field's index-time script, compiled in its type's field
+/// script context where the field mapper is built
+pub(super) fn compile_field_script(ty: RuntimeType, script: &RuntimeScript, pending: &mut Pending) -> Result<(), MappingError> {
+    compile(ty, script, pending)
+}
+
 /// What parsing a `runtime` section gives: the fields, and the names an
 /// update sets to null (to be removed).
 #[derive(Default)]

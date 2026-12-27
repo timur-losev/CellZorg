@@ -364,6 +364,7 @@ pub(super) fn parse(full: &str, name: &str, obj: &Map<String, Value>, pending: &
         source_keep,
         copy_to,
         seq,
+        script: None,
     })
 }
 

@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/{Number,Keyword,Date,Boolean,Ip,GeoPoint}FieldMapper.java
+//     (getParameters: where script and on_script_error are written)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
 //     (Builder parameters: serialization)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (toXContent); ObjectMapper.java (subobjects)
@@ -316,6 +318,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if e.split_queries_on_whitespace {
                 put("split_queries_on_whitespace", true.into());
             }
+            put_script(f, &mut put);
             meta(e, &mut put);
             time_series(f, &mut put);
         }
@@ -440,6 +443,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if let Some(n) = null_value {
                 put("null_value", (*n).into());
             }
+            put_script(f, &mut put);
             meta(e, &mut put);
             time_series(f, &mut put);
         }
@@ -458,6 +462,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if e.explicit_coerce {
                 put("coerce", (*coerce).into());
             }
+            put_script(f, &mut put);
             meta(e, &mut put);
             time_series(f, &mut put);
         }
@@ -530,6 +535,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if *ignore_malformed != m.param_defaults.ignore_malformed {
                 put("ignore_malformed", (*ignore_malformed).into());
             }
+            put_script(f, &mut put);
             meta(e, &mut put);
         }
         LeafKind::Ip { ignore_malformed, .. } => {
@@ -547,6 +553,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if let Some(t) = &e.null_value_text {
                 put("null_value", t.clone().into());
             }
+            put_script(f, &mut put);
             meta(e, &mut put);
             time_series(f, &mut put);
         }
@@ -569,6 +576,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if let Some(p) = null_value {
                 put("null_value", serde_json::json!({"lat": p.lat, "lon": p.lon}));
             }
+            put_script(f, &mut put);
             meta(e, &mut put);
             time_series(f, &mut put);
         }
@@ -712,6 +720,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             if f.store {
                 put("store", true.into());
             }
+            put_script(f, &mut put);
             if e.explicit_ignore_malformed {
                 put("ignore_malformed", (*ignore_malformed).into());
             }
@@ -743,6 +752,17 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                 props.insert(key.to_string(), Value::Object(body));
             }
             out.insert("properties".into(), Value::Object(props));
+        }
+    }
+}
+
+/// FieldMapper's script parameter (Script.toXContent) and on_script_error
+/// (written when continue, its default being fail)
+fn put_script(f: &FieldMapping, put: &mut impl FnMut(&str, Value)) {
+    if let Some(script) = &f.script {
+        put("script", script.to_json());
+        if script.on_error_continue {
+            put("on_script_error", "continue".into());
         }
     }
 }

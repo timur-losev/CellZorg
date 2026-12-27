@@ -3,6 +3,9 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse: throwIndexingWithScriptParam;
+//     executeScript), DocumentParser.java (executeIndexTimeScripts), {Number,Keyword,Date,Boolean,Ip,
+//     GeoPoint}FieldMapper.java (indexScriptValues)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
 //     (parseCreateField, SearchAsYouTypeAnalyzer, TrailingShingleTokenFilter)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java (parseObject, parseObjectDynamic, parseArray and the
@@ -1412,6 +1415,7 @@ pub fn parse_request_document(
     // the root document's TypedContextFields read it whole
     let pending = std::mem::take(&mut ctx.pending_contexts);
     resolve_contexts(ctx.mapping, &ctx.dynamic, &mut ctx.fields, pending)?;
+    execute_index_time_scripts(&mut ctx, source)?;
 
     enforce_required_fields(&mut ctx).map_err(|e| failed_to_parse(&root.end_location(), e))?;
     process_flattened_offsets(&mut ctx);
@@ -4135,6 +4139,10 @@ fn parses_leaf_arrays(f: &FieldMapping) -> bool {
 }
 
 fn parse_leaf_values(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
+    // a field with a script fails on any value (parse_field)
+    if f.script.is_some() {
+        return parse_field(ctx, f, node);
+    }
     if let LeafKind::DenseVector(dv) = &f.kind {
         return parse_dense_vector(ctx, f, dv, node);
     }
@@ -4297,6 +4305,145 @@ fn consume_geo_value(
 /// value in one field), LatLonDocValuesField or LatLonPoint; the stored
 /// value is GeoPoint.toString; without doc values the field name goes to
 /// _field_names.
+/// DateFieldMapper.indexValue: the point, the doc value and the stored
+/// value of a timestamp (in the field's resolution)
+fn index_date(ctx: &mut Ctx, f: &FieldMapping, ts: i64) -> Result<(), DocError> {
+    let name = f.full_path.as_str();
+    // the data stream timestamp is kept for its mapper and the _id
+    // (storeTimestampValueForReuse), once
+    if f.full_path == TIMESTAMP_FIELD && ctx.mapping.metadata.data_stream_timestamp_enabled() {
+        if ctx.timestamp.is_some() {
+            return Err(DocError::iae(format!("data stream timestamp field [{TIMESTAMP_FIELD}] encountered multiple values")));
+        }
+        ctx.timestamp = Some(ts);
+    }
+    let skip = ctx.skip_index(f);
+    let mut field = DocField::new(name);
+    if f.index && !skip {
+        field.point = Some(long_to_sortable_bytes(ts));
+    }
+    if f.doc_values {
+        field.doc_value = Some(DocValue::SortedNumeric(ts));
+        field.dv_skip_index = skip;
+    }
+    if field.point.is_some() || field.doc_value.is_some() {
+        ctx.fields.push(field);
+    }
+    if f.store {
+        let mut stored = DocField::new(name);
+        stored.stored = Some(StoredW::Long(ts));
+        ctx.fields.push(stored);
+    }
+    if !f.doc_values && (f.index || f.store) {
+        ctx.add_to_field_names(name);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// DocumentParser.executeIndexTimeScripts
+
+/// What runs the field scripts of a mapping (FieldMapper.executeScript) on
+/// a document being parsed: the script service lives above this crate,
+/// which the node installs once.
+pub trait IndexTimeScripts: Send + Sync {
+    fn execute(&self, doc: &mut ScriptedDocument<'_, '_>) -> Result<(), DocError>;
+}
+
+static INDEX_TIME_SCRIPTS: std::sync::OnceLock<Box<dyn IndexTimeScripts>> = std::sync::OnceLock::new();
+
+/// Install what runs index-time scripts (once; later calls are ignored).
+pub fn install_index_time_scripts(scripts: Box<dyn IndexTimeScripts>) {
+    let _ = INDEX_TIME_SCRIPTS.set(scripts);
+}
+
+/// The values a field script emits, as its field type indexes them
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScriptValues {
+    Longs(Vec<i64>),
+    Doubles(Vec<f64>),
+    Strings(Vec<String>),
+    /// a date's timestamps (DateFieldScript: milliseconds)
+    Dates(Vec<i64>),
+    Booleans(Vec<bool>),
+    /// an ip's addresses as text
+    Ips(Vec<String>),
+    /// geo points as (lat, lon)
+    Points(Vec<(f64, f64)>),
+}
+
+/// The document being parsed, as an index-time script sees it: the
+/// root document's fields so far (DocumentLeafReader's document) and the
+/// source as sent; its scripts' values are indexed into it.
+pub struct ScriptedDocument<'a, 'm> {
+    ctx: &'a mut Ctx<'m>,
+    source: &'a [u8],
+}
+
+impl<'a, 'm> ScriptedDocument<'a, 'm> {
+    pub fn mapping(&self) -> &Mapping {
+        self.ctx.mapping
+    }
+
+    /// SourceToParse.source: the document as sent
+    pub fn source(&self) -> &[u8] {
+        self.source
+    }
+
+    /// the root document's Lucene fields so far
+    pub fn fields(&self) -> &[DocField] {
+        &self.ctx.fields
+    }
+
+    /// MappingLookup.indexTimeScriptMappers
+    pub fn script_fields(&self) -> Vec<&'m FieldMapping> {
+        let mapping: &'m Mapping = self.ctx.mapping;
+        mapping.index_time_script_fields()
+    }
+
+    /// The field's indexValue of each value (the mapper's
+    /// indexScriptValues): as a parsed value would be, without the
+    /// source's offsets.
+    pub fn index_values(&mut self, f: &FieldMapping, values: ScriptValues) -> Result<(), DocError> {
+        let number = |raw: String, is_int: bool| Node::synthetic(JVal::Num { raw, is_int });
+        match values {
+            ScriptValues::Dates(v) => v.into_iter().try_for_each(|ts| index_date(self.ctx, f, ts)),
+            ScriptValues::Points(v) => {
+                v.into_iter().try_for_each(|(lat, lon)| index_geo_point(self.ctx, f, crate::geo::GeoPoint { lat, lon }))
+            }
+            ScriptValues::Longs(v) => v.into_iter().try_for_each(|n| parse_create_field(self.ctx, f, &number(n.to_string(), true))),
+            ScriptValues::Doubles(v) => v.into_iter().try_for_each(|d| {
+                let node = match d.is_finite() {
+                    true => number(format!("{d:?}"), false),
+                    false => Node::synthetic(JVal::Str(crate::java_fmt::java_double(d))),
+                };
+                parse_create_field(self.ctx, f, &node)
+            }),
+            ScriptValues::Strings(v) | ScriptValues::Ips(v) => {
+                v.into_iter().try_for_each(|s| parse_create_field(self.ctx, f, &Node::synthetic(JVal::Str(s))))
+            }
+            ScriptValues::Booleans(v) => v.into_iter().try_for_each(|b| parse_create_field(self.ctx, f, &Node::synthetic(JVal::Bool(b)))),
+        }
+    }
+
+    /// DocumentParserContext.addIgnoredField (on_script_error continue)
+    pub fn add_ignored(&mut self, field: &str) {
+        self.ctx.add_ignored(field);
+    }
+}
+
+/// executeIndexTimeScripts: the installed scripts run on the document
+/// when its mapping has fields with scripts
+fn execute_index_time_scripts(ctx: &mut Ctx, source: &[u8]) -> Result<(), DocError> {
+    if ctx.mapping.index_time_script_fields().is_empty() {
+        return Ok(());
+    }
+    let Some(scripts) = INDEX_TIME_SCRIPTS.get() else {
+        return Err(DocError::new("feature_not_supported", "index-time scripts are not supported here"));
+    };
+    scripts.execute(&mut ScriptedDocument { ctx, source })
+}
+
 fn index_geo_point(ctx: &mut Ctx, f: &FieldMapping, p: crate::geo::GeoPoint) -> Result<(), DocError> {
     use core_codec_lucene::geo_encoding as enc;
     let name = f.full_path.as_str();
@@ -4336,6 +4483,10 @@ fn parse_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocEr
     // nothing ("null")
     let mut at_end = false;
     let result = match &f.kind {
+        // FieldMapper.parse: a field with a script takes no value
+        _ if f.script.is_some() => {
+            Err(DocError::new("illegal_argument_exception", "Cannot index data directly into a field with a [script] parameter"))
+        }
         // a parse of its own: unwrapped failures
         LeafKind::Completion(c) => return parse_completion(ctx, f, c, node),
         // SparseVectorFieldMapper.parse: its failures reach DocumentParser
@@ -6206,36 +6357,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 ctx.record_offset(f, None);
                 return Ok(());
             };
-            // indexValue: the data stream timestamp is kept for its mapper
-            // and the _id (storeTimestampValueForReuse), once
-            if f.full_path == TIMESTAMP_FIELD && ctx.mapping.metadata.data_stream_timestamp_enabled() {
-                if ctx.timestamp.is_some() {
-                    return Err(DocError::iae(format!(
-                        "data stream timestamp field [{TIMESTAMP_FIELD}] encountered multiple values"
-                    )));
-                }
-                ctx.timestamp = Some(ts);
-            }
-            let skip = ctx.skip_index(f);
-            let mut field = DocField::new(name);
-            if f.index && !skip {
-                field.point = Some(long_to_sortable_bytes(ts));
-            }
-            if f.doc_values {
-                field.doc_value = Some(DocValue::SortedNumeric(ts));
-                field.dv_skip_index = skip;
-            }
-            if field.point.is_some() || field.doc_value.is_some() {
-                ctx.fields.push(field);
-            }
-            if f.store {
-                let mut stored = DocField::new(name);
-                stored.stored = Some(StoredW::Long(ts));
-                ctx.fields.push(stored);
-            }
-            if !f.doc_values && (f.index || f.store) {
-                ctx.add_to_field_names(name);
-            }
+            index_date(ctx, f, ts)?;
             ctx.record_offset(f, Some(OffsetKey::Long(ts)));
         }
         LeafKind::Ip { ignore_malformed, null_value } => {

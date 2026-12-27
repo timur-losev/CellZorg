@@ -414,6 +414,13 @@ pub(crate) struct LeafValues<'a> {
 }
 
 impl LeafValues<'_> {
+    /// LeafScript::set_unresolved
+    pub(crate) fn set_unresolved(&self, fields: Vec<String>) {
+        if let Some(script) = &self.script {
+            script.set_unresolved(fields);
+        }
+    }
+
     /// The document's stored _source, parsed.
     fn source(&mut self, doc: i32) -> Result<Option<SValue>, BoxErr> {
         if self.sources.is_none() {

@@ -44,6 +44,12 @@ pub struct Node {
 }
 
 impl Node {
+    /// A value made here rather than read (an index-time script's), at
+    /// no location
+    pub fn synthetic(val: JVal) -> Node {
+        Node { val, line: 0, column: 0, end: (0, 0), key: None, expanded: false }
+    }
+
     /// "line:column" as XContentLocation prints it
     pub fn location(&self) -> String {
         format!("{}:{}", self.line, self.column)

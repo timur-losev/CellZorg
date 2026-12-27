@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (scriptParam: not updateable;
+//     onScriptErrorParam: updateable), {Number,Keyword,Date,Boolean,Ip,GeoPoint}FieldMapper.java (getParameters)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
 //     (Builder parameters: merge rules)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (Builder.merge: object to pass-through, priority)
@@ -93,6 +95,7 @@ enum Rule {
     NormsOff,
 }
 
+#[derive(Clone)]
 struct Param {
     name: &'static str,
     rule: Rule,
@@ -188,6 +191,10 @@ fn params(f: &FieldMapping) -> Vec<Param> {
     // TimeSeriesParams: neither is updateable
     let dimension = Param::flag("time_series_dimension", Equal, f.time_series_dimension);
     let metric = Param::nullable("time_series_metric", f.time_series_metric.map(str::to_string));
+    // FieldMapper.Parameter.scriptParam (not updateable, Objects::toString)
+    // and onScriptErrorParam (updateable)
+    let script = Param::nullable("script", f.script.as_ref().map(|s| s.to_java_string()));
+    let on_script_error = Param::updateable("on_script_error");
     let mut list = match &f.kind {
         LeafKind::Keyword { null_value, norms, index_options, normalizer, skip_original_value, .. } => vec![
             index,
@@ -202,6 +209,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::nullable("normalizer", normalizer.clone()),
             Param::flag("normalizer_skip_store_original_value", Equal, *skip_original_value),
             Param::updateable("split_queries_on_whitespace"),
+            script.clone(),
+            on_script_error.clone(),
             Param::updateable("meta"),
             dimension,
         ],
@@ -251,6 +260,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("ignore_malformed"),
             Param::updateable("coerce"),
             Param::nullable("null_value", null_value.map(|n| n.to_string())),
+            script.clone(),
+            on_script_error.clone(),
             Param::updateable("meta"),
             dimension,
             metric,
@@ -261,6 +272,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             store,
             Param::updateable("ignore_malformed"),
             Param::updateable("coerce"),
+            script.clone(),
+            on_script_error.clone(),
             Param::updateable("meta"),
             dimension,
             metric,
@@ -298,6 +311,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::new("locale", Equal, crate::date::locale_string(*locale)),
             Param::nullable("null_value", e.null_value_text.clone()),
             Param::updateable("ignore_malformed"),
+            script.clone(),
+            on_script_error.clone(),
             Param::updateable("meta"),
         ],
         LeafKind::Boolean { null_value, .. } => vec![
@@ -306,6 +321,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             index,
             Param::nullable("null_value", null_value.map(|b| b.to_string())),
             store,
+            script.clone(),
+            on_script_error.clone(),
             Param::updateable("ignore_malformed"),
             dimension,
         ],
@@ -315,6 +332,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             store,
             Param::updateable("ignore_malformed"),
             Param::nullable("null_value", e.null_value_text.clone()),
+            script.clone(),
+            on_script_error.clone(),
             Param::updateable("meta"),
             dimension,
         ],
@@ -329,6 +348,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("ignore_z_value"),
             // Objects.toString of the GeoPoint
             Param::nullable("null_value", null_value.map(|p| p.to_java_string())),
+            script.clone(),
+            on_script_error.clone(),
             Param::updateable("meta"),
             dimension,
             metric,

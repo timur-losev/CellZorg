@@ -271,7 +271,9 @@ enum ValueFetcher {
     /// script's values (sorted as doc values), a date's in its format;
     /// GeoPointScriptFieldType.valueFetcher: the script's points in the
     /// order emitted, in the geometry format
-    Runtime { name: String, date: Option<DateFormatter>, geo: Option<GeoFormat> },
+    /// `emitted`: a mapped field's index-time script (FieldValues
+    /// .valueFetcher) shows the values in the order its script emits them
+    Runtime { name: String, date: Option<DateFormatter>, geo: Option<GeoFormat>, emitted: bool },
     /// StoredValueFetcher(_id)
     Id,
     /// IndexFieldType: the index name
@@ -902,6 +904,27 @@ fn value_fetcher(
         }
     };
     let source = |null_value: Option<Value>, parse: SourceParse| ValueFetcher::Source { paths: paths.clone(), null_value, parse };
+    // a field with a script: its type's format check, then
+    // FieldValues.valueFetcher (the script's values as emitted)
+    if fm.script.is_some() {
+        let runtime = |date: Option<DateFormatter>, geo: Option<GeoFormat>| ValueFetcher::Runtime {
+            name: name.to_string(),
+            date,
+            geo,
+            emitted: true,
+        };
+        return Ok(match &fm.kind {
+            LeafKind::Date { formatter, .. } => match format {
+                None => runtime(Some((*formatter).clone()), None),
+                Some(f) => runtime(Some(custom_date_formatter(f, formatter.locale())?), None),
+            },
+            LeafKind::GeoPoint { .. } => runtime(None, Some(geo_format(format, name)?)),
+            _ => {
+                no_format(true)?;
+                runtime(None, None)
+            }
+        });
+    }
     Ok(match &fm.kind {
         // MatchOnlyTextFieldType and SearchAsYouTypeFieldType.valueFetcher:
         // SourceValueFetcher.toString
@@ -1065,7 +1088,7 @@ fn runtime_fetcher(
                 BuildError::Invalid(m) => fetch_error(&name, pattern, m),
                 BuildError::NotSupported(m) => EsException::not_supported(m),
             })?;
-            return Ok(ValueFetcher::Runtime { name, date: None, geo: Some(geo) });
+            return Ok(ValueFetcher::Runtime { name, date: None, geo: Some(geo), emitted: false });
         }
         (RuntimeType::Long | RuntimeType::Double, Some(_)) => {
             return Err(EsException::not_supported(format!(
@@ -1078,7 +1101,7 @@ fn runtime_fetcher(
         }
         (_, None) => None,
     };
-    Ok(ValueFetcher::Runtime { name, date, geo: None })
+    Ok(ValueFetcher::Runtime { name, date, geo: None, emitted: false })
 }
 
 pub(crate) fn custom_date_formatter(format: &str, locale: Locale) -> Result<DateFormatter, BuildError> {
@@ -1149,16 +1172,21 @@ impl ValueFetcher {
                     None => values,
                 })
             }
-            ValueFetcher::Runtime { name, date, geo } => {
+            ValueFetcher::Runtime { name, date, geo, emitted } => {
                 use crate::runtime_fields::Emitted;
                 let Some((_, values)) = hit.runtime.iter().find(|(n, _)| n == name) else { return Ok(Vec::new()) };
+                let sorted = !*emitted;
                 Ok(match values.clone() {
                     Emitted::Strings(mut v) => {
-                        v.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+                        if sorted {
+                            v.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+                        }
                         v.into_iter().map(Fetched::Str).collect()
                     }
                     Emitted::Longs(mut v) => {
-                        v.sort();
+                        if sorted {
+                            v.sort();
+                        }
                         match date {
                             Some(f) => v
                                 .into_iter()
@@ -1168,14 +1196,18 @@ impl ValueFetcher {
                         }
                     }
                     Emitted::Doubles(mut v) => {
-                        v.sort_by(|a, b| a.total_cmp(b));
+                        if sorted {
+                            v.sort_by(|a, b| a.total_cmp(b));
+                        }
                         v.into_iter().map(Fetched::Double).collect()
                     }
                     Emitted::Booleans { falses, trues } => std::iter::repeat_n(Fetched::Bool(false), falses as usize)
                         .chain(std::iter::repeat_n(Fetched::Bool(true), trues as usize))
                         .collect(),
                     Emitted::Ips(mut v) => {
-                        v.sort();
+                        if sorted {
+                            v.sort();
+                        }
                         v.iter().map(|b| Fetched::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(b)))).collect()
                     }
                     // the points as emitted, each formatted

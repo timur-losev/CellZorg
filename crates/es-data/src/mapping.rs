@@ -3,6 +3,9 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (scriptParam, onScriptErrorParam,
+//     addScriptValidation), NumberFieldMapper.java (NumberType.compile: long and double only),
+//     server/src/main/java/org/elasticsearch/script/Script.java (parse, build, toXContent, toString)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
 //     (Builder parameters and validators, getShingleFieldName, Defaults)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (Subobjects.from, Builder.buildMappers, flattenBuildersIfNeeded,
@@ -478,11 +481,145 @@ pub struct FieldMapping {
     /// FieldMapper.CopyTo: the fields each value is copied to, in the order
     /// given
     pub copy_to: Vec<String>,
+    /// the `script` parameter: an index-time script whose values the
+    /// field indexes (FieldMapper.executeScript), with on_script_error
+    pub script: Option<IndexScript>,
     /// Position among the mappers parsed from one mapping (MappingParser
     /// order). A put-mapping merge visits incoming siblings in the order a
     /// java.util.HashMap filled in this order iterates
     /// (ObjectMapper.Builder.mergeChildMappers, MultiFields.Builder.mergeFrom).
     pub seq: u32,
+}
+
+/// FieldMapper's `script` parameter (Script.parse of an inline script:
+/// stored ones are refused) and its on_script_error
+#[derive(Clone, Debug, PartialEq)]
+pub struct IndexScript {
+    pub source: String,
+    pub lang: String,
+    pub options: serde_json::Map<String, Value>,
+    pub params: serde_json::Map<String, Value>,
+    /// on_script_error: continue (a failing script leaves the field out
+    /// and marks it ignored) rather than fail
+    pub on_error_continue: bool,
+}
+
+impl IndexScript {
+    /// Script.parse of the parameter's value for the field `name`
+    fn parse(v: &Value, name: &str) -> Result<IndexScript, MappingError> {
+        let parse_exception = |reason: String| failed("parse_exception", reason);
+        let entries = match v {
+            Value::String(code) => {
+                return Ok(IndexScript {
+                    source: code.clone(),
+                    lang: "painless".into(),
+                    options: serde_json::Map::new(),
+                    params: serde_json::Map::new(),
+                    on_error_continue: false,
+                })
+            }
+            Value::Object(entries) => entries,
+            _ => return Err(iae("Script value should be a String or a Map")),
+        };
+        let (mut source, mut stored, mut lang) = (None, false, None);
+        let (mut params, mut options) = (serde_json::Map::new(), serde_json::Map::new());
+        for (key, value) in entries {
+            let string_value = || match value {
+                Value::String(s) => Ok(Some(s.clone())),
+                Value::Null => Ok(None),
+                _ => Err(parse_exception(format!("Value must be of type String: [{key}]"))),
+            };
+            match key.as_str() {
+                "lang" => lang = string_value()?,
+                "params" | "options" => {
+                    let map = match value {
+                        Value::Object(m) => m.clone(),
+                        Value::Null => serde_json::Map::new(),
+                        _ => return Err(parse_exception(format!("Value must be of type Map: [{key}]"))),
+                    };
+                    if key == "params" {
+                        params = map;
+                    } else {
+                        options = map;
+                    }
+                }
+                "source" | "inline" => source = string_value()?,
+                "id" | "stored" => {
+                    source = string_value()?;
+                    stored = true;
+                }
+                _ => return Err(parse_exception(format!("Unsupported field [{key}]"))),
+            }
+        }
+        let Some(source) = source else {
+            return Err(parse_exception("Expected one of [source] or [id] fields, but found none".into()));
+        };
+        if stored {
+            if lang.is_some() {
+                return Err(iae("[lang] cannot be specified for stored scripts"));
+            }
+            return Err(iae(format!("stored scripts are not supported on field [{name}]")));
+        }
+        if options.keys().any(|k| k != "content_type") {
+            return Err(iae(format!("illegal compiler options [{}] specified", java_map_string(&options))));
+        }
+        Ok(IndexScript { source, lang: lang.unwrap_or_else(|| "painless".into()), options, params, on_error_continue: false })
+    }
+
+    /// Script.toXContent: source, lang, options when any, params when any
+    pub fn to_json(&self) -> Value {
+        let mut out = serde_json::Map::new();
+        out.insert("source".into(), self.source.clone().into());
+        out.insert("lang".into(), self.lang.clone().into());
+        if !self.options.is_empty() {
+            out.insert("options".into(), Value::Object(self.options.clone()));
+        }
+        if !self.params.is_empty() {
+            out.insert("params".into(), Value::Object(self.params.clone()));
+        }
+        Value::Object(out)
+    }
+
+    /// Script.toString (a merge conflict prints it)
+    pub fn to_java_string(&self) -> String {
+        format!(
+            "Script{{type=inline, lang='{}', idOrCode='{}', options={}, params={}}}",
+            self.lang,
+            self.source,
+            java_map_string(&self.options),
+            java_map_string(&self.params)
+        )
+    }
+}
+
+/// AbstractMap.toString of a map's entries as given
+fn java_map_string(m: &serde_json::Map<String, Value>) -> String {
+    let entries: Vec<String> = m
+        .iter()
+        .map(|(k, v)| match v {
+            Value::String(s) => format!("{k}={s}"),
+            other => format!("{k}={other}"),
+        })
+        .collect();
+    format!("{{{}}}", entries.join(", "))
+}
+
+impl Mapping {
+    /// MappingLookup.indexTimeScriptMappers: the fields with a script
+    pub fn index_time_script_fields(&self) -> Vec<&FieldMapping> {
+        fn walk<'a>(o: &'a ObjectMapping, out: &mut Vec<&'a FieldMapping>) {
+            for m in o.properties.values() {
+                match m {
+                    Mapper::Leaf(f) if f.script.is_some() => out.push(f),
+                    Mapper::Object(child) => walk(child, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.root, &mut out);
+        out
+    }
 }
 
 impl FieldMapping {
@@ -4416,6 +4553,7 @@ fn parse_leaf(
         echo: Echo::default(),
         source_keep: None,
         copy_to: Vec::new(),
+        script: None,
         seq: pending.next_seq(),
     };
     let params: &[&str] = match ty {
@@ -4438,6 +4576,8 @@ fn parse_leaf(
     // Parameter.isConfigured (given, and not the default) where validate()
     // asks for it
     let mut configured: Vec<&'static str> = Vec::new();
+    let mut script: Option<IndexScript> = None;
+    let mut on_script_continue = false;
     let mut ignore_above: Option<i32> = None;
     let mut skip_original_value: Option<bool> = None;
     let mut gap: Option<i32> = None;
@@ -4655,15 +4795,15 @@ fn parse_leaf(
             ("split_queries_on_whitespace", _) => f.echo.split_queries_on_whitespace = bool_param(v, k)?,
             // FieldMapper.Parameter.scriptParam: Script.parse; compiled when built
             ("script", _) => {
+                script = None;
                 if !v.is_null() {
-                    if !(v.is_string() || v.is_object()) {
-                        return Err(iae("Script value should be a String or a Map"));
-                    }
+                    script = Some(IndexScript::parse(v, name)?);
                     configured.push("script");
                 }
             }
             ("on_script_error", _) => {
-                if restricted(v, k, &["fail", "continue"])? == "continue" {
+                on_script_continue = restricted(v, k, &["fail", "continue"])? == "continue";
+                if on_script_continue {
                     configured.push("on_script_error");
                 }
             }
@@ -4943,7 +5083,34 @@ fn parse_leaf(
                 if let Some(q) = script_precludes.iter().find(|q| configured.contains(q)) {
                     return Err(iae(format!("Field [{q}] cannot be set in conjunction with field [script]")));
                 }
-                pending.unsupported(unsupported(p));
+                // NumberType.compile: only long and double fields take one
+                if !matches!(ty, "long" | "double" | "keyword" | "date" | "date_nanos" | "boolean" | "ip" | "geo_point") {
+                    pending.build(iae(format!("Unknown parameter [script] for mapper [{name}]")));
+                }
+                f.script = script.take().map(|s| IndexScript { on_error_continue: on_script_continue, ..s });
+                // Builder.build: the script compiled in its type's context
+                // (the type's compile: LongFieldScript, DoubleFieldScript, ...)
+                let context = match ty {
+                    "long" => Some(runtime::RuntimeType::Long),
+                    "double" => Some(runtime::RuntimeType::Double),
+                    "keyword" => Some(runtime::RuntimeType::Keyword),
+                    "date" | "date_nanos" => Some(runtime::RuntimeType::Date),
+                    "boolean" => Some(runtime::RuntimeType::Boolean),
+                    "ip" => Some(runtime::RuntimeType::Ip),
+                    "geo_point" => Some(runtime::RuntimeType::GeoPoint),
+                    _ => None,
+                };
+                if let (Some(context), Some(s)) = (context, &f.script) {
+                    let compiled = runtime::RuntimeScript {
+                        source: s.source.clone(),
+                        lang: s.lang.clone(),
+                        options: s.options.clone(),
+                        params: s.params.clone(),
+                    };
+                    if let Err(e) = runtime::compile_field_script(context, &compiled, pending) {
+                        pending.build(e);
+                    }
+                }
             }
             "on_script_error" if configured.contains(&"on_script_error") && !configured.contains(&"script") => {
                 return Err(iae("Field [on_script_error] requires field [script] to be configured"));

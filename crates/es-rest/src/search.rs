@@ -740,7 +740,18 @@ impl Target<'_> {
         // whose lookup is forked for the field; GeoPointScriptFieldType's
         // runs the script on the context's lookup)
         for name in fields.as_ref().map(FieldFetcher::runtime_fields).unwrap_or_default() {
-            let rt = kinds.runtime[name].clone();
+            let rt = match kinds.runtime.get(name) {
+                Some(rt) => rt.clone(),
+                // a mapped field's index-time script (FieldValues
+                // .valueFetcher: the script on the search's lookup)
+                None => {
+                    let f = mapping.lookup(name).filter(|f| f.script.is_some()).ok_or_else(|| {
+                        EsException::internal(format!("no script for the fields option to run on [{name}]"))
+                    })?;
+                    let script = f.script.as_ref().expect("filtered on a script");
+                    Arc::new(crate::index_time_scripts::runtime_type(f, script).map_err(|e| EsException::illegal_argument(e.reason))?)
+                }
+            };
             let compiled = match rt.ty {
                 es_data::mapping::runtime::RuntimeType::GeoPoint => crate::runtime_fields::Compiled::new_in_chain(rt, kinds, Vec::new()),
                 _ => crate::runtime_fields::Compiled::new(rt, kinds),

@@ -690,6 +690,7 @@ impl ScoreScript {
             empties: RefCell::new(Vec::new()),
             stored: RefCell::new(None),
             lookups: RefCell::new(Vec::new()),
+            unresolved: RefCell::new(Vec::new()),
             failures: RefCell::new(Vec::new()),
             emitted: RefCell::new(Vec::new()),
             emitted_chars: std::cell::Cell::new(0),
@@ -740,6 +741,12 @@ pub(crate) struct LeafScript<'a> {
 }
 
 impl LeafScript<'_> {
+    /// An index-time script's document: reading one of these fields'
+    /// doc values first needs its script run (UNRESOLVED_FIELD)
+    pub(crate) fn set_unresolved(&self, fields: Vec<String>) {
+        *self.leaf.unresolved.borrow_mut() = fields;
+    }
+
     /// setDocument, the scorer's score, then execute: the script's double
     /// result; a runtime failure is its script_exception
     pub(crate) fn execute(&self, doc: i32, score: f32) -> Result<f64, BoxErr> {
@@ -1235,6 +1242,11 @@ pub(crate) fn cause_exception(c: &Cause) -> EsException {
     out
 }
 
+/// The cause a script's read of an unresolved index-time field fails
+/// with (its reason the field), which index_time_scripts.rs answers by
+/// running that field's script first; never rendered
+pub(crate) const UNRESOLVED_FIELD: &str = "unresolved_index_time_field";
+
 /// The handle of the doc lookup; a field's doc values are 1 + its column.
 const DOC_HANDLE: u64 = 0;
 const DOC_CLASS: &str = "org.elasticsearch.search.lookup.LeafDocLookup";
@@ -1520,6 +1532,9 @@ struct Leaf<'a> {
     /// in the order asked
     stored: RefCell<Option<Rc<Vec<Vec<core_codec_lucene::stored_fields::StoredField>>>>>,
     lookups: RefCell<Vec<String>>,
+    /// an index-time script's document: the fields whose scripts have not
+    /// run yet (DocumentLeafReader.checkField runs one first)
+    unresolved: RefCell<Vec<String>>,
     /// a runtime field column's failures by document (its script's, or
     /// its values' encoding), raised as a script advances to the
     /// document: (column, failures)
@@ -1815,7 +1830,17 @@ impl Leaf<'_> {
         Some(std::borrow::Cow::Owned(keyed))
     }
 
+    /// DocumentLeafReader.checkField: a field whose index-time script has
+    /// not run yet
+    fn check_resolved(&self, field: &str) -> Result<(), Cause> {
+        match self.unresolved.borrow().iter().any(|f| f == field) {
+            true => Err(Cause::new(UNRESOLVED_FIELD, field)),
+            false => Ok(()),
+        }
+    }
+
     fn doc_values(&self, field: &str, via_field: bool) -> Result<PValue, Cause> {
+        self.check_resolved(field)?;
         if let Some(dv) = self.field_doc(field).and_then(|f| f.vector.clone()) {
             let column = self.vector_column(field, &dv)?;
             let class = crate::script_vectors::DOC_VALUES_CLASS;
@@ -1900,6 +1925,7 @@ impl Leaf<'_> {
     /// DocValuesDocReader.field: the field API's view of a field, over the
     /// same column as doc[field]; an EmptyField for a field not mapped
     fn script_field(&self, field: &str) -> Result<PValue, Cause> {
+        self.check_resolved(field)?;
         let Some(f) = self.field_doc(field) else {
             self.refuse_unmapped(field)?;
             let mut empties = self.empties.borrow_mut();

@@ -625,6 +625,7 @@ pub(super) fn parse(
         source_keep,
         copy_to,
         seq,
+        script: None,
     })
 }
 

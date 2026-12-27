@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources:
+//   server/src/main/java/org/elasticsearch/index/mapper/DocumentLeafReader.java (the document a field script reads)
 //   server/src/main/java/org/elasticsearch/index/engine/InternalEngine.java
 //     (index/planIndexingAsPrimary, delete/planDeletionAsPrimary/deleteInLucene,
 //      innerNoOp, resolveDocVersion, refresh scopes, refreshIfNeeded,
@@ -532,6 +533,25 @@ fn codec_options_for(options: es_codec::es_writer::CodecOptions, mapping: &Mappi
         plain_id_postings: mapping.metadata.data_stream_timestamp_enabled() && mapping.time_series.is_none(),
         ..options
     }
+}
+
+/// DocumentLeafReader: the document being parsed as a segment of its own,
+/// held in memory, which its index-time scripts read (written with the
+/// Elasticsearch96 formats; JVM artifact: Elasticsearch reads the
+/// document's fields in place, a LeafReader over the LuceneDocument)
+pub fn document_segment(mapping: &Mapping, fields: &[DocField]) -> Result<SegmentHandle, String> {
+    es_codec::register_formats();
+    let mut chain = core_codec_lucene::indexing_chain::IndexingChain::new();
+    chain.add_document(fields, &es_data::document::es_norm)?;
+    let inverted = chain.finish();
+    let name = "_0";
+    let id = core_codec_lucene::segment_writer::new_segment_id(0x23);
+    let options = codec_options_for(es_codec::es_writer::CodecOptions::default(), mapping);
+    let files = es_codec::es_writer::write_es96_segment(&inverted, name, &id, false, options, &|f| field_context(mapping, f));
+    let mut seg = SegmentHandle::open_in_memory(files.into_iter().collect(), name, &id).map_err(|e| e.to_string())?;
+    seg.set_postings_resolver(es_codec::synthetic_id::postings_resolver);
+    seg.set_knn_resolver(es_codec::flat_vectors::knn_resolver);
+    Ok(seg)
 }
 
 impl SegmentCodec for Es96Codec {

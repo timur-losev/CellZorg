@@ -197,6 +197,9 @@ pub fn register_skipper_resolver(resolver: SkipperResolver) {
 
 pub struct SegmentHandle {
     dir: PathBuf,
+    /// a segment held in memory (its files by name) rather than in `dir`:
+    /// the one-document segment an index-time script reads (DocumentLeafReader)
+    memory: Option<std::sync::Arc<BTreeMap<String, Vec<u8>>>>,
     pub seg_name: String,
     pub seg_id: [u8; ID_LENGTH],
     pub max_doc: i32,
@@ -261,8 +264,33 @@ impl SegmentHandle {
             (load_virtual(dir, name, ".fnm", si.is_compound_file, id)?, String::new())
         };
         let fields = field_infos::read(&fnm, id, &fnm_suffix)?;
-        Ok(SegmentHandle {
-            dir: dir.to_path_buf(),
+        Ok(Self::opened(dir.to_path_buf(), None, name, id, si, del_gen, fields))
+    }
+
+    /// Open a segment whose files (not compound, no deletes, no doc
+    /// values updates) are held in memory, by file name.
+    pub fn open_in_memory(files: BTreeMap<String, Vec<u8>>, name: &str, id: &[u8; ID_LENGTH]) -> Result<SegmentHandle, BoxErr> {
+        let read = |ext: &str| files.get(&format!("{name}{ext}")).cloned().ok_or_else(|| format!("{name}{ext}: not in memory"));
+        let si = segment_info::read(&read(".si")?, id, name)?;
+        if si.is_compound_file {
+            return Err(format!("{name}: a compound segment is not read from memory").into());
+        }
+        let fields = field_infos::read(&read(".fnm")?, id, "")?;
+        Ok(Self::opened(PathBuf::new(), Some(std::sync::Arc::new(files)), name, id, si, -1, fields))
+    }
+
+    fn opened(
+        dir: PathBuf,
+        memory: Option<std::sync::Arc<BTreeMap<String, Vec<u8>>>>,
+        name: &str,
+        id: &[u8; ID_LENGTH],
+        si: segment_info::SegmentInfo,
+        del_gen: i64,
+        fields: Vec<FieldInfo>,
+    ) -> SegmentHandle {
+        SegmentHandle {
+            dir,
+            memory,
             seg_name: name.to_string(),
             seg_id: *id,
             max_doc: si.max_doc,
@@ -282,7 +310,7 @@ impl SegmentHandle {
             centroid_resolver: None,
             graph_resolver: None,
             dv_resolver: DV_RESOLVER.get().copied(),
-        })
+        }
     }
 
     /// The same segment without the terms and postings read so far: a
@@ -292,6 +320,7 @@ impl SegmentHandle {
     pub fn fresh(&self) -> SegmentHandle {
         SegmentHandle {
             dir: self.dir.clone(),
+            memory: self.memory.clone(),
             seg_name: self.seg_name.clone(),
             seg_id: self.seg_id,
             max_doc: self.max_doc,
@@ -324,7 +353,7 @@ impl SegmentHandle {
             return Ok(None);
         }
         let g = to_base36(self.del_gen as u64);
-        let bytes = std::fs::read(self.dir.join(format!("{}_{g}.liv", self.seg_name)))?;
+        let bytes = self.read_file(&format!("{}_{g}.liv", self.seg_name))?;
         codec_util::check_footer(&bytes)?;
         let mut input = ByteSliceInput::new(&bytes);
         codec_util::check_index_header(&mut input, "Lucene90LiveDocs", 0, 0, Some(&self.seg_id), &g)?;
@@ -371,8 +400,8 @@ impl SegmentHandle {
         } else {
             let g = to_base36(info.dv_gen as u64);
             (
-                std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.dvm", self.seg_name)))?,
-                std::fs::read(self.dir.join(format!("{}_{g}_{suffix}.dvd", self.seg_name)))?,
+                self.read_file(&format!("{}_{g}_{suffix}.dvm", self.seg_name))?,
+                self.read_file(&format!("{}_{g}_{suffix}.dvd", self.seg_name))?,
                 format!("{g}_{suffix}"),
             )
         };
@@ -983,7 +1012,7 @@ impl SegmentHandle {
         }
         let g = to_base36(info.dv_gen as u64);
         let file = format!("{}_{g}_{suffix}.{ext}", self.seg_name);
-        let bytes = std::fs::read(self.dir.join(&file))?;
+        let bytes = self.read_file(&file)?;
         crate::input::observe::loaded(&file, &bytes);
         Ok((bytes, format!("{g}_{suffix}")))
     }
@@ -1184,7 +1213,18 @@ impl SegmentHandle {
     }
 
     pub fn load(&self, ext: &str) -> Result<Vec<u8>, BoxErr> {
+        if self.memory.is_some() {
+            return self.read_file(&format!("{}{ext}", self.seg_name));
+        }
         load_virtual(&self.dir, &self.seg_name, ext, self.is_compound, &self.seg_id)
+    }
+
+    /// One file of the segment's directory (or of its files in memory).
+    fn read_file(&self, file: &str) -> Result<Vec<u8>, BoxErr> {
+        match &self.memory {
+            Some(files) => files.get(file).cloned().ok_or_else(|| format!("{file}: not found").into()),
+            None => Ok(std::fs::read(self.dir.join(file))?),
+        }
     }
 
     /// The fields of the Completion104 postings format that have terms
