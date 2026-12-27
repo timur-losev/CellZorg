@@ -375,7 +375,8 @@ fn explain_in(
                 query_docs.push(eval_leaf(seg, &sub, scorers, 1.0)?.into_keys().collect());
                 query_texts.push(query_string(&sub, "", cx.text));
             }
-            function.0.explain_doc_with_terms(seg, doc, inner, query_docs, query_texts, own, scorers.query_terms(function)?)
+            let own_text = query_string(q, "", cx.text);
+            function.0.explain_doc_named(seg, doc, inner, query_docs, query_texts, own, scorers.query_terms(function)?, &own_text)
         }
         // BlockJoinWeight.explain / BlockJoinScorer.explain: the best
         // matching child of the block (the worst for score mode Min)
@@ -806,7 +807,10 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
         Query::ToChildBlockJoin { parent, .. } => {
             format!("ToChildBlockJoinQuery ({})", query_string(parent, "", text))
         }
-        Query::FunctionScore { query, function } => function.0.query_string(&query_string(query, field, text)),
+        Query::FunctionScore { query, function } => {
+            let texts: Vec<String> = function.0.queries().iter().map(|s| query_string(s, "", text)).collect();
+            function.0.query_string_with(&query_string(query, field, text), &texts)
+        }
         Query::MultiTerm { field: f, .. } => format!("{}MultiTermQuery", prefix(f, field)),
         Query::Custom(_) | Query::Rewrite(_) => "Query".to_string(),
     }

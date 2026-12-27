@@ -98,6 +98,7 @@ fn render(name: &str, body: &Value, stage: Stage) -> Option<String> {
         "nested" => nested(body, stage)?,
         "constant_score" => constant_score(body, stage)?,
         "dis_max" => dis_max(body, stage)?,
+        "boosting" => boosting(body, stage)?,
         "prefix" => multi_term(MultiTerm::Prefix, body, stage)?,
         "wildcard" => multi_term(MultiTerm::Wildcard, body, stage)?,
         "regexp" => multi_term(MultiTerm::Regexp, body, stage)?,
@@ -747,6 +748,19 @@ fn constant_score(body: &Value, stage: Stage) -> Option<String> {
     let o = body.as_object()?;
     let mut out = Obj::new();
     out.field("filter", render_query(o.get("filter")?)?);
+    print_boost_and_name(&mut out, o, stage, false)?;
+    Some(out.done())
+}
+
+/// BoostingQueryBuilder.doXContent: the positive and negative queries, the
+/// negative boost (all set before the boost), the boost, the name (set
+/// after it).
+fn boosting(body: &Value, stage: Stage) -> Option<String> {
+    let o = body.as_object()?;
+    let mut out = Obj::new();
+    out.field("positive", render_query(o.get("positive")?)?);
+    out.field("negative", render_query(o.get("negative")?)?);
+    out.field("negative_boost", java_float(parsed_boost(Some(o.get("negative_boost")?))?));
     print_boost_and_name(&mut out, o, stage, false)?;
     Some(out.done())
 }

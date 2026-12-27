@@ -628,6 +628,29 @@ pub trait ScoreFunction: std::fmt::Debug + Send + Sync {
     /// Query.toString of the query, given the wrapped query's.
     fn query_string(&self, inner: &str) -> String;
 
+    /// `query_string` given also the Query.toString() of each of
+    /// `queries` (a function that prints the queries it reads).
+    fn query_string_with(&self, inner: &str, _query_texts: &[String]) -> String {
+        self.query_string(inner)
+    }
+
+    /// `explain_doc_with_terms` given the query's own Query.toString()
+    /// (a weight that names its query in its explanation).
+    #[allow(clippy::too_many_arguments)]
+    fn explain_doc_named(
+        &self,
+        seg: &mut crate::reader::SegmentHandle,
+        doc: i32,
+        inner: crate::explain::Explanation,
+        query_docs: Vec<Vec<i32>>,
+        query_texts: Vec<String>,
+        boost: f32,
+        terms: &[crate::term_collector::QueryTerm],
+        _own_text: &str,
+    ) -> Result<crate::explain::Explanation, BoxErr> {
+        self.explain_doc_with_terms(seg, doc, inner, query_docs, query_texts, boost, terms)
+    }
+
     /// Query.equals: the same class (`as_any` downcasts the other) and
     /// the same parameters.
     fn equals(&self, other: &dyn ScoreFunction) -> bool;

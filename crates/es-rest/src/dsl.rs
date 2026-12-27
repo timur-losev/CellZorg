@@ -2339,6 +2339,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             named(cx, "term", name, Query::boosted(q, boost))
         }
         "constant_score" => parse_constant_score(body, types, cx),
+        "boosting" => crate::boosting_query::parse(body, types, cx),
         "function_score" => crate::function_score::parse(body, types, cx),
         "script_score" => crate::script_score::parse(body, types, cx),
         "distance_feature" => crate::distance_feature::parse(body, types, cx),

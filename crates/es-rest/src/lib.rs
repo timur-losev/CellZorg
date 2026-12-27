@@ -65,6 +65,7 @@ pub(crate) mod intervals_query;
 pub(crate) mod bitmap_terms;
 pub(crate) mod query_wire;
 pub(crate) mod blended_term_query;
+pub(crate) mod boosting_query;
 pub(crate) mod combined_fields;
 pub(crate) mod query_string;
 pub(crate) mod reanalyzing;
