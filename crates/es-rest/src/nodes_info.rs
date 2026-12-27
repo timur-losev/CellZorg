@@ -13,6 +13,11 @@
 //   search/aggregations/support/AggregationInfo.java, ValuesSourceRegistry.java,
 //   CoreValuesSourceType.java, TimeSeriesValuesSourceType.java; search/SearchModule.java
 //   common/xcontent XContentBuilder.humanReadableField (TimeValue, ByteSizeValue)
+//   plugins/PluginDescriptor.java (toXContent),
+//   action/admin/cluster/node/info/PluginsAndModules.java (getModuleInfos)
+// and modules/{aggregations,analysis-common,data-streams,dot-prefix-validation,
+//   ingest-common,lang-mustache,lang-painless,mapper-extras,reindex,
+//   rest-root}/build.gradle (the esplugin descriptions and classnames)
 //
 // `GET /_nodes[/{node_id}][/{metric}]`: the one node of this cluster.
 // The sections describe this node, not a JVM's:
@@ -21,8 +26,9 @@
 // - process: this process's id; memory is never locked;
 // - http: the address it serves and Elasticsearch's default maximum
 //   content length, which the HTTP layer enforces;
-// - plugins and modules: none (the features of Elasticsearch's modules this
-//   node serves are built in); ingest: the processors it runs;
+// - plugins: none; modules: those of the default distribution whose
+//   features this node serves, in part, with their descriptors (the
+//   modules' build files); ingest: the processors it runs;
 // - aggregations: the aggregations it serves and their value types.
 // - thread_pool: the pools as Elasticsearch sizes them for the node's
 //   processors (crate::thread_pool; DIVERGENCES D-0069).
@@ -38,6 +44,83 @@ use crate::json::string;
 use crate::local_node::LocalNode;
 use crate::rest::{parse_boolean, RestRequest};
 use crate::settings_xcontent::to_xcontent;
+
+/// A module's PluginDescriptor (its plugin-descriptor.properties, from
+/// the module's build file).
+struct Module {
+    name: &'static str,
+    description: &'static str,
+    classname: &'static str,
+    extended_plugins: &'static [&'static str],
+}
+
+/// The java.version of the modules' descriptors.
+const MODULE_JAVA_VERSION: &str = "21";
+
+/// The modules of the default distribution whose features this node
+/// serves, in part (FEATURE_MATRIX), by name.
+const MODULES: [Module; 10] = [
+    Module {
+        name: "aggregations",
+        description: "Adds \"built in\" aggregations to Elasticsearch.",
+        classname: "org.elasticsearch.aggregations.AggregationsPlugin",
+        extended_plugins: &["lang-painless"],
+    },
+    Module {
+        name: "analysis-common",
+        description: "Adds \"built in\" analyzers to Elasticsearch.",
+        classname: "org.elasticsearch.analysis.common.CommonAnalysisPlugin",
+        extended_plugins: &["lang-painless"],
+    },
+    Module {
+        name: "data-streams",
+        description: "Elasticsearch Expanded Pack Plugin - Data Streams",
+        classname: "org.elasticsearch.datastreams.DataStreamsPlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "dot-prefix-validation",
+        description: "Validation for dot-prefixed indices for non-operator users",
+        classname: "org.elasticsearch.validation.DotPrefixValidationPlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "ingest-common",
+        description: "Module for ingest processors that do not require additional security permissions or have large dependencies and resources",
+        classname: "org.elasticsearch.ingest.common.IngestCommonPlugin",
+        extended_plugins: &["lang-painless"],
+    },
+    Module {
+        name: "lang-mustache",
+        description: "Mustache scripting integration for Elasticsearch",
+        classname: "org.elasticsearch.script.mustache.MustachePlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "lang-painless",
+        description: "An easy, safe and fast scripting language for Elasticsearch",
+        classname: "org.elasticsearch.painless.PainlessPlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "mapper-extras",
+        description: "Adds advanced field mappers",
+        classname: "org.elasticsearch.index.mapper.extras.MapperExtrasPlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "reindex",
+        description: "The Reindex module adds APIs to reindex from one index to another or update documents in place.",
+        classname: "org.elasticsearch.reindex.ReindexPlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "rest-root",
+        description: "Adds HEAD and GET / endpoint to Elasticsearch",
+        classname: "org.elasticsearch.rest.root.MainRestPlugin",
+        extended_plugins: &[],
+    },
+];
 
 /// NodesInfoMetrics.Metric.allMetrics()
 const ALLOWED_METRICS: [&str; 12] = [
@@ -326,7 +409,23 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
     }
     if wants("plugins") {
         f.push(r#""plugins":[]"#.to_string());
-        f.push(r#""modules":[]"#.to_string());
+        // PluginsAndModules.getModuleInfos: sorted by name
+        let modules: Vec<String> = MODULES
+            .iter()
+            .map(|m| {
+                let extended: Vec<String> = m.extended_plugins.iter().map(|p| string(p)).collect();
+                format!(
+                    r#"{{"name":{},"version":{v},"elasticsearch_version":{v},"java_version":{},"description":{},"classname":{},"extended_plugins":[{}],"has_native_controller":false,"native_controller_enabled_settings":[],"licensed":false}}"#,
+                    string(m.name),
+                    string(MODULE_JAVA_VERSION),
+                    string(m.description),
+                    string(m.classname),
+                    extended.join(","),
+                    v = string(crate::root::VERSION_NUMBER),
+                )
+            })
+            .collect();
+        f.push(format!(r#""modules":[{}]"#, modules.join(",")));
     }
     if wants("ingest") {
         // IngestInfo: the processor types, in TreeSet order
