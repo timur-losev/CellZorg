@@ -1383,6 +1383,14 @@ impl CreateIndexSettings {
     }
 }
 
+/// A NumberFormatException of this message (None: without one).
+pub fn analysis_number_format(message: Option<String>) -> EsException {
+    match message {
+        Some(m) => EsException::java("number_format_exception", m),
+        None => EsException { null_reason: true, ..EsException::java("number_format_exception", "") },
+    }
+}
+
 /// The exception an analysis failure is thrown as.
 pub fn analysis_exception(e: es_data::analysis::AnalysisError) -> EsException {
     use es_data::analysis::AnalysisError;
@@ -1392,6 +1400,9 @@ pub fn analysis_exception(e: es_data::analysis::AnalysisError) -> EsException {
         AnalysisError::IllegalState(r) => EsException::java("illegal_state_exception", r),
         // MapperException: an ElasticsearchException without a status
         AnalysisError::Mapper(r) => EsException::new("mapper_exception", r, 500),
+        AnalysisError::IllegalArgumentNumberFormat { reason, number_format } => {
+            EsException::illegal_argument(reason).with_cause(analysis_number_format(number_format))
+        }
         AnalysisError::Wrapped { kind, reason, cause } => {
             let e = match kind {
                 "illegal_argument_exception" => EsException::illegal_argument(reason),

@@ -21,7 +21,13 @@
 // read sizes of Lucene's ReusableStringReader. Offsets are UTF-16 units, as
 // Lucene stores them. The attribute-source / reuse machinery is a JVM artifact
 // and is replaced by plain values.
+//
+// The scanner skeleton (buffer, refill, longest-match loop) is jflex.rs's,
+// shared with the classic and UAX29URLEmail tokenizers; the actions are here.
 
+use std::sync::OnceLock;
+
+use crate::jflex::{Scanner, Skeleton, Tables};
 use crate::standard_tables::{ACTION, ATTRIBUTE, BUFFER_SIZE, CMAP_BLOCKS, CMAP_TOP, ROWMAP, TRANS};
 
 pub const DEFAULT_MAX_TOKEN_LENGTH: usize = 255;
@@ -49,6 +55,16 @@ pub enum TokenType {
     Shingle,
     /// FingerprintFilter's output
     Fingerprint,
+    /// ClassicTokenizer's types beyond StandardTokenizer's
+    Apostrophe,
+    Acronym,
+    Company,
+    Host,
+    Cj,
+    /// ClassicTokenizer's and UAX29URLEmailTokenizer's
+    Email,
+    /// UAX29URLEmailTokenizer's
+    Url,
 }
 
 impl TokenType {
@@ -67,6 +83,13 @@ impl TokenType {
             TokenType::Synonym => "SYNONYM",
             TokenType::Shingle => "shingle",
             TokenType::Fingerprint => "fingerprint",
+            TokenType::Apostrophe => "<APOSTROPHE>",
+            TokenType::Acronym => "<ACRONYM>",
+            TokenType::Company => "<COMPANY>",
+            TokenType::Host => "<HOST>",
+            TokenType::Cj => "<CJ>",
+            TokenType::Email => "<EMAIL>",
+            TokenType::Url => "<URL>",
         }
     }
 }
@@ -86,207 +109,27 @@ pub struct Token {
     pub keyword: bool,
 }
 
-/// ReusableStringReader: a bulk read returns min(requested, remaining)
-/// chars, and end-of-stream once nothing is left.
-struct StringReader {
-    s: Vec<u16>,
-    pos: usize,
-}
-
-impl StringReader {
-    fn read(&mut self, buf: &mut [u16]) -> Option<usize> {
-        let left = self.s.len() - self.pos;
-        if left == 0 {
-            return None;
+/// The scanner's tables, as the shared JFlex skeleton reads them.
+fn tables() -> &'static Tables {
+    static TABLES: OnceLock<Tables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        fn ints<T: Copy + Into<i32>>(a: &[T]) -> Vec<i32> {
+            a.iter().map(|&v| v.into()).collect()
         }
-        let n = left.min(buf.len());
-        buf[..n].copy_from_slice(&self.s[self.pos..self.pos + n]);
-        self.pos += n;
-        Some(n)
-    }
-
-    fn read_one(&mut self) -> Option<u16> {
-        let c = *self.s.get(self.pos)?;
-        self.pos += 1;
-        Some(c)
-    }
-}
-
-fn is_high_surrogate(c: u16) -> bool {
-    (0xD800..=0xDBFF).contains(&c)
-}
-
-fn is_low_surrogate(c: u16) -> bool {
-    (0xDC00..=0xDFFF).contains(&c)
-}
-
-/// Character.codePointAt(char[], index, limit)
-fn code_point_at(a: &[u16], index: usize, limit: usize) -> u32 {
-    let c1 = a[index];
-    if is_high_surrogate(c1) && index + 1 < limit {
-        let c2 = a[index + 1];
-        if is_low_surrogate(c2) {
-            return 0x10000 + ((c1 as u32 - 0xD800) << 10) + (c2 as u32 - 0xDC00);
+        Tables {
+            cmap_top: ints(&CMAP_TOP),
+            cmap_blocks: ints(&CMAP_BLOCKS),
+            action: ints(&ACTION),
+            rowmap: ints(&ROWMAP),
+            trans: ints(&TRANS),
+            attribute: ints(&ATTRIBUTE),
         }
-    }
-    c1 as u32
-}
-
-fn char_count(cp: u32) -> usize {
-    if cp >= 0x10000 {
-        2
-    } else {
-        1
-    }
-}
-
-/// zzCMap: code point -> DFA character class.
-fn cmap(input: u32) -> usize {
-    let offset = input & 255;
-    if offset == input {
-        CMAP_BLOCKS[offset as usize] as usize
-    } else {
-        CMAP_BLOCKS[CMAP_TOP[(input >> 8) as usize] as usize | offset as usize] as usize
-    }
-}
-
-enum Input {
-    Eof,
-    Char,
-}
-
-/// The JFlex scanner state (StandardTokenizerImpl).
-struct Scanner {
-    reader: StringReader,
-    buffer: Vec<u16>,
-    marked_pos: usize,
-    current_pos: usize,
-    start_read: usize,
-    end_read: usize,
-    at_eof: bool,
-    final_high_surrogate: usize,
-    yychar: usize,
-}
-
-impl Scanner {
-    /// zzRefill; true = no new input (end of stream, or a full buffer).
-    fn refill(&mut self) -> bool {
-        if self.start_read > 0 {
-            self.end_read += self.final_high_surrogate;
-            self.final_high_surrogate = 0;
-            self.buffer.copy_within(self.start_read..self.end_read, 0);
-            self.end_read -= self.start_read;
-            self.current_pos -= self.start_read;
-            self.marked_pos -= self.start_read;
-            self.start_read = 0;
-        }
-        let requested = self.buffer.len() - self.end_read - self.final_high_surrogate;
-        if requested == 0 {
-            return true;
-        }
-        let at = self.end_read;
-        let Some(num_read) = self.reader.read(&mut self.buffer[at..at + requested]) else {
-            return true;
-        };
-        self.end_read += num_read;
-        if is_high_surrogate(self.buffer[self.end_read - 1]) {
-            if num_read == requested {
-                // too few chars requested to hold the whole code point
-                self.end_read -= 1;
-                self.final_high_surrogate = 1;
-                if num_read == 1 {
-                    return true;
-                }
-            } else {
-                match self.reader.read_one() {
-                    None => return true,
-                    Some(c) => {
-                        self.buffer[self.end_read] = c;
-                        self.end_read += 1;
-                    }
-                }
-            }
-        }
-        false
-    }
-
-    fn yylength(&self) -> usize {
-        self.marked_pos - self.start_read
-    }
-
-    /// getNextToken; None = YYEOF.
-    fn next_token(&mut self) -> Option<TokenType> {
-        loop {
-            let mut marked_pos_l = self.marked_pos;
-            self.yychar += marked_pos_l - self.start_read;
-            let mut action: i32 = -1;
-            let mut current_pos_l = marked_pos_l;
-            self.current_pos = marked_pos_l;
-            self.start_read = marked_pos_l;
-            let mut state = 0usize; // ZZ_LEXSTATE[YYINITIAL]
-            if ATTRIBUTE[state] & 1 == 1 {
-                action = state as i32;
-            }
-            let mut end_read_l = self.end_read;
-            let input = loop {
-                let cp;
-                if current_pos_l < end_read_l {
-                    cp = code_point_at(&self.buffer, current_pos_l, end_read_l);
-                    current_pos_l += char_count(cp);
-                } else if self.at_eof {
-                    break Input::Eof;
-                } else {
-                    self.current_pos = current_pos_l;
-                    self.marked_pos = marked_pos_l;
-                    let eof = self.refill();
-                    current_pos_l = self.current_pos;
-                    marked_pos_l = self.marked_pos;
-                    end_read_l = self.end_read;
-                    if eof {
-                        break Input::Eof;
-                    }
-                    cp = code_point_at(&self.buffer, current_pos_l, end_read_l);
-                    current_pos_l += char_count(cp);
-                }
-                let next = TRANS[ROWMAP[state] as usize + cmap(cp)];
-                if next == -1 {
-                    break Input::Char;
-                }
-                state = next as usize;
-                let attributes = ATTRIBUTE[state];
-                if attributes & 1 == 1 {
-                    action = state as i32;
-                    marked_pos_l = current_pos_l;
-                    if attributes & 8 == 8 {
-                        break Input::Char;
-                    }
-                }
-            };
-            self.marked_pos = marked_pos_l;
-            if matches!(input, Input::Eof) && self.start_read == self.current_pos {
-                self.at_eof = true;
-                return None;
-            }
-            match if action < 0 { action } else { ACTION[action as usize] as i32 } {
-                1 => {} // not numeric, word, ideographic, hiragana, emoji or SE Asian: skip
-                2 => return Some(TokenType::Num),
-                3 => return Some(TokenType::Alphanum),
-                4 => return Some(TokenType::Emoji),
-                5 => return Some(TokenType::SoutheastAsian),
-                6 => return Some(TokenType::Hangul),
-                7 => return Some(TokenType::Ideographic),
-                8 => return Some(TokenType::Katakana),
-                9 => return Some(TokenType::Hiragana),
-                // zzScanError(ZZ_NO_MATCH): the grammar has a catch-all rule
-                _ => unreachable!("Error: could not match input"),
-            }
-        }
-    }
+    })
 }
 
 /// StandardTokenizer over one field value.
 pub struct StandardTokenizer {
-    scanner: Scanner,
+    scanner: Scanner<'static>,
     max_token_length: usize,
     skipped_positions: u32,
 }
@@ -302,17 +145,7 @@ impl StandardTokenizer {
             return Err(format!("maxTokenLength may not exceed {MAX_TOKEN_LENGTH_LIMIT}"));
         }
         Ok(StandardTokenizer {
-            scanner: Scanner {
-                reader: StringReader { s: text.encode_utf16().collect(), pos: 0 },
-                buffer: vec![0; max_token_length],
-                marked_pos: 0,
-                current_pos: 0,
-                start_read: 0,
-                end_read: 0,
-                at_eof: false,
-                final_high_surrogate: 0,
-                yychar: 0,
-            },
+            scanner: Scanner::new(tables(), Skeleton::Fixed, text.encode_utf16().collect(), max_token_length),
             max_token_length,
             skipped_positions: 0,
         })
@@ -322,10 +155,24 @@ impl StandardTokenizer {
     pub fn next_token(&mut self) -> Option<Token> {
         self.skipped_positions = 0;
         loop {
-            let token_type = self.scanner.next_token()?;
+            let token_type = match self.scanner.next_action(0)? {
+                // not numeric, word, ideographic, hiragana, emoji or SE
+                // Asian: skipped
+                1 => continue,
+                2 => TokenType::Num,
+                3 => TokenType::Alphanum,
+                4 => TokenType::Emoji,
+                5 => TokenType::SoutheastAsian,
+                6 => TokenType::Hangul,
+                7 => TokenType::Ideographic,
+                8 => TokenType::Katakana,
+                9 => TokenType::Hiragana,
+                // zzScanError(ZZ_NO_MATCH): the grammar has a catch-all rule
+                _ => unreachable!("Error: could not match input"),
+            };
             let s = &self.scanner;
             if s.yylength() <= self.max_token_length {
-                let text = &s.buffer[s.start_read..s.marked_pos];
+                let text = s.text();
                 let start = s.yychar;
                 return Some(Token {
                     term: String::from_utf16_lossy(text),

@@ -27,7 +27,10 @@
 //     GermanNormalizationFilterFactory,PatternReplaceTokenFilterFactory,
 //     PatternCaptureGroupTokenFilterFactory,UniqueTokenFilterFactory,ArabicNormalizationFilterFactory,
 //     PersianNormalizationFilterFactory,SoraniNormalizationFilterFactory,HindiNormalizationFilterFactory,
-//     BengaliNormalizationFilterFactory,IndicNormalizationFilterFactory,SerbianNormalizationFilterFactory}.java
+//     BengaliNormalizationFilterFactory,IndicNormalizationFilterFactory,SerbianNormalizationFilterFactory,
+//     PathHierarchyTokenizerFactory,PatternTokenizerFactory,SimplePatternTokenizerFactory,
+//     SimplePatternSplitTokenizerFactory,XLowerCaseTokenizerFactory,CharGroupTokenizerFactory,
+//     ClassicTokenizerFactory,UAX29URLEmailTokenizerFactory,ClassicFilterFactory}.java
 //   server/src/main/java/org/elasticsearch/index/analysis/PreConfiguredCharFilter.java
 //   server/src/main/java/org/elasticsearch/index/analysis/NormalizingCharFilterFactory.java
 //   server/src/main/java/org/elasticsearch/common/regex/Regex.java (compile, flagsFromString)
@@ -74,9 +77,10 @@ use core_analysis_lucene::chain::{CharArraySet, Chain, TokenFilter, Tokenizer};
 use core_analysis_lucene::char_filter::{CharFilter, NormalizeCharMapBuilder};
 use core_analysis_lucene::html_strip::EscapedTags;
 use core_analysis_lucene::filters::{self, JavaPattern};
-use core_analysis_lucene::chain::Extension;
+use core_analysis_lucene::chain::{Extension, TokenizerExtension};
+use core_analysis_lucene::tokenizers::Dfa;
 
-use crate::analysis_filters::UniqueTokenFilter;
+use crate::analysis_filters::{CharGroupTokenizer, LowerCaseTokenizer, UniqueTokenFilter};
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
@@ -115,6 +119,9 @@ pub enum AnalysisError {
     IllegalState(String),
     /// MapperException
     Mapper(String),
+    /// IllegalArgumentException caused by a NumberFormatException, of
+    /// this message (None: the cause has none)
+    IllegalArgumentNumberFormat { reason: String, number_format: Option<String> },
     /// an exception of another type (`kind`, as Elasticsearch names it),
     /// with the one it wraps
     Wrapped { kind: &'static str, reason: String, cause: Option<Box<AnalysisError>> },
@@ -158,7 +165,9 @@ impl AnalysisError {
             | AnalysisError::NotSupported(r)
             | AnalysisError::IllegalState(r)
             | AnalysisError::Mapper(r) => r,
-            AnalysisError::Settings { reason, .. } | AnalysisError::Wrapped { reason, .. } => reason,
+            AnalysisError::Settings { reason, .. }
+            | AnalysisError::Wrapped { reason, .. }
+            | AnalysisError::IllegalArgumentNumberFormat { reason, .. } => reason,
         }
     }
 }
@@ -264,9 +273,13 @@ const PORTED_FILTERS: &[&str] = &[
     "length", "limit", "truncate", "keep", "keep_types", "decimal_digit", "fingerprint", "remove_duplicates",
     "cjk_width", "scandinavian_folding", "scandinavian_normalization", "german_normalization", "pattern_replace",
     "pattern_capture", "unique", "arabic_normalization", "persian_normalization", "sorani_normalization",
-    "hindi_normalization", "bengali_normalization", "indic_normalization", "serbian_normalization",
+    "hindi_normalization", "bengali_normalization", "indic_normalization", "serbian_normalization", "classic",
 ];
-const PORTED_TOKENIZERS: &[&str] = &["standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram"];
+const PORTED_TOKENIZERS: &[&str] = &[
+    "standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram", "path_hierarchy",
+    "PathHierarchy", "pattern", "simple_pattern", "simple_pattern_split", "lowercase", "char_group", "classic",
+    "uax_url_email",
+];
 const PORTED_ANALYZERS: &[&str] = &["default", "standard", "keyword", "whitespace", "simple", "stop", "english"];
 
 /// IndexSettings.MAX_NGRAM_DIFF_SETTING's default
@@ -455,15 +468,103 @@ impl AnalysisMode {
 #[derive(Debug, Clone)]
 pub struct TokenizerFactory {
     pub name: String,
-    tokenizer: Tokenizer,
+    /// the tokenizer, or the exception create() throws (a factory that
+    /// builds its tokenizer's parts lazily)
+    tokenizer: Result<Tokenizer, AnalysisError>,
 }
 
 impl TokenizerFactory {
     /// TokenizerFactory.create
     pub fn create(&self) -> Result<Tokenizer, AnalysisError> {
-        self.tokenizer.validate().map_err(AnalysisError::IllegalArgument)?;
-        Ok(self.tokenizer.clone())
+        let tokenizer = self.tokenizer.clone()?;
+        tokenizer.validate().map_err(AnalysisError::IllegalArgument)?;
+        Ok(tokenizer)
     }
+}
+
+/// An automaton's exception as Elasticsearch renders it.
+fn automaton_error(e: core_codec_lucene::automaton::AutomatonError) -> AnalysisError {
+    use core_codec_lucene::automaton::AutomatonError as E;
+    match e {
+        E::IllegalArgument(m) => AnalysisError::IllegalArgument(m),
+        E::IllegalArgumentNumberFormat { message, number_format } => {
+            AnalysisError::IllegalArgumentNumberFormat { reason: message, number_format }
+        }
+        E::Unsupported(m) => AnalysisError::NotSupported(m),
+        e @ (E::NumberFormat(_) | E::TooComplex { .. }) => {
+            AnalysisError::Wrapped { kind: e.java_type(), reason: e.message(), cause: None }
+        }
+    }
+}
+
+/// A one-char setting of PathHierarchyTokenizerFactory: the char, or
+/// `default` when it is not set.
+fn one_char(s: &ComponentSettings, key: &str, default: u16) -> Result<u16, AnalysisError> {
+    match get(s, key) {
+        None => Ok(default),
+        Some(v) => {
+            let units: Vec<u16> = v.encode_utf16().collect();
+            if units.len() != 1 {
+                return Err(AnalysisError::iae(format!("{key} must be a one char value")));
+            }
+            Ok(units[0])
+        }
+    }
+}
+
+/// CharGroupTokenizerFactory: tokenize_on_chars' entries are chars,
+/// escapes or group names.
+fn char_group_tokenizer(s: &ComponentSettings) -> Result<CharGroupTokenizer, AnalysisError> {
+    let runtime = |reason: String| AnalysisError::Wrapped { kind: "runtime_exception", reason, cause: None };
+    let mut t = CharGroupTokenizer { max_token_length: get_as_int(s, "max_token_length", 255)?, ..Default::default() };
+    let classes = token_char_matchers();
+    let group = |name: &str| classes.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).expect("a basic matcher");
+    for c in get_as_list(s, "tokenize_on_chars") {
+        let units: Vec<u16> = c.encode_utf16().collect();
+        if units.is_empty() {
+            return Err(runtime("[tokenize_on_chars] cannot contain empty characters".into()));
+        }
+        if units.len() == 1 {
+            t.chars.push(units[0]);
+        } else if units[0] == u16::from(b'\\') {
+            // parseEscapedChar
+            let unit = match units[1] {
+                0x5c => 0x5c,
+                0x6e => 0x0a, // n
+                0x74 => 0x09, // t
+                0x72 => 0x0d, // r
+                0x62 => 0x08, // b
+                0x66 => 0x0c, // f
+                0x75 => {
+                    // u: Integer.parseInt of the rest, radix 16
+                    if units.len() > 6 {
+                        return Err(runtime(format!("Invalid escaped char in [{c}]")));
+                    }
+                    let digits = String::from_utf16_lossy(&units[2..]);
+                    java_parse_hex_int(&digits).ok_or_else(|| AnalysisError::Wrapped {
+                        kind: "number_format_exception",
+                        reason: format!("For input string: \"{digits}\" under radix 16"),
+                        cause: None,
+                    })? as u16
+                }
+                other => {
+                    let other = String::from_utf16_lossy(&[other]);
+                    return Err(runtime(format!("Invalid escaped char {other} in [{c}]")));
+                }
+            };
+            t.chars.push(unit);
+        } else {
+            match c.as_str() {
+                "letter" => t.on_letter = true,
+                "digit" => t.on_digit = true,
+                "whitespace" => t.on_whitespace = true,
+                "punctuation" => t.punctuation = group("punctuation"),
+                "symbol" => t.symbol = group("symbol"),
+                _ => return Err(runtime(format!("Invalid escaped char in [{c}]"))),
+            }
+        }
+    }
+    Ok(t)
 }
 
 /// A char filter factory.
@@ -977,6 +1078,7 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
             TokenFilterFactory::plain(name, vec![TokenFilter::Stop { stop_words: Arc::new(stop_words) }], false)
         }
         "apostrophe" => TokenFilterFactory::plain(name, vec![TokenFilter::Apostrophe], false),
+        "classic" => TokenFilterFactory::plain(name, vec![TokenFilter::Classic], false),
         "decimal_digit" => TokenFilterFactory::plain(name, vec![TokenFilter::DecimalDigit], true),
         "cjk_width" => TokenFilterFactory::plain(name, vec![TokenFilter::CjkWidth], true),
         "scandinavian_folding" => TokenFilterFactory::plain(name, vec![TokenFilter::ScandinavianFolding], true),
@@ -1167,6 +1269,7 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
             })
         }
         "apostrophe" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Apostrophe], false)),
+        "classic" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Classic], false)),
         "arabic_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::ArabicNormalization], true)),
         "persian_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::PersianNormalization], true)),
         "sorani_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::SoraniNormalization], true)),
@@ -1561,6 +1664,40 @@ fn tokenizer_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: L
         "keyword" => Tokenizer::Keyword { buffer_size: get_as_int(s, "buffer_size", 256)?.into() },
         "whitespace" => Tokenizer::Whitespace { max_token_length: get_as_int(s, "max_token_length", max)?.into() },
         "letter" => Tokenizer::Letter,
+        // ClassicTokenizerFactory, UAX29URLEmailTokenizerFactory
+        "classic" => Tokenizer::Classic { max_token_length: get_as_int(s, "max_token_length", max)?.into() },
+        "uax_url_email" => Tokenizer::UaxUrlEmail { max_token_length: get_as_int(s, "max_token_length", max)?.into() },
+        // PathHierarchyTokenizerFactory (under both names)
+        "path_hierarchy" | "PathHierarchy" => {
+            let buffer_size = get_as_int(s, "buffer_size", 1024)?;
+            let delimiter = one_char(s, "delimiter", u16::from(b'/'))?;
+            let replacement = one_char(s, "replacement", delimiter)?;
+            let skip = get_as_int(s, "skip", 0)?;
+            let reverse = get_as_boolean(s, "reverse", false)?;
+            Tokenizer::PathHierarchy { buffer_size, delimiter, replacement, skip, reverse }
+        }
+        // PatternTokenizerFactory
+        "pattern" => {
+            let pattern = get(s, "pattern").map(|p| p.into_owned()).unwrap_or_else(|| "\\W+".into());
+            let pattern = regex_compile(&pattern, get(s, "flags").as_deref())?;
+            let group = get_as_int(s, "group", -1)?;
+            Tokenizer::Pattern { pattern: JavaPattern(Arc::new(pattern)), group }
+        }
+        // SimplePatternTokenizerFactory, SimplePatternSplitTokenizerFactory:
+        // the automaton is made when a tokenizer is created
+        "simple_pattern" | "simple_pattern_split" => {
+            let pattern = get(s, "pattern").map(|p| p.into_owned()).unwrap_or_default();
+            let tokenizer = Dfa::new(&pattern).map_err(automaton_error).map(|dfa| {
+                if kind == "simple_pattern" {
+                    Tokenizer::SimplePattern(dfa)
+                } else {
+                    Tokenizer::SimplePatternSplit(dfa)
+                }
+            });
+            return Ok(TokenizerFactory { name: name.into(), tokenizer });
+        }
+        "lowercase" => Tokenizer::Extension(TokenizerExtension(Arc::new(LowerCaseTokenizer))),
+        "char_group" => Tokenizer::Extension(TokenizerExtension(Arc::new(char_group_tokenizer(s)?))),
         // CommonAnalysisPlugin: the camel-case names are refused for
         // indices created in 8.0 and later
         "nGram" => {
@@ -1595,7 +1732,7 @@ fn tokenizer_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: L
         }
         _ => unreachable!("every ported tokenizer type is handled"),
     };
-    Ok(TokenizerFactory { name: name.into(), tokenizer })
+    Ok(TokenizerFactory { name: name.into(), tokenizer: Ok(tokenizer) })
 }
 
 fn pre_configured_tokenizer(name: &str) -> Option<Result<TokenizerFactory, AnalysisError>> {
@@ -1604,11 +1741,14 @@ fn pre_configured_tokenizer(name: &str) -> Option<Result<TokenizerFactory, Analy
     }
     let ngram = |edges_only| Tokenizer::NGram { min_gram: 1, max_gram: 2, edges_only, token_chars: None };
     Some(match name {
-        "standard" | "keyword" | "whitespace" | "letter" => tokenizer_factory(name, name, &ComponentSettings::new()),
+        "standard" | "keyword" | "whitespace" | "letter" | "lowercase" | "path_hierarchy" | "PathHierarchy" | "pattern"
+        | "classic" | "uax_url_email" => {
+            tokenizer_factory(name, name, &ComponentSettings::new())
+        }
         // NGramTokenizer(); EdgeNGramTokenizer(DEFAULT_MIN_NGRAM_SIZE,
         // DEFAULT_MAX_NGRAM_SIZE) for indices created in 7.3 and later
-        "ngram" => Ok(TokenizerFactory { name: name.into(), tokenizer: ngram(false) }),
-        "edge_ngram" => Ok(TokenizerFactory { name: name.into(), tokenizer: ngram(true) }),
+        "ngram" => Ok(TokenizerFactory { name: name.into(), tokenizer: Ok(ngram(false)) }),
+        "edge_ngram" => Ok(TokenizerFactory { name: name.into(), tokenizer: Ok(ngram(true)) }),
         "nGram" => Err(AnalysisError::iae(
             "The [nGram] tokenizer name was deprecated in 7.6. Please use the tokenizer name to [ngram] for indices \
              created in versions 8 or higher instead.",

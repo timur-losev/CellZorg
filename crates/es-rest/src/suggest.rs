@@ -935,6 +935,9 @@ fn validate(text: &str) -> Result<(), EsException> {
 fn automaton_exception(e: automaton::AutomatonError) -> EsException {
     match e {
         automaton::AutomatonError::IllegalArgument(m) => EsException::illegal_argument(m),
+        automaton::AutomatonError::IllegalArgumentNumberFormat { message, number_format } => {
+            EsException::illegal_argument(message).with_cause(es_index::settings::analysis_number_format(number_format))
+        }
         automaton::AutomatonError::NumberFormat(m) => EsException::java("number_format_exception", m),
         e @ automaton::AutomatonError::TooComplex { .. } => {
             EsException { status: 500, ..EsException::java("too_complex_to_determinize_exception", e.message()) }

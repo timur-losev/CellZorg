@@ -24,6 +24,7 @@ pub mod filters;
 pub mod fixed_shingle;
 pub mod graph;
 pub mod html_strip;
+mod jflex;
 mod java_char_tables;
 pub mod ngram;
 pub mod normalizers;
@@ -32,6 +33,7 @@ pub mod standard;
 mod standard_tables;
 pub mod string_distance;
 pub mod synonym;
+pub mod tokenizers;
 
 pub use standard::{standard_analyze, Analyzed, StandardTokenizer, Token, TokenType};
 

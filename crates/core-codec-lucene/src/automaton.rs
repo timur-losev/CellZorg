@@ -41,6 +41,9 @@ pub const DEFAULT_DETERMINIZE_WORK_LIMIT: i32 = 10_000;
 pub enum AutomatonError {
     /// IllegalArgumentException (a null message prints as "null")
     IllegalArgument(String),
+    /// IllegalArgumentException caused by a NumberFormatException, of
+    /// this message (None: the cause has none)
+    IllegalArgumentNumberFormat { message: String, number_format: Option<String> },
     /// NumberFormatException of Integer.parseInt
     NumberFormat(String),
     /// TooComplexToDeterminizeException(automaton, determinizeWorkLimit)
@@ -54,7 +57,9 @@ impl AutomatonError {
     /// The exception's type as ElasticsearchException names it.
     pub fn java_type(&self) -> &'static str {
         match self {
-            AutomatonError::IllegalArgument(_) => "illegal_argument_exception",
+            AutomatonError::IllegalArgument(_) | AutomatonError::IllegalArgumentNumberFormat { .. } => {
+                "illegal_argument_exception"
+            }
             AutomatonError::NumberFormat(_) => "number_format_exception",
             AutomatonError::TooComplex { .. } => "too_complex_to_determinize_exception",
             AutomatonError::Unsupported(_) => "unsupported",
@@ -64,9 +69,10 @@ impl AutomatonError {
     /// The exception's message.
     pub fn message(&self) -> String {
         match self {
-            AutomatonError::IllegalArgument(m) | AutomatonError::NumberFormat(m) | AutomatonError::Unsupported(m) => {
-                m.clone()
-            }
+            AutomatonError::IllegalArgument(m)
+            | AutomatonError::NumberFormat(m)
+            | AutomatonError::Unsupported(m)
+            | AutomatonError::IllegalArgumentNumberFormat { message: m, .. } => m.clone(),
             AutomatonError::TooComplex { states, transitions, work_limit } => format!(
                 "Determinizing automaton with {states} states and {transitions} transitions would require more than {work_limit} effort."
             ),

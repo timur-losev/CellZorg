@@ -2,7 +2,7 @@
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/charfilter/HTMLStripCharFilter.java
 //     (JFlex 1.8.2 output of HTMLStripCharFilter.jflex; its packed DFA tables are
-//     data/html_strip_tables.bin, extracted by tools/gen_html_strip_tables.py)
+//     data/html_strip_tables.bin, extracted by tools/gen_jflex_tables.py)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 
 use crate::chain::CharArraySet;
 use crate::char_filter::OffsetCorrections;
+use crate::jflex::Tables;
 use crate::standard::{java_to_lower, java_to_upper};
 
 const YYEOF: i32 = -1;
@@ -63,64 +64,9 @@ const SCRIPT_REPLACEMENT: i32 = '\n' as i32;
 const STYLE_REPLACEMENT: i32 = '\n' as i32;
 const REPLACEMENT_CHARACTER: u16 = 0xFFFD;
 
-/// The scanner's DFA tables, unpacked as the zzUnpack methods do.
-struct Tables {
-    cmap_top: Vec<i32>,
-    cmap_blocks: Vec<i32>,
-    action: Vec<i32>,
-    rowmap: Vec<i32>,
-    trans: Vec<i32>,
-    attribute: Vec<i32>,
-}
-
 fn tables() -> &'static Tables {
     static TABLES: OnceLock<Tables> = OnceLock::new();
-    TABLES.get_or_init(|| {
-        let data: &[u8] = include_bytes!("../data/html_strip_tables.bin");
-        assert_eq!(&data[..4], b"HSCF", "the html strip tables");
-        let mut at = 4;
-        let mut next = || {
-            let word = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().expect("four bytes")) as usize;
-            let (len, units) = (word(at), word(at + 4));
-            let packed: Vec<i32> = data[at + 8..at + 8 + 2 * units]
-                .chunks_exact(2)
-                .map(|b| i32::from(u16::from_le_bytes([b[0], b[1]])))
-                .collect();
-            at += 8 + 2 * units;
-            (len, packed)
-        };
-        // zzUnpackcmap_top, zzUnpackcmap_blocks, zzUnpackAction,
-        // zzUnpackAttribute: (count, value) runs; zzUnpackTrans: values
-        // stored plus one; zzUnpackRowMap: (high, low) halves
-        let runs = |(len, packed): (usize, Vec<i32>), less: i32| {
-            let mut out = Vec::with_capacity(len);
-            for pair in packed.chunks_exact(2) {
-                out.extend(std::iter::repeat_n(pair[1] - less, pair[0].max(1) as usize));
-            }
-            assert_eq!(out.len(), len);
-            out
-        };
-        let cmap_top = runs(next(), 0);
-        let cmap_blocks = runs(next(), 0);
-        let action = runs(next(), 0);
-        let (len, packed) = next();
-        let rowmap: Vec<i32> = packed.chunks_exact(2).map(|p| (p[0] << 16) | p[1]).collect();
-        assert_eq!(rowmap.len(), len);
-        let trans = runs(next(), 1);
-        let attribute = runs(next(), 0);
-        Tables { cmap_top, cmap_blocks, action, rowmap, trans, attribute }
-    })
-}
-
-/// zzCMap: the character class of a code point.
-fn cmap(t: &Tables, input: i32) -> usize {
-    let offset = input & 255;
-    let class = if offset == input {
-        t.cmap_blocks[offset as usize]
-    } else {
-        t.cmap_blocks[(t.cmap_top[(input >> 8) as usize] | offset) as usize]
-    };
-    class as usize
+    TABLES.get_or_init(|| Tables::from_packed(include_bytes!("../data/html_strip_tables.bin"), b"HSCF"))
 }
 
 /// Character.codePointAt(char[], index, limit) and the units it spans.
@@ -441,7 +387,7 @@ impl Scanner<'_> {
                     self.current_pos = current;
                     break YYEOF;
                 }
-                let next = t.trans[t.rowmap[state] as usize + cmap(t, input)];
+                let next = t.trans[t.rowmap[state] as usize + t.cmap(input)];
                 if next == -1 {
                     break input;
                 }

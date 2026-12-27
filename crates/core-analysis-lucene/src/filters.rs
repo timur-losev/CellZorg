@@ -6,7 +6,7 @@
 //     miscellaneous/{LengthFilter,TruncateTokenFilter,LimitTokenCountFilter,KeepWordFilter,
 //       FingerprintFilter,RemoveDuplicatesTokenFilter,ScandinavianFoldingFilter,
 //       ScandinavianNormalizationFilter,ScandinavianNormalizer}.java,
-//     pattern/{PatternCaptureGroupTokenFilter,PatternReplaceFilter}.java
+//     pattern/{PatternCaptureGroupTokenFilter,PatternReplaceFilter}.java, classic/ClassicFilter.java
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/fr/FrenchAnalyzer.java (DEFAULT_ARTICLES)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -21,7 +21,7 @@ use cr_java_regex::Pattern;
 
 use crate::chain::CharArraySet;
 use crate::core::java_is_digit;
-use crate::standard::{Analyzed, Token};
+use crate::standard::{Analyzed, Token, TokenType};
 
 /// FrenchAnalyzer.DEFAULT_ARTICLES (ignoring case): the pre-configured
 /// elision filter's articles.
@@ -82,6 +82,25 @@ pub fn apostrophe(input: Analyzed) -> Analyzed {
         Some(i) => t[..i].to_string(),
         None => t.to_string(),
     })
+}
+
+/// ClassicFilter: 's or 'S cut from the end of an <APOSTROPHE> token, the
+/// dots dropped from an <ACRONYM>. (Java compares the type strings by
+/// identity; every type set in a chain is an interned literal, so it is
+/// the same as by value.)
+pub fn classic(mut input: Analyzed) -> Analyzed {
+    for t in &mut input.tokens {
+        match t.token_type {
+            TokenType::Apostrophe => {
+                if t.term.ends_with("'s") || t.term.ends_with("'S") {
+                    t.term.truncate(t.term.len() - 2);
+                }
+            }
+            TokenType::Acronym => t.term.retain(|c| c != '.'),
+            _ => {}
+        }
+    }
+    input
 }
 
 /// ElisionFilter: an article and the apostrophe after it are cut from the

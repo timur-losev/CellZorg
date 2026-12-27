@@ -25,6 +25,7 @@ use crate::ascii_folding_table::FOLDING;
 use crate::char_filter::{CharFilter, Filtered};
 use crate::filters::{self, JavaPattern};
 use crate::normalizers;
+use crate::tokenizers::{self, Dfa};
 use crate::core::{char_tokenize, java_is_letter, java_is_whitespace, keyword_analyze};
 use crate::ngram::{ngram_tokenize, CharClass};
 use crate::standard::{java_to_lower, java_to_upper, Analyzed, StandardTokenizer};
@@ -50,14 +51,56 @@ pub enum Tokenizer {
     /// `edges_only`; isTokenChar accepts a char any of `token_chars`
     /// accepts, every char when None
     NGram { min_gram: i32, max_gram: i32, edges_only: bool, token_chars: Option<Vec<CharClass>> },
+    /// ClassicTokenizer with setMaxTokenLength
+    Classic { max_token_length: i64 },
+    /// UAX29URLEmailTokenizer with setMaxTokenLength
+    UaxUrlEmail { max_token_length: i64 },
+    /// PathHierarchyTokenizer(bufferSize, delimiter, replacement, skip), or
+    /// ReversePathHierarchyTokenizer when `reverse`
+    PathHierarchy { buffer_size: i32, delimiter: u16, replacement: u16, skip: i32, reverse: bool },
+    /// PatternTokenizer(pattern, group)
+    Pattern { pattern: JavaPattern, group: i32 },
+    /// SimplePatternTokenizer(dfa)
+    SimplePattern(Dfa),
+    /// SimplePatternSplitTokenizer(dfa)
+    SimplePatternSplit(Dfa),
+    /// A tokenizer defined outside Lucene (an Elasticsearch one)
+    Extension(TokenizerExtension),
 }
+
+/// A tokenizer defined outside this crate: Elasticsearch's own tokenizers
+/// plug in here.
+pub trait StreamTokenizer: Send + Sync + std::fmt::Debug {
+    /// The checks the tokenizer's constructor makes (an
+    /// IllegalArgumentException with this message).
+    fn validate(&self) -> Result<(), String>;
+
+    /// The tokens of a value and the end() state.
+    fn tokenize(&self, text: &str) -> Analyzed;
+
+    /// The tokenizer's configuration: two tokenizers of equal keys are the
+    /// same (a factory's sharingKey).
+    fn sharing_key(&self) -> String;
+}
+
+/// A StreamTokenizer in a chain.
+#[derive(Clone, Debug)]
+pub struct TokenizerExtension(pub Arc<dyn StreamTokenizer>);
+
+impl PartialEq for TokenizerExtension {
+    fn eq(&self, other: &TokenizerExtension) -> bool {
+        self.0.sharing_key() == other.0.sharing_key()
+    }
+}
+
+impl Eq for TokenizerExtension {}
 
 impl Tokenizer {
     /// The checks the tokenizer's constructor makes (an
     /// IllegalArgumentException with this message).
     pub fn validate(&self) -> Result<(), String> {
         match *self {
-            Tokenizer::Standard { max_token_length } => {
+            Tokenizer::Standard { max_token_length } | Tokenizer::UaxUrlEmail { max_token_length } => {
                 if max_token_length < 1 {
                     Err("maxTokenLength must be greater than zero".into())
                 } else if max_token_length > MAX_TOKEN_LENGTH_LIMIT as i64 {
@@ -74,7 +117,12 @@ impl Tokenizer {
                 }
             }
             Tokenizer::Letter => Ok(()),
+            Tokenizer::Classic { max_token_length } => tokenizers::check_classic(max_token_length),
             Tokenizer::NGram { min_gram, max_gram, .. } => crate::ngram::check_grams(min_gram, max_gram),
+            Tokenizer::PathHierarchy { buffer_size, skip, .. } => tokenizers::check_path_hierarchy(buffer_size, skip),
+            Tokenizer::Pattern { ref pattern, group } => tokenizers::check_pattern_group(pattern, group),
+            Tokenizer::SimplePattern(_) | Tokenizer::SimplePatternSplit(_) => Ok(()),
+            Tokenizer::Extension(ref e) => e.0.validate(),
         }
     }
 
@@ -93,6 +141,8 @@ impl Tokenizer {
                 Analyzed { tokens, final_offset, final_position_increment }
             }
             Tokenizer::Keyword { .. } => keyword_analyze(text),
+            Tokenizer::Classic { max_token_length } => tokenizers::classic(text, *max_token_length),
+            Tokenizer::UaxUrlEmail { max_token_length } => tokenizers::uax_url_email(text, *max_token_length),
             Tokenizer::Whitespace { max_token_length } => {
                 let (tokens, final_offset) = char_tokenize(text, *max_token_length as usize, |c| !java_is_whitespace(c));
                 Analyzed { tokens, final_offset, final_position_increment: 0 }
@@ -109,6 +159,18 @@ impl Tokenizer {
                     Some(classes) => ngram_tokenize(text, min, max, *edges_only, |c| classes.iter().any(|k| k.matches(c))),
                 }
             }
+            Tokenizer::PathHierarchy { delimiter, replacement, skip, reverse, .. } => {
+                let skip = *skip as usize;
+                if *reverse {
+                    tokenizers::reverse_path_hierarchy(text, *delimiter, *replacement, skip)
+                } else {
+                    tokenizers::path_hierarchy(text, *delimiter, *replacement, skip)
+                }
+            }
+            Tokenizer::Pattern { pattern, group } => tokenizers::pattern_tokenize(text, pattern, *group),
+            Tokenizer::SimplePattern(dfa) => tokenizers::simple_pattern(text, dfa),
+            Tokenizer::SimplePatternSplit(dfa) => tokenizers::simple_pattern_split(text, dfa),
+            Tokenizer::Extension(e) => e.0.tokenize(text),
         }
     }
 }
@@ -196,6 +258,8 @@ pub enum TokenFilter {
     FixedShingle { shingle_size: usize, separator: String, filler: String },
     /// ApostropheFilter
     Apostrophe,
+    /// ClassicFilter
+    Classic,
     /// ElisionFilter(input, articles)
     Elision { articles: Arc<CharArraySet> },
     /// LengthFilter(input, min, max), its bounds checked
@@ -307,6 +371,7 @@ impl TokenFilter {
                 crate::fixed_shingle::fixed_shingle_filter(&input, *shingle_size, separator, filler)
             }
             TokenFilter::Apostrophe => filters::apostrophe(input),
+            TokenFilter::Classic => filters::classic(input),
             TokenFilter::Elision { articles } => filters::elision(input, articles),
             TokenFilter::Length { min, max } => filters::length(input, *min, *max),
             TokenFilter::Truncate { length } => filters::truncate(input, *length),

@@ -91,7 +91,7 @@ pub fn java_category_constants() -> &'static [(&'static str, u8)] {
 }
 
 /// CharTokenizer: maximal runs of token chars, cut at `max_token_len`.
-pub(crate) fn char_tokenize(text: &str, max_token_len: usize, is_token_char: fn(char) -> bool) -> (Vec<Token>, usize) {
+pub fn char_tokenize(text: &str, max_token_len: usize, is_token_char: impl Fn(char) -> bool) -> (Vec<Token>, usize) {
     let mut tokens = Vec::new();
     let mut term = String::new();
     let mut length = 0usize; // UTF-16 units in `term`

@@ -581,9 +581,14 @@ impl Parser {
             if !self.check(INTERVAL) {
                 return Err(iae(format!("illegal identifier at position {at}")));
             }
-            let syntax_error = || iae(format!("interval syntax error at position {at}"));
+            // the NumberFormatException the interval's parse throws, as the
+            // cause
+            let syntax_error = |number_format: Option<String>| AutomatonError::IllegalArgumentNumberFormat {
+                message: format!("interval syntax error at position {at}"),
+                number_format,
+            };
             if i == 0 || i == s.len() - 1 || s.iter().rposition(|c| *c == dash) != Some(i) {
-                return Err(syntax_error());
+                return Err(syntax_error(None));
             }
             let smin = &s[..i];
             let smax = &s[i + 1..];
@@ -595,9 +600,14 @@ impl Parser {
                     "a numerical interval written with non-ASCII digits is not supported".into(),
                 ));
             }
-            let (Some(mut imin), Some(mut imax)) = (java_parse_int(smin), java_parse_int(smax)) else {
-                return Err(syntax_error());
+            let parse = |digits: &[i32]| {
+                java_parse_int(digits).ok_or_else(|| {
+                    let text: String = digits.iter().map(|c| char::from_u32(*c as u32).unwrap_or('\u{FFFD}')).collect();
+                    syntax_error(Some(format!("For input string: \"{text}\"")))
+                })
             };
+            let mut imin = parse(smin)?;
+            let mut imax = parse(smax)?;
             let digits = if smin.len() == smax.len() { smin.len() as i32 } else { 0 };
             if imin > imax {
                 std::mem::swap(&mut imin, &mut imax);
