@@ -770,14 +770,15 @@ impl Rule {
                 if *prefix_length < 0 {
                     return Err(illegal("prefixLength cannot be negative."));
                 }
-                // FuzzyQuery.getAutomata: a code point automaton
+                // FuzzyQuery.getAutomata: a code point automaton, compiled
+                // without simplify
                 let automaton = core_codec_lucene::levenshtein::fuzzy_automaton(
                     &normalized,
                     max_edits,
                     *prefix_length,
                     *transpositions,
                 );
-                let source = iv::multiterm(Arc::new(automaton), false, max_clause_count(), &normalized);
+                let source = iv::multiterm_normal(Arc::new(automaton), false, max_clause_count(), &normalized);
                 Ok(fixed(use_field, with_positions(&ft, source)?))
             }
             Rule::Range { lower, upper, include_lower, include_upper, analyzer, use_field } => {

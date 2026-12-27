@@ -17,6 +17,8 @@
 //   lucene/core/src/java/org/apache/lucene/search/{ConjunctionDISI,ConjunctionUtils}.java
 //     (intersectIterators, doNext)
 //   lucene/core/src/java/org/apache/lucene/search/IndexSearcher.java (maxClauseCount)
+//   lucene/core/src/java/org/apache/lucene/search/FuzzyAutomatonBuilder.java (its
+//     automata compiled without simplify)
 //   tests: lucene/queries/src/test/org/apache/lucene/queries/intervals/{TestIntervals,
 //   TestDisjunctionRewrites,TestSimplifications,TestIntervalQuery}.java
 //
@@ -170,8 +172,9 @@ pub enum IntervalsSource {
     /// TermIntervalsSource
     Term(Vec<u8>),
     /// MultiTermIntervalsSource over a CompiledAutomaton: `binary` as in
-    /// `Query::Automaton`
-    MultiTerm { automaton: Arc<Automaton>, binary: bool, max_expansions: usize, pattern: String },
+    /// `Query::Automaton`; `normal` for one compiled without simplify
+    /// (FuzzyQuery.getAutomata), whose type is NORMAL whatever it accepts
+    MultiTerm { automaton: Arc<Automaton>, binary: bool, max_expansions: usize, pattern: String, normal: bool },
     /// DisjunctionIntervalsSource: a set (no two sub-sources equal);
     /// `pull_up` is its pullUpDisjunctions flag (not part of equality)
     Disjunction { subs: Vec<IntervalsSource>, pull_up: bool },
@@ -228,9 +231,9 @@ impl PartialEq for IntervalsSource {
         match (self, other) {
             (S::Term(a), S::Term(b)) => a == b,
             (
-                S::MultiTerm { automaton: a, binary: ab, max_expansions: am, pattern: ap },
-                S::MultiTerm { automaton: b, binary: bb, max_expansions: bm, pattern: bp },
-            ) => am == bm && ab == bb && ap == bp && a == b,
+                S::MultiTerm { automaton: a, binary: ab, max_expansions: am, pattern: ap, normal: an },
+                S::MultiTerm { automaton: b, binary: bb, max_expansions: bm, pattern: bp, normal: bn },
+            ) => am == bm && ab == bb && ap == bp && an == bn && a == b,
             // Objects.equals of two HashSets
             (S::Disjunction { subs: a, .. }, S::Disjunction { subs: b, .. }) => {
                 a.len() == b.len() && a.iter().all(|x| b.contains(x))
@@ -785,7 +788,18 @@ pub fn multiterm(automaton: Arc<Automaton>, binary: bool, max_expansions: usize,
     if max_expansions > max {
         return IntervalsSource::Failed(BuildError::MaxExpansions { max_expansions, max_clause_count: max });
     }
-    IntervalsSource::MultiTerm { automaton, binary, max_expansions, pattern: pattern.to_string() }
+    IntervalsSource::MultiTerm { automaton, binary, max_expansions, pattern: pattern.to_string(), normal: false }
+}
+
+/// Intervals.multiterm over a CompiledAutomaton built without simplify
+/// (FuzzyQuery.getAutomata): the same source, its automaton's type NORMAL
+pub fn multiterm_normal(automaton: Arc<Automaton>, binary: bool, max_expansions: usize, pattern: &str) -> IntervalsSource {
+    match multiterm(automaton, binary, max_expansions, pattern) {
+        IntervalsSource::MultiTerm { automaton, binary, max_expansions, pattern, .. } => {
+            IntervalsSource::MultiTerm { automaton, binary, max_expansions, pattern, normal: true }
+        }
+        failed => failed,
+    }
 }
 
 // ---------------- the segment's postings ----------------
@@ -2105,7 +2119,7 @@ impl IntervalsSource {
                     None => return Ok(None),
                 }
             }
-            S::MultiTerm { automaton, binary, max_expansions, pattern } => {
+            S::MultiTerm { automaton, binary, max_expansions, pattern, .. } => {
                 if leaf.terms(field)?.is_none() {
                     return Ok(None);
                 }

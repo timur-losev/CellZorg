@@ -4,9 +4,10 @@
 //   {QueryVisitor,BooleanQuery,BoostQuery,ConstantScoreQuery,DisjunctionMaxQuery,
 //   IndexOrDocValuesQuery,TermQuery,TermInSetQuery,SynonymQuery,PhraseQuery,
 //   MultiPhraseQuery,PointRangeQuery,IndexSortSortedNumericDocValuesRangeQuery,
-//   NamedMatches}.java, lucene/core/.../document/{Int,Long,Float,Double}Field.java
-//   (newExactQuery), sandbox/.../search/{CoveringQuery,CombinedFieldQuery}.java,
-//   queries/.../spans/*.java (visit; Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
+//   NamedMatches,FuzzyAutomatonBuilder}.java, lucene/core/.../document/{Int,Long,
+//   Float,Double}Field.java (newExactQuery), .../util/automaton/CompiledAutomaton.java,
+//   sandbox/.../search/{CoveringQuery,CombinedFieldQuery}.java, queries/.../spans/*.java
+//   and queries/.../intervals/{IntervalQuery,*IntervalsSource}.java (visit; Apache-2.0)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under modules/percolator/src/main/java/org/elasticsearch/percolator/:
@@ -44,6 +45,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use core_codec_lucene::indexing_chain::{DocField, DocValue, IndexOptions, InvertValue};
+use core_codec_lucene::intervals::IntervalsSource;
 use core_codec_lucene::reader::{BoxErr, IndexReader};
 use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
 use core_codec_lucene::spans::SpanQuery;
@@ -527,8 +529,11 @@ impl Analyzer<'_> {
             | Query::DocScores(_)
             | Query::Predicate(_)
             | Query::ToChildBlockJoin { .. }
-            | Query::Rewrite(_)
-            | Query::Intervals { .. } => self.leaf(v, Leaf::Other)?,
+            | Query::Rewrite(_) => self.leaf(v, Leaf::Other)?,
+            // IntervalQuery.visit: its source (under Elasticsearch's
+            // ExpansionLimitIntervalsSource, which passes the visit on)
+            // visited by the query's own visitor
+            Query::Intervals { field, source } => self.visit_intervals(v, field, source)?,
             // AutomatonQuery.visit (CompiledAutomaton.visit) and
             // FuzzyQuery.visit
             Query::Automaton { field, automaton, binary } => {
@@ -602,6 +607,73 @@ impl Analyzer<'_> {
             Seen::Term(t) => self.consume_terms(v, false, [(field.to_string(), t)]),
             Seen::Matching | Seen::Other => self.consume_terms_matching(v, None),
         }
+    }
+
+    /// IntervalsSource.visit(field, visitor): a term consumed for an
+    /// IntervalQuery (not verified), a multi-term source's
+    /// CompiledAutomaton, the conjunctions (and an OffsetIntervalsSource)
+    /// under a MUST sub-visitor, the disjunctions under a SHOULD one, a
+    /// difference's minuend MUST and subtrahend MUST_NOT, the filtering
+    /// and repeating sources passing the visit on, each sub-visitor's
+    /// parent an IntervalQuery
+    fn visit_intervals(&mut self, v: V, field: &str, src: &IntervalsSource) -> Result<(), String> {
+        use IntervalsSource as S;
+        let parent = Parent::of(false);
+        match src {
+            S::Term(t) => self.consume_terms(v, false, [(field.to_string(), t.clone())])?,
+            // CompiledAutomaton.visit of a NORMAL automaton (FuzzyQuery's)
+            S::MultiTerm { normal: true, .. } => self.consume_terms_matching(v, None)?,
+            S::MultiTerm { automaton, binary, .. } => {
+                let selector = core_codec_lucene::multi_term::TermSelector::Automaton { automaton: automaton.clone(), binary: *binary };
+                self.visit_multi_term(v, field, &selector)?;
+            }
+            S::Disjunction { subs, .. } => {
+                let s = self.sub(v, Occur::Should, parent);
+                for x in subs {
+                    self.visit_intervals(s, field, x)?;
+                }
+            }
+            // BlockIntervalsSource and ConjunctionIntervalsSource,
+            // MinimizingConjunctionIntervalsSource (ordered, unordered)
+            S::Block(subs) | S::Ordered(subs) | S::Unordered(subs) => {
+                let s = self.sub(v, Occur::Must, parent);
+                for x in subs {
+                    self.visit_intervals(s, field, x)?;
+                }
+            }
+            S::Repeating { source, .. }
+            | S::MaxGaps { source, .. }
+            | S::MaxWidth { source, .. }
+            | S::Filtered { source, .. }
+            | S::Extended { source, .. } => self.visit_intervals(v, field, source)?,
+            // ContainingIntervalsSource, ContainedByIntervalsSource and
+            // OverlappingIntervalsSource: ConjunctionIntervalsSource over
+            // their two sources
+            S::Containing { big: a, small: b } | S::ContainedBy { small: a, big: b } | S::Overlapping { source: a, reference: b } => {
+                let s = self.sub(v, Occur::Must, parent);
+                self.visit_intervals(s, field, a)?;
+                self.visit_intervals(s, field, b)?;
+            }
+            // DifferenceIntervalsSource
+            S::NotContaining { minuend, subtrahend }
+            | S::NotContainedBy { minuend, subtrahend }
+            | S::NonOverlapping { minuend, subtrahend } => {
+                let s = self.sub(v, Occur::Must, parent);
+                self.visit_intervals(s, field, minuend)?;
+                let s = self.sub(v, Occur::MustNot, parent);
+                self.visit_intervals(s, field, subtrahend)?;
+            }
+            S::Offset { source, .. } => {
+                let s = self.sub(v, Occur::Must, parent);
+                self.visit_intervals(s, field, source)?;
+            }
+            // FixedFieldIntervalsSource: its source over its own field
+            S::FixedField { field, source } => self.visit_intervals(v, field, source)?,
+            // NoMatchIntervalsSource and IntervalBuilder.NO_INTERVALS visit
+            // nothing; a failed builder failed the query as it was built
+            S::NoMatch(_) | S::EsNoIntervals | S::Failed(_) => {}
+        }
+        Ok(())
     }
 
     /// SpanQuery.visit: SpanTermQuery and SpanOrQuery are verified, the

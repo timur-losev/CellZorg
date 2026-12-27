@@ -36,6 +36,9 @@
 //     enums' order), common/unit/DistanceUnit.java (the order),
 //     StreamOutput.writeGeoPoint, and libs/geo/src/main/java/org/elasticsearch/
 //     geometry/{Point,Rectangle,Circle}.java (the EMPTY constructors)
+//   index/query/{IntervalQueryBuilder,IntervalsSourceProvider}.java (fromXContent and
+//     each provider's PARSER, doWriteTo and writeTo, the StreamInput constructors,
+//     IntervalFilter, toXContent)
 //   (from the repository root) modules/parent-join/src/main/java/org/elasticsearch/join/query/ParentIdQueryBuilder.java
 //     and modules/bitmap/src/main/java/org/elasticsearch/index/query/bitmapterms/BitmapTermsQueryBuilder.java
 //     (fromXContent, doWriteTo, the StreamInput constructors, doXContent)
@@ -255,6 +258,367 @@ impl ScriptState {
         }
         Value::Object(o)
     }
+}
+
+/// An IntervalsSourceProvider: match, any_of, all_of, prefix, wildcard,
+/// regexp, fuzzy or range
+#[derive(Debug, Clone, PartialEq)]
+pub enum IntervalsRule {
+    Match {
+        query: String,
+        max_gaps: i32,
+        ordered: bool,
+        analyzer: Option<String>,
+        filter: Option<Box<IntervalFilter>>,
+        use_field: Option<String>,
+    },
+    AnyOf {
+        subs: Vec<IntervalsRule>,
+        filter: Option<Box<IntervalFilter>>,
+    },
+    AllOf {
+        ordered: bool,
+        subs: Vec<IntervalsRule>,
+        max_gaps: i32,
+        filter: Option<Box<IntervalFilter>>,
+    },
+    Prefix {
+        prefix: String,
+        analyzer: Option<String>,
+        use_field: Option<String>,
+    },
+    Wildcard {
+        pattern: String,
+        analyzer: Option<String>,
+        use_field: Option<String>,
+    },
+    Regexp {
+        pattern: String,
+        analyzer: Option<String>,
+        use_field: Option<String>,
+    },
+    Fuzzy {
+        term: String,
+        prefix_length: i32,
+        transpositions: bool,
+        fuzziness: Fuzziness,
+        analyzer: Option<String>,
+        use_field: Option<String>,
+    },
+    Range {
+        lower: String,
+        upper: String,
+        include_lower: bool,
+        include_upper: bool,
+        analyzer: Option<String>,
+        use_field: Option<String>,
+    },
+}
+
+/// IntervalFilter: its type (lowercased) over a rule, or a script
+#[derive(Debug, Clone, PartialEq)]
+pub struct IntervalFilter {
+    pub kind: String,
+    pub rule: Option<IntervalsRule>,
+    pub script: Option<ScriptState>,
+}
+
+impl IntervalsRule {
+    /// IntervalsSourceProvider.fromXContent over `{name: body}`, the
+    /// defaults of each PARSER
+    fn from_json(v: &Value) -> IntervalsRule {
+        let (name, body) = v.as_object().and_then(|o| o.iter().next()).map(|(k, v)| (k.as_str(), v.clone())).unwrap_or(("", Value::Null));
+        let o = body.as_object().cloned().unwrap_or_default();
+        let opt = |k: &str| o.get(k).map(text);
+        let filter = || o.get("filter").map(|f| Box::new(IntervalFilter::from_json(f)));
+        let subs = || o.get("intervals").and_then(Value::as_array).map(|a| a.iter().map(IntervalsRule::from_json).collect()).unwrap_or_default();
+        match name {
+            "match" => IntervalsRule::Match {
+                query: opt("query").unwrap_or_default(),
+                max_gaps: o.get("max_gaps").map(int_value).unwrap_or(-1),
+                ordered: o.get("ordered").is_some_and(bool_value),
+                analyzer: opt("analyzer"),
+                filter: filter(),
+                use_field: opt("use_field"),
+            },
+            "any_of" => IntervalsRule::AnyOf { subs: subs(), filter: filter() },
+            "all_of" => IntervalsRule::AllOf {
+                ordered: o.get("ordered").is_some_and(bool_value),
+                subs: subs(),
+                max_gaps: o.get("max_gaps").map(int_value).unwrap_or(-1),
+                filter: filter(),
+            },
+            "prefix" => IntervalsRule::Prefix { prefix: opt("prefix").unwrap_or_default(), analyzer: opt("analyzer"), use_field: opt("use_field") },
+            "wildcard" => {
+                IntervalsRule::Wildcard { pattern: opt("pattern").unwrap_or_default(), analyzer: opt("analyzer"), use_field: opt("use_field") }
+            }
+            "regexp" => IntervalsRule::Regexp { pattern: opt("pattern").unwrap_or_default(), analyzer: opt("analyzer"), use_field: opt("use_field") },
+            "fuzzy" => IntervalsRule::Fuzzy {
+                term: opt("term").unwrap_or_default(),
+                // FuzzyQueryBuilder.DEFAULT_PREFIX_LENGTH, DEFAULT_TRANSPOSITIONS
+                // and DEFAULT_FUZZINESS
+                prefix_length: o.get("prefix_length").map(int_value).unwrap_or(0),
+                transpositions: o.get("transpositions").is_none_or(bool_value),
+                fuzziness: o.get("fuzziness").map(Fuzziness::parse).unwrap_or_else(Fuzziness::auto),
+                analyzer: opt("analyzer"),
+                use_field: opt("use_field"),
+            },
+            // gte or gt, lte or lt (the parser takes exactly one of each)
+            _ => IntervalsRule::Range {
+                lower: opt("gte").or_else(|| opt("gt")).unwrap_or_default(),
+                upper: opt("lte").or_else(|| opt("lt")).unwrap_or_default(),
+                include_lower: o.contains_key("gte"),
+                include_upper: o.contains_key("lte"),
+                analyzer: opt("analyzer"),
+                use_field: opt("use_field"),
+            },
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            IntervalsRule::Match { .. } => "match",
+            IntervalsRule::AnyOf { .. } => "any_of",
+            IntervalsRule::AllOf { .. } => "all_of",
+            IntervalsRule::Prefix { .. } => "prefix",
+            IntervalsRule::Wildcard { .. } => "wildcard",
+            IntervalsRule::Regexp { .. } => "regexp",
+            IntervalsRule::Fuzzy { .. } => "fuzzy",
+            IntervalsRule::Range { .. } => "range",
+        }
+    }
+
+    /// writeNamedWriteable: the name, then writeTo
+    fn write_named(&self, out: &mut StreamOut) {
+        out.write_string(self.name());
+        match self {
+            IntervalsRule::Match { query, max_gaps, ordered, analyzer, filter, use_field } => {
+                out.write_string(query);
+                out.write_vint(*max_gaps);
+                out.write_bool(*ordered);
+                out.write_optional_string(analyzer.as_deref());
+                write_optional_filter(out, filter.as_deref());
+                out.write_optional_string(use_field.as_deref());
+            }
+            IntervalsRule::AnyOf { subs, filter } => {
+                write_rules(out, subs);
+                write_optional_filter(out, filter.as_deref());
+            }
+            IntervalsRule::AllOf { ordered, subs, max_gaps, filter } => {
+                out.write_bool(*ordered);
+                write_rules(out, subs);
+                out.write_int(*max_gaps);
+                write_optional_filter(out, filter.as_deref());
+            }
+            IntervalsRule::Prefix { prefix: text, analyzer, use_field }
+            | IntervalsRule::Wildcard { pattern: text, analyzer, use_field }
+            | IntervalsRule::Regexp { pattern: text, analyzer, use_field } => {
+                out.write_string(text);
+                out.write_optional_string(analyzer.as_deref());
+                out.write_optional_string(use_field.as_deref());
+            }
+            IntervalsRule::Fuzzy { term, prefix_length, transpositions, fuzziness, analyzer, use_field } => {
+                out.write_string(term);
+                out.write_vint(*prefix_length);
+                out.write_bool(*transpositions);
+                fuzziness.write(out);
+                out.write_optional_string(analyzer.as_deref());
+                out.write_optional_string(use_field.as_deref());
+            }
+            IntervalsRule::Range { lower, upper, include_lower, include_upper, analyzer, use_field } => {
+                out.write_string(lower);
+                out.write_string(upper);
+                out.write_bool(*include_lower);
+                out.write_bool(*include_upper);
+                out.write_optional_string(analyzer.as_deref());
+                out.write_optional_string(use_field.as_deref());
+            }
+        }
+    }
+
+    /// readNamedWriteable(IntervalsSourceProvider.class)
+    fn read_named(input: &mut StreamIn) -> Result<IntervalsRule, ReadError> {
+        let name = input.read_string()?;
+        Ok(match name.as_str() {
+            "match" => IntervalsRule::Match {
+                query: input.read_string()?,
+                max_gaps: input.read_vint()?,
+                ordered: input.read_bool()?,
+                analyzer: input.read_optional_string()?,
+                filter: read_optional_filter(input)?.map(Box::new),
+                use_field: input.read_optional_string()?,
+            },
+            "any_of" => IntervalsRule::AnyOf { subs: read_rules(input)?, filter: read_optional_filter(input)?.map(Box::new) },
+            "all_of" => IntervalsRule::AllOf {
+                ordered: input.read_bool()?,
+                subs: read_rules(input)?,
+                max_gaps: input.read_int()?,
+                filter: read_optional_filter(input)?.map(Box::new),
+            },
+            "prefix" => IntervalsRule::Prefix {
+                prefix: input.read_string()?,
+                analyzer: input.read_optional_string()?,
+                use_field: input.read_optional_string()?,
+            },
+            "wildcard" => IntervalsRule::Wildcard {
+                pattern: input.read_string()?,
+                analyzer: input.read_optional_string()?,
+                use_field: input.read_optional_string()?,
+            },
+            "regexp" => IntervalsRule::Regexp {
+                pattern: input.read_string()?,
+                analyzer: input.read_optional_string()?,
+                use_field: input.read_optional_string()?,
+            },
+            "fuzzy" => IntervalsRule::Fuzzy {
+                term: input.read_string()?,
+                prefix_length: input.read_vint()?,
+                transpositions: input.read_bool()?,
+                fuzziness: Fuzziness::read(input)?,
+                analyzer: input.read_optional_string()?,
+                use_field: input.read_optional_string()?,
+            },
+            "range" => IntervalsRule::Range {
+                lower: input.read_string()?,
+                upper: input.read_string()?,
+                include_lower: input.read_bool()?,
+                include_upper: input.read_bool()?,
+                analyzer: input.read_optional_string()?,
+                use_field: input.read_optional_string()?,
+            },
+            other => return Err(ReadError::Unsupported(format!("intervals rule [{other}]"))),
+        })
+    }
+
+    /// toXContent: `{name: {...}}`
+    fn to_json(&self) -> Value {
+        let mut o = Map::new();
+        let put_opt = |o: &mut Map<String, Value>, k: &str, v: &Option<String>| {
+            if let Some(v) = v {
+                o.insert(k.into(), json!(v));
+            }
+        };
+        let rules = |subs: &[IntervalsRule]| Value::Array(subs.iter().map(IntervalsRule::to_json).collect());
+        match self {
+            IntervalsRule::Match { query, max_gaps, ordered, analyzer, filter, use_field } => {
+                o.insert("query".into(), json!(query));
+                o.insert("max_gaps".into(), json!(max_gaps));
+                o.insert("ordered".into(), json!(ordered));
+                put_opt(&mut o, "analyzer", analyzer);
+                if let Some(f) = filter {
+                    o.insert("filter".into(), f.to_json());
+                }
+                put_opt(&mut o, "use_field", use_field);
+            }
+            IntervalsRule::AnyOf { subs, filter } => {
+                o.insert("intervals".into(), rules(subs));
+                if let Some(f) = filter {
+                    o.insert("filter".into(), f.to_json());
+                }
+            }
+            IntervalsRule::AllOf { ordered, subs, max_gaps, filter } => {
+                o.insert("ordered".into(), json!(ordered));
+                o.insert("max_gaps".into(), json!(max_gaps));
+                o.insert("intervals".into(), rules(subs));
+                if let Some(f) = filter {
+                    o.insert("filter".into(), f.to_json());
+                }
+            }
+            IntervalsRule::Prefix { prefix, analyzer, use_field } => {
+                o.insert("prefix".into(), json!(prefix));
+                put_opt(&mut o, "analyzer", analyzer);
+                put_opt(&mut o, "use_field", use_field);
+            }
+            IntervalsRule::Wildcard { pattern, analyzer, use_field } | IntervalsRule::Regexp { pattern, analyzer, use_field } => {
+                o.insert("pattern".into(), json!(pattern));
+                put_opt(&mut o, "analyzer", analyzer);
+                put_opt(&mut o, "use_field", use_field);
+            }
+            IntervalsRule::Fuzzy { term, prefix_length, transpositions, fuzziness, analyzer, use_field } => {
+                o.insert("term".into(), json!(term));
+                o.insert("prefix_length".into(), json!(prefix_length));
+                o.insert("transpositions".into(), json!(transpositions));
+                o.insert("fuzziness".into(), json!(fuzziness.as_string()));
+                put_opt(&mut o, "analyzer", analyzer);
+                put_opt(&mut o, "use_field", use_field);
+            }
+            IntervalsRule::Range { lower, upper, include_lower, include_upper, analyzer, use_field } => {
+                o.insert(if *include_lower { "gte" } else { "gt" }.into(), json!(lower));
+                o.insert(if *include_upper { "lte" } else { "lt" }.into(), json!(upper));
+                put_opt(&mut o, "analyzer", analyzer);
+                put_opt(&mut o, "use_field", use_field);
+            }
+        }
+        json!({ self.name(): Value::Object(o) })
+    }
+}
+
+impl IntervalFilter {
+    /// IntervalFilter.fromXContent: `{"script": script}` or `{type: rule}`
+    fn from_json(v: &Value) -> IntervalFilter {
+        let (key, value) = v.as_object().and_then(|o| o.iter().next()).map(|(k, v)| (k.clone(), v.clone())).unwrap_or_default();
+        if key == "script" {
+            return IntervalFilter { kind: "script".into(), rule: None, script: Some(ScriptState::from_json(&value)) };
+        }
+        IntervalFilter { kind: key.to_lowercase(), rule: Some(IntervalsRule::from_json(&value)), script: None }
+    }
+
+    fn to_json(&self) -> Value {
+        match (&self.rule, &self.script) {
+            (Some(rule), _) => json!({ self.kind.clone(): rule.to_json() }),
+            (None, Some(script)) => json!({ "script": script.to_json() }),
+            (None, None) => json!({}),
+        }
+    }
+}
+
+/// writeOptionalWriteable of an IntervalFilter: its type, its rule
+/// (writeOptionalNamedWriteable), then whether a script follows
+fn write_optional_filter(out: &mut StreamOut, filter: Option<&IntervalFilter>) {
+    let Some(f) = filter else {
+        out.write_bool(false);
+        return;
+    };
+    out.write_bool(true);
+    out.write_string(&f.kind);
+    match &f.rule {
+        Some(rule) => {
+            out.write_bool(true);
+            rule.write_named(out);
+        }
+        None => out.write_bool(false),
+    }
+    match &f.script {
+        Some(script) => {
+            out.write_bool(true);
+            script.write(out);
+        }
+        None => out.write_bool(false),
+    }
+}
+
+fn read_optional_filter(input: &mut StreamIn) -> Result<Option<IntervalFilter>, ReadError> {
+    if !input.read_bool()? {
+        return Ok(None);
+    }
+    let kind = input.read_string()?;
+    let rule = if input.read_bool()? { Some(IntervalsRule::read_named(input)?) } else { None };
+    let script = if input.read_bool()? { Some(ScriptState::read(input)?) } else { None };
+    Ok(Some(IntervalFilter { kind, rule, script }))
+}
+
+/// writeNamedWriteableCollection
+fn write_rules(out: &mut StreamOut, rules: &[IntervalsRule]) {
+    out.write_vint(rules.len() as i32);
+    for r in rules {
+        r.write_named(out);
+    }
+}
+
+/// readNamedWriteableCollectionAsList
+fn read_rules(input: &mut StreamIn) -> Result<Vec<IntervalsRule>, ReadError> {
+    let n = input.read_vint()?;
+    (0..n).map(|_| IntervalsRule::read_named(input)).collect()
 }
 
 /// A value of parser.map(): strings as String, numbers as the parser
@@ -961,6 +1325,10 @@ pub enum Kind {
     },
     Exists {
         field: String,
+    },
+    Intervals {
+        field: String,
+        rule: Box<IntervalsRule>,
     },
     ParentId {
         child_type: String,
@@ -1709,6 +2077,19 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             top_boost_name(body, &mut b);
             Kind::Exists { field: obj.get("field").map(text).unwrap_or_default() }
         }
+        // IntervalQueryBuilder.fromXContent: the field, its object holding
+        // the rule, _name and boost
+        "intervals" => {
+            let (field, value) = obj.iter().next().map(|(k, v)| (k.clone(), v.clone())).unwrap_or_default();
+            let inner = value.as_object().cloned().unwrap_or_default();
+            inner_boost_name(&inner, &mut b);
+            let rule = inner
+                .iter()
+                .find(|(k, _)| k.as_str() != "boost" && k.as_str() != "_name")
+                .map(|(k, v)| IntervalsRule::from_json(&json!({ k.clone(): v.clone() })))
+                .unwrap_or_else(|| IntervalsRule::from_json(&Value::Null));
+            Kind::Intervals { field, rule: Box::new(rule) }
+        }
         "parent_id" => {
             top_boost_name(body, &mut b);
             Kind::ParentId {
@@ -2131,6 +2512,7 @@ impl Builder {
             Kind::Bool { .. } => "bool",
             Kind::Range { .. } => "range",
             Kind::Exists { .. } => "exists",
+            Kind::Intervals { .. } => "intervals",
             Kind::ParentId { .. } => "parent_id",
             Kind::BitmapTerms { .. } => "bitmap_terms",
             Kind::Prefix { .. } => "prefix",
@@ -2271,6 +2653,10 @@ impl Builder {
                 out.write_optional_string(relation.as_deref());
             }
             Kind::Exists { field } => out.write_string(field),
+            Kind::Intervals { field, rule } => {
+                out.write_string(field);
+                rule.write_named(out);
+            }
             Kind::ParentId { child_type, id, ignore_unmapped } => {
                 out.write_string(child_type);
                 out.write_string(id);
@@ -2639,6 +3025,7 @@ impl Builder {
                 relation: input.read_optional_string()?,
             },
             "exists" => Kind::Exists { field: input.read_string()? },
+            "intervals" => Kind::Intervals { field: input.read_string()?, rule: Box::new(IntervalsRule::read_named(input)?) },
             "parent_id" => Kind::ParentId {
                 child_type: input.read_string()?,
                 id: input.read_string()?,
@@ -3074,6 +3461,14 @@ impl Builder {
             Kind::Exists { field } => {
                 o.insert("field".into(), json!(field));
                 self.boost_and_name(&mut o);
+            }
+            Kind::Intervals { field, rule } => {
+                let mut f = match rule.to_json() {
+                    Value::Object(m) => m,
+                    _ => Map::new(),
+                };
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
             }
             Kind::ParentId { child_type, id, ignore_unmapped } => {
                 o.insert("type".into(), json!(child_type));
@@ -3785,6 +4180,25 @@ mod tests {
         round_trip(json!({"rank_feature": {"field": "rf", "sigmoid": {"pivot": 7, "exponent": 0.6}}}));
         round_trip(json!({"rank_feature": {"field": "rf", "linear": {}}}));
         round_trip(json!({"rank_feature": {"field": "rf", "saturation": {"pivot": 8}}}));
+    }
+
+    #[test]
+    fn intervals() {
+        // IntervalQueryBuilder.doWriteTo: the field, then the rule's name
+        // and Match.writeTo (max_gaps -1 as a five-byte vint)
+        let (_, bytes) = round_trip(json!({"intervals": {"t": {"match": {"query": "a b"}}}}));
+        assert!(bytes.ends_with(b"\x01t\x05match\x03a b\xff\xff\xff\xff\x0f\x00\x00\x00\x00"), "{bytes:?}");
+        // Combine.writeTo: max_gaps as an int
+        let (_, bytes) = round_trip(json!({"intervals": {"t": {"all_of": {"intervals": [{"prefix": {"prefix": "x"}}], "max_gaps": 2}}}}));
+        assert!(bytes.ends_with(b"\x06all_of\x00\x01\x06prefix\x01x\x00\x00\x00\x00\x00\x02\x00"), "{bytes:?}");
+        round_trip(json!({"intervals": {"t": {"any_of": {"intervals": [
+            {"match": {"query": "a", "max_gaps": 3, "ordered": true, "analyzer": "simple", "use_field": "u",
+                "filter": {"not_containing": {"match": {"query": "c"}}}}},
+            {"wildcard": {"pattern": "a*"}}, {"regexp": {"pattern": "a.*"}},
+            {"fuzzy": {"term": "abc", "fuzziness": 1, "prefix_length": 1, "transpositions": false}},
+            {"fuzzy": {"term": "abc"}},
+            {"range": {"gt": "a", "lte": "c"}}
+        ], "filter": {"script": {"source": "interval.start > 0"}}}, "boost": 2, "_name": "n"}}}));
     }
 
     #[test]

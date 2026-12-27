@@ -451,6 +451,12 @@ fn visit_intervals(v: &mut dyn QueryVisitor, label: &[u8], field: &str, src: &In
     };
     match src {
         S::Term(t) => v.consume_term(field, t),
+        // CompiledAutomaton.visit: a NORMAL automaton's terms matching
+        S::MultiTerm { automaton, binary, normal: true, .. } => {
+            if v.accept_field(field) {
+                v.consume_terms_matching(label, field, TermMatcher::Automaton { automaton: automaton.clone(), binary: *binary });
+            }
+        }
         S::MultiTerm { automaton, binary, .. } => visit_compiled(v, label, field, automaton, *binary),
         S::Disjunction { subs, .. } => all(v, Occur::Should, &subs.iter().collect::<Vec<_>>()),
         S::Block(subs) | S::Ordered(subs) | S::Unordered(subs) => all(v, Occur::Must, &subs.iter().collect::<Vec<_>>()),
