@@ -50,6 +50,11 @@ struct TermStats {
 }
 
 impl BlendedTermQuery {
+    /// The (field, term) pairs, as visit reads them.
+    pub(crate) fn terms(&self) -> &[(String, Vec<u8>)] {
+        &self.terms
+    }
+
     /// dismaxBlendedQuery: the terms (never none) and their boosts.
     pub(crate) fn dismax(terms: Vec<(String, Vec<u8>)>, boosts: Vec<f32>, tie_breaker: f32) -> Query {
         assert!(!terms.is_empty(), "terms must not be null or empty");

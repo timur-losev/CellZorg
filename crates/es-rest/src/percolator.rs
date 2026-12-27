@@ -256,6 +256,7 @@ fn percolate_context(mapping: &Mapping) -> Arc<FieldMap> {
     let mut map: FieldMap = crate::dsl::kinds_from_mapping_with(&value, &mapping.analysis);
     crate::dsl::index_flags_from(&mut map, mapping);
     map.limits.allow_unmapped_fields = false;
+    map.all_fields_exist = true;
     let map = Arc::new(map);
     CONTEXTS.with(|c| {
         let mut cache = c.borrow_mut();

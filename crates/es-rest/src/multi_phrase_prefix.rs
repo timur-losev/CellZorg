@@ -179,6 +179,13 @@ impl MultiPhrasePrefixQuery {
     }
 }
 
+impl MultiPhrasePrefixQuery {
+    /// The field and each position's terms, as visit reads them.
+    pub(crate) fn field_and_terms(&self) -> (&str, &[Vec<Vec<u8>>]) {
+        (&self.field, &self.term_arrays)
+    }
+}
+
 impl ReaderRewrite for MultiPhrasePrefixQuery {
     /// rewrite(IndexSearcher)
     fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {

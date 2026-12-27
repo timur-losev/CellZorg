@@ -501,6 +501,11 @@ pub struct FieldMap {
     /// IndexSortSortedNumericDocValuesRangeQuery
     /// (IntField and LongField.newExactQuery)
     pub analysis_wrappers: bool,
+    /// PercolateSearchExecutionContext.fieldExistsInIndex: every field
+    /// may exist in the index, so field patterns expand to every mapped
+    /// field whatever the segments hold (a stored query's fields may hold
+    /// no terms yet)
+    pub all_fields_exist: bool,
     /// FieldTypeLookup.fullSubfieldNameToParentPath: a multi-field's
     /// parent, whose source path it reads
     pub subfield_parents: std::collections::BTreeMap<String, String>,

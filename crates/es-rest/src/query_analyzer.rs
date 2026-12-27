@@ -20,6 +20,7 @@
 //     IpFieldMapper.java, RangeType.java (the IndexOrDocValuesQuery of a
 //     field with points and doc values; NumberType.termQuery)
 //   common/lucene/search/function/{FunctionScoreQuery,ScriptScoreQuery}.java,
+//   common/lucene/search/MultiPhrasePrefixQuery.java (visit),
 //   index/search/ESToParentBlockJoinQuery.java,
 //   lucene/queries/BlendedTermQuery.java (visit)
 //
@@ -510,6 +511,25 @@ impl Analyzer<'_> {
                     // query itself a leaf, then the fallback query
                     self.leaf(v, Leaf::Other)?;
                     self.visit(&exact.0, v)?;
+                } else if let Some(blended) = c.0.as_any().downcast_ref::<crate::blended_term_query::BlendedTermQuery>() {
+                    // BlendedTermQuery.visit (every field accepted): the
+                    // terms under a SHOULD sub-visitor
+                    let s = self.sub(v, Occur::Should, Parent::of(true));
+                    self.consume_terms(s, true, blended.terms().iter().cloned())?;
+                } else if let Some(mppq) = c.0.as_any().downcast_ref::<crate::multi_phrase_prefix::MultiPhrasePrefixQuery>() {
+                    // MultiPhrasePrefixQuery.visit: the positions before the
+                    // last as a phrase's, the last one's prefixes matched
+                    let (field, arrays) = mppq.field_and_terms();
+                    if let Some((last, rest)) = arrays.split_last() {
+                        let s = self.sub(v, Occur::Must, Parent::of(false));
+                        for terms in rest {
+                            let target = if terms.len() == 1 { s } else { self.sub(s, Occur::Should, Parent::of(false)) };
+                            self.consume_terms(target, false, terms.iter().map(|t| (field.to_string(), t.clone())))?;
+                        }
+                        for _ in last {
+                            self.consume_terms_matching(s, None)?;
+                        }
+                    }
                 } else if let Some(built) = c.0.without_reader() {
                     // a query builder's doToQuery that waited for the
                     // shard's field infos, built without them

@@ -1210,7 +1210,7 @@ impl ReaderRewrite for DeferredQueryString {
         let in_index: HashSet<&str> =
             reader.leaves.iter().flat_map(|l| l.seg.fields.iter().map(|f| f.name.as_str())).collect();
         let types = FieldTypes::Mapping(&self.kinds);
-        self.query.build(&types, &|f| in_index.contains(f)).map_err(|f| -> BoxErr {
+        self.query.build(&types, &|f| self.kinds.all_fields_exist || in_index.contains(f)).map_err(|f| -> BoxErr {
             match f {
                 BuildFailure::Dsl(e) => Box::new(e),
                 BuildFailure::Parse(e) => Box::new(e),
@@ -1227,10 +1227,12 @@ impl ReaderRewrite for DeferredQueryString {
     }
 
     /// SearchExecutionContext.fieldExistsInIndex without a searcher: no
-    /// field (the percolator builds its stored queries so)
+    /// field, unless the context says every field may exist (the
+    /// percolator's)
     fn without_reader(&self) -> Option<Result<Query, BoxErr>> {
         let types = FieldTypes::Mapping(&self.kinds);
-        Some(self.query.build(&types, &|_| false).map_err(|f| -> BoxErr {
+        let all = self.kinds.all_fields_exist;
+        Some(self.query.build(&types, &|_| all).map_err(|f| -> BoxErr {
             match f {
                 BuildFailure::Dsl(e) => Box::new(e),
                 BuildFailure::Parse(e) => Box::new(e),

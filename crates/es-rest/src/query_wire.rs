@@ -8,8 +8,10 @@
 //     writeQueries/readQueries, boostAndQueryNameToXContent)
 //   index/query/{MatchAll,MatchNone,Term,BaseTerm,Terms,Match,MatchPhrase,Bool,Range,
 //     Exists,Prefix,Wildcard,Regexp,Ids,ConstantScore,DisMax,Boosting,Nested,
-//     QueryString}QueryBuilder.java (fromXContent, doWriteTo, the StreamInput
-//     constructors, doXContent, the context-free doRewrite)
+//     QueryString,MatchPhrasePrefix,MatchBoolPrefix,MultiMatch,CombinedFields,
+//     Fuzzy}QueryBuilder.java and index/query/SimpleQueryStringBuilder.java
+//     (fromXContent, doWriteTo, the StreamInput constructors, doXContent, the
+//     context-free doRewrite)
 //   index/query/{Operator,ZeroTermsQueryOption}.java, common/unit/Fuzziness.java,
 //   index/query/RegexpFlag.java, index/query/MultiMatchQueryBuilder.java (Type),
 //   index/search/QueryParserHelper.java (parseFieldsAndWeights)
@@ -209,6 +211,35 @@ pub enum Kind {
         negative: Box<Builder>,
         negative_boost: f32,
     },
+    MatchPhrasePrefix {
+        field: String,
+        value: Generic,
+        slop: i32,
+        max_expansions: i32,
+        analyzer: Option<String>,
+        zero_terms_all: bool,
+    },
+    MatchBoolPrefix(Box<MatchBoolPrefix>),
+    MultiMatch(Box<MultiMatch>),
+    SimpleQueryString(Box<SimpleQueryString>),
+    CombinedFields {
+        value: Generic,
+        /// a TreeMap: sorted by field name
+        fields: Vec<(String, f32)>,
+        operator_and: bool,
+        minimum_should_match: Option<String>,
+        zero_terms_all: bool,
+        auto_generate_synonyms_phrase_query: bool,
+    },
+    Fuzzy {
+        field: String,
+        value: Generic,
+        fuzziness: Fuzziness,
+        prefix_length: i32,
+        max_expansions: i32,
+        transpositions: bool,
+        rewrite: Option<String>,
+    },
     QueryString(Box<QueryString>),
     Nested {
         path: String,
@@ -251,6 +282,63 @@ pub struct QueryString {
     pub max_determinized_states: i32,
     pub auto_generate_synonyms_phrase_query: bool,
     pub fuzzy_transpositions: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchBoolPrefix {
+    pub field: String,
+    pub value: Generic,
+    pub analyzer: Option<String>,
+    pub operator_and: bool,
+    pub minimum_should_match: Option<String>,
+    pub fuzziness: Option<Fuzziness>,
+    pub prefix_length: i32,
+    pub max_expansions: i32,
+    pub fuzzy_transpositions: bool,
+    pub fuzzy_rewrite: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiMatch {
+    pub value: Generic,
+    /// a TreeMap: sorted by field name
+    pub fields: Vec<(String, f32)>,
+    /// the MultiMatchQueryBuilder.Type ordinal
+    pub r#type: usize,
+    pub operator_and: bool,
+    pub analyzer: Option<String>,
+    pub slop: i32,
+    pub fuzziness: Option<Fuzziness>,
+    pub prefix_length: i32,
+    pub max_expansions: i32,
+    pub minimum_should_match: Option<String>,
+    pub fuzzy_rewrite: Option<String>,
+    pub tie_breaker: Option<f32>,
+    pub lenient: Option<bool>,
+    pub zero_terms_all: bool,
+    pub auto_generate_synonyms_phrase_query: bool,
+    pub fuzzy_transpositions: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimpleQueryString {
+    pub query: String,
+    /// a HashMap: in java.util.HashMap's iteration order
+    pub fields: Vec<(String, f32)>,
+    pub flags: i32,
+    pub analyzer: Option<String>,
+    pub operator_and: bool,
+    pub lenient: bool,
+    pub lenient_set: bool,
+    pub analyze_wildcard: bool,
+    pub minimum_should_match: Option<String>,
+    pub quote_field_suffix: Option<String>,
+    pub auto_generate_synonyms_phrase_query: bool,
+    pub fuzzy_prefix_length: i32,
+    pub fuzzy_max_expansions: i32,
+    pub fuzzy_transpositions: bool,
+    /// the MultiMatchQueryBuilder.Type ordinal (MOST_FIELDS by default)
+    pub r#type: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -505,6 +593,163 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
                 None => Kind::MatchPhrase { field, value: object_text(&value), slop: 0, zero_terms_all: false, analyzer: None },
             }
         }
+        "match_phrase_prefix" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            match value.as_object() {
+                Some(inner) => {
+                    inner_boost_name(inner, &mut b);
+                    let get = |k: &str| inner.get(k);
+                    Kind::MatchPhrasePrefix {
+                        field,
+                        value: object_text(get("query").unwrap_or(&Value::Null)),
+                        slop: get("slop").map(int_value).unwrap_or(0),
+                        max_expansions: get("max_expansions").map(int_value).unwrap_or(DEFAULT_MAX_EXPANSIONS),
+                        analyzer: get("analyzer").map(text),
+                        zero_terms_all: get("zero_terms_query").is_some_and(|v| text(v).eq_ignore_ascii_case("all")),
+                    }
+                }
+                None => Kind::MatchPhrasePrefix {
+                    field,
+                    value: object_text(&value),
+                    slop: 0,
+                    max_expansions: DEFAULT_MAX_EXPANSIONS,
+                    analyzer: None,
+                    zero_terms_all: false,
+                },
+            }
+        }
+        "match_bool_prefix" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            let empty = Map::new();
+            let inner = match value.as_object() {
+                Some(inner) => {
+                    inner_boost_name(inner, &mut b);
+                    inner
+                }
+                None => &empty,
+            };
+            let get = |k: &str| inner.get(k);
+            let value = if value.is_object() { get("query").map(object_text).unwrap_or(Generic::Null) } else { object_text(&value) };
+            Kind::MatchBoolPrefix(Box::new(MatchBoolPrefix {
+                field,
+                value,
+                analyzer: get("analyzer").map(text),
+                operator_and: get("operator").is_some_and(|v| text(v).eq_ignore_ascii_case("and")),
+                minimum_should_match: get("minimum_should_match").and_then(text_or_null),
+                fuzziness: get("fuzziness").map(Fuzziness::parse),
+                prefix_length: get("prefix_length").map(int_value).unwrap_or(0),
+                max_expansions: get("max_expansions").map(int_value).unwrap_or(DEFAULT_MAX_EXPANSIONS),
+                fuzzy_transpositions: get("fuzzy_transpositions").map(bool_value).unwrap_or(true),
+                fuzzy_rewrite: get("fuzzy_rewrite").and_then(text_or_null),
+            }))
+        }
+        "multi_match" => {
+            top_boost_name(body, &mut b);
+            let get = |k: &str| obj.get(k);
+            // parseFieldAndBoost into a HashMap (the last of a name wins),
+            // then the builder's TreeMap
+            let mut fields: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
+            let items: Vec<String> = match get("fields") {
+                Some(Value::Array(a)) => a.iter().map(text).collect(),
+                Some(v) => vec![text(v)],
+                None => Vec::new(),
+            };
+            for f in items {
+                match f.find('^') {
+                    Some(i) => fields.insert(f[..i].to_string(), f[i + 1..].parse::<f32>().unwrap_or(1.0)),
+                    None => fields.insert(f, 1.0),
+                };
+            }
+            Kind::MultiMatch(Box::new(MultiMatch {
+                value: get("query").map(object_text).unwrap_or(Generic::Null),
+                fields: fields.into_iter().collect(),
+                r#type: get("type").map(|v| multi_match_type(&text(v))).unwrap_or(0),
+                operator_and: get("operator").is_some_and(|v| text(v).eq_ignore_ascii_case("and")),
+                analyzer: get("analyzer").map(text),
+                slop: get("slop").map(int_value).unwrap_or(0),
+                fuzziness: get("fuzziness").map(Fuzziness::parse),
+                prefix_length: get("prefix_length").map(int_value).unwrap_or(0),
+                max_expansions: get("max_expansions").map(int_value).unwrap_or(DEFAULT_MAX_EXPANSIONS),
+                minimum_should_match: get("minimum_should_match").and_then(text_or_null),
+                fuzzy_rewrite: get("fuzzy_rewrite").and_then(text_or_null),
+                tie_breaker: get("tie_breaker").map(float_value),
+                lenient: get("lenient").map(bool_value),
+                zero_terms_all: get("zero_terms_query").is_some_and(|v| text(v).eq_ignore_ascii_case("all")),
+                auto_generate_synonyms_phrase_query: get("auto_generate_synonyms_phrase_query").map(bool_value).unwrap_or(true),
+                fuzzy_transpositions: get("fuzzy_transpositions").map(bool_value).unwrap_or(true),
+            }))
+        }
+        "simple_query_string" => {
+            top_boost_name(body, &mut b);
+            let get = |k: &str| obj.get(k);
+            let fields: Vec<String> = get("fields").and_then(Value::as_array).into_iter().flatten().map(text).collect();
+            let flags = match get("flags") {
+                // (a negative number is ALL)
+                Some(Value::Number(n)) => (n.as_i64().unwrap_or(-1) as i32).max(-1),
+                Some(v) => crate::simple_query_string::resolve_flags(&text(v)).unwrap_or(-1),
+                None => -1,
+            };
+            Kind::SimpleQueryString(Box::new(SimpleQueryString {
+                query: get("query").map(text).unwrap_or_default(),
+                fields: hash_map_put_all(parse_fields_and_weights(&fields)),
+                flags,
+                analyzer: get("analyzer").map(text),
+                operator_and: get("default_operator").is_some_and(|v| text(v).eq_ignore_ascii_case("and")),
+                lenient: get("lenient").is_some_and(bool_value),
+                lenient_set: get("lenient").is_some(),
+                analyze_wildcard: get("analyze_wildcard").is_some_and(bool_value),
+                minimum_should_match: get("minimum_should_match").and_then(text_or_null),
+                quote_field_suffix: get("quote_field_suffix").and_then(text_or_null),
+                auto_generate_synonyms_phrase_query: get("auto_generate_synonyms_phrase_query").map(bool_value).unwrap_or(true),
+                fuzzy_prefix_length: get("fuzzy_prefix_length").map(int_value).unwrap_or(0),
+                fuzzy_max_expansions: get("fuzzy_max_expansions").map(int_value).unwrap_or(DEFAULT_MAX_EXPANSIONS),
+                fuzzy_transpositions: get("fuzzy_transpositions").map(bool_value).unwrap_or(true),
+                r#type: get("type").map(|v| multi_match_type(&text(v))).unwrap_or(1),
+            }))
+        }
+        "combined_fields" => {
+            top_boost_name(body, &mut b);
+            let get = |k: &str| obj.get(k);
+            let fields: Vec<String> = get("fields").and_then(Value::as_array).into_iter().flatten().map(text).collect();
+            Kind::CombinedFields {
+                value: Generic::String(get("query").map(text).unwrap_or_default()),
+                fields: fields_and_weights(&fields),
+                operator_and: get("operator").is_some_and(|v| text(v).eq_ignore_ascii_case("and")),
+                minimum_should_match: get("minimum_should_match").and_then(text_or_null),
+                zero_terms_all: get("zero_terms_query").is_some_and(|v| text(v).eq_ignore_ascii_case("all")),
+                auto_generate_synonyms_phrase_query: get("auto_generate_synonyms_phrase_query").map(bool_value).unwrap_or(true),
+            }
+        }
+        "fuzzy" => {
+            top_boost_name(body, &mut b);
+            let (field, value) = field_entry(body);
+            match value.as_object() {
+                Some(inner) => {
+                    inner_boost_name(inner, &mut b);
+                    let get = |k: &str| inner.get(k);
+                    Kind::Fuzzy {
+                        field,
+                        value: object_bytes(get("value").or_else(|| get("term")).unwrap_or(&Value::Null)),
+                        fuzziness: get("fuzziness").map(Fuzziness::parse).unwrap_or_else(Fuzziness::auto),
+                        prefix_length: get("prefix_length").map(int_value).unwrap_or(0),
+                        max_expansions: get("max_expansions").map(int_value).unwrap_or(DEFAULT_MAX_EXPANSIONS),
+                        transpositions: get("transpositions").map(bool_value).unwrap_or(true),
+                        rewrite: get("rewrite").and_then(text_or_null),
+                    }
+                }
+                None => Kind::Fuzzy {
+                    field,
+                    value: object_bytes(&value),
+                    fuzziness: Fuzziness::auto(),
+                    prefix_length: 0,
+                    max_expansions: DEFAULT_MAX_EXPANSIONS,
+                    transpositions: true,
+                    rewrite: None,
+                },
+            }
+        }
         "bool" => {
             top_boost_name(body, &mut b);
             let clauses = |k: &str| -> Result<Vec<Builder>, Unsupported> {
@@ -660,21 +905,43 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
     Ok(b)
 }
 
-/// QueryParserHelper.parseFieldsAndWeights into the builder's TreeMap
-fn fields_and_weights(fields: &[String]) -> Vec<(String, f32)> {
-    let mut map: std::collections::BTreeMap<String, f32> = std::collections::BTreeMap::new();
+/// QueryParserHelper.parseFieldsAndWeights: its HashMap's entries in the
+/// order they were first put
+fn parse_fields_and_weights(fields: &[String]) -> Vec<(String, f32)> {
+    let mut entries: Vec<(String, f32)> = Vec::new();
     for field in fields {
         let (name, mut boost) = match field.find('^') {
             Some(i) => (field[..i].to_string(), field[i + 1..].parse::<f32>().unwrap_or(1.0)),
             None => (field.clone(), 1.0),
         };
         // "handle duplicates": the lookup is by the entry as written, boost included
-        if let Some(prev) = map.get(field.as_str()) {
+        if let Some((_, prev)) = entries.iter().find(|(n, _)| n == field) {
             boost *= prev;
         }
-        map.insert(name, boost);
+        match entries.iter_mut().find(|(n, _)| *n == name) {
+            Some(e) => e.1 = boost,
+            None => entries.push((name, boost)),
+        }
     }
+    entries
+}
+
+/// QueryParserHelper.parseFieldsAndWeights into the builder's TreeMap
+fn fields_and_weights(fields: &[String]) -> Vec<(String, f32)> {
+    let map: std::collections::BTreeMap<String, f32> = parse_fields_and_weights(fields).into_iter().collect();
     map.into_iter().collect()
+}
+
+/// A `new HashMap<>()` put with `entries` (distinct names, in order), then
+/// putAll into the builder's empty HashMap: the entries in that map's
+/// iteration order (JVM artifact kept: the order reaches the wire)
+fn hash_map_put_all(entries: Vec<(String, f32)>) -> Vec<(String, f32)> {
+    let mut source = core_codec_lucene::java_hash::JavaHashSet::new();
+    for (k, _) in &entries {
+        source.insert(k);
+    }
+    let target = source.copy_of_map();
+    target.iter().filter_map(|k| entries.iter().find(|(n, _)| n == k).cloned()).collect()
 }
 
 fn query_string_from_json(o: &Map<String, Value>) -> QueryString {
@@ -721,6 +988,27 @@ fn multi_match_type(t: &str) -> usize {
     }
 }
 
+/// writeOptionalWriteable of a Fuzziness
+fn write_optional_fuzziness(out: &mut StreamOut, f: Option<&Fuzziness>) {
+    match f {
+        Some(f) => {
+            out.write_bool(true);
+            f.write(out);
+        }
+        None => out.write_bool(false),
+    }
+}
+
+/// readOptionalWriteable(Fuzziness::new)
+fn read_optional_fuzziness(input: &mut StreamIn) -> Result<Option<Fuzziness>, StreamError> {
+    Ok(if input.read_bool()? { Some(Fuzziness::read(input)?) } else { None })
+}
+
+/// `fields` as doXContent writes them: `name^boost`
+fn weighted_fields_json(fields: &[(String, f32)]) -> Value {
+    Value::Array(fields.iter().map(|(f, w)| json!(format!("{f}^{}", java_float(*w)))).collect())
+}
+
 // ---------------------------------------------------------------------------
 // writeNamedWriteable / readNamedWriteable
 
@@ -745,6 +1033,12 @@ impl Builder {
             Kind::DisMax { .. } => "dis_max",
             Kind::Boosting { .. } => "boosting",
             Kind::QueryString(_) => "query_string",
+            Kind::MatchPhrasePrefix { .. } => "match_phrase_prefix",
+            Kind::MatchBoolPrefix(_) => "match_bool_prefix",
+            Kind::MultiMatch(_) => "multi_match",
+            Kind::SimpleQueryString(_) => "simple_query_string",
+            Kind::CombinedFields { .. } => "combined_fields",
+            Kind::Fuzzy { .. } => "fuzzy",
         }
     }
 
@@ -906,6 +1200,91 @@ impl Builder {
                 out.write_vint(q.max_determinized_states);
                 out.write_bool(q.auto_generate_synonyms_phrase_query);
                 out.write_bool(q.fuzzy_transpositions);
+            }
+            Kind::MatchPhrasePrefix { field, value, slop, max_expansions, analyzer, zero_terms_all } => {
+                out.write_string(field);
+                out.write_generic(value);
+                out.write_vint(*slop);
+                out.write_vint(*max_expansions);
+                out.write_optional_string(analyzer.as_deref());
+                out.write_vint(*zero_terms_all as i32);
+            }
+            Kind::MatchBoolPrefix(q) => {
+                out.write_string(&q.field);
+                out.write_generic(&q.value);
+                out.write_optional_string(q.analyzer.as_deref());
+                out.write_enum(q.operator_and as usize);
+                out.write_optional_string(q.minimum_should_match.as_deref());
+                write_optional_fuzziness(out, q.fuzziness.as_ref());
+                out.write_vint(q.prefix_length);
+                out.write_vint(q.max_expansions);
+                out.write_bool(q.fuzzy_transpositions);
+                out.write_optional_string(q.fuzzy_rewrite.as_deref());
+            }
+            Kind::MultiMatch(q) => {
+                out.write_generic(&q.value);
+                // writeMap: the size, then each key and value
+                out.write_vint(q.fields.len() as i32);
+                for (f, w) in &q.fields {
+                    out.write_string(f);
+                    out.write_float(*w);
+                }
+                out.write_vint(q.r#type as i32);
+                out.write_enum(q.operator_and as usize);
+                out.write_optional_string(q.analyzer.as_deref());
+                out.write_vint(q.slop);
+                write_optional_fuzziness(out, q.fuzziness.as_ref());
+                out.write_vint(q.prefix_length);
+                out.write_vint(q.max_expansions);
+                out.write_optional_string(q.minimum_should_match.as_deref());
+                out.write_optional_string(q.fuzzy_rewrite.as_deref());
+                out.write_optional_float(q.tie_breaker);
+                out.write_optional_bool(q.lenient);
+                out.write_vint(q.zero_terms_all as i32);
+                out.write_bool(q.auto_generate_synonyms_phrase_query);
+                out.write_bool(q.fuzzy_transpositions);
+            }
+            Kind::SimpleQueryString(q) => {
+                out.write_string(&q.query);
+                out.write_int(q.fields.len() as i32);
+                for (f, w) in &q.fields {
+                    out.write_string(f);
+                    out.write_float(*w);
+                }
+                out.write_int(q.flags);
+                out.write_optional_string(q.analyzer.as_deref());
+                out.write_enum(q.operator_and as usize);
+                out.write_bool(q.lenient);
+                out.write_bool(q.lenient_set);
+                out.write_bool(q.analyze_wildcard);
+                out.write_optional_string(q.minimum_should_match.as_deref());
+                out.write_optional_string(q.quote_field_suffix.as_deref());
+                out.write_bool(q.auto_generate_synonyms_phrase_query);
+                out.write_vint(q.fuzzy_prefix_length);
+                out.write_vint(q.fuzzy_max_expansions);
+                out.write_bool(q.fuzzy_transpositions);
+                out.write_vint(q.r#type as i32);
+            }
+            Kind::CombinedFields { value, fields, operator_and, minimum_should_match, zero_terms_all, auto_generate_synonyms_phrase_query } => {
+                out.write_generic(value);
+                out.write_vint(fields.len() as i32);
+                for (f, w) in fields {
+                    out.write_string(f);
+                    out.write_float(*w);
+                }
+                out.write_enum(*operator_and as usize);
+                out.write_optional_string(minimum_should_match.as_deref());
+                out.write_vint(*zero_terms_all as i32);
+                out.write_bool(*auto_generate_synonyms_phrase_query);
+            }
+            Kind::Fuzzy { field, value, fuzziness, prefix_length, max_expansions, transpositions, rewrite } => {
+                out.write_string(field);
+                out.write_generic(value);
+                fuzziness.write(out);
+                out.write_vint(*prefix_length);
+                out.write_vint(*max_expansions);
+                out.write_bool(*transpositions);
+                out.write_optional_string(rewrite.as_deref());
             }
         }
     }
@@ -1073,6 +1452,107 @@ impl Builder {
                     fuzzy_transpositions: input.read_bool()?,
                 }))
             }
+            "match_phrase_prefix" => Kind::MatchPhrasePrefix {
+                field: input.read_string()?,
+                value: input.read_generic()?,
+                slop: input.read_vint()?,
+                max_expansions: input.read_vint()?,
+                analyzer: input.read_optional_string()?,
+                zero_terms_all: input.read_enum(2)? == 1,
+            },
+            "match_bool_prefix" => Kind::MatchBoolPrefix(Box::new(MatchBoolPrefix {
+                field: input.read_string()?,
+                value: input.read_generic()?,
+                analyzer: input.read_optional_string()?,
+                operator_and: input.read_enum(2)? == 1,
+                minimum_should_match: input.read_optional_string()?,
+                fuzziness: read_optional_fuzziness(input)?,
+                prefix_length: input.read_vint()?,
+                max_expansions: input.read_vint()?,
+                fuzzy_transpositions: input.read_bool()?,
+                fuzzy_rewrite: input.read_optional_string()?,
+            })),
+            "multi_match" => {
+                let value = input.read_generic()?;
+                // into a TreeMap
+                let mut fields = std::collections::BTreeMap::new();
+                for _ in 0..input.read_vint()?.max(0) {
+                    let f = input.read_string()?;
+                    fields.insert(f, input.read_float()?);
+                }
+                Kind::MultiMatch(Box::new(MultiMatch {
+                    value,
+                    fields: fields.into_iter().collect(),
+                    r#type: input.read_enum(MULTI_MATCH_TYPES.len())?,
+                    operator_and: input.read_enum(2)? == 1,
+                    analyzer: input.read_optional_string()?,
+                    slop: input.read_vint()?,
+                    fuzziness: read_optional_fuzziness(input)?,
+                    prefix_length: input.read_vint()?,
+                    max_expansions: input.read_vint()?,
+                    minimum_should_match: input.read_optional_string()?,
+                    fuzzy_rewrite: input.read_optional_string()?,
+                    tie_breaker: input.read_optional_float()?,
+                    lenient: input.read_optional_bool()?,
+                    zero_terms_all: input.read_enum(2)? == 1,
+                    auto_generate_synonyms_phrase_query: input.read_bool()?,
+                    fuzzy_transpositions: input.read_bool()?,
+                }))
+            }
+            "simple_query_string" => {
+                let query = input.read_string()?;
+                let mut fields: Vec<(String, f32)> = Vec::new();
+                for _ in 0..input.read_int()?.max(0) {
+                    let f = input.read_string()?;
+                    let w = input.read_float()?;
+                    match fields.iter_mut().find(|(n, _)| *n == f) {
+                        Some(e) => e.1 = w,
+                        None => fields.push((f, w)),
+                    }
+                }
+                Kind::SimpleQueryString(Box::new(SimpleQueryString {
+                    query,
+                    fields: hash_map_put_all(fields),
+                    flags: input.read_int()?,
+                    analyzer: input.read_optional_string()?,
+                    operator_and: input.read_enum(2)? == 1,
+                    lenient: input.read_bool()?,
+                    lenient_set: input.read_bool()?,
+                    analyze_wildcard: input.read_bool()?,
+                    minimum_should_match: input.read_optional_string()?,
+                    quote_field_suffix: input.read_optional_string()?,
+                    auto_generate_synonyms_phrase_query: input.read_bool()?,
+                    fuzzy_prefix_length: input.read_vint()?,
+                    fuzzy_max_expansions: input.read_vint()?,
+                    fuzzy_transpositions: input.read_bool()?,
+                    r#type: input.read_enum(MULTI_MATCH_TYPES.len())?,
+                }))
+            }
+            "combined_fields" => {
+                let value = input.read_generic()?;
+                let mut fields = std::collections::BTreeMap::new();
+                for _ in 0..input.read_vint()?.max(0) {
+                    let f = input.read_string()?;
+                    fields.insert(f, input.read_float()?);
+                }
+                Kind::CombinedFields {
+                    value,
+                    fields: fields.into_iter().collect(),
+                    operator_and: input.read_enum(2)? == 1,
+                    minimum_should_match: input.read_optional_string()?,
+                    zero_terms_all: input.read_enum(2)? == 1,
+                    auto_generate_synonyms_phrase_query: input.read_bool()?,
+                }
+            }
+            "fuzzy" => Kind::Fuzzy {
+                field: input.read_string()?,
+                value: input.read_generic()?,
+                fuzziness: Fuzziness::read(input)?,
+                prefix_length: input.read_vint()?,
+                max_expansions: input.read_vint()?,
+                transpositions: input.read_bool()?,
+                rewrite: input.read_optional_string()?,
+            },
             other => return Err(ReadError::Unsupported(other.to_string())),
         };
         Ok(Builder { boost, name: query_name, kind })
@@ -1266,6 +1746,175 @@ impl Builder {
                 self.boost_and_name(&mut o);
             }
             Kind::QueryString(q) => query_string_json(q, &mut o, self),
+            Kind::MatchPhrasePrefix { field, value, slop, max_expansions, analyzer, zero_terms_all } => {
+                let mut f = Map::new();
+                f.insert("query".into(), generic_json(value));
+                if let Some(a) = analyzer {
+                    f.insert("analyzer".into(), json!(a));
+                }
+                if *slop != 0 {
+                    f.insert("slop".into(), json!(slop));
+                }
+                if *max_expansions != DEFAULT_MAX_EXPANSIONS {
+                    f.insert("max_expansions".into(), json!(max_expansions));
+                }
+                if *zero_terms_all {
+                    f.insert("zero_terms_query".into(), json!("ALL"));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
+            Kind::MatchBoolPrefix(q) => {
+                let mut f = Map::new();
+                f.insert("query".into(), generic_json(&q.value));
+                if let Some(a) = &q.analyzer {
+                    f.insert("analyzer".into(), json!(a));
+                }
+                if q.operator_and {
+                    f.insert("operator".into(), json!("AND"));
+                }
+                if let Some(m) = &q.minimum_should_match {
+                    f.insert("minimum_should_match".into(), json!(m));
+                }
+                if let Some(fz) = &q.fuzziness {
+                    f.insert("fuzziness".into(), json!(fz.as_string()));
+                }
+                if q.prefix_length != 0 {
+                    f.insert("prefix_length".into(), json!(q.prefix_length));
+                }
+                if q.max_expansions != DEFAULT_MAX_EXPANSIONS {
+                    f.insert("max_expansions".into(), json!(q.max_expansions));
+                }
+                if !q.fuzzy_transpositions {
+                    f.insert("fuzzy_transpositions".into(), json!(false));
+                }
+                if let Some(r) = &q.fuzzy_rewrite {
+                    f.insert("fuzzy_rewrite".into(), json!(r));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(q.field.clone(), Value::Object(f));
+            }
+            Kind::MultiMatch(q) => {
+                o.insert("query".into(), generic_json(&q.value));
+                o.insert("fields".into(), weighted_fields_json(&q.fields));
+                if q.r#type != 0 {
+                    o.insert("type".into(), json!(MULTI_MATCH_TYPES[q.r#type]));
+                }
+                if q.operator_and {
+                    o.insert("operator".into(), json!("AND"));
+                }
+                if let Some(a) = &q.analyzer {
+                    o.insert("analyzer".into(), json!(a));
+                }
+                if q.slop != 0 {
+                    o.insert("slop".into(), json!(q.slop));
+                }
+                if let Some(fz) = &q.fuzziness {
+                    o.insert("fuzziness".into(), json!(fz.as_string()));
+                }
+                if q.prefix_length != 0 {
+                    o.insert("prefix_length".into(), json!(q.prefix_length));
+                }
+                if q.max_expansions != DEFAULT_MAX_EXPANSIONS {
+                    o.insert("max_expansions".into(), json!(q.max_expansions));
+                }
+                if let Some(m) = &q.minimum_should_match {
+                    o.insert("minimum_should_match".into(), json!(m));
+                }
+                if let Some(r) = &q.fuzzy_rewrite {
+                    o.insert("fuzzy_rewrite".into(), json!(r));
+                }
+                if let Some(t) = q.tie_breaker {
+                    o.insert("tie_breaker".into(), float_json(t));
+                }
+                if let Some(l) = q.lenient {
+                    o.insert("lenient".into(), json!(l));
+                }
+                if q.zero_terms_all {
+                    o.insert("zero_terms_query".into(), json!("ALL"));
+                }
+                if !q.auto_generate_synonyms_phrase_query {
+                    o.insert("auto_generate_synonyms_phrase_query".into(), json!(false));
+                }
+                if !q.fuzzy_transpositions {
+                    o.insert("fuzzy_transpositions".into(), json!(false));
+                }
+                self.boost_and_name(&mut o);
+            }
+            Kind::SimpleQueryString(q) => {
+                o.insert("query".into(), json!(q.query));
+                if !q.fields.is_empty() {
+                    o.insert("fields".into(), weighted_fields_json(&q.fields));
+                }
+                if let Some(a) = &q.analyzer {
+                    o.insert("analyzer".into(), json!(a));
+                }
+                if q.flags != -1 {
+                    o.insert("flags".into(), json!(q.flags));
+                }
+                if q.operator_and {
+                    o.insert("default_operator".into(), json!("and"));
+                }
+                if q.lenient_set {
+                    o.insert("lenient".into(), json!(q.lenient));
+                }
+                if q.analyze_wildcard {
+                    o.insert("analyze_wildcard".into(), json!(true));
+                }
+                if let Some(s) = &q.quote_field_suffix {
+                    o.insert("quote_field_suffix".into(), json!(s));
+                }
+                if let Some(m) = &q.minimum_should_match {
+                    o.insert("minimum_should_match".into(), json!(m));
+                }
+                if !q.auto_generate_synonyms_phrase_query {
+                    o.insert("auto_generate_synonyms_phrase_query".into(), json!(false));
+                }
+                if q.fuzzy_prefix_length != 0 {
+                    o.insert("fuzzy_prefix_length".into(), json!(q.fuzzy_prefix_length));
+                }
+                if q.fuzzy_max_expansions != DEFAULT_MAX_EXPANSIONS {
+                    o.insert("fuzzy_max_expansions".into(), json!(q.fuzzy_max_expansions));
+                }
+                if !q.fuzzy_transpositions {
+                    o.insert("fuzzy_transpositions".into(), json!(false));
+                }
+                if q.r#type != 1 {
+                    o.insert("type".into(), json!(MULTI_MATCH_TYPES[q.r#type]));
+                }
+                self.boost_and_name(&mut o);
+            }
+            Kind::CombinedFields { value, fields, operator_and, minimum_should_match, zero_terms_all, auto_generate_synonyms_phrase_query } => {
+                o.insert("query".into(), generic_json(value));
+                o.insert("fields".into(), weighted_fields_json(fields));
+                if *operator_and {
+                    o.insert("operator".into(), json!("AND"));
+                }
+                if let Some(m) = minimum_should_match {
+                    o.insert("minimum_should_match".into(), json!(m));
+                }
+                if *zero_terms_all {
+                    o.insert("zero_terms_query".into(), json!("ALL"));
+                }
+                if !auto_generate_synonyms_phrase_query {
+                    o.insert("auto_generate_synonyms_phrase_query".into(), json!(false));
+                }
+                self.boost_and_name(&mut o);
+            }
+            Kind::Fuzzy { field, value, fuzziness, prefix_length, max_expansions, transpositions, rewrite } => {
+                // (printBoostAndQueryName: the boost always)
+                let mut f = Map::new();
+                f.insert("value".into(), generic_json(value));
+                f.insert("fuzziness".into(), json!(fuzziness.as_string()));
+                f.insert("prefix_length".into(), json!(prefix_length));
+                f.insert("max_expansions".into(), json!(max_expansions));
+                f.insert("transpositions".into(), json!(transpositions));
+                if let Some(r) = rewrite {
+                    f.insert("rewrite".into(), json!(r));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
         }
         json!({ name: Value::Object(o) })
     }
@@ -1532,6 +2181,31 @@ mod tests {
         round_trip(json!({"dis_max": {"queries": [{"match_none": {}}], "tie_breaker": 0.7}}));
         round_trip(json!({"boosting": {"positive": {"match_all": {}}, "negative": {"match_none": {}}, "negative_boost": 0.2}}));
         round_trip(json!({"query_string": {"query": "fire*", "fields": ["b^2", "a"], "_name": "q"}}));
+        round_trip(json!({"match_phrase_prefix": {"f": {"query": "a b", "slop": 1, "max_expansions": 7, "zero_terms_query": "all"}}}));
+        round_trip(json!({"match_phrase_prefix": {"f": "a b"}}));
+        round_trip(json!({"match_bool_prefix": {"f": {"query": "a b", "operator": "and", "fuzziness": 1, "prefix_length": 2}}}));
+        round_trip(json!({"multi_match": {"query": "a", "fields": ["t^2", "f"], "type": "phrase", "tie_breaker": 0.3, "lenient": true}}));
+        round_trip(json!({"multi_match": {"query": 5, "fields": "f"}}));
+        round_trip(json!({"simple_query_string": {"query": "a +b", "fields": ["t", "f^3"], "flags": "AND|OR", "lenient": false}}));
+        round_trip(json!({"simple_query_string": {"query": "a", "default_operator": "and", "type": "best_fields"}}));
+        round_trip(json!({"combined_fields": {"query": "a b", "fields": ["t2", "t^2"], "operator": "and", "minimum_should_match": "1"}}));
+        round_trip(json!({"fuzzy": {"f": {"value": "ab", "fuzziness": "AUTO:2,4", "transpositions": false, "rewrite": "constant_score"}}}));
+        round_trip(json!({"fuzzy": {"f": "ab"}}));
+    }
+
+    #[test]
+    fn simple_query_string_fields_in_hash_order() {
+        // parseFieldsAndWeights' HashMap, then putAll into the builder's
+        // empty one, pre-sized to ceil(3 / 0.75) = 4 buckets: "t" (hash
+        // 116, bucket 0), "a" (97, 1), "b" (98, 2); a repeated name keeps
+        // its place and takes the last weight
+        let b = from_json(&json!({"simple_query_string": {"query": "x", "fields": ["t", "b^2", "a", "t^3"]}})).unwrap();
+        let Kind::SimpleQueryString(q) = &b.kind else { panic!() };
+        assert_eq!(q.fields, vec![("t".to_string(), 3.0), ("a".to_string(), 1.0), ("b".to_string(), 2.0)]);
+        // multi_match keeps a TreeMap: the last weight of a name, no product
+        let b = from_json(&json!({"multi_match": {"query": "x", "fields": ["t^2", "a", "t^3"]}})).unwrap();
+        let Kind::MultiMatch(q) = &b.kind else { panic!() };
+        assert_eq!(q.fields, vec![("a".to_string(), 1.0), ("t".to_string(), 3.0)]);
     }
 
     #[test]
