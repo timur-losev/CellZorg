@@ -2128,7 +2128,30 @@ pub(crate) fn track_query_usage(name: &str) {
 }
 
 pub(crate) fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
-    parse_inner(v, cx, |name, body, cx| parse_named(name, body, types, cx))
+    // a failure left on this thread by an earlier analysis is not this
+    // query's (an inner query's own is taken before this one goes on)
+    let _ = es_data::analysis_scripts::take_failure();
+    let query = parse_inner(v, cx, |name, body, cx| parse_named(name, body, types, cx));
+    // an analysis script that failed while the query analyzed its text:
+    // thrown out of the field type's query, under toQuery's wrapping
+    match es_data::analysis_scripts::take_failure() {
+        Some(e) => Err(analysis_script_failure(e)),
+        None => query,
+    }
+}
+
+/// SearchExecutionContext.toQuery's QueryShardException around the
+/// failure of an analysis script.
+fn analysis_script_failure(e: es_data::analysis::AnalysisError) -> DslError {
+    let thrown = es_index::settings::analysis_exception(e);
+    let failed = crate::multi_term::failed(&thrown.reason);
+    let mut whole = es_index::errors::EsException::new("query_shard_exception", failed.reason.clone(), 400);
+    let kind: &'static str = match thrown.error_type.as_str() {
+        "script_exception" => "script_exception",
+        _ => "exception",
+    };
+    whole.caused_by = Some(Box::new(thrown));
+    DslError { to_query_cause: Some(kind), exception: Some(Box::new(whole)), ..failed }
 }
 
 /// AbstractQueryBuilder.parseInnerQueryBuilder around the parse of the

@@ -36,7 +36,8 @@
 //     CjkAnalyzerProvider,CommonGramsTokenFilterFactory,FlattenGraphTokenFilterFactory,
 //     MinHashTokenFilterFactory,AbstractCompoundWordTokenFilterFactory,
 //     DictionaryCompoundWordTokenFilterFactory,MultiplexerTokenFilterFactory,
-//     ReferringFilterResolver}.java
+//     ReferringFilterResolver,ScriptedConditionTokenFilterFactory,
+//     PredicateTokenFilterScriptFactory}.java
 //   server/src/main/java/org/elasticsearch/index/analysis/PreConfiguredCharFilter.java
 //   server/src/main/java/org/elasticsearch/index/analysis/NormalizingCharFilterFactory.java
 //   server/src/main/java/org/elasticsearch/common/regex/Regex.java (compile, flagsFromString)
@@ -88,6 +89,7 @@ use core_analysis_lucene::chain::{Extension, TokenizerExtension};
 use core_analysis_lucene::tokenizers::Dfa;
 
 use crate::analysis_filters::{CharGroupTokenizer, LowerCaseTokenizer, MultiplexFilter, UniqueTokenFilter};
+use crate::analysis_scripts::{self, ConditionFilter, ScriptFilter, TokenPredicate};
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
@@ -139,6 +141,19 @@ pub enum AnalysisError {
     /// an exception of another type (`kind`, as Elasticsearch names it),
     /// with the one it wraps
     Wrapped { kind: &'static str, reason: String, cause: Option<Box<AnalysisError>> },
+    /// an exception the node's services built and rendered (a script's
+    /// ScriptException): its type, reason, status, the JSON members it
+    /// adds itself, whether it is a plain Java exception, whether its
+    /// reason is null, and its cause
+    Rendered {
+        kind: String,
+        reason: String,
+        status: u16,
+        own_xcontent: Option<String>,
+        java: bool,
+        null_reason: bool,
+        cause: Option<Box<AnalysisError>>,
+    },
 }
 
 /// What a synonym filter reads its `synonyms_set` rules with
@@ -181,6 +196,7 @@ impl AnalysisError {
             | AnalysisError::Mapper(r) => r,
             AnalysisError::Settings { reason, .. }
             | AnalysisError::Wrapped { reason, .. }
+            | AnalysisError::Rendered { reason, .. }
             | AnalysisError::IllegalArgumentNumberFormat { reason, .. } => reason,
         }
     }
@@ -291,6 +307,7 @@ const PORTED_FILTERS: &[&str] = &[
     "snowball", "stemmer", "arabic_stem", "brazilian_stem", "czech_stem", "dutch_stem", "french_stem", "german_stem",
     "kstem", "persian_stem", "russian_stem", "stemmer_override", "min_hash", "dictionary_decompounder",
     "word_delimiter", "word_delimiter_graph", "cjk_bigram", "common_grams", "flatten_graph", "multiplexer",
+    "predicate_token_filter", "condition",
 ];
 const PORTED_TOKENIZERS: &[&str] = &[
     "standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram", "path_hierarchy",
@@ -409,6 +426,12 @@ fn get_as_boolean(s: &ComponentSettings, key: &str, default: bool) -> Result<boo
 /// Settings.getAsList: a list as given; a string split at its commas
 /// (Strings.splitStringByCommaToArray), each part trimmed; empty when
 /// absent or without parts.
+/// Settings.getAsSettings: the settings under `prefix.`, without it.
+fn sub_settings(s: &ComponentSettings, prefix: &str) -> ComponentSettings {
+    let start = format!("{prefix}.");
+    s.iter().filter_map(|(k, v)| k.strip_prefix(&start).map(|k| (k.to_string(), v.clone()))).collect()
+}
+
 fn get_as_list(s: &ComponentSettings, key: &str) -> Vec<String> {
     match s.get(key) {
         None => Vec::new(),
@@ -812,16 +835,51 @@ pub struct TokenFilterFactory {
     /// a synonym or synonym_graph factory, specialized for each chain it is
     /// in (getChainAwareTokenFilterFactory)
     synonyms: Option<Arc<SynonymFactory>>,
-    /// a multiplexer, which resolves the filters it refers to for each
-    /// chain it is in (getChainAwareTokenFilterFactory)
-    refers: Option<Arc<MultiplexerSpec>>,
+    /// a multiplexer or condition, which resolves the filters it refers
+    /// to for each chain it is in (getChainAwareTokenFilterFactory)
+    refers: Option<Arc<Refers>>,
     /// getResourceNames of a resolved multiplexer: the synonyms sets of the
     /// filters in it
     resources: Vec<String>,
 }
 
-/// MultiplexerTokenFilterFactory's settings: `filters` (each a filter name
-/// or a comma-separated chain of them) and `preserve_original`.
+/// ReferringFilterResolver.enter: the referring filters being expanded,
+/// with this one; a filter already among them is a cycle.
+fn enter(name: &str, path: &[String]) -> Result<Vec<String>, AnalysisError> {
+    if path.iter().any(|p| p == name) {
+        return Err(AnalysisError::iae(format!(
+            "Token filter [{name}] refers to itself, either directly or via a cycle of filters [{}]",
+            path.join(", ")
+        )));
+    }
+    let mut path = path.to_vec();
+    path.push(name.to_string());
+    Ok(path)
+}
+
+/// The filters that refer to others by name.
+#[derive(Debug)]
+enum Refers {
+    /// MultiplexerTokenFilterFactory's settings: `filters` (each a filter
+    /// name or a comma-separated chain of them) and `preserve_original`
+    Multiplexer(MultiplexerSpec),
+    /// ScriptedConditionTokenFilterFactory's: its compiled script and
+    /// `filter`, the chain the tokens it selects run through
+    Condition { script: Arc<dyn TokenPredicate>, filters: Vec<String> },
+}
+
+impl PartialEq for Refers {
+    fn eq(&self, other: &Refers) -> bool {
+        match (self, other) {
+            (Refers::Multiplexer(a), Refers::Multiplexer(b)) => a == b,
+            (Refers::Condition { script: a, filters: fa }, Refers::Condition { script: b, filters: fb }) => {
+                Arc::ptr_eq(a, b) && fa == fb
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct MultiplexerSpec {
     filters: Vec<String>,
@@ -829,6 +887,10 @@ struct MultiplexerSpec {
 }
 
 impl TokenFilterFactory {
+    fn with_create(self, create: Result<Vec<TokenFilter>, AnalysisError>) -> TokenFilterFactory {
+        TokenFilterFactory { create, ..self }
+    }
+
     fn plain(name: &str, filters: Vec<TokenFilter>, normalizing: bool) -> TokenFilterFactory {
         TokenFilterFactory {
             name: name.to_string(),
@@ -1167,13 +1229,36 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
             };
             TokenFilterFactory::plain(name, vec![marker, stem], false)
         }
+        // PredicateTokenFilterScriptFactory: the script compiled when the
+        // factory is made
+        "predicate_token_filter" => {
+            let script = analysis_scripts::compile(&sub_settings(s, "script"), name, kind)?;
+            TokenFilterFactory::plain(name, vec![TokenFilter::Extension(Extension(Arc::new(ScriptFilter { script })))], false)
+        }
+        // ScriptedConditionTokenFilterFactory: the script, then `filter`;
+        // create() before getChainAwareTokenFilterFactory throws
+        "condition" => {
+            let script = analysis_scripts::compile(&sub_settings(s, "script"), name, kind)?;
+            let filters = get_as_list(s, "filter");
+            if filters.is_empty() {
+                return Err(AnalysisError::iae(format!("Empty list of filters provided to tokenfilter [{name}]")));
+            }
+            TokenFilterFactory {
+                refers: Some(Arc::new(Refers::Condition { script, filters })),
+                ..TokenFilterFactory::plain(name, Vec::new(), false).with_create(Err(AnalysisError::Wrapped {
+                    kind: "unsupported_operation_exception",
+                    reason: "getChainAwareTokenFilterFactory should be called first".into(),
+                    cause: None,
+                }))
+            }
+        }
         // MultiplexerTokenFilterFactory: create() before
         // getChainAwareTokenFilterFactory throws
         "multiplexer" => TokenFilterFactory {
-            refers: Some(Arc::new(MultiplexerSpec {
+            refers: Some(Arc::new(Refers::Multiplexer(MultiplexerSpec {
                 filters: get_as_list(s, "filters"),
                 preserve_original: get_as_boolean(s, "preserve_original", true)?,
-            })),
+            }))),
             ..no_synonyms(
                 name,
                 Err(AnalysisError::Wrapped {
@@ -1839,16 +1924,7 @@ impl TokenFilterFactory {
         resolve: &dyn Fn(&str) -> Result<Option<TokenFilterFactory>, AnalysisError>,
         path: &[String],
     ) -> Result<TokenFilterFactory, AnalysisError> {
-        // ReferringFilterResolver.enter: a cycle of references fails
-        if path.contains(&self.name) {
-            return Err(AnalysisError::iae(format!(
-                "Token filter [{}] refers to itself, either directly or via a cycle of filters [{}]",
-                self.name,
-                path.join(", ")
-            )));
-        }
-        let mut path = path.to_vec();
-        path.push(self.name.clone());
+        let path = enter(&self.name, path)?;
         let lookup = |name: &str| -> Result<TokenFilterFactory, AnalysisError> {
             resolve(name)?.ok_or_else(|| {
                 AnalysisError::iae(format!("Multiplexing filter [{}] refers to undefined tokenfilter [{name}]", self.name))
@@ -1937,6 +2013,46 @@ impl TokenFilterFactory {
         })
     }
 
+    /// ScriptedConditionTokenFilterFactory.getChainAwareTokenFilterFactory:
+    /// its filters resolved and made chain-aware one after the other,
+    /// after the filters before it; the factory it gives keeps the default
+    /// analysis mode and resource names, and parses synonyms as itself.
+    #[allow(clippy::too_many_arguments)]
+    fn condition(
+        self,
+        script: &Arc<dyn TokenPredicate>,
+        filters: &[String],
+        char_filters: &[CharFilter],
+        tokenizer: Result<&Tokenizer, &AnalysisError>,
+        previous: &[TokenFilterFactory],
+        context: BuildContext,
+        resolve: &dyn Fn(&str) -> Result<Option<TokenFilterFactory>, AnalysisError>,
+        path: &[String],
+    ) -> Result<TokenFilterFactory, AnalysisError> {
+        let path = enter(&self.name, path)?;
+        let mut existing = previous.to_vec();
+        let mut chain: Result<Vec<TokenFilter>, AnalysisError> = Ok(Vec::new());
+        for filter in filters {
+            let factory = resolve(filter)?.ok_or_else(|| {
+                AnalysisError::iae(format!(
+                    "ScriptedConditionTokenFilter [{}] refers to undefined token filter [{filter}]",
+                    self.name
+                ))
+            })?;
+            let factory = factory.chain_aware(char_filters, tokenizer, &existing, context, resolve, &path)?;
+            if let Ok(filters) = &mut chain {
+                match &factory.create {
+                    Ok(f) => filters.extend(f.iter().cloned()),
+                    Err(e) => chain = Err(e.clone()),
+                }
+            }
+            existing.push(factory);
+        }
+        let script = script.clone();
+        let create = chain.map(|filters| vec![TokenFilter::Extension(Extension(Arc::new(ConditionFilter { script, filters })))]);
+        Ok(TokenFilterFactory { create, ..TokenFilterFactory::plain(&self.name, Vec::new(), false) })
+    }
+
     /// getChainAwareTokenFilterFactory: a synonym factory builds its map
     /// with the analyzer of the chain before it, and becomes the filter of
     /// that map (none for a map without rules); a multiplexer resolves the
@@ -1952,8 +2068,13 @@ impl TokenFilterFactory {
         resolve: &dyn Fn(&str) -> Result<Option<TokenFilterFactory>, AnalysisError>,
         path: &[String],
     ) -> Result<TokenFilterFactory, AnalysisError> {
-        if let Some(spec) = self.refers.clone() {
-            return self.multiplexer(&spec, char_filters, tokenizer, previous, context, resolve, path);
+        if let Some(refers) = self.refers.clone() {
+            return match &*refers {
+                Refers::Multiplexer(spec) => self.multiplexer(spec, char_filters, tokenizer, previous, context, resolve, path),
+                Refers::Condition { script, filters } => {
+                    self.condition(script, filters, char_filters, tokenizer, previous, context, resolve, path)
+                }
+            };
         }
         let Some(factory) = self.synonyms.clone() else { return Ok(self) };
         // buildSynonymAnalyzer: each earlier filter's getSynonymFilter

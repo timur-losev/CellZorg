@@ -283,12 +283,17 @@ fn run(
         Some(built) => built.map_err(analysis_exception)?,
         None => get_analyzer(r, index)?,
     };
-    if r.explain {
-        let detail = detail_analyze(r, &analyzer, limits)?;
-        return Ok(Value::Object(Map::from_iter([("detail".to_string(), detail)])));
+    // a script that fails while the text is analyzed fails the request
+    let _ = es_data::analysis_scripts::take_failure();
+    let out = if r.explain {
+        detail_analyze(r, &analyzer, limits).map(|detail| Map::from_iter([("detail".to_string(), detail)]))
+    } else {
+        simple_analyze(r, &analyzer, limits).map(|tokens| Map::from_iter([("tokens".to_string(), Value::Array(tokens))]))
+    };
+    if let Some(e) = es_data::analysis_scripts::take_failure() {
+        return Err(analysis_exception(e));
     }
-    let tokens = simple_analyze(r, &analyzer, limits)?;
-    Ok(Value::Object(Map::from_iter([("tokens".to_string(), Value::Array(tokens))])))
+    Ok(Value::Object(out?))
 }
 
 /// getAnalyzer: the named analyzer, the named normalizer, the field's index

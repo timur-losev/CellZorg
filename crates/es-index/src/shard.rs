@@ -67,7 +67,7 @@ fn record_write(metrics: &ShardMetrics, delete: bool, took: Duration, result: Re
         Ok(()) => metrics.post_index(took, OpOutcome::Success),
         Err(EngineError::VersionConflict { .. }) => metrics.post_index(took, OpOutcome::Failure { version_conflict: true }),
         // an IndexResult failure (InternalEngine.IndexingStrategy.failAsOCCNotSupported)
-        Err(EngineError::Internal(_) | EngineError::OccNotSupported) => {
+        Err(EngineError::Internal(_) | EngineError::OccNotSupported | EngineError::Analysis(_)) => {
             metrics.post_index(took, OpOutcome::Failure { version_conflict: false })
         }
         // IndexShard.applyIndexOperation returns before index(engine, op)

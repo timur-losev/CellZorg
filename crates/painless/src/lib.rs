@@ -13,6 +13,7 @@
 // into a script that runs with the context's values. Compile and runtime
 // errors are ScriptExceptions as Painless words them.
 
+pub mod analysis;
 pub mod ast;
 mod augmentation;
 mod collections;

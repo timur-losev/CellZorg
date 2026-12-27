@@ -209,6 +209,11 @@ impl StreamFilter for MultiplexFilter {
         // ahead itself
         self.branches.iter().flatten().any(TokenFilter::reads_ahead)
     }
+
+    fn adds_keyword_attribute(&self) -> bool {
+        // the branches share the stream's attributes
+        self.branches.iter().flatten().any(TokenFilter::adds_keyword_attribute)
+    }
 }
 
 #[cfg(test)]

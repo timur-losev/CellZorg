@@ -12,6 +12,7 @@ pub mod action;
 pub mod admin;
 pub mod aggs;
 pub mod aliases;
+pub mod analysis_scripts;
 pub mod allocation_explain;
 pub mod analyze;
 pub mod auto_create;

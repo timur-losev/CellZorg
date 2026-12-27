@@ -266,12 +266,13 @@ pub fn call_static(class: &str, name: &str, args: &[Value]) -> Option<Result<Val
     })
 }
 
-/// A CharSequence argument's UTF-16 units: a String's or a
-/// StringBuilder's (None: neither)
+/// A CharSequence argument's UTF-16 units: a String's, a
+/// StringBuilder's or an analysis token's term (None: none of them)
 pub(crate) fn units(v: &Value) -> Option<Vec<u16>> {
     match v {
         Value::Str(s) => Some(s.encode_utf16().collect()),
         Value::Obj(crate::time::Obj::StringBuilder(b)) => Some(b.borrow().units().to_vec()),
+        Value::Host(_) => crate::analysis::term_units(v),
         _ => None,
     }
 }

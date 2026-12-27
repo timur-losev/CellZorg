@@ -269,8 +269,12 @@ impl Interp<'_> {
             return self.map_functional(recv, m, name, args);
         }
         // CharSequence's replaceAll and replaceFirst given a Pattern
-        if let (Value::Str(_) | Value::Obj(crate::time::Obj::StringBuilder(_)), "replaceAll" | "replaceFirst", [p, f]) = (recv, name, args.as_slice()) {
-            return self.regex_replace(recv, name == "replaceAll", p, f);
+        if let (Value::Str(_) | Value::Obj(crate::time::Obj::StringBuilder(_)) | Value::Host(_), "replaceAll" | "replaceFirst", [p, f]) =
+            (recv, name, args.as_slice())
+        {
+            if !matches!(recv, Value::Host(_)) || crate::analysis::term_units(recv).is_some() {
+                return self.regex_replace(recv, name == "replaceAll", p, f);
+            }
         }
         let f = args.last().cloned().unwrap_or(Value::Null);
         Ok(match (name, args.len()) {

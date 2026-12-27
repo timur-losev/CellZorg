@@ -555,8 +555,16 @@ impl Node {
         es_data::header_warning::set_build(crate::root::VERSION_NUMBER, crate::root::BUILD_HASH);
         // a fresh thread context for the request
         let _ = es_data::header_warning::take_warnings();
+        let _ = es_data::analysis_scripts::take_failure();
         crate::resolver::set_handler_system_access(false);
         let mut resp = self.handle_request(req);
+        // an analysis script that failed where no caller took the failure
+        // (a query's analysis): the request fails with it (D-0115)
+        if let Some(e) = es_data::analysis_scripts::take_failure() {
+            if (200..300).contains(&resp.status) {
+                resp = error_response(&es_index::settings::analysis_exception(e));
+            }
+        }
         let warnings = es_data::header_warning::take_warnings();
         if resp.close_without_reply {
             return resp;

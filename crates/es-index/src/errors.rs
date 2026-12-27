@@ -366,6 +366,7 @@ impl EsException {
             }
             EngineError::NotSupported(r) => EsException::not_supported(r),
             EngineError::Internal(r) => EsException::internal(r),
+            EngineError::Analysis(e) => crate::settings::analysis_exception(e),
         }
     }
 }

@@ -1423,6 +1423,18 @@ pub fn analysis_exception(e: es_data::analysis::AnalysisError) -> EsException {
                 None => e,
             }
         }
+        // an exception the node built (a script's ScriptException), as it
+        // was rendered
+        AnalysisError::Rendered { kind, reason, status, own_xcontent, java, null_reason, cause } => {
+            let mut e = EsException::new(&kind, reason, status);
+            e.own_xcontent = own_xcontent;
+            e.is_elasticsearch = !java;
+            e.null_reason = null_reason;
+            match cause {
+                Some(cause) => e.with_cause(analysis_exception(*cause)),
+                None => e,
+            }
+        }
         // SettingsException: an ElasticsearchException without a status
         AnalysisError::Settings { reason, number_format } => {
             let e = EsException::new("settings_exception", reason, 500);

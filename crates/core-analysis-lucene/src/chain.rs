@@ -357,6 +357,12 @@ pub trait StreamFilter: Send + Sync + std::fmt::Debug {
     fn reads_ahead(&self) -> bool {
         false
     }
+
+    /// The filter adds a KeywordAttribute to the stream
+    /// (TokenFilter::adds_keyword_attribute).
+    fn adds_keyword_attribute(&self) -> bool {
+        false
+    }
 }
 
 /// A StreamFilter in a chain.
@@ -390,7 +396,7 @@ impl TokenFilter {
                 | TokenFilter::Truncate { .. }
                 | TokenFilter::HindiNormalization
                 | TokenFilter::BengaliNormalization
-        )
+        ) || matches!(self, TokenFilter::Extension(e) if e.0.adds_keyword_attribute())
     }
 
     /// The filter reads the tokens after the current one before it has

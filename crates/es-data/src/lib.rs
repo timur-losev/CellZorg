@@ -8,6 +8,7 @@
 
 pub mod analysis;
 pub mod analysis_filters;
+pub mod analysis_scripts;
 pub mod date;
 pub mod date_formatters;
 pub mod digest;

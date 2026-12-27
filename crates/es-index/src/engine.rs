@@ -154,6 +154,9 @@ pub enum EngineError {
     NotSupported(String),
     /// unexpected failure (500)
     Internal(String),
+    /// a failure of the document's analysis (an analysis script's) while
+    /// Lucene inverted it, after the seq_no was assigned
+    Analysis(es_data::analysis::AnalysisError),
 }
 
 impl std::fmt::Display for EngineError {
@@ -165,6 +168,7 @@ impl std::fmt::Display for EngineError {
             EngineError::OccNotSupported => write!(f, "o_c_c_not_supported_exception: {OCC_NOT_SUPPORTED}"),
             EngineError::NotSupported(r) => write!(f, "feature_not_supported: {r}"),
             EngineError::Internal(r) => write!(f, "{r}"),
+            EngineError::Analysis(e) => write!(f, "{e}"),
         }
     }
 }
@@ -1358,11 +1362,16 @@ impl Engine {
         // the metadata values are filled in once assigned (updateSeqID)
         let placeholder = SeqNos { version: 1, seq_no: UNASSIGNED_SEQ_NO, primary_term: self.primary_term };
         self.last_parsed_id = None;
+        let _ = es_data::analysis_scripts::take_failure();
         let mut parsed = match op.templates {
             Some(t) => parse_request_document(&self.mapping, op.id, op.routing, op.source, &placeholder, t),
             None => parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder),
         }
         .map_err(EngineError::Document)?;
+        // the fields are analyzed as the document is parsed here; in
+        // Lucene's inversion a failing analysis script throws out of
+        // addDocument, once the operation has its seq_no
+        let analysis_failure = es_data::analysis_scripts::take_failure();
         // IndexShard.applyIndexOperation returns before the engine sees an
         // operation whose parse produced a dynamic mappings update
         if let Some(update) = parsed.dynamic_update.take() {
@@ -1409,6 +1418,15 @@ impl Engine {
         // documents share the root's fields
         for doc in &mut block {
             set_seq_id(doc, version, seq_no, self.primary_term);
+        }
+        if let Some(e) = analysis_failure {
+            // a document failure: a no-op whose reason is the failure's
+            // toString() (Throwable's: the class, then the message)
+            let reason = format!("org.elasticsearch.script.ScriptException: {}", e.reason());
+            self.add_noop_tombstone(seq_no, self.primary_term, &reason)?;
+            self.translog.add(&Operation::NoOp { seq_no, primary_term: self.primary_term, reason })?;
+            self.advance(seq_no);
+            return Err(EngineError::Analysis(e));
         }
         // useLuceneUpdateDocument = !currentNotFoundOrDeleted
         let added = if not_found_or_deleted {

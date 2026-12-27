@@ -152,6 +152,7 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
         "DenseVector" | "org.elasticsearch.script.field.vectors.DenseVector" => DENSE_VECTOR,
         other => {
             return crate::time::resolve_class(other)
+                .or_else(|| crate::analysis::resolve_class(other))
                 .or_else(|| crate::string_builder::resolve_class(other))
                 .or_else(|| crate::net::resolve_class(other))
                 .or_else(|| crate::geo::resolve_class(other))
@@ -293,7 +294,7 @@ pub const INTERVAL: &str = "org.elasticsearch.index.query.IntervalFilterScript.I
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::SOURCE_MAP_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class) || class.ends_with("[]")
+    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::analysis::TOKEN | "java.lang.CharSequence" | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::SOURCE_MAP_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class) || class.ends_with("[]")
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -359,6 +360,9 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (FIELD, "size", 0) => sig(&[], "int"),
         ("java.lang.CharSequence", "length", 0) => sig(&[], "int"),
         ("java.lang.CharSequence", "charAt", 1) => sig(&["int"], "char"),
+        ("java.lang.CharSequence", "subSequence", 2) => sig(&["int", "int"], "CharSequence"),
+        // Object.hashCode, which the core whitelist holds for every class
+        ("java.lang.CharSequence", "hashCode", 0) => sig(&[], "int"),
         (types::STRING, "isEmpty", 0) => sig(&[], "boolean"),
         (types::STRING, "contains", 1) => sig(&["CharSequence"], "boolean"),
         (types::STRING, "startsWith" | "endsWith" | "equalsIgnoreCase", 1) => sig(&["String"], "boolean"),
@@ -434,6 +438,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::MAP_ENTRY, "setValue", 1) => sig(&["def"], "def"),
         _ => {
             return crate::time::declared(class, name, arity)
+                .or_else(|| crate::analysis::declared(class, name, arity))
                 .or_else(|| crate::string_builder::declared(class, name, arity))
                 .or_else(|| crate::net::declared(class, name, arity))
                 .or_else(|| crate::geo::declared(class, name, arity))
@@ -635,6 +640,8 @@ pub fn call_static(class: &str, name: &str, args: &[Value]) -> Result<Value, Cau
                 parts.push(match item {
                     Value::Str(s) => s.to_string(),
                     Value::Null => "null".to_string(),
+                    // an analysis token's term (toString, as String.join reads it)
+                    term if crate::analysis::term_units(term).is_some() => term.to_java_string(),
                     other => {
                         return Err(crate::value::class_cast(format!(
                             "class {} cannot be cast to class java.lang.CharSequence",
@@ -918,7 +925,8 @@ fn string_method(s: &str, name: &str, args: &[Value]) -> Result<Value, Cause> {
             let found = if name == "indexOf" { positions.min() } else { positions.max() };
             Value::Int(found.map_or(-1, |p| p as i32))
         }
-        ("substring", 1 | 2) => {
+        // String.subSequence(begin, end) is substring(begin, end)
+        ("substring", 1 | 2) | ("subSequence", 2) => {
             let begin = args[0].as_i32().unwrap_or(0);
             let end = if args.len() == 2 { args[1].as_i32().unwrap_or(0) } else { units.len() as i32 };
             if begin < 0 || end > units.len() as i32 || begin > end {
