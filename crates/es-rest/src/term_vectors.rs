@@ -712,6 +712,14 @@ struct ShardVectors {
 
 /// TermVectorsService.getTermVectors on the shard.
 fn shard_vectors(svc: &IndexService, shard: u32, request: &TvRequest) -> Result<ShardVectors, EsException> {
+    // a percolator query's more_like_this, parsed while its document is
+    // written to this shard, whose lock this thread holds
+    if svc.shard_held_here(shard) {
+        return Err(EsException::not_supported(format!(
+            "a percolator query that reads term vectors from the shard [{}][{shard}] it is indexed into is not supported yet",
+            svc.name()
+        )));
+    }
     let mapping = svc.mapping();
     let mut r = request.clone();
     // handle potential wildcards in fields
@@ -815,6 +823,9 @@ pub(crate) fn mlt_term_vectors(
             Ok(None) => {}
             // checkRoutingMissingException
             Err(e) if matches!(e.error_type.as_str(), "routing_missing_exception" | "slice_missing_exception") => return Err(e),
+            // a shard this node cannot read here (held by this thread):
+            // not a failure Elasticsearch has, so not one to leave out
+            Err(e) if e.error_type == "feature_not_supported" => return Err(e),
             Err(_) => {}
         }
     }

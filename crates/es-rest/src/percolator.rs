@@ -101,8 +101,11 @@ impl es_data::document::PercolatorQueries for Queries {
         let mut map = FieldMap::clone(&percolate_context(mapping));
         map.now_millis = Some(es_index::shard::now_millis());
         map.analysis_wrappers = true;
-        // the fetches of rewriteAndFetch: the node's client
+        // the fetches of rewriteAndFetch: the node's client; the index
+        // the document is written to (an item of a more_like_this query
+        // defaults to it)
         map.client = crate::node_client::installed_client();
+        map.index_name = es_index::indices::writing_index().unwrap_or_default();
         // (QueryBuilder.toQuery: no SearchExecutionContext.toQuery
         // wrapping)
         let lucene = crate::dsl::parse_query_named_wrapped(&value, &FieldTypes::Mapping(&map))
@@ -133,7 +136,9 @@ impl es_data::document::PercolatorQueries for Queries {
                 kind.ok_or_else(|| crate::dsl::unsupported("a percolator query whose fetched shape is missing"))
             })
             .map_err(|e| (doc_error(&crate::action::dsl_exception(e.without_to_query_wrapping())), query.end_location()))?;
-        if fetched_any {
+        // (doToQuery of a more_like_this query of documents fetches
+        // their term vectors)
+        if fetched_any || builder.reads_documents() {
             es_index::shard::request_flush_after_write();
         }
         let rewritten = query_wire::rewrite(builder.clone());

@@ -510,6 +510,31 @@ thread_local! {
     /// action run while one is held (a percolator query's fetch, made
     /// while the shard parses the document) must not lock it again
     static HELD: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The index whose shard request this thread runs (the index a
+    /// document parses for)
+    static WRITING: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The name of the index whose operations this thread writes, while it
+/// writes them (SearchExecutionContext.index() of the document parse).
+pub fn writing_index() -> Option<String> {
+    WRITING.with(|w| w.borrow().clone())
+}
+
+/// Sets the index being written for its scope.
+struct Writing(Option<String>);
+
+impl Writing {
+    fn set(name: &str) -> Writing {
+        Writing(WRITING.with(|w| w.replace(Some(name.to_string()))))
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        WRITING.with(|w| *w.borrow_mut() = previous);
+    }
 }
 
 /// A locked shard of an index; waking its refresh waiters on release.
@@ -854,6 +879,7 @@ impl IndexService {
         ops: &[WriteOp],
         update_mapping: &dyn Fn(&IndexService, &DynamicUpdate) -> Result<(), EsException>,
     ) -> Result<Vec<(Result<WriteResult, EsException>, Option<String>)>, EsException> {
+        let _writing = Writing::set(&self.name);
         let mut shard = self.shard(shard_id)?;
         let mut results = Vec::with_capacity(ops.len());
         for op in ops {

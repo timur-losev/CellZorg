@@ -38,7 +38,9 @@
 //     geometry/{Point,Rectangle,Circle}.java (the EMPTY constructors)
 //   index/query/MoreLikeThisQueryBuilder.java (fromXContent, the defaults of
 //     common/lucene/search/{XMoreLikeThis,MoreLikeThisQuery}.java, doWriteTo, the
-//     StreamInput constructor; its Items refused)
+//     StreamInput constructor; Item's parse, writeTo, StreamInput constructor
+//     and toXContent), index/VersionType.java (the byte values, fromString),
+//     common/xcontent/XContentHelper.java (writeTo of an XContentType)
 //   index/query/{IntervalQueryBuilder,IntervalsSourceProvider}.java (fromXContent and
 //     each provider's PARSER, doWriteTo and writeTo, the StreamInput constructors,
 //     IntervalFilter, toXContent)
@@ -263,13 +265,144 @@ impl ScriptState {
     }
 }
 
-/// MoreLikeThisQueryBuilder with like and unlike texts (its documents,
-/// Items, are refused)
+/// MoreLikeThisQueryBuilder.Item: a document by index and id, or an
+/// artificial one (its source as copyCurrentStructure writes it)
+#[derive(Debug, Clone, PartialEq)]
+pub struct MltItem {
+    pub index: Option<String>,
+    pub id: Option<String>,
+    pub doc: Option<Vec<u8>>,
+    pub fields: Option<Vec<String>>,
+    /// a HashMap (readPerFieldAnalyzer), in its order
+    pub per_field_analyzer: Option<Vec<(String, String)>>,
+    pub routing: Option<String>,
+    pub version: i64,
+    /// VersionType's byte value
+    pub version_type: i8,
+}
+
+impl MltItem {
+    /// Item.parse (the query parsed already checked it)
+    fn from_json(o: &Map<String, Value>) -> MltItem {
+        let mut item = MltItem { index: None, id: None, doc: None, fields: None, per_field_analyzer: None, routing: None, version: -3, version_type: 0 };
+        for (k, v) in o {
+            match k.as_str() {
+                "_index" => item.index = Some(text(v)),
+                "_id" => item.id = Some(text(v)),
+                "doc" => item.doc = Some(crate::json::value(v).into_bytes()),
+                "fields" => item.fields = v.as_array().map(|a| a.iter().map(text).collect()),
+                "per_field_analyzer" => {
+                    let entries: Vec<(String, String)> = v.as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), text(v))).collect()).unwrap_or_default();
+                    item.per_field_analyzer = Some(hash_ordered(entries));
+                }
+                "routing" => item.routing = Some(text(v)),
+                "version" => item.version = v.as_i64().unwrap_or_else(|| text(v).parse().unwrap_or(-3)),
+                "version_type" => {
+                    item.version_type = match text(v).as_str() {
+                        "external" | "external_gt" => 1,
+                        "external_gte" => 2,
+                        _ => 0,
+                    }
+                }
+                _ => {}
+            }
+        }
+        item
+    }
+
+    /// Item.writeTo
+    fn write(&self, out: &mut StreamOut) {
+        out.write_optional_string(self.index.as_deref());
+        out.write_bool(self.doc.is_some());
+        match &self.doc {
+            Some(doc) => {
+                out.write_generic(&Generic::BytesReference(doc.clone()));
+                // XContentHelper.writeTo: XContentType.JSON's ordinal
+                out.write_vint(0);
+            }
+            None => out.write_string(self.id.as_deref().unwrap_or_default()),
+        }
+        write_optional_strings(out, self.fields.as_deref());
+        out.write_generic(&match &self.per_field_analyzer {
+            Some(m) => Generic::Map { linked: false, entries: m.iter().map(|(k, v)| (Generic::String(k.clone()), Generic::String(v.clone()))).collect() },
+            None => Generic::Null,
+        });
+        out.write_optional_string(self.routing.as_deref());
+        out.write_long(self.version);
+        out.write_byte(self.version_type as u8);
+    }
+
+    fn read(input: &mut StreamIn) -> Result<MltItem, ReadError> {
+        let index = input.read_optional_string()?;
+        let (doc, id) = if input.read_bool()? {
+            let doc = match input.read_generic()? {
+                Generic::BytesReference(b) => b,
+                _ => return Err(ReadError::Unsupported("more_like_this (a document that is not a BytesReference)".into())),
+            };
+            if input.read_vint()? != 0 {
+                return Err(ReadError::Unsupported("more_like_this (a document that is not JSON)".into()));
+            }
+            (Some(doc), None)
+        } else {
+            (None, Some(input.read_string()?))
+        };
+        let fields = read_optional_strings(input)?;
+        let per_field_analyzer = match input.read_generic()? {
+            Generic::Null => None,
+            Generic::Map { entries, .. } => Some(entries.iter().map(|(k, v)| (generic_text(k), generic_text(v))).collect()),
+            _ => return Err(ReadError::Unsupported("more_like_this (per_field_analyzer)".into())),
+        };
+        let routing = input.read_optional_string()?;
+        let version = input.read_long()?;
+        let version_type = input.read_byte()? as i8;
+        Ok(MltItem { index, id, doc, fields, per_field_analyzer, routing, version, version_type })
+    }
+
+    /// Item.toXContent
+    fn to_json(&self) -> Value {
+        let mut o = Map::new();
+        if let Some(i) = &self.index {
+            o.insert("_index".into(), json!(i));
+        }
+        if let Some(i) = &self.id {
+            o.insert("_id".into(), json!(i));
+        }
+        if let Some(d) = &self.doc {
+            o.insert("doc".into(), serde_json::from_slice(d).unwrap_or(Value::Null));
+        }
+        if let Some(f) = &self.fields {
+            o.insert("fields".into(), json!(f));
+        }
+        if let Some(m) = &self.per_field_analyzer {
+            o.insert("per_field_analyzer".into(), Value::Object(m.iter().map(|(k, v)| (k.clone(), json!(v))).collect()));
+        }
+        if let Some(r) = &self.routing {
+            o.insert("routing".into(), json!(r));
+        }
+        if self.version != -3 {
+            o.insert("version".into(), json!(self.version));
+        }
+        match self.version_type {
+            1 => {
+                o.insert("version_type".into(), json!("external"));
+            }
+            2 => {
+                o.insert("version_type".into(), json!("external_gte"));
+            }
+            _ => {}
+        }
+        Value::Object(o)
+    }
+}
+
+/// MoreLikeThisQueryBuilder
 #[derive(Debug, Clone, PartialEq)]
 pub struct MoreLikeThis {
     pub fields: Option<Vec<String>>,
     pub like_texts: Vec<String>,
+    pub like_items: Vec<MltItem>,
     pub unlike_texts: Vec<String>,
+    pub unlike_items: Vec<MltItem>,
     pub max_query_terms: i32,
     pub min_term_freq: i32,
     pub min_doc_freq: i32,
@@ -289,27 +422,34 @@ impl MoreLikeThis {
     /// object is a document, refused here), the defaults of XMoreLikeThis
     /// and MoreLikeThisQuery
     fn from_json(o: &Map<String, Value>) -> Result<MoreLikeThis, Unsupported> {
-        let texts = |k: &str| -> Result<Vec<String>, Unsupported> {
-            let items: Vec<&Value> = match o.get(k) {
+        // parseLikeField: a text, or an object (an Item, whose term
+        // vectors doToQuery fetches)
+        let texts_and_items = |k: &str| -> (Vec<String>, Vec<MltItem>) {
+            let values: Vec<&Value> = match o.get(k) {
                 None => Vec::new(),
                 Some(Value::Array(a)) => a.iter().collect(),
                 Some(v) => vec![v],
             };
-            items
-                .into_iter()
-                .map(|v| match v {
-                    // fetched by doToQuery as term vectors
-                    Value::Object(_) => Err(Unsupported("more_like_this (a like or unlike document)".into())),
-                    other => Ok(text(other)),
-                })
-                .collect()
+            let mut texts = Vec::new();
+            let mut items = Vec::new();
+            for v in values {
+                match v {
+                    Value::Object(item) => items.push(MltItem::from_json(item)),
+                    other => texts.push(text(other)),
+                }
+            }
+            (texts, items)
         };
+        let (like_texts, like_items) = texts_and_items("like");
+        let (unlike_texts, unlike_items) = texts_and_items("unlike");
         let strings = |k: &str| o.get(k).and_then(Value::as_array).map(|a| a.iter().map(text).collect::<Vec<_>>());
         let int = |k: &str, default: i32| o.get(k).map(int_value).unwrap_or(default);
         Ok(MoreLikeThis {
             fields: strings("fields"),
-            like_texts: texts("like")?,
-            unlike_texts: texts("unlike")?,
+            like_texts,
+            like_items,
+            unlike_texts,
+            unlike_items,
             max_query_terms: int("max_query_terms", 25),
             min_term_freq: int("min_term_freq", 2),
             min_doc_freq: int("min_doc_freq", 5),
@@ -325,13 +465,19 @@ impl MoreLikeThis {
         })
     }
 
-    /// doWriteTo (no documents: two empty collections)
+    /// doWriteTo
     fn write(&self, out: &mut StreamOut) {
         write_optional_strings(out, self.fields.as_deref());
         write_strings(out, &self.like_texts);
-        out.write_vint(0);
+        out.write_vint(self.like_items.len() as i32);
+        for item in &self.like_items {
+            item.write(out);
+        }
         write_strings(out, &self.unlike_texts);
-        out.write_vint(0);
+        out.write_vint(self.unlike_items.len() as i32);
+        for item in &self.unlike_items {
+            item.write(out);
+        }
         for v in [self.max_query_terms, self.min_term_freq, self.min_doc_freq, self.max_doc_freq, self.min_word_length, self.max_word_length] {
             out.write_vint(v);
         }
@@ -344,17 +490,15 @@ impl MoreLikeThis {
     }
 
     fn read(input: &mut StreamIn) -> Result<MoreLikeThis, ReadError> {
-        let no_items = |input: &mut StreamIn| -> Result<(), ReadError> {
-            if input.read_vint()? != 0 {
-                return Err(ReadError::Unsupported("more_like_this (a like or unlike document)".into()));
-            }
-            Ok(())
+        let items = |input: &mut StreamIn| -> Result<Vec<MltItem>, ReadError> {
+            let n = input.read_vint()?;
+            (0..n).map(|_| MltItem::read(input)).collect()
         };
         let fields = read_optional_strings(input)?;
         let like_texts = read_strings(input)?;
-        no_items(input)?;
+        let like_items = items(input)?;
         let unlike_texts = read_strings(input)?;
-        no_items(input)?;
+        let unlike_items = items(input)?;
         let mut ints = [0i32; 6];
         for v in &mut ints {
             *v = input.read_vint()?;
@@ -369,7 +513,9 @@ impl MoreLikeThis {
         Ok(MoreLikeThis {
             fields,
             like_texts,
+            like_items,
             unlike_texts,
+            unlike_items,
             max_query_terms: ints[0],
             min_term_freq: ints[1],
             min_doc_freq: ints[2],
@@ -389,9 +535,12 @@ impl MoreLikeThis {
         if let Some(f) = &self.fields {
             o.insert("fields".into(), json!(f));
         }
-        o.insert("like".into(), json!(self.like_texts));
-        if !self.unlike_texts.is_empty() {
-            o.insert("unlike".into(), json!(self.unlike_texts));
+        let like = |texts: &[String], items: &[MltItem]| -> Value {
+            Value::Array(texts.iter().map(|t| json!(t)).chain(items.iter().map(MltItem::to_json)).collect())
+        };
+        o.insert("like".into(), like(&self.like_texts, &self.like_items));
+        if !self.unlike_texts.is_empty() || !self.unlike_items.is_empty() {
+            o.insert("unlike".into(), like(&self.unlike_texts, &self.unlike_items));
         }
         o.insert("max_query_terms".into(), json!(self.max_query_terms));
         o.insert("min_term_freq".into(), json!(self.min_term_freq));
@@ -3553,6 +3702,15 @@ impl Builder {
         Ok(b)
     }
 
+    /// Whether toQuery reads other documents: a more_like_this query of
+    /// like or unlike items (their term vectors)
+    pub fn reads_documents(&self) -> bool {
+        match &self.kind {
+            Kind::MoreLikeThis(m) => !m.like_items.is_empty() || !m.unlike_items.is_empty(),
+            _ => self.children().iter().any(|c| c.reads_documents()),
+        }
+    }
+
     /// The builders this one holds, in toQuery's order.
     fn children(&self) -> Vec<&Builder> {
         match &self.kind {
@@ -4469,7 +4627,8 @@ mod tests {
             "min_term_freq": 1, "min_doc_freq": 0, "max_doc_freq": 9, "min_word_length": 2, "max_word_length": 8,
             "stop_words": ["x"], "analyzer": "simple", "minimum_should_match": "1", "boost_terms": 1.5, "include": true,
             "fail_on_unsupported_field": false, "boost": 2, "_name": "m"}}));
-        assert!(from_json(&json!({"more_like_this": {"like": [{"_id": "1"}]}})).is_err());
+        // a document: an Item (more_like_this_items_round_trip)
+        assert!(from_json(&json!({"more_like_this": {"like": [{"_id": "1"}]}})).unwrap().reads_documents());
     }
 
     #[test]
@@ -4685,5 +4844,23 @@ mod tests {
             .fetch(&mut |f: &Fetch| -> Result<Kind, ()> { Ok(f.fetched(Some(&[]), None).unwrap()) })
             .unwrap();
         assert!(matches!(rewrite(empty).kind, Kind::MatchNone { .. }));
+    }
+
+    #[test]
+    fn more_like_this_items_round_trip() {
+        let (b, _) = round_trip(serde_json::json!({"more_like_this": {
+            "fields": ["t"],
+            "like": ["some text", {"_index": "i", "_id": "1", "routing": "r", "version": 3, "version_type": "external_gte"},
+                     {"doc": {"t": "a b", "n": 1.5}, "per_field_analyzer": {"t": "keyword", "u": "standard"}}],
+            "unlike": [{"_id": "2", "fields": ["t", "u"]}],
+            "min_term_freq": 1
+        }}));
+        let Kind::MoreLikeThis(m) = &b.kind else { panic!("more_like_this") };
+        assert_eq!(m.like_texts, vec!["some text".to_string()]);
+        assert_eq!(m.like_items.len(), 2);
+        assert_eq!(m.like_items[0].version_type, 2);
+        assert_eq!(m.like_items[1].doc.as_deref(), Some(&br#"{"t":"a b","n":1.5}"#[..]));
+        assert_eq!(m.unlike_items[0].fields.as_deref(), Some(&["t".to_string(), "u".to_string()][..]));
+        assert!(b.reads_documents());
     }
 }
