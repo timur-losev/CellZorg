@@ -15,7 +15,7 @@
 //   common/xcontent XContentBuilder.humanReadableField (TimeValue, ByteSizeValue)
 //   plugins/PluginDescriptor.java (toXContent),
 //   action/admin/cluster/node/info/PluginsAndModules.java (getModuleInfos)
-// and modules/{aggregations,analysis-common,data-streams,dot-prefix-validation,
+// and modules/{aggregations,analysis-common,bitmap,data-streams,dot-prefix-validation,
 //   ingest-common,ingest-otel,lang-expression,lang-mustache,lang-painless,
 //   mapper-extras,parent-join,rank-eval,reindex,rest-root,
 //   runtime-fields-common,streams}/build.gradle (the esplugin descriptions and classnames)
@@ -60,7 +60,7 @@ const MODULE_JAVA_VERSION: &str = "21";
 
 /// The modules of the default distribution whose features this node
 /// serves, in part (FEATURE_MATRIX), by name.
-const MODULES: [Module; 16] = [
+const MODULES: [Module; 17] = [
     Module {
         name: "aggregations",
         description: "Adds \"built in\" aggregations to Elasticsearch.",
@@ -72,6 +72,12 @@ const MODULES: [Module; 16] = [
         description: "Adds \"built in\" analyzers to Elasticsearch.",
         classname: "org.elasticsearch.analysis.common.CommonAnalysisPlugin",
         extended_plugins: &["lang-painless"],
+    },
+    Module {
+        name: "bitmap",
+        description: "Adds bitmap_terms query for efficient integer and long set matching using RoaringBitmap",
+        classname: "org.elasticsearch.index.query.bitmapterms.BitmapPlugin",
+        extended_plugins: &[],
     },
     Module {
         name: "data-streams",

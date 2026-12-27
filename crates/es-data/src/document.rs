@@ -3560,6 +3560,9 @@ fn path_values(mapping: &Mapping, dynamic: &DynamicMappers, path: &str) -> Resul
     Ok(Some(match &f.kind {
         LeafKind::Keyword { .. } => PathValues::Keyword,
         LeafKind::Text { .. } | LeafKind::MatchOnlyText | LeafKind::SearchAsYouType { .. } => PathValues::Text,
+        // IndexTermsIntegerField / IndexTermsLongField: a Field of the
+        // term's BytesRef (stringValue null)
+        LeafKind::Number { index_terms: true, .. } => PathValues::Refused,
         // a scaled_float adds a long's fields (the scaled value)
         LeafKind::Number { .. } | LeafKind::Date { .. } | LeafKind::ScaledFloat(_) | LeafKind::TokenCount(_) => {
             PathValues::Numeric { half_float: false }
@@ -6236,7 +6239,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
             }
         }
-        LeafKind::Number { ty, coerce, ignore_malformed, null_value } => {
+        LeafKind::Number { ty, coerce, ignore_malformed, null_value, index_terms } => {
             let parsed: Result<Option<i64>, DocError> = match &node.val {
                 JVal::Null => Ok(*null_value),
                 JVal::Str(s) if *coerce && s.is_empty() => Ok(*null_value),
@@ -6272,18 +6275,26 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 dims.add_long(name, v).map_err(|e| DocError::new("feature_not_supported", e))?;
             }
             let mut field = DocField::new(name);
-            let point = match ty {
+            // NumericUtils.intToSortableBytes / longToSortableBytes: the
+            // point, or the term of an index_terms field (encodeIntIndexTerm,
+            // encodeLongIndexTerm) whose unsigned byte order is the numbers'
+            let sortable = match ty {
                 NumberType::Long => long_to_sortable_bytes(v),
                 _ => ((v as i32 as u32) ^ 0x8000_0000).to_be_bytes().to_vec(),
             };
-            if f.index {
-                field.point = Some(point);
+            if *index_terms {
+                // INDEX_TERMS_FIELD_TYPE(_INDEX_ONLY): docs only, no norms,
+                // untokenized (index_terms requires index: true)
+                field.invert = Some((IndexOptions::Docs, true, InvertValue::Term(sortable)));
+            } else if f.index {
+                field.point = Some(sortable);
             }
             if f.doc_values {
                 field.doc_value = Some(DocValue::SortedNumeric(v));
-                field.dv_skip_index = ctx.skip_index(f);
+                // IndexType.terms: no doc values skipper
+                field.dv_skip_index = !*index_terms && ctx.skip_index(f);
             }
-            if field.point.is_some() || field.doc_value.is_some() {
+            if field.invert.is_some() || field.point.is_some() || field.doc_value.is_some() {
                 ctx.fields.push(field);
             }
             if f.store {

@@ -258,7 +258,7 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             ),
             Param::updateable("meta"),
         ],
-        LeafKind::Number { null_value, .. } => vec![
+        LeafKind::Number { null_value, index_terms, .. } => vec![
             index,
             doc_values(false),
             store,
@@ -270,6 +270,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::updateable("meta"),
             dimension,
             metric,
+            // not updateable
+            Param::flag("index_terms", Equal, *index_terms),
         ],
         LeafKind::FloatingPoint { .. } => vec![
             index,

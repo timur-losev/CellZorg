@@ -276,7 +276,9 @@ pub enum LeafKind {
         skip_original_value: bool,
         skip_original_value_default: bool,
     },
-    Number { ty: NumberType, coerce: bool, ignore_malformed: bool, null_value: Option<i64> },
+    /// index_terms: the values indexed as sortable-bytes terms of an
+    /// inverted index in place of points (integer and long only)
+    Number { ty: NumberType, coerce: bool, ignore_malformed: bool, null_value: Option<i64>, index_terms: bool },
     FloatingPoint { ty: FloatType, coerce: bool, ignore_malformed: bool },
     /// ScaledFloatFieldMapper (mapper-extras): each value indexed, kept in
     /// doc values and stored as the long Math.round(value * scaling_factor)
@@ -4567,6 +4569,7 @@ fn parse_leaf(
                     "short" => NumberType::Short,
                     _ => NumberType::Byte,
                 },
+                index_terms: false,
                 coerce: true,
                 ignore_malformed: false,
                 null_value: None,
@@ -5145,7 +5148,9 @@ fn parse_leaf(
                 if !f.index {
                     return Err(iae("[index_terms] requires that [index] is true"));
                 }
-                pending.unsupported(unsupported(p));
+                if let LeafKind::Number { index_terms, .. } = &mut f.kind {
+                    *index_terms = true;
+                }
             }
             "script" if configured.contains(&"script") => {
                 // FieldMapper.Builder.addScriptValidation

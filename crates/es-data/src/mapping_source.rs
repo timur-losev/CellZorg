@@ -434,7 +434,7 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("index_phrases", true.into());
             }
         }
-        LeafKind::Number { coerce, ignore_malformed, null_value, .. } => {
+        LeafKind::Number { coerce, ignore_malformed, null_value, index_terms, .. } => {
             put_index(m, f, &mut put);
             if !f.doc_values {
                 put("doc_values", false.into());
@@ -455,6 +455,9 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             put_script(f, &mut put);
             meta(e, &mut put);
             time_series(f, &mut put);
+            if *index_terms {
+                put("index_terms", true.into());
+            }
         }
         LeafKind::FloatingPoint { coerce, ignore_malformed, .. } => {
             put_index(m, f, &mut put);

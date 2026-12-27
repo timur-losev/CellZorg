@@ -308,6 +308,9 @@ pub struct MappedField {
     pub index_prefixes: Option<(i32, i32)>,
     /// a text field's index_phrases: its `._index_phrase` sub-field
     pub index_phrases: bool,
+    /// an integer or long field's index_terms (NumberFieldType
+    /// .isIndexedWithTerms): sortable-bytes terms in place of points
+    pub index_terms: bool,
     /// a field without doc values: what a script's field API reads of it
     /// from the source (fielddataBuilder for FielddataOperation.SCRIPT)
     pub(crate) script_source: Option<crate::fetch_fields::ScriptSource>,
@@ -380,6 +383,7 @@ impl MappedField {
             sayt: None,
             index_prefixes: None,
             index_phrases: false,
+            index_terms: false,
             script_source: None,
             script_synthetic: None,
         }
@@ -1443,6 +1447,7 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
     f.similarity = def.get("similarity").is_some_and(|v| !v.is_null());
     f.match_only_text = ty == "match_only_text";
+    f.index_terms = matches!(ty, "integer" | "long") && def.get("index_terms").and_then(Value::as_bool) == Some(true);
     if ty == "text" {
         // PrefixConfig as the mapping source shows it (both values always
         // written), and index_phrases when set
@@ -2385,6 +2390,9 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     types,
                 )?,
                 FieldKind::Id => id_terms(arr)?,
+                FieldKind::Number(t) if types.mapped(field).is_some_and(|m| m.index_terms) => {
+                    crate::number_query::index_terms_terms_query(t, field, arr).map_err(to_query_failure)?
+                }
                 FieldKind::Number(t) => match field_lookup(field, types)? {
                     Lookup::Terms => crate::number_query::terms_query(t, field, arr).map_err(to_query_failure)?,
                     Lookup::DocValues(_) => crate::number_query::dv_terms_query(t, field, arr).map_err(to_query_failure)?,
@@ -2545,6 +2553,10 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                 FieldKind::Date(formatter, resolution) => {
                     let lookup = field_lookup(field, types)?;
                     date_range(field, range_bounds(o), formatter, resolution, forced.as_ref(), zone, lookup, Some(types))?
+                }
+                FieldKind::Number(t) if types.mapped(field).is_some_and(|m| m.index_terms) => {
+                    let bounds = range_bounds(o);
+                    crate::number_query::index_terms_range_query(t, field, bounds.from, bounds.to).map_err(to_query_failure)?
                 }
                 FieldKind::Number(t) => {
                     let points = field_lookup(field, types)? == Lookup::Terms;
@@ -2802,6 +2814,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         }
         "nested" => parse_nested(body, types, cx),
         "parent_id" => crate::join_query::parse_parent_id(body, types, cx),
+        "bitmap_terms" => crate::bitmap_terms::parse(body, types, cx),
         "has_child" => crate::join_query::parse_has_child(body, types, cx),
         "has_parent" => crate::join_query::parse_has_parent(body, types, cx),
         "prefix" | "wildcard" | "regexp" => {
@@ -3267,6 +3280,9 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
         FieldKind::Id => id_terms(std::slice::from_ref(value)),
         FieldKind::Keyword | FieldKind::Text => string_term_query(field, value_to_string(value)?, types),
         FieldKind::FlattenedKeyed => types.flattened_key(field).expect("a key").term(&value_to_string(value)?),
+        FieldKind::Number(t) if types.mapped(field).is_some_and(|m| m.index_terms) => {
+            crate::number_query::index_terms_term_query(t, field, value).map_err(to_query_failure)
+        }
         FieldKind::Number(t) => {
             let points = field_lookup(field, types)? == Lookup::Terms;
             crate::number_query::term_query(t, field, value, points).map_err(to_query_failure)
@@ -3725,6 +3741,9 @@ pub(crate) fn text_range_query(
         FieldKind::Date(formatter, resolution) => {
             let lookup = field_lookup(field, types)?;
             date_range(field, bounds, formatter, resolution, None, zone, lookup, Some(types))
+        }
+        FieldKind::Number(t) if types.mapped(field).is_some_and(|m| m.index_terms) => {
+            crate::number_query::index_terms_range_query(t, field, bounds.from, bounds.to)
         }
         FieldKind::Number(t) => {
             let points = field_lookup(field, types)? == Lookup::Terms;

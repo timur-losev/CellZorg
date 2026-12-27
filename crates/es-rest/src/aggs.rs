@@ -98,6 +98,7 @@ mod rare_terms;
 mod bucket_script;
 pub(crate) mod buckets;
 mod cardinality;
+mod roaring_bitmap;
 mod composite;
 mod geo;
 mod geo_distance;
@@ -171,6 +172,8 @@ pub enum AggKind {
     /// weighted_avg (aggs/weighted_avg.rs): its sources are its own
     WeightedAvg(Box<weighted_avg::WeightedAvgSpec>),
     Cardinality(Box<cardinality::CardinalitySpec>),
+    /// roaring_bitmap (aggs/roaring_bitmap.rs, the bitmap module)
+    RoaringBitmap(Box<roaring_bitmap::RoaringBitmapSpec>),
     /// percentiles, percentile_ranks and median_absolute_deviation
     /// (aggs/percentiles.rs)
     Percentiles(Box<percentiles::PercentilesSpec>),
@@ -595,6 +598,7 @@ impl AggKind {
             AggKind::ExtendedStats { .. } => "extended_stats",
             AggKind::WeightedAvg(_) => weighted_avg::NAME,
             AggKind::Cardinality(_) => cardinality::NAME,
+            AggKind::RoaringBitmap(_) => roaring_bitmap::NAME,
             AggKind::Percentiles(p) => p.name(),
             AggKind::GeoBounds { .. } => "geo_bounds",
             AggKind::GeoCentroid => "geo_centroid",
@@ -900,6 +904,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         matrix_stats::NAME => return matrix_stats::parse(name, b),
         scripted_metric::NAME => return scripted_metric::parse(name, b),
         weighted_avg::NAME => return Ok((AggKind::WeightedAvg(Box::new(weighted_avg::parse(b)?)), String::new())),
+        roaring_bitmap::NAME => return roaring_bitmap::parse(name, b),
         cardinality::NAME => {
             let (spec, field) = cardinality::parse(name, b)?;
             return Ok((AggKind::Cardinality(Box::new(spec)), field));
@@ -1356,6 +1361,8 @@ pub enum ShardAgg {
     IpPrefix(Box<ip_prefix::ShardIpPrefix>),
     /// InternalCardinality: the shard's sketch, none when it counted nothing
     Cardinality(Option<Box<cardinality::Hll>>),
+    /// InternalRoaringBitmap: none when unmapped
+    RoaringBitmap(Option<roaring_bitmap::ShardBitmap>),
     /// InternalTDigestPercentiles, InternalTDigestPercentileRanks and
     /// InternalMedianAbsoluteDeviation: the shard's digest (none when no
     /// value reached it) and the field's format
@@ -1435,6 +1442,7 @@ impl ShardAgg {
             | ShardAgg::GeoBounds { .. }
             | ShardAgg::GeoCentroid { .. }
             | ShardAgg::Cardinality(_)
+            | ShardAgg::RoaringBitmap(_)
             | ShardAgg::Digest { .. }
             | ShardAgg::TopHits(_) => Vec::new(),
         }
@@ -1925,6 +1933,9 @@ fn resolve_all<'a>(
             if let AggKind::Cardinality(c) = &spec.kind {
                 cardinality::check_execution_hint(c)?;
             }
+            if let AggKind::RoaringBitmap(rb) = &spec.kind {
+                roaring_bitmap::check(spec, rb, source, types, ancestors)?;
+            }
             let histogram = histogram::build(spec, source, types, ancestors)?;
             let ranges = match &spec.kind {
                 AggKind::Range(r) => Some(range::build(spec, r, source, types)?),
@@ -2201,6 +2212,11 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
             return Err(unregistered(format!("Field [{}] of type [{type_name}]", spec.field)));
         }
     }
+    // the bitmap module registers NUMERIC alone
+    if matches!(spec.kind, AggKind::RoaringBitmap(_)) && roaring_bitmap::unregistered_kind(kind) {
+        let type_name = types.mapped(&spec.field).map_or("", |m| m.type_name);
+        return Err(unregistered(format!("Field [{}] of type [{type_name}]", spec.field)));
+    }
     let boolean_source = match &spec.kind {
         AggKind::Terms { .. } | AggKind::ValueCount | AggKind::Cardinality(_) | AggKind::Missing(_) => true,
         // range registers BOOLEAN; date_range too, with a deprecation
@@ -2312,6 +2328,15 @@ fn runtime_source(spec: &AggSpec, rt: es_data::mapping::runtime::RuntimeType, ty
             caused_by: Vec::new(),
             exception: None,
         });
+    }
+    // the bitmap module registers NUMERIC alone; its factory then wants
+    // a NumberFieldType
+    if matches!(spec.kind, AggKind::RoaringBitmap(_)) {
+        return match rt {
+            RuntimeType::Long => Ok(Source::Long { format: Format::Raw, nanos: false }),
+            RuntimeType::Double => Ok(Source::Double(NumberType::Double)),
+            _ => Err(unregistered()),
+        };
     }
     let metric = matches!(spec.kind, AggKind::Min | AggKind::Max | AggKind::Avg | AggKind::Sum | AggKind::Stats);
     let counting = matches!(spec.kind, AggKind::ValueCount);
@@ -2750,6 +2775,7 @@ fn collect_level(
                 r.format.unwrap_or(Format::Raw),
             )?,
             AggKind::Cardinality(c) => cardinality::collect(reader, matching, spec, c, r, types)?,
+            AggKind::RoaringBitmap(rb) => roaring_bitmap::collect(reader, matching, spec, rb, types, top.match_all)?,
             AggKind::Percentiles(p) => percentiles::collect(reader, matching, spec, p, r)?,
             AggKind::Filter(_) => single_bucket::collect_filter(reader, matching, spec, r, types)?,
             AggKind::Range(range) => range::collect(reader, matching, spec, range, r, types)?,
@@ -3531,6 +3557,9 @@ fn reduce_aggs_by(specs: &[AggSpec], lists: &[&[ShardAgg]], order: &[usize], has
             }
             AggKind::MatrixStats(_) => matrix_stats::reduce(name, &aggs)?,
             AggKind::ScriptedMetric(m) => scripted_metric::reduce(name, m, &aggs)?,
+            AggKind::RoaringBitmap(_) => {
+                Reduced::leaf(name, roaring_bitmap::NAME, "InternalRoaringBitmap", roaring_bitmap::reduce(&aggs)?, Prop::Other)
+            }
             AggKind::Cardinality(_) => {
                 let (json, value) = cardinality::reduce(&aggs);
                 Reduced::leaf(name, cardinality::NAME, "InternalCardinality", json, Prop::Single(value))
@@ -3857,6 +3886,7 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::Composite(_)
         | AggKind::WeightedAvg(_)
         | AggKind::Cardinality(_)
+        | AggKind::RoaringBitmap(_)
         | AggKind::Percentiles(_)
         | AggKind::Filter(_)
         | AggKind::Filters(_)
@@ -4106,6 +4136,7 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::Composite(_)
         | AggKind::WeightedAvg(_)
         | AggKind::Cardinality(_)
+        | AggKind::RoaringBitmap(_)
         | AggKind::Percentiles(_)
         | AggKind::Filter(_)
         | AggKind::Filters(_)

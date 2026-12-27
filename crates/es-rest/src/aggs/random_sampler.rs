@@ -118,6 +118,7 @@ fn supports_sampling(kind: &AggKind) -> bool {
             | AggKind::IpPrefix(_)
             | AggKind::RandomSampler(_)
             | AggKind::TimeSeries(_)
+            | AggKind::RoaringBitmap(_)
     )
 }
 

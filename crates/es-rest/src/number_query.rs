@@ -2,7 +2,9 @@
 // Derived from: elastic/elasticsearch v9.6.0
 //   server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java
 //     (NumberType: parse, termQuery, termsQuery, rangeQuery, hasDecimalPart, signum, objectToDouble,
-//     objectToLong, doubleRangeQuery, longRangeQuery, isOutOfRange, validateFiniteValue, validateParsed)
+//     objectToLong, doubleRangeQuery, longRangeQuery, isOutOfRange, validateFiniteValue, validateParsed,
+//     encodeIndexTermOrNull; encodeIntIndexTerm, encodeLongIndexTerm; NumberFieldType termQuery,
+//     termsQuery over index_terms)
 //   server/src/main/java/org/elasticsearch/common/Numbers.java (toLong, newBigDecimal)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
 //     (ScaledFloatFieldType: termQuery, termsQuery, rangeQuery over the scaled longs)
@@ -446,6 +448,91 @@ fn integer_term(field: &str, v: JavaObject, points: bool) -> Result<Query, DslEr
     }
     let v = v.to_int()?;
     Ok(if points { int_point(field, v) } else { dv_range(field, v as i64, v as i64) })
+}
+
+/// encodeIntIndexTerm / encodeLongIndexTerm: NumericUtils
+/// .intToSortableBytes / longToSortableBytes, whose unsigned byte order is
+/// the numbers' order.
+fn int_index_term(v: i32) -> Vec<u8> {
+    ((v as u32) ^ 0x8000_0000).to_be_bytes().to_vec()
+}
+
+fn long_index_term(v: i64) -> Vec<u8> {
+    ((v as u64) ^ 0x8000_0000_0000_0000).to_be_bytes().to_vec()
+}
+
+/// NumberType.encodeIndexTermOrNull of INTEGER and LONG (the types that
+/// take index_terms): the term an index_terms field indexes the value as,
+/// None when no value of the type equals it. An integer's Byte, Short,
+/// Integer and Long values are taken as they are, any other through a
+/// double; a long's other values through parse, since a double cannot hold
+/// every long.
+fn index_term(ty: NumberType, v: &JavaObject) -> Result<Option<Vec<u8>>, DslError> {
+    Ok(match ty {
+        NumberType::Integer => match *v {
+            Integer(i) => Some(int_index_term(i)),
+            Long(l) => i32::try_from(l).ok().map(int_index_term),
+            _ => {
+                let d = v.to_double()?;
+                if d % 1.0 != 0.0 || d < i32::MIN as f64 || d > i32::MAX as f64 {
+                    None
+                } else {
+                    Some(int_index_term(d as i32))
+                }
+            }
+        },
+        NumberType::Long => match *v {
+            Integer(i) => Some(long_index_term(i as i64)),
+            Long(l) => Some(long_index_term(l)),
+            _ if v.has_decimal_part()? || v.long_out_of_range()? => None,
+            _ => Some(long_index_term(v.to_long()?)),
+        },
+        // the mapping accepts index_terms on integer and long fields only
+        other => unreachable!("index_terms on a {other:?} field"),
+    })
+}
+
+/// NumberFieldType.termQuery of an index_terms field: a TermQuery of the
+/// value's term, a MatchNoDocsQuery when no value of the type equals it.
+pub fn index_terms_term_query(ty: NumberType, field: &str, value: &Value) -> Result<Query, DslError> {
+    let v = JavaObject::of(value)?;
+    Ok(match index_term(ty, &v)? {
+        Some(term) => Query::Term { field: field.into(), term },
+        None => Query::MatchNone,
+    })
+}
+
+/// NumberFieldType.termsQuery of an index_terms field: a TermInSetQuery of
+/// the values' terms (those no value of the type equals left out), a
+/// MatchNoDocsQuery when none is left.
+pub fn index_terms_terms_query(ty: NumberType, field: &str, values: &[Value]) -> Result<Query, DslError> {
+    let mut terms = Vec::with_capacity(values.len());
+    for value in values {
+        if let Some(term) = index_term(ty, &JavaObject::of(value)?)? {
+            terms.push(term);
+        }
+    }
+    if terms.is_empty() {
+        return Ok(Query::MatchNone);
+    }
+    terms.sort();
+    terms.dedup();
+    Ok(Query::TermSet { field: field.into(), terms })
+}
+
+/// INTEGER.rangeQuery and LONG.rangeQuery of an index_terms field: the
+/// bounds the point range takes, as an inclusive TermRangeQuery of their
+/// terms. (With doc values ES wraps it in an IndexOrDocValuesQuery with
+/// the slow doc values range, which matches the same documents.)
+pub fn index_terms_range_query(ty: NumberType, field: &str, from: Bound, to: Bound) -> Result<Query, DslError> {
+    let range = |lower: Vec<u8>, upper: Vec<u8>| {
+        crate::multi_term::term_range_query(field, crate::multi_term::Lookup::Terms, Some(&lower), Some(&upper), true, true)
+    };
+    Ok(match range_query(ty, field, from, to, true)? {
+        Query::IntRange { lo, hi, .. } => range(int_index_term(lo), int_index_term(hi)),
+        Query::LongRange { lo, hi, .. } => range(long_index_term(lo), long_index_term(hi)),
+        other => other,
+    })
 }
 
 /// MappedFieldType.termsQuery, which a field without points runs

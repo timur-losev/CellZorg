@@ -641,6 +641,7 @@ fn builder_class(kind: &AggKind) -> &'static str {
         AggKind::MatrixStats(_) => "org.elasticsearch.aggregations.metric.MatrixStatsAggregationBuilder",
         AggKind::ScriptedMetric(_) => "org.elasticsearch.search.aggregations.metrics.ScriptedMetricAggregationBuilder",
         AggKind::Cardinality(_) => "org.elasticsearch.search.aggregations.metrics.CardinalityAggregationBuilder",
+        AggKind::RoaringBitmap(_) => "org.elasticsearch.index.query.bitmapterms.RoaringBitmapAggregationBuilder",
         AggKind::Percentiles(p) => match p.name() {
             super::percentiles::PERCENTILES => "org.elasticsearch.search.aggregations.metrics.PercentilesAggregationBuilder",
             super::percentiles::RANKS => "org.elasticsearch.search.aggregations.metrics.PercentileRanksAggregationBuilder",
