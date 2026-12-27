@@ -5,7 +5,7 @@
 // Sources, under modules/ingest-common/src/main/java/org/elasticsearch/ingest/common/:
 //   AbstractStringProcessor.java, LowercaseProcessor.java, UppercaseProcessor.java,
 //   TrimProcessor.java, URLDecodeProcessor.java, BytesProcessor.java,
-//   GsubProcessor.java, SplitProcessor.java, JoinProcessor.java, SortProcessor.java,
+//   GsubProcessor.java, HtmlStripProcessor.java, SplitProcessor.java, JoinProcessor.java, SortProcessor.java,
 //   AppendProcessor.java, RemoveProcessor.java, RenameProcessor.java,
 //   DissectProcessor.java, ScriptProcessor.java (Factory.create, execute)
 // and server/src/main/java/org/elasticsearch/ingest/DropProcessor.java,
@@ -13,7 +13,8 @@
 //   (newConfigurationException over a cause, readStringProperty with a default)
 //
 // The ingest processors that reshape a document's fields: the string
-// processors (lowercase, uppercase, trim, urldecode, bytes, gsub), split,
+// processors (lowercase, uppercase, trim, urldecode, bytes, gsub,
+// html_strip), split,
 // join, sort, append, remove, rename, dissect and drop. Each reads its
 // configuration as its factory does and changes the document as its
 // execute does, failing with the same messages.
@@ -303,6 +304,7 @@ pub(crate) enum StringOp {
     UrlDecode,
     Bytes,
     Gsub { pattern: Pattern, replacement: String },
+    HtmlStrip,
 }
 
 impl StringOp {
@@ -314,6 +316,7 @@ impl StringOp {
             StringOp::UrlDecode => "urldecode",
             StringOp::Bytes => "bytes",
             StringOp::Gsub { .. } => "gsub",
+            StringOp::HtmlStrip => "html_strip",
         }
     }
 
@@ -330,6 +333,14 @@ impl StringOp {
             StringOp::Gsub { pattern, replacement } => {
                 let mut m = pattern.matcher(value.encode_utf16().collect(), None);
                 string_node(&String::from_utf16_lossy(&m.replace_all(replacement).map_err(match_error)?))
+            }
+            // only a value with both a '<' and a '>' goes through the char
+            // filter, so a text with character references alone keeps them
+            StringOp::HtmlStrip if !(value.contains('<') && value.contains('>')) => string_node(value),
+            StringOp::HtmlStrip => {
+                let units: Vec<u16> = value.encode_utf16().collect();
+                let escaped = core_analysis_lucene::html_strip::EscapedTags::default();
+                string_node(&String::from_utf16_lossy(&core_analysis_lucene::html_strip::html_strip(&escaped, &units).0))
             }
         })
     }
@@ -356,6 +367,7 @@ impl StringProcessor {
             "trim" => StringOp::Trim,
             "urldecode" => StringOp::UrlDecode,
             "bytes" => StringOp::Bytes,
+            "html_strip" => StringOp::HtmlStrip,
             "gsub" => {
                 let pattern = read_string(Some(processor_type), tag, config, "pattern")?;
                 let replacement = read_string(Some(processor_type), tag, config, "replacement")?;

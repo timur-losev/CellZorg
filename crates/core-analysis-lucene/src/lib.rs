@@ -22,6 +22,7 @@ pub mod core;
 pub mod en;
 pub mod fixed_shingle;
 pub mod graph;
+pub mod html_strip;
 mod java_char_tables;
 pub mod ngram;
 pub mod shingle;

@@ -4,6 +4,7 @@
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/charfilter/{BaseCharFilter,MappingCharFilter,
 //     NormalizeCharMap}.java
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/pattern/PatternReplaceCharFilter.java
+//   (HTMLStripCharFilter is in html_strip.rs)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -21,6 +22,8 @@ use std::sync::Arc;
 
 use cr_java_regex::Pattern;
 
+use crate::html_strip::{html_strip, EscapedTags};
+
 /// BaseCharFilter's offset correction map: at each recorded output offset,
 /// the cumulative difference to add to it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,7 +35,7 @@ pub struct OffsetCorrections {
 impl OffsetCorrections {
     /// BaseCharFilter.correct: the diff of the last recorded offset at or
     /// before this one.
-    fn correct(&self, current: usize) -> i64 {
+    pub(crate) fn correct(&self, current: usize) -> i64 {
         let n = self.offsets.partition_point(|&o| o <= current);
         let diff = if n == 0 { 0 } else { self.diffs[n - 1] };
         current as i64 + diff
@@ -44,7 +47,7 @@ impl OffsetCorrections {
     }
 
     /// addOffCorrectMap: an offset recorded again takes the new diff.
-    fn add(&mut self, off: usize, cumulative_diff: i64) {
+    pub(crate) fn add(&mut self, off: usize, cumulative_diff: i64) {
         if self.offsets.last() == Some(&off) {
             *self.diffs.last_mut().expect("a diff per offset") = cumulative_diff;
         } else {
@@ -136,6 +139,8 @@ pub enum CharFilter {
     /// PatternReplaceCharFilter: every match replaced, the replacement
     /// expanded as Matcher.appendReplacement does
     PatternReplace { pattern: Arc<Pattern>, replacement: String },
+    /// HTMLStripCharFilter
+    HtmlStrip(Arc<EscapedTags>),
 }
 
 impl PartialEq for CharFilter {
@@ -146,6 +151,7 @@ impl PartialEq for CharFilter {
                 CharFilter::PatternReplace { pattern: a, replacement: r },
                 CharFilter::PatternReplace { pattern: b, replacement: s },
             ) => a.pattern() == b.pattern() && a.flags() == b.flags() && r == s,
+            (CharFilter::HtmlStrip(a), CharFilter::HtmlStrip(b)) => a == b,
             _ => false,
         }
     }
@@ -167,6 +173,7 @@ impl CharFilter {
         match self {
             CharFilter::Mapping(map) => mapping(map, text),
             CharFilter::PatternReplace { pattern, replacement } => pattern_replace(pattern, replacement, text),
+            CharFilter::HtmlStrip(escaped) => html_strip(escaped, text),
         }
     }
 

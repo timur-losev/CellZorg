@@ -18,7 +18,9 @@
 //     NGramTokenizerFactory,EdgeNGramTokenizerFactory,CharMatcher,
 //     StopAnalyzerProvider,SimpleAnalyzerProvider,WhitespaceAnalyzerProvider,KeywordAnalyzerProvider,
 //     SynonymTokenFilterFactory,SynonymGraphTokenFilterFactory,ESSynonymMapBuilder,ESSolrSynonymParser,
-//     ESWordnetSynonymParser,MappingCharFilterFactory,PatternReplaceCharFilterFactory}.java
+//     ESWordnetSynonymParser,MappingCharFilterFactory,PatternReplaceCharFilterFactory,
+//     HtmlStripCharFilterFactory}.java
+//   server/src/main/java/org/elasticsearch/index/analysis/PreConfiguredCharFilter.java
 //   server/src/main/java/org/elasticsearch/index/analysis/NormalizingCharFilterFactory.java
 //   server/src/main/java/org/elasticsearch/common/regex/Regex.java (compile, flagsFromString)
 //   server/src/main/java/org/elasticsearch/index/analysis/TokenFilterFactory.java
@@ -62,6 +64,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use core_analysis_lucene::chain::{CharArraySet, Chain, TokenFilter, Tokenizer};
 use core_analysis_lucene::char_filter::{CharFilter, NormalizeCharMapBuilder};
+use core_analysis_lucene::html_strip::EscapedTags;
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
@@ -458,9 +461,15 @@ pub struct CharFilterFactory {
 }
 
 /// The char filter factories of analysis-common (CommonAnalysisPlugin's
-/// getCharFilters); html_strip is not ported.
+/// getCharFilters).
 fn char_filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<CharFilterFactory, AnalysisError> {
     let filter = match kind {
+        // HtmlStripCharFilterFactory: not a NormalizingCharFilterFactory
+        "html_strip" => {
+            let tags = get_as_list(s, "escaped_tags");
+            let filter = CharFilter::HtmlStrip(Arc::new(EscapedTags::new(tags.iter().map(String::as_str))));
+            return Ok(CharFilterFactory { name: name.to_string(), filter, normalizing: false });
+        }
         // MappingCharFilterFactory
         "mapping" => {
             if s.contains_key("mappings_path") {
@@ -1961,9 +1970,16 @@ fn char_filter_from_type(kind: &str, name: &str, s: &ComponentSettings, _limits:
     char_filter_factory(kind, name, s)
 }
 
-/// The pre-configured char filters: html_strip, which is not ported.
+/// The pre-configured char filters (CommonAnalysisPlugin): html_strip,
+/// with no escaped tags and not normalizing.
 fn pre_configured_char_filter(name: &str) -> Option<Result<CharFilterFactory, AnalysisError>> {
-    PRE_CONFIGURED_CHAR_FILTERS.contains(&name).then(|| Err(not_supported(Component::CharFilter, name)))
+    PRE_CONFIGURED_CHAR_FILTERS.contains(&name).then(|| {
+        Ok(CharFilterFactory {
+            name: name.to_string(),
+            filter: CharFilter::HtmlStrip(Arc::new(EscapedTags::new([]))),
+            normalizing: false,
+        })
+    })
 }
 
 /// AnalysisRegistry.buildCustomAnalyzer: the analyzer the _analyze API
@@ -2452,7 +2468,7 @@ mod tests {
                 ("index.analysis.normalizer.n.char_filter", "h"),
             ])
             .reason(),
-            "the [html_strip] char filter is not supported yet"
+            "Custom normalizer [n] may not use char filter [h]"
         );
     }
 

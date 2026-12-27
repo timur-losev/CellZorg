@@ -1216,7 +1216,7 @@ pub(crate) fn read_processor(processor_type: &str, value: &JNode) -> Result<Proc
 
 /// The processor types this node runs (the processor factories it has),
 /// sorted.
-pub(crate) const PROCESSOR_TYPES: [&str; 35] = [
+pub(crate) const PROCESSOR_TYPES: [&str; 36] = [
     "append",
     "bytes",
     "community_id",
@@ -1232,6 +1232,7 @@ pub(crate) const PROCESSOR_TYPES: [&str; 35] = [
     "foreach",
     "grok",
     "gsub",
+    "html_strip",
     "join",
     "json",
     "kv",
@@ -1286,6 +1287,7 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
         "urldecode" => |tag, config| crate::ingest_mutate::StringProcessor::create("urldecode", tag, config),
         "bytes" => |tag, config| crate::ingest_mutate::StringProcessor::create("bytes", tag, config),
         "gsub" => |tag, config| crate::ingest_mutate::StringProcessor::create("gsub", tag, config),
+        "html_strip" => |tag, config| crate::ingest_mutate::StringProcessor::create("html_strip", tag, config),
         "split" => crate::ingest_mutate::create_split,
         "join" => crate::ingest_mutate::create_join,
         "sort" => crate::ingest_mutate::create_sort,
@@ -1425,7 +1427,7 @@ mod tests {
         assert_eq!(e.reason, "No processor type exists with name [foo]");
         assert_eq!(e.suppressed.len(), 1);
         assert_eq!(e.suppressed[0].reason, "processor config cannot be [null]");
-        let e = validate(r#"{"processors":[{"html_strip":{}}]}"#).unwrap_err();
+        let e = validate(r#"{"processors":[{"registered_domain":{}}]}"#).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
         let e = validate(r#"{"processors":[{"set":{"tag":"t"}}]}"#).unwrap_err();
         assert_eq!(e.reason, "[field] required property is missing");
