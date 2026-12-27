@@ -1,0 +1,42 @@
+{"set": "i_single0", "field": "v", "n": 1, "status": 200, "value": "OjAAAAEAAAAAAAAAEAAAAAAA", "value_len": 24, "decoded": "cookie=12346 n=1 off=True [0:array c=1 r=1]"}
+{"set": "i_single65535", "field": "v", "n": 1, "status": 200, "value": "OjAAAAEAAAAAAAAAEAAAAP//", "value_len": 24, "decoded": "cookie=12346 n=1 off=True [0:array c=1 r=1]"}
+{"set": "i_single65536", "field": "v", "n": 1, "status": 200, "value": "OjAAAAEAAAABAAAAEAAAAAAA", "value_len": 24, "decoded": "cookie=12346 n=1 off=True [1:array c=1 r=1]"}
+{"set": "i_singlemax", "field": "v", "n": 1, "status": 200, "value": "OjAAAAEAAAD/fwAAEAAAAP//", "value_len": 24, "decoded": "cookie=12346 n=1 off=True [32767:array c=1 r=1]"}
+{"set": "i_sparse", "field": "v", "n": 5, "status": 200, "value": "OjAAAAQAAAAAAAEAAQAAABAAAAD/fwAAKAAAACwAAAAuAAAAMAAAAAEA6ANwEQAA//8=", "value_len": 68, "decoded": "cookie=12346 n=4 off=True [0:array c=2 r=2; 1:array c=1 r=1; 16:array c=1 r=1; 32767:array c=1 r=1]"}
+{"set": "i_arr2_r1", "field": "v", "n": 2, "status": 200, "value": "OjAAAAEAAAAAAAEAEAAAAAAAAQA=", "value_len": 28, "decoded": "cookie=12346 n=1 off=True [0:array c=2 r=1]"}
+{"set": "i_tie_c3_r1", "field": "v", "n": 3, "status": 200, "value": "OjAAAAEAAAAAAAIAEAAAAAAAAQACAA==", "value_len": 32, "decoded": "cookie=12346 n=1 off=True [0:array c=3 r=1]"}
+{"set": "i_c4_r1", "field": "v", "n": 4, "status": 200, "value": "OzAAAAEAAAMAAQAAAAMA", "value_len": 20, "decoded": "cookie=12347 n=1 off=False [0:run c=4 r=1]"}
+{"set": "i_tie_c7_r3", "field": "v", "n": 7, "status": 200, "value": "OjAAAAEAAAAAAAYAEAAAAAAAAQACAAoACwAMABQA", "value_len": 40, "decoded": "cookie=12346 n=1 off=True [0:array c=7 r=3]"}
+{"set": "i_c8_r3", "field": "v", "n": 8, "status": 200, "value": "OzAAAAEAAAcAAwAAAAIACgACABQAAQA=", "value_len": 32, "decoded": "cookie=12347 n=1 off=False [0:run c=8 r=3]"}
+{"set": "i_c6_r3", "field": "v", "n": 6, "status": 200, "value": "OjAAAAEAAAAAAAUAEAAAAAAAAQAKAAsAFAAVAA==", "value_len": 40, "decoded": "cookie=12346 n=1 off=True [0:array c=6 r=3]"}
+{"set": "i_arr4096_sparse", "field": "v", "n": 4096, "status": 200, "value": null, "value_len": 10944, "decoded": "cookie=12346 n=1 off=True [0:array c=4096 r=4096]"}
+{"set": "i_arr4096_consec", "field": "v", "n": 4096, "status": 200, "value": "OzAAAAEAAP8PAQAAAP8P", "value_len": 20, "decoded": "cookie=12347 n=1 off=False [0:run c=4096 r=1]"}
+{"set": "i_bm4097_sparse", "field": "v", "n": 4097, "status": 200, "value": null, "value_len": 10944, "decoded": "cookie=12346 n=1 off=True [0:bitmap c=4097 r=4097]"}
+{"set": "i_tie_c4095_r2047", "field": "v", "n": 4095, "status": 200, "value": null, "value_len": 10944, "decoded": "cookie=12346 n=1 off=True [0:array c=4095 r=2047]"}
+{"set": "i_c4096_r2047", "field": "v", "n": 4096, "status": 200, "value": null, "value_len": 10932, "decoded": "cookie=12347 n=1 off=False [0:run c=4096 r=2047]"}
+{"set": "i_c4096_r2048", "field": "v", "n": 4096, "status": 200, "value": null, "value_len": 10944, "decoded": "cookie=12346 n=1 off=True [0:array c=4096 r=2048]"}
+{"set": "i_bm_r2047", "field": "v", "n": 6141, "status": 200, "value": null, "value_len": 10932, "decoded": "cookie=12347 n=1 off=False [0:run c=6141 r=2047]"}
+{"set": "i_bm_r2048", "field": "v", "n": 6144, "status": 200, "value": null, "value_len": 10944, "decoded": "cookie=12346 n=1 off=True [0:bitmap c=6144 r=2048]"}
+{"set": "i_bm_r1", "field": "v", "n": 5000, "status": 200, "value": "OzAAAAEAAIcTAQAAAIcT", "value_len": 20, "decoded": "cookie=12347 n=1 off=False [0:run c=5000 r=1]"}
+{"set": "i_full", "field": "v", "n": 65536, "status": 200, "value": "OzAAAAEAAP//AQAAAP//", "value_len": 20, "decoded": "cookie=12347 n=1 off=False [0:run c=65536 r=1]"}
+{"set": "i_full_minus1", "field": "v", "n": 65535, "status": 200, "value": "OzAAAAEAAP7/AQABAP7/", "value_len": 20, "decoded": "cookie=12347 n=1 off=False [0:run c=65535 r=1]"}
+{"set": "i_full_minus_mid", "field": "v", "n": 65535, "status": 200, "value": "OzAAAAEAAP7/AgAAAC91MXXOig==", "value_len": 28, "decoded": "cookie=12347 n=1 off=False [0:run c=65535 r=2]"}
+{"set": "i_three_run_containers", "field": "v", "n": 30, "status": 200, "value": "OzACAAcAAAkAAQAJAAIACQABAAAACQABAAAACQABAAAACQA=", "value_len": 48, "decoded": "cookie=12347 n=3 off=False [0:run c=10 r=1; 1:run c=10 r=1; 2:run c=10 r=1]"}
+{"set": "i_four_run_containers", "field": "v", "n": 40, "status": 200, "value": "OzADAA8AAAkAAQAJAAIACQADAAkAJQAAACsAAAAxAAAANwAAAAEAAAAJAAEAAAAJAAEAAAAJAAEAAAAJAA==", "value_len": 84, "decoded": "cookie=12347 n=4 off=True [0:run c=10 r=1; 1:run c=10 r=1; 2:run c=10 r=1; 3:run c=10 r=1]"}
+{"set": "i_four_array_containers", "field": "v", "n": 4, "status": 200, "value": "OjAAAAQAAAAAAAAAAQAAAAIAAAADAAAAKAAAACoAAAAsAAAALgAAAAAAAAAAAAAA", "value_len": 64, "decoded": "cookie=12346 n=4 off=True [0:array c=1 r=1; 1:array c=1 r=1; 2:array c=1 r=1; 3:array c=1 r=1]"}
+{"set": "i_mixed_run_array", "field": "v", "n": 115, "status": 200, "value": "OzAEAAUAAAkAAQABAAIAYwADAAAABAABAC0AAAAzAAAANwAAAD0AAAA/AAAAAQAAAAkAAQAFAAEAAABjAAcAAAAJAA==", "value_len": 92, "decoded": "cookie=12347 n=5 off=True [0:run c=10 r=1; 1:array c=2 r=2; 2:run c=100 r=1; 3:array c=1 r=1; 4:array c=2 r=2]"}
+{"set": "i_span_keys_run", "field": "v", "n": 100, "status": 200, "value": "OzABAAMAADEAAQAxAAEAzv8xAAEAAAAxAA==", "value_len": 36, "decoded": "cookie=12347 n=2 off=False [0:run c=50 r=1; 1:run c=50 r=1]"}
+{"set": "i_high_key_7fff", "field": "v", "n": 100, "status": 200, "value": "OzAAAAH/f2MAAQCc/2MA", "value_len": 20, "decoded": "cookie=12347 n=1 off=False [32767:run c=100 r=1]"}
+{"set": "l_single0", "field": "l", "n": 1, "status": 200, "value": "AQAAAAAAAAAAAAAAOjAAAAEAAAAAAAAAEAAAAAAA", "value_len": 40, "decoded": "buckets=1 [0: cookie=12346 n=1 off=True [0:array c=1 r=1]] trailing=0"}
+{"set": "l_single2^32", "field": "l", "n": 1, "status": 200, "value": "AQAAAAAAAAABAAAAOjAAAAEAAAAAAAAAEAAAAAAA", "value_len": 40, "decoded": "buckets=1 [1: cookie=12346 n=1 off=True [0:array c=1 r=1]] trailing=0"}
+{"set": "l_singlemax", "field": "l", "n": 1, "status": 200, "value": "AQAAAAAAAAD///9/OjAAAAEAAAD//wAAEAAAAP//", "value_len": 40, "decoded": "buckets=1 [2147483647: cookie=12346 n=1 off=True [65535:array c=1 r=1]] trailing=0"}
+{"set": "l_buckets", "field": "l", "n": 6, "status": 200, "value": "BAAAAAAAAAAAAAAAOjAAAAEAAAAAAAEAEAAAAAAAAQABAAAAOjAAAAEAAAAAAAEAEAAAAAAAAQAAAQAAOjAAAAEAAAAAAAAAEAAAAAAA////fzowAAABAAAA//8AABAAAAD//w==", "value_len": 136, "decoded": "buckets=4 [0: cookie=12346 n=1 off=True [0:array c=2 r=1] | 1: cookie=12346 n=1 off=True [0:array c=2 r=1] | 256: cookie=12346 n=1 off=True [0:array c=1 r=1] | 2147483647: cookie=12346 n=1 off=True [65535:array c=1 r=1]] trailing=0"}
+{"set": "l_cross_bucket_run", "field": "l", "n": 20, "status": 200, "value": "AgAAAAAAAAAAAAAAOzAAAAH//wkAAQD2/wkAAQAAADswAAABAAAJAAEAAAAJAA==", "value_len": 64, "decoded": "buckets=2 [0: cookie=12347 n=1 off=False [65535:run c=10 r=1] | 1: cookie=12347 n=1 off=False [0:run c=10 r=1]] trailing=0"}
+{"set": "l_tie_c3_r1", "field": "l", "n": 3, "status": 200, "value": "AQAAAAAAAAAAAAAAOjAAAAEAAAAAAAIAEAAAAAAAAQACAA==", "value_len": 48, "decoded": "buckets=1 [0: cookie=12346 n=1 off=True [0:array c=3 r=1]] trailing=0"}
+{"set": "l_c4_r1", "field": "l", "n": 4, "status": 200, "value": "AQAAAAAAAAAAAAAAOzAAAAEAAAMAAQAAAAMA", "value_len": 36, "decoded": "buckets=1 [0: cookie=12347 n=1 off=False [0:run c=4 r=1]] trailing=0"}
+{"set": "l_bucket_many_containers", "field": "l", "n": 40, "status": 200, "value": "AQAAAAAAAAABAAAAOzADAA8AAAkAAQAJAAIACQADAAkAJQAAACsAAAAxAAAANwAAAAEAAAAJAAEAAAAJAAEAAAAJAAEAAAAJAA==", "value_len": 100, "decoded": "buckets=1 [1: cookie=12347 n=4 off=True [0:run c=10 r=1; 1:run c=10 r=1; 2:run c=10 r=1; 3:run c=10 r=1]] trailing=0"}
+{"set": "l_bm_r2047", "field": "l", "n": 6141, "status": 200, "value": null, "value_len": 10948, "decoded": "buckets=1 [3: cookie=12347 n=1 off=False [0:run c=6141 r=2047]] trailing=0"}
+{"set": "l_bm_r2048", "field": "l", "n": 6144, "status": 200, "value": null, "value_len": 10960, "decoded": "buckets=1 [3: cookie=12346 n=1 off=True [0:bitmap c=6144 r=2048]] trailing=0"}
+{"set": "nomatch", "field": "v", "status": 200, "response_aggs": {"b": {"value": "OjAAAAAAAAA="}}}
+{"set": "nomatch", "field": "l", "status": 200, "response_aggs": {"b": {"value": "AAAAAAAAAAA="}}}
+{"set": "nomatch", "field": "nosuchfield", "status": 200, "response_aggs": {"b": {"value": null}}}

@@ -1,0 +1,395 @@
+[
+ {
+  "case": "not base64",
+  "field": "num",
+  "value": "this is not base64!!",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [
+     {
+      "type": "query_shard_exception",
+      "reason": "failed to create query: [bitmap_terms] query expects a base64-encoded RoaringBitmap value",
+      "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+      "index": "zz-rb-err"
+     }
+    ],
+    "type": "search_phase_execution_exception",
+    "reason": "all shards failed",
+    "phase": "query",
+    "grouped": true,
+    "failed_shards": [
+     {
+      "shard": 0,
+      "index": "zz-rb-err",
+      "node": "yXmi4HLgQ0qpqCT0bZXuYg",
+      "reason": {
+       "type": "query_shard_exception",
+       "reason": "failed to create query: [bitmap_terms] query expects a base64-encoded RoaringBitmap value",
+       "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+       "index": "zz-rb-err",
+       "caused_by": {
+        "type": "illegal_argument_exception",
+        "reason": "[bitmap_terms] query expects a base64-encoded RoaringBitmap value",
+        "caused_by": {
+         "type": "illegal_argument_exception",
+         "reason": "Illegal base64 character 20"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "status": 400
+  }
+ },
+ {
+  "case": "empty string",
+  "field": "num",
+  "value": "",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [
+     {
+      "type": "query_shard_exception",
+      "reason": "failed to create query: [bitmap_terms] query value is not a valid serialized RoaringBitmap",
+      "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+      "index": "zz-rb-err"
+     }
+    ],
+    "type": "search_phase_execution_exception",
+    "reason": "all shards failed",
+    "phase": "query",
+    "grouped": true,
+    "failed_shards": [
+     {
+      "shard": 0,
+      "index": "zz-rb-err",
+      "node": "yXmi4HLgQ0qpqCT0bZXuYg",
+      "reason": {
+       "type": "query_shard_exception",
+       "reason": "failed to create query: [bitmap_terms] query value is not a valid serialized RoaringBitmap",
+       "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+       "index": "zz-rb-err",
+       "caused_by": {
+        "type": "illegal_argument_exception",
+        "reason": "[bitmap_terms] query value is not a valid serialized RoaringBitmap",
+        "caused_by": {
+         "type": "buffer_underflow_exception",
+         "reason": null
+        }
+       }
+      }
+     }
+    ]
+   },
+   "status": 400
+  }
+ },
+ {
+  "case": "keys unsorted",
+  "field": "num",
+  "value": "OjAAAAIAAAABAAAAAAAAABgAAAAaAAAABQAKAA==",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [
+     {
+      "type": "query_shard_exception",
+      "reason": "failed to create query: [bitmap_terms] query value is not a valid serialized RoaringBitmap",
+      "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+      "index": "zz-rb-err"
+     }
+    ],
+    "type": "search_phase_execution_exception",
+    "reason": "all shards failed",
+    "phase": "query",
+    "grouped": true,
+    "failed_shards": [
+     {
+      "shard": 0,
+      "index": "zz-rb-err",
+      "node": "yXmi4HLgQ0qpqCT0bZXuYg",
+      "reason": {
+       "type": "query_shard_exception",
+       "reason": "failed to create query: [bitmap_terms] query value is not a valid serialized RoaringBitmap",
+       "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+       "index": "zz-rb-err",
+       "caused_by": {
+        "type": "illegal_argument_exception",
+        "reason": "[bitmap_terms] query value is not a valid serialized RoaringBitmap",
+        "caused_by": {
+         "type": "illegal_argument_exception",
+         "reason": "the bitmap's internal structure is not valid"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "status": 400
+  }
+ },
+ {
+  "case": "negative {5, 2^31}",
+  "field": "num",
+  "value": "OjAAAAIAAAAAAAAAAIAAABgAAAAaAAAABQAAAA==",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [
+     {
+      "type": "query_shard_exception",
+      "reason": "failed to create query: [bitmap_terms] query on [integer] field only supports non-negative values (0 to 2147483647)",
+      "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+      "index": "zz-rb-err"
+     }
+    ],
+    "type": "search_phase_execution_exception",
+    "reason": "all shards failed",
+    "phase": "query",
+    "grouped": true,
+    "failed_shards": [
+     {
+      "shard": 0,
+      "index": "zz-rb-err",
+      "node": "yXmi4HLgQ0qpqCT0bZXuYg",
+      "reason": {
+       "type": "query_shard_exception",
+       "reason": "failed to create query: [bitmap_terms] query on [integer] field only supports non-negative values (0 to 2147483647)",
+       "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+       "index": "zz-rb-err",
+       "caused_by": {
+        "type": "illegal_argument_exception",
+        "reason": "[bitmap_terms] query on [integer] field only supports non-negative values (0 to 2147483647)"
+       }
+      }
+     }
+    ]
+   },
+   "status": 400
+  }
+ },
+ {
+  "case": "empty string",
+  "field": "big",
+  "value": "",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [
+     {
+      "type": "query_shard_exception",
+      "reason": "failed to create query: [bitmap_terms] query value is not a valid serialized 64-bit RoaringBitmap in the portable format",
+      "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+      "index": "zz-rb-err"
+     }
+    ],
+    "type": "search_phase_execution_exception",
+    "reason": "all shards failed",
+    "phase": "query",
+    "grouped": true,
+    "failed_shards": [
+     {
+      "shard": 0,
+      "index": "zz-rb-err",
+      "node": "yXmi4HLgQ0qpqCT0bZXuYg",
+      "reason": {
+       "type": "query_shard_exception",
+       "reason": "failed to create query: [bitmap_terms] query value is not a valid serialized 64-bit RoaringBitmap in the portable format",
+       "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+       "index": "zz-rb-err",
+       "caused_by": {
+        "type": "illegal_argument_exception",
+        "reason": "[bitmap_terms] query value is not a valid serialized 64-bit RoaringBitmap in the portable format",
+        "caused_by": {
+         "type": "e_o_f_exception",
+         "reason": null
+        }
+       }
+      }
+     }
+    ]
+   },
+   "status": 400
+  }
+ },
+ {
+  "case": "trailing bytes",
+  "field": "big",
+  "value": "AQAAAAAAAAAAAAAAOjAAAAEAAAAAAAAAEAAAAAEA////",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [
+     {
+      "type": "query_shard_exception",
+      "reason": "failed to create query: [bitmap_terms] query value is not a valid serialized 64-bit RoaringBitmap in the portable format",
+      "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+      "index": "zz-rb-err"
+     }
+    ],
+    "type": "search_phase_execution_exception",
+    "reason": "all shards failed",
+    "phase": "query",
+    "grouped": true,
+    "failed_shards": [
+     {
+      "shard": 0,
+      "index": "zz-rb-err",
+      "node": "yXmi4HLgQ0qpqCT0bZXuYg",
+      "reason": {
+       "type": "query_shard_exception",
+       "reason": "failed to create query: [bitmap_terms] query value is not a valid serialized 64-bit RoaringBitmap in the portable format",
+       "index_uuid": "NMcIqeNmSVGm7uk-P_ddcQ",
+       "index": "zz-rb-err",
+       "caused_by": {
+        "type": "illegal_argument_exception",
+        "reason": "[bitmap_terms] query value is not a valid serialized 64-bit RoaringBitmap in the portable format",
+        "caused_by": {
+         "type": "illegal_argument_exception",
+         "reason": "found 3 trailing byte(s) after a valid 64-bit RoaringBitmap; the value is malformed"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "status": 400
+  }
+ },
+ {
+  "case": "negative value, field v",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [
+     {
+      "type": "illegal_argument_exception",
+      "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-5]"
+     }
+    ],
+    "type": "search_phase_execution_exception",
+    "reason": "all shards failed",
+    "phase": "query",
+    "grouped": true,
+    "failed_shards": [
+     {
+      "shard": 0,
+      "index": "zz-rb-neg",
+      "node": "yXmi4HLgQ0qpqCT0bZXuYg",
+      "reason": {
+       "type": "illegal_argument_exception",
+       "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-5]"
+      }
+     }
+    ],
+    "caused_by": {
+     "type": "illegal_argument_exception",
+     "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-5]",
+     "caused_by": {
+      "type": "illegal_argument_exception",
+      "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-5]"
+     }
+    }
+   },
+   "status": 400
+  }
+ },
+ {
+  "case": "negative value, field l",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [
+     {
+      "type": "illegal_argument_exception",
+      "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-9223372036854775808]"
+     }
+    ],
+    "type": "search_phase_execution_exception",
+    "reason": "all shards failed",
+    "phase": "query",
+    "grouped": true,
+    "failed_shards": [
+     {
+      "shard": 0,
+      "index": "zz-rb-neg",
+      "node": "yXmi4HLgQ0qpqCT0bZXuYg",
+      "reason": {
+       "type": "illegal_argument_exception",
+       "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-9223372036854775808]"
+      }
+     }
+    ],
+    "caused_by": {
+     "type": "illegal_argument_exception",
+     "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-9223372036854775808]",
+     "caused_by": {
+      "type": "illegal_argument_exception",
+      "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-9223372036854775808]"
+     }
+    }
+   },
+   "status": 400
+  }
+ },
+ {
+  "case": "negative value, field vt",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [
+     {
+      "type": "illegal_argument_exception",
+      "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-7]"
+     }
+    ],
+    "type": "search_phase_execution_exception",
+    "reason": "all shards failed",
+    "phase": "query",
+    "grouped": true,
+    "failed_shards": [
+     {
+      "shard": 0,
+      "index": "zz-rb-neg",
+      "node": "yXmi4HLgQ0qpqCT0bZXuYg",
+      "reason": {
+       "type": "illegal_argument_exception",
+       "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-7]"
+      }
+     }
+    ],
+    "caused_by": {
+     "type": "illegal_argument_exception",
+     "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-7]",
+     "caused_by": {
+      "type": "illegal_argument_exception",
+      "reason": "[roaring_bitmap] aggregation only supports non-negative values, but field produced [-7]"
+     }
+    }
+   },
+   "status": 400
+  }
+ },
+ {
+  "case": "integer index + long index",
+  "status": 400,
+  "response": {
+   "error": {
+    "root_cause": [],
+    "type": "search_phase_execution_exception",
+    "reason": "",
+    "phase": "fetch",
+    "grouped": true,
+    "failed_shards": [],
+    "caused_by": {
+     "type": "illegal_argument_exception",
+     "reason": "[roaring_bitmap] aggregation cannot reduce [integer] and [long] field results together"
+    }
+   },
+   "status": 400
+  }
+ }
+]

@@ -1,0 +1,11 @@
+{"case": "zz-rb-nodocs field v", "status": 200, "response": {"b": {"value": "OjAAAAAAAAA="}}}
+{"case": "zz-rb-nodocs field l", "status": 200, "response": {"b": {"value": "AAAAAAAAAAA="}}}
+{"case": "zz-rb-nodocs field nosuch", "status": 200, "response": {"b": {"value": null}}}
+{"case": "zz-rb-novals field v", "status": 200, "response": {"b": {"value": "OjAAAAAAAAA="}}}
+{"case": "zz-rb-novals field l", "status": 200, "response": {"b": {"value": "AAAAAAAAAAA="}}}
+{"case": "zz-rb-novals field nosuch", "status": 200, "response": {"b": {"value": null}}}
+{"case": "index_terms match_all 7 segments {0,1,2,10,11,12,20}", "status": 200, "response": {"b": {"value": "OjAAAAEAAAAAAAYAEAAAAAAAAQACAAoACwAMABQA"}}}
+{"case": "it + nodocs (2 results, one empty)", "status": 200, "response": {"b": {"value": "OjAAAAEAAAAAAAYAEAAAAAAAAQACAAoACwAMABQA"}}}
+{"case": "integer index + long index", "status": 400, "response": {"error": {"root_cause": [], "type": "search_phase_execution_exception", "reason": "", "phase": "fetch", "grouped": true, "failed_shards": [], "caused_by": {"type": "illegal_argument_exception", "reason": "[roaring_bitmap] aggregation cannot reduce [integer] and [long] field results together"}}, "status": 400}}
+{"case": "unmapped field on it", "status": 200, "response": {"b": {"value": null}}}
+{"case": "unmapped everywhere, 2 indices", "status": 200, "response": {"b": {"value": null}}}
