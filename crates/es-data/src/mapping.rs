@@ -1328,11 +1328,20 @@ pub struct ParamDefaults {
     /// index.mapping.exclude_source_vectors: vector fields' values are
     /// left out of a stored source, and a sparse_vector's `store` default
     pub exclude_source_vectors: bool,
+    /// index.percolator.map_unmapped_fields_as_text: a percolator field's
+    /// queries read an unmapped field as a text field
+    pub map_unmapped_fields_as_text: bool,
 }
 
 impl Default for ParamDefaults {
     fn default() -> Self {
-        ParamDefaults { ignore_malformed: false, coerce: true, ignore_above: i32::MAX, exclude_source_vectors: true }
+        ParamDefaults {
+            ignore_malformed: false,
+            coerce: true,
+            ignore_above: i32::MAX,
+            exclude_source_vectors: true,
+            map_unmapped_fields_as_text: false,
+        }
     }
 }
 

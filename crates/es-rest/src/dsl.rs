@@ -422,6 +422,10 @@ impl PartialEq for SyntheticLoader {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FieldMap {
     fields: std::collections::BTreeMap<String, MappedField>,
+    /// QueryRewriteContext.mapUnmappedFieldAsString (a percolator field's
+    /// queries with index.percolator.map_unmapped_fields_as_text): the
+    /// text field type an unmapped name reads as
+    pub(crate) unmapped_text: Option<Arc<MappedField>>,
     pub nested: std::collections::BTreeMap<String, NestedInfo>,
     /// the index's join field and its relations (Joiner.getJoiner)
     pub(crate) join: Option<crate::join_query::JoinInfo>,
@@ -668,8 +672,24 @@ impl FieldTypes<'_> {
                 .get(field)
                 .map(|f| f.kind)
                 .or_else(|| self.flattened_key(field).map(|_| FieldKind::FlattenedKeyed))
+                .or_else(|| self.unmapped_as_text(field).map(|f| f.kind))
                 .unwrap_or(FieldKind::Unmapped),
         }
+    }
+
+    /// failIfFieldMappingNotFound with mapUnmappedFieldAsString: a name no
+    /// field type has (no mapping, alias, metadata or flattened key) is a
+    /// text field built with the index's analyzers
+    fn unmapped_as_text(&self, field: &str) -> Option<&MappedField> {
+        let FieldTypes::Mapping(m) = self;
+        let text = m.unmapped_text.as_deref()?;
+        let typed = m.parse_only
+            || field == "_id"
+            || self.is_metadata(field)
+            || m.aliases.contains_key(field)
+            || m.contains_key(field)
+            || self.flattened_key(field).is_some();
+        (!typed).then_some(text)
     }
 
     /// The field a name reaches (FieldTypeLookup.get then
@@ -839,7 +859,7 @@ impl FieldTypes<'_> {
 
     pub(crate) fn mapped(&self, field: &str) -> Option<&MappedField> {
         let FieldTypes::Mapping(m) = self;
-        m.get(field)
+        m.get(field).or_else(|| self.unmapped_as_text(field))
     }
 
     /// MappingLookup.hasMappings: the index maps fields

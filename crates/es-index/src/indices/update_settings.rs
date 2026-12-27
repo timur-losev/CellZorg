@@ -117,6 +117,8 @@ fn kind(key: &str) -> Option<Kind> {
         // IndexSettings.QUERY_STRING_LENIENT_SETTING: IndexScope only
         crate::settings::INDEX_QUERY_STRING_LENIENT => Some(Kind::Static),
         crate::settings::INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS => Some(Kind::Static),
+        // PercolatorFieldMapper.INDEX_MAP_UNMAPPED_FIELDS_AS_TEXT_SETTING: IndexScope only
+        crate::settings::INDEX_PERCOLATOR_MAP_UNMAPPED_FIELDS_AS_TEXT => Some(Kind::Static),
         // IndexSettings.WEIGHT_MATCHES_MODE_ENABLED_SETTING: Dynamic
         crate::settings::INDEX_HIGHLIGHT_WEIGHT_MATCHES => Some(Kind::Dynamic),
         crate::settings::INDEX_REQUESTS_CACHE_ENABLE => Some(Kind::Dynamic),
@@ -205,9 +207,9 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         crate::settings::INDEX_STORE_STATS_REFRESH_INTERVAL => parse_time_value(&text, key).map(|_| ()),
         crate::settings::INDEX_CODEC => crate::settings::parse_codec(&text).map(|_| ()),
         NUMBER_OF_ROUTING_SHARDS => parse_int_setting(&text, 1, i32::MAX as i64, key).map(|_| ()),
-        crate::settings::INDEX_QUERY_STRING_LENIENT | crate::settings::INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS => {
-            parse_bool_setting(&text).map(|_| ())
-        }
+        crate::settings::INDEX_QUERY_STRING_LENIENT
+        | crate::settings::INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS
+        | crate::settings::INDEX_PERCOLATOR_MAP_UNMAPPED_FIELDS_AS_TEXT => parse_bool_setting(&text).map(|_| ()),
         crate::settings::INDEX_HIGHLIGHT_WEIGHT_MATCHES => parse_bool_setting(&text).map(|_| ()),
         crate::settings::INDEX_REQUESTS_CACHE_ENABLE => parse_bool_setting(&text).map(|_| ()),
         crate::settings::INDEX_SEARCH_IDLE_AFTER => crate::settings::parse_search_idle_after(&text).map(|_| ()),
@@ -460,6 +462,7 @@ impl IndicesService {
                             || k == crate::settings::INDEX_ROUTING_REBALANCE_ENABLE
                             || k == crate::settings::INDEX_QUERY_STRING_LENIENT
                             || k == crate::settings::INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS
+                            || k == crate::settings::INDEX_PERCOLATOR_MAP_UNMAPPED_FIELDS_AS_TEXT
                             || k == crate::settings::INDEX_HIGHLIGHT_WEIGHT_MATCHES
                             || k == crate::settings::INDEX_REQUESTS_CACHE_ENABLE
                             || k == crate::settings::INDEX_SEARCH_IDLE_AFTER

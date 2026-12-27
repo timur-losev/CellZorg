@@ -941,7 +941,8 @@ mod tests {
             }
         });
         let mut m = Mapping::parse(&v).unwrap();
-        m.param_defaults = ParamDefaults { ignore_malformed: true, coerce: false, ignore_above: 8191, exclude_source_vectors: true };
+        m.param_defaults =
+            ParamDefaults { ignore_malformed: true, coerce: false, ignore_above: 8191, exclude_source_vectors: true, ..ParamDefaults::default() };
         m.apply_index_defaults();
         let malformed = |name: &str| match m.lookup(name).unwrap().kind {
             LeafKind::Date { ignore_malformed, .. }

@@ -260,15 +260,29 @@ thread_local! {
     static CONTEXTS: std::cell::RefCell<HashMap<u64, Arc<FieldMap>>> = std::cell::RefCell::new(HashMap::new());
 }
 
+/// QueryRewriteContext.failIfFieldMappingNotFound's text field type
+/// (TextFieldMapper.Builder over the index's analyzers), when the index
+/// maps unmapped fields as text (index.percolator.map_unmapped_fields_as_text)
+fn unmapped_text(mapping: &Mapping) -> Option<Arc<crate::dsl::MappedField>> {
+    if !mapping.param_defaults.map_unmapped_fields_as_text {
+        return None;
+    }
+    let text = serde_json::json!({"properties": {"text": {"type": "text"}}});
+    let map = crate::dsl::kinds_from_mapping_with(&text, &mapping.analysis);
+    map.get("text").cloned().map(Arc::new)
+}
+
 /// PercolateQueryBuilder.newPercolateSearchContext over the mapping:
-/// unmapped fields refused (index.percolator.map_unmapped_fields_as_text
-/// is not supported, so never mapped as text)
+/// unmapped fields refused, or read as text fields where the index maps
+/// them so (configureContext)
 fn percolate_context(mapping: &Mapping) -> Arc<FieldMap> {
     let source = es_data::mapping_source::mapping_source_bytes(mapping);
+    let as_text = mapping.param_defaults.map_unmapped_fields_as_text;
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         source.hash(&mut h);
+        as_text.hash(&mut h);
         h.finish()
     };
     if let Some(m) = CONTEXTS.with(|c| c.borrow().get(&key).cloned()) {
@@ -279,6 +293,7 @@ fn percolate_context(mapping: &Mapping) -> Arc<FieldMap> {
     crate::dsl::index_flags_from(&mut map, mapping);
     map.limits.allow_unmapped_fields = false;
     map.all_fields_exist = true;
+    map.unmapped_text = unmapped_text(mapping);
     let map = Arc::new(map);
     CONTEXTS.with(|c| {
         let mut cache = c.borrow_mut();
@@ -464,6 +479,7 @@ fn to_query(field: &str, set_name: Option<String>, sources: Vec<Vec<u8>>, map: &
     })?;
     let mut context = map.clone();
     context.limits.allow_unmapped_fields = false;
+    context.unmapped_text = unmapped_text(&mapping);
     let documents = Arc::new(PercolatorDocuments::new(index, sources).map_err(|e| whole(EsException::internal(e.to_string())))?);
     let candidate = documents.candidate_query(p).map_err(|e| whole(EsException::internal(e.to_string())))?;
     let name = set_name.unwrap_or_else(|| field.to_string());
@@ -1283,6 +1299,28 @@ mod tests {
         assert_eq!(unscored.value.float_value(), 0.0);
         assert_eq!(unscored.details[0].description, "score(freq=1.0), with freq of:");
         assert_eq!(unscored.details[0].details[0].description, "freq, occurrences of term within document");
+    }
+
+    /// index.percolator.map_unmapped_fields_as_text: an unmapped name reads
+    /// as a text field, a mapped, metadata or _id name as its own type
+    #[test]
+    fn unmapped_fields_as_text() {
+        let mut mapping =
+            Mapping::parse(&serde_json::json!({"properties": {"q": {"type": "percolator"}, "k": {"type": "keyword"}}})).unwrap();
+        let refused = percolate_context(&mapping);
+        assert_eq!(FieldTypes::Mapping(&refused).kind("x"), FieldKind::Unmapped);
+        assert!(FieldTypes::Mapping(&refused).require_mapped("x").is_err());
+        mapping.param_defaults.map_unmapped_fields_as_text = true;
+        let context = percolate_context(&mapping);
+        let types = FieldTypes::Mapping(&context);
+        let text = unmapped_text(&mapping).unwrap();
+        assert_eq!(text.type_name, "text");
+        assert_eq!(types.kind("x"), text.kind);
+        assert_eq!(types.mapped("x.y").map(|f| f.type_name), Some("text"));
+        assert!(types.require_mapped("x").is_ok());
+        assert_eq!(types.mapped("k").map(|f| f.type_name), Some("keyword"));
+        assert_eq!(types.kind("_id"), FieldKind::Id);
+        assert!(types.mapped("_seq_no").is_none_or(|f| f.type_name != "text"));
     }
 
     /// createCandidateQuery over the percolated document's terms and

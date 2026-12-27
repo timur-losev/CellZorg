@@ -48,6 +48,8 @@
 //     DYNAMIC_STRINGS_AUTO_KEYWORD_SUBFIELD)
 //   server/src/main/java/org/elasticsearch/index/codec/CodecService.java (the codec names)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS_SETTING)
+//   modules/percolator/src/main/java/org/elasticsearch/percolator/PercolatorFieldMapper.java
+//     (INDEX_MAP_UNMAPPED_FIELDS_AS_TEXT_SETTING)
 //
 // Setting values the way Elasticsearch reads them: request settings are
 // flattened to dotted keys with string (or list) values, numbers keep their
@@ -1180,6 +1182,10 @@ pub const MAPPING_PARAM_SETTINGS: [&str; 3] = [INDEX_MAPPING_IGNORE_MALFORMED, I
 /// (Property.IndexScope, Property.Final): a boolean, by default whether the
 /// index was created on or after EXCLUDE_SOURCE_VECTORS_DEFAULT.
 pub const INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS: &str = "index.mapping.exclude_source_vectors";
+
+/// PercolatorFieldMapper.INDEX_MAP_UNMAPPED_FIELDS_AS_TEXT_SETTING
+/// (IndexScope only: static)
+pub const INDEX_PERCOLATOR_MAP_UNMAPPED_FIELDS_AS_TEXT: &str = "index.percolator.map_unmapped_fields_as_text";
 /// IndexVersions.EXCLUDE_SOURCE_VECTORS_DEFAULT
 const EXCLUDE_SOURCE_VECTORS_DEFAULT: i32 = 9_035_0_00;
 
@@ -1222,7 +1228,11 @@ pub fn param_defaults(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::m
         Some(text) => parse_bool_setting(&text)?,
         None => created >= EXCLUDE_SOURCE_VECTORS_DEFAULT,
     };
-    Ok(es_data::mapping::ParamDefaults { ignore_malformed, coerce, ignore_above, exclude_source_vectors })
+    let map_unmapped_fields_as_text = match get(INDEX_PERCOLATOR_MAP_UNMAPPED_FIELDS_AS_TEXT) {
+        Some(text) => parse_bool_setting(&text)?,
+        None => false,
+    };
+    Ok(es_data::mapping::ParamDefaults { ignore_malformed, coerce, ignore_above, exclude_source_vectors, map_unmapped_fields_as_text })
 }
 
 /// IndexSettings.LOGSDB_ROUTE_ON_SORT_FIELDS (Property.IndexScope,
@@ -1476,7 +1486,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 87] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 88] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1539,6 +1549,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 87] = [
     MAPPING_PARAM_SETTINGS[1],
     MAPPING_PARAM_SETTINGS[2],
     INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS,
+    INDEX_PERCOLATOR_MAP_UNMAPPED_FIELDS_AS_TEXT,
     INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS,
     INDEX_SLICE_ENABLED,
     crate::translog_settings::TRANSLOG_SETTINGS[0],
@@ -1766,6 +1777,7 @@ fn accepted_setting(key: &str) -> bool {
         || MAPPING_LIMIT_SETTINGS.contains(&key)
         || MAPPING_PARAM_SETTINGS.contains(&key)
         || key == INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS
+        || key == INDEX_PERCOLATOR_MAP_UNMAPPED_FIELDS_AS_TEXT
         || key == INDEX_DISABLE_SEQUENCE_NUMBERS
         || key == INDEX_SEQ_NO_INDEX_OPTIONS
         || METADATA_SETTINGS.contains(&key)
@@ -2044,7 +2056,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     parse_mapping_param(k, &text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
-                INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS => {
+                INDEX_MAPPING_EXCLUDE_SOURCE_VECTORS | INDEX_PERCOLATOR_MAP_UNMAPPED_FIELDS_AS_TEXT => {
                     let text = raw.as_text().expect("not null");
                     parse_bool_setting(&text)?;
                     out.limit_settings.push((key.clone(), text));
