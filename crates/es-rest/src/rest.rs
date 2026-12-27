@@ -122,14 +122,14 @@ pub fn truncate_for_error(s: &str) -> String {
 }
 
 /// Character.isWhitespace
-fn java_is_whitespace(c: char) -> bool {
+pub(crate) fn java_is_whitespace(c: char) -> bool {
     matches!(c,
         '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | '\u{1C}'..='\u{1F}' | ' ' | '\u{1680}'
         | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{205F}' | '\u{3000}')
 }
 
 /// Booleans.hasText
-fn has_text(s: &str) -> bool {
+pub(crate) fn has_text(s: &str) -> bool {
     s.chars().any(|c| !java_is_whitespace(c))
 }
 

@@ -43,7 +43,7 @@ fn read_string_or(processor_type: &str, tag: Option<&str>, config: &mut ConfigMa
 }
 
 /// ConfigurationUtils.readOptionalList: None when absent (or null).
-fn read_optional_list<'a>(processor_type: &str, tag: Option<&str>, config: &mut ConfigMap<'a>, property: &str) -> Result<Option<&'a [JNode]>, EsException> {
+pub(crate) fn read_optional_list<'a>(processor_type: &str, tag: Option<&str>, config: &mut ConfigMap<'a>, property: &str) -> Result<Option<&'a [JNode]>, EsException> {
     match config.remove(property) {
         None | Some(JNode { val: JVal::Null, .. }) => Ok(None),
         Some(JNode { val: JVal::Arr(items), .. }) => Ok(Some(items)),
@@ -59,7 +59,7 @@ fn read_optional_list<'a>(processor_type: &str, tag: Option<&str>, config: &mut 
 /// The strings of a list read as List<String>; an element of another type
 /// fails in Elasticsearch where it is first used as a string, a failure
 /// not modelled here.
-fn string_list(property: &str, items: &[JNode]) -> Result<Vec<String>, EsException> {
+pub(crate) fn string_list(property: &str, items: &[JNode]) -> Result<Vec<String>, EsException> {
     items
         .iter()
         .map(|i| match &i.val {

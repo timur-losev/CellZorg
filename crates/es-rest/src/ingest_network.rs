@@ -2,12 +2,17 @@
 // Derived from: elastic/elasticsearch v9.6.0
 //   modules/ingest-common/src/main/java/org/elasticsearch/ingest/common/CommunityIdProcessor.java
 //   server/src/main/java/org/elasticsearch/ingest/ConfigurationUtils.java (readIntProperty)
+//   modules/ingest-common/src/main/java/org/elasticsearch/ingest/common/NetworkDirectionProcessor.java
+//   server/src/main/java/org/elasticsearch/common/network/NetworkDirectionUtils.java
+//   server/src/main/java/org/elasticsearch/common/network/CIDRUtils.java (isInRange)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
 // The community_id processor and Processors.communityId: the Community ID
 // flow hash (version 1) of a network flow's addresses, transport protocol
-// and ports (or ICMP type and code), seeded.
+// and ports (or ICMP type and code), seeded. The network_direction
+// processor: whether a flow is internal, inbound, outbound or external,
+// given the internal networks (CIDR ranges, addresses or named networks).
 //
 // JVM artifact: the thread-local MessageDigest is a reused SHA-1 instance;
 // the digest is computed afresh here.
@@ -17,7 +22,8 @@ use es_data::json::{JVal, Node as JNode};
 use es_index::errors::EsException;
 
 use crate::ingest::{configuration_exception, java_to_string, read_boolean, read_optional_string, ConfigMap};
-use crate::ingest_doc::{class_name, string_node, IngestDoc};
+use crate::ingest_doc::{class_name, compile_template, string_node, IngestDoc, MediaType, Template};
+use crate::ingest_parse::{read_optional_list, string_list};
 use crate::ingest_pipeline::Kind;
 
 fn illegal(msg: String) -> EsException {
@@ -403,12 +409,245 @@ impl CommunityIdProcessor {
     }
 }
 
+// ------------------------------------------------------------ network_direction
+
+/// The network_direction processor's internal networks: templates, or a
+/// field holding them
+#[derive(Debug)]
+enum InternalNetworks {
+    Templates(Vec<Template>),
+    Field(String),
+}
+
+#[derive(Debug)]
+pub(crate) struct NetworkDirectionProcessor {
+    source_ip: String,
+    destination_ip: String,
+    target_field: String,
+    internal_networks: InternalNetworks,
+    ignore_missing: bool,
+}
+
+/// NetworkDirectionProcessor.Factory.create
+pub(crate) fn create_network_direction(tag: Option<&str>, config: &mut ConfigMap) -> Result<Kind, EsException> {
+    const TYPE: &str = "network_direction";
+    let source_ip = read_optional_string(Some(TYPE), tag, config, "source_ip")?.unwrap_or_else(|| "source.ip".into());
+    let destination_ip = read_optional_string(Some(TYPE), tag, config, "destination_ip")?.unwrap_or_else(|| "destination.ip".into());
+    let target_field = read_optional_string(Some(TYPE), tag, config, "target_field")?.unwrap_or_else(|| "network.direction".into());
+    let ignore_missing = read_boolean(Some(TYPE), tag, config, "ignore_missing", true)?;
+    let networks = read_optional_list(TYPE, tag, config, "internal_networks")?;
+    let networks_field = read_optional_string(Some(TYPE), tag, config, "internal_networks_field")?;
+    let internal_networks = match (networks, networks_field) {
+        (None, None) => {
+            return Err(configuration_exception(Some(TYPE), tag, Some("internal_networks"), "or [internal_networks_field] must be specified"))
+        }
+        (Some(_), Some(_)) => {
+            return Err(configuration_exception(
+                Some(TYPE),
+                tag,
+                Some("internal_networks"),
+                "and [internal_networks_field] cannot both be used in the same processor",
+            ))
+        }
+        (Some(items), None) => InternalNetworks::Templates(
+            string_list("internal_networks", items)?
+                .iter()
+                .map(|n| compile_template(TYPE, tag, "internal_networks", n, MediaType::Json))
+                .collect::<Result<_, _>>()?,
+        ),
+        (None, Some(field)) => InternalNetworks::Field(field),
+    };
+    Ok(Kind::NetworkDirection(Box::new(NetworkDirectionProcessor { source_ip, destination_ip, target_field, internal_networks, ignore_missing })))
+}
+
+impl NetworkDirectionProcessor {
+    pub(crate) fn processor_type(&self) -> &'static str {
+        "network_direction"
+    }
+
+    pub(crate) fn execute(&self, doc: &mut IngestDoc) -> Result<(), EsException> {
+        match self.direction(doc)? {
+            Some(direction) => doc.set_field_value(&self.target_field, string_node(direction)),
+            None if self.ignore_missing => Ok(()),
+            None => Err(illegal("unable to calculate network direction from document".into())),
+        }
+    }
+
+    /// getDirection
+    fn direction(&self, doc: &IngestDoc) -> Result<Option<&'static str>, EsException> {
+        let networks: Vec<String> = match &self.internal_networks {
+            InternalNetworks::Field(field) => match doc.get_field_value(field, self.ignore_missing)? {
+                None | Some(JNode { val: JVal::Null, .. }) => return Ok(None),
+                // getFieldValue(field, ArrayList.class, ignoreMissing)
+                Some(JNode { val: JVal::Arr(items), .. }) => string_list(field, &items)?,
+                Some(other) => {
+                    return Err(illegal(format!(
+                        "field [{field}] of type [{}] cannot be cast to [java.util.ArrayList]",
+                        class_name(&other)
+                    )))
+                }
+            },
+            InternalNetworks::Templates(templates) => templates.iter().map(|t| doc.render(t)).collect::<Result<_, _>>()?,
+        };
+        let Some(source) = doc.get_field_string(&self.source_ip, self.ignore_missing)? else {
+            return Ok(None);
+        };
+        let Some(destination) = doc.get_field_string(&self.destination_ip, self.ignore_missing)? else {
+            return Ok(None);
+        };
+        let source_internal = is_internal(&networks, &source)?;
+        let destination_internal = is_internal(&networks, &destination)?;
+        Ok(Some(match (source_internal, destination_internal) {
+            (true, true) => "internal",
+            (true, false) => "outbound",
+            (false, true) => "inbound",
+            (false, false) => "external",
+        }))
+    }
+}
+
+/// InetAddresses.forString, its failure an IllegalArgumentException
+fn inet(ip: &str) -> Result<Addr, EsException> {
+    es_data::inet::for_string(ip).map_err(illegal)
+}
+
+/// NetworkDirectionUtils.isInternal: the address is read once per network
+/// (not at all when there is none)
+fn is_internal(networks: &[String], ip: &str) -> Result<bool, EsException> {
+    for network in networks {
+        if in_network(inet(ip)?, network)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// NetworkDirectionUtils.inNetwork
+fn in_network(address: Addr, network: &str) -> Result<bool, EsException> {
+    Ok(match network {
+        "loopback" => is_loopback(address),
+        "global_unicast" | "unicast" => is_unicast(address),
+        "link_local_unicast" => is_link_local(address),
+        "interface_local_multicast" => is_mc_node_local(address),
+        "link_local_multicast" => is_mc_link_local(address),
+        "multicast" => is_multicast(address),
+        "unspecified" => is_unspecified(address),
+        "private" => is_private(address)?,
+        "public" => !is_local_or_private(address)?,
+        _ => cidr_in_range(address, network)?,
+    })
+}
+
+// InetAddress's predicates (java.net.Inet4Address and Inet6Address as
+// documented: the IPv6 multicast scope is the low nibble of the second
+// byte)
+
+fn is_loopback(a: Addr) -> bool {
+    match a {
+        Addr::V4(b) => b[0] == 127,
+        Addr::V6(b) => b == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    }
+}
+
+fn is_link_local(a: Addr) -> bool {
+    match a {
+        Addr::V4(b) => b[0] == 169 && b[1] == 254,
+        Addr::V6(b) => b[0] == 0xfe && b[1] & 0xc0 == 0x80,
+    }
+}
+
+fn is_mc_node_local(a: Addr) -> bool {
+    match a {
+        Addr::V4(_) => false,
+        Addr::V6(b) => b[0] == 0xff && b[1] & 0x0f == 0x01,
+    }
+}
+
+fn is_mc_link_local(a: Addr) -> bool {
+    match a {
+        Addr::V4(b) => b[0] == 224 && b[1] == 0 && b[2] == 0,
+        Addr::V6(b) => b[0] == 0xff && b[1] & 0x0f == 0x02,
+    }
+}
+
+fn is_multicast(a: Addr) -> bool {
+    match a {
+        Addr::V4(b) => b[0] & 0xf0 == 0xe0,
+        Addr::V6(b) => b[0] == 0xff,
+    }
+}
+
+fn is_unspecified(a: Addr) -> bool {
+    match a {
+        Addr::V4(b) => b == [0; 4],
+        Addr::V6(b) => b == [0; 16],
+    }
+}
+
+fn is_broadcast(a: Addr) -> bool {
+    a == Addr::V4([0xff; 4])
+}
+
+fn is_unicast(a: Addr) -> bool {
+    !is_broadcast(a) && !is_unspecified(a) && !is_loopback(a) && !is_multicast(a) && !is_link_local(a)
+}
+
+fn is_private(a: Addr) -> Result<bool, EsException> {
+    for range in ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8"] {
+        if cidr_in_range(a, range)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_local_or_private(a: Addr) -> Result<bool, EsException> {
+    Ok(is_private(a)?
+        || is_loopback(a)
+        || is_unspecified(a)
+        || is_link_local(a)
+        || is_mc_link_local(a)
+        || is_mc_node_local(a)
+        || is_broadcast(a))
+}
+
+/// CIDRUtils.isInRange(addr, cidrAddress): within a CIDR range, or equal
+/// to an address; addresses of different lengths compare in their
+/// 16-byte form (as all do here, in the same order)
+fn cidr_in_range(a: Addr, cidr: &str) -> Result<bool, EsException> {
+    let (lower, upper) = if cidr.contains('/') {
+        es_data::inet::ip_range_from_cidr(cidr).map_err(|(kind, message)| EsException::java(kind, message))?
+    } else {
+        let exact = inet(cidr)?;
+        (exact, exact)
+    };
+    let addr = a.encode();
+    Ok(lower.encode() <= addr && addr <= upper.encode())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn n(v: i32) -> FlowValue {
         FlowValue::Number { int_value: v, text: v.to_string() }
+    }
+
+    #[test]
+    fn named_networks_and_ranges() {
+        let a = |s: &str| es_data::inet::for_string(s).unwrap();
+        assert!(in_network(a("10.1.2.3"), "private").unwrap());
+        assert!(!in_network(a("8.8.8.8"), "private").unwrap());
+        assert!(in_network(a("8.8.8.8"), "public").unwrap());
+        assert!(in_network(a("fd12::1"), "private").unwrap());
+        assert!(in_network(a("::1"), "loopback").unwrap());
+        assert!(in_network(a("ff02::1"), "link_local_multicast").unwrap());
+        assert!(in_network(a("ff01::1"), "interface_local_multicast").unwrap());
+        assert!(!in_network(a("255.255.255.255"), "unicast").unwrap());
+        assert!(in_network(a("192.168.1.7"), "192.168.1.0/24").unwrap());
+        assert!(in_network(a("::ffff:192.168.1.7"), "192.168.1.7").unwrap());
+        assert!(in_network(a("1.2.3.4"), "1.2.3.4/33").is_err());
+        assert_eq!(is_internal(&[], "not an ip"), Ok(false));
     }
 
     #[test]

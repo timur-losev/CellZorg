@@ -1213,7 +1213,7 @@ pub(crate) fn read_processor(processor_type: &str, value: &JNode) -> Result<Proc
 
 /// The processor types this node runs (the processor factories it has),
 /// sorted.
-pub(crate) const PROCESSOR_TYPES: [&str; 31] = [
+pub(crate) const PROCESSOR_TYPES: [&str; 34] = [
     "append",
     "bytes",
     "community_id",
@@ -1225,12 +1225,14 @@ pub(crate) const PROCESSOR_TYPES: [&str; 31] = [
     "dot_expander",
     "drop",
     "fail",
+    "fingerprint",
     "foreach",
     "gsub",
     "join",
     "json",
     "kv",
     "lowercase",
+    "network_direction",
     "pipeline",
     "recover_failure_document",
     "remove",
@@ -1245,6 +1247,7 @@ pub(crate) const PROCESSOR_TYPES: [&str; 31] = [
     "uppercase",
     "uri_parts",
     "urldecode",
+    "user_agent",
 ];
 
 fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Result<Processor, EsException> {
@@ -1300,6 +1303,9 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
         "community_id" => crate::ingest_network::create_community_id,
         "recover_failure_document" => crate::ingest_parse::create_recover_failure_document,
         "date_index_name" => crate::ingest_date::create_date_index_name,
+        "user_agent" => crate::ingest_user_agent::create_user_agent,
+        "fingerprint" => crate::ingest_fingerprint::create_fingerprint,
+        "network_direction" => crate::ingest_network::create_network_direction,
         _ if ES_PROCESSOR_TYPES.contains(&processor_type) => {
             return Err(EsException::not_supported(format!("ingest processors are not supported yet: [{processor_type}]")))
         }

@@ -115,5 +115,19 @@ Licensed under the Apache License, Version 2.0:
 https://www.apache.org/licenses/LICENSE-2.0
 Modifications copyright (C) 2020 Elasticsearch B.V.
 
+## ua-parser regular expressions (via Elasticsearch)
+
+`crates/es-rest/resources/user-agent/regexes.yml` and
+`crates/es-rest/resources/user-agent/device_type_regexes.yml` are copied
+unchanged from Elasticsearch's `modules/user-agent/src/main/resources/`
+(elastic/elasticsearch v9.6.0). They are the ua-parser project's
+(https://github.com/ua-parser/uap-core) user agent regular expressions and
+Elasticsearch's device type expressions, and their headers carry the Apache
+License, which they keep:
+
+Copyright 2009 Google Inc.
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
 (Planned, per FEATURE_MATRIX.yaml: notices for OpenSearch-derived crates will
 be added here when those ports begin — Apache-2.0, © OpenSearch Contributors.)

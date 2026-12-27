@@ -20,7 +20,7 @@ allow = [
 ]
 confidence-threshold = 0.9
 
-# libyaml-safer (yaml-rest-runner, test scope) names its license only as a
+# libyaml-safer (yaml-rest-runner; es-rest, for the user agent regex files) names its license only as a
 # file: LICENSE-MIT holds the MIT text.
 [[licenses.clarify]]
 crate = "libyaml-safer"
