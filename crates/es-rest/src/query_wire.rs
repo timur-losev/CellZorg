@@ -36,6 +36,9 @@
 //     enums' order), common/unit/DistanceUnit.java (the order),
 //     StreamOutput.writeGeoPoint, and libs/geo/src/main/java/org/elasticsearch/
 //     geometry/{Point,Rectangle,Circle}.java (the EMPTY constructors)
+//   index/query/MoreLikeThisQueryBuilder.java (fromXContent, the defaults of
+//     common/lucene/search/{XMoreLikeThis,MoreLikeThisQuery}.java, doWriteTo, the
+//     StreamInput constructor; its Items refused)
 //   index/query/{IntervalQueryBuilder,IntervalsSourceProvider}.java (fromXContent and
 //     each provider's PARSER, doWriteTo and writeTo, the StreamInput constructors,
 //     IntervalFilter, toXContent)
@@ -258,6 +261,183 @@ impl ScriptState {
         }
         Value::Object(o)
     }
+}
+
+/// MoreLikeThisQueryBuilder with like and unlike texts (its documents,
+/// Items, are refused)
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoreLikeThis {
+    pub fields: Option<Vec<String>>,
+    pub like_texts: Vec<String>,
+    pub unlike_texts: Vec<String>,
+    pub max_query_terms: i32,
+    pub min_term_freq: i32,
+    pub min_doc_freq: i32,
+    pub max_doc_freq: i32,
+    pub min_word_length: i32,
+    pub max_word_length: i32,
+    pub stop_words: Option<Vec<String>>,
+    pub analyzer: Option<String>,
+    pub minimum_should_match: String,
+    pub boost_terms: f32,
+    pub include: bool,
+    pub fail_on_unsupported_field: bool,
+}
+
+impl MoreLikeThis {
+    /// fromXContent: like and unlike a text or an array of texts (an
+    /// object is a document, refused here), the defaults of XMoreLikeThis
+    /// and MoreLikeThisQuery
+    fn from_json(o: &Map<String, Value>) -> Result<MoreLikeThis, Unsupported> {
+        let texts = |k: &str| -> Result<Vec<String>, Unsupported> {
+            let items: Vec<&Value> = match o.get(k) {
+                None => Vec::new(),
+                Some(Value::Array(a)) => a.iter().collect(),
+                Some(v) => vec![v],
+            };
+            items
+                .into_iter()
+                .map(|v| match v {
+                    // fetched by doToQuery as term vectors
+                    Value::Object(_) => Err(Unsupported("more_like_this (a like or unlike document)".into())),
+                    other => Ok(text(other)),
+                })
+                .collect()
+        };
+        let strings = |k: &str| o.get(k).and_then(Value::as_array).map(|a| a.iter().map(text).collect::<Vec<_>>());
+        let int = |k: &str, default: i32| o.get(k).map(int_value).unwrap_or(default);
+        Ok(MoreLikeThis {
+            fields: strings("fields"),
+            like_texts: texts("like")?,
+            unlike_texts: texts("unlike")?,
+            max_query_terms: int("max_query_terms", 25),
+            min_term_freq: int("min_term_freq", 2),
+            min_doc_freq: int("min_doc_freq", 5),
+            max_doc_freq: int("max_doc_freq", i32::MAX),
+            min_word_length: int("min_word_length", 0),
+            max_word_length: int("max_word_length", 0),
+            stop_words: strings("stop_words"),
+            analyzer: o.get("analyzer").map(text),
+            minimum_should_match: o.get("minimum_should_match").map(text).unwrap_or_else(|| "30%".into()),
+            boost_terms: o.get("boost_terms").map(float_value).unwrap_or(0.0),
+            include: o.get("include").is_some_and(bool_value),
+            fail_on_unsupported_field: o.get("fail_on_unsupported_field").is_none_or(bool_value),
+        })
+    }
+
+    /// doWriteTo (no documents: two empty collections)
+    fn write(&self, out: &mut StreamOut) {
+        write_optional_strings(out, self.fields.as_deref());
+        write_strings(out, &self.like_texts);
+        out.write_vint(0);
+        write_strings(out, &self.unlike_texts);
+        out.write_vint(0);
+        for v in [self.max_query_terms, self.min_term_freq, self.min_doc_freq, self.max_doc_freq, self.min_word_length, self.max_word_length] {
+            out.write_vint(v);
+        }
+        write_optional_strings(out, self.stop_words.as_deref());
+        out.write_optional_string(self.analyzer.as_deref());
+        out.write_string(&self.minimum_should_match);
+        out.write_generic(&Generic::Float(self.boost_terms));
+        out.write_bool(self.include);
+        out.write_bool(self.fail_on_unsupported_field);
+    }
+
+    fn read(input: &mut StreamIn) -> Result<MoreLikeThis, ReadError> {
+        let no_items = |input: &mut StreamIn| -> Result<(), ReadError> {
+            if input.read_vint()? != 0 {
+                return Err(ReadError::Unsupported("more_like_this (a like or unlike document)".into()));
+            }
+            Ok(())
+        };
+        let fields = read_optional_strings(input)?;
+        let like_texts = read_strings(input)?;
+        no_items(input)?;
+        let unlike_texts = read_strings(input)?;
+        no_items(input)?;
+        let mut ints = [0i32; 6];
+        for v in &mut ints {
+            *v = input.read_vint()?;
+        }
+        let stop_words = read_optional_strings(input)?;
+        let analyzer = input.read_optional_string()?;
+        let minimum_should_match = input.read_string()?;
+        let boost_terms = match input.read_generic()? {
+            Generic::Float(f) => f,
+            _ => return Err(ReadError::Unsupported("more_like_this (boost_terms)".into())),
+        };
+        Ok(MoreLikeThis {
+            fields,
+            like_texts,
+            unlike_texts,
+            max_query_terms: ints[0],
+            min_term_freq: ints[1],
+            min_doc_freq: ints[2],
+            max_doc_freq: ints[3],
+            min_word_length: ints[4],
+            max_word_length: ints[5],
+            stop_words,
+            analyzer,
+            minimum_should_match,
+            boost_terms,
+            include: input.read_bool()?,
+            fail_on_unsupported_field: input.read_bool()?,
+        })
+    }
+
+    fn to_json(&self, o: &mut Map<String, Value>) {
+        if let Some(f) = &self.fields {
+            o.insert("fields".into(), json!(f));
+        }
+        o.insert("like".into(), json!(self.like_texts));
+        if !self.unlike_texts.is_empty() {
+            o.insert("unlike".into(), json!(self.unlike_texts));
+        }
+        o.insert("max_query_terms".into(), json!(self.max_query_terms));
+        o.insert("min_term_freq".into(), json!(self.min_term_freq));
+        o.insert("min_doc_freq".into(), json!(self.min_doc_freq));
+        o.insert("max_doc_freq".into(), json!(self.max_doc_freq));
+        o.insert("min_word_length".into(), json!(self.min_word_length));
+        o.insert("max_word_length".into(), json!(self.max_word_length));
+        if let Some(sw) = &self.stop_words {
+            o.insert("stop_words".into(), json!(sw));
+        }
+        if let Some(a) = &self.analyzer {
+            o.insert("analyzer".into(), json!(a));
+        }
+        o.insert("minimum_should_match".into(), json!(self.minimum_should_match));
+        o.insert("boost_terms".into(), float_json(self.boost_terms));
+        o.insert("include".into(), json!(self.include));
+        o.insert("fail_on_unsupported_field".into(), json!(self.fail_on_unsupported_field));
+    }
+}
+
+/// writeStringArray
+fn write_strings(out: &mut StreamOut, v: &[String]) {
+    out.write_vint(v.len() as i32);
+    for s in v {
+        out.write_string(s);
+    }
+}
+
+/// writeOptionalStringArray
+fn write_optional_strings(out: &mut StreamOut, v: Option<&[String]>) {
+    match v {
+        Some(v) => {
+            out.write_bool(true);
+            write_strings(out, v);
+        }
+        None => out.write_bool(false),
+    }
+}
+
+fn read_strings(input: &mut StreamIn) -> Result<Vec<String>, StreamError> {
+    let n = input.read_vint()?;
+    (0..n).map(|_| input.read_string()).collect()
+}
+
+fn read_optional_strings(input: &mut StreamIn) -> Result<Option<Vec<String>>, StreamError> {
+    Ok(if input.read_bool()? { Some(read_strings(input)?) } else { None })
 }
 
 /// An IntervalsSourceProvider: match, any_of, all_of, prefix, wildcard,
@@ -1330,6 +1510,7 @@ pub enum Kind {
         field: String,
         rule: Box<IntervalsRule>,
     },
+    MoreLikeThis(Box<MoreLikeThis>),
     ParentId {
         child_type: String,
         id: String,
@@ -2077,6 +2258,10 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             top_boost_name(body, &mut b);
             Kind::Exists { field: obj.get("field").map(text).unwrap_or_default() }
         }
+        "more_like_this" => {
+            top_boost_name(body, &mut b);
+            Kind::MoreLikeThis(Box::new(MoreLikeThis::from_json(&obj)?))
+        }
         // IntervalQueryBuilder.fromXContent: the field, its object holding
         // the rule, _name and boost
         "intervals" => {
@@ -2513,6 +2698,7 @@ impl Builder {
             Kind::Range { .. } => "range",
             Kind::Exists { .. } => "exists",
             Kind::Intervals { .. } => "intervals",
+            Kind::MoreLikeThis(_) => "more_like_this",
             Kind::ParentId { .. } => "parent_id",
             Kind::BitmapTerms { .. } => "bitmap_terms",
             Kind::Prefix { .. } => "prefix",
@@ -2657,6 +2843,7 @@ impl Builder {
                 out.write_string(field);
                 rule.write_named(out);
             }
+            Kind::MoreLikeThis(m) => m.write(out),
             Kind::ParentId { child_type, id, ignore_unmapped } => {
                 out.write_string(child_type);
                 out.write_string(id);
@@ -3025,6 +3212,7 @@ impl Builder {
                 relation: input.read_optional_string()?,
             },
             "exists" => Kind::Exists { field: input.read_string()? },
+            "more_like_this" => Kind::MoreLikeThis(Box::new(MoreLikeThis::read(input)?)),
             "intervals" => Kind::Intervals { field: input.read_string()?, rule: Box::new(IntervalsRule::read_named(input)?) },
             "parent_id" => Kind::ParentId {
                 child_type: input.read_string()?,
@@ -3460,6 +3648,10 @@ impl Builder {
             }
             Kind::Exists { field } => {
                 o.insert("field".into(), json!(field));
+                self.boost_and_name(&mut o);
+            }
+            Kind::MoreLikeThis(m) => {
+                m.to_json(&mut o);
                 self.boost_and_name(&mut o);
             }
             Kind::Intervals { field, rule } => {
@@ -4180,6 +4372,22 @@ mod tests {
         round_trip(json!({"rank_feature": {"field": "rf", "sigmoid": {"pivot": 7, "exponent": 0.6}}}));
         round_trip(json!({"rank_feature": {"field": "rf", "linear": {}}}));
         round_trip(json!({"rank_feature": {"field": "rf", "saturation": {"pivot": 8}}}));
+    }
+
+    #[test]
+    fn more_like_this() {
+        // doWriteTo: no fields, one like text, no items, no unlike, the
+        // defaults, minimum_should_match, boost_terms as a generic float
+        let (_, bytes) = round_trip(json!({"more_like_this": {"like": "a b"}}));
+        let mut tail = b"\x00\x01\x03a b\x00\x00\x00\x19\x02\x05\xff\xff\xff\xff\x07\x00\x00\x00\x00\x0330%\x03".to_vec();
+        tail.extend_from_slice(&0f32.to_be_bytes());
+        tail.extend_from_slice(b"\x00\x01");
+        assert!(bytes.ends_with(&tail), "{bytes:?}");
+        round_trip(json!({"more_like_this": {"fields": ["t", "u"], "like": ["a", "b"], "unlike": "c", "max_query_terms": 3,
+            "min_term_freq": 1, "min_doc_freq": 0, "max_doc_freq": 9, "min_word_length": 2, "max_word_length": 8,
+            "stop_words": ["x"], "analyzer": "simple", "minimum_should_match": "1", "boost_terms": 1.5, "include": true,
+            "fail_on_unsupported_field": false, "boost": 2, "_name": "m"}}));
+        assert!(from_json(&json!({"more_like_this": {"like": [{"_id": "1"}]}})).is_err());
     }
 
     #[test]
