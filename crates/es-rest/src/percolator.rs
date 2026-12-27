@@ -105,7 +105,16 @@ impl es_data::document::PercolatorQueries for Queries {
             let e = EsException::not_supported(format!("a percolator query holding a [{}] query is not supported yet", u.0));
             (doc_error(&e), query.end_location())
         })?;
-        let builder = query_wire::rewrite(builder);
+        let rewritten = query_wire::rewrite(builder.clone());
+        // processQuery reads the rewritten builder's query (a clause
+        // rewritten to match_none empties its parent)
+        let lucene = if rewritten != builder {
+            crate::dsl::parse_query_named_wrapped(&rewritten.to_json(), &FieldTypes::Mapping(&map))
+                .map_err(|e| (doc_error(&crate::action::dsl_exception(e.without_to_query_wrapping())), query.end_location()))?
+        } else {
+            lucene
+        };
+        let builder = rewritten;
         // toQuery in the percolate context, which rewrites to named
         // queries: a span query's cast of a named span clause
         if builder.named_span_clause() {

@@ -22,6 +22,10 @@
 //     ScriptScoreFunctionBuilder,DecayFunctionBuilder,DecayFunctionParser}.java,
 //     common/lucene/search/function/{CombineFunction,FieldValueFactorFunction,
 //     FunctionScoreQuery}.java (the enums' order), search/MultiValueMode.java
+//   index/query/functionscore/ScriptScoreQueryBuilder.java,
+//   search/aggregations/bucket/sampler/random/RandomSamplingQueryBuilder.java
+//   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/RankFeatureQueryBuilder.java
+//     (PARSER, its ScoreFunctions' writeTo and readScoreFunction)
 //     (fromXContent, doWriteTo, the StreamInput constructors, doXContent, the
 //     context-free doRewrite)
 //   index/query/{Operator,ZeroTermsQueryOption}.java, common/unit/Fuzziness.java,
@@ -331,6 +335,15 @@ pub enum ScoreFn {
     ScriptScore(Box<ScriptState>),
     /// a decay function: its field and that field's object, copied as JSON
     Decay { name: String, field: String, bytes: Vec<u8>, multi_value_mode: i32 },
+}
+
+/// RankFeatureQueryBuilder.ScoreFunction
+#[derive(Debug, Clone, PartialEq)]
+pub enum RankFeatureFn {
+    Log { scaling_factor: f32 },
+    Saturation { pivot: Option<f32> },
+    Sigmoid { pivot: f32, exponent: f32 },
+    Linear,
 }
 
 const SCORE_MODES: [&str; 6] = ["first", "avg", "max", "sum", "min", "multiply"];
@@ -723,6 +736,20 @@ pub enum Kind {
     },
     Script(Box<ScriptState>),
     FunctionScore(Box<FunctionScoreState>),
+    ScriptScore {
+        query: Box<Builder>,
+        script: Box<ScriptState>,
+        min_score: Option<f32>,
+    },
+    RandomSampling {
+        probability: f64,
+        seed: i32,
+        hash: i32,
+    },
+    RankFeature {
+        field: String,
+        function: RankFeatureFn,
+    },
     TermsSet {
         field: String,
         values: Vec<Generic>,
@@ -960,6 +987,13 @@ fn float_value(v: &Value) -> f32 {
     match v {
         Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
         other => text(other).trim().parse::<f32>().unwrap_or(0.0),
+    }
+}
+
+fn double_value(v: &Value) -> f64 {
+    match v {
+        Value::Number(n) => n.as_f64().unwrap_or(0.0),
+        other => text(other).trim().parse::<f64>().unwrap_or(0.0),
     }
 }
 
@@ -1468,6 +1502,40 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             Kind::Script(Box::new(ScriptState::from_json(obj.get("script").unwrap_or(&Value::Null))))
         }
         "function_score" => Kind::FunctionScore(Box::new(FunctionScoreState::from_json(&obj, &mut b)?)),
+        "script_score" => {
+            top_boost_name(body, &mut b);
+            Kind::ScriptScore {
+                query: inner_builder(&obj, "query")?,
+                script: Box::new(ScriptState::from_json(obj.get("script").unwrap_or(&Value::Null))),
+                min_score: obj.get("min_score").map(float_value),
+            }
+        }
+        // RandomSamplingQueryBuilder.PARSER: no boost or name; the seed
+        // Randomness.get().nextInt() unless given
+        "random_sampling" => Kind::RandomSampling {
+            probability: obj.get("query").map(double_value).unwrap_or(0.0),
+            seed: obj.get("seed").map(int_value).unwrap_or_else(|| i32::from_le_bytes(es_index::uuids::random_bytes::<4>())),
+            hash: obj.get("hash").map(int_value).unwrap_or(0),
+        },
+        // RankFeatureQueryBuilder.PARSER: saturation without a pivot unless
+        // a function is given
+        "rank_feature" => {
+            top_boost_name(body, &mut b);
+            let f = |k: &str| obj.get(k).and_then(Value::as_object);
+            let function = if let Some(o) = f("log") {
+                RankFeatureFn::Log { scaling_factor: o.get("scaling_factor").map(float_value).unwrap_or(0.0) }
+            } else if let Some(o) = f("sigmoid") {
+                RankFeatureFn::Sigmoid {
+                    pivot: o.get("pivot").map(float_value).unwrap_or(0.0),
+                    exponent: o.get("exponent").map(float_value).unwrap_or(0.0),
+                }
+            } else if f("linear").is_some() {
+                RankFeatureFn::Linear
+            } else {
+                RankFeatureFn::Saturation { pivot: f("saturation").and_then(|o| o.get("pivot")).map(float_value) }
+            };
+            Kind::RankFeature { field: obj.get("field").map(text).unwrap_or_default(), function }
+        }
         // TermsSetQueryBuilder.fromXContent: the field's object
         "terms_set" => {
             let (field, value) = field_entry(body);
@@ -1720,6 +1788,9 @@ impl Builder {
             Kind::DisMax { .. } => "dis_max",
             Kind::Boosting { .. } => "boosting",
             Kind::FunctionScore(_) => "function_score",
+            Kind::ScriptScore { .. } => "script_score",
+            Kind::RandomSampling { .. } => "random_sampling",
+            Kind::RankFeature { .. } => "rank_feature",
             Kind::Script(_) => "script",
             Kind::TermsSet { .. } => "terms_set",
             Kind::DistanceFeature { .. } => "distance_feature",
@@ -1879,6 +1950,35 @@ impl Builder {
             }
             Kind::Script(script) => script.write(out),
             Kind::FunctionScore(fs) => fs.write(out),
+            Kind::ScriptScore { query, script, min_score } => {
+                query.write(out);
+                script.write(out);
+                out.write_optional_float(*min_score);
+            }
+            Kind::RandomSampling { probability, seed, hash } => {
+                out.write_double(*probability);
+                out.write_int(*seed);
+                out.write_int(*hash);
+            }
+            Kind::RankFeature { field, function } => {
+                out.write_string(field);
+                match function {
+                    RankFeatureFn::Log { scaling_factor } => {
+                        out.write_byte(0);
+                        out.write_float(*scaling_factor);
+                    }
+                    RankFeatureFn::Saturation { pivot } => {
+                        out.write_byte(1);
+                        out.write_optional_float(*pivot);
+                    }
+                    RankFeatureFn::Sigmoid { pivot, exponent } => {
+                        out.write_byte(2);
+                        out.write_float(*pivot);
+                        out.write_float(*exponent);
+                    }
+                    RankFeatureFn::Linear => out.write_byte(3),
+                }
+            }
             Kind::TermsSet { field, values, minimum_should_match_field, minimum_should_match_script, minimum_should_match } => {
                 out.write_string(field);
                 out.write_generic(&Generic::List(values.clone()));
@@ -2178,6 +2278,23 @@ impl Builder {
             },
             "script" => Kind::Script(Box::new(ScriptState::read(input)?)),
             "function_score" => Kind::FunctionScore(Box::new(FunctionScoreState::read(input)?)),
+            "script_score" => Kind::ScriptScore {
+                query: Box::new(Builder::read(input)?),
+                script: Box::new(ScriptState::read(input)?),
+                min_score: input.read_optional_float()?,
+            },
+            "random_sampling" => Kind::RandomSampling { probability: input.read_double()?, seed: input.read_int()?, hash: input.read_int()? },
+            "rank_feature" => {
+                let field = input.read_string()?;
+                let function = match input.read_byte()? {
+                    0 => RankFeatureFn::Log { scaling_factor: input.read_float()? },
+                    1 => RankFeatureFn::Saturation { pivot: input.read_optional_float()? },
+                    2 => RankFeatureFn::Sigmoid { pivot: input.read_float()?, exponent: input.read_float()? },
+                    3 => RankFeatureFn::Linear,
+                    b => return Err(ReadError::Unsupported(format!("rank_feature (score function id {b})"))),
+                };
+                Kind::RankFeature { field, function }
+            }
             "terms_set" => {
                 let field = input.read_string()?;
                 let values = match input.read_generic()? {
@@ -2359,6 +2476,7 @@ impl Builder {
             Kind::SpanFirst { inner, .. } | Kind::SpanMulti { inner } | Kind::FieldMaskingSpan { inner, .. } => vec![inner],
             // doToQuery: the functions' filters, then the query
             Kind::FunctionScore(fs) => fs.functions.iter().map(|f| &f.filter).chain(std::iter::once(&fs.query)).collect(),
+            Kind::ScriptScore { query, .. } => vec![query],
             _ => Vec::new(),
         }
     }
@@ -2576,6 +2694,31 @@ impl Builder {
             }
             Kind::FunctionScore(fs) => {
                 fs.to_json(&mut o);
+                self.boost_and_name(&mut o);
+            }
+            Kind::ScriptScore { query, script, min_score } => {
+                o.insert("query".into(), query.to_json());
+                o.insert("script".into(), script.to_json());
+                if let Some(m) = min_score {
+                    o.insert("min_score".into(), float_json(*m));
+                }
+                self.boost_and_name(&mut o);
+            }
+            Kind::RandomSampling { probability, seed, hash } => {
+                o.insert("query".into(), json!(probability));
+                o.insert("seed".into(), json!(seed));
+                o.insert("hash".into(), json!(hash));
+            }
+            Kind::RankFeature { field, function } => {
+                o.insert("field".into(), json!(field));
+                let (k, v) = match function {
+                    RankFeatureFn::Log { scaling_factor } => ("log", json!({"scaling_factor": float_json(*scaling_factor)})),
+                    RankFeatureFn::Saturation { pivot: Some(p) } => ("saturation", json!({"pivot": float_json(*p)})),
+                    RankFeatureFn::Saturation { pivot: None } => ("saturation", json!({})),
+                    RankFeatureFn::Sigmoid { pivot, exponent } => ("sigmoid", json!({"pivot": float_json(*pivot), "exponent": float_json(*exponent)})),
+                    RankFeatureFn::Linear => ("linear", json!({})),
+                };
+                o.insert(k.into(), v);
                 self.boost_and_name(&mut o);
             }
             Kind::TermsSet { field, values, minimum_should_match_field, minimum_should_match_script, minimum_should_match } => {
@@ -3036,6 +3179,20 @@ fn do_rewrite(b: &Builder) -> Option<Builder> {
                 kind: Kind::Boosting { positive: Box::new(p), negative: Box::new(n), negative_boost: *negative_boost },
             })
         }
+        // ScriptScoreQueryBuilder.doRewrite: a query rewritten to
+        // match_none returned, else the query rewritten (boost and name
+        // left to the builder's rewrite)
+        Kind::ScriptScore { query, script, min_score } => {
+            let (q, changed) = rewrite_clause(query);
+            if matches!(q.kind, Kind::MatchNone { .. }) {
+                return Some(q);
+            }
+            changed.then(|| Builder {
+                boost: 1.0,
+                name: None,
+                kind: Kind::ScriptScore { query: Box::new(q), script: script.clone(), min_score: *min_score },
+            })
+        }
         // FunctionScoreQueryBuilder.doRewrite: a query rewritten to
         // match_none returned, else the query and the filters rewritten
         Kind::FunctionScore(fs) => {
@@ -3129,6 +3286,23 @@ mod tests {
         let ScoreFn::Decay { bytes, multi_value_mode, .. } = &fs.functions[0].function else { panic!() };
         assert_eq!(bytes, br#"{"origin":[1,2],"scale":"1km"}"#);
         assert_eq!(*multi_value_mode, 3);
+    }
+
+    #[test]
+    fn score_builders() {
+        round_trip(json!({"script_score": {"query": {"term": {"f": "a"}}, "script": "1", "min_score": 0.5, "boost": 2, "_name": "s"}}));
+        let (b, bytes) = round_trip(json!({"random_sampling": {"query": 0.5, "seed": 42}}));
+        assert_eq!(b.boost, 1.0);
+        assert!(bytes.ends_with(b"\x3f\xe0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x2a\x00\x00\x00\x00"));
+        let (b, _) = round_trip(json!({"random_sampling": {"query": 0.5}}));
+        assert!(matches!(b.kind, Kind::RandomSampling { hash: 0, .. }));
+        let (b, bytes) = round_trip(json!({"rank_feature": {"field": "rf"}}));
+        assert_eq!(b.kind, Kind::RankFeature { field: "rf".into(), function: RankFeatureFn::Saturation { pivot: None } });
+        assert!(bytes.ends_with(b"\x02rf\x01\x00"));
+        round_trip(json!({"rank_feature": {"field": "rf", "log": {"scaling_factor": 4}, "_name": "n"}}));
+        round_trip(json!({"rank_feature": {"field": "rf", "sigmoid": {"pivot": 7, "exponent": 0.6}}}));
+        round_trip(json!({"rank_feature": {"field": "rf", "linear": {}}}));
+        round_trip(json!({"rank_feature": {"field": "rf", "saturation": {"pivot": 8}}}));
     }
 
     #[test]

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
 //   modules/lang-painless/src/main/java/org/elasticsearch/painless/action/PainlessExecuteAction.java
+//   modules/percolator/src/main/java/org/elasticsearch/percolator/PercolateQueryBuilder.java
+//   (createMultiDocumentSearcher, MemoryIndex.fromDocument), and
+//   apache/lucene 10.5.2 lucene/memory/src/java/org/apache/lucene/index/memory/MemoryIndex.java
+//   (a term's frequency: its tokens counted; Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -87,9 +91,12 @@ pub fn sample_index(mapping: &Arc<Mapping>, source: &[u8]) -> Result<SampleIndex
 /// PercolateQueryBuilder.doToQuery's index of the documents to percolate:
 /// each source parsed with the index's mapping under the id `_temp_id`
 /// (SearchExecutionContext.parseDocument), nested documents included, the
-/// blocks written in the order given (createMultiDocumentSearcher; one
+/// blocks written in the order given (createMultiDocumentSearcher). One
 /// root document without nested ones is MemoryIndex.fromDocument, whose
-/// reader answers the same). The first source that does not parse fails it.
+/// reader answers the same but for the term frequencies: MemoryIndex counts
+/// each token once and reads no TermFrequencyAttribute, so a feature
+/// (rank_feature, rank_features, sparse_vector) has the frequency 1. The
+/// first source that does not parse fails it.
 pub fn percolate_index(mapping: &Arc<Mapping>, sources: &[Vec<u8>]) -> Result<SampleIndex, SampleError> {
     let seq = SeqNos { version: 1, seq_no: UNASSIGNED_SEQ_NO, primary_term: 0 };
     let mut docs = Vec::new();
@@ -97,6 +104,13 @@ pub fn percolate_index(mapping: &Arc<Mapping>, sources: &[Vec<u8>]) -> Result<Sa
         let parsed = parse_routed_document(mapping, Some("_temp_id"), None, source, &seq).map_err(SampleError::Document)?;
         docs.extend(parsed.nested);
         docs.push(parsed.fields);
+    }
+    if let [doc] = docs.as_mut_slice() {
+        for f in doc.iter_mut() {
+            if let Some((_, _, core_codec_lucene::indexing_chain::InvertValue::Feature { freq, .. })) = f.invert.as_mut() {
+                *freq = 1;
+            }
+        }
     }
     write_index(mapping, "cz-percolate", &docs)
 }
