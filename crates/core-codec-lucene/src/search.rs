@@ -250,6 +250,35 @@ impl Similarity {
 
 // ---------------- queries ----------------
 
+/// What an automaton query prints as (Query.toString(field)), in one of
+/// the shapes AutomatonQuery's subclasses print in; the caller that built
+/// the query names its class and text
+#[derive(Clone, Debug, PartialEq)]
+pub enum AutomatonText {
+    /// The field and `:` unless it is the default field, then the text:
+    /// WildcardQuery (the pattern), PrefixQuery (the prefix and `*`),
+    /// RegexpQuery (`/regexp/`), TermRangeQuery (its bounds)
+    Plain(Arc<str>),
+    /// `Class{`, the field and `:` unless it is the default field, the
+    /// text, `}`
+    Wrapped { class: &'static str, text: Arc<str> },
+    /// `Class{`, the default field (whatever the query's own), `:`, the
+    /// text, `}`
+    DefaultField { class: &'static str, text: Arc<str> },
+}
+
+impl AutomatonText {
+    /// toString(default_field) of the query over `field`
+    pub fn render(&self, field: &str, default_field: &str) -> String {
+        let prefix = if field == default_field { String::new() } else { format!("{field}:") };
+        match self {
+            AutomatonText::Plain(t) => format!("{prefix}{t}"),
+            AutomatonText::Wrapped { class, text } => format!("{class}{{{prefix}{text}}}"),
+            AutomatonText::DefaultField { class, text } => format!("{class}{{{default_field}:{text}}}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Query {
     Term { field: String, term: Vec<u8> },
@@ -331,8 +360,9 @@ pub enum Query {
     /// AutomatonQuery (PrefixQuery, WildcardQuery, RegexpQuery, ...) under
     /// a constant-score rewrite: the docs of every term of the field the
     /// automaton accepts (a binary automaton reads the term's bytes, else
-    /// its code points); constant score 1.0
-    Automaton { field: String, automaton: Arc<Automaton>, binary: bool },
+    /// its code points); constant score 1.0. `text`: what the query
+    /// class prints (Query.toString), where the builder knows it
+    Automaton { field: String, automaton: Arc<Automaton>, binary: bool, text: Option<AutomatonText> },
     /// A query answered from the field's SORTED / SORTED_SET doc values:
     /// the docs holding a value the matcher accepts; constant score 1.0
     DocValues { field: String, matcher: DvMatcher },
@@ -1765,7 +1795,7 @@ pub(crate) fn eval_leaf(
             }
             Ok(out)
         }
-        Query::Automaton { field, automaton, binary } => {
+        Query::Automaton { field, automaton, binary, .. } => {
             let mut out = Matches::new();
             let states: Vec<_> = match seg.field_data(field)? {
                 Some(data) => data

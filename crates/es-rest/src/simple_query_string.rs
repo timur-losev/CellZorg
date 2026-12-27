@@ -552,7 +552,12 @@ fn wrap_with_boost(q: Query, boost: f32) -> Query {
 /// new PrefixQuery(new Term(field, prefix)): Lucene's own, under its
 /// default constant-score rewrite.
 fn lucene_prefix_query(field: &str, prefix: &str) -> Query {
-    Query::Automaton { field: field.to_string(), automaton: Arc::new(prefix_automaton(prefix.as_bytes())), binary: true }
+    Query::Automaton {
+        field: field.to_string(),
+        automaton: Arc::new(prefix_automaton(prefix.as_bytes())),
+        binary: true,
+        text: crate::multi_term::plain_text(format!("{prefix}*")),
+    }
 }
 
 impl SqsFactories<'_> {

@@ -4169,7 +4169,7 @@ mod tests {
         // TermBasedFieldType: the automaton reads the value's UTF-8, so it
         // accepts the term of a base64 id decoding to those bytes ("YWJj"
         // is "abc"), never the term of the id itself
-        let Query::Automaton { field, automaton, binary } =
+        let Query::Automaton { field, automaton, binary, .. } =
             parse(json!({"term": {"_id": {"value": "ABC", "case_insensitive": true}}})).unwrap()
         else {
             panic!("expected an automaton on _id")

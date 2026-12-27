@@ -271,7 +271,7 @@ impl MatchContext<'_> {
                 let label = format!("{q:?}").into_bytes();
                 Ok(self.terms_disjunction(field, sorted.into_iter(), &label).map(Some))
             }
-            Query::Automaton { field, automaton, binary } => {
+            Query::Automaton { field, automaton, binary, .. } => {
                 let label = format!("{q:?}").into_bytes();
                 let accepted: Vec<&Vec<u8>> =
                     self.memory.terms.keys().filter(|t| automaton.accepts_term(t, *binary)).collect();

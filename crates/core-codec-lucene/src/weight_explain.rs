@@ -16,6 +16,8 @@
 //   core/src/java/org/apache/lucene/document/SortedNumericDocValuesRangeQuery.java
 //     (toString)
 //   core/src/java/org/apache/lucene/index/Term.java (toString(BytesRef))
+//   core/src/java/org/apache/lucene/search/{WildcardQuery,PrefixQuery,
+//     RegexpQuery,TermRangeQuery,AutomatonQuery}.java (toString)
 //   core/src/java/org/apache/lucene/util/BytesRef.java (toString)
 //   join/src/java/org/apache/lucene/search/join/{ToParentBlockJoinQuery,
 //     ToChildBlockJoinQuery}.java (explain, toString)
@@ -810,7 +812,15 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
         Query::RangeField { field: f, range, relation } => {
             format!("{}<ranges:{} {}>", prefix(f, field), bytes_ref_string(range), relation.name())
         }
-        Query::Automaton { field: f, .. } => format!("{}AutomatonQuery", prefix(f, field)),
+        Query::Automaton { field: f, text: Some(t), .. } => t.render(f, field),
+        // AutomatonQuery.toString: the class, then Automaton.toString,
+        // Object's (the class and the identity hash, which no two JVMs
+        // share: the automaton's address here)
+        Query::Automaton { field: f, automaton, .. } => format!(
+            "{}AutomatonQuery {{\norg.apache.lucene.util.automaton.Automaton@{:x}}}",
+            prefix(f, field),
+            std::sync::Arc::as_ptr(automaton) as usize as u32
+        ),
         Query::DocValues { field: f, .. } | Query::BinaryDocValues { field: f, .. } => {
             format!("{}DocValuesQuery", prefix(f, field))
         }

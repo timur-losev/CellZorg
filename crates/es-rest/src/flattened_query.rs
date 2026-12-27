@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use core_codec_lucene::automaton::{self as ops, Automaton, DEFAULT_DETERMINIZE_WORK_LIMIT};
 use core_codec_lucene::reader::{BoxErr, SegmentHandle};
-use core_codec_lucene::search::{BinarySplit, DvMatcher, Query};
+use core_codec_lucene::search::{AutomatonText, BinarySplit, DvMatcher, Query};
 use es_data::mapping::FlattenedLayout;
 
 use crate::dsl::DslError;
@@ -152,12 +152,12 @@ fn keyed_value(key: &str, value: &str) -> String {
 
 /// An automaton over a term's code points: the term's terms' (a
 /// non-binary AutomatonQuery), or the doc values' (DOC_VALUES_REWRITE).
-fn automaton_query(field: String, automaton: Automaton, doc_values: bool, binary: bool) -> Query {
+fn automaton_query(field: String, automaton: Automaton, doc_values: bool, binary: bool, text: Option<AutomatonText>) -> Query {
     let automaton = Arc::new(automaton);
     if doc_values {
         Query::DocValues { field, matcher: DvMatcher::Automaton { automaton, binary } }
     } else {
-        Query::Automaton { field, automaton, binary }
+        Query::Automaton { field, automaton, binary, text }
     }
 }
 
@@ -226,7 +226,8 @@ impl KeyedField<'_> {
         if self.only_doc_values() {
             return self.doc_values_query(DvMatcher::Automaton { automaton: Arc::new(prefix), binary: true });
         }
-        automaton_query(self.name(), prefix, false, true)
+        // PrefixQuery of `key\0`
+        automaton_query(self.name(), prefix, false, true, crate::multi_term::plain_text(format!("{}*", keyed_value(self.key, ""))))
     }
 
     /// rangeQuery: both bounds open is refused (RangeQueryBuilder makes an
@@ -251,7 +252,8 @@ impl KeyedField<'_> {
             None => (format!("{}\u{1}", self.key).into_bytes(), false),
         };
         let automaton = ops::term_range_automaton(Some(&lower), Some(&upper), include_lower, include_upper);
-        Ok(automaton_query(self.name(), automaton, false, true))
+        let text = crate::multi_term::term_range_text(Some(&lower), Some(&upper), include_lower, include_upper);
+        Ok(automaton_query(self.name(), automaton, false, true, text))
     }
 
     /// prefixQuery: StringFieldType's PrefixQuery over the keyed value,
@@ -263,8 +265,9 @@ impl KeyedField<'_> {
         self.check_expensive(crate::dsl::expensive::prefix)?;
         if !case_insensitive && !self.only_doc_values() {
             self.fail_if_not_indexed()?;
-            let prefix = ops::prefix_automaton(&self.indexed_value_for_search(value));
-            return Ok(automaton_query(self.name(), prefix, false, true));
+            let keyed = self.indexed_value_for_search(value);
+            let text = crate::multi_term::plain_text(format!("{}*", String::from_utf8_lossy(&keyed)));
+            return Ok(automaton_query(self.name(), ops::prefix_automaton(&keyed), false, true, text));
         }
         if !self.indexed && !self.doc_values {
             return Err(failed(format!(
@@ -310,7 +313,7 @@ impl KeyedField<'_> {
         if self.only_doc_values() {
             return Ok(self.doc_values_query(DvMatcher::Automaton { automaton: Arc::new(automaton), binary: false }));
         }
-        Ok(automaton_query(self.name(), automaton, false, false))
+        Ok(automaton_query(self.name(), automaton, false, false, None))
     }
 }
 
@@ -332,9 +335,10 @@ pub(crate) fn root_range(
     if !indexed {
         return Err(failed(format!("Cannot search on field [{field}] since it is not indexed.")));
     }
-    let automaton =
-        ops::term_range_automaton(lower.map(str::as_bytes), upper.map(str::as_bytes), include_lower, include_upper);
-    Ok(automaton_query(field.to_string(), automaton, false, true))
+    let (lower, upper) = (lower.map(str::as_bytes), upper.map(str::as_bytes));
+    let automaton = ops::term_range_automaton(lower, upper, include_lower, include_upper);
+    let text = crate::multi_term::term_range_text(lower, upper, include_lower, include_upper);
+    Ok(automaton_query(field.to_string(), automaton, false, true, text))
 }
 
 #[cfg(test)]

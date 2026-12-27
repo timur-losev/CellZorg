@@ -166,7 +166,7 @@ impl<'a> Flattener<'a> {
                 )?;
                 self.flatten(&rewritten, boost, out)?;
             }
-            Query::Automaton { field, automaton, binary } => {
+            Query::Automaton { field, automaton, binary, .. } => {
                 let selector = TermSelector::Automaton { automaton: automaton.clone(), binary: *binary };
                 let rewritten = crate::multi_term::rewrite(
                     self.reader,

@@ -902,7 +902,8 @@ impl QsFactories<'_> {
             return Err(Thrown::Parse(classic::LEADING_PREFIX_WILDCARD.to_string()));
         }
         let term = a.normalize(term);
-        Ok(automaton_query(field, Lookup::Terms, ops::prefix_automaton(term.as_bytes()), true, self.rewrite))
+        let text = crate::multi_term::plain_text(format!("{term}*"));
+        Ok(automaton_query(field, Lookup::Terms, ops::prefix_automaton(term.as_bytes()), true, self.rewrite, text))
     }
 
     /// getWildcardQuerySingle
@@ -925,7 +926,8 @@ impl QsFactories<'_> {
                     let pattern = String::from_utf8_lossy(&bytes).into_owned();
                     let automaton =
                         ops::wildcard_automaton(&pattern, self.q.max_determinized_states).map_err(automaton_error)?;
-                    return Ok(automaton_query(field, Lookup::Terms, automaton, false, self.rewrite));
+                    let text = crate::multi_term::plain_text(pattern.clone());
+                    return Ok(automaton_query(field, Lookup::Terms, automaton, false, self.rewrite, text));
                 }
             }
             if !self.allow_leading_wildcard && (term.starts_with('*') || term.starts_with('?')) {
@@ -944,9 +946,12 @@ impl QsFactories<'_> {
         let r = match &self.force_analyzer {
             // QueryParserBase.getRegexpQuery under the forced analyzer:
             // Lucene's RegexpQuery (RegExp.ALL) of the normalized term
-            Some(force) => regexp::regexp_automaton(&force.normalize(term), regexp::ALL, 0, self.q.max_determinized_states)
-                .map_err(automaton_error)
-                .map(|a| automaton_query(field, Lookup::Terms, a, false, self.rewrite)),
+            Some(force) => {
+                let normalized = force.normalize(term);
+                regexp::regexp_automaton(&normalized, regexp::ALL, 0, self.q.max_determinized_states)
+                    .map_err(automaton_error)
+                    .map(|a| automaton_query(field, Lookup::Terms, a, false, self.rewrite, crate::multi_term::plain_text(format!("/{normalized}/"))))
+            }
             None => crate::multi_term::field_regexp_query(
                 field,
                 term,

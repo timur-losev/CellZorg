@@ -536,7 +536,7 @@ impl Analyzer<'_> {
             Query::Intervals { field, source } => self.visit_intervals(v, field, source)?,
             // AutomatonQuery.visit (CompiledAutomaton.visit) and
             // FuzzyQuery.visit
-            Query::Automaton { field, automaton, binary } => {
+            Query::Automaton { field, automaton, binary, .. } => {
                 let selector = core_codec_lucene::multi_term::TermSelector::Automaton { automaton: automaton.clone(), binary: *binary };
                 self.visit_multi_term(v, field, &selector)?;
             }

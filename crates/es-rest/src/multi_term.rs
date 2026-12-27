@@ -15,7 +15,7 @@
 //     (MatchOnlyTextFieldType.termQuery; a path from the repository root)
 //   index/mapper/ConstantFieldType.java (prefixQuery, wildcardQuery, termQueryCaseInsensitive)
 //   common/lucene/search/{AutomatonQueries,CaseInsensitivePrefixQuery,CaseInsensitiveWildcardQuery,
-//     CaseInsensitiveTermQuery}.java
+//     CaseInsensitiveTermQuery,SharedAutomatonQuery}.java (and the queries' toString)
 //   index/mapper/{StringFieldType,TermBasedFieldType,KeywordFieldMapper,TextFieldMapper,
 //     MappedFieldType,IdFieldMapper}.java (the query factories of the field types)
 //   search/runtime/{StringScriptFieldTermQuery,StringScriptFieldPrefixQuery,
@@ -50,7 +50,7 @@ use std::sync::Arc;
 
 use core_codec_lucene::automaton::{self as ops, Automaton, AutomatonError, DEFAULT_DETERMINIZE_WORK_LIMIT};
 use core_codec_lucene::regexp;
-use core_codec_lucene::search::{BinarySplit, DvMatcher, Query, RewriteMethod, TermSelector};
+use core_codec_lucene::search::{AutomatonText, BinarySplit, DvMatcher, Query, RewriteMethod, TermSelector};
 use serde_json::Value;
 
 use crate::dsl::{boost_value, check_boost, err, name_text, unsupported, value_to_string, DslError, FieldKind, FieldTypes};
@@ -459,7 +459,8 @@ pub(crate) fn field_prefix_query_with(field: &str, value: &str, method: RewriteM
     check_string_query(field, types, is_flattened, crate::dsl::expensive::prefix)?;
     let lookup = multi_term_lookup(MultiTerm::Prefix, field, types)?;
     let value = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
-    from_values(field, types, automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method))
+    let text = plain_text(format!("{value}*"));
+    from_values(field, types, automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method, text))
 }
 
 /// The prefix queries a prefix sub-field answers: a search_as_you_type
@@ -535,7 +536,7 @@ fn prefix_field_query(
     let mut parts = vec![head];
     parts.extend((length..min_chars).map(|_| ops::make_any_char()));
     let automaton = ops::concatenate(&parts.iter().collect::<Vec<_>>()).map_err(automaton_error)?;
-    let any = automaton_query(prefix_field, Lookup::Terms, automaton, false, method);
+    let any = automaton_query(prefix_field, Lookup::Terms, automaton, false, method, None);
     let parent_term = Query::Term { field: parent.to_string(), term: value.as_bytes().to_vec() };
     Ok(Query::Bool { must: vec![], should: vec![any, parent_term], must_not: vec![], filter: vec![], minimum_should_match: 0 })
 }
@@ -566,7 +567,8 @@ pub(crate) fn normalized_wildcard_query(field: &str, value: &str, method: Rewrit
         None => value.to_string(),
     };
     let automaton = ops::wildcard_automaton(&pattern, DEFAULT_DETERMINIZE_WORK_LIMIT).map_err(automaton_error)?;
-    from_values(field, types, automaton_query(field, lookup, automaton, false, method))
+    let text = plain_text(pattern.clone());
+    from_values(field, types, automaton_query(field, lookup, automaton, false, method, text))
 }
 
 /// MappedFieldType.regexpQuery(value, syntaxFlags, 0, maxDeterminizedStates,
@@ -588,7 +590,8 @@ pub(crate) fn field_regexp_query(
     let lookup = multi_term_lookup(MultiTerm::Regexp, field, types)?;
     let pattern = crate::dsl::indexed_value_for_search(field, value.to_string(), types);
     let automaton = regexp::regexp_automaton(&pattern, syntax_flags, 0, max_determinized_states).map_err(automaton_error)?;
-    from_values(field, types, automaton_query(field, lookup, automaton, false, method))
+    let text = plain_text(format!("/{pattern}/"));
+    from_values(field, types, automaton_query(field, lookup, automaton, false, method, text))
 }
 
 /// StringFieldType.rangeQuery (KeywordFieldType's over doc values when
@@ -637,18 +640,53 @@ pub(crate) fn term_range_query(
     include_upper: bool,
 ) -> Query {
     let automaton = ops::term_range_automaton(lower, upper, include_lower, include_upper);
-    automaton_query(field, lookup, automaton, true, RewriteMethod::ConstantScoreBlended)
+    let text = term_range_text(lower, upper, include_lower, include_upper);
+    automaton_query(field, lookup, automaton, true, RewriteMethod::ConstantScoreBlended, text)
 }
 
 /// The automaton query over the field's terms, rewritten by its method,
 /// or over its doc values (where the method is read and not used).
-pub(crate) fn automaton_query(field: &str, lookup: Lookup, automaton: Automaton, binary: bool, method: RewriteMethod) -> Query {
+pub(crate) fn automaton_query(
+    field: &str,
+    lookup: Lookup,
+    automaton: Automaton,
+    binary: bool,
+    method: RewriteMethod,
+    text: Option<AutomatonText>,
+) -> Query {
     let automaton = Arc::new(automaton);
     match lookup {
-        Lookup::Terms if is_constant_score(method) => Query::Automaton { field: field.into(), automaton, binary },
+        Lookup::Terms if is_constant_score(method) => Query::Automaton { field: field.into(), automaton, binary, text },
         Lookup::Terms => Query::MultiTerm { field: field.into(), terms: TermSelector::Automaton { automaton, binary }, method },
         Lookup::DocValues(split) => doc_values_query(field, DvMatcher::Automaton { automaton, binary }, split),
     }
+}
+
+/// WildcardQuery, PrefixQuery (the prefix and `*`), RegexpQuery (`/regexp/`)
+/// and TermRangeQuery print their term's text, the field first unless it
+/// is the default one (SharedAutomatonQuery.fieldPrefixed alike)
+pub(crate) fn plain_text(text: impl Into<String>) -> Option<AutomatonText> {
+    Some(AutomatonText::Plain(text.into().into()))
+}
+
+/// TermRangeQuery.toString's bounds: `*` for an open one, `\*` for the
+/// bound `*`, brackets by inclusion
+pub(crate) fn term_range_text(lower: Option<&[u8]>, upper: Option<&[u8]>, include_lower: bool, include_upper: bool) -> Option<AutomatonText> {
+    let bound = |b: Option<&[u8]>| match b {
+        None => "*".to_string(),
+        Some(b) => match std::str::from_utf8(b) {
+            Ok("*") => "\\*".to_string(),
+            Ok(s) => s.to_string(),
+            Err(_) => core_codec_lucene::weight_explain::bytes_ref_string(b),
+        },
+    };
+    plain_text(format!(
+        "{}{} TO {}{}",
+        if include_lower { '[' } else { '{' },
+        bound(lower),
+        bound(upper),
+        if include_upper { ']' } else { '}' }
+    ))
 }
 
 /// The index.max_regex_length check of prefix and regexp queries (the
@@ -710,10 +748,14 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             let value = crate::dsl::indexed_value_for_search(field, p.value.clone(), types);
             let q = match (lookup, p.case_insensitive) {
                 // PrefixQuery: a binary automaton of the prefix's bytes
-                (_, false) => automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method),
+                (_, false) => {
+                    let text = plain_text(format!("{value}*"));
+                    automaton_query(field, lookup, ops::prefix_automaton(value.as_bytes()), true, method, text)
+                }
                 // CaseInsensitivePrefixQuery over the terms
                 (Lookup::Terms, true) => {
-                    automaton_query(field, lookup, case_insensitive_prefix(&value).map_err(automaton_error)?, false, method)
+                    let text = Some(AutomatonText::DefaultField { class: "CaseInsensitivePrefixQuery", text: value.as_str().into() });
+                    automaton_query(field, lookup, case_insensitive_prefix(&value).map_err(automaton_error)?, false, method, text)
                 }
                 // StringScriptFieldPrefixQuery over the doc values
                 (Lookup::DocValues(split), true) => doc_values_query(field, DvMatcher::StartsWithIgnoreCase(value), split),
@@ -741,7 +783,12 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
                 ops::wildcard_automaton(&pattern, DEFAULT_DETERMINIZE_WORK_LIMIT)
             };
             let automaton = automaton.map_err(automaton_error)?;
-            from_values(field, types, automaton_query(field, lookup, automaton, false, method))
+            let text = if p.case_insensitive {
+                Some(AutomatonText::DefaultField { class: "CaseInsensitiveWildcardQuery", text: pattern.as_str().into() })
+            } else {
+                plain_text(pattern.clone())
+            };
+            from_values(field, types, automaton_query(field, lookup, automaton, false, method, text))
         }
         MultiTerm::Regexp => {
             check_length(p.kind, &p.value, types)?;
@@ -760,7 +807,7 @@ pub(crate) fn to_query(p: &Parsed, types: &FieldTypes) -> Result<Query, DslError
             Ok(match lookup {
                 // an AutomatonQuery over a field with no terms
                 None => Query::MatchNone,
-                Some(lookup) => from_values(field, types, automaton_query(field, lookup, automaton, false, method))?,
+                Some(lookup) => from_values(field, types, automaton_query(field, lookup, automaton, false, method, plain_text(format!("/{pattern}/"))))?,
             })
         }
     }
@@ -996,7 +1043,12 @@ pub(crate) fn term_query_case_insensitive(field: &str, value: &Value, types: &Fi
 /// CaseInsensitiveTermQuery: Automata.makeCaseInsensitiveString of the term.
 fn case_insensitive_term(field: &str, text: &str) -> Query {
     let code_points: Vec<i32> = text.chars().map(|c| c as i32).collect();
-    Query::Automaton { field: field.into(), automaton: Arc::new(ops::make_case_insensitive_string(&code_points)), binary: false }
+    Query::Automaton {
+        field: field.into(),
+        automaton: Arc::new(ops::make_case_insensitive_string(&code_points)),
+        binary: false,
+        text: Some(AutomatonText::Wrapped { class: "CaseInsensitiveTermQuery", text: text.into() }),
+    }
 }
 
 #[cfg(test)]

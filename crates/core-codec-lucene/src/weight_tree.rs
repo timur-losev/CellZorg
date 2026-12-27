@@ -198,7 +198,7 @@ impl Weighted {
 pub fn leaf_rewrite(seg: &mut SegmentHandle, q: &Query) -> Result<Option<Query>, BoxErr> {
     let (field, accept): (&str, Box<dyn Fn(&[u8]) -> bool + '_>) = match q {
         Query::TermSet { field, terms } => (field, Box::new(move |t: &[u8]| terms.iter().any(|x| x == t))),
-        Query::Automaton { field, automaton, binary } => {
+        Query::Automaton { field, automaton, binary, .. } => {
             (field, Box::new(move |t: &[u8]| automaton.accepts_term(t, *binary)))
         }
         _ => return Ok(None),

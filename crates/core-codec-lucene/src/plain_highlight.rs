@@ -292,7 +292,7 @@ impl Extractor<'_> {
                 let rewritten = scoring_boolean(field, sorted.into_iter().cloned().collect())?;
                 self.extract(&rewritten, boost, terms)?;
             }
-            Query::Automaton { field, automaton, binary } => {
+            Query::Automaton { field, automaton, binary, .. } => {
                 if !self.field_matches(field) {
                     return Ok(());
                 }
@@ -820,7 +820,7 @@ mod tests {
     #[test]
     fn prefix_expands_to_the_texts_terms() {
         let auto = crate::automaton::prefix_automaton(b"fo");
-        let q = Query::Automaton { field: "f".into(), automaton: std::sync::Arc::new(auto), binary: true };
+        let q = Query::Automaton { field: "f".into(), automaton: std::sync::Arc::new(auto), binary: true, text: None };
         let got = run(&q, "a fox and a fog", Fragmenter::Null, 1);
         assert_eq!(got, vec![("a <em>fox</em> and a <em>fog</em>".to_string(), 2.0)]);
     }

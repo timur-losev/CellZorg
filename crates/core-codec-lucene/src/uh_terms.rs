@@ -349,7 +349,7 @@ impl Walker<'_> {
             }
             // ToChildBlockJoinQuery: Query.visit's default, a leaf
             Query::DocScores(_) | Query::Predicate(_) | Query::ToChildBlockJoin { .. } => v.visit_leaf(LeafKind::Other),
-            Query::Automaton { field, automaton, binary } => visit_compiled(v, &label_of(q), field, automaton, *binary),
+            Query::Automaton { field, automaton, binary, .. } => visit_compiled(v, &label_of(q), field, automaton, *binary),
             Query::MultiTerm { field, terms, .. } => {
                 if v.accept_field(field) {
                     visit_selector(v, &label_of(q), field, terms);
@@ -1086,7 +1086,7 @@ mod tests {
     #[test]
     fn multi_term_queries_highlight_under_their_label() {
         let a = crate::automaton::prefix_automaton(b"qu");
-        let q = Query::Automaton { field: "f".into(), automaton: Arc::new(a), binary: true };
+        let q = Query::Automaton { field: "f".into(), automaton: Arc::new(a), binary: true, text: None };
         let got = run(&q, "quick and quiet");
         assert_eq!(got.iter().map(|g| (g.0, g.1)).collect::<Vec<_>>(), vec![(0, 5), (10, 15)]);
         assert!(got.iter().all(|g| g.2 == got[0].2 && g.2 != "quick"));

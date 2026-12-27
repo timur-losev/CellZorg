@@ -932,7 +932,7 @@ fn span_multi(m: &Multi, types: &FieldTypes) -> Result<SpanQuery, DslError> {
             match q {
                 Query::MatchNone => Ok(no_match("MatchNoDocsQuery")),
                 // an AutomatonQuery whose method is constant-score
-                Query::Automaton { field: f, automaton, binary } if f == field => {
+                Query::Automaton { field: f, automaton, binary, .. } if f == field => {
                     Ok(max_clause(TermSelector::Automaton { automaton, binary }))
                 }
                 Query::MultiTerm { field: f, terms, method } if f == field => Ok(match top_terms_size(method) {

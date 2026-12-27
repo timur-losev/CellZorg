@@ -1119,6 +1119,7 @@ mod tests {
             field: "f".into(),
             automaton: std::sync::Arc::new(core_codec_lucene::automaton::prefix_automaton(term.as_bytes())),
             binary: true,
+            text: None,
         }
     }
 

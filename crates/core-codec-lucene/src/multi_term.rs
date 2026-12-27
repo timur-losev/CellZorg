@@ -330,11 +330,11 @@ impl TermsEnumSpec {
     /// The constant-score rewrites: the docs of the terms the enum returns.
     fn constant_score_query(self, field: &str) -> Query {
         match self {
-            TermsEnumSpec::Automaton { automaton, binary } => Query::Automaton { field: field.to_string(), automaton, binary },
+            TermsEnumSpec::Automaton { automaton, binary } => Query::Automaton { field: field.to_string(), automaton, binary, text: None },
             TermsEnumSpec::Single(term) => Query::TermSet { field: field.to_string(), terms: vec![term] },
             TermsEnumSpec::Fuzzy(fuzzy) => {
                 let automaton = Arc::new(fuzzy.automaton().clone());
-                Query::Automaton { field: field.to_string(), automaton, binary: false }
+                Query::Automaton { field: field.to_string(), automaton, binary: false, text: None }
             }
         }
     }
