@@ -27,6 +27,7 @@ pub mod field_numbers;
 pub mod for_util;
 pub mod fst;
 pub mod geo_encoding;
+pub mod global_ordinals_join;
 pub mod half_float;
 pub mod impacts;
 pub mod index_sort;

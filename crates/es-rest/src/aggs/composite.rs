@@ -499,6 +499,7 @@ pub(super) fn check_parent(ancestors: &[&AggKind]) -> Result<(), DslError> {
         AggKind::GeoDistance(_) => "GeoDistanceRangeAggregatorFactory",
         AggKind::IpPrefix(_) => "IpPrefixAggregatorFactory",
         AggKind::ReverseNested(_) => "ReverseNestedAggregatorFactory",
+        AggKind::Join(j) => j.factory_class(),
         AggKind::Sampler(_) => "SamplerAggregatorFactory",
         AggKind::Diversified(_) => "DiversifiedAggregatorFactory",
         AggKind::SignificantTerms(_) => "SignificantTermsAggregatorFactory",

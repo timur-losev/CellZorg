@@ -72,6 +72,7 @@ pub(crate) mod script_term_stats;
 pub(crate) mod script_vectors;
 pub(crate) mod distance_feature;
 pub(crate) mod rank_feature_query;
+pub(crate) mod join_query;
 pub(crate) mod geo_query;
 mod geo_shape_query;
 pub(crate) mod simple_query_string;

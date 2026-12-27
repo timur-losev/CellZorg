@@ -221,7 +221,7 @@ pub(super) fn check_buckets(a: &AutoDateHistogramSpec) -> Result<(), DslError> {
 /// aggregations theirs times their bucket count, the others MANY.
 pub(super) fn from_single(ancestors: &[&AggKind]) -> bool {
     ancestors.iter().all(|k| match k {
-        AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) | AggKind::Nested(_) | AggKind::ReverseNested(_) => true,
+        AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) | AggKind::Nested(_) | AggKind::ReverseNested(_) | AggKind::Join(_) => true,
         AggKind::Filters(f) => f.filters.len() + usize::from(f.other.is_some()) == 1,
         AggKind::Range(r) => r.ranges.len() == 1,
         AggKind::IpRange(r) => r.ranges.len() == 1,

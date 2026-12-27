@@ -616,6 +616,7 @@ fn cardinality(kind: &AggKind) -> Cardinality {
         | AggKind::Missing(_)
         | AggKind::Nested(_)
         | AggKind::ReverseNested(_)
+        | AggKind::Join(_)
         | AggKind::Sampler(_)
         | AggKind::Diversified(_)
         | AggKind::RandomSampler(_) => Cardinality::One,
@@ -669,6 +670,7 @@ fn builder_class(kind: &AggKind) -> &'static str {
         AggKind::IpPrefix(_) => "org.elasticsearch.search.aggregations.bucket.prefix.IpPrefixAggregationBuilder",
         AggKind::Nested(_) => "org.elasticsearch.search.aggregations.bucket.nested.NestedAggregationBuilder",
         AggKind::ReverseNested(_) => "org.elasticsearch.search.aggregations.bucket.nested.ReverseNestedAggregationBuilder",
+        AggKind::Join(j) => j.builder_class(),
         AggKind::Sampler(_) => "org.elasticsearch.search.aggregations.bucket.sampler.SamplerAggregationBuilder",
         AggKind::Diversified(_) => "org.elasticsearch.search.aggregations.bucket.sampler.DiversifiedAggregationBuilder",
         AggKind::SignificantTerms(_) => "org.elasticsearch.search.aggregations.bucket.terms.SignificantTermsAggregationBuilder",

@@ -89,7 +89,7 @@ const SORT_PATH: &str = "Buckets can only be sorted on a sub-aggregator path tha
 fn single_bucket(kind: &AggKind, r: &Resolved) -> bool {
     match kind {
         AggKind::Filter(_) | AggKind::Global | AggKind::Missing(_) => true,
-        AggKind::Nested(_) | AggKind::ReverseNested(_) => !r.queries.is_empty(),
+        AggKind::Nested(_) | AggKind::ReverseNested(_) | AggKind::Join(_) => !r.queries.is_empty(),
         _ => false,
     }
 }

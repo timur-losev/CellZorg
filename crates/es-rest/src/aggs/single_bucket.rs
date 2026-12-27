@@ -379,13 +379,16 @@ fn single_class(kind: &AggKind) -> (&'static str, &'static str) {
         AggKind::Global => ("InternalGlobal", GLOBAL),
         AggKind::Nested(_) => ("InternalNested", super::nested::NESTED),
         AggKind::ReverseNested(_) => ("InternalReverseNested", super::nested::REVERSE_NESTED),
+        AggKind::Join(j) => j.internal_class(),
         AggKind::Sampler(_) => ("InternalSampler", super::sampler::SAMPLER),
         _ => ("InternalMissing", MISSING),
     }
 }
 
 /// InternalSingleBucketAggregation's reduce: the doc counts summed, the
-/// sub-aggregations reduced
+/// sub-aggregations reduced through an AggregatorsReducer (its HashMap's
+/// order, even for one shard's result, which mustReduceOnSingleInternalAgg
+/// reduces too)
 pub(super) fn reduce_single(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
     let (mut count, mut lists) = (0, Vec::with_capacity(aggs.len()));
     for agg in aggs {
@@ -394,7 +397,7 @@ pub(super) fn reduce_single(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<Reduce
         lists.push(aggs.as_slice());
     }
     let (class, ty) = single_class(&spec.kind);
-    let aggs = reduce_aggs(&spec.subs, &lists)?;
+    let aggs = super::reduce_aggs_hashed(&spec.subs, &lists)?;
     // InternalFilter.finalizeSampling
     let doc_count = super::random_sampler::up(count);
     Ok(Reduced { name: spec.name.clone(), ty, meta: None, body: Body::Single(Single { class, head: String::new(), doc_count, aggs }) })

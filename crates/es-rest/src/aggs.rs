@@ -107,6 +107,7 @@ mod include_exclude;
 mod missing;
 pub(crate) mod moving_fn;
 mod nested;
+mod join;
 mod order;
 mod percentiles;
 mod ip_prefix;
@@ -202,6 +203,8 @@ pub enum AggKind {
     Nested(String),
     /// reverse_nested (aggs/nested.rs): its path, None for the root
     ReverseNested(Option<String>),
+    /// children and parent (aggs/join.rs): the type
+    Join(Box<join::JoinAggSpec>),
     /// sampler (aggs/sampler.rs): its shard size
     Sampler(i32),
     /// diversified_sampler (aggs/sampler.rs)
@@ -607,6 +610,7 @@ impl AggKind {
             AggKind::Missing(_) => single_bucket::MISSING,
             AggKind::Nested(_) => nested::NESTED,
             AggKind::ReverseNested(_) => nested::REVERSE_NESTED,
+            AggKind::Join(j) => j.type_name(),
             AggKind::Sampler(_) => sampler::SAMPLER,
             AggKind::Diversified(_) => sampler::DIVERSIFIED,
             AggKind::SignificantTerms(_) => significant::NAME,
@@ -643,6 +647,7 @@ impl AggKind {
                 | AggKind::IpPrefix(_)
                 | AggKind::Nested(_)
                 | AggKind::ReverseNested(_)
+                | AggKind::Join(_)
                 | AggKind::Sampler(_)
                 | AggKind::Diversified(_)
                 | AggKind::SignificantTerms(_)
@@ -884,6 +889,7 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
         single_bucket::MISSING => return single_bucket::parse_missing(name, b),
         nested::NESTED => return nested::parse_nested(name, b),
         nested::REVERSE_NESTED => return nested::parse_reverse_nested(name, b),
+        join::CHILDREN | join::PARENT => return join::parse(name, ty, b),
         sampler::SAMPLER => return sampler::parse_sampler(name, b),
         sampler::DIVERSIFIED => return sampler::parse_diversified(name, b),
         significant::NAME => return significant::parse(name, b),
@@ -1681,6 +1687,7 @@ fn resolve_all<'a>(
                 AggKind::Global => vec![queries.global.clone()],
                 AggKind::Nested(path) => nested::nested_queries(path, ancestors, types),
                 AggKind::ReverseNested(path) => nested::reverse_nested_queries(&spec.name, path.as_deref(), ancestors, types)?,
+                AggKind::Join(j) => join::queries(j, types),
                 // its background filter is no bucket's query (below)
                 AggKind::SignificantTerms(_) | AggKind::SignificantText(_) => Vec::new(),
                 AggKind::RandomSampler(rs) if rs.probability < 1.0 => queries.main.clone().into_iter().collect(),
@@ -1699,6 +1706,7 @@ fn resolve_all<'a>(
                     AggKind::Global
                         | AggKind::Nested(_)
                         | AggKind::ReverseNested(_)
+                        | AggKind::Join(_)
                         | AggKind::Sampler(_)
                         | AggKind::RandomSampler(_)
                         | AggKind::TopHits(_)
@@ -2753,6 +2761,7 @@ fn collect_level(
             AggKind::Missing(m) => single_bucket::collect_missing(reader, matching, spec, m.as_deref(), r, types)?,
             AggKind::Nested(_) => nested::collect_nested(reader, matching, spec, r, types)?,
             AggKind::ReverseNested(_) => nested::collect_reverse_nested(reader, matching, spec, r, types)?,
+            AggKind::Join(j) => join::collect(reader, matching, spec, j, r, types)?,
             AggKind::Sampler(size) => sampler::collect_sampler(reader, matching, spec, *size, r, types)?,
             AggKind::Diversified(d) => sampler::collect_diversified(reader, matching, spec, d, r, types)?,
             AggKind::SignificantTerms(s) => significant::collect(reader, matching, spec, s, r, types)?,
@@ -3532,6 +3541,7 @@ fn reduce_aggs_by(specs: &[AggSpec], lists: &[&[ShardAgg]], order: &[usize], has
             | AggKind::Missing(_)
             | AggKind::Nested(_)
             | AggKind::ReverseNested(_)
+            | AggKind::Join(_)
             | AggKind::Sampler(_) => {
                 single_bucket::reduce_single(spec, &aggs)?
             }
@@ -3858,6 +3868,7 @@ fn metric_type(kind: &AggKind) -> &'static str {
         | AggKind::IpPrefix(_)
         | AggKind::Nested(_)
         | AggKind::ReverseNested(_)
+        | AggKind::Join(_)
         | AggKind::Sampler(_)
         | AggKind::Diversified(_)
         | AggKind::SignificantTerms(_)
@@ -4106,6 +4117,7 @@ fn reduce_metric(kind: &AggKind, aggs: &[&ShardAgg]) -> Result<(String, Prop), D
         | AggKind::IpPrefix(_)
         | AggKind::Nested(_)
         | AggKind::ReverseNested(_)
+        | AggKind::Join(_)
         | AggKind::Sampler(_)
         | AggKind::Diversified(_)
         | AggKind::SignificantTerms(_)

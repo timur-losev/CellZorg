@@ -419,6 +419,8 @@ impl PartialEq for SyntheticLoader {
 pub struct FieldMap {
     fields: std::collections::BTreeMap<String, MappedField>,
     pub nested: std::collections::BTreeMap<String, NestedInfo>,
+    /// the index's join field and its relations (Joiner.getJoiner)
+    pub(crate) join: Option<crate::join_query::JoinInfo>,
     pub limits: QueryLimits,
     /// a time_series index: only its mappings hold the _tsid and
     /// _ts_routing_hash field types (IndexMode.TIME_SERIES)
@@ -1548,10 +1550,19 @@ fn flatten_props(prefix: &str, props: &serde_json::Map<String, Value>, analysis:
                 }
                 // ParentJoinFieldMapper's parent id fields, `<join>#<parent>`
                 if ty == es_data::mapping::join::JOIN {
-                    for parent in def.get("relations").and_then(Value::as_object).into_iter().flat_map(|r| r.keys()) {
+                    let mut relations = Vec::new();
+                    for (parent, children) in def.get("relations").and_then(Value::as_object).into_iter().flatten() {
                         let id_field = es_data::mapping::join::parent_id_field(&path, parent);
                         out.insert(id_field, field(es_data::mapping::join::PARENT, &Value::Object(Default::default())));
+                        // the rendered relations: one child as a string,
+                        // several as an array in their HashSet's order
+                        let children = match children {
+                            Value::Array(items) => items.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                            other => other.as_str().map(str::to_string).into_iter().collect(),
+                        };
+                        relations.push((parent.clone(), children));
                     }
+                    out.join = Some(crate::join_query::JoinInfo { field: path.clone(), relations });
                 }
                 out.insert(path.clone(), f);
             }
@@ -2790,6 +2801,9 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
             named(cx, "bool", name, Query::boosted(q, boost))
         }
         "nested" => parse_nested(body, types, cx),
+        "parent_id" => crate::join_query::parse_parent_id(body, types, cx),
+        "has_child" => crate::join_query::parse_has_child(body, types, cx),
+        "has_parent" => crate::join_query::parse_has_parent(body, types, cx),
         "prefix" | "wildcard" | "regexp" => {
             use crate::multi_term::MultiTerm;
             let kind = match name.as_str() {

@@ -39,7 +39,7 @@ use serde_json::{Map, Value};
 use super::histogram::{setter_failure, string_value};
 use super::reduced::{Body, Reduced, Single};
 use super::{
-    collect_level, int_value, internal, leaf_ordinals, nanos_to_millis, reduce_aggs, x_content_int, AggKind, AggSpec, IntFailure,
+    collect_level, int_value, internal, leaf_ordinals, nanos_to_millis, x_content_int, AggKind, AggSpec, IntFailure,
     Resolved, ShardAgg, Source,
 };
 use crate::dsl::{DslError, FieldTypes};
@@ -605,7 +605,8 @@ pub(super) fn reduce_diversified(spec: &AggSpec, aggs: &[&ShardAgg]) -> Result<R
         count += doc_count;
         lists.push(aggs.as_slice());
     }
-    let aggs = reduce_aggs(&spec.subs, &lists)?;
+    // InternalSingleBucketAggregation's reducer: an AggregatorsReducer
+    let aggs = super::reduce_aggs_hashed(&spec.subs, &lists)?;
     Ok(Reduced {
         name: spec.name.clone(),
         ty: SAMPLER,

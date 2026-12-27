@@ -112,6 +112,7 @@ fn supports_sampling(kind: &AggKind) -> bool {
             | AggKind::Missing(_)
             | AggKind::Nested(_)
             | AggKind::ReverseNested(_)
+            | AggKind::Join(_)
             | AggKind::Sampler(_)
             | AggKind::Diversified(_)
             | AggKind::IpPrefix(_)
