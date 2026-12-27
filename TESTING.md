@@ -479,6 +479,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | the word delimiter, CJK bigram, common grams, flatten graph, min hash and dictionary decompounder filters, the cjk analyzer, stemmer_override and keyword_repeat (27c757c) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 120/131 (+9) |
 | 2026-12-27 | the multiplexer filter, on a port of Lucene's ConditionalTokenFilter (ca5f30f) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 121/131 (+1) |
 | 2026-12-27 | the condition and predicate_token_filter filters, on a painless analysis script context (a7a35ff) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 125/131 (+4) |
+| 2026-12-27 | the delimited_payload filter, with payloads in the postings and term vectors (3d8a143) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 126/131 (+1) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
