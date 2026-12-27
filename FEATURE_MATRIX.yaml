@@ -210,6 +210,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
+    notes: "Slice 1 (2026-12-27, es-rest ingest_otel.rs): the normalize_for_stream processor. A document that is not OpenTelemetry-shaped (isOTelDocument) has a JSON object message parsed (merged into the root when it has an @timestamp, else kept under body.structured), the values of the OpenTelemetry top-level keys moved to the attributes, span.id, message, log.level and trace.id renamed to span_id, body.text, severity_text and trace_id (classic or flexible access pattern), every other top-level key flattened (Maps.flatten, lists kept) under attributes, and the resource attributes of EcsOTelResourceAttributes.LATEST moved under resource.attributes; the maps it builds iterate in HashMap order. Nodes info lists the ingest-otel, rank-eval and runtime-fields-common modules. Module YAML suite: 13 of 13."
   - name: modules-ip-location
     es_path: modules/ip-location
     files: 100

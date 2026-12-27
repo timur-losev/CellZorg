@@ -111,6 +111,8 @@ pub(crate) enum Kind {
     NetworkDirection(Box<crate::ingest_network::NetworkDirectionProcessor>),
     /// GrokProcessor
     Grok(Box<crate::grok::GrokProcessor>),
+    /// NormalizeForStreamProcessor (ingest-otel)
+    NormalizeForStream(Box<crate::ingest_otel::NormalizeForStreamProcessor>),
 }
 
 impl Processor {
@@ -140,6 +142,7 @@ impl Processor {
             Kind::Fingerprint(p) => p.processor_type(),
             Kind::NetworkDirection(p) => p.processor_type(),
             Kind::Grok(p) => p.processor_type(),
+            Kind::NormalizeForStream(p) => p.processor_type(),
         }
     }
 }
@@ -420,6 +423,7 @@ pub(crate) fn execute_leaf(processor: &Processor, doc: &mut IngestDoc) -> Result
         Kind::Fingerprint(p) => p.execute(doc).map(|()| true),
         Kind::NetworkDirection(p) => p.execute(doc).map(|()| true),
         Kind::Grok(p) => p.execute(doc).map(|()| true),
+        Kind::NormalizeForStream(p) => p.execute(doc).map(|()| true),
         Kind::OnFailure(_) | Kind::Pipeline(..) | Kind::ForEach(_) => unreachable!("a leaf processor"),
     }
 }
@@ -442,7 +446,8 @@ fn execute_processor(processor: &Processor, doc: &mut IngestDoc, pipeline: Optio
         | Kind::UserAgent(_)
         | Kind::Fingerprint(_)
         | Kind::NetworkDirection(_)
-        | Kind::Grok(_) => {
+        | Kind::Grok(_)
+        | Kind::NormalizeForStream(_) => {
             execute_leaf(processor, doc)
         }
         Kind::OnFailure(inner) => execute_compound(inner, doc, pipeline, cx),

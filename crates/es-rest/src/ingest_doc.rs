@@ -386,6 +386,17 @@ impl IngestDoc {
         }
     }
 
+    /// The source map itself (IngestDocument.getSource), to change.
+    pub(crate) fn source_map_mut(&mut self) -> &mut Vec<(String, JNode)> {
+        if !matches!(self.source.val, JVal::Obj(_)) {
+            self.source.val = JVal::Obj(Vec::new());
+        }
+        match &mut self.source.val {
+            JVal::Obj(fields) => fields,
+            _ => unreachable!("a map"),
+        }
+    }
+
     pub(crate) fn source_get(&self, key: &str) -> Option<&JNode> {
         self.source_fields().iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
@@ -433,7 +444,7 @@ impl IngestDoc {
     }
 
     /// getCurrentAccessPatternSafe() == FLEXIBLE
-    fn flexible(&self) -> bool {
+    pub(crate) fn flexible(&self) -> bool {
         self.access_patterns.last().copied().unwrap_or(false)
     }
 

@@ -104,6 +104,7 @@ pub(crate) mod ingest_mutate;
 pub(crate) mod ingest_date;
 pub(crate) mod ingest_fingerprint;
 pub(crate) mod ingest_network;
+pub(crate) mod ingest_otel;
 pub(crate) mod ingest_user_agent;
 pub(crate) mod ingest_parse;
 pub(crate) mod ingest_pipeline;

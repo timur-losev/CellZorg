@@ -1228,7 +1228,7 @@ pub(crate) fn read_processor(processor_type: &str, value: &JNode) -> Result<Proc
 
 /// The processor types this node runs (the processor factories it has),
 /// sorted.
-pub(crate) const PROCESSOR_TYPES: [&str; 36] = [
+pub(crate) const PROCESSOR_TYPES: [&str; 37] = [
     "append",
     "bytes",
     "community_id",
@@ -1250,6 +1250,7 @@ pub(crate) const PROCESSOR_TYPES: [&str; 36] = [
     "kv",
     "lowercase",
     "network_direction",
+    "normalize_for_stream",
     "pipeline",
     "recover_failure_document",
     "remove",
@@ -1325,6 +1326,7 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
         "fingerprint" => crate::ingest_fingerprint::create_fingerprint,
         "network_direction" => crate::ingest_network::create_network_direction,
         "grok" => crate::grok::create_grok,
+        "normalize_for_stream" => crate::ingest_otel::create_normalize_for_stream,
         _ if ES_PROCESSOR_TYPES.contains(&processor_type) => {
             return Err(EsException::not_supported(format!("ingest processors are not supported yet: [{processor_type}]")))
         }

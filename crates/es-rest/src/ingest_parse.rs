@@ -500,7 +500,7 @@ fn strip_locations(n: JNode) -> JNode {
 }
 
 /// JsonProcessor.recursiveMerge over a map's entries.
-fn recursive_merge(target: &mut Vec<(String, JNode)>, from: Vec<(String, JNode)>) {
+pub(crate) fn recursive_merge(target: &mut Vec<(String, JNode)>, from: Vec<(String, JNode)>) {
     for (key, from_value) in from {
         match target.iter_mut().find(|(k, _)| *k == key) {
             Some((_, target_value)) => match (&mut target_value.val, from_value.val) {

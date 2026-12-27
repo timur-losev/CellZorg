@@ -16,8 +16,8 @@
 //   plugins/PluginDescriptor.java (toXContent),
 //   action/admin/cluster/node/info/PluginsAndModules.java (getModuleInfos)
 // and modules/{aggregations,analysis-common,data-streams,dot-prefix-validation,
-//   ingest-common,lang-mustache,lang-painless,mapper-extras,reindex,
-//   rest-root}/build.gradle (the esplugin descriptions and classnames)
+//   ingest-common,ingest-otel,lang-mustache,lang-painless,mapper-extras,
+//   rank-eval,reindex,rest-root,runtime-fields-common}/build.gradle (the esplugin descriptions and classnames)
 //
 // `GET /_nodes[/{node_id}][/{metric}]`: the one node of this cluster.
 // The sections describe this node, not a JVM's:
@@ -59,7 +59,7 @@ const MODULE_JAVA_VERSION: &str = "21";
 
 /// The modules of the default distribution whose features this node
 /// serves, in part (FEATURE_MATRIX), by name.
-const MODULES: [Module; 10] = [
+const MODULES: [Module; 13] = [
     Module {
         name: "aggregations",
         description: "Adds \"built in\" aggregations to Elasticsearch.",
@@ -91,6 +91,12 @@ const MODULES: [Module; 10] = [
         extended_plugins: &["lang-painless"],
     },
     Module {
+        name: "ingest-otel",
+        description: "Ingest processor that normalizes ECS documents to OpenTelemetry-compatible namespaces",
+        classname: "org.elasticsearch.ingest.otel.NormalizeForStreamPlugin",
+        extended_plugins: &["ingest-common"],
+    },
+    Module {
         name: "lang-mustache",
         description: "Mustache scripting integration for Elasticsearch",
         classname: "org.elasticsearch.script.mustache.MustachePlugin",
@@ -109,6 +115,12 @@ const MODULES: [Module; 10] = [
         extended_plugins: &[],
     },
     Module {
+        name: "rank-eval",
+        description: "The Rank Eval module adds APIs to evaluate ranking quality.",
+        classname: "org.elasticsearch.index.rankeval.RankEvalPlugin",
+        extended_plugins: &[],
+    },
+    Module {
         name: "reindex",
         description: "The Reindex module adds APIs to reindex from one index to another or update documents in place.",
         classname: "org.elasticsearch.reindex.ReindexPlugin",
@@ -119,6 +131,12 @@ const MODULES: [Module; 10] = [
         description: "Adds HEAD and GET / endpoint to Elasticsearch",
         classname: "org.elasticsearch.rest.root.MainRestPlugin",
         extended_plugins: &[],
+    },
+    Module {
+        name: "runtime-fields-common",
+        description: "Module for runtime fields features and extensions that have large dependencies",
+        classname: "org.elasticsearch.runtimefields.RuntimeFieldsCommonPlugin",
+        extended_plugins: &["lang-painless"],
     },
 ];
 
