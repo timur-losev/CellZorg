@@ -481,6 +481,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | the condition and predicate_token_filter filters, on a painless analysis script context (a7a35ff) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 125/131 (+4) |
 | 2026-12-27 | the delimited_payload filter, with payloads in the postings and term vectors (3d8a143) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 126/131 (+1) |
 | 2026-12-27 | the nodes info API lists the modules whose features the node serves (e49b073) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 127/131 (+1) |
+| 2026-12-27 | grok and dissect in runtime field scripts (e6856d8) | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 114/248 (+26 from 88, first measured) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
