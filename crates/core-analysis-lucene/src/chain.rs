@@ -23,6 +23,8 @@ use std::sync::Arc;
 
 use crate::ascii_folding_table::FOLDING;
 use crate::char_filter::{CharFilter, Filtered};
+use crate::filters::{self, JavaPattern};
+use crate::normalizers;
 use crate::core::{char_tokenize, java_is_letter, java_is_whitespace, keyword_analyze};
 use crate::ngram::{ngram_tokenize, CharClass};
 use crate::standard::{java_to_lower, java_to_upper, Analyzed, StandardTokenizer};
@@ -192,14 +194,93 @@ pub enum TokenFilter {
     Shingle(Arc<crate::shingle::ShingleConfig>),
     /// FixedShingleFilter(input, shingleSize, tokenSeparator, fillerToken)
     FixedShingle { shingle_size: usize, separator: String, filler: String },
+    /// ApostropheFilter
+    Apostrophe,
+    /// ElisionFilter(input, articles)
+    Elision { articles: Arc<CharArraySet> },
+    /// LengthFilter(input, min, max), its bounds checked
+    Length { min: i32, max: i32 },
+    /// TruncateTokenFilter(input, nChars)
+    Truncate { length: usize },
+    /// LimitTokenCountFilter(input, maxTokenCount, consumeAllTokens)
+    Limit { max_token_count: usize, consume_all: bool },
+    /// KeepWordFilter(input, words)
+    KeepWords { words: Arc<CharArraySet> },
+    /// TypeTokenFilter(input, types, useWhiteList)
+    KeepTypes { types: Arc<Vec<String>>, use_white_list: bool },
+    /// DecimalDigitFilter
+    DecimalDigit,
+    /// FingerprintFilter(input, maxOutputTokenSize, separator)
+    Fingerprint { max_output_size: i32, separator: u16 },
+    /// RemoveDuplicatesTokenFilter
+    RemoveDuplicates,
+    /// CJKWidthFilter
+    CjkWidth,
+    /// ScandinavianFoldingFilter
+    ScandinavianFolding,
+    /// ScandinavianNormalizationFilter
+    ScandinavianNormalization,
+    /// GermanNormalizationFilter
+    GermanNormalization,
+    /// PatternReplaceFilter(input, pattern, replacement, all)
+    PatternReplace { pattern: JavaPattern, replacement: String, all: bool },
+    /// PatternCaptureGroupTokenFilter(input, preserveOriginal, patterns)
+    PatternCapture { patterns: Arc<Vec<JavaPattern>>, preserve_original: bool },
+    /// ArabicNormalizationFilter
+    ArabicNormalization,
+    /// PersianNormalizationFilter
+    PersianNormalization,
+    /// SoraniNormalizationFilter
+    SoraniNormalization,
+    /// HindiNormalizationFilter
+    HindiNormalization,
+    /// BengaliNormalizationFilter
+    BengaliNormalization,
+    /// IndicNormalizationFilter
+    IndicNormalization,
+    /// SerbianNormalizationFilter
+    SerbianNormalization,
+    /// A filter defined outside Lucene (an Elasticsearch one)
+    Extension(Extension),
 }
+
+/// A token filter defined outside this crate: Elasticsearch's own filters
+/// (unique, and the ones over other filters) plug in here.
+pub trait StreamFilter: Send + Sync + std::fmt::Debug {
+    /// The filter over the stream of the stage before it.
+    fn apply(&self, input: Analyzed) -> Analyzed;
+
+    /// The filter's configuration: two filters of equal keys are the same
+    /// (a factory's sharingKey).
+    fn sharing_key(&self) -> String;
+}
+
+/// A StreamFilter in a chain.
+#[derive(Clone, Debug)]
+pub struct Extension(pub Arc<dyn StreamFilter>);
+
+impl PartialEq for Extension {
+    fn eq(&self, other: &Extension) -> bool {
+        self.0.sharing_key() == other.0.sharing_key()
+    }
+}
+
+impl Eq for Extension {}
 
 impl TokenFilter {
     /// The filter adds a KeywordAttribute to the stream
-    /// (SetKeywordMarkerFilter and PorterStemFilter do), which the
-    /// stream's attributes then report.
+    /// (SetKeywordMarkerFilter, PorterStemFilter, TruncateTokenFilter and
+    /// the Hindi and Bengali normalization filters do), which the stream's
+    /// attributes then report.
     pub fn adds_keyword_attribute(&self) -> bool {
-        matches!(self, TokenFilter::KeywordMarker { .. } | TokenFilter::PorterStem)
+        matches!(
+            self,
+            TokenFilter::KeywordMarker { .. }
+                | TokenFilter::PorterStem
+                | TokenFilter::Truncate { .. }
+                | TokenFilter::HindiNormalization
+                | TokenFilter::BengaliNormalization
+        )
     }
 
     /// The filter over the stream of the stage before it.
@@ -209,7 +290,7 @@ impl TokenFilter {
             TokenFilter::UpperCase => map_terms(input, |t| t.chars().map(java_to_upper).collect()),
             TokenFilter::Trim => map_terms(input, trim),
             TokenFilter::AsciiFolding { preserve_original } => ascii_folding(input, *preserve_original),
-            TokenFilter::Stop { stop_words } => filtering(input, |t| !stop_words.contains(&t.term)),
+            TokenFilter::Stop { stop_words } => filters::filtering(input, |t| !stop_words.contains(&t.term)),
             TokenFilter::Synonym { map } => synonym_filter(input, map),
             TokenFilter::SynonymGraph { map } => synonym_graph_filter(input, map),
             TokenFilter::EdgeNGram { min_gram, max_gram, preserve_original } => {
@@ -225,6 +306,34 @@ impl TokenFilter {
             TokenFilter::FixedShingle { shingle_size, separator, filler } => {
                 crate::fixed_shingle::fixed_shingle_filter(&input, *shingle_size, separator, filler)
             }
+            TokenFilter::Apostrophe => filters::apostrophe(input),
+            TokenFilter::Elision { articles } => filters::elision(input, articles),
+            TokenFilter::Length { min, max } => filters::length(input, *min, *max),
+            TokenFilter::Truncate { length } => filters::truncate(input, *length),
+            TokenFilter::Limit { max_token_count, consume_all } => filters::limit(input, *max_token_count, *consume_all),
+            TokenFilter::KeepWords { words } => filters::keep_words(input, words),
+            TokenFilter::KeepTypes { types, use_white_list } => filters::keep_types(input, types, *use_white_list),
+            TokenFilter::DecimalDigit => filters::decimal_digit(input),
+            TokenFilter::Fingerprint { max_output_size, separator } => filters::fingerprint(input, *max_output_size, *separator),
+            TokenFilter::RemoveDuplicates => filters::remove_duplicates(input),
+            TokenFilter::CjkWidth => filters::cjk_width(input),
+            TokenFilter::ScandinavianFolding => filters::scandinavian_folding(input),
+            TokenFilter::ScandinavianNormalization => filters::scandinavian_normalization(input),
+            TokenFilter::GermanNormalization => filters::german_normalization(input),
+            TokenFilter::PatternReplace { pattern, replacement, all } => {
+                filters::pattern_replace(input, &pattern.0, replacement, *all)
+            }
+            TokenFilter::PatternCapture { patterns, preserve_original } => {
+                filters::pattern_capture(input, patterns, *preserve_original)
+            }
+            TokenFilter::ArabicNormalization => normalizers::arabic_normalization(input),
+            TokenFilter::PersianNormalization => normalizers::persian_normalization(input),
+            TokenFilter::SoraniNormalization => normalizers::sorani_normalization(input),
+            TokenFilter::HindiNormalization => normalizers::hindi_normalization(input),
+            TokenFilter::BengaliNormalization => normalizers::bengali_normalization(input),
+            TokenFilter::IndicNormalization => normalizers::indic_normalization(input),
+            TokenFilter::SerbianNormalization => normalizers::serbian_normalization(input),
+            TokenFilter::Extension(Extension(filter)) => filter.apply(input),
             TokenFilter::KeywordMarker { keywords } => {
                 let mut input = input;
                 for t in &mut input.tokens {
@@ -243,23 +352,6 @@ fn map_terms(mut input: Analyzed, f: impl Fn(&str) -> String) -> Analyzed {
         t.term = f(&t.term);
     }
     input
-}
-
-/// FilteringTokenFilter: a token the filter drops gives its position
-/// increment to the next token it keeps, or to end()'s.
-fn filtering(input: Analyzed, accept: impl Fn(&crate::standard::Token) -> bool) -> Analyzed {
-    let mut tokens = Vec::with_capacity(input.tokens.len());
-    let mut skipped = 0u32;
-    for mut t in input.tokens {
-        if accept(&t) {
-            t.position_increment += skipped;
-            skipped = 0;
-            tokens.push(t);
-        } else {
-            skipped += t.position_increment;
-        }
-    }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment + skipped }
 }
 
 /// TrimFilter: Character.isWhitespace chars (UTF-16 units: a surrogate is

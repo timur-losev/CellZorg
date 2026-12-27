@@ -19,7 +19,15 @@
 //     StopAnalyzerProvider,SimpleAnalyzerProvider,WhitespaceAnalyzerProvider,KeywordAnalyzerProvider,
 //     SynonymTokenFilterFactory,SynonymGraphTokenFilterFactory,ESSynonymMapBuilder,ESSolrSynonymParser,
 //     ESWordnetSynonymParser,MappingCharFilterFactory,PatternReplaceCharFilterFactory,
-//     HtmlStripCharFilterFactory}.java
+//     HtmlStripCharFilterFactory,ApostropheFilterFactory,ElisionTokenFilterFactory,
+//     LengthTokenFilterFactory,LimitTokenCountFilterFactory,TruncateTokenFilterFactory,KeepWordFilterFactory,
+//     KeepTypesFilterFactory,DecimalDigitFilterFactory,FingerprintTokenFilterFactory,
+//     FingerprintAnalyzerProvider,RemoveDuplicatesTokenFilterFactory,CJKWidthFilterFactory,
+//     ScandinavianFoldingFilterFactory,ScandinavianNormalizationFilterFactory,
+//     GermanNormalizationFilterFactory,PatternReplaceTokenFilterFactory,
+//     PatternCaptureGroupTokenFilterFactory,UniqueTokenFilterFactory,ArabicNormalizationFilterFactory,
+//     PersianNormalizationFilterFactory,SoraniNormalizationFilterFactory,HindiNormalizationFilterFactory,
+//     BengaliNormalizationFilterFactory,IndicNormalizationFilterFactory,SerbianNormalizationFilterFactory}.java
 //   server/src/main/java/org/elasticsearch/index/analysis/PreConfiguredCharFilter.java
 //   server/src/main/java/org/elasticsearch/index/analysis/NormalizingCharFilterFactory.java
 //   server/src/main/java/org/elasticsearch/common/regex/Regex.java (compile, flagsFromString)
@@ -65,6 +73,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use core_analysis_lucene::chain::{CharArraySet, Chain, TokenFilter, Tokenizer};
 use core_analysis_lucene::char_filter::{CharFilter, NormalizeCharMapBuilder};
 use core_analysis_lucene::html_strip::EscapedTags;
+use core_analysis_lucene::filters::{self, JavaPattern};
+use core_analysis_lucene::chain::Extension;
+
+use crate::analysis_filters::UniqueTokenFilter;
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
@@ -248,7 +260,11 @@ const PRE_BUILT_ANALYZERS: &[&str] = &["standard", "default", "keyword", "stop",
 
 const PORTED_FILTERS: &[&str] = &[
     "lowercase", "uppercase", "asciifolding", "stop", "trim", "standard", "synonym", "synonym_graph", "edge_ngram",
-    "edgeNGram", "ngram", "nGram", "reverse", "porter_stem", "keyword_marker", "shingle",
+    "edgeNGram", "ngram", "nGram", "reverse", "porter_stem", "keyword_marker", "shingle", "apostrophe", "elision",
+    "length", "limit", "truncate", "keep", "keep_types", "decimal_digit", "fingerprint", "remove_duplicates",
+    "cjk_width", "scandinavian_folding", "scandinavian_normalization", "german_normalization", "pattern_replace",
+    "pattern_capture", "unique", "arabic_normalization", "persian_normalization", "sorani_normalization",
+    "hindi_normalization", "bengali_normalization", "indic_normalization", "serbian_normalization",
 ];
 const PORTED_TOKENIZERS: &[&str] = &["standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram"];
 const PORTED_ANALYZERS: &[&str] = &["default", "standard", "keyword", "whitespace", "simple", "stop", "english"];
@@ -498,14 +514,9 @@ fn char_filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<
             // Matcher.appendReplacement throws once a match is replaced: the
             // filter is refused when it is made instead
             CharFilter::pattern_replace(pattern, replacement.clone()).map_err(|e| {
-                let reason = match e {
-                    cr_java_regex::MatchError::IllegalState(r)
-                    | cr_java_regex::MatchError::IndexOutOfBounds(r)
-                    | cr_java_regex::MatchError::IllegalArgument(r) => r,
-                    cr_java_regex::MatchError::LimitExceeded => "limit exceeded".into(),
-                };
                 AnalysisError::NotSupported(format!(
-                    "a pattern_replace char filter whose replacement [{replacement}] fails on a match ({reason}) is not supported yet"
+                    "a pattern_replace char filter whose replacement [{replacement}] fails on a match ({}) is not supported yet",
+                    match_error_reason(e)
                 ))
             })?
         }
@@ -965,6 +976,160 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
             }
             TokenFilterFactory::plain(name, vec![TokenFilter::Stop { stop_words: Arc::new(stop_words) }], false)
         }
+        "apostrophe" => TokenFilterFactory::plain(name, vec![TokenFilter::Apostrophe], false),
+        "decimal_digit" => TokenFilterFactory::plain(name, vec![TokenFilter::DecimalDigit], true),
+        "cjk_width" => TokenFilterFactory::plain(name, vec![TokenFilter::CjkWidth], true),
+        "scandinavian_folding" => TokenFilterFactory::plain(name, vec![TokenFilter::ScandinavianFolding], true),
+        "scandinavian_normalization" => TokenFilterFactory::plain(name, vec![TokenFilter::ScandinavianNormalization], true),
+        "german_normalization" => TokenFilterFactory::plain(name, vec![TokenFilter::GermanNormalization], true),
+        "remove_duplicates" => TokenFilterFactory::plain(name, vec![TokenFilter::RemoveDuplicates], false),
+        "arabic_normalization" => TokenFilterFactory::plain(name, vec![TokenFilter::ArabicNormalization], true),
+        "persian_normalization" => TokenFilterFactory::plain(name, vec![TokenFilter::PersianNormalization], true),
+        "sorani_normalization" => TokenFilterFactory::plain(name, vec![TokenFilter::SoraniNormalization], true),
+        "hindi_normalization" => TokenFilterFactory::plain(name, vec![TokenFilter::HindiNormalization], true),
+        "bengali_normalization" => TokenFilterFactory::plain(name, vec![TokenFilter::BengaliNormalization], true),
+        "indic_normalization" => TokenFilterFactory::plain(name, vec![TokenFilter::IndicNormalization], true),
+        "serbian_normalization" => TokenFilterFactory::plain(name, vec![TokenFilter::SerbianNormalization], true),
+        // ElisionTokenFilterFactory: Analysis.parseArticles
+        "elision" => {
+            let articles_case = get_as_boolean(s, "articles_case", false)?;
+            let articles = match get(s, "articles") {
+                Some(v) if v == "_none_" => CharArraySet::new([], articles_case),
+                Some(_) => CharArraySet::new(get_as_list(s, "articles").iter().map(String::as_str), articles_case),
+                None if s.contains_key("articles_path") => {
+                    return Err(AnalysisError::NotSupported("[articles_path] is not supported yet".into()))
+                }
+                None => return Err(AnalysisError::iae("elision filter requires [articles] or [articles_path] setting")),
+            };
+            TokenFilterFactory::plain(name, vec![TokenFilter::Elision { articles: Arc::new(articles) }], true)
+        }
+        // LengthTokenFilterFactory; LengthFilter checks the bounds
+        "length" => {
+            let min = get_as_int(s, "min", 0)?;
+            let max = get_as_int(s, "max", i32::MAX)?;
+            if s.contains_key("enable_position_increments") {
+                return Err(AnalysisError::iae(
+                    "enable_position_increments is not supported anymore. Please fix your analysis chain",
+                ));
+            }
+            let create = filters::check_length(min, max)
+                .map(|()| vec![TokenFilter::Length { min, max }])
+                .map_err(AnalysisError::IllegalArgument);
+            TokenFilterFactory { rejects_synonyms: false, ..no_synonyms(name, create) }
+        }
+        // LimitTokenCountFilterFactory; LimitTokenCountFilter checks the count
+        "limit" => {
+            let max_token_count = get_as_int(s, "max_token_count", 1)?;
+            let consume_all = get_as_boolean(s, "consume_all_tokens", false)?;
+            let create = filters::check_limit(max_token_count)
+                .map(|()| vec![TokenFilter::Limit { max_token_count: max_token_count as usize, consume_all }])
+                .map_err(AnalysisError::IllegalArgument);
+            TokenFilterFactory { rejects_synonyms: false, ..no_synonyms(name, create) }
+        }
+        // TruncateTokenFilterFactory
+        "truncate" => {
+            let length = get_as_int(s, "length", -1)?;
+            if length <= 0 {
+                return Err(AnalysisError::iae("length parameter must be provided"));
+            }
+            TokenFilterFactory::plain(name, vec![TokenFilter::Truncate { length: length as usize }], false)
+        }
+        // KeepWordFilterFactory: Analysis.getWordSet
+        "keep" => {
+            let words = s.contains_key("keep_words");
+            let path = s.contains_key("keep_words_path");
+            if words == path {
+                return Err(AnalysisError::iae("keep requires either `keep_words` or `keep_words_path` to be configured"));
+            }
+            if s.contains_key("enable_position_increments") {
+                return Err(AnalysisError::iae(
+                    "enable_position_increments is not supported anymore. Please fix your analysis chain",
+                ));
+            }
+            if path {
+                return Err(AnalysisError::NotSupported("[keep_words_path] is not supported yet".into()));
+            }
+            let ignore_case = get_as_boolean(s, "keep_words_case", false)?;
+            let words = CharArraySet::new(get_as_list(s, "keep_words").iter().map(String::as_str), ignore_case);
+            TokenFilterFactory::plain(name, vec![TokenFilter::KeepWords { words: Arc::new(words) }], false)
+        }
+        // KeepTypesFilterFactory
+        "keep_types" => {
+            if !s.contains_key("types") {
+                return Err(AnalysisError::iae("keep_types requires `types` to be configured"));
+            }
+            let mode = get(s, "mode").map(|m| m.into_owned()).unwrap_or_else(|| "include".into());
+            let use_white_list = match mode.to_lowercase().as_str() {
+                "include" => true,
+                "exclude" => false,
+                _ => {
+                    return Err(AnalysisError::iae(format!(
+                        "`keep_types` tokenfilter mode can only be [include] or [exclude] but was [{mode}]."
+                    )))
+                }
+            };
+            let types = Arc::new(get_as_list(s, "types"));
+            TokenFilterFactory::plain(name, vec![TokenFilter::KeepTypes { types, use_white_list }], false)
+        }
+        // FingerprintTokenFilterFactory: FingerprintAnalyzerProvider.parseSeparator
+        "fingerprint" => {
+            let separator = match get(s, "separator") {
+                None => u16::from(b' '),
+                Some(sep) => {
+                    let units: Vec<u16> = sep.encode_utf16().collect();
+                    if units.len() != 1 {
+                        return Err(AnalysisError::iae(format!(
+                            "Setting [separator] must be a single, non-null character. [{sep}] was provided."
+                        )));
+                    }
+                    units[0]
+                }
+            };
+            let max_output_size = get_as_int(s, "max_output_size", 255)?;
+            no_synonyms(name, Ok(vec![TokenFilter::Fingerprint { max_output_size, separator }]))
+        }
+        // PatternReplaceTokenFilterFactory
+        "pattern_replace" => {
+            let Some(pattern) = get(s, "pattern") else {
+                return Err(AnalysisError::iae(format!("pattern is missing for [{name}] token filter of type 'pattern_replace'")));
+            };
+            let pattern = regex_compile(&pattern, get(s, "flags").as_deref())?;
+            let replacement = get(s, "replacement").map(|r| r.into_owned()).unwrap_or_default();
+            let all = get_as_boolean(s, "all", true)?;
+            // Matcher.appendReplacement throws once a match is replaced: the
+            // filter is refused when it is made instead
+            cr_java_regex::check_replacement(&pattern, &replacement).map_err(|e| {
+                AnalysisError::NotSupported(format!(
+                    "a pattern_replace token filter whose replacement [{replacement}] fails on a match ({}) is not supported yet",
+                    match_error_reason(e)
+                ))
+            })?;
+            let filter = TokenFilter::PatternReplace { pattern: JavaPattern(Arc::new(pattern)), replacement, all };
+            TokenFilterFactory::plain(name, vec![filter], true)
+        }
+        // PatternCaptureGroupTokenFilterFactory: getAsList(patterns, null,
+        // false), so a string is one pattern
+        "pattern_capture" => {
+            let regexes = match s.get("patterns") {
+                None => {
+                    return Err(AnalysisError::iae(format!("required setting 'patterns' is missing for token filter [{name}]")))
+                }
+                Some(SettingValue::List(l)) => l.clone(),
+                Some(SettingValue::Str(v)) => vec![v.clone()],
+            };
+            let mut patterns = Vec::with_capacity(regexes.len());
+            for regex in &regexes {
+                patterns.push(JavaPattern(Arc::new(regex_compile(regex, None)?)));
+            }
+            let preserve_original = get_as_boolean(s, "preserve_original", true)?;
+            let filter = TokenFilter::PatternCapture { patterns: Arc::new(patterns), preserve_original };
+            TokenFilterFactory::plain(name, vec![filter], false)
+        }
+        // UniqueTokenFilterFactory
+        "unique" => {
+            let only_on_same_position = get_as_boolean(s, "only_on_same_position", false)?;
+            TokenFilterFactory::plain(name, vec![unique_filter(only_on_same_position)], false)
+        }
         // AnalysisModule's "standard": removed for indices created since 7.0
         "standard" => return Err(AnalysisError::iae("The [standard] token filter has been removed.")),
         "synonym" | "synonym_graph" => synonym_factory(kind, name, s)?,
@@ -1001,6 +1166,28 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
                 ..no_synonyms(name, Ok(vec![TokenFilter::Shingle(Arc::new(config))]))
             })
         }
+        "apostrophe" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Apostrophe], false)),
+        "arabic_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::ArabicNormalization], true)),
+        "persian_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::PersianNormalization], true)),
+        "sorani_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::SoraniNormalization], true)),
+        "hindi_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::HindiNormalization], true)),
+        "bengali_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::BengaliNormalization], true)),
+        "indic_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::IndicNormalization], true)),
+        "cjk_width" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::CjkWidth], true)),
+        "decimal_digit" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::DecimalDigit], true)),
+        "elision" => {
+            let articles = Arc::new(CharArraySet::new(filters::FRENCH_ARTICLES.iter().copied(), true));
+            Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Elision { articles }], true))
+        }
+        "german_normalization" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::GermanNormalization], true)),
+        "length" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Length { min: 0, max: i32::MAX }], false)),
+        "limit" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Limit { max_token_count: 1, consume_all: false }], false)),
+        "scandinavian_folding" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::ScandinavianFolding], true)),
+        "scandinavian_normalization" => {
+            Ok(TokenFilterFactory::plain(name, vec![TokenFilter::ScandinavianNormalization], true))
+        }
+        "truncate" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Truncate { length: 10 }], false)),
+        "unique" => Ok(TokenFilterFactory::plain(name, vec![unique_filter(false)], false)),
         "stop" => {
             let words = Arc::new(CharArraySet::new(ENGLISH_STOP_WORDS.iter().copied(), false));
             Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stop { stop_words: words }], false))
@@ -1968,6 +2155,21 @@ fn analyze_component<T>(
 
 fn char_filter_from_type(kind: &str, name: &str, s: &ComponentSettings, _limits: Limits) -> Result<CharFilterFactory, AnalysisError> {
     char_filter_factory(kind, name, s)
+}
+
+/// The reason of a replacement Matcher.appendReplacement refuses.
+fn match_error_reason(e: cr_java_regex::MatchError) -> String {
+    match e {
+        cr_java_regex::MatchError::IllegalState(r)
+        | cr_java_regex::MatchError::IndexOutOfBounds(r)
+        | cr_java_regex::MatchError::IllegalArgument(r) => r,
+        cr_java_regex::MatchError::LimitExceeded => "limit exceeded".into(),
+    }
+}
+
+/// UniqueTokenFilter (analysis_filters.rs) in a chain.
+fn unique_filter(only_on_same_position: bool) -> TokenFilter {
+    TokenFilter::Extension(Extension(Arc::new(UniqueTokenFilter { only_on_same_position })))
 }
 
 /// The pre-configured char filters (CommonAnalysisPlugin): html_strip,

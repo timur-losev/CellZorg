@@ -65,6 +65,16 @@ pub fn java_general_category(cp: u32) -> u8 {
     }
 }
 
+/// The first code point of the general category range a code point is in
+/// (the code point itself when it is unassigned).
+pub fn java_general_category_range_start(cp: u32) -> u32 {
+    let i = GENERAL_CATEGORY.partition_point(|&(_, hi, _)| hi < cp);
+    match GENERAL_CATEGORY.get(i) {
+        Some(&(lo, _, _)) if lo <= cp => lo,
+        _ => cp,
+    }
+}
+
 /// Character.isDigit(int): DECIMAL_DIGIT_NUMBER
 pub fn java_is_digit(c: char) -> bool {
     java_general_category(c as u32) == JAVA_DECIMAL_DIGIT_NUMBER

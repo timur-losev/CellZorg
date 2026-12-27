@@ -47,6 +47,8 @@ pub enum TokenType {
     Synonym,
     /// ShingleFilter.DEFAULT_TOKEN_TYPE: a shingle of two tokens or more
     Shingle,
+    /// FingerprintFilter's output
+    Fingerprint,
 }
 
 impl TokenType {
@@ -64,6 +66,7 @@ impl TokenType {
             TokenType::Word => "word",
             TokenType::Synonym => "SYNONYM",
             TokenType::Shingle => "shingle",
+            TokenType::Fingerprint => "fingerprint",
         }
     }
 }

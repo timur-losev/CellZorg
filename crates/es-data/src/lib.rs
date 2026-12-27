@@ -7,6 +7,7 @@
 // JSON documents into the Lucene fields of an Elasticsearch shard.
 
 pub mod analysis;
+pub mod analysis_filters;
 pub mod date;
 pub mod date_formatters;
 pub mod digest;
