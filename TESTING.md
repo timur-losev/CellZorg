@@ -471,6 +471,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | the grok ingest processor and a clean-room engine for its Oniguruma regex syntax (955206c) | 2535 (97.7%): no change in the main suite, no regressions; the ingest-common module suite 172/193 (+8 from 164: all of 120_grok) |
 | 2026-12-27 | the mapping and pattern_replace char filters, with offsets mapped back to the original text (91d489d) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 25/131 (first run) |
 | 2026-12-27 | the html_strip char filter and ingest processor, ported from Lucene's HTML scanner (4653733) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 26/131 (+1), ingest-common 173/193 (+1) |
+| 2026-12-27 | 24 more token filters of analysis-common, language normalizers among them (98ec219) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 52/131 (+26) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
