@@ -500,6 +500,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-27 | d8fd37c: the percolator module (modules-percolator): the percolator field with its stored query serialized as the transport layer writes it, the percolate query, the matched slot and named query fields (58d81de) | 2542 of 2600 (97.8%): no change (the percolator module suite passes 6 of 6); no regressions |
 | 2026-12-27 | bf147a6: the percolator's QueryAnalyzer (modules-percolator): a stored query's extracted terms, ranges, minimum should match, extraction result and field name indexed as Elasticsearch indexes them, checked on 72 stored queries | 2542 of 2600 (97.8%): no change (the percolator module suite passes 6 of 6); no regressions |
 | 2026-12-27 | 1f3e78c: six more percolator stored-query builders (match_phrase_prefix, match_bool_prefix, multi_match, simple_query_string, combined_fields, fuzzy) stored and analyzed as Elasticsearch does them; the percolate context takes every field as present | 2542 of 2600 (97.8%): no change (the percolator module suite passes 6 of 6); no regressions |
+| 2026-12-27 | bb12984: the boosting query, scored, explained and parsed as Elasticsearch does it (FunctionScoreQuery.boostByQuery) | 2542 of 2600 (97.8%): no change; no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
