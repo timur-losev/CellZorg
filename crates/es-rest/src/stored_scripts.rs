@@ -170,6 +170,7 @@ fn painless_context(context: &str) -> Option<&'static painless::Context> {
         "filter" => crate::script_score::painless_context(ScriptContext::Filter),
         "number_sort" => crate::script_score::painless_context(ScriptContext::NumberSort),
         "string_sort" => crate::script_score::painless_context(ScriptContext::StringSort),
+        "bytesref_sort" => crate::script_score::painless_context(ScriptContext::BytesRefSort),
         "terms_set" => crate::script_score::painless_context(ScriptContext::TermsSet),
         "aggs_map" => crate::script_score::painless_context(ScriptContext::AggsMap),
         "aggs" => crate::script_score::painless_context(ScriptContext::Aggs),

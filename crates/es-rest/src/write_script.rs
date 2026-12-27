@@ -5,7 +5,7 @@
 // Sources, under server/src/main/java/org/elasticsearch/script/:
 //   CtxMap.java (the ctx map over a source and its metadata),
 //   Metadata.java (FieldProperty.check, checkType, LONGABLE_NUMBER,
-//     stringSetValidator, getString, getNumber),
+//     stringSetValidator, getString, getNumber, getNow),
 //   UpdateByQueryMetadata.java, ReindexMetadata.java (the properties
 //     without the slice indexing feature, getVersion, versionChanged,
 //     indexChanged, idChanged, routingChanged),
@@ -15,7 +15,7 @@
 //   IngestConditionalScript.java
 // under server/src/main/java/org/elasticsearch/ingest/: IngestCtxMap.java
 //   (directSourceAccess), IngestDocMetadata.java (PROPERTIES,
-//   versionTypeValidator), IngestDocument.java (getUnmodifiableCtxMap,
+//   versionTypeValidator, getNow), IngestDocument.java (getUnmodifiableCtxMap,
 //   ensureNoSelfReferences), ConditionalProcessor.java (evaluate)
 // modules/ingest-common/src/main/java/org/elasticsearch/ingest/common/
 //   Processors.java and its processors_whitelist.txt
@@ -339,6 +339,9 @@ fn check_type(p: Property, key: &str, value: &PValue) -> Result<(), Cause> {
 struct Metadata {
     flavor: Flavor,
     map: Vec<(String, PValue)>,
+    /// an ingest document's timestamp (IngestDocMetadata.timestamp), in
+    /// epoch seconds and nanoseconds
+    timestamp: Option<(i64, u32)>,
 }
 
 impl Metadata {
@@ -736,7 +739,11 @@ impl CtxMap {
                 Ok(v) => self.set(VERSION, v, "Metadata.setVersion(Metadata.java:152)"),
                 Err(e) => Err(e),
             },
-            ("getNow", 0) => Err(not_supported("metadata().getNow() (a ZonedDateTime) in an ingest script")),
+            // IngestDocMetadata.getNow: the document's timestamp
+            ("getNow", 0) => match self.metadata.borrow().timestamp {
+                Some((seconds, nanos)) => Ok(zoned(painless::time::Zoned::utc(seconds, nanos))),
+                None => Err(not_supported("metadata().getNow() without an ingest timestamp")),
+            },
             _ => return None,
         })
     }
@@ -780,7 +787,12 @@ impl CtxMap {
                     )),
                 }
             }
-            ("getNow", 0) => Err(not_supported("metadata().getNow() (a ZonedDateTime) in an update script")),
+            // Metadata.getNow: _now at UTC
+            ("getNow", 0) => match self.metadata.borrow().get_number(NOW) {
+                Ok(Some(millis)) => Ok(zoned(painless::time::Zoned::utc_millis(millis))),
+                Ok(None) => Err(painless::value::npe("Number.longValue()", "the return value of \"org.elasticsearch.script.Metadata.getNumber(String)\"")),
+                Err(e) => Err(e),
+            },
             _ => return None,
         })
     }
@@ -1151,7 +1163,7 @@ impl Applier {
     /// source as it was and carries the failure.
     pub(crate) fn ingest(&self, doc: &mut crate::ingest_doc::IngestDoc) -> Result<(), EsException> {
         let (map, source) = Self::ingest_ctx(doc)?;
-        let (metadata, source) = self.run(map, source).map_err(Ran::into_exception)?;
+        let (metadata, source) = self.run(map, source, Some(doc.now())).map_err(Ran::into_exception)?;
         let mut meta = Vec::with_capacity(metadata.map.len());
         for (k, v) in &metadata.map {
             meta.push((k.clone(), to_node(v)?));
@@ -1170,7 +1182,8 @@ impl Applier {
     /// unmodifiable ctx map.
     pub(crate) fn condition(&self, doc: &crate::ingest_doc::IngestDoc) -> Result<bool, EsException> {
         let (map, source) = Self::ingest_ctx(doc)?;
-        let ctx = CtxMap { metadata: RefCell::new(Metadata { flavor: Flavor::Ingest, map }), source: Rc::new(RefCell::new(source)), conditional: true };
+        let metadata = Metadata { flavor: Flavor::Ingest, map, timestamp: Some(doc.now()) };
+        let ctx = CtxMap { metadata: RefCell::new(metadata), source: Rc::new(RefCell::new(source)), conditional: true };
         let ctx_value = PValue::Host(Rc::new(Handle { handle: CTX_HANDLE, class: "org.elasticsearch.ingest.IngestDocument$UnmodifiableIngestData" }));
         let result = self.script.execute(&[self.params.clone(), ctx_value], &ctx).map_err(crate::script_score::script_exception)?;
         match result {
@@ -1185,7 +1198,7 @@ impl Applier {
     /// The script run over a ctx map of the source and this metadata
     /// (validated first, as Metadata's constructor does): the metadata
     /// and the source it leaves. `linked`: the maps of an ordered source.
-    fn run(&self, map: Vec<(String, PValue)>, source: PValue) -> Result<(Metadata, PValue), Ran> {
+    fn run(&self, map: Vec<(String, PValue)>, source: PValue, timestamp: Option<(i64, u32)>) -> Result<(Metadata, PValue), Ran> {
         // Metadata.validateMetadata: each property's initial value
         for (key, value) in &map {
             if let Some(p) = property(self.flavor, key) {
@@ -1209,7 +1222,7 @@ impl Applier {
             }
         }
         let ctx = CtxMap {
-            metadata: RefCell::new(Metadata { flavor: self.flavor, map }),
+            metadata: RefCell::new(Metadata { flavor: self.flavor, map, timestamp }),
             source: Rc::new(RefCell::new(source)),
             conditional: self.conditional,
         };
@@ -1236,7 +1249,7 @@ impl Applier {
             (OP.to_string(), PValue::str("index")),
             (NOW.to_string(), PValue::Long(now_millis())),
         ];
-        let (metadata, source) = self.run(map, source).map_err(Ran::into_exception)?;
+        let (metadata, source) = self.run(map, source, None).map_err(Ran::into_exception)?;
         // request.setSource(ctxMap.getSource())
         ensure_no_self_references(&source, &metadata, "")?;
         let mut out = String::new();
@@ -1280,7 +1293,7 @@ impl Applier {
             (OP.to_string(), PValue::str("index")),
             (NOW.to_string(), PValue::Long(now_millis())),
         ];
-        let (metadata, source) = self.run(map, source)?;
+        let (metadata, source) = self.run(map, source, None)?;
         // indexRequest.source(updatedSourceAsMap): after executeScript
         ensure_no_self_references(&source, &metadata, "").map_err(Ran::Write)?;
         let mut out = String::new();
@@ -1307,7 +1320,7 @@ impl Applier {
             (OP.to_string(), PValue::str("create")),
             (NOW.to_string(), PValue::Long(now_millis())),
         ];
-        let (metadata, source) = self.run(map, source)?;
+        let (metadata, source) = self.run(map, source, None)?;
         ensure_no_self_references(&source, &metadata, "").map_err(Ran::Write)?;
         let mut out = String::new();
         write_value(&source, &mut out).map_err(|e| Ran::Write(EsException::illegal_argument(e)))?;
@@ -1482,6 +1495,11 @@ fn ensure_no_self_references(source: &PValue, metadata: &Metadata, hint: &str) -
         Ok(())
     }
     walk(source, source, metadata, &mut Vec::new(), hint)
+}
+
+/// A ZonedDateTime value
+fn zoned(z: painless::time::Zoned) -> PValue {
+    PValue::Obj(painless::time::Obj::Zoned(Rc::new(z)))
 }
 
 /// A value the script left, as the ingest document holds it (written as

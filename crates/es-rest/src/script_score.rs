@@ -14,6 +14,7 @@
 //   script/ScriptedMetricAggContexts.java (MapScript: its params with the
 //     lookup vars put in, state, _score, doc)
 //   script/FieldScript.java (the field context: params and doc)
+//   script/BytesRefSortScript.java (CONTEXT: an Object)
 //   script/ScoreScriptUtils.java (saturation, sigmoid, the random scores
 //     and the decay functions, class bindings made once per call site)
 //   script/VectorScoreScriptUtils.java (l1norm, l2norm, cosineSimilarity,
@@ -219,6 +220,13 @@ fn sort_context(number: bool) -> &'static painless::Context {
     }
 }
 
+/// BytesRefSortScript.CONTEXT (AbstractSortScript, as the other sort
+/// contexts): an Object
+fn bytes_ref_sort_context() -> &'static painless::Context {
+    static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
+    CONTEXT.get_or_init(|| painless::Context { return_type: Some(Ty::Def), ..sort_context(false).clone() })
+}
+
 /// TermsSetQueryScript.CONTEXT (the base whitelist alone): params with
 /// the lookup's variables and doc; a Number
 fn terms_set_context() -> &'static painless::Context {
@@ -245,6 +253,8 @@ pub(crate) enum ScriptContext {
     NumberSort,
     /// StringSortScript: a String, with _score
     StringSort,
+    /// BytesRefSortScript: any value, with _score
+    BytesRefSort,
     /// TermsSetQueryScript: a Number (a terms_set query's minimum)
     TermsSet,
     /// a runtime field's script (AbstractFieldScript): nothing returned,
@@ -267,6 +277,7 @@ fn binding_name(context: ScriptContext, index: usize) -> &'static str {
         | ScriptContext::Filter
         | ScriptContext::NumberSort
         | ScriptContext::StringSort
+        | ScriptContext::BytesRefSort
         | ScriptContext::TermsSet
         | ScriptContext::AggsMap
         | ScriptContext::Aggs => return ["field"][index],
@@ -389,6 +400,7 @@ pub(crate) fn painless_context(context: ScriptContext) -> &'static painless::Con
         ScriptContext::Filter => filter_context(),
         ScriptContext::NumberSort => sort_context(true),
         ScriptContext::StringSort => sort_context(false),
+        ScriptContext::BytesRefSort => bytes_ref_sort_context(),
         ScriptContext::TermsSet => terms_set_context(),
         ScriptContext::Runtime(ty) => crate::runtime_scripts::context(ty),
         ScriptContext::AggsMap => aggs_map_context(),
@@ -607,7 +619,8 @@ impl ScoreScript {
 
     /// NumberSortScript and StringSortScript LeafFactory.needs_score
     pub(crate) fn sort_needs_score(&self) -> bool {
-        matches!(self.context, ScriptContext::NumberSort | ScriptContext::StringSort) && self.script.reads_global(1)
+        matches!(self.context, ScriptContext::NumberSort | ScriptContext::StringSort | ScriptContext::BytesRefSort)
+            && self.script.reads_global(1)
     }
 
     /// ScoreScript.LeafFactory.needs_termStats: whether the script reads

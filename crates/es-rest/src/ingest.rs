@@ -9,7 +9,8 @@
 //   action/ingest/PutPipelineTransportAction.java, DeletePipelineTransportAction.java,
 //     GetPipelineTransportAction.java
 //   ingest/IngestService.java (putPipeline, validatePipeline,
-//     validateNoSystemPropertiesInPipelineConfig)
+//     validateNoSystemPropertiesInPipelineConfig, isRolloverOnWrite and
+//     resolvePipelinesFromIndexTemplates: the pipelines of a lazy rollover)
 //   ingest/Pipeline.java (create)
 //   ingest/ConfigurationUtils.java (readOptionalStringProperty, readIntProperty,
 //     readOptionalMap, readOptionalBooleanProperty, readList, readOptionalList,
@@ -420,10 +421,21 @@ impl FailedIngest {
 
 /// IngestService.resolvePipelines for a write target: the index's
 /// settings (an alias or a data stream through its write index), else
-/// the templates a new index would take.
+/// the templates a new index would take. A data stream marked to roll
+/// over on its next write (isRolloverOnWrite: the name as requested)
+/// takes the templates' pipelines alone, those of the backing index the
+/// rollover will create.
 fn target_pipelines(node: &Node, index: &str, create: bool) -> Result<ingest::Pipelines, EsException> {
     use crate::action::Resolved;
     let of = |svc: &es_index::indices::IndexService| ingest::Pipelines::from_settings(|k| svc.setting_text(k));
+    let rollover_on_write = node
+        .indices
+        .as_ref()
+        .and_then(|indices| indices.data_streams().ok())
+        .is_some_and(|streams| streams.streams.iter().any(|ds| ds.name == index && ds.rollover_on_write));
+    if rollover_on_write {
+        return node.indices_service()?.template_pipelines(index);
+    }
     if crate::documents::is_date_math(index) {
         // resolvePipelinesFromMetadata: the concrete index the date math
         // resolves to (an invalid expression fails the request); aliases

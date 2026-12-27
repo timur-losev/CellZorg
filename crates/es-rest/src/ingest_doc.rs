@@ -242,6 +242,9 @@ pub(crate) struct IngestDoc {
     meta: Vec<(String, JNode)>,
     /// the `_ingest` map
     pub(crate) ingest: JNode,
+    /// the time ingest started, in epoch seconds and nanoseconds
+    /// (IngestDocMetadata's timestamp, metadata().now in scripts)
+    now: (i64, u32),
     /// ZonedDateTime.toString of the time ingest started, which is how a
     /// template renders `_ingest.timestamp`
     now_to_string: String,
@@ -263,8 +266,9 @@ pub(crate) struct IngestDoc {
     pub(crate) self_reference: Option<EsException>,
 }
 
-/// The time ingest started: (ZonedDateTime.toString, the XContent form).
-fn now_strings() -> (String, String) {
+/// The time ingest started (ZonedDateTime.now(ZoneOffset.UTC)): its epoch
+/// seconds and nanoseconds, ZonedDateTime.toString, the XContent form.
+fn now_strings() -> ((i64, u32), String, String) {
     let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let secs = d.as_secs() as i64;
     let nanos = d.subsec_nanos() as i64;
@@ -291,7 +295,7 @@ fn now_strings() -> (String, String) {
         }
     }
     s.push('Z');
-    (s, xcontent)
+    ((secs, nanos as u32), s, xcontent)
 }
 
 impl IngestDoc {
@@ -308,11 +312,12 @@ impl IngestDoc {
             meta.push(("_routing".to_string(), string_node(r)));
         }
         meta.push(("_version_type".to_string(), string_node(&version_type.name().to_lowercase())));
-        let (now_to_string, now_xcontent) = now_strings();
+        let (now, now_to_string, now_xcontent) = now_strings();
         IngestDoc {
             source,
             meta,
             ingest: node(JVal::Obj(vec![("timestamp".to_string(), string_node(&now_xcontent))])),
+            now,
             now_to_string,
             now_xcontent,
             executed_pipelines: Vec::new(),
@@ -393,6 +398,11 @@ impl IngestDoc {
     }
 
     // -------------------------------------------------------- execution state
+
+    /// IngestDocMetadata.getNow: the time ingest started, at UTC
+    pub(crate) fn now(&self) -> (i64, u32) {
+        self.now
+    }
 
     pub(crate) fn executed_pipelines(&self) -> &[String] {
         &self.executed_pipelines

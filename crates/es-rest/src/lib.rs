@@ -182,6 +182,7 @@ pub mod settings_xcontent;
 mod search_shards;
 pub mod node_client;
 pub mod more_like_this;
+pub mod rank_eval;
 pub mod reindex;
 pub mod remote_reindex;
 pub mod rethrottle;

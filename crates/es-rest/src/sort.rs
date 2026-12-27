@@ -40,8 +40,8 @@
 //     distance sort: a DOUBLE)
 //   index/mapper/UnsearchableFieldType.java (fielddataBuilder)
 //   search/sort/ScriptSortBuilder.java (its parser, the sort mode check,
-//     the number and string comparator sources), script/NumberSortScript.java,
-//     script/StringSortScript.java, script/AbstractSortScript.java
+//     the number, string and version comparator sources), script/NumberSortScript.java,
+//     script/StringSortScript.java, script/BytesRefSortScript.java, script/AbstractSortScript.java
 //
 // Sorted search. Each shard turns the request's sort into one comparator
 // per sort entry (SortBuilder.buildSort), collects its matching docs in
@@ -249,12 +249,21 @@ pub enum SortSpec {
     Script(ScriptSort),
 }
 
-/// ScriptSortBuilder: the script, its type (NUMBER, else STRING), order
-/// and mode
+/// ScriptSortBuilder.ScriptSortType
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptSortType {
+    Number,
+    String,
+    /// a BytesRefSortScript's value, read by the version field type's
+    /// format
+    Version,
+}
+
+/// ScriptSortBuilder: the script, its type, order and mode
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptSort {
     pub script: crate::script::Script,
-    pub number: bool,
+    pub ty: ScriptSortType,
     pub order: Order,
     pub mode: Option<Mode>,
 }
@@ -388,11 +397,9 @@ fn parse_script_sort(node: &JNode) -> Result<ScriptSort, EsException> {
                 // ScriptSortType.fromString
                 "type" => {
                     number = Some(match text().as_str() {
-                        "number" => true,
-                        "string" => false,
-                        "version" => {
-                            return Err(EsException::not_supported("a [_script] sort of type [version] is not supported yet"))
-                        }
+                        "number" => ScriptSortType::Number,
+                        "string" => ScriptSortType::String,
+                        "version" => ScriptSortType::Version,
                         other => return Err(EsException::illegal_argument(format!("Unknown ScriptSortType [{other}]"))),
                     })
                 }
@@ -410,7 +417,7 @@ fn parse_script_sort(node: &JNode) -> Result<ScriptSort, EsException> {
         }
         // sortMode, applied once the builder exists (on its arrival when
         // the constructor's arguments came before it)
-        if let (Some((m, at_mode)), Some(false), true) = (mode, number, script.is_some()) {
+        if let (Some((m, at_mode)), Some(ScriptSortType::String), true) = (mode, number, script.is_some()) {
             if matches!(m, Mode::Sum | Mode::Avg | Mode::Median) {
                 let refused = EsException::illegal_argument(format!("script sort of type [string] doesn't support mode [{}]", m.name()));
                 let mode_failed = xcp(at(at_mode), format!("[{NAME}] failed to parse field [mode]")).with_cause(refused);
@@ -429,7 +436,7 @@ fn parse_script_sort(node: &JNode) -> Result<ScriptSort, EsException> {
     if !missing.is_empty() {
         return Err(EsException::illegal_argument(format!("Required [{}]", missing.join(", "))));
     }
-    Ok(ScriptSort { script: script.expect("checked"), number: number.expect("checked"), order, mode: mode.map(|(m, _)| m) })
+    Ok(ScriptSort { script: script.expect("checked"), ty: number.expect("checked"), order, mode: mode.map(|(m, _)| m) })
 }
 
 /// ObjectParser.parse on a value that is not START_OBJECT: the parser moves
@@ -1079,7 +1086,7 @@ enum Source {
     /// computed for a segment's hits at once (`script_values`)
     Script {
         script: std::sync::Arc<crate::script_score::ScoreScript>,
-        number: bool,
+        ty: ScriptSortType,
         /// the collector scores the documents (the sort has a _score
         /// entry, or track_scores): else the script's _score reads 0
         scores: bool,
@@ -1764,10 +1771,17 @@ fn check_fielddata(resolved: &Resolved, index: &str) -> Result<(), EsException> 
 /// which sorts by the same distances.
 /// ScriptSortBuilder.build: the script compiled in its type's context, a
 /// `_script` SortField of doubles (DoubleValuesComparatorSource) or of
-/// strings (BytesRefFieldComparatorSource), its values formatted RAW
+/// strings (BytesRefFieldComparatorSource), its values formatted RAW. A
+/// version script's values are bytes too, those it does not give as
+/// bytes encoded by the version field type's format; a doc without one
+/// sorts last (the comparator source's null missing value).
 fn build_script(s: &ScriptSort, types: &crate::dsl::FieldMap) -> Result<SortField, EsException> {
     use crate::script_score::ScriptContext;
-    let context = if s.number { ScriptContext::NumberSort } else { ScriptContext::StringSort };
+    let context = match s.ty {
+        ScriptSortType::Number => ScriptContext::NumberSort,
+        ScriptSortType::String => ScriptContext::StringSort,
+        ScriptSortType::Version => ScriptContext::BytesRefSort,
+    };
     let script = crate::script_score::compile_for(context, "_script", &s.script, types, |e| crate::dsl::DslError {
         exception: Some(Box::new(e)),
         ..crate::dsl::err("script_exception", "compile error")
@@ -1775,10 +1789,10 @@ fn build_script(s: &ScriptSort, types: &crate::dsl::FieldMap) -> Result<SortFiel
     .map_err(crate::action::dsl_exception)?;
     Ok(SortField {
         name: Some("_script".to_string()),
-        ty: if s.number { SortType::Double } else { SortType::String },
+        ty: if s.ty == ScriptSortType::Number { SortType::Double } else { SortType::String },
         reverse: s.order == Order::Desc,
-        missing_last: false,
-        source: Source::Script { script: std::sync::Arc::new(script), number: s.number, scores: false },
+        missing_last: s.ty == ScriptSortType::Version && s.order != Order::Desc,
+        source: Source::Script { script: std::sync::Arc::new(script), ty: s.ty, scores: false },
         format: ValueFormat::Raw,
     })
 }
@@ -2240,7 +2254,7 @@ impl SortField {
     /// leaf script's execute on each (setDocument, with the hit's score
     /// for a script that reads _score); None for any other sort field
     fn script_values(&self, seg: &SegmentHandle, doc_base: i32, hits: &[&Hit]) -> Result<Option<Vec<SortValue>>, EsException> {
-        let Source::Script { script, number, .. } = &self.source else {
+        let Source::Script { script, ty, .. } = &self.source else {
             return Ok(None);
         };
         let leaf = script.leaf(seg);
@@ -2249,11 +2263,18 @@ impl SortField {
             // the hits carry the unscored scores when the collector does
             // not score (`scripts_read_unscored`)
             let value = leaf.sort_value(h.doc - doc_base, h.score).map_err(EsException::from_error)?;
-            out.push(match (number, value) {
-                (true, v) => SortValue::Double(v.as_f64().unwrap_or(0.0)),
-                (false, painless::Value::Str(s)) => SortValue::Bytes(Some(s.as_bytes().to_vec())),
+            out.push(match (ty, value) {
+                (ScriptSortType::Number, v) => SortValue::Double(v.as_f64().unwrap_or(0.0)),
+                (ScriptSortType::String, painless::Value::Str(s)) => SortValue::Bytes(Some(s.as_bytes().to_vec())),
+                (ScriptSortType::Version, painless::Value::Null) => SortValue::Bytes(None),
+                // DocValueFormat.parseBytesRef of the version field type
+                (ScriptSortType::Version, _) => {
+                    return Err(EsException::not_supported(
+                        "a [_script] sort of type [version] whose script returns a value is not supported yet",
+                    ))
+                }
                 // BytesRefBuilder.copyChars(null)
-                (false, _) => {
+                (ScriptSortType::String, _) => {
                     return Err(EsException::not_supported("a [_script] sort of type [string] whose script returns null is not supported yet"))
                 }
             });

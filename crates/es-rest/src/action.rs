@@ -1450,6 +1450,11 @@ impl Node {
                 bind(r, &[("index", index), ("_slice", slice)]);
                 ("search", Box::new(|r| self.search_or_count(r, true)))
             }
+            ("GET" | "POST", ["_rank_eval"]) => ("rank_eval", Box::new(|r| self.rank_eval(r))),
+            ("GET" | "POST", [index, "_rank_eval"]) => {
+                bind(r, &[("index", index)]);
+                ("rank_eval", Box::new(|r| self.rank_eval(r)))
+            }
             ("GET" | "POST", ["_msearch"]) => ("msearch", Box::new(|r| self.msearch(r))),
             ("GET" | "POST", [index, "_msearch"]) => {
                 bind(r, &[("index", index)]);
