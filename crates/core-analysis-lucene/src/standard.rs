@@ -65,6 +65,14 @@ pub enum TokenType {
     Email,
     /// UAX29URLEmailTokenizer's
     Url,
+    /// CJKBigramFilter.DOUBLE_TYPE: a bigram
+    Double,
+    /// CJKBigramFilter.SINGLE_TYPE: a unigram it outputs
+    Single,
+    /// CommonGramsFilter.GRAM_TYPE
+    Gram,
+    /// MinHashFilter.MIN_HASH_TYPE
+    MinHash,
 }
 
 impl TokenType {
@@ -90,6 +98,10 @@ impl TokenType {
             TokenType::Cj => "<CJ>",
             TokenType::Email => "<EMAIL>",
             TokenType::Url => "<URL>",
+            TokenType::Double => "<DOUBLE>",
+            TokenType::Single => "<SINGLE>",
+            TokenType::Gram => "gram",
+            TokenType::MinHash => "MIN_HASH",
         }
     }
 }

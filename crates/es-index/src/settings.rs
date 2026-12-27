@@ -1346,8 +1346,9 @@ pub fn index_analyzers(
 
 impl CreateIndexSettings {
     /// The index.analysis.* settings given, as the index's settings keep
-    /// them, and index.max_ngram_diff and index.max_shingle_diff when given
-    /// (the n-gram and shingle factories read them from the IndexSettings).
+    /// them, and index.max_ngram_diff, index.max_shingle_diff and
+    /// index.analyze.max_token_count when given (the n-gram, shingle and
+    /// min_hash factories read them from the IndexSettings).
     /// index.routing_partition_size as given (validated), 1 by default.
     pub fn routing_partition_size(&self) -> i32 {
         self.mode_settings
@@ -1371,7 +1372,9 @@ impl CreateIndexSettings {
                 Some((k.clone(), v))
             })
             .collect();
-        for (k, v) in self.limit_settings.iter().filter(|(k, _)| k == INDEX_MAX_NGRAM_DIFF || k == INDEX_MAX_SHINGLE_DIFF) {
+        for (k, v) in self.limit_settings.iter().filter(|(k, _)| {
+            k == INDEX_MAX_NGRAM_DIFF || k == INDEX_MAX_SHINGLE_DIFF || k == INDEX_ANALYZE_MAX_TOKEN_COUNT
+        }) {
             map.insert(k.clone(), SettingValue::Str(v.clone()));
         }
         map

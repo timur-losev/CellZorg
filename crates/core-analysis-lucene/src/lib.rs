@@ -16,17 +16,22 @@
 
 mod ascii_folding_table;
 pub mod chain;
+pub mod cjk;
+pub mod common_grams;
+pub mod compound;
 pub mod char_filter;
 pub mod concatenate_graph;
 pub mod core;
 pub mod en;
 pub mod filters;
+pub mod flatten_graph;
 pub mod fixed_shingle;
 pub mod graph;
 pub mod html_strip;
 mod jflex;
 mod java_char_tables;
 pub mod language;
+pub mod min_hash;
 pub mod ngram;
 pub mod normalizers;
 pub mod shingle;
@@ -38,6 +43,7 @@ mod standard_tables;
 pub mod string_distance;
 pub mod synonym;
 pub mod tokenizers;
+pub mod word_delimiter;
 
 pub use standard::{standard_analyze, Analyzed, StandardTokenizer, Token, TokenType};
 

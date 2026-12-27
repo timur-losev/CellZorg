@@ -251,6 +251,7 @@ impl IndicesService {
                             k.starts_with(crate::settings::INDEX_ANALYSIS_PREFIX)
                                 || *k == crate::settings::INDEX_MAX_NGRAM_DIFF
                                 || *k == crate::settings::INDEX_MAX_SHINGLE_DIFF
+                                || *k == crate::settings::INDEX_ANALYZE_MAX_TOKEN_COUNT
                         })
                         .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
                         .collect();
@@ -348,7 +349,8 @@ fn resolve_template(
     let analysis_settings = template_settings
         .iter()
         .filter(|(k, _)| k.starts_with(crate::settings::INDEX_ANALYSIS_PREFIX) || *k == crate::settings::INDEX_MAX_NGRAM_DIFF
-            || *k == crate::settings::INDEX_MAX_SHINGLE_DIFF)
+            || *k == crate::settings::INDEX_MAX_SHINGLE_DIFF
+            || *k == crate::settings::INDEX_ANALYZE_MAX_TOKEN_COUNT)
         .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
         .collect();
     let analysis = crate::settings::index_analyzers(&analysis_settings, index)?;

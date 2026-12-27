@@ -320,6 +320,24 @@ pub enum TokenFilter {
     StemmerOverride(Arc<StemmerOverrideMap>),
     /// One of Lucene's other stem filters
     Stem(Stemmer),
+    /// MinHashFilter(input, hashCount, bucketCount, hashSetSize, withRotation)
+    MinHash { hash_count: i32, bucket_count: i32, hash_set_size: i32, with_rotation: bool },
+    /// CJKBigramFilter(input, flags, outputUnigrams)
+    CjkBigram { flags: i32, output_unigrams: bool },
+    /// CommonGramsFilter(input, commonWords), wrapped in a
+    /// CommonGramsQueryFilter in query mode
+    CommonGrams { words: Arc<CharArraySet>, query_mode: bool },
+    /// FlattenGraphFilter
+    FlattenGraph,
+    /// KeywordRepeatFilter
+    KeywordRepeat,
+    /// WordDelimiterFilter(input, charTypeTable, flags, protWords)
+    WordDelimiter(Arc<crate::word_delimiter::WordDelimiterConfig>),
+    /// WordDelimiterGraphFilter(input, adjustInternalOffsets, charTypeTable,
+    /// flags, protWords)
+    WordDelimiterGraph(Arc<crate::word_delimiter::WordDelimiterConfig>),
+    /// DictionaryCompoundWordTokenFilter(input, dictionary, ...)
+    DictionaryCompound { dictionary: Arc<CharArraySet>, config: crate::compound::CompoundConfig },
     /// A filter defined outside Lucene (an Elasticsearch one)
     Extension(Extension),
 }
@@ -360,6 +378,9 @@ impl TokenFilter {
                 | TokenFilter::Snowball(_)
                 | TokenFilter::StemmerOverride(_)
                 | TokenFilter::Stem(_)
+                | TokenFilter::KeywordRepeat
+                | TokenFilter::WordDelimiter(_)
+                | TokenFilter::WordDelimiterGraph(_)
                 | TokenFilter::Truncate { .. }
                 | TokenFilter::HindiNormalization
                 | TokenFilter::BengaliNormalization
@@ -424,6 +445,27 @@ impl TokenFilter {
             TokenFilter::RomanianNormalization => language::romanian_normalization(input),
             TokenFilter::StemmerOverride(map) => language::stemmer_override(input, map),
             TokenFilter::Stem(stemmer) => crate::stemmers::stem_filter(input, *stemmer),
+            TokenFilter::MinHash { hash_count, bucket_count, hash_set_size, with_rotation } => {
+                crate::min_hash::min_hash_filter(input, *hash_count, *bucket_count, *hash_set_size, *with_rotation)
+            }
+            TokenFilter::CjkBigram { flags, output_unigrams } => {
+                crate::cjk::cjk_bigram_filter(input, *flags, *output_unigrams)
+            }
+            TokenFilter::CommonGrams { words, query_mode } => {
+                let grams = crate::common_grams::common_grams_filter(input, words);
+                if *query_mode {
+                    crate::common_grams::common_grams_query_filter(grams)
+                } else {
+                    grams
+                }
+            }
+            TokenFilter::FlattenGraph => crate::flatten_graph::flatten_graph_filter(input),
+            TokenFilter::KeywordRepeat => filters::keyword_repeat(input),
+            TokenFilter::WordDelimiter(config) => crate::word_delimiter::word_delimiter_filter(input, config),
+            TokenFilter::WordDelimiterGraph(config) => crate::word_delimiter::word_delimiter_graph_filter(input, config),
+            TokenFilter::DictionaryCompound { dictionary, config } => {
+                crate::compound::dictionary_compound_filter(input, dictionary, config)
+            }
             TokenFilter::Extension(Extension(filter)) => filter.apply(input),
             TokenFilter::KeywordMarker { keywords } => {
                 let mut input = input;

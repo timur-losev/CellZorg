@@ -5,7 +5,7 @@
 //     core/TypeTokenFilter.java, cjk/CJKWidthFilter.java, de/GermanNormalizationFilter.java,
 //     miscellaneous/{LengthFilter,TruncateTokenFilter,LimitTokenCountFilter,KeepWordFilter,
 //       FingerprintFilter,RemoveDuplicatesTokenFilter,ScandinavianFoldingFilter,
-//       ScandinavianNormalizationFilter,ScandinavianNormalizer}.java,
+//       ScandinavianNormalizationFilter,ScandinavianNormalizer,KeywordRepeatFilter}.java,
 //     pattern/{PatternCaptureGroupTokenFilter,PatternReplaceFilter}.java, classic/ClassicFilter.java,
 //     snowball/SnowballFilter.java, fr/FrenchAnalyzer.java (DEFAULT_ARTICLES)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
@@ -194,6 +194,18 @@ pub fn limit(mut input: Analyzed, max_token_count: usize, consume_all: bool) -> 
         }
     }
     input
+}
+
+/// KeywordRepeatFilter: each token twice, first marked a keyword, then
+/// unmarked at the same position.
+pub fn keyword_repeat(input: Analyzed) -> Analyzed {
+    let mut tokens = Vec::with_capacity(input.tokens.len() * 2);
+    for token in input.tokens {
+        let copy = Token { position_increment: 0, keyword: false, ..token.clone() };
+        tokens.push(Token { keyword: true, ..token });
+        tokens.push(copy);
+    }
+    Analyzed { tokens, ..input }
 }
 
 /// KeepWordFilter: the terms in the set.

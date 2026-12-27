@@ -31,7 +31,11 @@
 //     PathHierarchyTokenizerFactory,PatternTokenizerFactory,SimplePatternTokenizerFactory,
 //     SimplePatternSplitTokenizerFactory,XLowerCaseTokenizerFactory,CharGroupTokenizerFactory,
 //     ClassicTokenizerFactory,UAX29URLEmailTokenizerFactory,ClassicFilterFactory,
-//     SnowballTokenFilterFactory,StemmerTokenFilterFactory}.java
+//     SnowballTokenFilterFactory,StemmerTokenFilterFactory,StemmerOverrideTokenFilterFactory,
+//     WordDelimiterTokenFilterFactory,WordDelimiterGraphTokenFilterFactory,CJKBigramFilterFactory,
+//     CjkAnalyzerProvider,CommonGramsTokenFilterFactory,FlattenGraphTokenFilterFactory,
+//     MinHashTokenFilterFactory,AbstractCompoundWordTokenFilterFactory,
+//     DictionaryCompoundWordTokenFilterFactory}.java
 //   server/src/main/java/org/elasticsearch/index/analysis/PreConfiguredCharFilter.java
 //   server/src/main/java/org/elasticsearch/index/analysis/NormalizingCharFilterFactory.java
 //   server/src/main/java/org/elasticsearch/common/regex/Regex.java (compile, flagsFromString)
@@ -46,7 +50,8 @@
 //     keyword field's normalizer and search analyzers; normalizer_skip_store_original_value's default)
 //   server/src/main/java/org/elasticsearch/common/lucene/Lucene.java (WHITESPACE_ANALYZER)
 //   server/src/main/java/org/elasticsearch/index/analysis/Analysis.java (parseStemExclusion, getWordSet)
-//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (MAX_NGRAM_DIFF_SETTING)
+//   server/src/main/java/org/elasticsearch/index/IndexSettings.java (MAX_NGRAM_DIFF_SETTING,
+//     MAX_TOKEN_COUNT_SETTING)
 //
 // The analyzers and normalizers of an index: the components its
 // `index.analysis.*` settings define (char filters, tokenizers, token
@@ -85,7 +90,12 @@ use crate::analysis_filters::{CharGroupTokenizer, LowerCaseTokenizer, UniqueToke
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
+use core_analysis_lucene::language::StemmerOverrideMap;
 use core_analysis_lucene::stemmers::Stemmer;
+use core_analysis_lucene::compound::{self, CompoundConfig};
+use core_analysis_lucene::min_hash;
+use core_analysis_lucene::cjk;
+use core_analysis_lucene::word_delimiter::WordDelimiterConfig;
 use core_analysis_lucene::stopwords;
 use core_codec_lucene::java_hash::JavaHashSet;
 use core_analysis_lucene::synonym::{self, RuleError, RuleSink, SynonymMapBuilder};
@@ -278,7 +288,8 @@ const PORTED_FILTERS: &[&str] = &[
     "pattern_capture", "unique", "arabic_normalization", "persian_normalization", "sorani_normalization",
     "hindi_normalization", "bengali_normalization", "indic_normalization", "serbian_normalization", "classic",
     "snowball", "stemmer", "arabic_stem", "brazilian_stem", "czech_stem", "dutch_stem", "french_stem", "german_stem",
-    "kstem", "persian_stem", "russian_stem",
+    "kstem", "persian_stem", "russian_stem", "stemmer_override", "min_hash", "dictionary_decompounder",
+    "word_delimiter", "word_delimiter_graph", "cjk_bigram", "common_grams", "flatten_graph",
 ];
 const PORTED_TOKENIZERS: &[&str] = &[
     "standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram", "path_hierarchy",
@@ -286,7 +297,7 @@ const PORTED_TOKENIZERS: &[&str] = &[
     "uax_url_email",
 ];
 const PORTED_ANALYZERS: &[&str] = &[
-    "default", "standard", "keyword", "whitespace", "simple", "stop", "english", "snowball", "fingerprint", "pattern", "chinese", "armenian", "basque",
+    "default", "standard", "keyword", "whitespace", "simple", "stop", "english", "snowball", "fingerprint", "pattern", "chinese", "cjk", "armenian", "basque",
     "catalan", "danish", "dutch", "estonian", "finnish", "hungarian", "irish", "lithuanian", "norwegian", "romanian",
     "russian", "serbian", "swedish", "turkish", "arabic", "bengali", "brazilian", "bulgarian", "czech", "french",
     "galician", "german", "greek", "hindi", "indonesian", "italian", "latvian", "persian", "portuguese", "sorani",
@@ -298,17 +309,26 @@ pub const DEFAULT_MAX_NGRAM_DIFF: i32 = 1;
 /// IndexSettings.MAX_SHINGLE_DIFF_SETTING's default
 pub const DEFAULT_MAX_SHINGLE_DIFF: i32 = 3;
 
-/// The IndexSettings limits the factories read: index.max_ngram_diff and
-/// index.max_shingle_diff.
+/// IndexSettings.MAX_TOKEN_COUNT_SETTING's default
+const DEFAULT_MAX_TOKEN_COUNT: i32 = 10_000;
+
+/// The IndexSettings limits the factories read: index.max_ngram_diff,
+/// index.max_shingle_diff and index.analyze.max_token_count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub max_ngram_diff: i32,
     pub max_shingle_diff: i32,
+    /// index.analyze.max_token_count
+    pub max_token_count: i32,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { max_ngram_diff: DEFAULT_MAX_NGRAM_DIFF, max_shingle_diff: DEFAULT_MAX_SHINGLE_DIFF }
+        Limits {
+            max_ngram_diff: DEFAULT_MAX_NGRAM_DIFF,
+            max_shingle_diff: DEFAULT_MAX_SHINGLE_DIFF,
+            max_token_count: DEFAULT_MAX_TOKEN_COUNT,
+        }
     }
 }
 
@@ -856,6 +876,125 @@ fn parse_stop_words(s: &ComponentSettings, default: &[&str], ignore_case: bool) 
     Ok(CharArraySet::new(default.iter().copied(), false))
 }
 
+/// Analysis.parseWords without a default or named sets other than the
+/// stop word ones: `_none_` (an empty set), a list (its `_<language>_`
+/// entries standing for that set), else none.
+fn parse_words(s: &ComponentSettings, key: &str, ignore_case: bool) -> Result<Option<CharArraySet>, AnalysisError> {
+    if let Some(value) = get(s, key) {
+        let mut set = CharArraySet::new([], ignore_case);
+        if value == "_none_" {
+            return Ok(Some(set));
+        }
+        for word in get_as_list(s, key) {
+            match named_stop_words(&word)? {
+                Some(named) => named.iter().for_each(|w| set.add(w)),
+                None => set.add(&word),
+            }
+        }
+        return Ok(Some(set));
+    }
+    if s.contains_key(&format!("{key}_path")) {
+        return Err(AnalysisError::NotSupported(format!("[{key}_path] is not supported yet")));
+    }
+    Ok(None)
+}
+
+/// The settings of WordDelimiterTokenFilterFactory and (`graph`)
+/// WordDelimiterGraphTokenFilterFactory: `type_table`
+/// (Analysis.getWordList), the flags, `protected_words`
+/// (Analysis.getWordSet, `protected_words_case`), and the graph's
+/// `ignore_keywords` and `adjust_offsets`.
+fn word_delimiter_config(s: &ComponentSettings, graph: bool) -> Result<WordDelimiterConfig, AnalysisError> {
+    use core_analysis_lucene::word_delimiter as wd;
+    if s.contains_key("type_table_path") {
+        return Err(AnalysisError::NotSupported("[type_table_path] is not supported yet".into()));
+    }
+    let char_type_table = if s.contains_key("type_table") {
+        parse_word_delimiter_types(&get_as_list(s, "type_table"))?
+    } else {
+        wd::default_char_type_table()
+    };
+    let mut options = vec![
+        (wd::GENERATE_WORD_PARTS, "generate_word_parts", true),
+        (wd::GENERATE_NUMBER_PARTS, "generate_number_parts", true),
+        (wd::CATENATE_WORDS, "catenate_words", false),
+        (wd::CATENATE_NUMBERS, "catenate_numbers", false),
+        (wd::CATENATE_ALL, "catenate_all", false),
+        (wd::SPLIT_ON_CASE_CHANGE, "split_on_case_change", true),
+        (wd::PRESERVE_ORIGINAL, "preserve_original", false),
+        (wd::SPLIT_ON_NUMERICS, "split_on_numerics", true),
+        (wd::STEM_ENGLISH_POSSESSIVE, "stem_english_possessive", true),
+    ];
+    if graph {
+        options.push((wd::IGNORE_KEYWORDS, "ignore_keywords", false));
+    }
+    let mut flags = 0;
+    for (flag, key, default) in options {
+        if get_as_boolean(s, key, default)? {
+            flags |= flag;
+        }
+    }
+    if s.contains_key("protected_words_path") {
+        return Err(AnalysisError::NotSupported("[protected_words_path] is not supported yet".into()));
+    }
+    let protected_words = if s.contains_key("protected_words") {
+        let ignore_case = get_as_boolean(s, "protected_words_case", false)?;
+        Some(CharArraySet::new(get_as_list(s, "protected_words").iter().map(String::as_str), ignore_case))
+    } else {
+        None
+    };
+    let adjust_internal_offsets = graph && get_as_boolean(s, "adjust_offsets", true)?;
+    Ok(WordDelimiterConfig { flags, char_type_table, protected_words, adjust_internal_offsets })
+}
+
+/// WordDelimiterTokenFilterFactory.parseTypes: `c => TYPE` rules (the
+/// mapping rule pattern; the char unescaped as MappingCharFilterFactory
+/// does) over the default table, grown to the highest char mapped.
+fn parse_word_delimiter_types(rules: &[String]) -> Result<Vec<u8>, AnalysisError> {
+    use core_analysis_lucene::word_delimiter as wd;
+    static RULE: OnceLock<cr_java_regex::Pattern> = OnceLock::new();
+    let pattern = RULE.get_or_init(|| {
+        cr_java_regex::Pattern::compile("(.*)\\s*=>\\s*(.*)\\s*$", 0).expect("the rule pattern compiles")
+    });
+    let mut types: BTreeMap<u16, u8> = BTreeMap::new();
+    for rule in rules {
+        let invalid = |what: &str| AnalysisError::Wrapped {
+            kind: "runtime_exception",
+            reason: format!("Invalid Mapping Rule : [{rule}]{what}"),
+            cause: None,
+        };
+        let mut m = pattern.matcher(rule.encode_utf16().collect(), None);
+        if !m.find().unwrap_or(false) {
+            return Err(invalid(""));
+        }
+        let lhs = parse_mapping_string(java_trim(&m.group(1).ok().flatten().unwrap_or_default()))?;
+        let rhs = String::from_utf16_lossy(java_trim(&m.group(2).ok().flatten().unwrap_or_default()));
+        let rhs = match rhs.as_str() {
+            "LOWER" => Some(wd::LOWER),
+            "UPPER" => Some(wd::UPPER),
+            "ALPHA" => Some(wd::ALPHA),
+            "DIGIT" => Some(wd::DIGIT),
+            "ALPHANUM" => Some(wd::ALPHANUM),
+            "SUBWORD_DELIM" => Some(wd::SUBWORD_DELIM),
+            _ => None,
+        };
+        if lhs.len() != 1 {
+            return Err(invalid(". Only a single character is allowed."));
+        }
+        let Some(rhs) = rhs else {
+            return Err(invalid(". Illegal type."));
+        };
+        types.insert(lhs[0], rhs);
+    }
+    let default = wd::default_char_type_table();
+    let last = types.keys().next_back().map_or(0, |&k| k as usize + 1);
+    let mut table: Vec<u8> = (0..last.max(default.len())).map(|i| wd::get_type(i as u32)).collect();
+    for (c, t) in types {
+        table[c as usize] = t;
+    }
+    Ok(table)
+}
+
 /// Analysis.parseStemExclusion with an empty default: `_none_` or no
 /// setting is none, a list is the words (case-sensitive).
 fn parse_stem_exclusion(s: &ComponentSettings) -> CharArraySet {
@@ -1008,6 +1147,131 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
                 _ => TokenFilter::Snowball("French".into()),
             };
             TokenFilterFactory::plain(name, vec![marker, stem], false)
+        }
+        // WordDelimiterTokenFilterFactory, WordDelimiterGraphTokenFilterFactory
+        "word_delimiter" => {
+            let config = word_delimiter_config(s, false)?;
+            TokenFilterFactory {
+                breaks_fvh: true,
+                ..no_synonyms(name, Ok(vec![TokenFilter::WordDelimiter(Arc::new(config))]))
+            }
+        }
+        "word_delimiter_graph" => {
+            let config = word_delimiter_config(s, true)?;
+            no_synonyms(name, Ok(vec![TokenFilter::WordDelimiterGraph(Arc::new(config))]))
+        }
+        // CJKBigramFilterFactory: the scripts not ignored; with unigrams the
+        // stream is no graph (DisableGraphAttribute) and parses no synonyms
+        "cjk_bigram" => {
+            let output_unigrams = get_as_boolean(s, "output_unigrams", false)?;
+            let ignored = get_as_list(s, "ignored_scripts");
+            let flags = [("han", cjk::HAN), ("hiragana", cjk::HIRAGANA), ("katakana", cjk::KATAKANA), ("hangul", cjk::HANGUL)]
+                .iter()
+                .filter(|(script, _)| !ignored.iter().any(|i| i == script))
+                .fold(0, |flags, (_, flag)| flags | flag);
+            let filters = vec![TokenFilter::CjkBigram { flags, output_unigrams }];
+            if output_unigrams {
+                TokenFilterFactory { disables_graph: true, ..no_synonyms(name, Ok(filters)) }
+            } else {
+                TokenFilterFactory::plain(name, filters, false)
+            }
+        }
+        // CommonGramsTokenFilterFactory: `common_words`
+        // (Analysis.parseCommonWords, `_none_` an empty set), required
+        "common_grams" => {
+            let ignore_case = get_as_boolean(s, "ignore_case", false)?;
+            let query_mode = get_as_boolean(s, "query_mode", false)?;
+            let Some(words) = parse_words(s, "common_words", ignore_case)? else {
+                return Err(AnalysisError::iae(
+                    "missing or empty [common_words] or [common_words_path] configuration for common_grams token filter",
+                ));
+            };
+            no_synonyms(name, Ok(vec![TokenFilter::CommonGrams { words: Arc::new(words), query_mode }]))
+        }
+        // FlattenGraphTokenFilterFactory
+        "flatten_graph" => TokenFilterFactory::plain(name, vec![TokenFilter::FlattenGraph], false),
+        // MinHashTokenFilterFactory: the settings bounded, then handed to
+        // Lucene's MinHashFilterFactory (withRotation parsed leniently,
+        // defaulting to bucketCount > 1); MinHashFilter checks the counts
+        "min_hash" => {
+            const MAX: i32 = 10_000;
+            let hash_count = get_as_int(s, "hash_count", min_hash::DEFAULT_HASH_COUNT)?;
+            let bucket_count = get_as_int(s, "bucket_count", min_hash::DEFAULT_BUCKET_COUNT)?;
+            let hash_set_size = get_as_int(s, "hash_set_size", min_hash::DEFAULT_HASH_SET_SIZE)?;
+            let params = [("hash_count", hash_count), ("bucket_count", bucket_count), ("hash_set_size", hash_set_size)];
+            for (key, value) in params {
+                if get(s, key).is_some() && value > MAX {
+                    return Err(AnalysisError::iae(format!("[{key}] must not exceed [{MAX}] but was [{value}]")));
+                }
+            }
+            if params.iter().any(|(key, _)| get(s, key).is_some()) {
+                let max_token_count = limits.max_token_count as i64;
+                let max_output_tokens = hash_count as i64 * bucket_count as i64 * hash_set_size as i64;
+                if max_output_tokens > max_token_count {
+                    return Err(AnalysisError::iae(format!(
+                        "The product of hash_count [{hash_count}], bucket_count [{bucket_count}], and hash_set_size \
+                         [{hash_set_size}] is [{max_output_tokens}], which exceeds the maximum token count limit \
+                         [{max_token_count}]. This limit can be set by changing the [index.analyze.max_token_count] \
+                         index level setting."
+                    )));
+                }
+            }
+            let with_rotation = match get(s, "with_rotation") {
+                Some(v) => v.eq_ignore_ascii_case("true"),
+                None => min_hash::default_with_rotation(bucket_count),
+            };
+            let create = min_hash::check_min_hash_args(hash_count, bucket_count, hash_set_size)
+                .map(|()| vec![TokenFilter::MinHash { hash_count, bucket_count, hash_set_size, with_rotation }])
+                .map_err(AnalysisError::IllegalArgument);
+            TokenFilterFactory { rejects_synonyms: false, ..no_synonyms(name, create) }
+        }
+        // DictionaryCompoundWordTokenFilterFactory: `word_list`
+        // (Analysis.getWordSet, `word_list_case`); the factory passes
+        // reuseChars = true where Lucene 10 takes
+        // onlyLongestMatchIgnoreSubwords, so subwords are always skipped;
+        // the dictionary is not decompounded while a later filter parses
+        // synonyms (IDENTITY_FILTER)
+        "dictionary_decompounder" => {
+            let config = CompoundConfig {
+                min_word_size: get_as_int(s, "min_word_size", compound::DEFAULT_MIN_WORD_SIZE)?,
+                min_subword_size: get_as_int(s, "min_subword_size", compound::DEFAULT_MIN_SUBWORD_SIZE)?,
+                max_subword_size: get_as_int(s, "max_subword_size", compound::DEFAULT_MAX_SUBWORD_SIZE)?,
+                only_longest_match: get_as_boolean(s, "only_longest_match", false)?,
+                only_longest_match_ignore_subwords: true,
+            };
+            if s.contains_key("word_list_path") {
+                return Err(AnalysisError::NotSupported("[word_list_path] is not supported yet".into()));
+            }
+            if !s.contains_key("word_list") {
+                return Err(AnalysisError::iae(format!(
+                    "word_list must be provided for [{name}], either as a path to a file, or directly"
+                )));
+            }
+            let ignore_case = get_as_boolean(s, "word_list_case", false)?;
+            let words = CharArraySet::new(get_as_list(s, "word_list").iter().map(String::as_str), ignore_case);
+            let create = config
+                .check()
+                .map(|()| vec![TokenFilter::DictionaryCompound { dictionary: Arc::new(words), config }])
+                .map_err(AnalysisError::IllegalArgument);
+            TokenFilterFactory {
+                synonym_filter: Some(Vec::new()),
+                rejects_synonyms: false,
+                ..no_synonyms(name, create)
+            }
+        }
+        // StemmerOverrideTokenFilterFactory: `rules` (Analysis.getWordList),
+        // each "key, key => stem"
+        "stemmer_override" => {
+            if s.contains_key("rules_path") {
+                return Err(AnalysisError::NotSupported("[rules_path] is not supported yet".into()));
+            }
+            if get(s, "rules").is_none() && !s.contains_key("rules") {
+                return Err(AnalysisError::iae(
+                    "stemmer override filter requires either `rules` or `rules_path` to be configured",
+                ));
+            }
+            let map = stemmer_override_rules(&get_as_list(s, "rules"))?;
+            TokenFilterFactory::plain(name, vec![TokenFilter::StemmerOverride(Arc::new(map))], false)
         }
         // StemmerTokenFilterFactory: the language is checked when the
         // factory is made
@@ -1323,6 +1587,38 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
         "kstem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::KStem)], false)),
         "russian_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Snowball("Russian".into())], false)),
         "reverse" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Reverse], false)),
+        "cjk_bigram" => Ok(TokenFilterFactory::plain(
+            name,
+            vec![TokenFilter::CjkBigram { flags: cjk::HAN | cjk::HIRAGANA | cjk::KATAKANA | cjk::HANGUL, output_unigrams: false }],
+            false,
+        )),
+        "keyword_repeat" => Ok(no_synonyms(name, Ok(vec![TokenFilter::KeywordRepeat]))),
+        "common_grams" => Ok(no_synonyms(
+            name,
+            Ok(vec![TokenFilter::CommonGrams { words: Arc::new(CharArraySet::new([], false)), query_mode: false }]),
+        )),
+        // WordDelimiterFilter and (indices since 7.3.0, offsets adjusted)
+        // WordDelimiterGraphFilter: the default table and flags, no
+        // protected words
+        "word_delimiter" | "word_delimiter_graph" => {
+            use core_analysis_lucene::word_delimiter as wd;
+            let config = WordDelimiterConfig {
+                flags: wd::GENERATE_WORD_PARTS
+                    | wd::GENERATE_NUMBER_PARTS
+                    | wd::SPLIT_ON_CASE_CHANGE
+                    | wd::SPLIT_ON_NUMERICS
+                    | wd::STEM_ENGLISH_POSSESSIVE,
+                char_type_table: wd::default_char_type_table(),
+                protected_words: None,
+                adjust_internal_offsets: name == "word_delimiter_graph",
+            };
+            let filter = if name == "word_delimiter" {
+                TokenFilter::WordDelimiter(Arc::new(config))
+            } else {
+                TokenFilter::WordDelimiterGraph(Arc::new(config))
+            };
+            Ok(no_synonyms(name, Ok(vec![filter])))
+        }
         // singleton("shingle", false, false, ...): new ShingleFilter(input)
         // with a DisableGraphAttribute
         "shingle" => {
@@ -2185,6 +2481,22 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
             );
             NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), lower)
         }
+        // CjkAnalyzerProvider: CJKAnalyzer(parseStopWords(default set))
+        "cjk" => {
+            let default = stopwords::default_set("cjk").expect("the CJK stop words");
+            let stop_words = parse_stop_words(s, default, get_as_boolean(s, "stopwords_case", false)?)?;
+            let all = cjk::HAN | cjk::HIRAGANA | cjk::KATAKANA | cjk::HANGUL;
+            let chain = Chain::new(
+                Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 },
+                vec![
+                    TokenFilter::CjkWidth,
+                    TokenFilter::LowerCase,
+                    TokenFilter::CjkBigram { flags: all, output_unigrams: false },
+                    TokenFilter::Stop { stop_words: Arc::new(stop_words) },
+                ],
+            );
+            NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), vec![TokenFilter::CjkWidth, TokenFilter::LowerCase])
+        }
         "snowball" => snowball_analyzer(name, s)?,
         "fingerprint" => fingerprint_analyzer(name, s)?,
         "pattern" => pattern_analyzer(name, s)?,
@@ -2201,6 +2513,37 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
         "simple" => NamedAnalyzer::built_in(name, Analyzer::Simple, lower),
         _ => unreachable!("every ported analyzer type is handled"),
     })
+}
+
+/// StemmerOverrideTokenFilterFactory.parseRules with "=>": a rule is keys
+/// (split on commas) and one stem, each trimmed (String.trim); a malformed
+/// rule is a RuntimeException.
+fn stemmer_override_rules(rules: &[String]) -> Result<StemmerOverrideMap, AnalysisError> {
+    let trim = |t: &str| t.trim_matches(|c: char| c <= ' ').to_string();
+    let invalid = |rule: &str| AnalysisError::Wrapped {
+        kind: "runtime_exception",
+        reason: format!("Invalid Keyword override Rule:{rule}"),
+        cause: None,
+    };
+    let mut map = StemmerOverrideMap::new(false);
+    for rule in rules {
+        let sides: Vec<&str> = rule.split("=>").collect();
+        if sides.len() != 2 {
+            return Err(invalid(rule));
+        }
+        let stem = trim(sides[1]);
+        if stem.is_empty() || stem.contains(',') {
+            return Err(invalid(rule));
+        }
+        for key in sides[0].split(',') {
+            let key = trim(key);
+            if key.is_empty() {
+                return Err(invalid(rule));
+            }
+            map.add(&key, &stem);
+        }
+    }
+    Ok(map)
 }
 
 /// FingerprintAnalyzerProvider.parseSeparator: one UTF-16 unit, a space
@@ -2906,6 +3249,7 @@ impl IndexAnalyzers {
         let limits = Limits {
             max_ngram_diff: limit("index.max_ngram_diff").unwrap_or(DEFAULT_MAX_NGRAM_DIFF),
             max_shingle_diff: limit("index.max_shingle_diff").unwrap_or(DEFAULT_MAX_SHINGLE_DIFF),
+            max_token_count: limit("index.analyze.max_token_count").unwrap_or(DEFAULT_MAX_TOKEN_COUNT),
         };
         let factories = Self::factories(&analysis, limits)?;
         let context = BuildContext::CreateIndex;
@@ -3519,7 +3863,7 @@ mod tests {
             "language [klingon] not support for lower case"
         );
         // registered but not ported
-        assert!(matches!(err(&[("index.analysis.filter.f.type", "cjk_bigram")]), AnalysisError::NotSupported(_)));
+        assert!(matches!(err(&[("index.analysis.filter.f.type", "delimited_payload")]), AnalysisError::NotSupported(_)));
     }
 
     #[test]
