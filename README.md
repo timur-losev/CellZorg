@@ -346,21 +346,21 @@ YAML conformance over time (full table in [TESTING.md](TESTING.md)):
 | 2026-12-27 | condition and predicate_token_filter | 2535 (97.7%) |
 | 2026-12-27 | delimited_payload, payloads | 2535 (97.7%) |
 | 2026-12-27 | modules in nodes info | 2535 (97.7%) |
-| 2026-12-27 | e6856d8 (its changed files missing) | 2535 (97.7%) |
-| 2026-12-27 | c55c6fe | 2535 (97.7%) |
-| 2026-12-27 | db38de6 | 2535 (97.7%) |
-| 2026-12-27 | c4ba8df | 2535 (97.7%) |
-| 2026-12-27 | 5996e5e | 2535 (97.7%) |
-| 2026-12-27 | b2c158a | 2536 (97.7%) |
-| 2026-12-27 | 922fb58 | 2536 (97.7%) |
-| 2026-12-27 | 2eab656 (2,600 tests from here: one more file parses) | 2541 (97.7%) |
-| 2026-12-27 | d5995a0 | 2541 (97.7%) |
-| 2026-12-27 | 680bbd5 | 2541 (97.7%) |
-| 2026-12-27 | 764fb59 | 2541 (97.7%) |
-| 2026-12-27 | fdc37cd | 2541 (97.7%) |
-| 2026-12-27 | 6b0f0c4 | 2541 (97.7%) |
-| 2026-12-27 | 05f5250 | 2541 (97.7%) |
-| 2026-12-27 | b2ffddd | 2542 (97.8%) |
+| 2026-12-27 | grok, dissect in runtime fields (files missing) | 2535 (97.7%) |
+| 2026-12-27 | runtime fields in aggregations, sorts, docvalue_fields | 2535 (97.7%) |
+| 2026-12-27 | geo_point runtime fields, distance_feature | 2535 (97.7%) |
+| 2026-12-27 | index-time field scripts | 2535 (97.7%) |
+| 2026-12-27 | runtime fields in highlighting, synthetic source | 2535 (97.7%) |
+| 2026-12-27 | geo_point multi-fields, ingest field access | 2536 (97.7%) |
+| 2026-12-27 | ranking evaluation API | 2536 (97.7%) |
+| 2026-12-27 | field name length limit (2,600 tests from here) | 2541 (97.7%) |
+| 2026-12-27 | normalize_for_stream processor | 2541 (97.7%) |
+| 2026-12-27 | streams, reindex management APIs | 2541 (97.7%) |
+| 2026-12-27 | join field | 2541 (97.7%) |
+| 2026-12-27 | parent_id, has_child, has_parent; children, parent aggs | 2541 (97.7%) |
+| 2026-12-27 | has_child, has_parent inner hits | 2541 (97.7%) |
+| 2026-12-27 | Lucene expressions | 2541 (97.7%) |
+| 2026-12-27 | bitmap module, bitmap_terms, roaring_bitmap | 2542 (97.8%) |
 
 ## Milestones
 
