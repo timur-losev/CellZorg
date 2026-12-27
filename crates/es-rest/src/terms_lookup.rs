@@ -149,6 +149,7 @@ impl RequestLookups {
 /// getSourceAsMap), none where the document or its source is missing.
 fn fetch(node: &Node, lookup: &TermsLookup, max_terms_count: usize) -> Result<Vec<Value>, EsException> {
     let (svc, routing) = crate::documents::resolve_get_target(node, &lookup.index, lookup.routing.clone())?;
+    not_held_here(&svc, &lookup.id, routing.as_deref())?;
     let request = crate::synthetic_vectors::source_request(&svc.mapping(), None, false);
     let found = crate::documents::shard_get_with_source(
         &svc,
@@ -187,6 +188,7 @@ fn fetch(node: &Node, lookup: &TermsLookup, max_terms_count: usize) -> Result<Ve
 /// document (`preference=_local`) and its source.
 fn fetch_source(node: &Node, (index, id, routing): &SourceKey) -> Result<Option<Vec<u8>>, EsException> {
     let (svc, routing) = crate::documents::resolve_get_target(node, index, routing.clone())?;
+    not_held_here(&svc, id, routing.as_deref())?;
     let request = crate::synthetic_vectors::source_request(&svc.mapping(), None, false);
     let found = crate::documents::shard_get_with_source(
         &svc,
@@ -202,6 +204,20 @@ fn fetch_source(node: &Node, (index, id, routing): &SourceKey) -> Result<Option<
     let Some(g) = found else { return Ok(None) };
     let source = crate::synthetic_vectors::get_source(&svc.mapping(), &g, None)?;
     Ok(Some(source.unwrap_or_default()))
+}
+
+/// A get from the shard this thread holds: a percolator query indexed
+/// into the shard it fetches from (whose realtime get the shard's lock,
+/// held while the document parses, keeps from running here).
+fn not_held_here(svc: &es_index::indices::IndexService, id: &str, routing: Option<&str>) -> Result<(), EsException> {
+    let shard = svc.id_shard(id, routing)?;
+    if svc.shard_held_here(shard) {
+        return Err(EsException::not_supported(format!(
+            "a percolator query that fetches document [{id}] from the shard [{}][{shard}] it is indexed into is not supported yet",
+            svc.name()
+        )));
+    }
+    Ok(())
 }
 
 /// TermsQueryBuilder.tooManyTermsException's message.

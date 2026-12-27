@@ -341,6 +341,7 @@ impl From<DocError> for EsException {
         // marked `java`
         out.is_elasticsearch = !e.java && (e.error_type == "exception" || !is_java_exception(&e.error_type));
         out.parse_location = e.parse_location;
+        out.metadata = e.metadata;
         if let Some(c) = e.caused_by {
             out = out.with_cause((*c).into());
         }

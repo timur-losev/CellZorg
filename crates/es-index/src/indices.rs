@@ -505,6 +505,13 @@ impl std::fmt::Debug for IndexService {
     }
 }
 
+thread_local! {
+    /// The shards this thread holds locked (their cells' addresses): an
+    /// action run while one is held (a percolator query's fetch, made
+    /// while the shard parses the document) must not lock it again
+    static HELD: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A locked shard of an index; waking its refresh waiters on release.
 pub struct ShardGuard<'a> {
     guard: MutexGuard<'a, Option<IndexShard>>,
@@ -526,6 +533,13 @@ impl std::ops::DerefMut for ShardGuard<'_> {
 
 impl Drop for ShardGuard<'_> {
     fn drop(&mut self) {
+        let addr = self.cell as *const ShardCell as usize;
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            if let Some(i) = h.iter().rposition(|a| *a == addr) {
+                h.swap_remove(i);
+            }
+        });
         if self.cell.waiters.load(Ordering::SeqCst) > 0 {
             self.cell.refreshed.notify_all();
         }
@@ -797,7 +811,15 @@ impl IndexService {
             }
             return Err(EsException::index_not_found(&self.name));
         }
+        HELD.with(|h| h.borrow_mut().push(cell as *const ShardCell as usize));
         Ok(ShardGuard { guard, cell })
+    }
+
+    /// Whether this thread holds the shard locked (locking it again would
+    /// never return).
+    pub fn shard_held_here(&self, id: u32) -> bool {
+        let addr = &self.shards[id as usize] as *const ShardCell as usize;
+        HELD.with(|h| h.borrow().contains(&addr))
     }
 
     fn engine_error(&self, shard: u32, e: crate::engine::EngineError) -> EsException {

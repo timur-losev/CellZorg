@@ -38,6 +38,22 @@ impl NodeSelf {
 /// in an Arc).
 pub fn install(node: &Arc<Node>) {
     let _ = node.this.0.set(Arc::downgrade(node));
+    let _ = INSTALLED.set(Arc::downgrade(node));
+}
+
+/// The node of this process, for what runs below the node's own
+/// requests (the percolator field's parse of a document)
+static INSTALLED: OnceLock<Weak<Node>> = OnceLock::new();
+
+/// The client of this process's node (none before it is installed) with
+/// lookups of its own: PercolatorFieldMapper.parse's QueryRewriteContext,
+/// whose fetches resolve no indices (resolveMaxTermsCount gives
+/// Integer.MAX_VALUE)
+pub(crate) fn installed_client() -> NodeClient {
+    NodeClient {
+        node: INSTALLED.get().cloned(),
+        lookups: Arc::new(crate::terms_lookup::RequestLookups::with_max_terms_count(i32::MAX as usize)),
+    }
 }
 
 /// SearchExecutionContext.getClient: None where queries are built outside

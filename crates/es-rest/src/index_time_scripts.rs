@@ -141,7 +141,7 @@ pub(crate) fn runtime_type(f: &FieldMapping, script: &IndexScript) -> Result<Run
 
 /// A failure of the document
 fn doc_err(kind: &str, reason: impl Into<String>) -> DocError {
-    DocError { error_type: kind.to_string(), reason: reason.into(), caused_by: None, java: false, parse_location: None }
+    DocError { error_type: kind.to_string(), reason: reason.into(), caused_by: None, java: false, parse_location: None, metadata: Vec::new() }
 }
 
 /// FieldMapper.executeScript's failure (a DocumentParsingException at no

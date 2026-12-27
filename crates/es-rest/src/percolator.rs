@@ -15,7 +15,9 @@
 //   PercolatorMatchedSlotSubFetchPhase.java (the slot and matched queries fields)
 //   PercolatorHighlightSubFetchPhase.java (each slot's highlight fields)
 // and server/src/main/java/org/elasticsearch/index/query/AbstractQueryBuilder.java
-// (parseTopLevelQuery's query name consumer, parseInnerQueryBuilder),
+// (parseTopLevelQuery's query name consumer, parseInnerQueryBuilder, rewrite),
+// Rewriteable.java (rewriteAndFetch), TermsQueryBuilder.java and
+// AbstractGeometryQueryBuilder.java (doRewrite's fetches),
 // server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java
 // (CustomBinaryDocValuesField's encoding); from Lucene, findNamedMatches,
 // fromSubMatches and the matches of BooleanWeight and DisjunctionMaxQuery.
@@ -77,13 +79,14 @@ pub fn install() {
 struct Queries;
 
 fn doc_err(kind: &str, reason: impl Into<String>) -> DocError {
-    DocError { error_type: kind.to_string(), reason: reason.into(), caused_by: None, java: false, parse_location: None }
+    DocError { error_type: kind.to_string(), reason: reason.into(), caused_by: None, java: false, parse_location: None, metadata: Vec::new() }
 }
 
 fn doc_error(e: &EsException) -> DocError {
     DocError {
         caused_by: e.caused_by.as_deref().map(|c| Box::new(doc_error(c))),
         java: !e.is_elasticsearch,
+        metadata: e.metadata.clone(),
         ..doc_err(&e.error_type, e.reason.clone())
     }
 }
@@ -98,6 +101,8 @@ impl es_data::document::PercolatorQueries for Queries {
         let mut map = FieldMap::clone(&percolate_context(mapping));
         map.now_millis = Some(es_index::shard::now_millis());
         map.analysis_wrappers = true;
+        // the fetches of rewriteAndFetch: the node's client
+        map.client = crate::node_client::installed_client();
         // (QueryBuilder.toQuery: no SearchExecutionContext.toQuery
         // wrapping)
         let lucene = crate::dsl::parse_query_named_wrapped(&value, &FieldTypes::Mapping(&map))
@@ -108,10 +113,34 @@ impl es_data::document::PercolatorQueries for Queries {
             let e = EsException::not_supported(format!("a percolator query holding a [{}] query is not supported yet", u.0));
             (doc_error(&e), query.end_location())
         })?;
+        // the fetches, which the parse above made (and cached) already
+        let mut fetched_any = false;
+        let types = FieldTypes::Mapping(&map);
+        let builder = builder
+            .fetch(&mut |f: &query_wire::Fetch| -> Result<query_wire::Kind, DslError> {
+                fetched_any = true;
+                let kind = match f {
+                    query_wire::Fetch::TermsLookup { lookup, .. } => {
+                        let lookup = crate::terms_lookup::TermsLookup::parse(lookup.as_object().expect("a lookup object"))?;
+                        let values = types
+                            .client()
+                            .terms_lookup(&lookup, usize::MAX)
+                            .map_err(|e| DslError { exception: Some(Box::new(e)), ..crate::dsl::err("exception", "") })?;
+                        f.fetched(Some(&values), None)
+                    }
+                    query_wire::Fetch::IndexedShape { body, .. } => f.fetched(None, crate::geo_shape_query::fetch_shape(body, &types)?),
+                };
+                kind.ok_or_else(|| crate::dsl::unsupported("a percolator query whose fetched shape is missing"))
+            })
+            .map_err(|e| (doc_error(&crate::action::dsl_exception(e.without_to_query_wrapping())), query.end_location()))?;
+        if fetched_any {
+            es_index::shard::request_flush_after_write();
+        }
         let rewritten = query_wire::rewrite(builder.clone());
         // processQuery reads the rewritten builder's query (a clause
-        // rewritten to match_none empties its parent)
-        let lucene = if rewritten.bytes() != builder.bytes() {
+        // rewritten to match_none empties its parent; a fetched
+        // geo_shape has no strategy)
+        let lucene = if fetched_any || rewritten.bytes() != builder.bytes() {
             crate::dsl::parse_query_named_wrapped(&rewritten.to_json(), &FieldTypes::Mapping(&map))
                 .map_err(|e| (doc_error(&crate::action::dsl_exception(e.without_to_query_wrapping())), query.end_location()))?
         } else {

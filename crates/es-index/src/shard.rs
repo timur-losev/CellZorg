@@ -121,6 +121,20 @@ pub struct IndexShard {
     recovery: RecoveryState,
 }
 
+thread_local! {
+    static FLUSH_AFTER_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Asks the shard this thread writes to for a flush once the request's
+/// operations are written: a document whose parse fetched other
+/// documents (a percolator query's terms lookup or indexed shape) is
+/// committed at once, so that no translog replay, which runs before the
+/// node can serve the fetch, parses it again. (ES fetches again on
+/// replay, and fails the shard's recovery when the fetch fails.)
+pub fn request_flush_after_write() {
+    FLUSH_AFTER_WRITE.with(|f| f.set(true));
+}
+
 impl IndexShard {
     /// A new, empty primary (StoreRecovery from an empty store).
     /// `merge_after_recovery`: PostRecoveryMerger applies (see
@@ -475,8 +489,12 @@ impl IndexShard {
     }
 
     /// IndexShard.afterWriteOperation (run inline instead of on the flush
-    /// pool).
+    /// pool); a flush the request's parse asked for
+    /// (request_flush_after_write) runs first.
     pub fn after_write_operation(&mut self) -> Result<(), EngineError> {
+        if FLUSH_AFTER_WRITE.with(|f| f.replace(false)) {
+            self.flush(false)?;
+        }
         if self.engine.should_periodically_flush() {
             self.flush(false)?;
             self.engine.metrics().periodic_flush.inc(1);

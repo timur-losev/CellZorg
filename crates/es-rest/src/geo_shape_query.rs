@@ -111,6 +111,13 @@ pub(crate) fn parse(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Que
     named(cx, NAME, p.name, Query::boosted(q, p.boost))
 }
 
+/// doRewrite's fetch of a query's indexed shape (the query's object, as
+/// read_spec read it without a shape)
+pub(crate) fn fetch_shape(body: &Value, types: &FieldTypes) -> Result<Option<Geometry>, DslError> {
+    let (p, _, _) = read_params(body)?;
+    indexed_shape(&p, types)
+}
+
 /// parsedParamsFromXContent and the builder's constructors: the
 /// parameters, the field and the relation
 fn read_params(body: &Value) -> Result<(Params, String, ShapeRelation), DslError> {

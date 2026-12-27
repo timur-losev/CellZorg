@@ -1476,6 +1476,7 @@ impl Engine {
                         caused_by: None,
                         java: true,
                         parse_location: None,
+                        metadata: Vec::new(),
                     })
                 });
                 return Err(EngineError::Document(DocError {
@@ -1484,6 +1485,7 @@ impl Engine {
                     caused_by,
                     java: true,
                     parse_location: None,
+                    metadata: Vec::new(),
                 }));
             }
         };
@@ -1976,6 +1978,7 @@ impl Engine {
                 caused_by: None,
                 java: true,
                 parse_location: None,
+                metadata: Vec::new(),
             }));
         }
         let policy = crate::merge_policy::EsMergePolicy::new(self.time_based_merges)

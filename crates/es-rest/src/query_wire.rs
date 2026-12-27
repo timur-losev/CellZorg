@@ -859,6 +859,31 @@ pub struct Builder {
     pub kind: Kind,
 }
 
+/// What a builder fetches as Rewriteable.rewriteAndFetch rewrites it
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fetch {
+    /// TermsQueryBuilder.doRewrite's TermsLookupFetch
+    TermsLookup { field: String, lookup: Value },
+    /// AbstractGeometryQueryBuilder.doRewrite's get of the indexed shape:
+    /// the query's object, its relation and ignore_unmapped
+    IndexedShape { body: Value, field: String, relation: i32, ignore_unmapped: bool },
+}
+
+impl Fetch {
+    /// The builder fetched: TermsQueryBuilder(fieldName, values), or
+    /// newShapeQueryBuilder(fieldName, shape) with the relation and
+    /// ignore_unmapped (no strategy)
+    pub fn fetched(&self, values: Option<&[Value]>, shape: Option<es_data::geometry::Geometry>) -> Option<Kind> {
+        Some(match self {
+            Fetch::TermsLookup { field, .. } => Kind::Terms { field: field.clone(), values: values?.iter().map(object_bytes).collect() },
+            Fetch::IndexedShape { field, relation, ignore_unmapped, .. } => {
+                let shape = shape?;
+                Kind::GeoShape { field: field.clone(), shape: Box::new(shape), relation: *relation, ignore_unmapped: *ignore_unmapped, strategy: None }
+            }
+        })
+    }
+}
+
 /// FunctionScoreQueryBuilder's state
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionScoreState {
@@ -1558,6 +1583,10 @@ pub enum Kind {
     },
     Script(Box<ScriptState>),
     FunctionScore(Box<FunctionScoreState>),
+    /// A builder Rewriteable.rewriteAndFetch replaces with what it
+    /// fetches (a terms lookup's TermsQueryBuilder, an indexed shape's
+    /// GeoShapeQueryBuilder): never written, read or rewritten as itself
+    Fetch(Box<Fetch>),
     ScriptScore {
         query: Box<Builder>,
         script: Box<ScriptState>,
@@ -1990,7 +2019,7 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             let (field, value) = field_entry(body);
             match value.as_array() {
                 Some(values) => Kind::Terms { field, values: values.iter().map(object_bytes).collect() },
-                None => return Err(Unsupported("terms lookup".into())),
+                None => Kind::Fetch(Box::new(Fetch::TermsLookup { field, lookup: value })),
             }
         }
         "match" => {
@@ -2400,9 +2429,11 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             b.boost = 0.0;
             top_boost_name(body, &mut b);
             let s = crate::geo_shape_query::read_spec(body).map_err(|e| Unsupported(format!("geo_shape ({})", e.reason)))?;
-            // an indexed shape is fetched by rewriteAndFetch, which this
-            // context-free rewrite does not do
-            let shape = s.shape.ok_or_else(|| Unsupported("geo_shape (an indexed shape)".into()))?;
+            // an indexed shape is fetched by rewriteAndFetch (fetch)
+            let Some(shape) = s.shape else {
+                let fetch = Fetch::IndexedShape { body: body.clone(), field: s.field, relation: s.relation, ignore_unmapped: s.ignore_unmapped };
+                return Ok(Builder { kind: Kind::Fetch(Box::new(fetch)), ..b });
+            };
             if unwritable(&shape) {
                 return Err(Unsupported("geo_shape (a linear ring)".into()));
             }
@@ -2690,6 +2721,10 @@ impl Builder {
         match &self.kind {
             Kind::MatchAll => "match_all",
             Kind::MatchNone { .. } => "match_none",
+            Kind::Fetch(f) => match **f {
+                Fetch::TermsLookup { .. } => "terms",
+                Fetch::IndexedShape { .. } => "geo_shape",
+            },
             Kind::Term { .. } => "term",
             Kind::Terms { .. } => "terms",
             Kind::Match { .. } => "match",
@@ -2759,6 +2794,9 @@ impl Builder {
         out.write_float(self.boost);
         out.write_optional_string(self.name.as_deref());
         match &self.kind {
+            // TermsQueryBuilder.doWriteTo's IllegalStateException: the
+            // percolator writes builders rewriteAndFetch has fetched
+            Kind::Fetch(_) => unreachable!("supplier must be null, can't serialize suppliers, missing a rewriteAndFetch?"),
             Kind::MatchAll => {}
             Kind::MatchNone { reason } => out.write_optional_string(reason.as_deref()),
             Kind::Term { field, value, case_insensitive } => {
@@ -3478,6 +3516,43 @@ impl Builder {
         Ok(Builder { boost, name: query_name, kind })
     }
 
+    /// Rewriteable.rewriteAndFetch's fetches: each Fetch builder, in the
+    /// order the rewrite reaches them, replaced by the builder `fetch`
+    /// gives for it (keeping its boost and name, as
+    /// AbstractQueryBuilder.rewrite keeps them)
+    pub fn fetch<E>(self, fetch: &mut dyn FnMut(&Fetch) -> Result<Kind, E>) -> Result<Builder, E> {
+        let mut b = self;
+        if let Kind::Fetch(f) = &b.kind {
+            b.kind = fetch(f)?;
+            if let Kind::Fetch(_) = b.kind {
+                unreachable!("a fetch gives the fetched builder");
+            }
+            return Ok(b);
+        }
+        let mut children: Vec<&mut Builder> = match &mut b.kind {
+            Kind::Bool { must, must_not, should, filter, .. } => {
+                must.iter_mut().chain(must_not.iter_mut()).chain(should.iter_mut()).chain(filter.iter_mut()).collect()
+            }
+            Kind::ConstantScore { filter: q } | Kind::Nested { query: q, .. } | Kind::ScriptScore { query: q, .. } => vec![&mut **q],
+            Kind::DisMax { queries: qs, .. } | Kind::SpanNear { clauses: qs, .. } | Kind::SpanOr { clauses: qs } => qs.iter_mut().collect(),
+            Kind::Boosting { positive: x, negative: y, .. }
+            | Kind::SpanNot { include: x, exclude: y, .. }
+            | Kind::SpanContaining { big: x, little: y }
+            | Kind::SpanWithin { big: x, little: y } => vec![&mut **x, &mut **y],
+            Kind::SpanFirst { inner, .. } | Kind::SpanMulti { inner } | Kind::FieldMaskingSpan { inner, .. } => vec![&mut **inner],
+            Kind::FunctionScore(fs) => {
+                let fs = &mut **fs;
+                std::iter::once(&mut fs.query).chain(fs.functions.iter_mut().map(|f| &mut f.filter)).collect()
+            }
+            _ => Vec::new(),
+        };
+        for c in children.iter_mut() {
+            let taken = std::mem::replace(&mut **c, Builder { boost: 1.0, name: None, kind: Kind::MatchAll });
+            **c = taken.fetch(fetch)?;
+        }
+        Ok(b)
+    }
+
     /// The builders this one holds, in toQuery's order.
     fn children(&self) -> Vec<&Builder> {
         match &self.kind {
@@ -3530,6 +3605,13 @@ impl Builder {
         let name = self.writeable_name();
         let mut o = Map::new();
         match &self.kind {
+            Kind::Fetch(f) => match &**f {
+                Fetch::TermsLookup { field, lookup } => {
+                    o.insert(field.clone(), lookup.clone());
+                    self.boost_and_name(&mut o);
+                }
+                Fetch::IndexedShape { body, .. } => return serde_json::json!({ name: body }),
+            },
             Kind::MatchAll | Kind::MatchNone { .. } => self.boost_and_name(&mut o),
             Kind::Term { field, value, case_insensitive } => {
                 let mut f = Map::new();
@@ -4577,5 +4659,31 @@ mod tests {
         assert_eq!(r.name.as_deref(), Some("c"));
         assert!(matches!(&r.kind, Kind::ConstantScore { filter } if filter.kind == Kind::MatchAll));
     }
-}
 
+    #[test]
+    fn fetches_replace_lookups_keeping_boost_and_name() {
+        let v = serde_json::json!({"bool": {"should": [
+            {"terms": {"f": {"index": "i", "id": "1", "path": "p"}, "boost": 2.0, "_name": "n"}},
+            {"term": {"g": "x"}},
+        ]}});
+        let b = from_json(&v).unwrap();
+        let mut seen = 0;
+        let fetched = b
+            .fetch(&mut |f: &Fetch| -> Result<Kind, ()> {
+                seen += 1;
+                Ok(f.fetched(Some(&[Value::from("a"), Value::from(3)]), None).unwrap())
+            })
+            .unwrap();
+        assert_eq!(seen, 1);
+        let Kind::Bool { should, .. } = &fetched.kind else { panic!("a bool") };
+        assert_eq!(should[0].boost, 2.0);
+        assert_eq!(should[0].name.as_deref(), Some("n"));
+        assert!(matches!(&should[0].kind, Kind::Terms { field, values } if field == "f" && values.len() == 2));
+        // the empty lookup: TermsQueryBuilder's rewrite to match_none
+        let empty = from_json(&serde_json::json!({"terms": {"f": {"index": "i", "id": "1", "path": "p"}}}))
+            .unwrap()
+            .fetch(&mut |f: &Fetch| -> Result<Kind, ()> { Ok(f.fetched(Some(&[]), None).unwrap()) })
+            .unwrap();
+        assert!(matches!(rewrite(empty).kind, Kind::MatchNone { .. }));
+    }
+}

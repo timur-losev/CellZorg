@@ -218,11 +218,14 @@ pub struct DocError {
     pub java: bool,
     /// a ParsingException's line and column (rendered as `line` and `col`)
     pub parse_location: Option<(usize, usize)>,
+    /// an ElasticsearchException's metadata, as EsException carries it (a
+    /// failure of an action a parse ran, such as an index not found)
+    pub metadata: Vec<(String, Vec<String>)>,
 }
 
 impl DocError {
     pub(crate) fn new(error_type: &str, reason: impl Into<String>) -> Self {
-        DocError { error_type: error_type.to_string(), reason: reason.into(), caused_by: None, java: false, parse_location: None }
+        DocError { error_type: error_type.to_string(), reason: reason.into(), caused_by: None, java: false, parse_location: None, metadata: Vec::new() }
     }
     /// A ParsingException at a token.
     pub(crate) fn parsing_at(node: &Node, reason: impl Into<String>) -> Self {
