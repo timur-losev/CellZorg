@@ -220,6 +220,12 @@ struct FieldSource {
     decode: Decode,
 }
 
+/// LongValuesSource.fromIntField / fromLongField: a document's numeric
+/// doc value
+pub(crate) fn long_field_minimum(field: &str) -> MinimumMatch {
+    MinimumMatch(Arc::new(FieldSource { field: field.to_string(), decode: Decode::Long }))
+}
+
 struct FieldLeaf {
     values: Option<Vec<Vec<i64>>>,
     decode: Decode,

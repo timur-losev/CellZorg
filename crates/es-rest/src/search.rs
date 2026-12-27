@@ -3123,7 +3123,7 @@ impl Node {
                 }
             }
             if translated.profile {
-                crate::percolator::refuse(query, "profiling")?;
+                crate::percolator::refuse_profile(query)?;
             }
             let profile = match translated.profile {
                 true => Some(profile_query_phase(&mut reader, query, translated, is_search, size, &rescored, knn_count > 0, collect_nanos)?),

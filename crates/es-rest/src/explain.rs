@@ -184,6 +184,8 @@ impl QueryText for EsQueryText<'_> {
                     d.class_name()
                 } else if function.0.as_any().is::<crate::script_score::ScriptScore>() {
                     "ScriptScoreQuery"
+                } else if crate::percolator::is_percolate_weight(function) {
+                    "PercolateQuery"
                 } else {
                     "FunctionScoreQuery"
                 })
@@ -241,9 +243,7 @@ pub(crate) fn explain_doc(
     let leaf = reader.leaves.partition_point(|l| l.doc_base <= doc) - 1;
     let local = doc - reader.leaves[leaf].doc_base;
     let mut out = explain_docs(reader, query, cx, &[(leaf, local)]).map_err(|e| explain_failure(e, query))?;
-    let explanation = out.remove(0);
-    crate::percolator::refuse_printed(&explanation)?;
-    Ok(explanation)
+    Ok(out.remove(0))
 }
 
 /// IndexSearcher.explain of a shard-global doc in the searcher's context.

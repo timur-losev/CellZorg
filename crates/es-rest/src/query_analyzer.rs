@@ -55,7 +55,7 @@ use es_data::mapping::percolator::{Percolator, EXTRACTION_COMPLETE, EXTRACTION_F
 use crate::dsl::{FieldKind, FieldMap};
 
 /// PercolatorFieldMapper.FIELD_VALUE_SEPARATOR
-const FIELD_VALUE_SEPARATOR: u8 = 0;
+pub(crate) const FIELD_VALUE_SEPARATOR: u8 = 0;
 
 /// BinaryRange.BYTES (InetAddressPoint.BYTES)
 const RANGE_BYTES: usize = 16;
@@ -916,7 +916,7 @@ pub(crate) enum AnalyzeError {
 
 /// PercolatorFieldMapper.encodeRange: the field name's MurmurHash3 x64
 /// 128 (h1, h2, h1, h2, big-endian), the points written over its ends
-fn encode_range(field: &str, min: &[u8], max: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_range(field: &str, min: &[u8], max: &[u8]) -> Vec<u8> {
     let (h1, h2) = es_data::time_series::murmur3_x64_128(field.as_bytes(), 0);
     let mut bytes = Vec::with_capacity(RANGE_BYTES * 2);
     for h in [h1, h2, h1, h2] {

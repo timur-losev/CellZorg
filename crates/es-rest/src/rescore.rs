@@ -614,7 +614,6 @@ pub(crate) fn explain(
                 };
                 let second = if in_window {
                     let e = explain_docs(reader, &r.query, cx, &[(leaf, local)]).map_err(|e| explain_failure(e, &r.query))?;
-                    e.iter().try_for_each(crate::percolator::refuse_printed)?;
                     e.into_iter().next().filter(|e| e.matched)
                 } else {
                     None

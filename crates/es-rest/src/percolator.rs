@@ -7,7 +7,8 @@
 // Method: direct-port
 // Sources (modules/percolator/src/main/java/org/elasticsearch/percolator/...):
 //   PercolatorFieldMapper.java (parse, parseQueryBuilder, createQueryBuilderField,
-//     processQuery's UNKNOWN result, PercolatorFieldType.termQuery)
+//     processQuery's UNKNOWN result, PercolatorFieldType.termQuery,
+//     createCandidateQuery, extractTermsAndRanges), BinaryRange.java
 //   PercolateQueryBuilder.java (PARSER, the constructors, doRewrite, doToQuery,
 //     createStore, readQueryBuilder, newPercolateSearchContext)
 //   PercolateQuery.java (createWeight: the candidates' scores, explain)
@@ -25,10 +26,10 @@
 // index against documents given in the request (or fetched), and the
 // fetch sub phase that names the documents (slots) each hit matched and
 // the named queries of it that matched them. What QueryAnalyzer extracts
-// (query_analyzer.rs) is indexed as Elasticsearch indexes it; the
-// percolate query does not read it to pick candidates: it runs every
-// stored query against the documents, which matches the same ones
-// (DIVERGENCES D-0121).
+// (query_analyzer.rs) is indexed as Elasticsearch indexes it, and the
+// percolate query's candidate query reads it to pick the stored queries
+// worth running against the documents (each is run, whatever the score
+// mode: DIVERGENCES D-0121).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -464,14 +465,35 @@ fn to_query(field: &str, set_name: Option<String>, sources: Vec<Vec<u8>>, map: &
     let mut context = map.clone();
     context.limits.allow_unmapped_fields = false;
     let documents = Arc::new(PercolatorDocuments::new(index, sources).map_err(|e| whole(EsException::internal(e.to_string())))?);
+    let candidate = documents.candidate_query(p).map_err(|e| whole(EsException::internal(e.to_string())))?;
     let name = set_name.unwrap_or_else(|| field.to_string());
     Ok(Query::Custom(CustomQuery(Arc::new(PercolateQuery {
         name,
         qb_field,
         documents,
+        candidate,
         context: Arc::new(context),
         stored: Mutex::new(HashMap::new()),
     }))))
+}
+
+/// PercolatorFieldType.createCandidateQuery: the stored queries worth
+/// running (the candidates), and the query's Query.toString
+struct CandidateQuery {
+    query: Query,
+    text: String,
+}
+
+/// Query.toString in a default field of its own (Term.toString of a term:
+/// its UTF-8 text, else BytesRef.toString)
+fn term_query_text(field: &str, term: &[u8]) -> String {
+    format!("{field}:{}", core_codec_lucene::weight_explain::term_text(term))
+}
+
+/// String.compareTo: UTF-16 code unit order
+fn java_sorted(mut texts: Vec<String>) -> Vec<String> {
+    texts.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    texts
 }
 
 /// The index of the documents percolated (MemoryIndex or the
@@ -525,6 +547,96 @@ impl PercolatorDocuments {
         Ok(hits)
     }
 
+    /// extractTermsAndRanges, then createCandidateQuery: every term of the
+    /// first leaf as field, separator, term (fields by number, terms in
+    /// order), the bounds of each field of one-dimension points (in the
+    /// order a HashMap of their names iterates); a CoveringQuery of the
+    /// terms and ranges whose minimum is the stored query's
+    /// minimum_should_match_field, unless they and the failed clause
+    /// exceed the clause count (then a TermInSetQuery and the ranges), or
+    /// the stored queries whose extraction failed
+    fn candidate_query(&self, p: &Percolator) -> Result<CandidateQuery, BoxErr> {
+        let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
+        let reader: &mut IndexReader = index.reader_mut();
+        let mut terms = Vec::new();
+        let mut ranges: Vec<(String, Vec<u8>, Vec<u8>)> = Vec::new();
+        if let Some(leaf) = reader.leaves.first_mut() {
+            let mut infos: Vec<(i32, String, i32)> =
+                leaf.seg.fields.iter().map(|f| (f.number, f.name.clone(), f.point_index_dims)).collect();
+            infos.sort_by_key(|f| f.0);
+            for (_, name, dims) in infos {
+                if let Some(data) = leaf.seg.field_data(&name)? {
+                    for term in data.terms.keys() {
+                        let mut t = name.as_bytes().to_vec();
+                        t.push(crate::query_analyzer::FIELD_VALUE_SEPARATOR);
+                        t.extend_from_slice(term);
+                        terms.push(t);
+                    }
+                }
+                if dims == 1 {
+                    if let Some((min, max)) = leaf.seg.point_bounds(&name)? {
+                        ranges.push((name, min, max));
+                    }
+                }
+            }
+        }
+        let names: Vec<&str> = ranges.iter().map(|r| r.0.as_str()).collect();
+        let order = core_codec_lucene::java_hash::hash_map_order(&names);
+        let ranges: Vec<&(String, Vec<u8>, Vec<u8>)> = order.into_iter().map(|i| &ranges[i]).collect();
+        let can_use_msm = 1 + terms.len() + ranges.len() <= core_codec_lucene::intervals::max_clause_count();
+        let range_field = p.range_field();
+        let mut sub_queries = Vec::new();
+        let mut sub_texts = Vec::new();
+        for (name, min, max) in &ranges {
+            let range = crate::query_analyzer::encode_range(name, min, max);
+            let half = range.len() / 2;
+            sub_texts.push(format!(
+                "{range_field}:<ranges:[{} TO {}]>",
+                core_codec_lucene::weight_explain::bytes_ref_string(&range[..half]),
+                core_codec_lucene::weight_explain::bytes_ref_string(&range[half..])
+            ));
+            sub_queries.push(Query::RangeField {
+                field: range_field.to_string(),
+                range,
+                relation: core_codec_lucene::range_field::RangeRelation::Intersects,
+            });
+        }
+        let terms_field = p.extracted_terms_field();
+        let failed_field = p.extraction_result_field();
+        let failed = Query::Term { field: failed_field.to_string(), term: es_data::mapping::percolator::EXTRACTION_FAILED.as_bytes().to_vec() };
+        let failed_text = term_query_text(failed_field, es_data::mapping::percolator::EXTRACTION_FAILED.as_bytes());
+        let mut should = Vec::new();
+        let mut texts = Vec::new();
+        if can_use_msm {
+            for t in &terms {
+                sub_texts.push(term_query_text(terms_field, t));
+                sub_queries.push(Query::Term { field: terms_field.to_string(), term: t.clone() });
+            }
+            let minimum = crate::terms_set::long_field_minimum(p.minimum_should_match_field());
+            // CoveringQuery.toString: its queries' texts sorted
+            texts.push(format!(
+                "CoveringQuery(queries=[{}], minimumNumberMatch={})",
+                java_sorted(sub_texts).join(", "),
+                minimum.0.to_string()
+            ));
+            should.push(Query::Covering { queries: sub_queries, minimum });
+        } else {
+            // TermInSetQuery: its terms sorted, once each
+            let mut sorted = terms.clone();
+            sorted.sort();
+            sorted.dedup();
+            let listed: Vec<String> = sorted.iter().map(|t| core_codec_lucene::weight_explain::term_text(t)).collect();
+            texts.push(format!("{terms_field}:({})", listed.join(" ")));
+            should.push(Query::TermSet { field: terms_field.to_string(), terms: sorted });
+            should.extend(sub_queries);
+            texts.extend(sub_texts);
+        }
+        should.push(failed);
+        texts.push(failed_text);
+        let query = Query::Bool { must: vec![], should, must_not: vec![], filter: vec![], minimum_should_match: 0 };
+        Ok(CandidateQuery { query, text: texts.join(" ") })
+    }
+
     /// percolatorIndexSearcher.explain(query, 0): the query's explanation
     /// of the index's first document (a nested one where the first
     /// percolated document holds some), by the searcher's similarity
@@ -557,10 +669,25 @@ struct PercolateQuery {
     /// the percolator field's query_builder_field
     qb_field: String,
     documents: Arc<PercolatorDocuments>,
+    /// the stored queries worth running
+    candidate: CandidateQuery,
     /// the percolate context the stored queries are built in
     context: Arc<FieldMap>,
     /// each segment's stored queries, read once
     stored: Mutex<HashMap<String, Arc<Vec<Option<Vec<u8>>>>>>,
+}
+
+impl PercolateQuery {
+    /// PercolateQuery.toString: each document's source and a newline,
+    /// then the candidate query
+    fn text(&self) -> String {
+        let mut sources = String::new();
+        for s in &self.documents.sources {
+            sources.push_str(&String::from_utf8_lossy(s));
+            sources.push('\n');
+        }
+        format!("PercolateQuery{{document_sources={{{sources}}},inner={{{}}}}}", self.candidate.text)
+    }
 }
 
 impl fmt::Debug for PercolateQuery {
@@ -773,17 +900,29 @@ impl ReaderRewrite for PercolateQuery {
     /// weight's function (PercolateWeight), which keeps the matches with
     /// their scores, ignores the boost and explains as the weight does.
     fn rewrite(&self, reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        // the candidate query's matches (createWeight's approximation)
+        let max_doc: i32 = reader.leaves.iter().map(|l| l.seg.max_doc).sum();
+        let mut candidates: Vec<i32> = core_codec_lucene::search::search(reader, &self.candidate.query, max_doc.max(1) as usize)?
+            .into_iter()
+            .map(|h| h.doc)
+            .collect();
+        candidates.sort_unstable();
         let mut every = std::collections::BTreeMap::new();
         let mut matched = HashMap::new();
         for leaf in &reader.leaves {
             let stored = self.stored_of(&leaf.seg)?;
             let mut docs = Vec::new();
             let mut hits = HashMap::new();
+            let base = leaf.doc_base;
+            let from = candidates.partition_point(|&d| d < base);
+            let to = candidates.partition_point(|&d| d < base + leaf.seg.max_doc);
             for doc in 0..leaf.seg.max_doc {
-                if leaf.live.as_ref().is_some_and(|l| !l[doc as usize]) {
-                    continue;
+                if leaf.live.as_ref().is_none_or(|l| l[doc as usize]) {
+                    docs.push((doc, 0.0));
                 }
-                docs.push((doc, 0.0));
+            }
+            for &global in &candidates[from..to] {
+                let doc = global - base;
                 let Some((_, query)) = self.stored_query(&stored, doc as usize)? else { continue };
                 if let Some(score) = self.documents.top_score(&self.documents.filtered(query.clone()))? {
                     hits.insert(doc, (score, query));
@@ -792,11 +931,20 @@ impl ReaderRewrite for PercolateQuery {
             every.insert(leaf.seg.seg_name.clone(), docs);
             matched.insert(leaf.seg.seg_name.clone(), hits);
         }
-        let weight = PercolateWeight { matched, documents: self.documents.clone(), context: self.context.clone() };
+        let weight = PercolateWeight {
+            matched,
+            documents: self.documents.clone(),
+            context: self.context.clone(),
+            text: self.text(),
+        };
         Ok(Query::FunctionScore {
             query: Box::new(Query::DocScores(Arc::new(every))),
             function: ScoreFunctionRef(Arc::new(weight)),
         })
+    }
+
+    fn query_string(&self, _field: &str) -> Option<String> {
+        Some(self.text())
     }
 
     /// PercolateQuery.equals: identity
@@ -815,6 +963,8 @@ struct PercolateWeight {
     matched: HashMap<String, HashMap<i32, (f32, Query)>>,
     documents: Arc<PercolatorDocuments>,
     context: Arc<FieldMap>,
+    /// PercolateQuery.toString
+    text: String,
 }
 
 impl fmt::Debug for PercolateWeight {
@@ -839,6 +989,7 @@ impl ScoreFunction for PercolateWeight {
             matched: self.matched.clone(),
             documents: self.documents.clone(),
             context: self.context.clone(),
+            text: self.text.clone(),
         }))
     }
 
@@ -881,11 +1032,9 @@ impl ScoreFunction for PercolateWeight {
         })
     }
 
-    /// Query.toString reads the candidate query, which is not built here
-    /// (DIVERGENCES D-0121): a placeholder, and the explanations that
-    /// print it are refused (refuse_printed)
+    /// PercolateQuery.toString
     fn query_string(&self, _inner: &str) -> String {
-        QUERY_STRING.to_string()
+        self.text.clone()
     }
 
     fn equals(&self, other: &dyn ScoreFunction) -> bool {
@@ -899,9 +1048,6 @@ impl ScoreFunction for PercolateWeight {
 
 /// The description of PercolateQuery's weight explanations
 const NAME_EXPLAINED: &str = "PercolateQuery";
-
-/// The placeholder of PercolateQuery.toString
-const QUERY_STRING: &str = "PercolateQuery{\u{0}}";
 
 /// Whether a rewritten query is a percolate query's
 pub(crate) fn is_percolate_weight(function: &ScoreFunctionRef) -> bool {
@@ -935,26 +1081,15 @@ fn locate_in(q: &Query, out: &mut Vec<Arc<dyn ReaderRewrite>>) {
     }
 }
 
-/// What is not ported of a percolate query's explanation: where it
-/// prints PercolateQuery.toString (a clause weighted without scores
-/// through the query cache, a prohibited clause that matches, a required
-/// clause that does not), which reads the candidate query (DIVERGENCES
-/// D-0121)
-pub(crate) fn refuse_printed(e: &Explanation) -> Result<(), EsException> {
-    if e.description.contains(QUERY_STRING) {
-        return Err(EsException::not_supported(format!(
-            "an explanation printing a [{NAME}] query (a filter or must_not clause, a constant_score query, or a document it does not match) is not supported yet"
-        )));
-    }
-    e.details.iter().try_for_each(refuse_printed)
-}
-
-/// What is not ported of a percolate query's search: its profile, which
-/// prints the candidate query (DIVERGENCES D-0121)
-pub(crate) fn refuse(q: &Query, what: &str) -> Result<(), EsException> {
+/// What is not ported of a percolate query's search: its profile, whose
+/// children are the candidate query's clauses as BooleanWeight and
+/// CoveringQuery weigh them (CoveringQuery's in the hash order of a
+/// Multiset, which BytesRef hashes seeded per JVM make differ from node
+/// to node), counted as their two-phase scorers advance
+pub(crate) fn refuse_profile(q: &Query) -> Result<(), EsException> {
     match locate(q).is_empty() {
         true => Ok(()),
-        false => Err(EsException::not_supported(format!("{what} a [{NAME}] query is not supported yet"))),
+        false => Err(EsException::not_supported(format!("profiling a [{NAME}] query is not supported yet"))),
     }
 }
 
@@ -1148,10 +1283,34 @@ mod tests {
         assert_eq!(unscored.value.float_value(), 0.0);
         assert_eq!(unscored.details[0].description, "score(freq=1.0), with freq of:");
         assert_eq!(unscored.details[0].details[0].description, "freq, occurrences of term within document");
-        // an explanation printing the query itself is refused
-        let printed = Explanation::no_match(format!("no match on required clause ({QUERY_STRING})"), vec![]);
-        let refused = refuse_printed(&Explanation::no_match("Failure", vec![printed])).unwrap_err();
-        assert_eq!(refused.error_type, "feature_not_supported");
-        assert!(refuse_printed(&e).is_ok());
+    }
+
+    /// createCandidateQuery over the percolated document's terms and
+    /// one-dimension points, its toString as Elasticsearch prints it
+    #[test]
+    fn candidate_query_of_terms_and_points() {
+        let mapping = Arc::new(
+            Mapping::parse(&serde_json::json!({"properties": {
+                "q": {"type": "percolator"}, "t": {"type": "text"}, "n": {"type": "long"}
+            }}))
+            .unwrap(),
+        );
+        let Some(es_data::mapping::LeafKind::Percolator(p)) = mapping.lookup("q").map(|f| &f.kind) else { panic!() };
+        let sources = vec![br#"{"t":"b a","n":5}"#.to_vec()];
+        let index = es_index::sample_index::percolate_index(&mapping, &sources).unwrap();
+        let documents = PercolatorDocuments::new(index, sources).unwrap();
+        let candidate = documents.candidate_query(p).unwrap();
+        let Query::Bool { should, .. } = &candidate.query else { panic!("{:?}", candidate.query) };
+        assert!(matches!(&should[0], Query::Covering { .. }));
+        assert_eq!(should[1], Query::Term { field: "q.extraction_result".into(), term: b"failed".to_vec() });
+        let text = &candidate.text;
+        assert!(text.starts_with("CoveringQuery(queries=["), "{text}");
+        assert!(text.ends_with("], minimumNumberMatch=long(q.minimum_should_match_field)) q.extraction_result:failed"), "{text}");
+        // the terms sorted, as strings
+        let a = text.find("q.extracted_terms:t\u{0}a").unwrap();
+        let b = text.find("q.extracted_terms:t\u{0}b").unwrap();
+        assert!(a < b);
+        // the long's points and _seq_no's, each a range of its field
+        assert_eq!(text.matches("q.range_field:<ranges:[").count(), 2, "{text}");
     }
 }
