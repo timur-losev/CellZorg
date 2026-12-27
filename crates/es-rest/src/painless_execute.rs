@@ -470,7 +470,8 @@ fn inner_shard_operation(request: &Request, svc: &IndexService) -> Result<String
                 formatter: es_data::date::default_formatter(),
                 parent: None,
             };
-            let compiled = Compiled::new(Arc::new(field), &fields).map_err(dsl_exception)?;
+            // (the script runs on the context's lookup, not forked for a field)
+            let compiled = Compiled::new_in_chain(Arc::new(field), &fields, Vec::new()).map_err(dsl_exception)?;
             let seg = &sample.reader().leaves[0].seg;
             let emits = compiled.leaf(seg).emitted_args(0).map_err(run_failure)?;
             let mut values: Vec<(String, Vec<PValue>)> = Vec::new();
@@ -521,7 +522,8 @@ fn inner_shard_operation(request: &Request, svc: &IndexService) -> Result<String
                 formatter: es_data::date::default_formatter(),
                 parent: None,
             };
-            let compiled = Compiled::new(Arc::new(field), &fields).map_err(dsl_exception)?;
+            // (the script runs on the context's lookup, not forked for a field)
+            let compiled = Compiled::new_in_chain(Arc::new(field), &fields, Vec::new()).map_err(dsl_exception)?;
             let seg = &sample.reader().leaves[0].seg;
             let emitted = compiled.leaf(seg).values(0).map_err(run_failure)?;
             emitted_json(ty, emitted)

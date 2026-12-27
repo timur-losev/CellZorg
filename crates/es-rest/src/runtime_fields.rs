@@ -4,6 +4,8 @@
 // Method: direct-port
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/AbstractScriptFieldType.java
+//   server/src/main/java/org/elasticsearch/search/lookup/SearchLookup.java (forkAndTrackFieldReferences,
+//     getForField: every use of a runtime field forks the lookup for it)
 //   server/src/main/java/org/elasticsearch/index/mapper/{Keyword,Long,Double,Date,Ip,
 //     Boolean}ScriptFieldType.java (termQuery, termsQuery, rangeQuery, existsQuery)
 //   server/src/main/java/org/elasticsearch/search/runtime/AbstractScriptFieldQuery.java
@@ -26,6 +28,11 @@
 //   server/src/main/java/org/elasticsearch/script/{Long,String,...}FieldScript.java
 //     (leafAdapter; emitFromCompositeScript, StringFieldScript's
 //     emitValueFromCompositeScript)
+//   server/src/main/java/org/elasticsearch/index/fielddata/{Long,Double,Boolean,
+//     String,Ip,GeoPoint}ScriptDocValues.java (advanceExact: each document's
+//     values sorted, duplicates kept), BooleanScriptFieldData.java,
+//     StringScriptFieldData.java, IpScriptFieldData.java (the doc values an
+//     aggregation reads)
 //
 // A runtime field's values are computed per document as its query reads
 // them: its script's emits, or, without a script, the values of its name
@@ -208,6 +215,108 @@ impl Emitted {
     }
 }
 
+/// The doc values an aggregation reads of a runtime field over a segment
+/// (the type's ScriptFieldData): the values of each document of `docs`
+/// as its ScriptDocValues sorts them, duplicates kept, the other
+/// documents without values. Numbers are longs: a date's epoch
+/// milliseconds, a double as NumericUtils.doubleToSortableLong, a
+/// boolean 0 or 1 (the falses first), a geo_point its encoded latitude
+/// and longitude. The script runs on the documents in order; the first
+/// failure is the read's.
+pub(crate) fn leaf_numerics(compiled: &Compiled, seg: &SegmentHandle, docs: &[i32]) -> Result<Vec<Vec<i64>>, BoxErr> {
+    let mut leaf = compiled.leaf(seg);
+    let mut out = vec![Vec::new(); seg.max_doc as usize];
+    for &doc in docs {
+        out[doc as usize] = doc_numerics(leaf.values(doc)?)?;
+    }
+    Ok(out)
+}
+
+/// One document's values as leaf_numerics reads them.
+pub(crate) fn doc_numerics(values: Emitted) -> Result<Vec<i64>, BoxErr> {
+    Ok(match values {
+        Emitted::Longs(mut v) => {
+            v.sort_unstable();
+            v
+        }
+        // DoubleScriptDocValues: Arrays.sort, whose order the sortable
+        // longs keep
+        Emitted::Doubles(v) => {
+            let mut v: Vec<i64> = v.into_iter().map(double_to_sortable_long).collect();
+            v.sort_unstable();
+            v
+        }
+        Emitted::Booleans { falses, trues } => {
+            std::iter::repeat_n(0, falses as usize).chain(std::iter::repeat_n(1, trues as usize)).collect()
+        }
+        // GeoPointScriptDocValues: sorted by Double.compare of the
+        // latitudes, then of the longitudes, each encoded as read
+        Emitted::GeoPoints(mut v) => {
+            v.sort_by(|a, b| java_double_compare(a.0, b.0).then(java_double_compare(a.1, b.1)));
+            let mut encoded = Vec::with_capacity(v.len());
+            for (lat, lon) in v {
+                let lat = core_codec_lucene::geo_encoding::encode_latitude(lat).map_err(|m| EsException::illegal_argument(m))?;
+                let lon = core_codec_lucene::geo_encoding::encode_longitude(lon).map_err(|m| EsException::illegal_argument(m))?;
+                encoded.push(core_codec_lucene::geo_encoding::lat_lon_doc_value(lat, lon));
+            }
+            encoded
+        }
+        Emitted::Strings(_) | Emitted::Ips(_) => return Err("a runtime field of bytes read as numbers".into()),
+    })
+}
+
+/// The doc values an aggregation reads of a keyword or ip runtime field
+/// over a segment, as ordinals: each document of `docs` its values'
+/// ordinals (sorted, duplicates kept: SortingBinaryDocValues), and the
+/// terms they number (a keyword's UTF-8 bytes, an ip's 16-byte encoding,
+/// in byte order).
+#[allow(clippy::type_complexity)]
+pub(crate) fn leaf_bytes(compiled: &Compiled, seg: &SegmentHandle, docs: &[i32]) -> Result<(Vec<Vec<u64>>, Vec<Vec<u8>>), BoxErr> {
+    let mut leaf = compiled.leaf(seg);
+    let mut per_doc: Vec<(i32, Vec<Vec<u8>>)> = Vec::with_capacity(docs.len());
+    for &doc in docs {
+        per_doc.push((doc, doc_bytes(leaf.values(doc)?)?));
+    }
+    let mut terms: Vec<Vec<u8>> = per_doc.iter().flat_map(|(_, v)| v.iter().cloned()).collect();
+    terms.sort_unstable();
+    terms.dedup();
+    let mut ords = vec![Vec::new(); seg.max_doc as usize];
+    for (doc, values) in per_doc {
+        ords[doc as usize] = values.iter().map(|v| terms.binary_search(v).expect("a term") as u64).collect();
+    }
+    Ok((ords, terms))
+}
+
+/// A failure reading a runtime field's values: its script's exception
+/// (ScriptException, with its script stack), else the exception as it is.
+pub(crate) fn read_failure(e: BoxErr) -> EsException {
+    match e.downcast::<ScriptFailure>() {
+        Ok(f) => f.exception(),
+        Err(e) => match e.downcast::<EsException>() {
+            Ok(x) => *x,
+            Err(e) => EsException::internal(e.to_string()),
+        },
+    }
+}
+
+/// One document's values as leaf_bytes reads them: sorted by their bytes.
+pub(crate) fn doc_bytes(values: Emitted) -> Result<Vec<Vec<u8>>, BoxErr> {
+    let mut values: Vec<Vec<u8>> = match values {
+        Emitted::Strings(v) => v.into_iter().map(String::into_bytes).collect(),
+        Emitted::Ips(v) => v.into_iter().map(|a| a.to_vec()).collect(),
+        _ => return Err("a numeric runtime field read as bytes".into()),
+    };
+    values.sort_unstable();
+    Ok(values)
+}
+
+/// NumericUtils.doubleToSortableLong (Double.doubleToLongBits: every NaN
+/// the canonical one)
+fn double_to_sortable_long(d: f64) -> i64 {
+    let bits = double_to_long_bits(d) as i64;
+    bits ^ ((bits >> 63) & 0x7fff_ffff_ffff_ffff)
+}
+
 /// A runtime field ready to compute its values on a shard: the field
 /// type and its script compiled (the LeafFactory).
 #[derive(Debug)]
@@ -224,8 +333,12 @@ impl PartialEq for Compiled {
 }
 
 impl Compiled {
+    /// The field compiled for a query, an aggregation, a sort or a fetch:
+    /// SearchLookup.getForField forks the lookup for it, its chain
+    /// starting with itself.
     pub(crate) fn new(field: Arc<RuntimeFieldType>, map: &FieldMap) -> Result<Compiled, DslError> {
-        Compiled::new_in_chain(field, map, Vec::new())
+        let chain = vec![field.name.clone()];
+        Compiled::new_in_chain(field, map, chain)
     }
 
     /// The field compiled for a script that reads it: its script runs in
@@ -991,6 +1104,18 @@ fn field_type(field: &str, types: &FieldTypes) -> Arc<RuntimeFieldType> {
     map.runtime.get(field).cloned().expect("a runtime field")
 }
 
+/// A date runtime field's formatter (its docValueFormat).
+pub(crate) fn formatter(field: &str, types: &FieldTypes) -> &'static DateFormatter {
+    field_type(field, types).formatter
+}
+
+/// The runtime field `field` compiled for the shard (its LeafFactory), for
+/// an aggregation or a sort to read its values.
+pub(crate) fn compiled(field: &str, types: &FieldTypes) -> Result<Arc<Compiled>, DslError> {
+    let FieldTypes::Mapping(map) = types;
+    Ok(Arc::new(Compiled::new(field_type(field, types), map)?))
+}
+
 /// The query of `test` over the field (applyScriptContext, then the
 /// query over the field's LeafFactory).
 fn query(field: &str, types: &FieldTypes, test: Test) -> Result<Query, DslError> {
@@ -1365,6 +1490,25 @@ mod tests {
         assert!(Test::Exists.matches(&strings(&["x"])));
         assert!(!Test::Exists.matches(&strings(&[])));
         assert!(!Test::Exists.matches(&Emitted::Booleans { falses: 0, trues: 0 }));
+    }
+
+    #[test]
+    fn aggregations_read_each_documents_values_sorted() {
+        // LongScriptDocValues and DoubleScriptDocValues: sorted, duplicates kept
+        assert_eq!(doc_numerics(Emitted::Longs(vec![3, -1, 3])).unwrap(), vec![-1, 3, 3]);
+        let d = doc_numerics(Emitted::Doubles(vec![2.5, -0.0, 0.0, -7.0])).unwrap();
+        let back: Vec<f64> = d.iter().map(|&l| f64::from_bits((l ^ ((l >> 63) & 0x7fff_ffff_ffff_ffff)) as u64)).collect();
+        assert_eq!(back.iter().map(|x| x.to_string()).collect::<Vec<_>>(), ["-7", "-0", "0", "2.5"]);
+        // BooleanScriptDocValues: the falses, then the trues
+        assert_eq!(doc_numerics(Emitted::Booleans { falses: 1, trues: 2 }).unwrap(), vec![0, 1, 1]);
+        // GeoPointScriptDocValues: by latitude, then longitude
+        let g = doc_numerics(Emitted::GeoPoints(vec![(10.0, 5.0), (-3.0, 1.0), (10.0, -5.0)])).unwrap();
+        let lats: Vec<i32> = g.iter().map(|v| (v >> 32) as i32).collect();
+        assert!(lats[0] < lats[1] && lats[1] == lats[2] && (g[1] as i32) < (g[2] as i32));
+        // SortingBinaryDocValues: by bytes, duplicates kept
+        let b = doc_bytes(Emitted::Strings(vec!["b".into(), "B".into(), "b".into()])).unwrap();
+        assert_eq!(b, vec![b"B".to_vec(), b"b".to_vec(), b"b".to_vec()]);
+        assert!(doc_bytes(Emitted::Longs(vec![1])).is_err());
     }
 
     #[test]

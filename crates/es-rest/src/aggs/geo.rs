@@ -34,7 +34,7 @@ use serde_json::Value;
 use core_codec_lucene::geo_encoding::{decode_latitude, decode_longitude};
 use core_codec_lucene::reader::IndexReader;
 
-use super::{internal, unsupported, AggKind, AggSpec, Kahan, ShardAgg};
+use super::{unsupported, AggKind, AggSpec, Kahan, ShardAgg};
 use crate::dsl::DslError;
 use crate::json::java_double;
 
@@ -70,13 +70,14 @@ fn for_each_point(
     reader: &IndexReader,
     matching: &[Vec<i32>],
     field: &str,
+    runtime: Option<&crate::runtime_fields::Compiled>,
     mut f: impl FnMut(&[i64]),
 ) -> Result<(), DslError> {
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
         if docs.is_empty() {
             continue;
         }
-        let Some(values) = leaf.seg.numeric_dv_by_doc(field).map_err(internal)? else {
+        let Some(values) = super::leaf_numerics(leaf, field, runtime, docs)? else {
             continue;
         };
         for d in docs {
@@ -95,7 +96,13 @@ fn lat_lon(encoded: i64) -> (f64, f64) {
 
 /// The shard result of a geo metric over the matching docs (`mapped`:
 /// the field is a geo point field with doc values; else the empty result).
-pub(super) fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpec, mapped: bool) -> Result<ShardAgg, DslError> {
+pub(super) fn collect(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    spec: &AggSpec,
+    mapped: bool,
+    runtime: Option<&crate::runtime_fields::Compiled>,
+) -> Result<ShardAgg, DslError> {
     match spec.kind {
         AggKind::GeoBounds { .. } => {
             // InternalGeoBounds.empty
@@ -112,7 +119,7 @@ pub(super) fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpe
                     unreachable!("bounds")
                 };
                 // GeoBoundsAggregator.addPoint
-                for_each_point(reader, matching, &spec.field, |values| {
+                for_each_point(reader, matching, &spec.field, runtime, |values| {
                     for &v in values {
                         let (lat, lon) = lat_lon(v);
                         *top = top.max(lat);
@@ -132,7 +139,7 @@ pub(super) fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpe
         AggKind::GeoCentroid => {
             let (mut lat_sum, mut lon_sum, mut count) = (Kahan::new(), Kahan::new(), 0u64);
             if mapped {
-                for_each_point(reader, matching, &spec.field, |values| {
+                for_each_point(reader, matching, &spec.field, runtime, |values| {
                     count += values.len() as u64;
                     for &v in values {
                         let (lat, lon) = lat_lon(v);

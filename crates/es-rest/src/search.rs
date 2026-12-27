@@ -753,7 +753,7 @@ impl Target<'_> {
             }
             false => None,
         };
-        let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default())?;
+        let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default(), kinds)?;
         let synthetic_id = mapping.time_series.as_ref().is_some_and(|t| t.synthetic_id);
         // FetchSourcePhase.process on an index whose mapping disables the
         // source: no source, and a filter asked for fails the hit
@@ -835,7 +835,7 @@ impl Target<'_> {
         };
         // FetchDocValuesContext: the doc-value fields resolved and counted
         if let (Some(fields), Some(mapping)) = (&docvalue_fields, self.mapping()) {
-            let count = crate::fetch_doc_fields::resolve_doc_values(&mapping, fields).len();
+            let count = crate::fetch_doc_fields::resolve_doc_values(&mapping, &kinds.runtime, fields).len();
             crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
         }
         let fetch =
@@ -1705,7 +1705,7 @@ impl ShardRequest {
         };
         // FetchDocValuesContext: the doc-value fields resolved and counted
         if let (Some(fields), Some(mapping), true) = (&self.docvalue_fields, mapping.as_deref(), self.is_search) {
-            let count = crate::fetch_doc_fields::resolve_doc_values(mapping, fields).len();
+            let count = crate::fetch_doc_fields::resolve_doc_values(mapping, &kinds.runtime, fields).len();
             crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
         }
         // HighlightBuilder.build
@@ -4398,17 +4398,14 @@ impl TopHitsShard<'_> {
             };
             let matching = |pattern: &str| kinds.runtime.keys().find(|n| es_data::glob::glob_match(pattern, n)).cloned();
             for s in th.sort.iter().flatten() {
-                if let sort::SortSpec::Field(f) = s {
-                    if kinds.runtime.contains_key(&f.field) {
-                        return Err(refuse("sorting", &f.field));
+                if let sort::SortSpec::GeoDistance(g) = s {
+                    if kinds.runtime.contains_key(&g.field) {
+                        return Err(refuse("a geo_distance sort", &g.field));
                     }
                 }
             }
             if let Some(field) = th.highlight.as_ref().and_then(|h| h.field_patterns().into_iter().find_map(matching)) {
                 return Err(refuse("highlighting", &field));
-            }
-            if let Some(field) = th.docvalue_fields.iter().flatten().find_map(|f| matching(&f.field)) {
-                return Err(refuse("docvalue_fields", &field));
             }
         }
         let mut script_fields = Vec::new();
@@ -4429,7 +4426,7 @@ impl TopHitsShard<'_> {
             None => None,
         };
         if let (Some(fields), Some(mapping)) = (&th.docvalue_fields, mapping.as_deref()) {
-            let count = crate::fetch_doc_fields::resolve_doc_values(mapping, fields).len();
+            let count = crate::fetch_doc_fields::resolve_doc_values(mapping, &kinds.runtime, fields).len();
             crate::fetch_doc_fields::check_doc_value_limit(count, kinds.limits.max_docvalue_fields)?;
         }
         let fields = th.fields.as_deref().or(self.request_fields);
@@ -5080,9 +5077,9 @@ fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> 
         kinds.runtime.keys().chain(kinds.lookup.keys()).find(|n| es_data::glob::glob_match(pattern, n)).cloned()
     };
     for s in &parsed.sort {
-        let field = match s {
-            sort::SortSpec::Field(f) => &f.field,
-            sort::SortSpec::GeoDistance(g) => &g.field,
+        let (field, geo) = match s {
+            sort::SortSpec::Field(f) => (&f.field, false),
+            sort::SortSpec::GeoDistance(g) => (&g.field, true),
             _ => continue,
         };
         // LookupRuntimeFieldType: MappedFieldType.fielddataBuilder (the
@@ -5090,8 +5087,9 @@ fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> 
         if kinds.lookup.contains_key(field) {
             return Err(EsException::illegal_argument(crate::lookup_fields::no_fielddata(field)));
         }
-        if is_runtime(field) {
-            return Err(refuse("sorting", field));
+        // (a field sort reads the runtime field's script values: sort.rs)
+        if geo && is_runtime(field) {
+            return Err(refuse("a geo_distance sort", field));
         }
     }
     if let Some(field) = parsed.collapse.as_ref().and_then(|c| c.field.as_ref()) {
@@ -5116,7 +5114,10 @@ fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> 
                 Value::Object(o) => o.get("field").and_then(Value::as_str),
                 _ => None,
             };
-            if let Some(field) = pattern.and_then(matching) {
+            // (a runtime field's doc values are its script's:
+            // fetch_doc_fields; a lookup field has none)
+            let lookup = |p: &str| kinds.lookup.keys().find(|n| es_data::glob::glob_match(p, n)).cloned();
+            if let Some(field) = pattern.and_then(lookup) {
                 return Err(refuse("docvalue_fields", &field));
             }
         }
@@ -5250,7 +5251,7 @@ fn fetch_hit(
                 .iter()
                 .filter_map(|sf| seg_fields.iter().find(|f| f.number == sf.field_number).map(|f| (f.name.as_str(), &sf.value)))
                 .collect();
-            p.fetch(&values, &fetch.doc_columns, local)?
+            p.fetch(&values, &fetch.doc_columns, local, Some(&leaf.seg))?
         }
         None => Vec::new(),
     };
@@ -5274,7 +5275,7 @@ fn fetch_hit(
             };
             let runtime = runtime_values(plan, &leaf.seg, local as i32, &map)?;
             let doc_values = match fetcher.doc_values() {
-                Some(p) => p.fetch(&[], &fetch.field_columns, local)?,
+                Some(p) => p.fetch(&[], &fetch.field_columns, local, Some(&leaf.seg))?,
                 None => Vec::new(),
             };
             let hit = HitData {
@@ -5582,7 +5583,7 @@ fn fetch_nested_hit(
                 .iter()
                 .filter_map(|sf| seg_fields.iter().find(|f| f.number == sf.field_number).map(|f| (f.name.as_str(), &sf.value)))
                 .collect();
-            p.fetch(&values, &fetch.doc_columns, doc)?
+            p.fetch(&values, &fetch.doc_columns, doc, None)?
         }
         None => Vec::new(),
     };
@@ -5595,7 +5596,7 @@ fn fetch_nested_hit(
             }
             // DocValueFetcher: the nested doc's own doc values
             let doc_values = match fetcher.doc_values() {
-                Some(p) => p.fetch(&[], &fetch.field_columns, doc)?,
+                Some(p) => p.fetch(&[], &fetch.field_columns, doc, None)?,
                 None => Vec::new(),
             };
             let hit = HitData {

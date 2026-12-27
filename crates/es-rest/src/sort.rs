@@ -3,6 +3,8 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/mapper/AbstractScriptFieldType.java and the {Keyword,Long,Double,Date,Boolean,Ip}ScriptFieldType
+//     fielddataBuilder (a runtime field's sort), search/lookup/SearchLookup.java (getForField)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (fielddataBuilder)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
@@ -1045,6 +1047,9 @@ enum Source {
         mode: Mode,
         /// missingObject, failing at comparator creation
         missing: Result<SortValue, EsException>,
+        /// a runtime field's script, whose values of the sorted documents
+        /// are the doc values (its ScriptFieldData)
+        runtime: Option<std::sync::Arc<crate::runtime_fields::Compiled>>,
     },
     Terms {
         field: Option<String>,
@@ -1066,6 +1071,8 @@ enum Source {
         /// a flattened field (its root, or one of its keys): the root's
         /// name and how the index keeps its doc values
         flattened: Option<(String, es_data::mapping::FlattenedLayout)>,
+        /// a runtime field's script (as Numeric's)
+        runtime: Option<std::sync::Arc<crate::runtime_fields::Compiled>>,
     },
     /// ScriptSortBuilder's comparator source: the script's value of each
     /// document (one value, so the sort mode never picks among several);
@@ -1303,7 +1310,13 @@ pub fn build(
         fields.push(match spec {
             // ScoreSortBuilder.build: SORT_SCORE (relevance first), reversed when ascending
             SortSpec::Score(order) => SortField::score(*order == Order::Asc),
-            SortSpec::Field(f) => build_field(f, mapping, index, uuid, types.limits.allow_unmapped_fields, nested_scope)?,
+            SortSpec::Field(f) => {
+                let runtime = match types.runtime.get(&f.field) {
+                    Some(rt) if !matches!(f.field.as_str(), "_doc" | "_shard_doc") => Some(rt),
+                    _ => None,
+                };
+                build_field(f, mapping, runtime, types, index, uuid, types.limits.allow_unmapped_fields, nested_scope)?
+            }
             SortSpec::GeoDistance(g) => {
                 build_geo_distance(g, mapping, index, uuid, types.limits.allow_unmapped_fields, nested_scope)?
             }
@@ -1320,9 +1333,12 @@ pub fn build(
 /// `allow_unmapped`: index.query.parse.allow_unmapped_fields; when false
 /// an unmapped field fails as SearchExecutionContext.getFieldType does,
 /// unmapped_type or not.
+#[allow(clippy::too_many_arguments)]
 fn build_field(
     f: &FieldSort,
     mapping: Option<&Mapping>,
+    runtime_type: Option<&std::sync::Arc<crate::runtime_fields::RuntimeFieldType>>,
+    types: &crate::dsl::FieldMap,
     index: &str,
     uuid: &str,
     allow_unmapped: bool,
@@ -1342,12 +1358,61 @@ fn build_field(
         "_shard_doc" => return Ok(base(Some("_shard_doc".into()), SortType::Long, Source::ShardDoc)),
         _ => {}
     }
+    // a runtime field (it shadows a mapped field of its name): its
+    // ScriptFieldData, the doc values of its type
+    if let Some(rt) = runtime_type {
+        return build_runtime(f, rt, types, index, uuid);
+    }
     let Some(mapping) = mapping else {
         return Err(EsException::not_supported(format!(
             "sorting read-only index [{index}] by field [{}] is not supported yet",
             f.field
         )));
     };
+    build_mapped(f, mapping, index, uuid, allow_unmapped, nested_scope)
+}
+
+/// FieldSortBuilder.build on a runtime field: AbstractScriptFieldType's
+/// fielddataBuilder, its type's ScriptFieldData (a keyword's and an ip's
+/// sort as bytes, a long's, double's, date's and boolean's as numbers),
+/// over the field's script.
+fn build_runtime(
+    f: &FieldSort,
+    rt: &std::sync::Arc<crate::runtime_fields::RuntimeFieldType>,
+    types: &crate::dsl::FieldMap,
+    index: &str,
+    uuid: &str,
+) -> Result<SortField, EsException> {
+    use es_data::mapping::runtime::RuntimeType;
+    let kind = match rt.ty {
+        RuntimeType::Keyword => Kind::Keyword,
+        RuntimeType::Ip => Kind::Ip,
+        RuntimeType::Long => Kind::Number(NumberType::Long),
+        RuntimeType::Double => Kind::Floating(FloatType::Double),
+        RuntimeType::Date => {
+            Kind::Date { formatter: rt.formatter, locale: rt.formatter.locale(), resolution: Resolution::Milliseconds }
+        }
+        RuntimeType::Boolean => Kind::Boolean,
+        RuntimeType::GeoPoint => Kind::GeoPoint,
+        // LookupRuntimeFieldType: MappedFieldType.fielddataBuilder
+        RuntimeType::Lookup | RuntimeType::Composite => {
+            return Err(EsException::illegal_argument(crate::lookup_fields::no_fielddata(&f.field)))
+        }
+    };
+    let compiled = crate::runtime_fields::Compiled::new(rt.clone(), types).map_err(crate::action::dsl_exception)?;
+    let resolved = Resolved { name: f.field.clone(), type_name: rt.ty.name().to_string(), kind, doc_values: true, stored: true };
+    build_resolved(f, resolved, None, Some(std::sync::Arc::new(compiled)), index, uuid)
+}
+
+/// FieldSortBuilder.build on a mapped field (or an unmapped one).
+fn build_mapped(
+    f: &FieldSort,
+    mapping: &Mapping,
+    index: &str,
+    uuid: &str,
+    allow_unmapped: bool,
+    nested_scope: bool,
+) -> Result<SortField, EsException> {
     let shard_exception = |reason: String| EsException::new("query_shard_exception", reason, 400).with_index(index, uuid);
 
     // context.getFieldType, else resolveUnmappedType (_tsid and
@@ -1437,6 +1502,26 @@ fn build_field(
             },
         }
     };
+    build_resolved(f, resolved, Some((mapping, flattened_key)), None, index, uuid)
+}
+
+/// The comparator source and format of a sort on a resolved field type
+/// (fieldData.sortField and docValueFormat); `mapping`: a mapped field's
+/// mapping, with the key of a flattened field's sort.
+fn build_resolved(
+    f: &FieldSort,
+    resolved: Resolved,
+    mapping: Option<(&Mapping, Option<String>)>,
+    runtime: Option<std::sync::Arc<crate::runtime_fields::Compiled>>,
+    index: &str,
+    uuid: &str,
+) -> Result<SortField, EsException> {
+    let reverse = f.order == Order::Desc;
+    let shard_exception = |reason: String| EsException::new("query_shard_exception", reason, 400).with_index(index, uuid);
+    let (mapping, flattened_key) = match mapping {
+        Some((m, key)) => (Some(m), key),
+        None => (None, None),
+    };
     let name = resolved.name.clone();
 
     // getForField(fieldType, SEARCH): the fielddata builder
@@ -1485,7 +1570,7 @@ fn build_field(
             // BytesRefFieldComparatorSource over the field data, with the
             // text field's frequency filter
             let uninvert = (matches!(resolved.kind, Kind::Text { .. }) && !resolved.doc_values).then(|| {
-                match mapping.lookup(&name).and_then(|fm| fm.echo.fielddata_frequency_filter) {
+                match mapping.and_then(|m| m.lookup(&name)).and_then(|fm| fm.echo.fielddata_frequency_filter) {
                     Some((min, max, min_segment_size)) => FrequencyFilter { min, max, min_segment_size },
                     None => FrequencyFilter::default(),
                 }
@@ -1495,19 +1580,21 @@ fn build_field(
                 // decoded id (WrappingIdFieldData)
                 Kind::Id => Some(crate::dsl::columnar_id_split()),
                 // TextFieldType.fieldDataFromDocValues: its binary doc values
-                Kind::Text { .. } if resolved.doc_values => mapping.lookup(&name).map(|fm| match fm.columnar_text() {
+                Kind::Text { .. } if resolved.doc_values => mapping.and_then(|m| m.lookup(&name)).map(|fm| match fm.columnar_text() {
                     true => crate::dsl::columnar_split(false),
                     false => crate::dsl::separate_count_split(),
                 }),
-                _ => mapping.lookup(&name).and_then(|fm| {
+                _ => mapping.and_then(|m| m.lookup(&name)).and_then(|fm| {
                     fm.columnar_string().map(crate::dsl::columnar_split).or_else(|| fm.binary_ip().map(|_| crate::dsl::ip_split()))
                 }),
             };
-            let flattened = match mapping.flattened_child(&f.field) {
-                Some((root, _)) if flattened_key.is_some() => Some(root),
-                _ => mapping.lookup(&name).filter(|fm| matches!(fm.kind, LeafKind::Flattened(_))),
-            }
-            .and_then(|root| Some((root.full_path.clone(), mapping.flattened_layout(root)?)));
+            let flattened = mapping.and_then(|mapping| {
+                match mapping.flattened_child(&f.field) {
+                    Some((root, _)) if flattened_key.is_some() => Some(root),
+                    _ => mapping.lookup(&name).filter(|fm| matches!(fm.kind, LeafKind::Flattened(_))),
+                }
+                .and_then(|root| Some((root.full_path.clone(), mapping.flattened_layout(root)?)))
+            });
             (
                 SortType::String,
                 Source::Terms {
@@ -1519,6 +1606,7 @@ fn build_field(
                     uninvert,
                     split,
                     flattened,
+                    runtime: runtime.clone(),
                 },
             )
         }
@@ -1561,7 +1649,7 @@ fn build_field(
                 let min = f.missing.as_ref().is_some_and(MissingParam::is_first) ^ reverse;
                 missing = Ok(SortValue::Long(if min { 0 } else { i64::MAX }));
             }
-            (ty, Source::Numeric { field, data, convert, mode, missing })
+            (ty, Source::Numeric { field, data, convert, mode, missing, runtime: runtime.clone() })
         }
     };
 
@@ -2065,8 +2153,17 @@ impl SortField {
     /// The segment's values of the field: its doc values, or its field
     /// data through the shard's cache (loaded directly for a read-only
     /// index, which keeps no cache).
-    fn load(&self, seg: &mut SegmentHandle, cache: Option<&FieldDataCache>) -> Result<LeafData, EsException> {
+    /// A runtime field's values are its script's, of the sorted documents
+    /// alone (`docs`, in doc order).
+    fn load(&self, seg: &mut SegmentHandle, cache: Option<&FieldDataCache>, docs: &[i32]) -> Result<LeafData, EsException> {
         Ok(match &self.source {
+            Source::Numeric { runtime: Some(c), .. } => LeafData::Numeric(
+                crate::runtime_fields::leaf_numerics(c, seg, docs).map_err(crate::runtime_fields::read_failure)?,
+            ),
+            Source::Terms { runtime: Some(c), .. } => {
+                let (ords, terms) = crate::runtime_fields::leaf_bytes(c, seg, docs).map_err(crate::runtime_fields::read_failure)?;
+                LeafData::Terms(ords, terms)
+            }
             Source::Terms { field: Some(f), uninvert: Some(filter), .. } => {
                 let data = match cache {
                     Some(cache) => cache.load(seg, f, *filter),
@@ -2334,7 +2431,9 @@ impl ShardSort {
                 continue;
             }
             let leaf = &mut reader.leaves[li];
-            let data = self.fields.iter().map(|f| f.load(&mut leaf.seg, field_data)).collect::<Result<Vec<_>, _>>()?;
+            let mut docs: Vec<i32> = leaf_hits.iter().map(|h| h.doc - leaf.doc_base).collect();
+            docs.sort_unstable();
+            let data = self.fields.iter().map(|f| f.load(&mut leaf.seg, field_data, &docs)).collect::<Result<Vec<_>, _>>()?;
             let scripted =
                 self.fields.iter().map(|f| f.script_values(&leaf.seg, leaf.doc_base, leaf_hits)).collect::<Result<Vec<_>, _>>()?;
             for (i, h) in leaf_hits.iter().enumerate() {
@@ -2846,6 +2945,7 @@ mod tests {
                     convert: Convert::None,
                     mode: Mode::Min,
                     missing: Ok(SortValue::Long(0)),
+                    runtime: None,
                 },
                 format: ValueFormat::Raw,
             }],

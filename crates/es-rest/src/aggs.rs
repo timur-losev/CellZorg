@@ -1626,6 +1626,9 @@ struct Resolved {
     /// a random_sampler's: the shard's random seed
     /// (AggregationContext.shardRandomSeed)
     shard_seed: i32,
+    /// a runtime field's compiled script, whose values the aggregation
+    /// reads (its ScriptFieldData)
+    runtime: Option<Arc<crate::runtime_fields::Compiled>>,
 }
 
 /// AggregatorFactories.Builder.build: each aggregation's factory resolves
@@ -1696,6 +1699,7 @@ fn resolve_all<'a>(
                     sig: None,
                     values: None,
                     shard_seed: queries.shard_seed,
+                    runtime: None,
                 });
             }
             // SignificantTextAggregationBuilder.doBuild: its background
@@ -1722,6 +1726,7 @@ fn resolve_all<'a>(
                     sig,
                     values: None,
                     shard_seed: 0,
+                    runtime: None,
                 });
             }
             // ArrayValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1746,6 +1751,7 @@ fn resolve_all<'a>(
                     sig: None,
                     values: None,
                     shard_seed: 0,
+                    runtime: None,
                 });
             }
             // ScriptedMetricAggregationBuilder.doBuild compiles its scripts;
@@ -1772,6 +1778,7 @@ fn resolve_all<'a>(
                     sig: None,
                     values: None,
                     shard_seed: 0,
+                    runtime: None,
                 });
             }
             // MultiValuesSourceAggregationBuilder.doBuild resolves each of
@@ -1798,6 +1805,7 @@ fn resolve_all<'a>(
                     sig: None,
                     values: None,
                     shard_seed: 0,
+                    runtime: None,
                 });
             }
             // CompositeAggregationBuilder.doBuild: its parent, its sources
@@ -1824,6 +1832,7 @@ fn resolve_all<'a>(
                     sig: None,
                     values: None,
                     shard_seed: 0,
+                    runtime: None,
                 });
             }
             // ValuesSourceConfig.internalResolve: createScript first
@@ -1842,6 +1851,17 @@ fn resolve_all<'a>(
             let values = match compiled {
                 Some(c) => value_script::build(spec, c, source, types)?.map(Box::new),
                 None => None,
+            };
+            // a runtime field's LeafFactory: its script compiled for the
+            // shard (resolve took its type's values source)
+            let runtime = match types.kind(&spec.field) {
+                FieldKind::Runtime(_) if !spec.field.is_empty() => {
+                    if values.is_some() {
+                        return Err(crate::runtime_fields::not_supported("a value script", &spec.field));
+                    }
+                    Some(crate::runtime_fields::compiled(&spec.field, types)?)
+                }
+                _ => None,
             };
             // ValuesSourceConfig.internalResolve: the user's value type
             // hint (checked here after the field's own refusals, which
@@ -1917,6 +1937,7 @@ fn resolve_all<'a>(
                 sig,
                 values,
                 shard_seed: 0,
+                runtime,
             })
         })
         .collect()
@@ -1928,10 +1949,10 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     if let Some(e) = types.unsearchable(&spec.field) {
         return Err(e);
     }
-    let kind = types.kind(&spec.field);
-    if let FieldKind::Runtime(_) = kind {
-        return Err(crate::runtime_fields::not_supported("an aggregation", &spec.field));
-    }
+    let kind = match types.kind(&spec.field) {
+        FieldKind::Runtime(rt) => return runtime_source(spec, rt, types),
+        kind => kind,
+    };
     // ValuesSourceConfig.resolve: the field type's fielddataBuilder
     // (TsidExtractingIdFieldMapper's in a time_series index, else
     // IdFieldMapper's, behind indices.id_field_data.enabled, which is off)
@@ -2232,7 +2253,85 @@ fn resolve(spec: &AggSpec, types: &FieldTypes, index: &str) -> Result<Source, Ds
     }
 }
 
+/// The values source of a runtime field (AbstractScriptFieldType's
+/// fielddataBuilder: its type's ScriptFieldData, KEYWORD for a keyword,
+/// IP, NUMERIC for long and double, DATE, BOOLEAN, GEOPOINT), for the
+/// aggregations that read it here.
+fn runtime_source(spec: &AggSpec, rt: es_data::mapping::runtime::RuntimeType, types: &FieldTypes) -> Result<Source, DslError> {
+    use es_data::mapping::runtime::RuntimeType;
+    let type_name = rt.name();
+    let unregistered = || DslError {
+        kind: "illegal_argument_exception",
+        reason: format!("Field [{}] of type [{type_name}] is not supported for aggregation [{}]", spec.field, spec.kind.name()),
+        to_query_cause: None,
+        caused_by: Vec::new(),
+        exception: None,
+    };
+    // LookupRuntimeFieldType and CompositeRuntimeField:
+    // MappedFieldType.fielddataBuilder
+    if rt == RuntimeType::Lookup {
+        return Err(DslError {
+            kind: "illegal_argument_exception",
+            reason: crate::lookup_fields::no_fielddata(&spec.field),
+            to_query_cause: None,
+            caused_by: Vec::new(),
+            exception: None,
+        });
+    }
+    let metric = matches!(spec.kind, AggKind::Min | AggKind::Max | AggKind::Avg | AggKind::Sum | AggKind::Stats);
+    let counting = matches!(spec.kind, AggKind::ValueCount);
+    let geo = matches!(spec.kind, AggKind::GeoBounds { .. } | AggKind::GeoCentroid);
+    let terms = matches!(spec.kind, AggKind::Terms { .. });
+    if !(metric || counting || geo || terms) {
+        return Err(crate::runtime_fields::not_supported(&format!("a [{}] aggregation", spec.kind.name()), &spec.field));
+    }
+    if let AggKind::Terms { opts, .. } = &spec.kind {
+        // the map mode fills min_doc_count 0 from every document's values
+        if opts.min_doc_count == 0 {
+            return Err(crate::runtime_fields::not_supported("a terms aggregation with min_doc_count 0", &spec.field));
+        }
+    }
+    Ok(match rt {
+        RuntimeType::GeoPoint if geo || counting => Source::GeoPoint,
+        _ if geo => return Err(unregistered()),
+        RuntimeType::GeoPoint => return Err(unregistered()),
+        RuntimeType::Keyword | RuntimeType::Ip if metric => return Err(unregistered()),
+        RuntimeType::Keyword => Source::Bytes(KeyFormat::Raw),
+        RuntimeType::Ip => Source::Bytes(KeyFormat::Ip),
+        RuntimeType::Long => Source::Long { format: Format::Raw, nanos: false },
+        RuntimeType::Double => Source::Double(NumberType::Double),
+        // DateScriptFieldType.docValueFormat: the field's formatter
+        RuntimeType::Date => Source::Long { format: Format::Date(crate::runtime_fields::formatter(&spec.field, types)), nanos: false },
+        // BooleanScriptFieldData: terms and value_count read 0 and 1; the
+        // other metrics are registered for BOOLEAN too
+        RuntimeType::Boolean => Source::Long { format: Format::Boolean, nanos: false },
+        RuntimeType::Composite | RuntimeType::Lookup => return Err(unregistered()),
+    })
+}
+
+/// A leaf's numeric doc values of an aggregation's field: a runtime
+/// field's, computed for `docs` alone.
+fn leaf_numerics(
+    leaf: &Leaf,
+    field: &str,
+    runtime: Option<&crate::runtime_fields::Compiled>,
+    docs: &[i32],
+) -> Result<Option<Vec<Vec<i64>>>, DslError> {
+    match runtime {
+        Some(c) => crate::runtime_fields::leaf_numerics(c, &leaf.seg, docs).map(Some).map_err(internal),
+        None => leaf.seg.numeric_dv_by_doc(field).map_err(internal),
+    }
+}
+
 fn internal(e: Box<dyn std::error::Error + Send + Sync>) -> DslError {
+    // a runtime field's script failing as a document is read
+    let e = match e.downcast::<crate::runtime_fields::ScriptFailure>() {
+        Ok(f) => {
+            let x = f.exception();
+            return DslError { kind: "script_exception", reason: x.reason.clone(), to_query_cause: None, caused_by: Vec::new(), exception: Some(Box::new(x)) };
+        }
+        Err(e) => e,
+    };
     // a failure with an exception of its own (a circuit breaker's trip
     // while field data loads) is reported as it is
     match e.downcast::<es_index::errors::EsException>() {
@@ -2601,7 +2700,7 @@ fn collect_level(
             AggKind::VariableWidthHistogram(v) => variable_width_histogram::collect(reader, matching, spec, v, r, types)?,
             AggKind::RandomSampler(rs) => random_sampler::collect(reader, matching, spec, rs, r, types, top)?,
             AggKind::GeoBounds { .. } | AggKind::GeoCentroid => {
-                geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint))?
+                geo::collect(reader, matching, spec, matches!(r.source, Source::GeoPoint), r.runtime.as_deref())?
             }
             AggKind::GeoGrid(_) => geogrid::collect(reader, matching, spec, r, types)?,
             AggKind::Composite(c) => composite::collect(reader, matching, spec, c, r, types)?,
@@ -2651,13 +2750,14 @@ fn numeric_keys(
     reader: &IndexReader,
     matching: &[Vec<i32>],
     field: &str,
+    runtime: Option<&crate::runtime_fields::Compiled>,
     key: impl Fn(i64) -> Result<i64, DslError>,
     missing: Option<i64>,
 ) -> Result<Vec<Vec<(i32, i64, u64)>>, DslError> {
     let mut keyed = Vec::with_capacity(matching.len());
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
         let mut pairs = Vec::new();
-        let values = leaf.seg.numeric_dv_by_doc(field).map_err(internal)?;
+        let values = leaf_numerics(leaf, field, runtime, docs)?;
         if values.is_some() || missing.is_some() {
             let doc_counts = DocCounts::load(leaf).map_err(internal)?;
             for &d in docs {
@@ -2780,7 +2880,8 @@ fn collect_terms(
                 None => None,
             };
             let hinted = opts.execution_mode(false)?;
-            let mode = if unmapped { ExecutionMode::Map } else { hinted };
+            // a runtime field's values have no ordinals (the map mode)
+            let mode = if unmapped || r.runtime.is_some() { ExecutionMode::Map } else { hinted };
             let filter = match &opts.include_exclude {
                 Some(ie) => Some(include_exclude::bytes_filter(ie, &spec.name, format)?),
                 None => None,
@@ -2791,7 +2892,11 @@ fn collect_terms(
             for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
                 let mut pairs = Vec::new();
                 let doc_counts = DocCounts::load(leaf).map_err(internal)?;
-                let ordinals = if unmapped { None } else { leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? };
+                let ordinals = match &r.runtime {
+                    _ if unmapped => None,
+                    Some(c) => Some(crate::runtime_fields::leaf_bytes(c, &leaf.seg, docs).map_err(internal)?),
+                    None => leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())?,
+                };
                 match ordinals {
                     Some((ords, terms)) => {
                         let accepted: Option<Vec<bool>> =
@@ -2804,10 +2909,14 @@ fn collect_terms(
                                     pairs.push((d, m.clone(), doc_counts.of(d)));
                                 }
                             }
+                            // MapStringTermsAggregator: a value repeating the
+                            // previous one is skipped
+                            let mut prev = None;
                             for o in doc_ords {
-                                if ok(*o as usize) {
+                                if ok(*o as usize) && prev != Some(*o) {
                                     pairs.push((d, terms[*o as usize].clone(), doc_counts.of(d)));
                                 }
+                                prev = Some(*o);
                             }
                         }
                         if zeros {
@@ -2939,7 +3048,7 @@ fn numeric_terms(
 ) -> Result<(Vec<Bucket<i64>>, u64), DslError> {
     let AggKind::Terms { opts, .. } = &spec.kind else { unreachable!("a terms aggregation") };
     let zeros = opts.min_doc_count == 0;
-    let keyed = filtered(numeric_keys(reader, matching, &spec.field, key, missing)?, filter.as_ref());
+    let keyed = filtered(numeric_keys(reader, matching, &spec.field, r.runtime.as_deref(), key, missing)?, filter.as_ref());
     let mut zero_keys = numeric_zero_keys(reader, &keyed, &spec.field, zeros, thresholds.order, size, key, missing)?;
     zero_keys.retain(|k| filter.as_ref().is_none_or(|f| f.accept(*k)));
     terms_buckets(reader, keyed, zero_keys, spec, r, types, thresholds)
@@ -3111,7 +3220,11 @@ fn collect_metric(
             }
             let mut count = 0u64;
             for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
-                let Some((ords, _)) = leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? else {
+                let ordinals = match &r.runtime {
+                    Some(c) => Some(crate::runtime_fields::leaf_bytes(c, &leaf.seg, docs).map_err(internal)?),
+                    None => leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())?,
+                };
+                let Some((ords, _)) = ordinals else {
                     if missing.is_some() {
                         count += docs.len() as u64;
                     }
@@ -3145,7 +3258,7 @@ fn collect_metric(
             }
             let mut count = 0u64;
             for (leaf, docs) in reader.leaves.iter().zip(matching) {
-                let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
+                let Some(values) = leaf_numerics(leaf, &spec.field, r.runtime.as_deref(), docs)? else {
                     continue;
                 };
                 count += docs.iter().map(|d| values[*d as usize].len() as u64).sum::<u64>();
@@ -3184,7 +3297,7 @@ fn collect_metric(
         Some(v) => Some(missing::number(v, format)?.double),
         None => None,
     };
-    let point_shortcut = missing.is_none() && top_match_all && matches!(spec.kind, AggKind::Min | AggKind::Max) && point_reader(types, &spec.field);
+    let point_shortcut = r.runtime.is_none() && missing.is_none() && top_match_all && matches!(spec.kind, AggKind::Min | AggKind::Max) && point_reader(types, &spec.field);
     let (mut count, mut min, mut max, mut sum) = (0u64, f64::INFINITY, f64::NEG_INFINITY, Kahan::new());
     let mut sum_of_squares = Kahan::new();
     let mut add = |x: f64| {
@@ -3195,7 +3308,7 @@ fn collect_metric(
         sum_of_squares.add(x * x);
     };
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
-        let Some(values) = leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)? else {
+        let Some(values) = leaf_numerics(leaf, &spec.field, r.runtime.as_deref(), docs)? else {
             if let Some(x) = missing {
                 docs.iter().for_each(|_| add(x));
             }

@@ -1524,9 +1524,11 @@ impl Cx<'_> {
         match &rt {
             Ty::Def => Ok((E::Brace { at, recv: Box::new(recv), index: Box::new(idx) }, Ty::Def)),
             Ty::Class(c) if types::assignable(types::MAP, c, &no_host) => {
-                // the map shortcut's key: Map.get's def parameter
+                // the map shortcut's key: Map.get's def parameter; a
+                // failure of the get reports the key's position (a list's,
+                // an array's and a def brace's report the brace's)
                 let idx = self.cast(index.at(), idx, &it, &Ty::Def, false, false)?;
-                Ok((E::Brace { at, recv: Box::new(recv), index: Box::new(idx) }, Ty::Def))
+                Ok((E::Brace { at: index.at(), recv: Box::new(recv), index: Box::new(idx) }, Ty::Def))
             }
             Ty::Class(c) if types::assignable(types::LIST, c, &no_host) => {
                 let idx = self.cast(index.at(), idx, &it, &Ty::Prim(Prim::Int), false, false)?;

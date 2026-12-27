@@ -1070,7 +1070,7 @@ pub(super) fn collect(
                 None => None,
             };
             let key = |v| if nanos { nanos_to_millis(v) } else { Ok(v) };
-            let keyed = filtered(numeric_keys(reader, matching, &spec.field, key, missing)?, filter.as_ref());
+            let keyed = filtered(numeric_keys(reader, matching, &spec.field, None, key, missing)?, filter.as_ref());
             let mut order: Vec<(SigKey, u64, Vec<Vec<i32>>)> = Vec::new();
             let mut index: HashMap<i64, usize> = HashMap::new();
             for (i, pairs) in keyed.into_iter().enumerate() {

@@ -3,6 +3,7 @@
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
+//   index/mapper/AbstractScriptFieldType.java (valueFetcher, docValueFormat: a runtime field's doc values)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/MatchOnlyTextFieldMapper.java
 //     (fielddataBuilder; docValueFormat)
 //   (from the repository root) modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
@@ -259,6 +260,10 @@ enum DocValue {
     /// VectorDVLeafFieldData: a dense_vector's vector, as an array
     /// (DocValueFormat.DENSE_VECTOR) or base64 (DocValueFormat.BINARY)
     Vector { field: String, dv: es_data::mapping::dense_vector::DenseVector, base64: bool },
+    /// a runtime field's ScriptFieldData: its script's values of the
+    /// fetched document, sorted as its ScriptDocValues, shown as `shown`
+    /// shows its type's doc values
+    Runtime { compiled: std::sync::Arc<crate::runtime_fields::Compiled>, shown: Box<DocValue> },
 }
 
 /// One leaf's doc values of a field, by document.
@@ -269,6 +274,8 @@ pub(crate) enum LeafColumn {
     /// binary doc values read through their split, per document
     Split(Option<Vec<Vec<Option<Vec<u8>>>>>),
     Constant,
+    /// a runtime field's values, computed as each document is fetched
+    Runtime,
 }
 
 /// The stored and doc-value fields of one index's hits.
@@ -343,6 +350,7 @@ impl DocFieldsPlan {
         index: &str,
         stored: Option<&StoredFieldsContext>,
         doc_values: &[FieldAndFormat],
+        types: &crate::dsl::FieldMap,
     ) -> Result<Option<DocFieldsPlan>, EsException> {
         let mut plan = DocFieldsPlan { stored: Vec::new(), doc_values: Vec::new() };
         if let Some(names) = stored.filter(|s| s.fetch_fields).and_then(|s| s.field_names.as_ref()) {
@@ -360,7 +368,12 @@ impl DocFieldsPlan {
             }
         }
         let aliases = mapping.field_type_alias_paths();
-        for f in resolve_doc_values(mapping, doc_values) {
+        for f in resolve_doc_values(mapping, &types.runtime, doc_values) {
+            // a runtime field (it shadows a mapped field of its name)
+            if let Some(rt) = types.runtime.get(&f.field) {
+                plan.doc_values.push((f.field.clone(), runtime_doc_values(rt, types, f.format.as_deref())?));
+                continue;
+            }
             // getFieldType: an alias reads its field, shown under the alias
             let read = aliases.get(&f.field).map_or(f.field.as_str(), String::as_str);
             let fetcher = match mapping.flattened_child(read) {
@@ -425,6 +438,7 @@ impl DocFieldsPlan {
                         })?,
                     ),
                     DocValue::Index(_) => LeafColumn::Constant,
+                    DocValue::Runtime { .. } => LeafColumn::Runtime,
                 })
             })
             .collect()
@@ -434,11 +448,15 @@ impl DocFieldsPlan {
     /// setDocumentField puts them (a doc-value field already there gets
     /// its values appended). `stored`: the hit's stored values by field
     /// name, in stored order.
+    /// `seg`: the hit's segment, whose runtime fields' scripts run on
+    /// the hit (None: a nested document, whose runtime fields are not
+    /// served)
     pub(crate) fn fetch(
         &self,
         stored: &[(&str, &StoredValue)],
         columns: &[LeafColumn],
         doc: usize,
+        seg: Option<&core_codec_lucene::reader::SegmentHandle>,
     ) -> Result<Vec<DocumentField>, EsException> {
         let mut out: Vec<DocumentField> = Vec::new();
         for (name, read, display) in &self.stored {
@@ -453,7 +471,27 @@ impl DocFieldsPlan {
             }
         }
         for ((name, dv), column) in self.doc_values.iter().zip(columns) {
-            let values = dv.fetch(column, doc)?;
+            let values = match dv {
+                DocValue::Runtime { compiled, shown } => {
+                    let Some(seg) = seg else {
+                        return Err(EsException::not_supported(format!(
+                            "docvalue_fields on runtime field [{name}] in nested inner hits is not supported yet"
+                        )));
+                    };
+                    let emitted = compiled.leaf(seg).values(doc as i32).map_err(crate::runtime_fields::read_failure)?;
+                    let column = match &**shown {
+                        DocValue::Terms { .. } => {
+                            let values = crate::runtime_fields::doc_bytes(emitted).map_err(crate::runtime_fields::read_failure)?;
+                            LeafColumn::Terms(Some((vec![(0..values.len() as u64).collect()], values)))
+                        }
+                        _ => LeafColumn::Numeric(Some(vec![
+                            crate::runtime_fields::doc_numerics(emitted).map_err(crate::runtime_fields::read_failure)?,
+                        ])),
+                    };
+                    shown.fetch(&column, 0)?
+                }
+                _ => dv.fetch(column, doc)?,
+            };
             match out.iter_mut().find(|f| f.name == *name) {
                 Some(f) => f.values.extend(values),
                 None => out.push(DocumentField { name: name.clone(), values, ignored: Vec::new() }),
@@ -466,10 +504,27 @@ impl DocFieldsPlan {
 /// FetchDocValuesContext: each pattern's matching fields (unmapped ones
 /// drop out), the last matching entry's format winning while the field
 /// keeps its first place.
-pub(crate) fn resolve_doc_values(mapping: &Mapping, fields: &[FieldAndFormat]) -> Vec<FieldAndFormat> {
+pub(crate) fn resolve_doc_values(
+    mapping: &Mapping,
+    runtime: &std::collections::BTreeMap<String, std::sync::Arc<crate::runtime_fields::RuntimeFieldType>>,
+    fields: &[FieldAndFormat],
+) -> Vec<FieldAndFormat> {
     let mut out: Vec<FieldAndFormat> = Vec::new();
     for f in fields {
-        for (name, _) in matching_field_names(mapping, &f.field) {
+        // the runtime fields are names of FieldTypeLookup too
+        let mut names: Vec<String> = matching_field_names(mapping, &f.field).into_iter().map(|(n, _)| n).collect();
+        let runtime_match = |n: &&String| match is_match_all_pattern(&f.field) || is_simple_match_pattern(&f.field) {
+            true => glob_match(&f.field, n),
+            false => **n == f.field,
+        };
+        let extra: Vec<String> = runtime.keys().filter(runtime_match).filter(|n| !names.contains(n)).cloned().collect();
+        if !extra.is_empty() {
+            names.extend(extra);
+            if is_match_all_pattern(&f.field) || is_simple_match_pattern(&f.field) {
+                names.sort();
+            }
+        }
+        for name in names {
             let entry = FieldAndFormat { field: name.clone(), format: f.format.clone(), include_unmapped: f.include_unmapped };
             match out.iter_mut().find(|e| e.field == name) {
                 Some(e) => *e = entry,
@@ -478,6 +533,58 @@ pub(crate) fn resolve_doc_values(mapping: &Mapping, fields: &[FieldAndFormat]) -
         }
     }
     out
+}
+
+/// A runtime field's doc values (AbstractScriptFieldType's
+/// fielddataBuilder and docValueFormat): a keyword's strings, an ip's
+/// addresses, a long's and a double's numbers (or a decimal format's
+/// text), a date's text in its formatter (or the requested one), a
+/// boolean's true and false.
+fn runtime_doc_values(
+    rt: &std::sync::Arc<crate::runtime_fields::RuntimeFieldType>,
+    types: &crate::dsl::FieldMap,
+    format: Option<&str>,
+) -> Result<DocValue, EsException> {
+    use es_data::mapping::runtime::RuntimeType;
+    let field = rt.name.clone();
+    let decimal = || -> Result<Option<&'static DecimalFormat>, EsException> {
+        match format {
+            Some(pattern) => crate::fetch_fields::decimal_format(pattern).map(Some).map_err(|e| match e {
+                BuildError::Invalid(m) => EsException::illegal_argument(m),
+                BuildError::NotSupported(m) => EsException::not_supported(m),
+            }),
+            None => Ok(None),
+        }
+    };
+    let no_custom_format = || {
+        EsException::illegal_argument(format!("Field [{field}] of type [{}] does not support custom formats", rt.ty.name()))
+    };
+    let shown = match rt.ty {
+        RuntimeType::Keyword | RuntimeType::Ip | RuntimeType::Boolean if format.is_some() => return Err(no_custom_format()),
+        RuntimeType::Keyword => DocValue::Terms { field: field.clone(), ip: false },
+        RuntimeType::Ip => DocValue::Terms { field: field.clone(), ip: true },
+        RuntimeType::Boolean => DocValue::Boolean(field.clone()),
+        RuntimeType::Long => DocValue::Long(field.clone(), decimal()?),
+        RuntimeType::Double => DocValue::Floating(field.clone(), FloatType::Double, decimal()?),
+        RuntimeType::Date => {
+            let printer = match format {
+                None => rt.formatter.clone(),
+                Some(custom) => custom_date_formatter(custom, rt.formatter.locale()).map_err(|e| match e {
+                    BuildError::Invalid(m) => EsException::illegal_argument(m),
+                    BuildError::NotSupported(m) => EsException::not_supported(m),
+                })?,
+            };
+            DocValue::Date { field: field.clone(), printer, resolution: Resolution::Milliseconds }
+        }
+        RuntimeType::GeoPoint => {
+            return Err(EsException::not_supported(format!("docvalue_fields on runtime field [{field}] of type [geo_point] is not supported yet")))
+        }
+        RuntimeType::Lookup | RuntimeType::Composite => {
+            return Err(EsException::illegal_argument(crate::lookup_fields::no_fielddata(&field)))
+        }
+    };
+    let compiled = crate::runtime_fields::Compiled::new(rt.clone(), types).map_err(crate::action::dsl_exception)?;
+    Ok(DocValue::Runtime { compiled: std::sync::Arc::new(compiled), shown: Box::new(shown) })
 }
 
 /// FetchDocValuesContext's limit (IndexSettings.MAX_DOCVALUE_FIELDS_SEARCH_SETTING).
