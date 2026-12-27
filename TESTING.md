@@ -487,6 +487,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | c4ba8df: index-time field scripts (the script mapping parameter) | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 243/248 (+42 from 201) |
 | 2026-12-27 | 5996e5e: runtime fields in highlighting, simple_query_string and fuzzy queries, and over synthetic source | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 248/248 (+5 from 243) |
 | 2026-12-27 | b2c158a: geo_point multi-fields, the en-US date locale, the flexible ingest field access pattern | 2536 (97.7%): +1 (the completion suggester on a geo_point subfield), no regressions; the ingest-common module suite 179/193 (+6 from 173) |
+| 2026-12-27 | 922fb58: the ranking evaluation API, the version script sort, metadata getNow, the pipelines of a lazily rolled-over data stream | 2536 (97.7%): no change, no regressions; module suites: rank-eval 8/8 (new), lang-painless 332/332 (+4), ingest-common 182/193 (+3) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
