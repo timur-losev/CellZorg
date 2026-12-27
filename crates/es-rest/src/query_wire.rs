@@ -10,8 +10,12 @@
 //     Exists,Prefix,Wildcard,Regexp,Ids,ConstantScore,DisMax,Boosting,Nested,
 //     QueryString,MatchPhrasePrefix,MatchBoolPrefix,MultiMatch,CombinedFields,
 //     Fuzzy,SpanTerm,SpanNear,SpanOr,SpanFirst,SpanNot,SpanContaining,SpanWithin,
-//     SpanMultiTerm,FieldMaskingSpan}QueryBuilder.java (SpanNearQueryBuilder's
-//     SpanGapQueryBuilder too) and index/query/SimpleQueryStringBuilder.java
+//     SpanMultiTerm,FieldMaskingSpan,Script,TermsSet,DistanceFeature}QueryBuilder.java
+//     (SpanNearQueryBuilder's SpanGapQueryBuilder too) and
+//     index/query/SimpleQueryStringBuilder.java
+//   script/{Script,ScriptType}.java (parse, the Builder, writeTo, the
+//     StreamInput constructor, toXContent)
+//   common/io/stream/StreamOutput.java (writeMapWithConsistentOrder)
 //     (fromXContent, doWriteTo, the StreamInput constructors, doXContent, the
 //     context-free doRewrite)
 //   index/query/{Operator,ZeroTermsQueryOption}.java, common/unit/Fuzziness.java,
@@ -108,6 +112,178 @@ impl Fuzziness {
 /// Fuzziness.fromEdits
 fn edits(n: i32) -> String {
     n.to_string()
+}
+
+/// A Script: its type (stored or inline), language, source or id,
+/// compiler options (None for a stored script) and params (a HashMap,
+/// as parser.map() reads them)
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptState {
+    pub stored: bool,
+    pub lang: Option<String>,
+    pub id_or_code: String,
+    pub options: Option<Vec<(String, String)>>,
+    pub params: Vec<(String, Generic)>,
+}
+
+impl ScriptState {
+    /// Script.parse(parser) with Script.DEFAULT_SCRIPT_LANG: a string is
+    /// an inline source; an object holds source (or inline) or id (or
+    /// stored), lang, options and params. A source given as an object is
+    /// its JSON text, with the content_type option.
+    fn from_json(v: &Value) -> ScriptState {
+        let inline = |code: String| ScriptState {
+            stored: false,
+            lang: Some("painless".into()),
+            id_or_code: code,
+            options: Some(Vec::new()),
+            params: Vec::new(),
+        };
+        let Some(o) = v.as_object() else {
+            return inline(text(v));
+        };
+        let mut options: Vec<(String, String)> = Vec::new();
+        let mut s = match o.get("id").or_else(|| o.get("stored")) {
+            Some(id) => ScriptState { stored: true, lang: None, id_or_code: text(id), options: None, params: Vec::new() },
+            None => {
+                let source = o.get("source").or_else(|| o.get("inline")).unwrap_or(&Value::Null);
+                let code = match source {
+                    Value::Object(_) => {
+                        options.push(("content_type".into(), "application/json".into()));
+                        source.to_string()
+                    }
+                    other => text(other),
+                };
+                inline(code)
+            }
+        };
+        if let Some(lang) = o.get("lang") {
+            s.lang = Some(text(lang));
+        }
+        // setOptions: putAll into the HashMap
+        if let Some(Value::Object(given)) = o.get("options") {
+            for (k, v) in given {
+                options.retain(|(have, _)| have != k);
+                options.push((k.clone(), text(v)));
+            }
+        }
+        if !s.stored {
+            s.options = Some(hash_ordered(options));
+        }
+        if let Some(Value::Object(params)) = o.get("params") {
+            s.params = hash_ordered(params.iter().map(|(k, v)| (k.clone(), map_value(v))).collect());
+        }
+        s
+    }
+
+    /// Script.writeTo
+    fn write(&self, out: &mut StreamOut) {
+        out.write_vint(i32::from(self.stored));
+        out.write_optional_string(self.lang.as_deref());
+        out.write_string(&self.id_or_code);
+        match &self.options {
+            Some(options) => {
+                let entries: Vec<(String, Generic)> = options.iter().map(|(k, v)| (k.clone(), Generic::String(v.clone()))).collect();
+                write_map_with_consistent_order(out, &entries);
+            }
+            None => out.write_byte(0xFF),
+        }
+        write_map_with_consistent_order(out, &self.params);
+    }
+
+    /// The StreamInput constructor
+    fn read(input: &mut StreamIn) -> Result<ScriptState, ReadError> {
+        let stored = match input.read_vint()? {
+            0 => false,
+            1 => true,
+            other => return Err(ReadError::Unsupported(format!("script type [{other}]"))),
+        };
+        let lang = input.read_optional_string()?;
+        let id_or_code = input.read_string()?;
+        let options = match input.read_generic()? {
+            Generic::Null => None,
+            Generic::Map { entries, .. } => Some(hash_ordered(entries.iter().map(|(k, v)| (generic_text(k), generic_text(v))).collect())),
+            _ => return Err(ReadError::Unsupported("script options".into())),
+        };
+        let params = match input.read_generic()? {
+            Generic::Map { entries, .. } => hash_ordered(entries.into_iter().map(|(k, v)| (generic_text(&k), v)).collect()),
+            _ => Vec::new(),
+        };
+        Ok(ScriptState { stored, lang, id_or_code, options, params })
+    }
+
+    /// Script.toXContent
+    fn to_json(&self) -> Value {
+        let mut o = Map::new();
+        let content_type = self.options.as_ref().and_then(|opts| opts.iter().find(|(k, _)| k == "content_type")).map(|(_, v)| v.as_str());
+        if self.stored {
+            o.insert("id".into(), json!(self.id_or_code));
+        } else if content_type == Some("application/json") {
+            o.insert("source".into(), serde_json::from_str(&self.id_or_code).unwrap_or_else(|_| json!(self.id_or_code)));
+        } else {
+            o.insert("source".into(), json!(self.id_or_code));
+        }
+        if let Some(lang) = &self.lang {
+            o.insert("lang".into(), json!(lang));
+        }
+        if let Some(options) = self.options.as_ref().filter(|opts| !opts.is_empty()) {
+            o.insert("options".into(), Value::Object(options.iter().map(|(k, v)| (k.clone(), json!(v))).collect()));
+        }
+        if !self.params.is_empty() {
+            o.insert("params".into(), Value::Object(self.params.iter().map(|(k, v)| (k.clone(), generic_json(v))).collect()));
+        }
+        Value::Object(o)
+    }
+}
+
+/// A value of parser.map(): strings as String, numbers as the parser
+/// reads them, objects as HashMaps (in java.util.HashMap's order).
+fn map_value(v: &Value) -> Generic {
+    match v {
+        Value::Null => Generic::Null,
+        Value::Bool(b) => Generic::Bool(*b),
+        Value::Number(n) => number(n),
+        Value::String(s) => Generic::String(s.clone()),
+        Value::Array(items) => Generic::List(items.iter().map(map_value).collect()),
+        Value::Object(o) => {
+            let keys: Vec<&str> = o.keys().map(String::as_str).collect();
+            let entries = core_codec_lucene::java_hash::hash_map_order(&keys)
+                .into_iter()
+                .map(|i| (Generic::String(keys[i].to_string()), map_value(&o[keys[i]])))
+                .collect();
+            Generic::Map { linked: false, entries }
+        }
+    }
+}
+
+/// A HashMap's entries in its iteration order
+fn hash_ordered<T>(entries: Vec<(String, T)>) -> Vec<(String, T)> {
+    let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+    let order = core_codec_lucene::java_hash::hash_map_order(&keys);
+    let mut slots: Vec<Option<(String, T)>> = entries.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+/// A generic value's text (a map key, an option)
+fn generic_text(g: &Generic) -> String {
+    match generic_json(g) {
+        Value::String(s) => s,
+        other => other.to_string(),
+    }
+}
+
+/// StreamOutput.writeMapWithConsistentOrder: a map (type 10) of its
+/// entries sorted by key, each key a generic String
+fn write_map_with_consistent_order(out: &mut StreamOut, entries: &[(String, Generic)]) {
+    let mut sorted: Vec<&(String, Generic)> = entries.iter().collect();
+    // String.compareTo: UTF-16 code units
+    sorted.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+    out.write_byte(10);
+    out.write_vint(sorted.len() as i32);
+    for (k, v) in sorted {
+        out.write_generic(&Generic::String(k.clone()));
+        out.write_generic(v);
+    }
 }
 
 /// One query builder: AbstractQueryBuilder's boost and name, and its own state
@@ -212,6 +388,20 @@ pub enum Kind {
         positive: Box<Builder>,
         negative: Box<Builder>,
         negative_boost: f32,
+    },
+    Script(Box<ScriptState>),
+    TermsSet {
+        field: String,
+        values: Vec<Generic>,
+        minimum_should_match_field: Option<String>,
+        minimum_should_match_script: Option<Box<ScriptState>>,
+        minimum_should_match: Option<String>,
+    },
+    DistanceFeature {
+        field: String,
+        /// a Long, a String or a GeoPoint
+        origin: Generic,
+        pivot: String,
     },
     SpanTerm {
         field: String,
@@ -940,6 +1130,42 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             top_boost_name(body, &mut b);
             Kind::QueryString(Box::new(query_string_from_json(&obj)))
         }
+        "script" => {
+            top_boost_name(body, &mut b);
+            Kind::Script(Box::new(ScriptState::from_json(obj.get("script").unwrap_or(&Value::Null))))
+        }
+        // TermsSetQueryBuilder.fromXContent: the field's object
+        "terms_set" => {
+            let (field, value) = field_entry(body);
+            let inner = value.as_object().cloned().unwrap_or_default();
+            inner_boost_name(&inner, &mut b);
+            Kind::TermsSet {
+                field,
+                values: inner.get("terms").and_then(Value::as_array).into_iter().flatten().map(object_bytes).collect(),
+                minimum_should_match_field: inner.get("minimum_should_match_field").map(text),
+                minimum_should_match_script: inner.get("minimum_should_match_script").map(|s| Box::new(ScriptState::from_json(s))),
+                minimum_should_match: inner.get("minimum_should_match").map(text),
+            }
+        }
+        // DistanceFeatureQueryBuilder.Origin.originFromXContent: a number
+        // as a long, a string, or a geo point
+        "distance_feature" => {
+            top_boost_name(body, &mut b);
+            let origin = match obj.get("origin").unwrap_or(&Value::Null) {
+                Value::Number(n) => Generic::Long(n.as_i64().unwrap_or_else(|| n.as_f64().unwrap_or(0.0) as i64)),
+                Value::String(s) => Generic::String(s.clone()),
+                Value::Object(o) => match (o.get("lat").and_then(Value::as_f64), o.get("lon").and_then(Value::as_f64)) {
+                    (Some(lat), Some(lon)) if o.len() == 2 => Generic::GeoPoint(lat, lon),
+                    _ => return Err(Unsupported("distance_feature (an origin of that form)".into())),
+                },
+                Value::Array(a) => match (a.first().and_then(Value::as_f64), a.get(1).and_then(Value::as_f64)) {
+                    (Some(lon), Some(lat)) if a.len() == 2 => Generic::GeoPoint(lat, lon),
+                    _ => return Err(Unsupported("distance_feature (an origin of that form)".into())),
+                },
+                _ => return Err(Unsupported("distance_feature".into())),
+            };
+            Kind::DistanceFeature { field: obj.get("field").map(text).unwrap_or_default(), origin, pivot: obj.get("pivot").map(text).unwrap_or_default() }
+        }
         // SpanTermQueryBuilder.fromXContent: the field's value, or its
         // object of term or value, boost and _name
         "span_term" => {
@@ -1159,6 +1385,9 @@ impl Builder {
             Kind::Nested { .. } => "nested",
             Kind::DisMax { .. } => "dis_max",
             Kind::Boosting { .. } => "boosting",
+            Kind::Script(_) => "script",
+            Kind::TermsSet { .. } => "terms_set",
+            Kind::DistanceFeature { .. } => "distance_feature",
             Kind::SpanTerm { .. } => "span_term",
             Kind::SpanNear { .. } => "span_near",
             Kind::SpanGap { .. } => "span_gap",
@@ -1312,6 +1541,25 @@ impl Builder {
                 positive.write(out);
                 negative.write(out);
                 out.write_float(*negative_boost);
+            }
+            Kind::Script(script) => script.write(out),
+            Kind::TermsSet { field, values, minimum_should_match_field, minimum_should_match_script, minimum_should_match } => {
+                out.write_string(field);
+                out.write_generic(&Generic::List(values.clone()));
+                out.write_optional_string(minimum_should_match_field.as_deref());
+                match minimum_should_match_script {
+                    Some(s) => {
+                        out.write_bool(true);
+                        s.write(out);
+                    }
+                    None => out.write_bool(false),
+                }
+                out.write_optional_string(minimum_should_match.as_deref());
+            }
+            Kind::DistanceFeature { field, origin, pivot } => {
+                out.write_string(field);
+                out.write_generic(origin);
+                out.write_string(pivot);
             }
             Kind::SpanTerm { field, value } => {
                 out.write_string(field);
@@ -1592,6 +1840,18 @@ impl Builder {
                 negative: Box::new(Builder::read(input)?),
                 negative_boost: input.read_float()?,
             },
+            "script" => Kind::Script(Box::new(ScriptState::read(input)?)),
+            "terms_set" => {
+                let field = input.read_string()?;
+                let values = match input.read_generic()? {
+                    Generic::List(v) | Generic::Array(v) => v,
+                    _ => return Err(ReadError::Unsupported("terms_set values".into())),
+                };
+                let minimum_should_match_field = input.read_optional_string()?;
+                let minimum_should_match_script = if input.read_bool()? { Some(Box::new(ScriptState::read(input)?)) } else { None };
+                Kind::TermsSet { field, values, minimum_should_match_field, minimum_should_match_script, minimum_should_match: input.read_optional_string()? }
+            }
+            "distance_feature" => Kind::DistanceFeature { field: input.read_string()?, origin: input.read_generic()?, pivot: input.read_string()? },
             "span_term" => Kind::SpanTerm { field: input.read_string()?, value: input.read_generic()? },
             "span_near" => Kind::SpanNear { clauses: read_queries(input)?, slop: input.read_vint()?, in_order: input.read_bool()? },
             "span_or" => Kind::SpanOr { clauses: read_queries(input)? },
@@ -1969,6 +2229,31 @@ impl Builder {
                 o.insert("positive".into(), positive.to_json());
                 o.insert("negative".into(), negative.to_json());
                 o.insert("negative_boost".into(), float_json(*negative_boost));
+                self.boost_and_name(&mut o);
+            }
+            Kind::Script(script) => {
+                o.insert("script".into(), script.to_json());
+                self.boost_and_name(&mut o);
+            }
+            Kind::TermsSet { field, values, minimum_should_match_field, minimum_should_match_script, minimum_should_match } => {
+                let mut f = Map::new();
+                f.insert("terms".into(), Value::Array(values.iter().map(generic_json).collect()));
+                if let Some(m) = minimum_should_match_field {
+                    f.insert("minimum_should_match_field".into(), json!(m));
+                }
+                if let Some(s) = minimum_should_match_script {
+                    f.insert("minimum_should_match_script".into(), s.to_json());
+                }
+                if let Some(m) = minimum_should_match {
+                    f.insert("minimum_should_match".into(), json!(m));
+                }
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
+            Kind::DistanceFeature { field, origin, pivot } => {
+                o.insert("field".into(), json!(field));
+                o.insert("origin".into(), generic_json(origin));
+                o.insert("pivot".into(), json!(pivot));
                 self.boost_and_name(&mut o);
             }
             Kind::SpanTerm { field, value } => {
@@ -2427,6 +2712,32 @@ mod tests {
         assert_eq!(back, b);
         assert_eq!(from_json(&b.to_json()).unwrap(), b);
         (b, bytes)
+    }
+
+    #[test]
+    fn script_builders() {
+        // Script.writeTo: INLINE, the language, the source, then the
+        // options and params maps in key order (keys as generic strings)
+        let (_, bytes) = round_trip(json!({"script": {"script": {"source": "true"}}}));
+        let tail = b"\x00\x01\x08painless\x04true\x0a\x00\x0a\x00";
+        assert!(bytes.ends_with(tail));
+        let (b, bytes) = round_trip(json!({"script": {"script": {"source": "x", "params": {"b": 1, "a": "s"}}, "boost": 2}}));
+        let Kind::Script(s) = &b.kind else { panic!() };
+        assert_eq!(s.params.len(), 2);
+        let params = b"\x0a\x02\x00\x01a\x00\x01s\x00\x01b\x01\x00\x00\x00\x01";
+        assert!(bytes.ends_with(params));
+        // a stored script: no language, null options
+        let (_, bytes) = round_trip(json!({"script": {"script": {"id": "s1"}}}));
+        assert!(bytes.ends_with(b"\x01\x00\x02s1\xff\x0a\x00"));
+        // a source object: its JSON, with the content_type option
+        let (b, _) = round_trip(json!({"script": {"script": {"source": {"a": 1}, "lang": "mustache"}}}));
+        let Kind::Script(s) = &b.kind else { panic!() };
+        assert_eq!(s.options.as_deref(), Some(&[("content_type".to_string(), "application/json".to_string())][..]));
+        round_trip(json!({"terms_set": {"f": {"terms": ["a", 1], "minimum_should_match_script": {"source": "1"}, "_name": "n"}}}));
+        round_trip(json!({"terms_set": {"f": {"terms": ["a"], "minimum_should_match_field": "m", "minimum_should_match": "1"}}}));
+        round_trip(json!({"distance_feature": {"field": "d", "origin": "2020-01-01", "pivot": "1d", "boost": 2}}));
+        round_trip(json!({"distance_feature": {"field": "d", "origin": 1577836800000i64, "pivot": "1d"}}));
+        round_trip(json!({"distance_feature": {"field": "g", "origin": {"lat": 1.5, "lon": 2.5}, "pivot": "1km"}}));
     }
 
     #[test]

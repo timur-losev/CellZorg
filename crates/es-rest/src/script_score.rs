@@ -71,6 +71,12 @@
 //   index/mapper/BinaryFieldMapper.java (fielddataBuilder: doc values
 //     required; CustomBinaryDocValuesField: a vint count, then each value
 //     as a vint length and its bytes, sorted)
+//   (from the repository root) modules/lang-mustache/src/main/java/org/elasticsearch/script/mustache/MustacheScriptEngine.java
+//     (compile: a context that is not a template's refused) and the
+//     CONTEXT names of script/{ScoreScript,FieldScript,FilterScript,
+//     NumberSortScript,StringSortScript,BytesRefSortScript,
+//     TermsSetQueryScript,AggregationScript,ScriptedMetricAggContexts}.java
+//     and the runtime field scripts
 //
 // The script_score query: the wrapped query's matches scored by a
 // Painless score script, whose double result (as a float) must be a
@@ -267,6 +273,24 @@ pub(crate) enum ScriptContext {
     /// AggregationScript: the values of a terms or metric aggregation,
     /// with _score and a value script's _value
     Aggs,
+}
+
+impl ScriptContext {
+    /// The context's name (ScriptContext.name)
+    pub(crate) fn name(self) -> String {
+        match self {
+            ScriptContext::Score => "score".into(),
+            ScriptContext::Field => "field".into(),
+            ScriptContext::Filter => "filter".into(),
+            ScriptContext::NumberSort => "number_sort".into(),
+            ScriptContext::StringSort => "string_sort".into(),
+            ScriptContext::BytesRefSort => "bytesref_sort".into(),
+            ScriptContext::TermsSet => "terms_set".into(),
+            ScriptContext::Runtime(t) => format!("{}_field", t.name()),
+            ScriptContext::AggsMap => "aggs_map".into(),
+            ScriptContext::Aggs => "aggs".into(),
+        }
+    }
 }
 
 /// The binding names of a context, by index
@@ -506,6 +530,19 @@ pub(crate) fn compile_for(
                 Ok(b) => Engine::Expression(Arc::new(b)),
                 Err(e) => return Err(failed(e)),
             }
+        }
+        // MustacheScriptEngine.compile: a template only; ScriptCache wraps
+        // the engine's IllegalArgumentException
+        "mustache" => {
+            let label = crate::lang_expression::script_label(script);
+            let cause = EsException::illegal_argument(format!(
+                "mustache engine does not know how to handle context [{}]",
+                context.name()
+            ));
+            return Err(failed(
+                EsException::new("general_script_exception", format!("Failed to compile {label} using lang [mustache]"), 400)
+                    .with_cause(cause),
+            ));
         }
         _ => return Err(unsupported(format!("[{owner}] scripts in the [{lang}] language are not supported yet"))),
     };

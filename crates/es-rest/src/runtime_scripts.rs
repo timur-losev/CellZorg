@@ -12,6 +12,8 @@
 //     void execute())
 //   server/src/main/java/org/elasticsearch/script/ScriptService.java
 //     (compile: "script_lang not supported [...]")
+//   modules/lang-mustache/src/main/java/org/elasticsearch/script/mustache/
+//     MustacheScriptEngine.java (compile: a context not a template's refused)
 //   modules/lang-painless/src/main/resources/org/elasticsearch/painless/
 //     org.elasticsearch.script.{boolean,date,double,geo_point,ip,keyword,
 //     long,composite}_field.txt (emit, and parse in the date context)
@@ -103,12 +105,20 @@ pub fn compile(ty: RuntimeType, script: &RuntimeScript) -> Result<(), CompileFai
                 .expect_err("the expression engine serves no runtime field context");
             return Err(CompileFailure::Error(error_cause(failure)));
         }
-        // the other script engines of the default distribution
+        // MustacheScriptEngine.compile refuses every context but a
+        // template's, ScriptCache wraps it
         "mustache" => {
-            return Err(CompileFailure::Unsupported(format!(
-                "runtime field scripts in the [{}] language are not supported yet",
-                script.lang
-            )))
+            let context = crate::script_score::ScriptContext::Runtime(ty);
+            let failure = EsException::new(
+                "general_script_exception",
+                format!("Failed to compile inline script [{}] using lang [mustache]", script.source),
+                400,
+            )
+            .with_cause(EsException::illegal_argument(format!(
+                "mustache engine does not know how to handle context [{}]",
+                context.name()
+            )));
+            return Err(CompileFailure::Error(error_cause(failure)));
         }
         other => {
             return Err(CompileFailure::Error(ErrorCause {
