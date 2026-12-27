@@ -4254,7 +4254,7 @@ mod tests {
         let props = json!({
             "t": {"type": "text", "analyzer": "whitespace", "search_analyzer": "stop", "search_quote_analyzer": "stop"},
             "w": {"type": "text", "analyzer": "whitespace"},
-            "x": {"type": "text", "analyzer": "french"},
+            "x": {"type": "text", "analyzer": "thai"},
         });
         flatten_props("", props.as_object().unwrap(), &IndexAnalyzers::none(), &mut m);
         // StopAnalyzerProvider: the stop analyzer as a chain

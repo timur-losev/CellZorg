@@ -3,7 +3,7 @@
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/
 //     ga/IrishLowerCaseFilter.java, tr/TurkishLowerCaseFilter.java, el/GreekLowerCaseFilter.java,
 //     ro/{RomanianNormalizationFilter,RomanianNormalizer}.java, miscellaneous/StemmerOverrideFilter.java,
-//     ca/CatalanAnalyzer.java, ga/IrishAnalyzer.java and nl/DutchAnalyzer.java (their constant sets)
+//     {ca/Catalan,ga/Irish,nl/Dutch,it/Italian}Analyzer.java (their constant sets)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -20,6 +20,11 @@ use crate::standard::{java_to_lower, Analyzed};
 
 /// CatalanAnalyzer.DEFAULT_ARTICLES (ignoring case): its elision articles.
 pub const CATALAN_ARTICLES: &[&str] = &["d", "l", "m", "n", "s", "t"];
+/// ItalianAnalyzer.DEFAULT_ARTICLES (ignoring case): its elision articles.
+pub const ITALIAN_ARTICLES: &[&str] = &[
+    "c", "l", "all", "dall", "dell", "nell", "sull", "coll", "pell", "gl", "agl", "dagl", "degl", "negl", "sugl", "un",
+    "m", "t", "s", "v", "d",
+];
 /// IrishAnalyzer.DEFAULT_ARTICLES (ignoring case): its elision articles.
 pub const IRISH_ARTICLES: &[&str] = &["d", "m", "b"];
 /// IrishAnalyzer.HYPHENATIONS (ignoring case): the prefixes StandardTokenizer

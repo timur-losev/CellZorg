@@ -4,6 +4,7 @@
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/charfilter/{BaseCharFilter,MappingCharFilter,
 //     NormalizeCharMap}.java
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/pattern/PatternReplaceCharFilter.java
+//   lucene/analysis/common/src/java/org/apache/lucene/analysis/fa/PersianCharFilter.java
 //   (HTMLStripCharFilter is in html_strip.rs)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -141,6 +142,8 @@ pub enum CharFilter {
     PatternReplace { pattern: Arc<Pattern>, replacement: String },
     /// HTMLStripCharFilter
     HtmlStrip(Arc<EscapedTags>),
+    /// PersianCharFilter: zero-width non-joiners read as spaces
+    Persian,
 }
 
 impl PartialEq for CharFilter {
@@ -152,6 +155,7 @@ impl PartialEq for CharFilter {
                 CharFilter::PatternReplace { pattern: b, replacement: s },
             ) => a.pattern() == b.pattern() && a.flags() == b.flags() && r == s,
             (CharFilter::HtmlStrip(a), CharFilter::HtmlStrip(b)) => a == b,
+            (CharFilter::Persian, CharFilter::Persian) => true,
             _ => false,
         }
     }
@@ -174,6 +178,11 @@ impl CharFilter {
             CharFilter::Mapping(map) => mapping(map, text),
             CharFilter::PatternReplace { pattern, replacement } => pattern_replace(pattern, replacement, text),
             CharFilter::HtmlStrip(escaped) => html_strip(escaped, text),
+            // the length never changes, so there is nothing to correct
+            CharFilter::Persian => (
+                text.iter().map(|&c| if c == 0x200C { u16::from(b' ') } else { c }).collect(),
+                OffsetCorrections { offsets: Vec::new(), diffs: Vec::new() },
+            ),
         }
     }
 

@@ -85,6 +85,7 @@ use crate::analysis_filters::{CharGroupTokenizer, LowerCaseTokenizer, UniqueToke
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
+use core_analysis_lucene::stemmers::Stemmer;
 use core_analysis_lucene::stopwords;
 use core_codec_lucene::java_hash::JavaHashSet;
 use core_analysis_lucene::synonym::{self, RuleError, RuleSink, SynonymMapBuilder};
@@ -276,7 +277,8 @@ const PORTED_FILTERS: &[&str] = &[
     "cjk_width", "scandinavian_folding", "scandinavian_normalization", "german_normalization", "pattern_replace",
     "pattern_capture", "unique", "arabic_normalization", "persian_normalization", "sorani_normalization",
     "hindi_normalization", "bengali_normalization", "indic_normalization", "serbian_normalization", "classic",
-    "snowball", "stemmer",
+    "snowball", "stemmer", "arabic_stem", "brazilian_stem", "czech_stem", "dutch_stem", "french_stem", "german_stem",
+    "kstem", "persian_stem", "russian_stem",
 ];
 const PORTED_TOKENIZERS: &[&str] = &[
     "standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram", "path_hierarchy",
@@ -286,7 +288,9 @@ const PORTED_TOKENIZERS: &[&str] = &[
 const PORTED_ANALYZERS: &[&str] = &[
     "default", "standard", "keyword", "whitespace", "simple", "stop", "english", "snowball", "fingerprint", "pattern", "chinese", "armenian", "basque",
     "catalan", "danish", "dutch", "estonian", "finnish", "hungarian", "irish", "lithuanian", "norwegian", "romanian",
-    "russian", "serbian", "swedish", "turkish",
+    "russian", "serbian", "swedish", "turkish", "arabic", "bengali", "brazilian", "bulgarian", "czech", "french",
+    "galician", "german", "greek", "hindi", "indonesian", "italian", "latvian", "persian", "portuguese", "sorani",
+    "spanish",
 ];
 
 /// IndexSettings.MAX_NGRAM_DIFF_SETTING's default
@@ -926,6 +930,13 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
         // ReverseStringFilters
         "edge_ngram" | "edgeNGram" => {
             let (min_gram, max_gram) = grams(s)?;
+            if get(s, "side").is_some() {
+                // deprecationLogger.critical(ANALYSIS, "edge_ngram_side_deprecated", ...)
+                crate::header_warning::add_warning(
+                    "The [side] parameter is deprecated and will be removed. Use a [reverse] before and after the \
+                     [edge_ngram] instead.",
+                );
+            }
             let side = get(s, "side").map(|v| v.into_owned()).unwrap_or_else(|| "front".into());
             let back = match side.as_str() {
                 "front" => false,
@@ -975,6 +986,28 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
             let language = get(s, "language").or_else(|| get(s, "name")).map(|v| v.into_owned());
             let class = capitalize(language.as_deref().unwrap_or("English"));
             TokenFilterFactory { create: snowball_filter(&class).map(|f| vec![f]), ..TokenFilterFactory::plain(name, vec![], false) }
+        }
+        // ArabicStemTokenFilterFactory, CzechStemTokenFilterFactory,
+        // KStemTokenFilterFactory, PersianStemTokenFilterFactory,
+        // RussianStemTokenFilterFactory (SnowballFilter(input, "Russian"))
+        "arabic_stem" => TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::Arabic)], false),
+        "czech_stem" => TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::Czech)], false),
+        "kstem" => TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::KStem)], false),
+        "persian_stem" => TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::Persian)], false),
+        "russian_stem" => TokenFilterFactory::plain(name, vec![TokenFilter::Snowball("Russian".into())], false),
+        // BrazilianStemTokenFilterFactory, GermanStemTokenFilterFactory,
+        // DutchStemTokenFilterFactory, FrenchStemTokenFilterFactory: the
+        // stem exclusions marked keywords (a marker even when there are
+        // none), then the stemmer
+        "brazilian_stem" | "german_stem" | "dutch_stem" | "french_stem" => {
+            let marker = TokenFilter::KeywordMarker { keywords: Arc::new(parse_stem_exclusion(s)) };
+            let stem = match kind {
+                "brazilian_stem" => TokenFilter::Stem(Stemmer::Brazilian),
+                "german_stem" => TokenFilter::Stem(Stemmer::German),
+                "dutch_stem" => TokenFilter::Snowball("Dutch".into()),
+                _ => TokenFilter::Snowball("French".into()),
+            };
+            TokenFilterFactory::plain(name, vec![marker, stem], false)
         }
         // StemmerTokenFilterFactory: the language is checked when the
         // factory is made
@@ -1281,6 +1314,14 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
         "porter_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::PorterStem], false)),
         "snowball" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Snowball("English".into())], false)),
         "stemmer" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::PorterStem], false)),
+        "arabic_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::Arabic)], false)),
+        "brazilian_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::Brazilian)], false)),
+        "czech_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::Czech)], false)),
+        "dutch_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Snowball("Dutch".into())], false)),
+        "french_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Snowball("French".into())], false)),
+        "german_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::German)], false)),
+        "kstem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Stem(Stemmer::KStem)], false)),
+        "russian_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Snowball("Russian".into())], false)),
         "reverse" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Reverse], false)),
         // singleton("shingle", false, false, ...): new ShingleFilter(input)
         // with a DisableGraphAttribute
@@ -1719,6 +1760,8 @@ fn snowball_filter(name: &str) -> Result<TokenFilter, AnalysisError> {
 /// StemmerTokenFilterFactory.create: the filter of a language (compared
 /// ignoring case), any other name being a Snowball stemmer class.
 fn stemmer_filter(language: &str) -> Result<TokenFilter, AnalysisError> {
+    use core_analysis_lucene::stemmers::norwegian::{BOKMAAL, NYNORSK};
+    use core_analysis_lucene::stemmers::Stemmer as S;
     const SNOWBALL: &[(&str, &str)] = &[
         ("armenian", "Armenian"), ("basque", "Basque"), ("catalan", "Catalan"), ("danish", "Danish"),
         ("dutch", "Dutch"), ("porter2", "English"), ("estonian", "Estonian"), ("finnish", "Finnish"),
@@ -1727,21 +1770,46 @@ fn stemmer_filter(language: &str) -> Result<TokenFilter, AnalysisError> {
         ("romanian", "Romanian"), ("russian", "Russian"), ("serbian", "Serbian"), ("spanish", "Spanish"),
         ("swedish", "Swedish"), ("turkish", "Turkish"),
     ];
-    // the languages of Lucene's other stemmers, not ported yet
-    const NOT_PORTED: &[&str] = &[
-        "arabic", "bengali", "brazilian", "bulgarian", "czech", "light_english", "lightEnglish", "kstem",
-        "minimal_english", "minimalEnglish", "light_finish", "lightFinish", "light_finnish", "lightFinnish",
-        "light_french", "lightFrench", "minimal_french", "minimalFrench", "galician", "minimal_galician",
-        "light_german", "lightGerman", "minimal_german", "minimalGerman", "greek", "hindi", "light_hungarian",
-        "lightHungarian", "indonesian", "light_italian", "lightItalian", "latvian", "light_norwegian",
-        "lightNorwegian", "minimal_norwegian", "light_nynorsk", "lightNynorsk", "minimal_nynorsk", "minimalNynorsk",
-        "persian", "light_portuguese", "lightPortuguese", "minimal_portuguese", "minimalPortuguese",
-        "portuguese_rslp", "light_russian", "lightRussian", "spanish_plural", "light_spanish", "lightSpanish",
-        "sorani", "light_swedish", "lightSwedish",
+    // Lucene's own stem filters, by the names that select them (compared
+    // ignoring case; create() compares minimalNorwegian with equals, which
+    // the capitalized language never is, so it falls through to Snowball)
+    const LUCENE: &[(&[&str], S)] = &[
+        (&["arabic"], S::Arabic),
+        (&["bengali"], S::Bengali),
+        (&["brazilian"], S::Brazilian),
+        (&["bulgarian"], S::Bulgarian),
+        (&["czech"], S::Czech),
+        (&["light_english", "lightEnglish", "kstem"], S::KStem),
+        (&["minimal_english", "minimalEnglish"], S::EnglishMinimal),
+        (&["light_finish", "lightFinish", "light_finnish", "lightFinnish"], S::FinnishLight),
+        (&["light_french", "lightFrench"], S::FrenchLight),
+        (&["minimal_french", "minimalFrench"], S::FrenchMinimal),
+        (&["galician"], S::Galician),
+        (&["minimal_galician"], S::GalicianMinimal),
+        (&["light_german", "lightGerman"], S::GermanLight),
+        (&["minimal_german", "minimalGerman"], S::GermanMinimal),
+        (&["greek"], S::Greek),
+        (&["hindi"], S::Hindi),
+        (&["light_hungarian", "lightHungarian"], S::HungarianLight),
+        (&["indonesian"], S::Indonesian { stem_derivational: true }),
+        (&["light_italian", "lightItalian"], S::ItalianLight),
+        (&["latvian"], S::Latvian),
+        (&["light_norwegian", "lightNorwegian"], S::NorwegianLight { flags: BOKMAAL }),
+        (&["minimal_norwegian"], S::NorwegianMinimal { flags: BOKMAAL }),
+        (&["light_nynorsk", "lightNynorsk"], S::NorwegianLight { flags: NYNORSK }),
+        (&["minimal_nynorsk", "minimalNynorsk"], S::NorwegianMinimal { flags: NYNORSK }),
+        (&["persian"], S::Persian),
+        (&["light_portuguese", "lightPortuguese"], S::PortugueseLight),
+        (&["minimal_portuguese", "minimalPortuguese"], S::PortugueseMinimal),
+        (&["portuguese_rslp"], S::PortugueseRslp),
+        (&["light_russian", "lightRussian"], S::RussianLight),
+        (&["light_spanish", "lightSpanish"], S::SpanishLight),
+        (&["spanish_plural"], S::SpanishPlural),
+        (&["sorani"], S::Sorani),
+        (&["light_swedish", "lightSwedish"], S::SwedishLight),
     ];
-    // the deprecated ones, which also log a critical deprecation warning
-    const DEPRECATED: &[&str] = &["dutch_kp", "dutchKp", "kp", "lovins", "german2"];
     let is = |name: &str| java_equals_ignore_case(name, language);
+    // the order of create()'s checks: the first match wins
     if let Some((_, class)) = SNOWBALL.iter().find(|(l, _)| is(l)) {
         return Ok(TokenFilter::Snowball((*class).into()));
     }
@@ -1751,13 +1819,25 @@ fn stemmer_filter(language: &str) -> Result<TokenFilter, AnalysisError> {
     if is("possessive_english") || is("possessiveEnglish") {
         return Ok(TokenFilter::EnglishPossessive);
     }
-    if DEPRECATED.iter().any(|l| is(l)) {
-        return Err(AnalysisError::NotSupported(format!(
-            "the deprecated [{language}] stemmer is not supported (its deprecation warning is not emitted)"
-        )));
+    // the removed stemmers: a critical deprecation warning, then a filter
+    // that gives no tokens
+    if is("dutch_kp") || is("dutchKp") || is("kp") {
+        crate::header_warning::add_warning("The [dutch_kp] stemmer is deprecated and will be removed in a future version.");
+        return Ok(TokenFilter::Extension(Extension(Arc::new(crate::analysis_filters::NoTokensFilter))));
     }
-    if NOT_PORTED.iter().any(|l| is(l)) {
-        return Err(AnalysisError::NotSupported(format!("the [stemmer] token filter language [{language}] is not supported yet")));
+    if is("lovins") {
+        crate::header_warning::add_warning("The [lovins] stemmer is deprecated and will be removed in a future version.");
+        return Ok(TokenFilter::Extension(Extension(Arc::new(crate::analysis_filters::NoTokensFilter))));
+    }
+    if is("german2") {
+        crate::header_warning::add_warning(
+            "The 'german2' stemmer has been deprecated and folded into the 'german' Stemmer. Replace all usages of \
+             'german2' with 'german'.",
+        );
+        return Ok(TokenFilter::Snowball("German".into()));
+    }
+    if let Some((_, stemmer)) = LUCENE.iter().find(|(names, _)| names.iter().any(|n| is(n))) {
+        return Ok(TokenFilter::Stem(*stemmer));
     }
     snowball_filter(language)
 }
@@ -2108,6 +2188,10 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
         "snowball" => snowball_analyzer(name, s)?,
         "fingerprint" => fingerprint_analyzer(name, s)?,
         "pattern" => pattern_analyzer(name, s)?,
+        "arabic" | "bengali" | "brazilian" | "bulgarian" | "czech" | "french" | "galician" | "german" | "greek"
+        | "hindi" | "indonesian" | "italian" | "latvian" | "persian" | "portuguese" | "sorani" | "spanish" => {
+            lucene_stem_analyzer(kind, name, s)?
+        }
         "armenian" | "basque" | "catalan" | "danish" | "dutch" | "estonian" | "finnish" | "hungarian" | "irish"
         | "lithuanian" | "norwegian" | "romanian" | "russian" | "serbian" | "swedish" | "turkish" => {
             language_analyzer(kind, name, s)?
@@ -2262,6 +2346,97 @@ fn language_analyzer(language: &str, name: &str, s: &ComponentSettings) -> Resul
         filters.push(TokenFilter::SerbianNormalization);
     }
     let chain = Chain::new(Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 }, filters);
+    Ok(NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), normalize))
+}
+
+/// The <Language>AnalyzerProvider of a language analyzer whose Lucene
+/// analyzer stems with one of Lucene's own stemmers: <Language>Analyzer(stop
+/// words, stem exclusions) (the greek and persian providers take no stem
+/// exclusions), each with its Lucene analyzer's chain and normalize.
+fn lucene_stem_analyzer(language: &str, name: &str, s: &ComponentSettings) -> Result<NamedAnalyzer, AnalysisError> {
+    use core_analysis_lucene::filters::FRENCH_ARTICLES;
+    use core_analysis_lucene::language::ITALIAN_ARTICLES;
+    use TokenFilter as F;
+    let default = stopwords::default_set(language).expect("a language analyzer's stop words");
+    let stop_words = parse_stop_words(s, default, get_as_boolean(s, "stopwords_case", false)?)?;
+    let stop = F::Stop { stop_words: Arc::new(stop_words) };
+    let exclusions = if language == "greek" || language == "persian" { None } else { Some(parse_stem_exclusion(s)) };
+    // SetKeywordMarkerFilter, where the analyzer adds it: only for some
+    // exclusions (GermanAnalyzer adds it always)
+    let marker = |always: bool| -> Vec<TokenFilter> {
+        match &exclusions {
+            Some(e) if always || !e.is_empty() => vec![F::KeywordMarker { keywords: Arc::new(e.clone()) }],
+            _ => Vec::new(),
+        }
+    };
+    let elision = |articles: &[&str]| F::Elision { articles: Arc::new(CharArraySet::new(articles.iter().copied(), true)) };
+    let (filters, normalize): (Vec<TokenFilter>, Vec<TokenFilter>) = match language {
+        "arabic" => (
+            [vec![F::LowerCase, F::DecimalDigit, stop, F::ArabicNormalization], marker(false), vec![F::Stem(Stemmer::Arabic)]]
+                .concat(),
+            vec![F::LowerCase, F::DecimalDigit, F::ArabicNormalization],
+        ),
+        "bengali" => (
+            [
+                vec![F::LowerCase, F::DecimalDigit],
+                marker(false),
+                vec![F::IndicNormalization, F::BengaliNormalization, stop, F::Stem(Stemmer::Bengali)],
+            ]
+            .concat(),
+            vec![F::LowerCase, F::DecimalDigit, F::IndicNormalization, F::BengaliNormalization],
+        ),
+        "hindi" => (
+            [
+                vec![F::LowerCase, F::DecimalDigit],
+                marker(false),
+                vec![F::IndicNormalization, F::HindiNormalization, stop, F::Stem(Stemmer::Hindi)],
+            ]
+            .concat(),
+            vec![F::LowerCase, F::DecimalDigit, F::IndicNormalization, F::HindiNormalization],
+        ),
+        "french" => (
+            [vec![elision(FRENCH_ARTICLES), F::LowerCase, stop], marker(false), vec![F::Stem(Stemmer::FrenchLight)]].concat(),
+            vec![elision(FRENCH_ARTICLES), F::LowerCase],
+        ),
+        "italian" => (
+            [vec![elision(ITALIAN_ARTICLES), F::LowerCase, stop], marker(false), vec![F::Stem(Stemmer::ItalianLight)]]
+                .concat(),
+            vec![elision(ITALIAN_ARTICLES), F::LowerCase],
+        ),
+        "german" => (
+            [vec![F::LowerCase, stop], marker(true), vec![F::GermanNormalization, F::Stem(Stemmer::GermanLight)]].concat(),
+            vec![F::LowerCase, F::GermanNormalization],
+        ),
+        "greek" => (vec![F::GreekLowerCase, stop, F::Stem(Stemmer::Greek)], vec![F::GreekLowerCase]),
+        "persian" => (
+            vec![F::LowerCase, F::DecimalDigit, F::ArabicNormalization, F::PersianNormalization, stop, F::Stem(Stemmer::Persian)],
+            vec![F::LowerCase, F::DecimalDigit, F::ArabicNormalization, F::PersianNormalization],
+        ),
+        "sorani" => (
+            [vec![F::SoraniNormalization, F::LowerCase, F::DecimalDigit, stop], marker(false), vec![F::Stem(Stemmer::Sorani)]]
+                .concat(),
+            vec![F::SoraniNormalization, F::LowerCase, F::DecimalDigit],
+        ),
+        _ => {
+            let stemmer = match language {
+                "brazilian" => Stemmer::Brazilian,
+                "bulgarian" => Stemmer::Bulgarian,
+                "czech" => Stemmer::Czech,
+                "galician" => Stemmer::Galician,
+                "indonesian" => Stemmer::Indonesian { stem_derivational: true },
+                "latvian" => Stemmer::Latvian,
+                "portuguese" => Stemmer::PortugueseLight,
+                "spanish" => Stemmer::SpanishLight,
+                _ => unreachable!("a language analyzer on Lucene's stemmers"),
+            };
+            ([vec![F::LowerCase, stop], marker(false), vec![F::Stem(stemmer)]].concat(), vec![F::LowerCase])
+        }
+    };
+    // PersianAnalyzer.initReader: PersianCharFilter (Analyzer.normalize
+    // reads through initReaderForNormalization, which has no char filter)
+    let char_filters = if language == "persian" { vec![CharFilter::Persian] } else { Vec::new() };
+    let tokenizer = Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 };
+    let chain = Chain { char_filters, tokenizer, filters };
     Ok(NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), normalize))
 }
 
@@ -3168,7 +3343,7 @@ mod tests {
         assert_eq!((a.position_increment_gap, a.offset_gap), (7, 1));
         assert_eq!(a.normalize("ÀB c"), "àb c");
         assert!(matches!(ia.get("standard"), Resolved::Found(_)));
-        assert!(matches!(ia.get("french"), Resolved::NotSupported(_)));
+        assert!(matches!(ia.get("thai"), Resolved::NotSupported(_)));
         assert!(matches!(ia.get("nope"), Resolved::Missing));
     }
 
@@ -3344,7 +3519,7 @@ mod tests {
             "language [klingon] not support for lower case"
         );
         // registered but not ported
-        assert!(matches!(err(&[("index.analysis.filter.f.type", "kstem")]), AnalysisError::NotSupported(_)));
+        assert!(matches!(err(&[("index.analysis.filter.f.type", "cjk_bigram")]), AnalysisError::NotSupported(_)));
     }
 
     #[test]

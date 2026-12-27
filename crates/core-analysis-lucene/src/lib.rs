@@ -32,6 +32,7 @@ pub mod normalizers;
 pub mod shingle;
 pub mod snowball;
 pub mod standard;
+pub mod stemmers;
 pub mod stopwords;
 mod standard_tables;
 pub mod string_distance;

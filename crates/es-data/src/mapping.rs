@@ -5699,7 +5699,7 @@ mod tests {
         assert_eq!(Mapping::parse(&json!({"properties": {"k": {"type": "wildcard"}}})).unwrap_err().error_type, "feature_not_supported");
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "double", "null_value": 1.5}}})).is_err());
         assert!(Mapping::parse(&json!({"properties": {"k": {"type": "date", "locale": "es"}}})).is_err());
-        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "french"}}})).is_err());
+        assert!(Mapping::parse(&json!({"properties": {"k": {"type": "text", "analyzer": "thai"}}})).is_err());
     }
 
     #[test]

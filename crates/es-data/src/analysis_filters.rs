@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
 //   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/{UniqueTokenFilter,
-//     XLowerCaseTokenizer,CharGroupTokenizerFactory}.java
+//     XLowerCaseTokenizer,CharGroupTokenizerFactory,StemmerTokenFilterFactory}.java
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -129,5 +129,22 @@ impl StreamFilter for UniqueTokenFilter {
 
     fn sharing_key(&self) -> String {
         format!("unique:{}", self.only_on_same_position)
+    }
+}
+
+/// StemmerTokenFilterFactory's filter of the removed stemmers (dutch_kp,
+/// lovins): incrementToken is always false, so the stream has no tokens;
+/// end() is the tokenizer's before it read anything (offset 0, no
+/// position increment).
+#[derive(Debug)]
+pub struct NoTokensFilter;
+
+impl StreamFilter for NoTokensFilter {
+    fn apply(&self, _input: Analyzed) -> Analyzed {
+        Analyzed { tokens: Vec::new(), final_offset: 0, final_position_increment: 0 }
+    }
+
+    fn sharing_key(&self) -> String {
+        "no_tokens".to_string()
     }
 }
