@@ -1894,17 +1894,17 @@ pub(crate) fn name_text(name: &str, v: &Value) -> Result<String, DslError> {
 /// queries are not collected (alias filters, a knn query's filters) a name
 /// is refused.
 pub(crate) fn named(cx: &mut Cx, qname: &str, name: Option<String>, q: Query) -> Result<Query, DslError> {
-    if let Some(name) = name {
-        match &mut cx.named {
-            Some(list) => list.push((name, q.clone())),
-            None => return Err(unsupported(format!("[{qname}] option [_name] is not supported yet"))),
-        }
+    let Some(name) = name else { return Ok(q) };
+    let q = if cx.wrap_named { crate::query_analyzer::named_query(&name, q) } else { q };
+    match &mut cx.named {
+        Some(list) => list.push((name, q.clone())),
+        None => return Err(unsupported(format!("[{qname}] option [_name] is not supported yet"))),
     }
     Ok(q)
 }
 
 pub fn parse_query(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
-    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: None, depth: 0, clauses: 0, inner_hits: Vec::new(), knn_scopes: Vec::new() })
+    parse_query_in(v, types, &mut Cx { knn: None, nested_scope: Vec::new(), named: None, depth: 0, clauses: 0, inner_hits: Vec::new(), knn_scopes: Vec::new(), wrap_named: false })
 }
 
 /// A query built in a nested scope (the paths of the nested queries around
@@ -1918,6 +1918,7 @@ pub fn parse_query_scoped(v: &Value, types: &FieldTypes, scope: &[String]) -> Re
         clauses: 0,
         inner_hits: Vec::new(),
         knn_scopes: Vec::new(),
+        wrap_named: false,
     };
     parse_query_in(v, types, &mut cx)
 }
@@ -1942,6 +1943,7 @@ pub fn parse_knn_filter(v: &Value, types: &FieldTypes, scope: &[String]) -> Resu
         clauses: 0,
         inner_hits: Vec::new(),
         knn_scopes: Vec::new(),
+        wrap_named: false,
     };
     let query = parse_query_in(v, types, &mut cx)?;
     Ok((query, cx.knn_scopes))
@@ -1956,6 +1958,18 @@ pub(crate) fn parse_query_names_dropped(v: &Value, types: &FieldTypes) -> Result
 /// parse_alias_filter in a nested scope (an aggregation's filter under
 /// nested and reverse_nested aggregations; an empty level is the root).
 pub fn parse_alias_filter_scoped(v: &Value, types: &FieldTypes, scope: &[String]) -> Result<Query, DslError> {
+    parse_names_dropped(v, types, scope, false)
+}
+
+/// A percolator's stored query as the percolate context builds it at
+/// index time (PercolatorFieldMapper: setRewriteToNamedQueries): each
+/// named query wrapped as NamedMatches.wrapQuery wraps it, which the
+/// QueryAnalyzer sees. Its names are dropped.
+pub(crate) fn parse_query_named_wrapped(v: &Value, types: &FieldTypes) -> Result<Query, DslError> {
+    parse_names_dropped(v, types, &[], true)
+}
+
+fn parse_names_dropped(v: &Value, types: &FieldTypes, scope: &[String], wrap_named: bool) -> Result<Query, DslError> {
     parse_query_in(
         v,
         types,
@@ -1967,6 +1981,7 @@ pub fn parse_alias_filter_scoped(v: &Value, types: &FieldTypes, scope: &[String]
             clauses: 0,
             inner_hits: Vec::new(),
             knn_scopes: Vec::new(),
+            wrap_named,
         },
     )
 }
@@ -1991,6 +2006,9 @@ pub(crate) struct Cx {
     /// the nested scope of each knn query met (NestedScope when
     /// KnnVectorQueryBuilder.doToQuery runs), in the order counted
     knn_scopes: Vec<Vec<String>>,
+    /// SearchExecutionContext.rewriteToNamedQuery: a named query wrapped
+    /// (NamedMatches.wrapQuery) before it is registered
+    wrap_named: bool,
 }
 
 impl Cx {
@@ -2168,7 +2186,7 @@ pub struct SearchQuery {
 /// name are refused.
 pub fn parse_search_query(v: &Value, types: &FieldTypes) -> Result<SearchQuery, DslError> {
     let mut cx =
-        Cx { knn: Some(0), nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0, inner_hits: Vec::new(), knn_scopes: Vec::new() };
+        Cx { knn: Some(0), nested_scope: Vec::new(), named: Some(Vec::new()), depth: 0, clauses: 0, inner_hits: Vec::new(), knn_scopes: Vec::new(), wrap_named: false };
     let query = parse_query_in(v, types, &mut cx)?;
     Ok(SearchQuery {
         query,

@@ -97,7 +97,7 @@ impl es_data::document::PercolatorQueries for Queries {
         map.analysis_wrappers = true;
         // (QueryBuilder.toQuery: no SearchExecutionContext.toQuery
         // wrapping)
-        let lucene = crate::dsl::parse_query_names_dropped(&value, &FieldTypes::Mapping(&map))
+        let lucene = crate::dsl::parse_query_named_wrapped(&value, &FieldTypes::Mapping(&map))
             .map_err(|e| (doc_error(&crate::action::dsl_exception(e.without_to_query_wrapping())), query.end_location()))?;
         // Rewriteable.rewriteAndFetch without a shard, then
         // createQueryBuilderField

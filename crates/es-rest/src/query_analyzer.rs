@@ -3,8 +3,8 @@
 //   apache/lucene 10.5.2 lucene/core/src/java/org/apache/lucene/search/
 //   {QueryVisitor,BooleanQuery,BoostQuery,ConstantScoreQuery,DisjunctionMaxQuery,
 //   IndexOrDocValuesQuery,TermQuery,TermInSetQuery,SynonymQuery,PhraseQuery,
-//   MultiPhraseQuery,PointRangeQuery,IndexSortSortedNumericDocValuesRangeQuery}
-//   .java, lucene/core/.../document/{Int,Long,Float,Double}Field.java
+//   MultiPhraseQuery,PointRangeQuery,IndexSortSortedNumericDocValuesRangeQuery,
+//   NamedMatches}.java, lucene/core/.../document/{Int,Long,Float,Double}Field.java
 //   (newExactQuery), sandbox/.../search/{CoveringQuery,CombinedFieldQuery}.java,
 //   queries/.../spans/*.java (visit; Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
 // Origin license: AGPL-3.0-only (elected from triple license)
@@ -113,6 +113,36 @@ impl ReaderRewrite for IndexSortExact {
 /// XField.newExactQuery: the exact query wrapped
 pub(crate) fn index_sort_exact(q: Query) -> Query {
     Query::Custom(CustomQuery(Arc::new(IndexSortExact(q))))
+}
+
+// ---------------------------------------------------------------------------
+// NamedMatches.NamedQuery
+
+/// NamedMatches.NamedQuery: a named query in a context that rewrites to
+/// named queries (the percolator's), which the searcher would unwrap.
+#[derive(Debug)]
+pub(crate) struct NamedQuery {
+    name: String,
+    query: Query,
+}
+
+impl ReaderRewrite for NamedQuery {
+    fn rewrite(&self, _reader: &mut IndexReader) -> Result<Query, BoxErr> {
+        Ok(self.query.clone())
+    }
+
+    fn equals(&self, other: &dyn ReaderRewrite) -> bool {
+        other.as_any().downcast_ref::<NamedQuery>().is_some_and(|o| o.name == self.name && o.query == self.query)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// NamedMatches.wrapQuery
+pub(crate) fn named_query(name: &str, q: Query) -> Query {
+    Query::Custom(CustomQuery(Arc::new(NamedQuery { name: name.to_string(), query: q })))
 }
 
 // ---------------------------------------------------------------------------
@@ -506,6 +536,11 @@ impl Analyzer<'_> {
                     let parent = Parent { verified: false, now_range: true, boolean: None };
                     let s = self.sub(v, Occur::Must, parent);
                     self.visit(&now.0, s)?;
+                } else if let Some(named) = c.0.as_any().downcast_ref::<NamedQuery>() {
+                    // NamedQuery.visit: the query under a MUST sub-visitor,
+                    // which isVerified does not take as verified
+                    let s = self.sub(v, Occur::Must, Parent::of(false));
+                    self.visit(&named.query, s)?;
                 } else if let Some(exact) = c.0.as_any().downcast_ref::<IndexSortExact>() {
                     // IndexSortSortedNumericDocValuesRangeQuery.visit: the
                     // query itself a leaf, then the fallback query

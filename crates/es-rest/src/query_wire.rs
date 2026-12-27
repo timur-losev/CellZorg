@@ -16,6 +16,12 @@
 //   script/{Script,ScriptType}.java (parse, the Builder, writeTo, the
 //     StreamInput constructor, toXContent)
 //   common/io/stream/StreamOutput.java (writeMapWithConsistentOrder)
+//   index/query/functionscore/{FunctionScoreQueryBuilder (and its
+//     FilterFunctionBuilder),ScoreFunctionBuilder,WeightBuilder,
+//     FieldValueFactorFunctionBuilder,RandomScoreFunctionBuilder,
+//     ScriptScoreFunctionBuilder,DecayFunctionBuilder,DecayFunctionParser}.java,
+//     common/lucene/search/function/{CombineFunction,FieldValueFactorFunction,
+//     FunctionScoreQuery}.java (the enums' order), search/MultiValueMode.java
 //     (fromXContent, doWriteTo, the StreamInput constructors, doXContent, the
 //     context-free doRewrite)
 //   index/query/{Operator,ZeroTermsQueryOption}.java, common/unit/Fuzziness.java,
@@ -150,7 +156,7 @@ impl ScriptState {
                 let code = match source {
                     Value::Object(_) => {
                         options.push(("content_type".into(), "application/json".into()));
-                        source.to_string()
+                        crate::json::value(source)
                     }
                     other => text(other),
                 };
@@ -294,6 +300,332 @@ pub struct Builder {
     pub kind: Kind,
 }
 
+/// FunctionScoreQueryBuilder's state
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionScoreState {
+    query: Builder,
+    functions: Vec<FilterFunction>,
+    max_boost: f32,
+    min_score: Option<f32>,
+    /// CombineFunction's ordinal
+    boost_mode: Option<i32>,
+    /// FunctionScoreQuery.ScoreMode's ordinal
+    score_mode: i32,
+}
+
+/// FunctionScoreQueryBuilder.FilterFunctionBuilder
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilterFunction {
+    filter: Builder,
+    weight: Option<f32>,
+    function: ScoreFn,
+    name: Option<String>,
+}
+
+/// A ScoreFunctionBuilder's own state
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScoreFn {
+    Weight,
+    FieldValueFactor { field: String, factor: f32, missing: Option<f64>, modifier: i32 },
+    RandomScore { seed: Option<i32>, field: Option<String> },
+    ScriptScore(Box<ScriptState>),
+    /// a decay function: its field and that field's object, copied as JSON
+    Decay { name: String, field: String, bytes: Vec<u8>, multi_value_mode: i32 },
+}
+
+const SCORE_MODES: [&str; 6] = ["first", "avg", "max", "sum", "min", "multiply"];
+const BOOST_MODES: [&str; 6] = ["multiply", "replace", "sum", "avg", "min", "max"];
+const MODIFIERS: [&str; 10] = ["none", "log", "log1p", "log2p", "ln", "ln1p", "ln2p", "square", "sqrt", "reciprocal"];
+const MULTI_VALUE_MODES: [&str; 5] = ["sum", "avg", "median", "min", "max"];
+
+/// valueOf(text.toUpperCase(Locale.ROOT)): the ordinal
+fn ordinal(names: &[&str], v: &Value) -> i32 {
+    let t = text(v).to_lowercase();
+    names.iter().position(|n| *n == t).unwrap_or(0) as i32
+}
+
+impl ScoreFn {
+    /// the ScoreFunctionParser registered under `name`
+    fn from_json(name: &str, body: &Value) -> Result<ScoreFn, Unsupported> {
+        let o = body.as_object().cloned().unwrap_or_default();
+        Ok(match name {
+            "field_value_factor" => ScoreFn::FieldValueFactor {
+                field: o.get("field").map(text).unwrap_or_default(),
+                factor: o.get("factor").map(float_value).unwrap_or(1.0),
+                missing: o.get("missing").map(|v| match v {
+                    Value::Number(n) => n.as_f64().unwrap_or(0.0),
+                    other => text(other).trim().parse().unwrap_or(0.0),
+                }),
+                modifier: o.get("modifier").map(|v| ordinal(&MODIFIERS, v)).unwrap_or(0),
+            },
+            // seed: an INT as is, a LONG by Long.hashCode, a string by
+            // String.hashCode
+            "random_score" => ScoreFn::RandomScore {
+                seed: o.get("seed").map(|v| match v {
+                    Value::Number(n) => match n.as_i64() {
+                        Some(i) => i32::try_from(i).unwrap_or((i ^ (i >> 32)) as i32),
+                        None => 0,
+                    },
+                    other => core_codec_lucene::java_hash::string_hash_code(&text(other)),
+                }),
+                field: o.get("field").map(text),
+            },
+            "script_score" => ScoreFn::ScriptScore(Box::new(ScriptState::from_json(o.get("script").unwrap_or(&Value::Null)))),
+            // DecayFunctionParser: the field's object copied into a JSON
+            // builder
+            "gauss" | "linear" | "exp" => {
+                let mut field = String::new();
+                let mut bytes = Vec::new();
+                let mut multi_value_mode = 3; // MIN
+                for (k, v) in &o {
+                    if v.is_object() {
+                        field = k.clone();
+                        bytes = crate::json::value(v).into_bytes();
+                    } else if k == "multi_value_mode" {
+                        multi_value_mode = ordinal(&MULTI_VALUE_MODES, v);
+                    }
+                }
+                ScoreFn::Decay { name: name.to_string(), field, bytes, multi_value_mode }
+            }
+            other => return Err(Unsupported(format!("function_score (a [{other}] function)"))),
+        })
+    }
+
+    fn writeable_name(&self) -> &str {
+        match self {
+            ScoreFn::Weight => "weight",
+            ScoreFn::FieldValueFactor { .. } => "field_value_factor",
+            ScoreFn::RandomScore { .. } => "random_score",
+            ScoreFn::ScriptScore(_) => "script_score",
+            ScoreFn::Decay { name, .. } => name,
+        }
+    }
+
+    /// doWriteTo
+    fn write(&self, out: &mut StreamOut) {
+        match self {
+            ScoreFn::Weight => {}
+            ScoreFn::FieldValueFactor { field, factor, missing, modifier } => {
+                out.write_string(field);
+                out.write_float(*factor);
+                // writeOptionalDouble
+                match missing {
+                    Some(m) => {
+                        out.write_bool(true);
+                        out.write_double(*m);
+                    }
+                    None => out.write_bool(false),
+                }
+                out.write_vint(*modifier);
+            }
+            ScoreFn::RandomScore { seed, field } => {
+                match seed {
+                    Some(s) => {
+                        out.write_bool(true);
+                        out.write_int(*s);
+                    }
+                    None => out.write_bool(false),
+                }
+                out.write_optional_string(field.as_deref());
+            }
+            ScoreFn::ScriptScore(script) => script.write(out),
+            ScoreFn::Decay { field, bytes, multi_value_mode, .. } => {
+                out.write_string(field);
+                // writeBytesReference: a vint length, the bytes
+                out.write_byte_array(bytes);
+                out.write_vint(*multi_value_mode);
+            }
+        }
+    }
+
+    fn read(name: &str, input: &mut StreamIn) -> Result<ScoreFn, ReadError> {
+        Ok(match name {
+            "weight" => ScoreFn::Weight,
+            "field_value_factor" => ScoreFn::FieldValueFactor {
+                field: input.read_string()?,
+                factor: input.read_float()?,
+                missing: if input.read_bool()? { Some(input.read_double()?) } else { None },
+                modifier: input.read_vint()?,
+            },
+            "random_score" => ScoreFn::RandomScore {
+                seed: if input.read_bool()? { Some(input.read_int()?) } else { None },
+                field: input.read_optional_string()?,
+            },
+            "script_score" => ScoreFn::ScriptScore(Box::new(ScriptState::read(input)?)),
+            "gauss" | "linear" | "exp" => ScoreFn::Decay {
+                name: name.to_string(),
+                field: input.read_string()?,
+                bytes: input.read_byte_array()?,
+                multi_value_mode: input.read_vint()?,
+            },
+            other => return Err(ReadError::Unsupported(format!("function_score (a [{other}] function)"))),
+        })
+    }
+
+    /// doXContent: the function's object, if it has one
+    fn to_json(&self) -> Option<Value> {
+        Some(match self {
+            ScoreFn::Weight => return None,
+            ScoreFn::FieldValueFactor { field, factor, missing, modifier } => {
+                let mut o = Map::new();
+                o.insert("field".into(), json!(field));
+                o.insert("factor".into(), float_json(*factor));
+                if let Some(m) = missing {
+                    o.insert("missing".into(), json!(m));
+                }
+                o.insert("modifier".into(), json!(MODIFIERS[*modifier as usize]));
+                Value::Object(o)
+            }
+            ScoreFn::RandomScore { seed, field } => {
+                let mut o = Map::new();
+                if let Some(s) = seed {
+                    o.insert("seed".into(), json!(s));
+                }
+                if let Some(f) = field {
+                    o.insert("field".into(), json!(f));
+                }
+                Value::Object(o)
+            }
+            ScoreFn::ScriptScore(script) => json!({"script": script.to_json()}),
+            ScoreFn::Decay { field, bytes, multi_value_mode, .. } => {
+                let mut o = Map::new();
+                o.insert(field.clone(), serde_json::from_slice(bytes).unwrap_or(Value::Null));
+                o.insert("multi_value_mode".into(), json!(MULTI_VALUE_MODES[*multi_value_mode as usize]));
+                Value::Object(o)
+            }
+        })
+    }
+}
+
+impl FunctionScoreState {
+    /// FunctionScoreQueryBuilder.fromXContent over JSON the query parser
+    /// accepted
+    fn from_json(obj: &Map<String, Value>, b: &mut Builder) -> Result<FunctionScoreState, Unsupported> {
+        let mut s = FunctionScoreState {
+            query: Builder { boost: 1.0, name: None, kind: Kind::MatchAll },
+            functions: Vec::new(),
+            max_boost: f32::MAX,
+            min_score: None,
+            boost_mode: None,
+            score_mode: 5, // MULTIPLY
+        };
+        let match_all = || Builder { boost: 1.0, name: None, kind: Kind::MatchAll };
+        for (k, v) in obj {
+            match (k.as_str(), v) {
+                ("query", _) => s.query = from_json(v)?,
+                ("functions", Value::Array(entries)) => {
+                    for entry in entries {
+                        let e = entry.as_object().cloned().unwrap_or_default();
+                        let mut filter = match_all();
+                        let mut function = None;
+                        let mut weight = None;
+                        let mut name = None;
+                        for (ek, ev) in &e {
+                            match ek.as_str() {
+                                "filter" => filter = from_json(ev)?,
+                                "weight" => weight = Some(float_value(ev)),
+                                "_name" => name = Some(text(ev)),
+                                fname => function = Some(ScoreFn::from_json(fname, ev)?),
+                            }
+                        }
+                        // FilterFunctionBuilder(filter, name, scoreFunction):
+                        // the name is the filter's query name too
+                        if name.is_some() {
+                            filter.name = name.clone();
+                        }
+                        s.functions.push(FilterFunction { filter, weight, function: function.unwrap_or(ScoreFn::Weight), name });
+                    }
+                }
+                ("score_mode", _) => s.score_mode = ordinal(&SCORE_MODES, v),
+                ("boost_mode", _) => s.boost_mode = Some(ordinal(&BOOST_MODES, v)),
+                ("max_boost", _) => s.max_boost = float_value(v),
+                ("min_score", _) => s.min_score = Some(float_value(v)),
+                ("boost", _) => b.boost = float_value(v),
+                ("_name", _) => b.name = Some(text(v)),
+                ("weight", _) => s.functions.push(FilterFunction { filter: match_all(), weight: Some(float_value(v)), function: ScoreFn::Weight, name: None }),
+                (fname, Value::Object(_)) => {
+                    s.functions.push(FilterFunction { filter: match_all(), weight: None, function: ScoreFn::from_json(fname, v)?, name: None })
+                }
+                _ => {}
+            }
+        }
+        Ok(s)
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        self.query.write(out);
+        out.write_vint(self.functions.len() as i32);
+        for f in &self.functions {
+            f.filter.write(out);
+            // writeNamedWriteable(scoreFunction): ScoreFunctionBuilder.writeTo
+            out.write_string(f.function.writeable_name());
+            out.write_optional_float(f.weight);
+            f.function.write(out);
+            out.write_optional_string(f.name.as_deref());
+        }
+        out.write_float(self.max_boost);
+        out.write_optional_float(self.min_score);
+        match self.boost_mode {
+            Some(m) => {
+                out.write_bool(true);
+                out.write_vint(m);
+            }
+            None => out.write_bool(false),
+        }
+        out.write_vint(self.score_mode);
+    }
+
+    fn read(input: &mut StreamIn) -> Result<FunctionScoreState, ReadError> {
+        let query = Builder::read(input)?;
+        let n = input.read_vint()?;
+        let mut functions = Vec::new();
+        for _ in 0..n.max(0) {
+            let filter = Builder::read(input)?;
+            let fname = input.read_string()?;
+            let weight = input.read_optional_float()?;
+            let function = ScoreFn::read(&fname, input)?;
+            functions.push(FilterFunction { filter, weight, function, name: input.read_optional_string()? });
+        }
+        let max_boost = input.read_float()?;
+        let min_score = input.read_optional_float()?;
+        let boost_mode = if input.read_bool()? { Some(input.read_vint()?) } else { None };
+        Ok(FunctionScoreState { query, functions, max_boost, min_score, boost_mode, score_mode: input.read_vint()? })
+    }
+
+    fn to_json(&self, o: &mut Map<String, Value>) {
+        o.insert("query".into(), self.query.to_json());
+        let functions = self
+            .functions
+            .iter()
+            .map(|f| {
+                let mut e = Map::new();
+                e.insert("filter".into(), f.filter.to_json());
+                if let Some(body) = f.function.to_json() {
+                    e.insert(f.function.writeable_name().to_string(), body);
+                }
+                if let Some(w) = f.weight {
+                    e.insert("weight".into(), float_json(w));
+                }
+                if let Some(n) = &f.name {
+                    e.insert("_name".into(), json!(n));
+                }
+                Value::Object(e)
+            })
+            .collect();
+        o.insert("functions".into(), Value::Array(functions));
+        o.insert("score_mode".into(), json!(SCORE_MODES[self.score_mode as usize]));
+        if let Some(m) = self.boost_mode {
+            o.insert("boost_mode".into(), json!(BOOST_MODES[m as usize]));
+        }
+        if self.max_boost != f32::MAX {
+            o.insert("max_boost".into(), float_json(self.max_boost));
+        }
+        if let Some(m) = self.min_score {
+            o.insert("min_score".into(), float_json(m));
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     MatchAll,
@@ -390,6 +722,7 @@ pub enum Kind {
         negative_boost: f32,
     },
     Script(Box<ScriptState>),
+    FunctionScore(Box<FunctionScoreState>),
     TermsSet {
         field: String,
         values: Vec<Generic>,
@@ -1134,6 +1467,7 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             top_boost_name(body, &mut b);
             Kind::Script(Box::new(ScriptState::from_json(obj.get("script").unwrap_or(&Value::Null))))
         }
+        "function_score" => Kind::FunctionScore(Box::new(FunctionScoreState::from_json(&obj, &mut b)?)),
         // TermsSetQueryBuilder.fromXContent: the field's object
         "terms_set" => {
             let (field, value) = field_entry(body);
@@ -1385,6 +1719,7 @@ impl Builder {
             Kind::Nested { .. } => "nested",
             Kind::DisMax { .. } => "dis_max",
             Kind::Boosting { .. } => "boosting",
+            Kind::FunctionScore(_) => "function_score",
             Kind::Script(_) => "script",
             Kind::TermsSet { .. } => "terms_set",
             Kind::DistanceFeature { .. } => "distance_feature",
@@ -1543,6 +1878,7 @@ impl Builder {
                 out.write_float(*negative_boost);
             }
             Kind::Script(script) => script.write(out),
+            Kind::FunctionScore(fs) => fs.write(out),
             Kind::TermsSet { field, values, minimum_should_match_field, minimum_should_match_script, minimum_should_match } => {
                 out.write_string(field);
                 out.write_generic(&Generic::List(values.clone()));
@@ -1841,6 +2177,7 @@ impl Builder {
                 negative_boost: input.read_float()?,
             },
             "script" => Kind::Script(Box::new(ScriptState::read(input)?)),
+            "function_score" => Kind::FunctionScore(Box::new(FunctionScoreState::read(input)?)),
             "terms_set" => {
                 let field = input.read_string()?;
                 let values = match input.read_generic()? {
@@ -2020,6 +2357,8 @@ impl Builder {
             | Kind::SpanContaining { big: a, little: b }
             | Kind::SpanWithin { big: a, little: b } => vec![a, b],
             Kind::SpanFirst { inner, .. } | Kind::SpanMulti { inner } | Kind::FieldMaskingSpan { inner, .. } => vec![inner],
+            // doToQuery: the functions' filters, then the query
+            Kind::FunctionScore(fs) => fs.functions.iter().map(|f| &f.filter).chain(std::iter::once(&fs.query)).collect(),
             _ => Vec::new(),
         }
     }
@@ -2233,6 +2572,10 @@ impl Builder {
             }
             Kind::Script(script) => {
                 o.insert("script".into(), script.to_json());
+                self.boost_and_name(&mut o);
+            }
+            Kind::FunctionScore(fs) => {
+                fs.to_json(&mut o);
                 self.boost_and_name(&mut o);
             }
             Kind::TermsSet { field, values, minimum_should_match_field, minimum_should_match_script, minimum_should_match } => {
@@ -2693,6 +3036,28 @@ fn do_rewrite(b: &Builder) -> Option<Builder> {
                 kind: Kind::Boosting { positive: Box::new(p), negative: Box::new(n), negative_boost: *negative_boost },
             })
         }
+        // FunctionScoreQueryBuilder.doRewrite: a query rewritten to
+        // match_none returned, else the query and the filters rewritten
+        Kind::FunctionScore(fs) => {
+            let (q, mut changed) = rewrite_clause(&fs.query);
+            if matches!(q.kind, Kind::MatchNone { .. }) {
+                return Some(q);
+            }
+            let functions: Vec<FilterFunction> = fs
+                .functions
+                .iter()
+                .map(|f| {
+                    let (filter, ch) = rewrite_clause(&f.filter);
+                    changed |= ch;
+                    FilterFunction { filter, ..f.clone() }
+                })
+                .collect();
+            changed.then(|| Builder {
+                boost: 1.0,
+                name: None,
+                kind: Kind::FunctionScore(Box::new(FunctionScoreState { query: q, functions, ..(**fs).clone() })),
+            })
+        }
         _ => None,
     }
 }
@@ -2738,6 +3103,32 @@ mod tests {
         round_trip(json!({"distance_feature": {"field": "d", "origin": "2020-01-01", "pivot": "1d", "boost": 2}}));
         round_trip(json!({"distance_feature": {"field": "d", "origin": 1577836800000i64, "pivot": "1d"}}));
         round_trip(json!({"distance_feature": {"field": "g", "origin": {"lat": 1.5, "lon": 2.5}, "pivot": "1km"}}));
+    }
+
+    #[test]
+    fn function_score_builders() {
+        // ES 9.6.0 bytes of {"function_score":{"query":{"term":{"f":"a"}},"weight":2}}
+        // after the transport version and the writeable name
+        let (b, bytes) = round_trip(json!({"function_score": {"query": {"term": {"f": "a"}}, "weight": 2}}));
+        let tail: &[u8] = b"\x00\x01\x09match_all\x3f\x80\x00\x00\x00\x06weight\x01\x40\x00\x00\x00\x00\x7f\x7f\xff\xff\x00\x00\x05";
+        assert!(bytes.ends_with(tail), "{bytes:?}");
+        assert_eq!(b.children().len(), 2);
+        let (_, bytes) = round_trip(json!({"function_score": {"query": {"term": {"f": "a"}}, "min_score": 1}}));
+        assert!(bytes.ends_with(b"\x00\x00\x7f\x7f\xff\xff\x01\x3f\x80\x00\x00\x00\x05"));
+        round_trip(json!({"function_score": {"functions": [
+            {"filter": {"term": {"f": "a"}}, "field_value_factor": {"field": "n", "factor": 1.5, "missing": 2, "modifier": "log1p"}, "weight": 3, "_name": "x"},
+            {"random_score": {"seed": 10, "field": "_seq_no"}},
+            {"random_score": {"seed": "abc"}},
+            {"random_score": {"seed": 30000000000i64}},
+            {"script_score": {"script": {"source": "1", "params": {"a": 1}}}},
+            {"gauss": {"d": {"origin": "2020-01-01", "scale": "1d", "decay": 0.5}, "multi_value_mode": "avg"}},
+            {"weight": 2}
+        ], "score_mode": "sum", "boost_mode": "replace", "max_boost": 10, "boost": 2, "_name": "fs"}}));
+        let (b, _) = round_trip(json!({"function_score": {"exp": {"g": {"origin": [1, 2], "scale": "1km"}}}}));
+        let Kind::FunctionScore(fs) = &b.kind else { panic!() };
+        let ScoreFn::Decay { bytes, multi_value_mode, .. } = &fs.functions[0].function else { panic!() };
+        assert_eq!(bytes, br#"{"origin":[1,2],"scale":"1km"}"#);
+        assert_eq!(*multi_value_mode, 3);
     }
 
     #[test]
