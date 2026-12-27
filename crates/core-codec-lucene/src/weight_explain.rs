@@ -812,6 +812,7 @@ pub fn query_string(q: &Query, field: &str, text: &dyn QueryText) -> String {
             function.0.query_string_with(&query_string(query, field, text), &texts)
         }
         Query::MultiTerm { field: f, .. } => format!("{}MultiTermQuery", prefix(f, field)),
-        Query::Custom(_) | Query::Rewrite(_) => "Query".to_string(),
+        Query::Custom(c) => c.0.query_string(field).unwrap_or_else(|| "Query".to_string()),
+        Query::Rewrite(_) => "Query".to_string(),
     }
 }

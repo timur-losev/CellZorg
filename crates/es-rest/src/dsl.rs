@@ -2354,6 +2354,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
         "constant_score" => parse_constant_score(body, types, cx),
         "boosting" => crate::boosting_query::parse(body, types, cx),
         "wrapper" => crate::wrapper_query::parse(body, types, cx),
+        "random_sampling" => crate::random_sampling_query::parse(body),
         "function_score" => crate::function_score::parse(body, types, cx),
         "script_score" => crate::script_score::parse(body, types, cx),
         "distance_feature" => crate::distance_feature::parse(body, types, cx),

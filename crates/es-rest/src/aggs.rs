@@ -425,6 +425,22 @@ fn order_failure(ty: &str, reason: impl Into<String>) -> DslError {
     field_failure(ty, "order", vec![("parsing_exception", reason.into())])
 }
 
+/// declareInt of a query's ObjectParser (as an aggregation's: see
+/// int_value).
+pub(crate) fn object_parser_int(name: &str, field: &str, v: &Value) -> Result<i32, DslError> {
+    int_value(name, field, v)
+}
+
+/// declareDouble of a query's ObjectParser (as an aggregation's).
+pub(crate) fn object_parser_double(name: &str, field: &str, v: &Value) -> Result<f64, DslError> {
+    histogram::double_value(name, field, v)
+}
+
+/// RandomSamplingQuery's sample of a leaf (see random_sampler).
+pub(crate) fn random_sample(max_doc: i32, p: f64, seed: i32, hash: i32) -> impl Iterator<Item = i32> {
+    random_sampler::sample(max_doc, p, seed, hash)
+}
+
 /// An int field of an aggregation's ObjectParser (ValueType.INT: a number
 /// or a string) read by AbstractXContentParser.intValue with coercion: a
 /// string through parseInt (Double.parseDouble, then the int range), a

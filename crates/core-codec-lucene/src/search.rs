@@ -431,6 +431,12 @@ pub trait ReaderRewrite: std::fmt::Debug + Send + Sync {
     fn without_reader(&self) -> Option<Result<Query, BoxErr>> {
         None
     }
+
+    /// Query.toString(field) before the rewrite, for a query that prints
+    /// itself (None: the placeholder `Query`).
+    fn query_string(&self, _field: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The query of a `Query::Custom`.

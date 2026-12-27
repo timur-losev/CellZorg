@@ -198,6 +198,7 @@ pub mod remote_reindex;
 pub mod rethrottle;
 mod terms_lookup;
 mod prevalidate_node_removal;
+pub(crate) mod random_sampling_query;
 mod shard_stores;
 pub mod simulate_templates;
 pub mod sort;

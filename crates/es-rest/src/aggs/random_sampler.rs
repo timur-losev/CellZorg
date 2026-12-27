@@ -313,7 +313,7 @@ impl FastGeometric {
 
 /// RandomSamplingQuery's iterator over one leaf: the docs below max_doc
 /// that the jumps land on, from -1 (seeded by BitMixer.mix(hash ^ seed))
-fn sample(max_doc: i32, p: f64, seed: i32, hash: i32) -> impl Iterator<Item = i32> {
+pub(super) fn sample(max_doc: i32, p: f64, seed: i32, hash: i32) -> impl Iterator<Item = i32> {
     let rng = SplittableRandom::new(i64::from(core_codec_lucene::bit_mixer::mix32(hash ^ seed)));
     let mut jumps = FastGeometric::new(rng, p);
     let mut doc: i32 = -1;
