@@ -21,6 +21,7 @@ pub mod compile;
 pub mod dense_vector;
 pub mod error;
 pub mod exceptions;
+pub mod extractor;
 pub mod interp;
 pub mod lexer;
 pub mod lookup;
@@ -104,6 +105,7 @@ mod tests {
     fn score_ctx() -> Context {
         Context {
             return_type: Some(Ty::Prim(Prim::Double)),
+            compile_time: Vec::new(),
             globals: vec![("params".into(), Ty::class(types::MAP)), ("_score".into(), Ty::Prim(Prim::Double))],
             bindings: Vec::new(),
             classes: Vec::new(),
@@ -158,7 +160,7 @@ mod tests {
     }
 
     fn text(source: &str) -> String {
-        let ctx = Context { return_type: None, globals: Vec::new(), bindings: Vec::new(), classes: Vec::new() };
+        let ctx = Context { return_type: None, globals: Vec::new(), bindings: Vec::new(), classes: Vec::new(), compile_time: Vec::new() };
         match compile(source, &ctx).and_then(|s| s.execute(&[], &NoBindings)) {
             Ok(v) => v.to_java_string(),
             Err(e) => format!("{}: {}", e.cause.kind, e.cause.reason.unwrap_or_default()),
@@ -214,7 +216,7 @@ mod tests {
 
     #[test]
     fn regex_compile_errors() {
-        let ctx = Context { return_type: None, globals: Vec::new(), bindings: Vec::new(), classes: Vec::new() };
+        let ctx = Context { return_type: None, globals: Vec::new(), bindings: Vec::new(), classes: Vec::new(), compile_time: Vec::new() };
         let e = compile("return 'abc' =~ /*a/;", &ctx).err().unwrap();
         assert_eq!(e.position.map(|p| p.offset), Some(17));
         assert_eq!(
@@ -326,6 +328,7 @@ mod tests {
     fn class_bindings_are_made_once_per_call_site() {
         let ctx = Context {
             return_type: Some(Ty::Prim(Prim::Double)),
+            compile_time: Vec::new(),
             globals: Vec::new(),
             bindings: vec![("minus".into(), Sig { params: vec![Ty::Prim(Prim::Double); 2], ret: Ty::Prim(Prim::Double) })],
             classes: Vec::new(),
@@ -345,6 +348,7 @@ mod tests {
     fn arrays_index_iterate_and_bind() {
         let ctx = Context {
             return_type: Some(Ty::Prim(Prim::Double)),
+            compile_time: Vec::new(),
             globals: vec![("values".into(), Ty::class("double[]"))],
             bindings: vec![("Fns.sum".into(), Sig { params: vec![Ty::class("double[]")], ret: Ty::Prim(Prim::Double) })],
             classes: Vec::new(),

@@ -41,6 +41,11 @@ pub const CHRONO_UNIT: &str = "java.time.temporal.ChronoUnit";
 pub const ISO_FIELD: &str = "java.time.temporal.IsoFields.Field";
 pub const TEXT_STYLE: &str = "java.time.format.TextStyle";
 pub const LOCALE: &str = "java.util.Locale";
+pub const ZONE_ID: &str = "java.time.ZoneId";
+/// the runtime classes of a ZoneId: an offset, or a region (an id with
+/// its rules; java.time.ZoneRegion is no whitelisted class)
+const ZONE_OFFSET: &str = "java.time.ZoneOffset";
+const ZONE_REGION: &str = "java.time.ZoneRegion";
 const ISO_FIELDS: &str = "java.time.temporal.IsoFields";
 const CHRONO_ZONED: &str = "java.time.chrono.ChronoZonedDateTime";
 const TEMPORAL: &str = "java.time.temporal.Temporal";
@@ -86,6 +91,10 @@ pub enum Obj {
     Pattern(cr_java_regex::Pattern),
     Matcher(Rc<std::cell::RefCell<crate::regex::MatcherObj>>),
     PatternPredicate(cr_java_regex::Pattern),
+    /// a ZoneId: its rules, and its id when it is no ZoneOffset
+    Zone(TimeZone, Option<Rc<str>>),
+    /// a grok or dissect NamedGroupExtractor (crate::extractor)
+    Extractor(crate::extractor::Extractor),
 }
 
 /// Object.equals: a ZonedDateTime's by value, a StringBuilder's and an
@@ -113,6 +122,9 @@ impl PartialEq for Obj {
             (Obj::Exception(a), Obj::Exception(b)) => Rc::ptr_eq(a, b),
             (Obj::Pattern(a), Obj::Pattern(b)) | (Obj::PatternPredicate(a), Obj::PatternPredicate(b)) => a.same(b),
             (Obj::Matcher(a), Obj::Matcher(b)) => Rc::ptr_eq(a, b),
+            // ZoneRegion.equals: the ids; ZoneOffset.equals: the offsets
+            (Obj::Zone(a, x), Obj::Zone(b, y)) => x == y && (x.is_some() || a == b),
+            (Obj::Extractor(a), Obj::Extractor(b)) => a == b,
             _ => false,
         }
     }
@@ -353,6 +365,7 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
         "TemporalField" | "java.time.temporal.TemporalField" => TEMPORAL_FIELD,
         "TemporalUnit" | "java.time.temporal.TemporalUnit" => TEMPORAL_UNIT,
         "Enum" | "java.lang.Enum" => ENUM,
+        "ZoneId" | "java.time.ZoneId" => ZONE_ID,
         _ => return None,
     })
 }
@@ -371,6 +384,9 @@ pub fn supertypes(class: &str) -> Option<&'static [&'static str]> {
         TEXT_STYLE => &[TEXT_STYLE, ENUM, COMPARABLE, OBJECT],
         ENUM => &[ENUM, COMPARABLE, OBJECT],
         LOCALE => &[LOCALE, OBJECT],
+        ZONE_ID => &[ZONE_ID, OBJECT],
+        ZONE_OFFSET => &[ZONE_OFFSET, ZONE_ID, TEMPORAL_ACCESSOR, TEMPORAL_ADJUSTER, COMPARABLE, OBJECT],
+        ZONE_REGION => &[ZONE_REGION, ZONE_ID, OBJECT],
         _ => return None,
     })
 }
@@ -419,6 +435,9 @@ pub fn static_method(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (ZONED, "parse", 1) => s(vec![self::class("java.lang.CharSequence")], self::class(ZONED)),
         (DAY_OF_WEEK, "of", 1) => s(vec![int()], self::class(DAY_OF_WEEK)),
         (MONTH, "of", 1) => s(vec![int()], self::class(MONTH)),
+        (ZONED, "ofInstant", 2) => s(vec![self::class(INSTANT), self::class(ZONE_ID)], self::class(ZONED)),
+        (INSTANT, "ofEpochMilli" | "ofEpochSecond", 1) => s(vec![long()], self::class(INSTANT)),
+        (ZONE_ID, "of", 1) => s(vec![self::class(STRING)], self::class(ZONE_ID)),
         _ => None,
     }
 }
@@ -469,6 +488,7 @@ pub fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (ENUM, "name", 0) => s(vec![], self::class(STRING)),
         (ENUM, "ordinal", 0) => s(vec![], int()),
         (TEXT_STYLE, "isStandalone", 0) => s(vec![], boolean()),
+        (ZONE_ID, "getId", 0) => s(vec![], self::class(STRING)),
         (TEXT_STYLE, "asNormal" | "asStandalone", 0) => s(vec![], self::class(TEXT_STYLE)),
         _ => None,
     }
@@ -493,6 +513,9 @@ pub fn class_name(o: &Obj) -> &'static str {
         Obj::Stream(s) => s.class_name(),
         Obj::Exception(e) => e.class,
         Obj::Pattern(_) | Obj::Matcher(_) | Obj::PatternPredicate(_) => crate::regex::class_name(o).unwrap_or(OBJECT),
+        Obj::Zone(_, None) => ZONE_OFFSET,
+        Obj::Zone(_, Some(_)) => ZONE_REGION,
+        Obj::Extractor(_) => crate::extractor::NAMED_GROUP_EXTRACTOR,
     }
 }
 
@@ -517,6 +540,8 @@ pub fn to_java_string(o: &Obj) -> String {
         Obj::Pattern(p) => p.pattern().to_string(),
         Obj::Matcher(m) => crate::regex::matcher_string(m),
         Obj::PatternPredicate(p) => format!("{}@{:x}", crate::regex::PREDICATE_LAMBDA, p.id() as u32),
+        Obj::Zone(zone, id) => zone_id_string(zone, id),
+        Obj::Extractor(e) => format!("{}@{:x}", e.0.binary_name(), std::sync::Arc::as_ptr(&e.0) as *const () as usize as u32),
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_string(),
         Obj::Const(CHRONO_FIELD, n) => display(&CHRONO_FIELDS, n).to_string(),
         Obj::Const(CHRONO_UNIT, n) => display(&CHRONO_UNITS, n).to_string(),
@@ -673,6 +698,11 @@ pub fn call(o: &Obj, name: &str, args: &[Value]) -> Result<Value, Cause> {
         Obj::PatternPredicate(p) => match (name, args) {
             ("test", [a]) => crate::regex::predicate_test(p, a),
             (n, a) => Err(not_supported(format!("the method [{}, {n}/{}]", crate::regex::PREDICATE_LAMBDA, a.len()))),
+        },
+        Obj::Extractor(e) => crate::extractor::call(&e.0, name, args),
+        Obj::Zone(zone, id) => match (name, args.len()) {
+            ("getId" | "toString", 0) => Ok(Value::str(&zone_id_string(zone, id))),
+            (n, a) => Err(not_supported(format!("the method [{ZONE_ID}, {n}/{a}]"))),
         },
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_call(name, args),
         Obj::Const(class @ (DAY_OF_WEEK | MONTH), n) => calendar_enum_call(class, n, name, args),
@@ -1069,8 +1099,82 @@ pub fn call_static(class: &str, name: &str, args: &[Value]) -> Option<Result<Val
                 None => Err(date_time(format!("Invalid value for {what}: {n}"))),
             }
         }
+        // Instant.ofEpochMilli and ofEpochSecond: every long is in range
+        (INSTANT, "ofEpochMilli", 1) => {
+            let millis = args[0].as_i64().unwrap_or(0);
+            Ok(Value::Obj(Obj::Instant(millis.div_euclid(1000), (millis.rem_euclid(1000) * 1_000_000) as u32)))
+        }
+        (INSTANT, "ofEpochSecond", 1) => {
+            let seconds = args[0].as_i64().unwrap_or(0);
+            if !(-31_557_014_167_219_200..=31_556_889_864_403_199).contains(&seconds) {
+                return Some(Err(date_time("Instant exceeds minimum or maximum instant".into())));
+            }
+            Ok(Value::Obj(Obj::Instant(seconds, 0)))
+        }
+        (ZONE_ID, "of", 1) => zone_of(&args[0]),
+        // ZonedDateTime.ofInstant(instant, zone): Objects.requireNonNull
+        (ZONED, "ofInstant", 2) => match (&args[0], &args[1]) {
+            (Value::Null, _) => Err(Cause::new("null_pointer_exception", "instant")),
+            (_, Value::Null) => Err(Cause::new("null_pointer_exception", "zone")),
+            (Value::Obj(Obj::Instant(seconds, nanos)), Value::Obj(Obj::Zone(zone, id))) => {
+                let offset = zone.offset_at_second(*seconds);
+                Ok(Value::Obj(Obj::Zoned(Rc::new(Zoned { seconds: *seconds, nanos: *nanos, offset, zone: *zone, zone_id: id.clone() }))))
+            }
+            (a, b) => Err(not_supported(format!("ZonedDateTime.ofInstant of a [{}] and a [{}]", a.class_name(), b.class_name()))),
+        },
         _ => return None,
     })
+}
+
+/// ZoneId.of(text): a ZoneOffset (Z, +hh:mm and the like), an id with a
+/// fixed offset (UTC, GMT+2), or a region of the tz database.
+fn zone_of(text: &Value) -> Result<Value, Cause> {
+    let text = match text {
+        Value::Null => return Err(Cause::new("null_pointer_exception", "zoneId")),
+        v => v.to_java_string(),
+    };
+    match es_data::java_time::zone_id_of(&text) {
+        Ok(Some(es_data::java_time::Zone { id, offset })) => {
+            Ok(Value::Obj(Obj::Zone(TimeZone::Fixed(offset), id.map(|i| Rc::from(i.as_str())))))
+        }
+        Err(_) => match es_data::tz::region(&text) {
+            Some(region) => Ok(Value::Obj(Obj::Zone(TimeZone::Region(region), Some(Rc::from(text.as_str()))))),
+            None => Err(Cause::new("zone_rules_exception", format!("Unknown time-zone ID: {text}"))),
+        },
+        Ok(None) => {
+            let chars: Vec<char> = text.chars().collect();
+            let region_form = chars.len() > 1
+                && chars[0].is_ascii_alphabetic()
+                && chars[1..].iter().all(|c| c.is_ascii_alphanumeric() || "~/._+-".contains(*c));
+            if text.starts_with('+') || text.starts_with('-') {
+                Err(date_time(format!("Invalid ID for ZoneOffset, invalid format: {text}")))
+            } else if region_form {
+                Err(Cause::new("zone_rules_exception", format!("Unknown time-zone ID: {text}")))
+            } else {
+                Err(date_time(format!("Invalid ID for region-based ZoneId, invalid format: {text}")))
+            }
+        }
+    }
+}
+
+/// ZoneId.getId: a region's id, or a ZoneOffset's ("Z", "+05:30",
+/// "-01:02:03")
+fn zone_id_string(zone: &TimeZone, id: &Option<Rc<str>>) -> String {
+    if let Some(id) = id {
+        return id.to_string();
+    }
+    let TimeZone::Fixed(total) = zone else { return String::new() };
+    if *total == 0 {
+        return "Z".into();
+    }
+    let a = total.unsigned_abs();
+    let (h, m, sec) = (a / 3600, a / 60 % 60, a % 60);
+    let sign = if *total < 0 { '-' } else { '+' };
+    if sec == 0 {
+        format!("{sign}{h:02}:{m:02}")
+    } else {
+        format!("{sign}{h:02}:{m:02}:{sec:02}")
+    }
 }
 
 /// ZonedDateTime.parse(text): ISO_ZONED_DATE_TIME, then

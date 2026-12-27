@@ -942,6 +942,7 @@ fn ingest_context() -> &'static painless::Context {
         }
         painless::Context {
             return_type: Some(Ty::Void),
+            compile_time: Vec::new(),
             globals: vec![("params".into(), Ty::class("java.util.Map")), ("ctx".into(), Ty::class("java.util.Map"))],
             bindings,
             classes: vec![("Processors".into(), "org.elasticsearch.ingest.common.Processors".into())],
@@ -954,6 +955,7 @@ fn conditional_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Prim(painless::Prim::Boolean)),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("ctx".into(), Ty::class("java.util.Map"))],
         bindings: vec![("field".into(), Sig { params: vec![Ty::class("java.lang.String")], ret: Ty::class(painless::write_field::SOURCE_MAP_FIELD) })],
         classes: Vec::new(),
@@ -1068,6 +1070,7 @@ fn context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Void),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("ctx".into(), Ty::class("java.util.Map"))],
         bindings: vec![
             ("metadata".into(), Sig { params: vec![], ret: Ty::Def }),

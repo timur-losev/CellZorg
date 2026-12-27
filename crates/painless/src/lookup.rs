@@ -164,6 +164,7 @@ pub fn resolve_class(name: &str) -> Option<&'static str> {
                 .or_else(|| crate::exceptions::resolve_class(other))
                 .or_else(|| crate::regex::resolve_class(other))
                 .or_else(|| crate::collections::resolve_class(other))
+                .or_else(|| crate::extractor::resolve_class(other))
         }
     })
 }
@@ -294,7 +295,7 @@ pub const INTERVAL: &str = "org.elasticsearch.index.query.IntervalFilterScript.I
 /// A class this whitelist holds whole: a method it lacks is not found
 /// (the others are partial, their missing methods not supported yet)
 pub fn complete_class(class: &str) -> bool {
-    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::analysis::TOKEN | "java.lang.CharSequence" | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::SOURCE_MAP_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class) || class.ends_with("[]")
+    matches!(class, FIELD | DENSE_VECTOR | INTERVAL | crate::analysis::TOKEN | "java.lang.CharSequence" | crate::dense_vector::EMPTY_CLASS | SCRIPT_TERM_STATS | STATS_SUMMARY | crate::string_builder::STRING_BUILDER | crate::net::IP_ADDRESS | crate::geo::GEO_POINT | crate::geo::GEO_BOUNDING_BOX | crate::nio::BYTES_REF | crate::nio::BYTE_BUFFER | crate::nio::BUFFER | crate::nio::BYTE_ORDER | crate::write_field::WRITE_FIELD | crate::write_field::SOURCE_MAP_FIELD | crate::write_field::NESTED_DOCUMENT | crate::iterator::ITERATOR) || crate::stream::complete_class(class) || crate::regex::complete_class(class) || crate::extractor::complete_class(class) || class.ends_with("[]")
 }
 
 /// The supertypes a value's class reaches that supertypes() leaves out
@@ -367,6 +368,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
         (types::STRING, "contains", 1) => sig(&["CharSequence"], "boolean"),
         (types::STRING, "startsWith" | "endsWith" | "equalsIgnoreCase", 1) => sig(&["String"], "boolean"),
         (types::STRING, "indexOf" | "lastIndexOf", 1) => sig(&["String"], "int"),
+        (types::STRING, "indexOf" | "lastIndexOf", 2) => sig(&["String", "int"], "int"),
         (types::STRING, "substring", 1) => sig(&["int"], "String"),
         (types::STRING, "substring", 2) => sig(&["int", "int"], "String"),
         (types::STRING, "toUpperCase" | "toLowerCase" | "trim", 0) => sig(&[], "String"),
@@ -449,6 +451,7 @@ fn declared(class: &str, name: &str, arity: usize) -> Option<Sig> {
                 .or_else(|| crate::stream::declared(class, name, arity))
                 .or_else(|| crate::exceptions::declared(class, name, arity))
                 .or_else(|| crate::regex::declared(class, name, arity))
+                .or_else(|| crate::extractor::declared(class, name, arity))
         }
     })
 }
@@ -919,10 +922,27 @@ fn string_method(s: &str, name: &str, args: &[Value]) -> Result<Value, Cause> {
             Value::Str(o) => s.to_lowercase() == o.to_lowercase(),
             _ => false,
         }),
-        ("indexOf", 1) | ("lastIndexOf", 1) => {
+        // String.indexOf and lastIndexOf, from an index clamped as the JDK
+        // clamps it (Augmentation's cancellation-aware forms search alike)
+        ("indexOf", 1 | 2) | ("lastIndexOf", 1 | 2) => {
             let needle: Vec<u16> = arg_str(0)?.encode_utf16().collect();
-            let positions = (0..=units.len().saturating_sub(needle.len())).filter(|&i| units.len() >= needle.len() && units[i..i + needle.len()] == needle[..]);
-            let found = if name == "indexOf" { positions.min() } else { positions.max() };
+            let found = if units.len() < needle.len() {
+                None
+            } else {
+                let last = units.len() - needle.len();
+                let at = |i: &usize| units[*i..*i + needle.len()] == needle[..];
+                if name == "indexOf" {
+                    let from = if args.len() == 2 { args[1].as_i32().unwrap_or(0).max(0) as usize } else { 0 };
+                    (from.min(units.len())..=last).find(at)
+                } else {
+                    let from = if args.len() == 2 { args[1].as_i32().unwrap_or(0) as i64 } else { last as i64 };
+                    if from < 0 {
+                        None
+                    } else {
+                        (0..=(from as usize).min(last)).rev().find(at)
+                    }
+                }
+            };
             Value::Int(found.map_or(-1, |p| p as i32))
         }
         // String.subSequence(begin, end) is substring(begin, end)

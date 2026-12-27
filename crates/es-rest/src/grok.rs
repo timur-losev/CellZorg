@@ -316,6 +316,24 @@ impl CaptureType {
         }
     }
 
+    /// The captured text converted, as an object of its Java class.
+    fn convert_typed(self, s: &str) -> Result<Captured, EsException> {
+        let format = |m: String| EsException::java("number_format_exception", m);
+        let input = || format(format!("For input string: \"{s}\""));
+        let number = |e: JavaNumberError| match e {
+            JavaNumberError::Format(m) => format(m),
+            JavaNumberError::Unsupported(m) => EsException::not_supported(format!("grok cannot convert a {m} yet")),
+        };
+        Ok(match self {
+            CaptureType::String => Captured::Str(s.to_string()),
+            CaptureType::Integer => Captured::Int(crate::ingest_doc::java_parse_int(s).ok_or_else(input)?),
+            CaptureType::Long => Captured::Long(crate::rest::java_parse_long(s).ok_or_else(input)?),
+            CaptureType::Float => Captured::Float(java_parse_float(s).map_err(number)?),
+            CaptureType::Double => Captured::Double(java_parse_double(s).map_err(number)?),
+            CaptureType::Boolean => Captured::Bool(s.eq_ignore_ascii_case("true")),
+        })
+    }
+
     /// The captured text converted (Integer.parseInt, Long.parseLong,
     /// Float.parseFloat, Double.parseDouble, Boolean.parseBoolean).
     fn convert(self, s: &str) -> Result<JNode, EsException> {
@@ -340,6 +358,20 @@ impl CaptureType {
             CaptureType::Boolean => node(JVal::Bool(s.eq_ignore_ascii_case("true"))),
         })
     }
+}
+
+/// A captured value as grok.captures gives it to a script: a String,
+/// Integer, Long, Float, Double or Boolean, or the list of a name's
+/// values when it is captured more than once.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Captured {
+    Str(String),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    Bool(bool),
+    List(Vec<Captured>),
 }
 
 /// A Float or Double in the document: Jackson writes one that is not
@@ -444,6 +476,36 @@ impl Grok {
             }
         }
         Ok(Some(result))
+    }
+
+    /// captures(text) with the values as their Java objects (a script's
+    /// grok(...).extract(text)).
+    pub(crate) fn captures_typed(&self, text: &str) -> Result<Option<Vec<(String, Captured)>>, EsException> {
+        let found = self.regex.search(text, self.deadline()).map_err(|onig::Interrupted| self.interrupted())?;
+        let Some(spans) = found else {
+            return Ok(None);
+        };
+        let mut result: Vec<(String, Captured)> = Vec::new();
+        for config in &self.captures {
+            for &group in &config.groups {
+                let Some((start, end)) = spans.get(group).copied().flatten() else { continue };
+                let value = config.ty.convert_typed(&text[start..end])?;
+                match result.iter_mut().find(|(k, _)| *k == config.name) {
+                    Some((_, Captured::List(items))) => items.push(value),
+                    Some((_, existing)) => {
+                        let first = std::mem::replace(existing, Captured::List(Vec::new()));
+                        *existing = Captured::List(vec![first, value]);
+                    }
+                    None => result.push((config.name.clone(), value)),
+                }
+            }
+        }
+        Ok(Some(result))
+    }
+
+    /// The regex engine's warnings about the expanded expression.
+    pub(crate) fn warnings(&self) -> &[String] {
+        self.regex.warnings()
     }
 
     fn interrupted(&self) -> EsException {
@@ -571,10 +633,10 @@ pub(crate) fn create_grok(tag: Option<&str>, config: &mut ConfigMap) -> Result<K
     let grok = match Grok::new(&bank, &combined, max_execution_millis()) {
         Ok(grok) => grok,
         Err(GrokError::Message(m)) => return Err(invalid(m)),
-        Err(GrokError::Regex(onig::CompileError::Syntax(m))) => return Err(invalid(m)),
         Err(GrokError::Regex(onig::CompileError::Unsupported(what))) => {
             return Err(EsException::not_supported(format!("grok patterns using {what} are not supported yet")))
         }
+        Err(GrokError::Regex(e)) => return Err(invalid(e.message().to_string())),
     };
     Ok(Kind::Grok(Box::new(GrokProcessor { field, patterns, grok, trace_match, ignore_missing, validate_only })))
 }
@@ -764,8 +826,9 @@ mod tests {
             let b = builtin_patterns(mode == "v1");
             let got = match Grok::new(b, &format!("%{{{name}}}"), 1000) {
                 Ok(_) => "ok".to_string(),
-                Err(GrokError::Message(m) | GrokError::Regex(onig::CompileError::Syntax(m))) => {
-                    format!("[patterns] Invalid regex pattern found in: [%{{{name}}}]. {m}")
+                Err(GrokError::Message(m)) => format!("[patterns] Invalid regex pattern found in: [%{{{name}}}]. {m}"),
+                Err(GrokError::Regex(e)) if e.exception().is_some() => {
+                    format!("[patterns] Invalid regex pattern found in: [%{{{name}}}]. {}", e.message())
                 }
                 Err(e) => format!("{e:?}"),
             };

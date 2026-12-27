@@ -74,6 +74,7 @@ pub fn analysis_context() -> &'static Context {
     static CONTEXT: OnceLock<Context> = OnceLock::new();
     CONTEXT.get_or_init(|| Context {
         return_type: Some(Ty::Prim(Prim::Boolean)),
+        compile_time: Vec::new(),
         globals: vec![("token".into(), Ty::class(TOKEN))],
         bindings: Vec::new(),
         classes: Vec::new(),

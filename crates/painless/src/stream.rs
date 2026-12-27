@@ -2952,7 +2952,7 @@ mod tests {
     /// The script's result as a string (String.valueOf), or its failure's
     /// cause: kind and reason
     fn run(source: &str) -> String {
-        let ctx = Context { return_type: Some(Ty::Def), globals: Vec::new(), bindings: Vec::new(), classes: Vec::new() };
+        let ctx = Context { return_type: Some(Ty::Def), globals: Vec::new(), bindings: Vec::new(), classes: Vec::new(), compile_time: Vec::new() };
         let script = compile(source, &ctx).unwrap_or_else(|e| panic!("{source}: {e:?}"));
         match script.execute(&[], &NoBindings) {
             Ok(v) => v.to_java_string(),

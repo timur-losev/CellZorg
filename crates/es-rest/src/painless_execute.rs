@@ -593,6 +593,7 @@ fn painless_test_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::class("java.lang.Object")),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map"))],
         bindings: crate::aggs::moving_fn::whitelist_bindings(),
         classes: crate::aggs::moving_fn::whitelist_classes(),

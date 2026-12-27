@@ -838,6 +838,7 @@ pub(crate) fn interval_context() -> &'static painless::Context {
     static CONTEXT: std::sync::OnceLock<painless::Context> = std::sync::OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(painless::types::Ty::Prim(painless::types::Prim::Boolean)),
+        compile_time: Vec::new(),
         globals: vec![("interval".into(), painless::types::Ty::class(painless::lookup::INTERVAL))],
         bindings: Vec::new(),
         classes: Vec::new(),

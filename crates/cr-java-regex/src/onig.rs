@@ -26,11 +26,35 @@ use crate::vm::{self, Bounds, Vm, NONE};
 /// Why a pattern does not compile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompileError {
-    /// the engine's message (behavior.md)
+    /// the engine's message (behavior.md), thrown as a SyntaxException
     Syntax(String),
+    /// a message of the engine's ValueException (behavior.md §9)
+    Value(String),
+    /// a message of its CharacterPropertyException (behavior.md §9)
+    Property(String),
     /// the engine accepts the pattern, but it uses something this crate
     /// does not implement (named here)
     Unsupported(String),
+}
+
+impl CompileError {
+    /// The engine's message; for Unsupported, what is not supported.
+    pub fn message(&self) -> &str {
+        match self {
+            CompileError::Syntax(m) | CompileError::Value(m) | CompileError::Property(m) | CompileError::Unsupported(m) => m,
+        }
+    }
+
+    /// The exception the engine throws, as Elasticsearch renders its
+    /// class name; None for Unsupported.
+    pub fn exception(&self) -> Option<&'static str> {
+        match self {
+            CompileError::Syntax(_) => Some("syntax_exception"),
+            CompileError::Value(_) => Some("value_exception"),
+            CompileError::Property(_) => Some("character_property_exception"),
+            CompileError::Unsupported(_) => None,
+        }
+    }
 }
 
 /// The time limit passed during a search.
@@ -42,6 +66,7 @@ pub struct Regex {
     source: String,
     prog: Program,
     names: Vec<(String, Vec<usize>)>,
+    warnings: Vec<String>,
 }
 
 impl std::fmt::Debug for Regex {
@@ -64,7 +89,14 @@ impl Regex {
         let known = Known { names: first.names, groups: first.groups };
         let parsed = Parser::new(&chars, has_names, Some(&known)).run()?;
         let prog = compile::compile(&parsed.node, parsed.groups);
-        Ok(Regex { source: pattern.to_string(), prog, names: parsed.names })
+        Ok(Regex { source: pattern.to_string(), prog, names: parsed.names, warnings: parsed.warnings })
+    }
+
+    /// The warnings the engine gave while it compiled the pattern, in
+    /// the order of their constructs (behavior.md §8): an unknown escape
+    /// of a letter, a `\p` or `\P` without its braces.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The pattern as written.
@@ -139,6 +171,14 @@ fn has_named_group(p: &[char]) -> bool {
     false
 }
 
+fn value(message: impl Into<String>) -> CompileError {
+    CompileError::Value(message.into())
+}
+
+fn property(message: impl Into<String>) -> CompileError {
+    CompileError::Property(message.into())
+}
+
 fn syntax(message: impl Into<String>) -> CompileError {
     CompileError::Syntax(message.into())
 }
@@ -188,6 +228,7 @@ struct Parsed {
     node: Node,
     groups: usize,
     names: Vec<(String, Vec<usize>)>,
+    warnings: Vec<String>,
 }
 
 struct Parser<'a> {
@@ -197,6 +238,7 @@ struct Parser<'a> {
     known: Option<&'a Known>,
     groups: usize,
     names: Vec<(String, Vec<usize>)>,
+    warnings: Vec<String>,
 }
 
 /// What a `(` begins.
@@ -217,7 +259,7 @@ enum Esc {
 
 impl<'a> Parser<'a> {
     fn new(p: &'a [char], has_names: bool, known: Option<&'a Known>) -> Parser<'a> {
-        Parser { p, pos: 0, has_names, known, groups: 0, names: Vec::new() }
+        Parser { p, pos: 0, has_names, known, groups: 0, names: Vec::new(), warnings: Vec::new() }
     }
 
     fn run(mut self) -> Result<Parsed, CompileError> {
@@ -227,7 +269,7 @@ impl<'a> Parser<'a> {
             // the alternation stops only at the end or at a `)`
             return Err(syntax("unmatched close parenthesis"));
         }
-        Ok(Parsed { node, groups: self.groups, names: self.names })
+        Ok(Parsed { node, groups: self.groups, names: self.names, warnings: self.warnings })
     }
 
     fn peek(&self) -> Option<char> {
@@ -396,11 +438,16 @@ impl<'a> Parser<'a> {
                 Some('{') => {
                     let Some((low, high, comma, len)) = self.interval() else { break };
                     let low = low.unwrap_or(0);
-                    if low > MAX_REPEAT || high.is_some_and(|h| h > MAX_REPEAT) {
+                    // the lower bound read as a syntax error, the upper as a
+                    // value error (behavior.md §9)
+                    if low > MAX_REPEAT {
                         return Err(syntax("too big number for repeat range"));
                     }
+                    if high.is_some_and(|h| h > MAX_REPEAT) {
+                        return Err(value("too big number for repeat range"));
+                    }
                     if high.is_some_and(|h| h < low) {
-                        return Err(syntax("upper is smaller than lower in repeat range"));
+                        return Err(value("upper is smaller than lower in repeat range"));
                     }
                     self.pos += len;
                     let max = if comma { high } else { Some(low) };
@@ -478,7 +525,7 @@ impl<'a> Parser<'a> {
             // a numbered condition in a pattern with names fails as a numbered
             // reference does, before conditionals as a whole are refused
             '(' if self.has_names && matches!(self.peek_at(1), Some('0'..='9' | '+' | '-')) => {
-                Err(syntax("numbered backref/call is not allowed. (use name)"))
+                Err(value("numbered backref/call is not allowed. (use name)"))
             }
             '(' => Err(unsupported("conditional groups (?(...)...)")),
             _ => self.options(opts),
@@ -527,17 +574,20 @@ impl<'a> Parser<'a> {
                 let name: String = self.p[start..self.pos].iter().collect();
                 self.pos += 1;
                 if name.is_empty() {
-                    return Err(syntax("group name is empty"));
+                    return Err(value("group name is empty"));
                 }
                 if name.starts_with(|c: char| c.is_ascii_digit()) {
-                    return Err(syntax(format!("invalid group name <{name}>")));
+                    // the closing character is part of the name the
+                    // message gives when it ends the pattern (behavior.md §6)
+                    let shown = if self.pos == self.p.len() { format!("{name}{close}") } else { name };
+                    return Err(value(format!("invalid group name <{shown}>")));
                 }
                 return Ok(name);
             }
             self.pos += 1;
         }
         let name: String = self.p[start..].iter().collect();
-        Err(syntax(format!("invalid group name <{name}>")))
+        Err(value(format!("invalid group name <{name}>")))
     }
 
     /// A back-reference to a named group: the name's groups, the last
@@ -545,7 +595,7 @@ impl<'a> Parser<'a> {
     fn named_backref(&self, name: &str, opts: Opts) -> Result<Node, CompileError> {
         if name.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+') {
             if self.has_names {
-                return Err(syntax("numbered backref/call is not allowed. (use name)"));
+                return Err(value("numbered backref/call is not allowed. (use name)"));
             }
             return Err(unsupported("numbered back-references written \\k<n>"));
         }
@@ -556,7 +606,7 @@ impl<'a> Parser<'a> {
             return Ok(Node::Empty);
         };
         let Some((_, groups)) = known.names.iter().find(|(n, _)| n == name) else {
-            return Err(syntax(format!("undefined name <{name}> reference")));
+            return Err(value(format!("undefined name <{name}> reference")));
         };
         let refs: Vec<Node> = groups.iter().rev().map(|&group| Node::BackRef { group, fold: opts.fold(), end: 0 }).collect();
         Ok(if refs.len() == 1 {
@@ -616,9 +666,22 @@ impl<'a> Parser<'a> {
                 let set = self.property()?;
                 Ok(Esc::Set(if (c == 'P') != negated_by_caret { ClassExpr::Not(Box::new(set)) } else { set }))
             }
+            // without its braces: a warning naming the whole pattern, and
+            // the letter itself
+            'p' | 'P' => {
+                let source: String = self.p.iter().collect();
+                self.warnings.push(format!("invalid Unicode Property \\{c}: /{source}/"));
+                ch(c as u32)
+            }
             _ if in_class => match c {
                 'b' => ch(0x08),
-                _ => ch(c as u32),
+                _ => {
+                    // the letters no escape of a bracket expression takes
+                    if c.is_ascii_alphabetic() && !"CDHMSWabcdefhnrstuvwx".contains(c) {
+                        self.warnings.push(format!("Unknown escape \\{c} is ignored"));
+                    }
+                    ch(c as u32)
+                }
             },
             'b' | 'B' => {
                 let negated = c == 'B';
@@ -650,12 +713,18 @@ impl<'a> Parser<'a> {
                 }
                 let name: String = self.p[start..self.pos].iter().collect();
                 if !self.eat(close) {
-                    return Err(syntax(format!("invalid backref number/name <{name}>")));
+                    return Err(value(format!("invalid backref number/name <{name}>")));
                 }
                 Ok(Esc::Node(self.named_backref(&name, opts)?))
             }
             'g' if matches!(self.peek(), Some('<' | '\'')) => Err(unsupported("subexpression calls (\\g<name>)")),
-            _ => ch(c as u32),
+            _ => {
+                // the letters no escape outside a bracket expression takes
+                if c.is_ascii_alphabetic() && !"ABCDGHKMQRSWXZabcdefghknrstuvwxz".contains(c) {
+                    self.warnings.push(format!("Unknown escape \\{c} is ignored"));
+                }
+                ch(c as u32)
+            }
         }
     }
 
@@ -676,7 +745,7 @@ impl<'a> Parser<'a> {
             }
             self.pos = i + 1;
             if v > 0x7FFF_FFFF || n > 8 {
-                return Err(syntax("too big wide-char value"));
+                return Err(value("too big wide-char value"));
             }
             if v > 0x10FFFF {
                 return Err(unsupported("code points above U+10FFFF"));
@@ -753,12 +822,12 @@ impl<'a> Parser<'a> {
             return octal_from(self, start);
         }
         if self.has_names {
-            return Err(syntax("numbered backref/call is not allowed. (use name)"));
+            return Err(value("numbered backref/call is not allowed. (use name)"));
         }
         match total {
             None => Ok(Esc::Node(Node::Empty)),
             Some(t) if n <= t => Ok(Esc::Node(Node::BackRef { group: n as usize, fold: opts.fold(), end: 0 })),
-            Some(_) => Err(syntax("invalid backref number/name")),
+            Some(_) => Err(value("invalid backref number/name")),
         }
     }
 
@@ -783,7 +852,7 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
         let name: String = self.p[start..self.pos].iter().collect();
-        let invalid = || syntax(format!("invalid character property name <{name}>"));
+        let invalid = || property(format!("invalid character property name <{name}>"));
         if !self.eat('}') {
             return Err(invalid());
         }
@@ -837,7 +906,7 @@ impl<'a> Parser<'a> {
                     match self.class_item(opts)? {
                         ClassItem::Char(hi) => {
                             if lo > hi {
-                                return Err(syntax("empty range in char class"));
+                                return Err(value("empty range in char class"));
                             }
                             items.push(ClassExpr::Range(lo, hi));
                         }
@@ -846,7 +915,7 @@ impl<'a> Parser<'a> {
                 }
                 ClassItem::Char(cp) => items.push(ClassExpr::Char(cp)),
                 ClassItem::Set(_) if self.peek() == Some('-') && self.peek_at(1).is_some_and(|c| c != ']') => {
-                    return Err(syntax("unmatched range specifier in char-class"));
+                    return Err(value("unmatched range specifier in char-class"));
                 }
                 ClassItem::Set(set) => items.push(set),
             }
@@ -1110,7 +1179,7 @@ mod tests {
 
     fn err(p: &str) -> String {
         match Regex::new(p) {
-            Err(CompileError::Syntax(m)) => m,
+            Err(e) if e.exception().is_some() => e.message().to_string(),
             other => panic!("{p}: {other:?}"),
         }
     }

@@ -14,6 +14,8 @@ processor: `probes/gprobe.py` runs a pattern over texts with
 | name order, escapes, case folding, captures | `probes/g3_cases.py` | `probes/g3-es.txt` |
 | two-name field order | `probes/g4_cases.py` | `probes/g4-es.txt` |
 | one field under several group names | `probes/g5_cases.py` | `probes/g5-es.txt` |
+| compile warnings of escapes | `probes/escprobe.py` | §8 |
+| exception classes of compile errors | `probes/errclass.txt` | §9 |
 
 Only named groups are visible through grok. A probe wraps what it measures
 in `(?<m>…)`. What grok itself does (the `%{…}` expansion, the pattern
@@ -254,6 +256,11 @@ Group syntax errors:
 | `)`, `(?<m>a))` | `unmatched close parenthesis` |
 | `(?` at the end | `end pattern in group` |
 
+- A group name that begins with a digit is `invalid group name <name>`
+  (a `value_exception`); when the name's closing `>` is the last character
+  of the pattern, the message includes it: `(?<2>)` gives `<2>`, `(?<2>`
+  gives `<2>>`, `(?<2` gives `<2>` (probes/errclass.txt).
+
 ## 7. Through grok
 
 - Grok's error for an expression that does not compile is a
@@ -265,3 +272,45 @@ Group syntax errors:
   - a value that does not parse fails the document with
     `number_format_exception` `For input string: "<text>"`;
   - `boolean` is true for `true` in any case.
+
+## 8. Warnings
+
+The engine reports some constructs as warnings, not errors: the pattern
+compiles, and the construct matches its letter. Grok in the ingest
+processor only logs them. A runtime field script's `grok(...)` refuses a
+pattern with any (`error compiling grok pattern [<pattern>]: emitted
+warnings: [<warnings>]`), which is how `probes/escprobe.py` observes them:
+it compiles `\c` and `[\c]` for every printable ASCII character `c`.
+
+- `Unknown escape \c is ignored`, for an ASCII letter that no escape
+  takes:
+  - outside a bracket expression, every letter but
+    `A B C D G H K M Q R S W X Z a b c d e f g h k n r s t u v w x z`
+    (and `p`, `P` below), so `\E \F \I \J \L \N \O \T \U \V \Y \i \j \l
+    \m \o \q \y`;
+  - inside one, every letter but `C D H M S W a b c d e f h n r s t u v
+    w x` (and `p`, `P`): the anchors `\A \B \G \Z \z`, `\K \Q \R \X`,
+    `\g \k` warn there too.
+- `invalid Unicode Property \p: /<pattern>/` (or `\P`), for `\p` or `\P`
+  not followed by `{`, naming the whole pattern between slashes.
+- Digits, punctuation and other characters give no warning.
+- `character class has '-' without escape`, seen for `[a-b-c]`, `[--]`,
+  `[--b]`, `[%--a]` and `[a-z--]` (but not `[-a]`, `[-]`, `[a-]`,
+  `[a-b-]`). Not modeled: the rule behind these cases is not established.
+
+## 9. Exception classes
+
+A runtime field script's `grok(...)` shows the class of the engine's
+exception under its own `illegal_argument_exception` (`error compiling
+grok pattern [<pattern>]: <message>`); the ingest processor shows only the
+message. `probes/errclass.txt` lists each pattern with the chain.
+
+- `value_exception`: `empty range in char class`, `invalid group name
+  <…>`, `group name is empty`, `undefined name <…> reference`, `numbered
+  backref/call is not allowed. (use name)`, `invalid backref number/name`,
+  `too big wide-char value`, `unmatched range specifier in char-class`,
+  `upper is smaller than lower in repeat range`, and `too big number for
+  repeat range` for the upper bound of `{n,m}` (`a{1,99999999}`).
+- `character_property_exception`: `invalid character property name <…>`.
+- `syntax_exception`: the others, among them `too big number for repeat
+  range` for the lower or only bound (`a{99999999}`).

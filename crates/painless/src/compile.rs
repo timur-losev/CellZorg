@@ -53,6 +53,8 @@ pub struct Context {
     /// the classes whose static methods the bindings are (`Class.method`),
     /// by their simple and canonical names
     pub classes: Vec<(String, String)>,
+    /// the functions the script runs while it compiles (@compile_time_only)
+    pub compile_time: Vec<crate::extractor::CompileTimeBinding>,
 }
 
 /// A constant of the IR
@@ -72,6 +74,8 @@ pub enum Const {
     Obj(&'static str, &'static str),
     /// a regex literal's Pattern (compiled with the script)
     Pattern(crate::regex::Compiled),
+    /// what a @compile_time_only grok or dissect call returned
+    Extractor(crate::extractor::Extractor),
 }
 
 impl Const {
@@ -89,6 +93,7 @@ impl Const {
             Const::Str(s) => Value::Str(s.clone()),
             Const::Obj(class, name) => Value::Obj(crate::time::Obj::Const(class, name)),
             Const::Pattern(p) => Value::Obj(crate::time::Obj::Pattern(p.0.clone())),
+            Const::Extractor(e) => Value::Obj(crate::time::Obj::Extractor(e.clone())),
         }
     }
 }
@@ -1332,6 +1337,32 @@ impl Cx<'_> {
             let args = self.args(args, &sig.params)?;
             return Ok((E::Binding { at, index, args }, sig.ret));
         }
+        // DefaultConstantFoldingOptimizationPhase.replaceCallWithConstant:
+        // a @compile_time_only function runs now, on constant arguments,
+        // and the call is the constant it returns
+        if let Some(binding) = self.ctx.compile_time.iter().find(|b| b.name == name && b.sig.params.len() == args.len()).cloned() {
+            let args = self.args(args, &binding.sig.params)?;
+            let mut constants = Vec::with_capacity(args.len());
+            for (i, arg) in args.into_iter().enumerate() {
+                let E::Const(c) = arg else {
+                    return Err(CompileError::iae(
+                        at,
+                        format!("all arguments to [{name}] must be constant but the [{}] argument isn't", i + 1),
+                    ));
+                };
+                constants.push(c);
+            }
+            // a construct this port does not hold surfaces as it is
+            let value = (binding.run)(&constants).map_err(|cause| CompileError {
+                offset: at,
+                cause: if cause.kind == "unsupported_operation_exception"
+                    && cause.reason.as_deref().is_some_and(|r| r.ends_with("is not supported yet"))
+                {
+                    cause
+                } else { crate::extractor::invoke_failure(cause) },
+            })?;
+            return Ok((E::Const(value), binding.sig.ret));
+        }
         Err(CompileError::iae(at, format!("Unknown call [{name}] with [{}] arguments.", args.len())))
     }
 
@@ -1393,12 +1424,22 @@ impl Cx<'_> {
             return Err(CompileError::iae(at, format!("cannot resolve symbol [{partial}]")));
         }
         let (recv, rt) = self.expr(prefix, true)?;
+        // PainlessLookup.lookupPainlessMethod: a primitive receiver's
+        // methods are its boxed class's (`c.toString()` on a char), the
+        // errors naming the primitive
+        let (recv, rt, shown) = match rt {
+            Ty::Prim(p) => {
+                let boxed = Ty::class(p.boxed());
+                (self.cast(at, recv, &Ty::Prim(p), &boxed, true, true)?, boxed, Some(p.name()))
+            }
+            other => (recv, other, None),
+        };
         match &rt {
             Ty::Def => {
                 let args = self.def_args(args)?;
                 Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe, on_def: true }, Ty::Def))
             }
-            Ty::Prim(p) => Err(CompileError::iae(at, format!("cannot call a method on a primitive type [{}]", p.name()))),
+            Ty::Prim(_) => unreachable!("a primitive receiver is boxed"),
             Ty::Void => Err(CompileError::iae(at, "cannot call a method on [void]")),
             Ty::Class(c) => {
                 // a functional interface's method: the lambda (or method
@@ -1413,10 +1454,11 @@ impl Cx<'_> {
                         let args = self.def_args(args)?;
                         return Ok((E::Virtual { at, recv: Box::new(recv), name: name.to_string(), args, null_safe, on_def: false }, Ty::Def));
                     }
+                    let shown = shown.unwrap_or(c);
                     if lookup::complete_class(c) {
-                        return Err(CompileError::iae(at, format!("member method [{c}, {name}/{}] not found", args.len())));
+                        return Err(CompileError::iae(at, format!("member method [{shown}, {name}/{}] not found", args.len())));
                     }
-                    return Err(CompileError::unsupported(at, &format!("method [{c}, {name}/{}]", args.len())));
+                    return Err(CompileError::unsupported(at, &format!("method [{shown}, {name}/{}]", args.len())));
                 };
                 let args = self.args(args, &sig.params)?;
                 let ret = if null_safe && sig.ret.is_prim() { Ty::class(sig.ret.prim().expect("prim").boxed()) } else { sig.ret };

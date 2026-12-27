@@ -123,6 +123,7 @@ fn score_context() -> &'static painless::Context {
         let vector = || sig(vec![object.clone(), string.clone()]);
         painless::Context {
             return_type: Some(double.clone()),
+            compile_time: Vec::new(),
             globals: vec![
                 ("params".into(), map.clone()),
                 ("_score".into(), double.clone()),
@@ -163,6 +164,7 @@ fn field_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Def),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("doc".into(), Ty::class("java.util.Map"))],
         bindings: vec![(
             "field".into(),
@@ -177,6 +179,7 @@ fn filter_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Prim(Prim::Boolean)),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("doc".into(), Ty::class("java.util.Map"))],
         bindings: vec![(
             "field".into(),
@@ -194,6 +197,7 @@ fn sort_context(number: bool) -> &'static painless::Context {
     static STRING: OnceLock<painless::Context> = OnceLock::new();
     let build = || painless::Context {
         return_type: Some(if number { Ty::Prim(Prim::Double) } else { Ty::class("java.lang.String") }),
+        compile_time: Vec::new(),
         globals: vec![
             ("params".into(), Ty::class("java.util.Map")),
             ("_score".into(), Ty::Prim(Prim::Double)),
@@ -218,6 +222,7 @@ fn terms_set_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::class("java.lang.Number")),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("doc".into(), Ty::class("java.util.Map"))],
         bindings: Vec::new(),
         classes: Vec::new(),
@@ -395,6 +400,7 @@ fn aggs_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Def),
+        compile_time: Vec::new(),
         globals: vec![
             ("params".into(), Ty::class("java.util.Map")),
             ("doc".into(), Ty::class("java.util.Map")),
@@ -418,6 +424,7 @@ fn aggs_map_context() -> &'static painless::Context {
         let map = Ty::class("java.util.Map");
         painless::Context {
             return_type: Some(Ty::Void),
+            compile_time: Vec::new(),
             globals: vec![
                 ("params".into(), map.clone()),
                 ("state".into(), map.clone()),

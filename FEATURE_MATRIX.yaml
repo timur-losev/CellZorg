@@ -358,7 +358,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: core
-    notes: "Not ported yet (2026-12-22): grok and dissect in runtime field scripts. A runtime field script that fails to compile and names either is refused as not supported, rather than failed."
+    notes: "Ported (2026-12-27, es-rest runtime_scripts.rs, painless extractor.rs): grok(String) and dissect(String[, String]) in every runtime field context, run while the script compiles (@compile_time_only: constant arguments, the call replaced by its NamedGroupExtractor), grok over the legacy pattern bank and refused when the regex engine warns (unknown escapes, a backslash p without braces), with the engine's exception classes (syntax, value, character property) under error compiling grok pattern; extract(String) gives grok's LinkedHashMap of typed captures and dissect's HashMap, null without a match. runtime_fields.grok.watchdog.max_execution_time is its default of one second (the node setting is not read). Divergence: the engine's warning about an unescaped dash in a bracket expression is not modeled (DIVERGENCES D-0116)."
   - name: modules-streams
     es_path: modules/streams
     files: 10

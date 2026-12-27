@@ -392,6 +392,12 @@ impl DissectParser {
 
     /// DissectParser.outputKeys: the keys other than `?` ones, in pattern
     /// order (a LinkedHashSet)
+    /// maxResults: the number of keys a match gives (the capacity of the
+    /// HashMap getResults fills)
+    pub fn max_results(&self) -> usize {
+        self.max_results
+    }
+
     pub fn output_keys(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for (key, _) in &self.pairs {

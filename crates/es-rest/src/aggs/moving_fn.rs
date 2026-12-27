@@ -80,6 +80,7 @@ pub(super) fn context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Prim(Prim::Double)),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("values".into(), Ty::class("double[]"))],
         bindings: whitelist_bindings(),
         classes: whitelist_classes(),

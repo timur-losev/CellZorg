@@ -193,6 +193,7 @@ pub(super) fn context(selector: bool) -> &'static painless::Context {
     };
     cell.get_or_init(|| painless::Context {
         return_type: Some(ret),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map"))],
         bindings: Vec::new(),
         classes: Vec::new(),

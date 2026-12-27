@@ -128,6 +128,7 @@ fn init_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Void),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("state".into(), Ty::Def)],
         bindings: Vec::new(),
         classes: Vec::new(),
@@ -139,6 +140,7 @@ fn combine_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Def),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("state".into(), Ty::class("java.util.Map"))],
         bindings: Vec::new(),
         classes: Vec::new(),
@@ -151,6 +153,7 @@ fn reduce_context() -> &'static painless::Context {
     static CONTEXT: OnceLock<painless::Context> = OnceLock::new();
     CONTEXT.get_or_init(|| painless::Context {
         return_type: Some(Ty::Def),
+        compile_time: Vec::new(),
         globals: vec![("params".into(), Ty::class("java.util.Map")), ("states".into(), Ty::class("java.util.List"))],
         bindings: Vec::new(),
         classes: Vec::new(),

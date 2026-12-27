@@ -4997,6 +4997,12 @@ pub(crate) fn java_time_value(o: &painless::time::Obj) -> Result<String, EsExcep
             "cannot write xcontent for unknown value of type class {}",
             painless::time::class_name(o)
         ))),
+        // an anonymous class, by its binary name
+        Obj::Extractor(e) => Err(EsException::illegal_argument(format!(
+            "cannot write xcontent for unknown value of type class {}",
+            e.0.binary_name()
+        ))),
+        Obj::Zone(..) => Err(EsException::not_supported("writing a [java.time.ZoneId] here is not supported yet")),
     }
 }
 
