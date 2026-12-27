@@ -83,7 +83,9 @@ impl Default for InnerHitOptions {
 
 /// One inner hits definition (NestedInnerHitContextBuilder): its name, the
 /// nested path, the query inside the nested query (built with the path as
-/// the nested level), its options and its children.
+/// the nested level), its options and its children. A has_child or
+/// has_parent query's (ParentChildInnerHitContextBuilder) has no path and
+/// its join.
 #[derive(Debug, Clone)]
 pub struct InnerHitDef {
     pub name: String,
@@ -91,6 +93,20 @@ pub struct InnerHitDef {
     pub query: Query,
     pub options: InnerHitOptions,
     pub children: Vec<InnerHitDef>,
+    pub join: Option<JoinInnerHit>,
+}
+
+/// JoinFieldInnerHitSubContext: the hits of a has_child query's inner
+/// hits are the hit's children of the type (`children`: the documents
+/// whose `field`, the type's parent join field, holds the hit's _id),
+/// a has_parent query's the hit's parent (the _id its `field`, the
+/// parent type's child join field, holds).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JoinInnerHit {
+    pub join_field: String,
+    pub type_name: String,
+    pub children: bool,
+    pub field: String,
 }
 
 /// The first name two definitions of one level share
@@ -326,7 +342,7 @@ mod tests {
     }
 
     fn def(name: &str, children: Vec<InnerHitDef>) -> InnerHitDef {
-        InnerHitDef { name: name.into(), path: name.into(), query: Query::MatchAll, options: Default::default(), children }
+        InnerHitDef { name: name.into(), path: name.into(), query: Query::MatchAll, options: Default::default(), children, join: None }
     }
 
     #[test]

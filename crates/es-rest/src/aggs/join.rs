@@ -167,3 +167,35 @@ pub(super) fn collect(
     }
     super::single_bucket::bucket(reader, &docs, spec, r, types)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(json: &str) -> Map<String, Value> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn parses_the_type_as_the_builders_do() {
+        let (kind, field) = parse("k", CHILDREN, &body(r#"{"type":"a"}"#)).unwrap();
+        assert_eq!(field, "");
+        let AggKind::Join(j) = kind else { panic!("a join aggregation") };
+        assert_eq!((j.children, j.child_type.as_str(), j.type_name()), (true, "a", CHILDREN));
+        let (kind, _) = parse("k", PARENT, &body(r#"{"type":"a"}"#)).unwrap();
+        let AggKind::Join(j) = kind else { panic!("a join aggregation") };
+        assert_eq!((j.children, j.internal_class()), (false, ("InternalParent", PARENT)));
+    }
+
+    #[test]
+    fn refuses_what_the_parsers_refuse() {
+        let reason = |ty: &str, json: &str| match parse("k", ty, &body(json)) {
+            Err(e) => e.reason,
+            Ok(_) => panic!("refused"),
+        };
+        assert_eq!(reason(CHILDREN, "{}"), "Missing [child_type] field for children aggregation [k]");
+        assert_eq!(reason(PARENT, "{}"), "Missing [child_type] field for parent aggregation [k]");
+        assert_eq!(reason(CHILDREN, r#"{"type":"a","x":"y"}"#), "Unknown key for a VALUE_STRING in [k]: [x].");
+        assert_eq!(reason(PARENT, r#"{"type":1}"#), "Unexpected token VALUE_NUMBER in [k].");
+    }
+}

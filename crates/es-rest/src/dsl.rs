@@ -3095,6 +3095,7 @@ fn parse_nested(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, 
             query: inner.clone(),
             options,
             children,
+            join: None,
         });
     }
     let parents = match &ancestor {

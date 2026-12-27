@@ -75,6 +75,9 @@
 //   search/fetch/subphase/InnerHitsPhase.java, search/fetch/subphase/highlight/HighlightPhase.java
 //     (the nested inner hits' highlight), search/fetch/subphase/highlight/HighlightUtils.java
 //     (loadFieldValues: a stored field's values from the hit's stored fields)
+//   and, under modules/parent-join/src/main/java/org/elasticsearch/join/:
+//   query/ParentChildInnerHitContextBuilder.java (JoinFieldInnerHitSubContext.topDocs
+//     and getSortedDocValue: the inner hits of has_child and has_parent)
 //
 // _search and _count as the coordinating node runs them: the request's
 // index expressions resolve to concrete indices, each with the aliases
@@ -800,9 +803,9 @@ impl Target<'_> {
         if o.explain {
             return refuse("explain");
         }
-        // NestedInnerHitSubContext.seqNoAndPrimaryTerm (every inner hits
-        // definition here is a nested one)
-        if o.seq_no_primary_term {
+        // NestedInnerHitSubContext.seqNoAndPrimaryTerm (a join's hits are
+        // whole documents, with their own)
+        if o.seq_no_primary_term && def.join.is_none() {
             return Err(EsException::new(
                 "unsupported_operation_exception",
                 "nested documents are not assigned sequence numbers",
@@ -836,8 +839,9 @@ impl Target<'_> {
         }
         let fetch =
             self.fetch_plan(source.as_ref(), fields.as_deref(), stored_fields.as_ref(), docvalue_fields.as_deref(), false, kinds, false)?;
-        // FetchVersionPhase on the nested docs (their own _version doc values)
-        let fetch = FetchPlan { version: o.version, ..fetch };
+        // FetchVersionPhase on the nested docs (their own _version doc
+        // values); SeqNoPrimaryTermPhase on a join's documents
+        let fetch = FetchPlan { version: o.version, seq_no: o.seq_no_primary_term && def.join.is_some(), ..fetch };
         // HighlightBuilder.build over the index, highlighting with the
         // inner hits' query
         let highlight = match &o.highlight {
@@ -872,6 +876,7 @@ impl Target<'_> {
             highlight,
             children,
             id,
+            join: def.join.clone(),
         })
     }
 
@@ -1064,6 +1069,8 @@ struct InnerHitPlan {
     children: Vec<InnerHitPlan>,
     /// the plan's number within the index's definitions
     id: usize,
+    /// a has_child or has_parent query's: its join
+    join: Option<crate::inner_hits::JoinInnerHit>,
 }
 
 /// A named query: one built from the request's query (its knn queries
@@ -1802,6 +1809,7 @@ impl ShardRequest {
                     query: Query::Rewrite(query_knn.len() + j),
                     options: options.clone(),
                     children: Vec::new(),
+                    join: None,
                 });
             }
         }
@@ -4222,6 +4230,11 @@ fn profile_query_phase(
         scores: (!size_zero && by_score) || t.limits.min_score.is_some(),
         count_only: size_zero && t.limits.none(),
     };
+    // a join rewrites to the documents it joins, which the profiler
+    // cannot tell from other precomputed hits
+    if crate::join_query::holds_join(query) {
+        return Err(EsException::not_supported("profiling a search with a has_child or has_parent query is not supported yet"));
+    }
     let fail = search_failure(query);
     let (mut roots, rewrite_time) =
         crate::profile::profile_query(reader, query, mode, &text, ES_DEFAULT_SIMILARITY, &[], &fail)?;
@@ -5393,6 +5406,12 @@ struct InnerHitsState {
     /// the named queries of the inner hits per shard, where a knn query
     /// is the exact query the inner hits rewrite it to
     named: HashMap<usize, Vec<(String, Vec<std::collections::BTreeMap<i32, f32>>)>>,
+    /// the join fields' sorted doc values per shard, segment and field
+    join_values: HashMap<(usize, usize, String), Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>>,
+    /// each join definition's reads of the shard's segments, by its id
+    join_leaves: HashMap<usize, HashMap<(usize, usize), LeafFetch>>,
+    /// each join definition's highlighter cache per shard
+    join_highlight: HashMap<(usize, usize), SegmentDocsCache>,
 }
 
 /// The hit whose inner hits are rendered: its segment and document there,
@@ -5458,6 +5477,10 @@ fn render_inner_hits(
             let scores = scores_by_leaf(reader, &query, ES_DEFAULT_SIMILARITY).map_err(search_failure(&query))?;
             state.scores.insert((shard, plan.id), scores);
         }
+        if let Some(join) = &plan.join {
+            render_join_inner_hits(reader, shard, index, parent, plan, join, cx, state, out)?;
+            continue;
+        }
         if !state.nested.contains_key(&(shard, parent.leaf)) {
             let docs = es_data::vector_value::NestedDocs::load(&mut reader.leaves[parent.leaf].seg).map_err(internal)?;
             state.nested.insert((shard, parent.leaf), docs);
@@ -5483,6 +5506,126 @@ fn render_inner_hits(
         out.push_str("]}}");
     }
     out.push('}');
+    Ok(())
+}
+
+/// A document's value of a join field's sorted doc values, read once per
+/// shard and segment (getSortedDocValue).
+fn join_value(
+    reader: &mut IndexReader,
+    shard: usize,
+    leaf: usize,
+    doc: usize,
+    field: &str,
+    state: &mut InnerHitsState,
+) -> Result<Option<Vec<u8>>, EsException> {
+    let key = (shard, leaf, field.to_string());
+    if !state.join_values.contains_key(&key) {
+        let values = reader.leaves[leaf].seg.ordinal_dv_by_doc(field).map_err(internal)?;
+        state.join_values.insert(key.clone(), values);
+    }
+    Ok(state.join_values[&key]
+        .as_ref()
+        .and_then(|(ords, terms)| ords.get(doc).and_then(|o| o.first()).map(|&o| terms[o as usize].clone())))
+}
+
+/// JoinFieldInnerHitSubContext.topDocs, then the hits fetched: the hit's
+/// children of the type (or its parent) that match the inner hits'
+/// query, by score (ties by doc id), counted in full; size 0 counts them
+/// only. Each hit is a whole document, fetched as a search hit is, with
+/// the definition's own inner hits.
+#[allow(clippy::too_many_arguments)]
+fn render_join_inner_hits(
+    reader: &mut IndexReader,
+    shard: usize,
+    index: &str,
+    parent: &NestedParent,
+    plan: &InnerHitPlan,
+    join: &crate::inner_hits::JoinInnerHit,
+    cx: &InnerHitsCx,
+    state: &mut InnerHitsState,
+    out: &mut String,
+) -> Result<(), EsException> {
+    let mut matched: Vec<(i32, f32)> = Vec::new();
+    // a document without a join name (a nested one among them) has none
+    if join_value(reader, shard, parent.leaf, parent.doc, &join.join_field, state)?.is_some() {
+        // stored_fields `_none_` leaves the hit without its _id, which the
+        // children's term is built from: Elasticsearch fails on the null
+        if join.children && !parent.id_shown {
+            return Err(EsException::new(
+                "null_pointer_exception",
+                r#"Cannot invoke "java.lang.CharSequence.length()" because "text" is null"#,
+                500,
+            ));
+        }
+        let term = |field: &str, value: Vec<u8>| Query::Term { field: field.to_string(), term: value };
+        let q = if join.children {
+            Some(Query::Bool {
+                must: Vec::new(),
+                should: Vec::new(),
+                must_not: Vec::new(),
+                filter: vec![
+                    term(&join.field, parent.id.as_bytes().to_vec()),
+                    term(&join.join_field, join.type_name.as_bytes().to_vec()),
+                ],
+                minimum_should_match: 0,
+            })
+        } else {
+            join_value(reader, shard, parent.leaf, parent.doc, &join.field, state)?
+                .map(|id| term("_id", es_codec::uid::encode_id(&String::from_utf8_lossy(&id))))
+        };
+        if let Some(q) = q {
+            let docs = core_codec_lucene::search::matching_docs(reader, &q).map_err(search_failure(&q))?;
+            let scores = &state.scores[&(shard, plan.id)];
+            for (leaf, docs) in docs.iter().enumerate() {
+                let base = reader.leaves[leaf].doc_base;
+                matched.extend(docs.iter().filter_map(|d| scores[leaf].get(d).map(|&s| (base + d, s))));
+            }
+        }
+    }
+    let total = matched.len();
+    let (hits, max_score) = if plan.size == 0 {
+        (Vec::new(), None)
+    } else {
+        matched.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        let max = matched.first().map(|m| m.1);
+        (matched.into_iter().skip(plan.from).take(plan.size).collect::<Vec<_>>(), max)
+    };
+    let total = TotalHitsOptions { up_to: TRACK_TOTAL_HITS_ACCURATE, as_int: cx.total_as_int }.render(total);
+    out.push_str(&format!(
+        r#"{}:{{"hits":{{{total}"max_score":{},"hits":["#,
+        string(&plan.name),
+        max_score.map(es_data::java_fmt::json_float).unwrap_or_else(|| "null".into())
+    ));
+    if !hits.is_empty() && cx.named_defs.iter().any(|(_, n)| matches!(n, Named::Section(_)) || matches!(n, Named::Query(q) if holds_knn(q))) {
+        return Err(EsException::not_supported(
+            "the inner hits of a has_child or has_parent query in a search with a named knn query are not supported yet",
+        ));
+    }
+    // the hits' own inner hits: the definition's children
+    let inner = InnerHitsCx { plans: &plan.children, ..*cx };
+    let mut stored = state.join_leaves.remove(&plan.id).unwrap_or_default();
+    let mut cache = state.join_highlight.remove(&(shard, plan.id)).unwrap_or_default();
+    let mut result = Ok(());
+    for (h, &(doc, score)) in hits.iter().enumerate() {
+        if h > 0 {
+            out.push(',');
+        }
+        let matched = matched_queries_in(cx.named, &reader.leaves, doc, cx.named_scores);
+        let extra = HitExtras { sort_values: None, matched: matched.as_deref(), explanation: None, serialized: cx.serialized };
+        let highlight = plan.highlight.as_ref().map(|(p, q)| (p, q, &mut cache));
+        match fetch_hit(reader, &mut stored, shard, doc, Some(score), extra, index, &plan.fetch, highlight, (&inner, state)) {
+            Ok(hit) => out.push_str(&hit),
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        }
+    }
+    state.join_leaves.insert(plan.id, stored);
+    state.join_highlight.insert((shard, plan.id), cache);
+    result?;
+    out.push_str("]}}");
     Ok(())
 }
 

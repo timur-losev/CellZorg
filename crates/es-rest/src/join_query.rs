@@ -9,6 +9,9 @@
 //   query/HasParentQueryBuilder.java (fromXContent, doToQuery)
 //   mapper/Joiner.java (getJoiner, filter, parentFilter, childrenFilter,
 //     parentJoinField, childJoinField)
+//   query/ParentChildInnerHitContextBuilder.java (doBuild, and
+//     JoinFieldInnerHitSubContext.topDocs, which search.rs ports as
+//     render_join_inner_hits)
 //
 // The joining queries of parent-join. A child document holds its parent's
 // id in `<join>#<parent type>`, a parent document its own id there:
@@ -192,20 +195,57 @@ struct JoinOptions<'a> {
     ignore_unmapped: bool,
     boost: f32,
     query_name: Option<String>,
+    inner_hit: Option<crate::inner_hits::InnerHitOptions>,
+}
+
+/// The inner query, built with the inner hits found in it set apart; then
+/// extractInnerHitBuilders: with inner hits of its own, the query's
+/// definition (named after the type unless named), holding those as its
+/// children (lost without).
+fn inner_with_hits(
+    query: &Value,
+    types: &FieldTypes,
+    cx: &mut Cx,
+    inner_hit: Option<crate::inner_hits::InnerHitOptions>,
+    join: crate::inner_hits::JoinInnerHit,
+) -> Result<Query, DslError> {
+    let outer = cx.take_inner_hits();
+    let inner = parse_query_in(query, types, cx);
+    let children = cx.take_inner_hits();
+    let mut all = outer;
+    let inner = match inner {
+        Ok(q) => q,
+        Err(e) => {
+            cx.restore_inner_hits(all);
+            return Err(e);
+        }
+    };
+    if let Some(options) = inner_hit {
+        all.push(crate::inner_hits::InnerHitDef {
+            name: options.name.clone().unwrap_or_else(|| join.type_name.clone()),
+            path: String::new(),
+            query: inner.clone(),
+            options,
+            children,
+            join: Some(join),
+        });
+    }
+    cx.restore_inner_hits(all);
+    Ok(inner)
 }
 
 /// HasChildQueryBuilder.fromXContent, minMaxChildren, then doToQuery.
 pub(crate) fn parse_has_child(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
     const NAME: &str = "has_child";
     let obj = body.as_object().ok_or_else(|| err("parsing_exception", "[has_child] query malformed, no start_object after query name"))?;
-    let mut o = JoinOptions { ty: None, query: None, ignore_unmapped: false, boost: 1.0, query_name: None };
+    let mut o = JoinOptions { ty: None, query: None, ignore_unmapped: false, boost: 1.0, query_name: None, inner_hit: None };
     let mut mode = ScoreMode::None;
     let (mut min_children, mut max_children) = (DEFAULT_MIN_CHILDREN, DEFAULT_MAX_CHILDREN);
     for (key, v) in obj {
         match v {
             Value::Object(_) => match key.as_str() {
                 "query" => o.query = Some(v),
-                "inner_hits" => return Err(unsupported("[has_child] inner_hits are not supported yet")),
+                "inner_hits" => o.inner_hit = Some(crate::dsl::parse_inner_hit_builder(v)?),
                 other => return Err(err("parsing_exception", format!("[{NAME}] query does not support [{other}]"))),
             },
             Value::Array(_) => return Err(unsupported(format!("[{NAME}] an array for [{key}] is not supported yet"))),
@@ -247,7 +287,13 @@ pub(crate) fn parse_has_child(body: &Value, types: &FieldTypes, cx: &mut Cx) -> 
             }
             Some(parent) => {
                 let j = j.clone();
-                let inner = parse_query_in(query, types, cx)?;
+                let join = crate::inner_hits::JoinInnerHit {
+                    join_field: j.field.clone(),
+                    type_name: ty.clone(),
+                    children: true,
+                    field: j.join_field(parent),
+                };
+                let inner = inner_with_hits(query, types, cx, o.inner_hit.take(), join)?;
                 late_parsing(
                     j.filter(parent),
                     crate::nested_helper::filtered(inner, j.filter(&ty)),
@@ -267,13 +313,13 @@ pub(crate) fn parse_has_child(body: &Value, types: &FieldTypes, cx: &mut Cx) -> 
 pub(crate) fn parse_has_parent(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
     const NAME: &str = "has_parent";
     let obj = body.as_object().ok_or_else(|| err("parsing_exception", "[has_parent] query malformed, no start_object after query name"))?;
-    let mut o = JoinOptions { ty: None, query: None, ignore_unmapped: false, boost: 1.0, query_name: None };
+    let mut o = JoinOptions { ty: None, query: None, ignore_unmapped: false, boost: 1.0, query_name: None, inner_hit: None };
     let mut score = false;
     for (key, v) in obj {
         match v {
             Value::Object(_) => match key.as_str() {
                 "query" => o.query = Some(v),
-                "inner_hits" => return Err(unsupported("[has_parent] inner_hits are not supported yet")),
+                "inner_hits" => o.inner_hit = Some(crate::dsl::parse_inner_hit_builder(v)?),
                 other => return Err(err("parsing_exception", format!("[{NAME}] query does not support [{other}]"))),
             },
             Value::Array(_) => return Err(unsupported(format!("[{NAME}] an array for [{key}] is not supported yet"))),
@@ -313,7 +359,13 @@ pub(crate) fn parse_has_parent(body: &Value, types: &FieldTypes, cx: &mut Cx) ->
                     filter: Vec::new(),
                     minimum_should_match: 0,
                 }));
-                let inner = parse_query_in(query, types, cx)?;
+                let join = crate::inner_hits::JoinInnerHit {
+                    join_field: j.field.clone(),
+                    type_name: ty.clone(),
+                    children: false,
+                    field: j.join_field(&ty),
+                };
+                let inner = inner_with_hits(query, types, cx, o.inner_hit.take(), join)?;
                 late_parsing(
                     children_filter,
                     crate::nested_helper::filtered(inner, j.filter(&ty)),
@@ -328,6 +380,77 @@ pub(crate) fn parse_has_parent(body: &Value, types: &FieldTypes, cx: &mut Cx) ->
     named(cx, NAME, o.query_name, Query::boosted(q, o.boost))
 }
 
+/// Whether a query holds a has_child or has_parent query (before the
+/// rewrite that joins it).
+pub(crate) fn holds_join(q: &Query) -> bool {
+    match q {
+        Query::Custom(CustomQuery(c)) => c.as_any().is::<LateParsingQuery>(),
+        Query::Bool { must, should, must_not, filter, .. } => must.iter().chain(should).chain(must_not).chain(filter).any(holds_join),
+        Query::ConstantScore(q) | Query::Boost { query: q, .. } => holds_join(q),
+        Query::DisMax { disjuncts, .. } => disjuncts.iter().any(holds_join),
+        Query::ToParentBlockJoin { child, .. } => holds_join(child),
+        _ => false,
+    }
+}
+
 fn late_parsing(to: Query, inner: Query, min_children: i32, max_children: i32, join_field: String, score_mode: ScoreMode) -> Query {
     Query::Custom(CustomQuery(Arc::new(LateParsingQuery { to, inner, min_children, max_children, join_field, score_mode })))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::dsl::{parse_search_query, FieldMap, FieldTypes};
+    use serde_json::json;
+
+    fn mapping() -> FieldMap {
+        let mut m = FieldMap::default();
+        m.join = Some(super::JoinInfo {
+            field: "j".into(),
+            relations: vec![("q".into(), vec!["a".into()]), ("a".into(), vec!["v".into()])],
+        });
+        m.limits.allow_expensive_queries = true;
+        m
+    }
+
+    fn reason(query: serde_json::Value) -> (String, String) {
+        let m = mapping();
+        match parse_search_query(&query, &FieldTypes::Mapping(&m)) {
+            Err(e) => (e.kind.to_string(), e.reason),
+            Ok(_) => panic!("refused"),
+        }
+    }
+
+    #[test]
+    fn refuses_as_the_builders_do() {
+        let q = json!({"has_child": {"query": {"match_all": {}}}});
+        assert_eq!(reason(q).1, "[has_child] requires 'type' field");
+        let q = json!({"has_child": {"type": "a", "query": {"match_all": {}}, "min_children": 0}});
+        assert_eq!(reason(q).1, "[has_child] requires positive 'min_children' field");
+        let q = json!({"has_child": {"type": "a", "query": {"match_all": {}}, "min_children": 3, "max_children": 2}});
+        assert_eq!(reason(q).1, "[has_child] 'max_children' is less than 'min_children'");
+        let q = json!({"has_child": {"type": "q", "query": {"match_all": {}}}});
+        assert_eq!(reason(q), ("query_shard_exception".into(), "[has_child] join field [j] doesn't hold [q] as a child".into()));
+        let q = json!({"has_parent": {"parent_type": "v", "query": {"match_all": {}}}});
+        assert_eq!(reason(q).1, "[has_parent] join field [j] doesn't hold [v] as a parent");
+        let q = json!({"parent_id": {"type": "q", "id": "1"}});
+        assert_eq!(reason(q).1, "[parent_id] no relation found for child [q]");
+    }
+
+    #[test]
+    fn inner_hits_are_named_after_the_type_and_hold_their_children() {
+        let m = mapping();
+        let q = json!({"has_child": {"type": "a", "query": {"has_child": {"type": "v", "query": {"match_all": {}}, "inner_hits": {}}}, "inner_hits": {"name": "kids"}}});
+        let parsed = parse_search_query(&q, &FieldTypes::Mapping(&m)).unwrap();
+        assert_eq!(parsed.inner_hits.len(), 1);
+        let def = &parsed.inner_hits[0];
+        let join = def.join.as_ref().unwrap();
+        assert_eq!((def.name.as_str(), join.children, join.field.as_str()), ("kids", true, "j#q"));
+        assert_eq!(def.children.len(), 1);
+        let child = &def.children[0];
+        assert_eq!((child.name.as_str(), child.join.as_ref().unwrap().field.as_str()), ("v", "j#a"));
+        let q = json!({"has_parent": {"parent_type": "q", "query": {"match_all": {}}, "inner_hits": {}}});
+        let parsed = parse_search_query(&q, &FieldTypes::Mapping(&m)).unwrap();
+        let join = parsed.inner_hits[0].join.as_ref().unwrap();
+        assert_eq!((parsed.inner_hits[0].name.as_str(), join.children, join.field.as_str()), ("q", false, "j#q"));
+    }
 }

@@ -37,6 +37,46 @@ struct Collected {
     occurrences: i32,
 }
 
+impl Collected {
+    /// The unset score of a mode (GlobalOrdinalsWithScoreCollector's
+    /// Min and Max start from the infinities)
+    fn new(score_mode: ScoreMode) -> Collected {
+        let score = match score_mode {
+            ScoreMode::Min => f32::INFINITY,
+            ScoreMode::Max => f32::NEG_INFINITY,
+            _ => 0.0,
+        };
+        Collected { score, occurrences: 0 }
+    }
+
+    /// GlobalOrdinalsWithScoreCollector.collect: one more matching `from`
+    /// document holding the value
+    fn add(&mut self, score_mode: ScoreMode, score: f32) {
+        self.score = match score_mode {
+            ScoreMode::Min => self.score.min(score),
+            ScoreMode::Max => self.score.max(score),
+            ScoreMode::Total | ScoreMode::Avg => self.score + score,
+            ScoreMode::None => self.score,
+        };
+        self.occurrences += 1;
+    }
+
+    /// GlobalOrdinalsWithScoreQuery's scorer: the score of a `to`
+    /// document holding the value, None when the occurrences fall outside
+    /// min..max (checked only with a bound given)
+    fn joined(&self, score_mode: ScoreMode, min: i32, max: i32) -> Option<f32> {
+        let do_min_max = min > 1 || max < i32::MAX;
+        if do_min_max && (self.occurrences < min || self.occurrences > max) {
+            return None;
+        }
+        Some(match score_mode {
+            ScoreMode::None => 1.0,
+            ScoreMode::Avg => self.score / self.occurrences as f32,
+            _ => self.score,
+        })
+    }
+}
+
 /// JoinUtil.createJoinQuery(joinField, fromQuery, toQuery, searcher,
 /// scoreMode, ordinalMap, min, max), rewritten against `reader`: the
 /// documents of `to` that join, with their scores before any boost (the
@@ -62,12 +102,6 @@ pub fn create_join_query(
     // ScoreMode.None without min or max: GlobalOrdinalsCollector and
     // GlobalOrdinalsQuery, a constant score; else
     // GlobalOrdinalsWithScoreCollector (NoScore scores 1)
-    let do_min_max = min > 1 || max < i32::MAX;
-    let unset = match score_mode {
-        ScoreMode::Min => f32::INFINITY,
-        ScoreMode::Max => f32::NEG_INFINITY,
-        _ => 0.0,
-    };
     let mut collected: HashMap<Vec<u8>, Collected> = HashMap::new();
     let from_matches = live_matches_by_leaf(reader, from, sim)?;
     for (leaf, matches) in reader.leaves.iter().zip(&from_matches) {
@@ -75,14 +109,7 @@ pub fn create_join_query(
         let Some((ords, terms)) = leaf.seg.ordinal_dv_by_doc(join_field)? else { continue };
         for &(doc, score) in matches {
             let Some(&ord) = ords.get(doc as usize).and_then(|o| o.first()) else { continue };
-            let entry = collected.entry(terms[ord as usize].clone()).or_insert(Collected { score: unset, occurrences: 0 });
-            entry.score = match score_mode {
-                ScoreMode::Min => entry.score.min(score),
-                ScoreMode::Max => entry.score.max(score),
-                ScoreMode::Total | ScoreMode::Avg => entry.score + score,
-                ScoreMode::None => entry.score,
-            };
-            entry.occurrences += 1;
+            collected.entry(terms[ord as usize].clone()).or_insert_with(|| Collected::new(score_mode)).add(score_mode, score);
         }
     }
     let to_matches = live_matches_by_leaf(reader, to, sim)?;
@@ -93,20 +120,46 @@ pub fn create_join_query(
         for &(doc, _) in matches {
             let Some(&ord) = ords.get(doc as usize).and_then(|o| o.first()) else { continue };
             let Some(c) = collected.get(&terms[ord as usize]) else { continue };
-            // GlobalOrdinalsWithScoreCollector.match
-            if do_min_max && (c.occurrences < min || c.occurrences > max) {
-                continue;
+            if let Some(score) = c.joined(score_mode, min, max) {
+                docs.push((doc, score));
             }
-            let score = match score_mode {
-                ScoreMode::None => 1.0,
-                ScoreMode::Avg => c.score / c.occurrences as f32,
-                _ => c.score,
-            };
-            docs.push((doc, score));
         }
         if !docs.is_empty() {
             by_segment.insert(leaf.seg.seg_name.clone(), docs);
         }
     }
     Ok(Query::DocScores(Arc::new(by_segment)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collect(mode: ScoreMode, scores: &[f32]) -> Collected {
+        let mut c = Collected::new(mode);
+        for &s in scores {
+            c.add(mode, s);
+        }
+        c
+    }
+
+    #[test]
+    fn scores_by_mode() {
+        let scores = [1.0, 3.0, 2.0];
+        assert_eq!(collect(ScoreMode::Min, &scores).joined(ScoreMode::Min, 1, i32::MAX), Some(1.0));
+        assert_eq!(collect(ScoreMode::Max, &scores).joined(ScoreMode::Max, 1, i32::MAX), Some(3.0));
+        assert_eq!(collect(ScoreMode::Total, &scores).joined(ScoreMode::Total, 1, i32::MAX), Some(6.0));
+        assert_eq!(collect(ScoreMode::Avg, &scores).joined(ScoreMode::Avg, 1, i32::MAX), Some(2.0));
+        assert_eq!(collect(ScoreMode::None, &scores).joined(ScoreMode::None, 1, i32::MAX), Some(1.0));
+    }
+
+    #[test]
+    fn occurrences_bound_the_join_only_when_given() {
+        let c = collect(ScoreMode::Total, &[1.0, 1.0]);
+        assert_eq!(c.joined(ScoreMode::Total, 3, i32::MAX), None);
+        assert_eq!(c.joined(ScoreMode::Total, 1, 1), None);
+        assert_eq!(c.joined(ScoreMode::Total, 2, 2), Some(2.0));
+        // no bound: a value collected once still joins
+        assert_eq!(collect(ScoreMode::Total, &[0.5]).joined(ScoreMode::Total, 1, i32::MAX), Some(0.5));
+    }
 }
