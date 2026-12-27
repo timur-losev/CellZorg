@@ -736,8 +736,16 @@ impl Target<'_> {
         // the runtime fields the fields option reads, their scripts
         // compiled for the shard
         let mut runtime = Vec::new();
+        // (AbstractScriptFieldType.valueFetcher reads the field data,
+        // whose lookup is forked for the field; GeoPointScriptFieldType's
+        // runs the script on the context's lookup)
         for name in fields.as_ref().map(FieldFetcher::runtime_fields).unwrap_or_default() {
-            let compiled = crate::runtime_fields::Compiled::new(kinds.runtime[name].clone(), kinds).map_err(dsl_exception)?;
+            let rt = kinds.runtime[name].clone();
+            let compiled = match rt.ty {
+                es_data::mapping::runtime::RuntimeType::GeoPoint => crate::runtime_fields::Compiled::new_in_chain(rt, kinds, Vec::new()),
+                _ => crate::runtime_fields::Compiled::new(rt, kinds),
+            }
+            .map_err(dsl_exception)?;
             runtime.push((name.to_string(), Arc::new(compiled)));
         }
         // a COLUMNAR_STORED source is read by the synthetic loader too
@@ -4397,13 +4405,6 @@ impl TopHitsShard<'_> {
                 EsException::not_supported(format!("{what} on runtime field [{field}] is not supported yet"))
             };
             let matching = |pattern: &str| kinds.runtime.keys().find(|n| es_data::glob::glob_match(pattern, n)).cloned();
-            for s in th.sort.iter().flatten() {
-                if let sort::SortSpec::GeoDistance(g) = s {
-                    if kinds.runtime.contains_key(&g.field) {
-                        return Err(refuse("a geo_distance sort", &g.field));
-                    }
-                }
-            }
             if let Some(field) = th.highlight.as_ref().and_then(|h| h.field_patterns().into_iter().find_map(matching)) {
                 return Err(refuse("highlighting", &field));
             }
@@ -5077,9 +5078,9 @@ fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> 
         kinds.runtime.keys().chain(kinds.lookup.keys()).find(|n| es_data::glob::glob_match(pattern, n)).cloned()
     };
     for s in &parsed.sort {
-        let (field, geo) = match s {
-            sort::SortSpec::Field(f) => (&f.field, false),
-            sort::SortSpec::GeoDistance(g) => (&g.field, true),
+        let field = match s {
+            sort::SortSpec::Field(f) => &f.field,
+            sort::SortSpec::GeoDistance(g) => &g.field,
             _ => continue,
         };
         // LookupRuntimeFieldType: MappedFieldType.fielddataBuilder (the
@@ -5087,10 +5088,8 @@ fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> 
         if kinds.lookup.contains_key(field) {
             return Err(EsException::illegal_argument(crate::lookup_fields::no_fielddata(field)));
         }
-        // (a field sort reads the runtime field's script values: sort.rs)
-        if geo && is_runtime(field) {
-            return Err(refuse("a geo_distance sort", field));
-        }
+        // (a field or geo_distance sort reads a runtime field's script
+        // values: sort.rs)
     }
     if let Some(field) = parsed.collapse.as_ref().and_then(|c| c.field.as_ref()) {
         if is_runtime(field) {

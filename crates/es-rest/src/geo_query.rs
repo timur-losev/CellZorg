@@ -21,6 +21,7 @@
 //   common/geo/GeometryNormalizer.java (needsNormalize, apply: a circle)
 //   index/mapper/GeoShapeQueryable.java (geoShapeQuery)
 //   index/mapper/GeoPointFieldMapper.java (GeoPointFieldType.geoShapeQuery)
+//   index/mapper/GeoPointScriptFieldType.java (geoShapeQuery of a runtime field)
 // and libs/geo/src/main/java/org/elasticsearch/geometry/Rectangle.java
 // (constructor check).
 //
@@ -31,6 +32,7 @@
 // the field has both.
 
 use core_codec_lucene::geo_encoding::{decode_latitude, decode_longitude, encode_latitude, encode_longitude};
+use core_codec_lucene::lat_lon_geometry::{LatLonGeometry, QueryRelation};
 use core_codec_lucene::search::Query;
 use es_data::geo::{EffectivePoint, GeoPoint};
 use es_data::java_fmt::java_double;
@@ -301,6 +303,11 @@ fn bbox_to_query(
     let max_lat = quantize_lat(tl.lat).map_err(creating)?;
     let min_lon = quantize_lon(tl.lon).map_err(creating)?;
     let max_lon = quantize_lon(br.lon).map_err(creating)?;
+    // GeoShapeQueryable.geoShapeQuery: a runtime field's rectangle
+    if field.runtime {
+        let rectangle = LatLonGeometry::rectangle(min_lat, max_lat, min_lon, max_lon).map_err(creating)?;
+        return crate::runtime_fields::geo_shape_query(&field.name, QueryRelation::Intersects, vec![rectangle], types);
+    }
     let index = || core_codec_lucene::lat_lon_query::new_box_query(&field.name, min_lat, max_lat, min_lon, max_lon);
     let dv = || core_codec_lucene::lat_lon_query::new_slow_box_query(&field.name, min_lat, max_lat, min_lon, max_lon);
     field.query(index, dv).map_err(creating)
@@ -480,6 +487,11 @@ fn distance_to_query(
     let creating = |m: String| creating_failure(&field.name, m);
     let lat = quantize_lat(center.lat).map_err(creating)?;
     let lon = quantize_lon(center.lon).map_err(creating)?;
+    // GeoShapeQueryable.geoShapeQuery: a runtime field's circle
+    if field.runtime {
+        let circle = LatLonGeometry::circle(lat, lon, meters).map_err(creating)?;
+        return crate::runtime_fields::geo_shape_query(&field.name, QueryRelation::Intersects, vec![circle], types);
+    }
     let index = || core_codec_lucene::lat_lon_query::new_distance_query(&field.name, lat, lon, meters);
     let dv = || core_codec_lucene::lat_lon_query::new_slow_distance_query(&field.name, lat, lon, meters);
     field.query(index, dv).map_err(creating)
@@ -493,6 +505,9 @@ pub(crate) struct GeoField {
     pub(crate) name: String,
     pub(crate) points: bool,
     pub(crate) doc_values: bool,
+    /// a geo_point runtime field (GeoPointScriptFieldType): its script's
+    /// points are tested
+    pub(crate) runtime: bool,
 }
 
 impl GeoField {
@@ -515,6 +530,10 @@ impl GeoField {
 impl GeoField {
     /// MappedFieldType.failIfNotIndexedNorDocValuesFallback
     pub(crate) fn check_searchable(&self, types: &FieldTypes) -> Result<(), DslError> {
+        // (a GeoPointFieldType check)
+        if self.runtime {
+            return Ok(());
+        }
         let field = &self.name;
         if !self.points && !self.doc_values {
             return Err(crate::multi_term::failed(format!("Cannot search on field [{field}] since it is not indexed nor has doc values."))
@@ -561,10 +580,10 @@ pub(crate) fn geo_field_type(
         }
         // GeoPointScriptFieldType.geoShapeQuery
         (FieldKind::Runtime(_), Some(f)) if f.type_name == "geo_point" => {
-            Err(crate::runtime_fields::query_not_supported(&format!("a [{query}] query"), field, types))
+            Ok(Some(GeoField { name: field.to_string(), points: false, doc_values: false, runtime: true }))
         }
         (_, Some(f)) if f.type_name == "geo_point" => {
-            Ok(Some(GeoField { name: field.to_string(), points: f.indexed, doc_values: f.doc_values }))
+            Ok(Some(GeoField { name: field.to_string(), points: f.indexed, doc_values: f.doc_values, runtime: false }))
         }
         (_, Some(f)) if !f.type_name.is_empty() => {
             Err(shard(format!("Field [{field_name}] is of unsupported type [{}] for [{query}] query", f.type_name)))

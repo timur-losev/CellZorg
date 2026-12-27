@@ -294,7 +294,7 @@ fn rectangle_component(min_lat: f64, max_lat: f64, min_lon: f64, max_lon: f64) -
 
 /// Component2D.WithinRelation
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WithinRelation {
+pub enum WithinRelation {
     Candidate,
     NotWithin,
     Disjoint,
@@ -786,6 +786,36 @@ impl ComponentPredicate {
 
     fn test(&self, lat: i32, lon: i32) -> bool {
         self.grid.test(lat, lon, || self.component.contains(decode_longitude(lon), decode_latitude(lat)))
+    }
+}
+
+/// GeoEncodingUtils.createComponentPredicate over LatLonGeometry.create
+/// of the geometries: whether an encoded point lies in any of them.
+pub struct EncodedPointPredicate(ComponentPredicate);
+
+impl EncodedPointPredicate {
+    pub fn new(geometries: &[LatLonGeometry]) -> Result<EncodedPointPredicate, String> {
+        Ok(EncodedPointPredicate(ComponentPredicate::new(create_component(geometries)?)))
+    }
+
+    /// Component2DPredicate.test of an encoded latitude and longitude
+    pub fn test(&self, lat: i32, lon: i32) -> bool {
+        self.0.test(lat, lon)
+    }
+}
+
+/// LatLonGeometry.create of one geometry: its Component2D, whose
+/// withinPoint a caller asks.
+pub struct GeometryComponent(Component);
+
+impl GeometryComponent {
+    pub fn new(geometry: &LatLonGeometry) -> GeometryComponent {
+        GeometryComponent(geometry.component())
+    }
+
+    /// Component2D.withinPoint(x, y), x the longitude and y the latitude
+    pub fn within_point(&self, x: f64, y: f64) -> Result<WithinRelation, String> {
+        self.0.within_point(x, y)
     }
 }
 

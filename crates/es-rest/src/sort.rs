@@ -1094,6 +1094,8 @@ enum Source {
         plane: bool,
         unit: f64,
         mode: Mode,
+        /// a geo_point runtime field's script (GeoPointScriptFieldData)
+        runtime: Option<std::sync::Arc<crate::runtime_fields::Compiled>>,
     },
 }
 
@@ -1318,7 +1320,7 @@ pub fn build(
                 build_field(f, mapping, runtime, types, index, uuid, types.limits.allow_unmapped_fields, nested_scope)?
             }
             SortSpec::GeoDistance(g) => {
-                build_geo_distance(g, mapping, index, uuid, types.limits.allow_unmapped_fields, nested_scope)?
+                build_geo_distance(g, mapping, types, index, uuid, types.limits.allow_unmapped_fields, nested_scope)?
             }
             SortSpec::Script(s) => build_script(s, types)?,
         });
@@ -1781,9 +1783,11 @@ fn build_script(s: &ScriptSort, types: &crate::dsl::FieldMap) -> Result<SortFiel
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_geo_distance(
     g: &GeoDistanceSort,
     mapping: Option<&Mapping>,
+    types: &crate::dsl::FieldMap,
     index: &str,
     uuid: &str,
     allow_unmapped: bool,
@@ -1819,7 +1823,34 @@ fn build_geo_distance(
     }
     // localSortMode
     let mode = g.mode.unwrap_or(if reverse { Mode::Max } else { Mode::Min });
-    // fieldData
+    // fieldData: a runtime field's ScriptFieldData (a geo_point's is an
+    // IndexGeoPointFieldData, never LatLonPointIndexFieldData: the
+    // distances as doubles)
+    if let Some(rt) = types.runtime.get(&g.field) {
+        if rt.ty != es_data::mapping::runtime::RuntimeType::GeoPoint {
+            return Err(EsException::illegal_argument(format!(
+                "unable to apply geo distance sort to field [{}] of type [{}]",
+                g.field,
+                rt.ty.name()
+            )));
+        }
+        let compiled = crate::runtime_fields::Compiled::new(rt.clone(), types).map_err(crate::action::dsl_exception)?;
+        return Ok(SortField {
+            name: Some(g.field.clone()),
+            ty: SortType::Double,
+            reverse,
+            missing_last: false,
+            source: Source::GeoDistance {
+                field: Some(g.field.clone()),
+                points,
+                plane: g.plane,
+                unit: g.unit,
+                mode,
+                runtime: Some(std::sync::Arc::new(compiled)),
+            },
+            format: ValueFormat::Raw,
+        });
+    }
     let Some(mapping) = mapping else {
         return Err(EsException::not_supported(format!(
             "sorting read-only index [{index}] by the distance to field [{}] is not supported yet",
@@ -1917,6 +1948,7 @@ fn build_geo_distance(
             plane: g.plane && !single,
             unit: g.unit,
             mode,
+            runtime: None,
         },
         format: ValueFormat::Raw,
     })
@@ -2157,7 +2189,7 @@ impl SortField {
     /// alone (`docs`, in doc order).
     fn load(&self, seg: &mut SegmentHandle, cache: Option<&FieldDataCache>, docs: &[i32]) -> Result<LeafData, EsException> {
         Ok(match &self.source {
-            Source::Numeric { runtime: Some(c), .. } => LeafData::Numeric(
+            Source::Numeric { runtime: Some(c), .. } | Source::GeoDistance { runtime: Some(c), .. } => LeafData::Numeric(
                 crate::runtime_fields::leaf_numerics(c, seg, docs).map_err(crate::runtime_fields::read_failure)?,
             ),
             Source::Terms { runtime: Some(c), .. } => {

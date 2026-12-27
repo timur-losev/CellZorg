@@ -382,6 +382,11 @@ fn to_query(field_name: &str, relation: ShapeRelation, shape: &Geometry, ignore_
         return Ok(Query::ConstantScore(Box::new(Query::MatchNone)));
     }
     field.check_searchable(types)?;
+    // GeoPointScriptFieldType.geoShapeQuery
+    if field.runtime {
+        let q = crate::runtime_fields::geo_shape_query(&field.name, relation.lucene(), geometries, types)?;
+        return Ok(Query::ConstantScore(Box::new(q)));
+    }
     // GeoPointFieldType.geoShapeQuery: a point that intersects is a point
     // contained, as Lucene's predicate for INTERSECTS misses points at the
     // largest encoded values

@@ -20,7 +20,9 @@
 //   server/src/main/java/org/elasticsearch/script/GeoPointFieldScript.java (emit,
 //     extractFromSource, emitFromObject: a point it cannot parse is 0, 0)
 //   server/src/main/java/org/elasticsearch/index/mapper/GeoPointScriptFieldType.java
-//     (termQuery and rangeQuery refused, existsQuery)
+//     (termQuery and rangeQuery refused, existsQuery, geoShapeQuery)
+//   server/src/main/java/org/elasticsearch/search/runtime/GeoPointScriptFieldGeoShapeQuery.java
+//     (matches per relation)
 //   server/src/main/java/org/elasticsearch/index/mapper/CompositeRuntimeField.java
 //     (asMappedFieldTypes: the sub-fields, each run by the parent's script)
 //   server/src/main/java/org/elasticsearch/script/CompositeFieldScript.java
@@ -297,6 +299,25 @@ pub(crate) fn read_failure(e: BoxErr) -> EsException {
             Err(e) => EsException::internal(e.to_string()),
         },
     }
+}
+
+/// A date or long runtime field's values, or a geo_point's encoded, in
+/// the order the script emitted them (AbstractLongFieldScript.values(),
+/// GeoPointScriptFieldType.valuesEncodedAsLong).
+pub(crate) fn emitted_longs(values: Emitted) -> Result<Vec<i64>, BoxErr> {
+    Ok(match values {
+        Emitted::Longs(v) => v,
+        Emitted::GeoPoints(v) => {
+            let mut encoded = Vec::with_capacity(v.len());
+            for (lat, lon) in v {
+                let lat = core_codec_lucene::geo_encoding::encode_latitude(lat).map_err(EsException::illegal_argument)?;
+                let lon = core_codec_lucene::geo_encoding::encode_longitude(lon).map_err(EsException::illegal_argument)?;
+                encoded.push(core_codec_lucene::geo_encoding::lat_lon_doc_value(lat, lon));
+            }
+            encoded
+        }
+        _ => return Err("a runtime field read as longs".into()),
+    })
 }
 
 /// One document's values as leaf_bytes reads them: sorted by their bytes.
@@ -841,9 +862,84 @@ enum Test {
     IpTerms(Vec<[u8; 16]>),
     IpRange([u8; 16], [u8; 16]),
     Exists,
+    /// GeoPointScriptFieldGeoShapeQuery
+    GeoShape(Arc<GeoShapeTest>),
+}
+
+/// GeoPointScriptFieldGeoShapeQuery's predicate of a relation over its
+/// geometries: INTERSECTS, a point inside; DISJOINT, points and none
+/// inside; WITHIN, points and all inside (each point encoded, through
+/// the geometries' component predicate); CONTAINS, every geometry's
+/// withinPoint of each point's encoded longitude and latitude, as the
+/// numbers they are (Component2D.withinPoint takes doubles), none
+/// NOTWITHIN and one a CANDIDATE.
+pub(crate) struct GeoShapeTest {
+    relation: core_codec_lucene::lat_lon_geometry::QueryRelation,
+    geometries: Vec<core_codec_lucene::lat_lon_geometry::LatLonGeometry>,
+    predicate: Option<core_codec_lucene::lat_lon_geometry::EncodedPointPredicate>,
+    components: Vec<core_codec_lucene::lat_lon_geometry::GeometryComponent>,
+}
+
+impl std::fmt::Debug for GeoShapeTest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GeoShapeTest").field("relation", &self.relation).field("geometries", &self.geometries).finish()
+    }
+}
+
+impl PartialEq for GeoShapeTest {
+    fn eq(&self, o: &Self) -> bool {
+        self.relation == o.relation && self.geometries == o.geometries
+    }
+}
+
+impl GeoShapeTest {
+    fn matches(&self, points: &[(f64, f64)]) -> Result<bool, BoxErr> {
+        use core_codec_lucene::geo_encoding::{encode_latitude, encode_longitude};
+        use core_codec_lucene::lat_lon_geometry::{QueryRelation, WithinRelation};
+        let encode = |&(lat, lon): &(f64, f64)| -> Result<(i32, i32), BoxErr> {
+            Ok((
+                encode_latitude(lat).map_err(|m| -> BoxErr { Box::new(EsException::illegal_argument(m)) })?,
+                encode_longitude(lon).map_err(|m| -> BoxErr { Box::new(EsException::illegal_argument(m)) })?,
+            ))
+        };
+        if let Some(p) = &self.predicate {
+            for point in points {
+                let (lat, lon) = encode(point)?;
+                let inside = p.test(lat, lon);
+                match self.relation {
+                    QueryRelation::Intersects if inside => return Ok(true),
+                    QueryRelation::Disjoint if inside => return Ok(false),
+                    QueryRelation::Within if !inside => return Ok(false),
+                    _ => {}
+                }
+            }
+            return Ok(self.relation != QueryRelation::Intersects && !points.is_empty());
+        }
+        let mut answer = WithinRelation::Disjoint;
+        for point in points {
+            let (lat, lon) = encode(point)?;
+            for c in &self.components {
+                match c.within_point(lon as f64, lat as f64).map_err(|m| -> BoxErr { Box::new(EsException::illegal_argument(m)) })? {
+                    WithinRelation::NotWithin => return Ok(false),
+                    WithinRelation::Disjoint => {}
+                    relation => answer = relation,
+                }
+            }
+        }
+        Ok(answer == WithinRelation::Candidate)
+    }
 }
 
 impl Test {
+    /// matches, and the geo shape test, which fails on a point it cannot
+    /// encode
+    fn try_matches(&self, values: &Emitted) -> Result<bool, BoxErr> {
+        match (self, values) {
+            (Test::GeoShape(t), Emitted::GeoPoints(points)) => t.matches(points),
+            _ => Ok(self.matches(values)),
+        }
+    }
+
     fn matches(&self, values: &Emitted) -> bool {
         match (self, values) {
             (Test::Exists, v) => !v.is_empty(),
@@ -913,6 +1009,7 @@ impl Test {
             (Test::Exists, RuntimeType::Ip) => "IpScriptFieldExistsQuery",
             (Test::Exists, RuntimeType::GeoPoint) => "GeoPointScriptFieldExistsQuery",
             (Test::Exists, _) => "StringScriptFieldExistsQuery",
+            (Test::GeoShape(_), _) => "GeoPointScriptFieldGeoShapeQuery",
         }
     }
 
@@ -976,7 +1073,9 @@ impl Test {
                 return b;
             }
             Test::IpRange(lo, hi) => format!("[{} TO {}]", ip(lo), ip(hi)),
-            Test::Exists => self.class_name(ty).to_string(),
+            // toString: the class alone, after the field's name and a
+            // colon unless it is the default field
+            Test::Exists | Test::GeoShape(_) => self.class_name(ty).to_string(),
         };
         format!("{prefix}{body}")
     }
@@ -1054,7 +1153,7 @@ struct LeafTest<'a> {
 
 impl LeafPredicate for LeafTest<'_> {
     fn matches(&mut self, doc: i32) -> Result<bool, BoxErr> {
-        Ok(self.test.matches(&self.values.values(doc)?))
+        self.test.try_matches(&self.values.values(doc)?)
     }
 }
 
@@ -1325,6 +1424,30 @@ pub(crate) fn automaton_query(
     query(field, types, Test::StringAutomaton { automaton: Arc::new(automaton), class, display })
 }
 
+/// GeoPointScriptFieldType.geoShapeQuery over the quantized geometries:
+/// no document for CONTAINS with a geometry other than a point, else the
+/// script's points tested (no applyScriptContext: the query is served
+/// when expensive queries are not allowed).
+pub(crate) fn geo_shape_query(
+    field: &str,
+    relation: core_codec_lucene::lat_lon_geometry::QueryRelation,
+    geometries: Vec<core_codec_lucene::lat_lon_geometry::LatLonGeometry>,
+    types: &FieldTypes,
+) -> Result<Query, DslError> {
+    use core_codec_lucene::lat_lon_geometry::{EncodedPointPredicate, GeometryComponent, LatLonGeometry, QueryRelation};
+    if relation == QueryRelation::Contains && geometries.iter().any(|g| !matches!(g, LatLonGeometry::Point { .. })) {
+        return Ok(Query::MatchNone);
+    }
+    let (predicate, components) = match relation {
+        QueryRelation::Contains => (None, geometries.iter().map(GeometryComponent::new).collect()),
+        _ => (Some(EncodedPointPredicate::new(&geometries).map_err(illegal)?), Vec::new()),
+    };
+    let test = Test::GeoShape(Arc::new(GeoShapeTest { relation, geometries, predicate, components }));
+    let FieldTypes::Mapping(map) = types;
+    let compiled = Compiled::new(field_type(field, types), map)?;
+    Ok(Query::Custom(CustomQuery(Arc::new(RuntimeQuery { compiled: Arc::new(compiled), test }))))
+}
+
 /// existsQuery
 pub(crate) fn exists_query(field: &str, types: &FieldTypes) -> Result<Query, DslError> {
     query(field, types, Test::Exists)
@@ -1490,6 +1613,43 @@ mod tests {
         assert!(Test::Exists.matches(&strings(&["x"])));
         assert!(!Test::Exists.matches(&strings(&[])));
         assert!(!Test::Exists.matches(&Emitted::Booleans { falses: 0, trues: 0 }));
+    }
+
+    #[test]
+    fn geo_shape_relations_test_the_scripts_points() {
+        use core_codec_lucene::lat_lon_geometry::{EncodedPointPredicate, GeometryComponent, LatLonGeometry, QueryRelation};
+        let rect = LatLonGeometry::rectangle(0.0, 10.0, 0.0, 10.0).unwrap();
+        let test = |relation| GeoShapeTest {
+            relation,
+            geometries: vec![rect.clone()],
+            predicate: Some(EncodedPointPredicate::new(&[rect.clone()]).unwrap()),
+            components: Vec::new(),
+        };
+        let (inside, outside) = ((5.0, 5.0), (20.0, 20.0));
+        assert!(test(QueryRelation::Intersects).matches(&[outside, inside]).unwrap());
+        assert!(!test(QueryRelation::Intersects).matches(&[outside]).unwrap());
+        assert!(test(QueryRelation::Disjoint).matches(&[outside]).unwrap());
+        assert!(!test(QueryRelation::Disjoint).matches(&[outside, inside]).unwrap());
+        // DISJOINT and WITHIN need a point
+        assert!(!test(QueryRelation::Disjoint).matches(&[]).unwrap());
+        assert!(!test(QueryRelation::Within).matches(&[]).unwrap());
+        assert!(test(QueryRelation::Within).matches(&[inside]).unwrap());
+        assert!(!test(QueryRelation::Within).matches(&[inside, outside]).unwrap());
+        // CONTAINS hands withinPoint the encoded integers as numbers: only
+        // the origin's encoding (0, 0) equals its own coordinates
+        let contains = |lat, lon| {
+            let point = LatLonGeometry::point(lat, lon).unwrap();
+            GeoShapeTest {
+                relation: QueryRelation::Contains,
+                geometries: vec![point.clone()],
+                predicate: None,
+                components: vec![GeometryComponent::new(&point)],
+            }
+        };
+        assert!(contains(0.0, 0.0).matches(&[(0.0, 0.0)]).unwrap());
+        assert!(!contains(5.0, 5.0).matches(&[(5.0, 5.0)]).unwrap());
+        // a point the script emits out of range fails the query
+        assert!(test(QueryRelation::Intersects).matches(&[(95.0, 0.0)]).is_err());
     }
 
     #[test]

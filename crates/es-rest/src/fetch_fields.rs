@@ -268,8 +268,10 @@ enum ValueFetcher {
     /// ValueFetcher.EMPTY
     Empty,
     /// AbstractScriptFieldType.valueFetcher: a DocValueFetcher over the
-    /// script's values (sorted as doc values), a date's in its format
-    Runtime { name: String, date: Option<DateFormatter> },
+    /// script's values (sorted as doc values), a date's in its format;
+    /// GeoPointScriptFieldType.valueFetcher: the script's points in the
+    /// order emitted, in the geometry format
+    Runtime { name: String, date: Option<DateFormatter>, geo: Option<GeoFormat> },
     /// StoredValueFetcher(_id)
     Id,
     /// IndexFieldType: the index name
@@ -989,21 +991,7 @@ fn value_fetcher(
         LeafKind::GeoPoint { ignore_malformed, ignore_z_value, null_value } => {
             // GeoFormatterFactory.getFormatter: a format with parameters
             // is an extension's (SimpleVectorTileFormatter's mvt)
-            let format = format.unwrap_or("geojson");
-            let format = match format {
-                "geojson" => GeoFormat::GeoJson,
-                "wkt" => GeoFormat::Wkt,
-                "wkb" => GeoFormat::Wkb,
-                f if f.starts_with("mvt(") => {
-                    return Err(BuildError::NotSupported(format!(
-                        "the [{f}] format of the geo_point field [{name}] (vector tiles) is not supported yet"
-                    )))
-                }
-                f => match f.find('(') {
-                    Some(start) => return Err(BuildError::Invalid(format!("Invalid format: {}", &f[..start]))),
-                    None => return Err(BuildError::Invalid(format!("Unrecognized geometry format [{f}]."))),
-                },
-            };
+            let format = geo_format(format, name)?;
             let parser = GeoPointParser {
                 leaf: name.rsplit('.').next().unwrap_or_default().to_string(),
                 null_value: *null_value,
@@ -1034,6 +1022,26 @@ fn value_fetcher(
     })
 }
 
+/// GeoFormatterFactory.getFormatter of a geo_point's format (GeoJSON by
+/// default); a format with parameters is an extension's
+/// (SimpleVectorTileFormatter's mvt).
+fn geo_format(format: Option<&str>, name: &str) -> Result<GeoFormat, BuildError> {
+    Ok(match format.unwrap_or("geojson") {
+        "geojson" => GeoFormat::GeoJson,
+        "wkt" => GeoFormat::Wkt,
+        "wkb" => GeoFormat::Wkb,
+        f if f.starts_with("mvt(") => {
+            return Err(BuildError::NotSupported(format!(
+                "the [{f}] format of the geo_point field [{name}] (vector tiles) is not supported yet"
+            )))
+        }
+        f => match f.find('(') {
+            Some(start) => return Err(BuildError::Invalid(format!("Invalid format: {}", &f[..start]))),
+            None => return Err(BuildError::Invalid(format!("Unrecognized geometry format [{f}]."))),
+        },
+    })
+}
+
 /// DateFormatter.forPattern(format).withLocale(the field's locale): a
 /// requested format, the formatter that prints the values.
 /// AbstractScriptFieldType.valueFetcher: the docValueFormat of the
@@ -1053,7 +1061,11 @@ fn runtime_fetcher(
             BuildError::NotSupported(m) => EsException::not_supported(m),
         })?),
         (RuntimeType::GeoPoint, _) => {
-            return Err(EsException::not_supported(format!("fetching runtime field [{name}] of type [geo_point] is not supported yet")))
+            let geo = geo_format(format, &name).map_err(|e| match e {
+                BuildError::Invalid(m) => fetch_error(&name, pattern, m),
+                BuildError::NotSupported(m) => EsException::not_supported(m),
+            })?;
+            return Ok(ValueFetcher::Runtime { name, date: None, geo: Some(geo) });
         }
         (RuntimeType::Long | RuntimeType::Double, Some(_)) => {
             return Err(EsException::not_supported(format!(
@@ -1066,7 +1078,7 @@ fn runtime_fetcher(
         }
         (_, None) => None,
     };
-    Ok(ValueFetcher::Runtime { name, date })
+    Ok(ValueFetcher::Runtime { name, date, geo: None })
 }
 
 pub(crate) fn custom_date_formatter(format: &str, locale: Locale) -> Result<DateFormatter, BuildError> {
@@ -1137,7 +1149,7 @@ impl ValueFetcher {
                     None => values,
                 })
             }
-            ValueFetcher::Runtime { name, date } => {
+            ValueFetcher::Runtime { name, date, geo } => {
                 use crate::runtime_fields::Emitted;
                 let Some((_, values)) = hit.runtime.iter().find(|(n, _)| n == name) else { return Ok(Vec::new()) };
                 Ok(match values.clone() {
@@ -1166,9 +1178,10 @@ impl ValueFetcher {
                         v.sort();
                         v.iter().map(|b| Fetched::Str(es_data::inet::to_addr_string(es_data::inet::Addr::decode(b)))).collect()
                     }
-                    // refused when the fetcher is built
-                    Emitted::GeoPoints(_) => {
-                        return Err(EsException::not_supported(format!("fetching runtime field [{name}] of type [geo_point] is not supported yet")))
+                    // the points as emitted, each formatted
+                    Emitted::GeoPoints(v) => {
+                        let format = geo.unwrap_or(GeoFormat::GeoJson);
+                        v.into_iter().map(|(lat, lon)| format_geo_point(es_data::geo::GeoPoint { lat, lon }, format)).collect()
                     }
                 })
             }

@@ -24,6 +24,9 @@
 //   index/fielddata/plain/BinaryIndexFieldData.java (a ColumNAR keyword's
 //     values as its blob reads them)
 //   search/lookup/LeafDocLookup.java (doc[field], getScriptField)
+//   search/lookup/{LeafStoredFieldsLookup,FieldLookup}.java (params._fields)
+//   index/mapper/{Number,Keyword,Boolean,Ip,Date}FieldMapper.java (valueForDisplay)
+//   script/DateFieldScript.java (Parse)
 //   script/DocValuesDocReader.java (field: EmptyField for a field not
 //     mapped)
 //   script/field/{EmptyField,AbstractLongDocValuesField}.java (get with a
@@ -685,6 +688,8 @@ impl ScoreScript {
             vectors: RefCell::new(Vec::new()),
             script_vectors: RefCell::new(Vec::new()),
             empties: RefCell::new(Vec::new()),
+            stored: RefCell::new(None),
+            lookups: RefCell::new(Vec::new()),
             failures: RefCell::new(Vec::new()),
             emitted: RefCell::new(Vec::new()),
             emitted_chars: std::cell::Cell::new(0),
@@ -1241,6 +1246,14 @@ const SOURCE_CLASS: &str = "java.util.LinkedHashMap";
 const FIELDS_HANDLE: u64 = u64::MAX - 1;
 const FIELDS_CLASS: &str = "org.elasticsearch.search.lookup.LeafStoredFieldsLookup";
 
+/// a FieldLookup of params._fields: the flag over the index of its name
+const LOOKUP_FLAG: u64 = 1 << 45;
+const LOOKUP_CLASS: &str = "org.elasticsearch.search.lookup.FieldLookup";
+
+fn is_lookup_handle(handle: u64) -> bool {
+    !is_map_handle(handle) && !is_term_stats_handle(handle) && handle & LOOKUP_FLAG != 0
+}
+
 fn is_map_handle(handle: u64) -> bool {
     matches!(handle, DOC_HANDLE | SOURCE_HANDLE | FIELDS_HANDLE)
 }
@@ -1326,7 +1339,7 @@ impl HostObject for Handle {
         if is_vector_handle(self.handle) {
             return self.handle & VECTOR_DOC_FLAG != 0;
         }
-        !is_map_handle(self.handle) && !is_field_handle(self.handle)
+        !is_map_handle(self.handle) && !is_field_handle(self.handle) && !is_lookup_handle(self.handle)
     }
 
     fn is_map(&self) -> bool {
@@ -1339,6 +1352,8 @@ impl HostObject for Handle {
         let vector_field = [crate::script_vectors::FIELD_CLASS, "org.elasticsearch.script.field.Field", "java.lang.Iterable"];
         let names: &[&str] = if is_map_handle(self.handle) {
             &["java.util.Map"]
+        } else if is_lookup_handle(self.handle) {
+            &[]
         } else if is_vector_handle(self.handle) && self.handle & VECTOR_FIELD_FLAG != 0 {
             &vector_field
         } else if is_vector_handle(self.handle) && self.handle & VECTOR_DOC_FLAG == 0 {
@@ -1500,6 +1515,11 @@ struct Leaf<'a> {
     script_vectors: RefCell<Vec<Rc<VectorColumn>>>,
     /// the names field(name) asked for that the mapping lacks
     empties: RefCell<Vec<String>>,
+    /// params._fields: the segment's stored fields by document, read on
+    /// the first lookup, and the fields looked up (each a FieldLookup),
+    /// in the order asked
+    stored: RefCell<Option<Rc<Vec<Vec<core_codec_lucene::stored_fields::StoredField>>>>>,
+    lookups: RefCell<Vec<String>>,
     /// a runtime field column's failures by document (its script's, or
     /// its values' encoding), raised as a script advances to the
     /// document: (column, failures)
@@ -2571,6 +2591,116 @@ impl Leaf<'_> {
     }
 
     /// The doc lookup's Map methods
+    /// LeafStoredFieldsLookup: get (and a map's shortcut) is a field's
+    /// FieldLookup, an IllegalArgumentException for a name the mapping
+    /// lacks; containsKey whether the mapping has it; every other Map
+    /// method an UnsupportedOperationException
+    fn stored_fields_call(&self, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        let key = |v: &PValue| v.to_java_string();
+        Some(match (name, args.len()) {
+            ("get", 1) => {
+                if matches!(args[0], PValue::Null) {
+                    return Some(Err(Cause::new("null_pointer_exception", "Cannot invoke \"Object.toString()\" because \"key\" is null")));
+                }
+                let field = key(&args[0]);
+                if !self.stored_field_mapped(&field) {
+                    return Some(Err(illegal(format!("No field found for [{field}] in mapping"))));
+                }
+                let mut lookups = self.lookups.borrow_mut();
+                let index = match lookups.iter().position(|f| *f == field) {
+                    Some(i) => i,
+                    None => {
+                        lookups.push(field);
+                        lookups.len() - 1
+                    }
+                };
+                Ok(PValue::Host(Rc::new(Handle { handle: LOOKUP_FLAG | index as u64, class: LOOKUP_CLASS })))
+            }
+            ("containsKey", 1) => Ok(PValue::Bool(!matches!(args[0], PValue::Null) && self.stored_field_mapped(&key(&args[0])))),
+            // a getter shortcut (params._fields.name) reads the map
+            (n, 0) if n.starts_with("get") || n.starts_with("is") && n != "isEmpty" => return None,
+            _ => Err(Cause::null_reason("unsupported_operation_exception")),
+        })
+    }
+
+    /// whether the field type lookup knows the name (a mapped field, a
+    /// metadata field, a runtime field)
+    fn stored_field_mapped(&self, field: &str) -> bool {
+        self.fields.contains_key(field)
+            || crate::get_field_mapping::METADATA_FIELDS.contains(&field)
+            || self.map.is_some_and(|m| m.runtime.contains_key(field) || m.lookup.contains_key(field))
+    }
+
+    /// FieldLookup: getValues, getValue and isEmpty over the document's
+    /// stored values of the field, each as its field type's
+    /// valueForDisplay shows it
+    fn lookup_call(&self, handle: u64, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
+        let field = self.lookups.borrow()[(handle & !LOOKUP_FLAG) as usize].clone();
+        let values = match (name, args.len()) {
+            ("getValues" | "getValue" | "isEmpty", 0) => match self.stored_values(&field) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            },
+            // another getter shortcut: not a property of FieldLookup
+            (n, 0) if n.starts_with("get") || n.starts_with("is") => return None,
+            (n, arity) => return Some(Err(not_supported(format!("the method [{LOOKUP_CLASS}, {n}/{arity}] in scripts")))),
+        };
+        Some(Ok(match name {
+            "getValues" => PValue::List(Rc::new(RefCell::new(values))),
+            "getValue" => values.into_iter().next().unwrap_or(PValue::Null),
+            _ => PValue::Bool(values.is_empty()),
+        }))
+    }
+
+    /// The document's stored values of a field (LeafFieldLookupProvider
+    /// fromStoredFields), shown by its type's valueForDisplay: a keyword's
+    /// bytes as a string, a byte's and a short's number narrowed, a date
+    /// in its formatter at UTC, a boolean's T and F, an ip's address
+    fn stored_values(&self, field: &str) -> Result<Vec<PValue>, Cause> {
+        let Some(number) = self.seg.fields.iter().find(|x| x.name == field).map(|x| x.number) else {
+            return Ok(Vec::new());
+        };
+        if self.stored.borrow().is_none() {
+            let docs = self.seg.stored_documents().map_err(read_failure)?;
+            *self.stored.borrow_mut() = Some(Rc::new(docs));
+        }
+        let stored = self.stored.borrow().clone().expect("read above");
+        let Some(doc) = stored.get(self.doc.get() as usize) else { return Ok(Vec::new()) };
+        use core_codec_lucene::stored_fields::StoredValue as SV;
+        let kind = self.fields.get(field).map(|f| &f.kind);
+        let unsupported = |v: &SV| not_supported(format!("the stored value {v:?} of field [{field}] in params._fields"));
+        let mut out = Vec::new();
+        for sf in doc.iter().filter(|sf| sf.field_number == number) {
+            let v = &sf.value;
+            out.push(match (kind, v) {
+                (Some(FieldKind::Text | FieldKind::Keyword) | None, SV::Str(s)) => PValue::str(s),
+                (Some(FieldKind::Text | FieldKind::Keyword), SV::Binary(b)) => PValue::str(&String::from_utf8_lossy(b)),
+                (Some(FieldKind::Number(NumberType::Byte)), SV::Int(n)) => PValue::Byte(*n as i8),
+                (Some(FieldKind::Number(NumberType::Short)), SV::Int(n)) => PValue::Short(*n as i16),
+                (Some(FieldKind::Number(NumberType::ScaledFloat(bits))), SV::Long(n)) => PValue::Double(*n as f64 / f64::from_bits(*bits)),
+                (Some(FieldKind::Number(_)), SV::Int(n)) => PValue::Int(*n),
+                (Some(FieldKind::Number(_)), SV::Long(n)) => PValue::Long(*n),
+                (Some(FieldKind::Number(_)), SV::Float(n)) => PValue::Float(*n),
+                (Some(FieldKind::Number(_)), SV::Double(n)) => PValue::Double(*n),
+                (Some(FieldKind::Date(f, resolution)), SV::Long(n)) => {
+                    PValue::str(&crate::aggs::date_value_string_in(f, *n, *resolution).map_err(|e| illegal(e.reason))?)
+                }
+                (Some(FieldKind::Boolean), v) => match v {
+                    SV::Str(s) if s == "T" => PValue::Bool(true),
+                    SV::Str(s) if s == "F" => PValue::Bool(false),
+                    SV::Str(s) => return Err(illegal(format!("Expected [T] or [F] but got [{s}]"))),
+                    other => return Err(unsupported(other)),
+                },
+                (Some(FieldKind::Ip), SV::Binary(b)) => match <&[u8; 16]>::try_from(b.as_slice()) {
+                    Ok(bytes) => PValue::str(&es_data::inet::to_addr_string(es_data::inet::Addr::decode(bytes))),
+                    Err(_) => return Err(unsupported(v)),
+                },
+                (_, other) => return Err(unsupported(other)),
+            });
+        }
+        Ok(out)
+    }
+
     fn doc_call(&self, name: &str, args: &[PValue]) -> Option<Result<PValue, Cause>> {
         Some(match (name, args.len()) {
             ("get", 1) => match &args[0] {
@@ -3025,8 +3155,36 @@ impl painless::Bindings for Leaf<'_> {
                 Ok(PValue::Double(java_pow(value, a) / (java_pow(k, a) + java_pow(value, a))))
             }
             "emit" => self.emit(args),
-            // DateFieldScript.Parse
-            "parse" => Err(not_supported("parse in date runtime field scripts")),
+            // DateFieldScript.Parse: the field's formatter's parseMillis of
+            // the argument's toString
+            "parse" => {
+                let text = match &args[0] {
+                    PValue::Null => {
+                        return Err(Cause::new("null_pointer_exception", "Cannot invoke \"Object.toString()\" because \"str\" is null"))
+                    }
+                    v => v.to_java_string(),
+                };
+                let formatter = self
+                    .map
+                    .and_then(|m| m.runtime.get(&self.runtime_field))
+                    .map_or_else(es_data::date::default_formatter, |rt| rt.formatter);
+                match formatter.parse_millis(&text) {
+                    Ok(millis) => Ok(PValue::Long(millis)),
+                    Err(es_data::date::DateParseError::Unsupported(m)) => Err(not_supported(m)),
+                    Err(e) => {
+                        // the exception and its causes, outermost first
+                        let mut chain = e.chain().into_iter().rev();
+                        let (kind, reason) = chain.next().expect("an exception");
+                        let mut cause = Cause::new(kind, reason);
+                        for (kind, reason) in chain {
+                            let mut outer = Cause::new(kind, reason);
+                            outer.caused_by = Some(Box::new(cause));
+                            cause = outer;
+                        }
+                        Err(cause)
+                    }
+                }
+            }
             "field" => match &args[0] {
                 PValue::Str(s) => self.script_field(s),
                 // LeafDocLookup.containsKey(null)
@@ -3083,9 +3241,14 @@ impl painless::Bindings for Leaf<'_> {
         if is_field_handle(handle) {
             return self.field_call(handle, name, args);
         }
-        if handle == SOURCE_HANDLE || handle == FIELDS_HANDLE {
-            let what = if handle == SOURCE_HANDLE { "params._source" } else { "params._fields" };
-            return Some(Err(not_supported(format!("{what} in score scripts"))));
+        if handle == FIELDS_HANDLE {
+            return self.stored_fields_call(name, args);
+        }
+        if is_lookup_handle(handle) {
+            return self.lookup_call(handle, name, args);
+        }
+        if handle == SOURCE_HANDLE {
+            return Some(Err(not_supported("params._source in score scripts")));
         }
         self.values_call(handle as usize - 1, name, args)
     }

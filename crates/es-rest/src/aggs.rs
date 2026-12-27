@@ -1141,6 +1141,33 @@ fn resolve_format(spec: &AggSpec, types: &FieldTypes) -> Result<Option<Format>, 
             Format::Raw
         }
         FieldKind::Unmapped | FieldKind::Number(_) => decimal_format(pattern)?,
+        // a runtime field's docValueFormat: a long's and a double's
+        // DecimalFormat, a date's pattern in its formatter's locale, the
+        // others none
+        FieldKind::Runtime(rt) => {
+            use es_data::mapping::runtime::RuntimeType;
+            match rt {
+                RuntimeType::Long | RuntimeType::Double => decimal_format(pattern)?,
+                RuntimeType::Date => {
+                    let locale = crate::runtime_fields::formatter(&spec.field, types).locale();
+                    Format::Date(es_data::date::mapped_formatter(pattern, locale).map_err(|e| match e {
+                        es_data::date::FormatError::Invalid(reason, _) => {
+                            DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new(), exception: None }
+                        }
+                        es_data::date::FormatError::Unsupported(m) => unsupported(m),
+                    })?)
+                }
+                other => {
+                    return Err(DslError {
+                        kind: "illegal_argument_exception",
+                        reason: format!("Field [{}] of type [{}] does not support custom formats", spec.field, other.name()),
+                        to_query_cause: None,
+                        caused_by: Vec::new(),
+                        exception: None,
+                    })
+                }
+            }
+        }
         FieldKind::Date(f, _) => Format::Date(es_data::date::mapped_formatter(pattern, f.locale()).map_err(|e| match e {
             es_data::date::FormatError::Invalid(reason, _) => {
                 DslError { kind: "illegal_argument_exception", reason, to_query_cause: None, caused_by: Vec::new(), exception: None }
