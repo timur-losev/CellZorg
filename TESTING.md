@@ -484,6 +484,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | e6856d8, whose commit left out the changed files of grok and dissect in runtime field scripts (added in 44bc0b9): the run measured the code before them | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 114/248 (+26 from 88, first measured) was measured on the uncommitted working tree that 44bc0b9 commits |
 | 2026-12-27 | c55c6fe: grok and dissect in runtime field scripts (44bc0b9), runtime fields in aggregations, sorts and docvalue_fields | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 172/248 (+58 from 114) |
 | 2026-12-27 | db38de6: geo_point runtime fields in geo queries, the geo_distance sort and fetch, distance_feature on runtime fields, params._fields in scripts | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 201/248 (+29 from 172) |
+| 2026-12-27 | c4ba8df: index-time field scripts (the script mapping parameter) | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 243/248 (+42 from 201) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
