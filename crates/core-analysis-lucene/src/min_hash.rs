@@ -321,6 +321,7 @@ pub fn min_hash_filter(
             position_length: 1,
             token_type: TokenType::MinHash,
             keyword: false,
+            payload: None,
         })
         .collect();
     // end() restores the state captured after input.end()
@@ -465,6 +466,7 @@ mod tests {
                 position_length: 1,
                 token_type: TokenType::Word,
                 keyword: false,
+                payload: None,
             });
         }
         Analyzed { tokens, final_offset: units.len(), final_position_increment: 0 }

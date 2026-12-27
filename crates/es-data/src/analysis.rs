@@ -37,7 +37,7 @@
 //     MinHashTokenFilterFactory,AbstractCompoundWordTokenFilterFactory,
 //     DictionaryCompoundWordTokenFilterFactory,MultiplexerTokenFilterFactory,
 //     ReferringFilterResolver,ScriptedConditionTokenFilterFactory,
-//     PredicateTokenFilterScriptFactory}.java
+//     PredicateTokenFilterScriptFactory,DelimitedPayloadTokenFilterFactory}.java
 //   server/src/main/java/org/elasticsearch/index/analysis/PreConfiguredCharFilter.java
 //   server/src/main/java/org/elasticsearch/index/analysis/NormalizingCharFilterFactory.java
 //   server/src/main/java/org/elasticsearch/common/regex/Regex.java (compile, flagsFromString)
@@ -88,7 +88,9 @@ use core_analysis_lucene::filters::{self, JavaPattern};
 use core_analysis_lucene::chain::{Extension, TokenizerExtension};
 use core_analysis_lucene::tokenizers::Dfa;
 
-use crate::analysis_filters::{CharGroupTokenizer, LowerCaseTokenizer, MultiplexFilter, UniqueTokenFilter};
+use crate::analysis_filters::{
+    CharGroupTokenizer, DelimitedPayloadFilter, LowerCaseTokenizer, MultiplexFilter, PayloadEncoding, UniqueTokenFilter,
+};
 use crate::analysis_scripts::{self, ConditionFilter, ScriptFilter, TokenPredicate};
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
@@ -306,7 +308,7 @@ const PORTED_FILTERS: &[&str] = &[
     "hindi_normalization", "bengali_normalization", "indic_normalization", "serbian_normalization", "classic",
     "snowball", "stemmer", "arabic_stem", "brazilian_stem", "czech_stem", "dutch_stem", "french_stem", "german_stem",
     "kstem", "persian_stem", "russian_stem", "stemmer_override", "min_hash", "dictionary_decompounder",
-    "word_delimiter", "word_delimiter_graph", "cjk_bigram", "common_grams", "flatten_graph", "multiplexer",
+    "word_delimiter", "word_delimiter_graph", "cjk_bigram", "common_grams", "flatten_graph", "multiplexer", "delimited_payload",
     "predicate_token_filter", "condition",
 ];
 const PORTED_TOKENIZERS: &[&str] = &[
@@ -1310,6 +1312,26 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
         }
         // FlattenGraphTokenFilterFactory
         "flatten_graph" => TokenFilterFactory::plain(name, vec![TokenFilter::FlattenGraph], false),
+        // DelimitedPayloadTokenFilterFactory: the delimiter's first char,
+        // the encoding float, int or identity (anything else: float)
+        "delimited_payload" => {
+            let delimiter = match get(s, "delimiter") {
+                None => core_analysis_lucene::payloads::DEFAULT_DELIMITER,
+                // String.charAt(0)
+                Some(d) => d.encode_utf16().next().ok_or_else(|| AnalysisError::Wrapped {
+                    kind: "string_index_out_of_bounds_exception",
+                    reason: "Index 0 out of bounds for length 0".into(),
+                    cause: None,
+                })?,
+            };
+            let encoding = match get(s, "encoding").as_deref() {
+                Some("int") => PayloadEncoding::Integer,
+                Some("identity") => PayloadEncoding::Identity,
+                _ => PayloadEncoding::Float,
+            };
+            let filter = DelimitedPayloadFilter { delimiter, encoding };
+            TokenFilterFactory::plain(name, vec![TokenFilter::Extension(Extension(Arc::new(filter)))], false)
+        }
         // MinHashTokenFilterFactory: the settings bounded, then handed to
         // Lucene's MinHashFilterFactory (withRotation parsed leniently,
         // defaulting to bucketCount > 1); MinHashFilter checks the counts
@@ -1717,6 +1739,10 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
             false,
         )),
         "keyword_repeat" => Ok(no_synonyms(name, Ok(vec![TokenFilter::KeywordRepeat]))),
+        "delimited_payload" => {
+            let filter = DelimitedPayloadFilter { delimiter: core_analysis_lucene::payloads::DEFAULT_DELIMITER, encoding: PayloadEncoding::Float };
+            Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Extension(Extension(Arc::new(filter)))], false))
+        }
         "common_grams" => Ok(no_synonyms(
             name,
             Ok(vec![TokenFilter::CommonGrams { words: Arc::new(CharArraySet::new([], false)), query_mode: false }]),
@@ -2658,6 +2684,7 @@ impl NamedAnalyzer {
                 position_length: 1,
                 token_type: core_analysis_lucene::TokenType::Word,
                 keyword: false,
+                payload: None,
             }],
             final_offset: len,
             final_position_increment: 0,
@@ -4163,7 +4190,7 @@ mod tests {
             "language [klingon] not support for lower case"
         );
         // registered but not ported
-        assert!(matches!(err(&[("index.analysis.filter.f.type", "delimited_payload")]), AnalysisError::NotSupported(_)));
+        assert!(matches!(err(&[("index.analysis.filter.f.type", "hunspell")]), AnalysisError::NotSupported(_)));
     }
 
     #[test]

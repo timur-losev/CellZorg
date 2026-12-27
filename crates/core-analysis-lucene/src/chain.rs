@@ -363,6 +363,12 @@ pub trait StreamFilter: Send + Sync + std::fmt::Debug {
     fn adds_keyword_attribute(&self) -> bool {
         false
     }
+
+    /// The filter adds a PayloadAttribute to the stream, which the
+    /// stream's attributes then report.
+    fn adds_payload_attribute(&self) -> bool {
+        false
+    }
 }
 
 /// A StreamFilter in a chain.
@@ -397,6 +403,12 @@ impl TokenFilter {
                 | TokenFilter::HindiNormalization
                 | TokenFilter::BengaliNormalization
         ) || matches!(self, TokenFilter::Extension(e) if e.0.adds_keyword_attribute())
+    }
+
+    /// The filter adds a PayloadAttribute to the stream
+    /// (DelimitedPayloadTokenFilter does).
+    pub fn adds_payload_attribute(&self) -> bool {
+        matches!(self, TokenFilter::Extension(e) if e.0.adds_payload_attribute())
     }
 
     /// The filter reads the tokens after the current one before it has

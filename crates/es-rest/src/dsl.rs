@@ -2130,11 +2130,11 @@ pub(crate) fn track_query_usage(name: &str) {
 pub(crate) fn parse_query_in(v: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Query, DslError> {
     // a failure left on this thread by an earlier analysis is not this
     // query's (an inner query's own is taken before this one goes on)
-    let _ = es_data::analysis_scripts::take_failure();
+    let _ = es_data::analysis_filters::take_failure();
     let query = parse_inner(v, cx, |name, body, cx| parse_named(name, body, types, cx));
     // an analysis script that failed while the query analyzed its text:
     // thrown out of the field type's query, under toQuery's wrapping
-    match es_data::analysis_scripts::take_failure() {
+    match es_data::analysis_filters::take_failure() {
         Some(e) => Err(analysis_script_failure(e)),
         None => query,
     }

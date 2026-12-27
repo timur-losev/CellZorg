@@ -2,13 +2,22 @@
 // Derived from: elastic/elasticsearch v9.6.0
 //   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/{UniqueTokenFilter,
 //     XLowerCaseTokenizer,CharGroupTokenizerFactory,StemmerTokenFilterFactory,
-//     MultiplexerTokenFilterFactory}.java
+//     MultiplexerTokenFilterFactory,DelimitedPayloadTokenFilterFactory}.java
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
 // Elasticsearch's own tokenizers and token filters, plugged into Lucene's
 // analysis chains (core-analysis-lucene's StreamTokenizer and
 // StreamFilter).
+//
+// A filter that fails while a stream is analyzed (a script, a payload
+// encoder) throws out of incrementToken in Elasticsearch, failing the
+// whole analysis. Filters here hand back their stream, so the failure is
+// recorded for the thread (record_failure); whoever analyzed takes it
+// (take_failure) and fails as Elasticsearch would. JVM artifact: the
+// exception unwinding through the token stream.
+
+use std::cell::RefCell;
 
 use core_analysis_lucene::chain::{CharArraySet, StreamFilter, StreamTokenizer, TokenFilter, MAX_TOKEN_LENGTH_LIMIT};
 use core_analysis_lucene::conditional::conditional_filter;
@@ -16,7 +25,102 @@ use core_analysis_lucene::filters::remove_duplicates;
 use core_analysis_lucene::core::{char_tokenize, java_is_letter, java_is_whitespace, java_is_digit};
 use core_analysis_lucene::filters::filtering;
 use core_analysis_lucene::ngram::CharClass;
+
+use crate::analysis::AnalysisError;
 use core_analysis_lucene::standard::{java_to_lower, Analyzed, DEFAULT_MAX_TOKEN_LENGTH};
+
+thread_local! {
+    /// the first script failure of the analysis on this thread
+    static FAILURE: RefCell<Option<AnalysisError>> = const { RefCell::new(None) };
+}
+
+/// A script failed while a stream was analyzed: the first failure is kept.
+pub fn record_failure(e: AnalysisError) {
+    FAILURE.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.is_none() {
+            *f = Some(e);
+        }
+    });
+}
+
+/// The script failure of the analysis on this thread since the last take,
+/// cleared.
+pub fn take_failure() -> Option<AnalysisError> {
+    FAILURE.with(|f| f.borrow_mut().take())
+}
+
+pub(crate) fn failed() -> bool {
+    FAILURE.with(|f| f.borrow().is_some())
+}
+
+/// The encoder of a delimited_payload filter's payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadEncoding {
+    /// FloatEncoder: Float.parseFloat, big-endian
+    Float,
+    /// IntegerEncoder: ArrayUtil.parseInt, big-endian
+    Integer,
+    /// IdentityEncoder: the text in UTF-8
+    Identity,
+}
+
+/// DelimitedPayloadTokenFilterFactory's filter: Lucene's
+/// DelimitedPayloadTokenFilter with the factory's delimiter and encoder;
+/// a payload its encoder cannot read fails the analysis with the
+/// encoder's NumberFormatException.
+#[derive(Debug)]
+pub struct DelimitedPayloadFilter {
+    pub delimiter: u16,
+    pub encoding: PayloadEncoding,
+}
+
+impl StreamFilter for DelimitedPayloadFilter {
+    fn apply(&self, input: Analyzed) -> Analyzed {
+        if failed() {
+            return input;
+        }
+        let fallback = input.clone();
+        let encoding = self.encoding;
+        let out = core_analysis_lucene::payloads::delimited_payload_filter(input, self.delimiter, |units| match encoding {
+            PayloadEncoding::Float => {
+                let text = String::from_utf16_lossy(units);
+                match crate::java_fmt::java_parse_float(&text) {
+                    Ok(v) => Ok(core_analysis_lucene::payloads::encode_float(v)),
+                    Err(crate::java_fmt::JavaNumberError::Format(m)) => Err(number_format(m)),
+                    Err(crate::java_fmt::JavaNumberError::Unsupported(m)) => Err(AnalysisError::NotSupported(m)),
+                }
+            }
+            PayloadEncoding::Integer => core_analysis_lucene::payloads::encode_integer(units).map_err(number_format),
+            PayloadEncoding::Identity => Ok(core_analysis_lucene::payloads::encode_identity(units)),
+        });
+        out.unwrap_or_else(|e| {
+            record_failure(e);
+            fallback
+        })
+    }
+
+    fn sharing_key(&self) -> String {
+        format!("delimited_payload {} {:?}", self.delimiter, self.encoding)
+    }
+
+    fn adds_payload_attribute(&self) -> bool {
+        true
+    }
+}
+
+/// A NumberFormatException thrown out of the stream.
+fn number_format(message: String) -> AnalysisError {
+    AnalysisError::Rendered {
+        kind: "number_format_exception".into(),
+        reason: message,
+        status: 400,
+        own_xcontent: None,
+        java: true,
+        null_reason: false,
+        cause: None,
+    }
+}
 
 /// XLowerCaseTokenizer: maximal runs of letters (Character.isLetter),
 /// lower-cased (Character.toLowerCase of each code point), cut at 255
@@ -213,6 +317,10 @@ impl StreamFilter for MultiplexFilter {
     fn adds_keyword_attribute(&self) -> bool {
         // the branches share the stream's attributes
         self.branches.iter().flatten().any(TokenFilter::adds_keyword_attribute)
+    }
+
+    fn adds_payload_attribute(&self) -> bool {
+        self.branches.iter().flatten().any(TokenFilter::adds_payload_attribute)
     }
 }
 

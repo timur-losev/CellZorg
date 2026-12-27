@@ -173,6 +173,7 @@ impl Shingler<'_> {
                         position_length: 1,
                         token_type: TokenType::Word,
                         keyword: false,
+                        payload: None,
                     });
                     self.next_token()
                 } else {
@@ -314,6 +315,7 @@ mod tests {
                     position_length: 1,
                     token_type: TokenType::Alphanum,
                     keyword: false,
+                    payload: None,
                 }
             })
             .collect();

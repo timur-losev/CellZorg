@@ -85,6 +85,7 @@ pub fn ngram_tokenize(text: &str, min_gram: usize, max_gram: usize, edges_only: 
                 position_length: 1,
                 token_type: TokenType::Word,
                 keyword: false,
+                payload: None,
             });
         }
         p += 1;
@@ -207,6 +208,7 @@ mod tests {
                 position_length: 1,
                 token_type: TokenType::Word,
                 keyword: false,
+                payload: None,
             })
             .collect();
         Analyzed { tokens, final_offset: 9, final_position_increment: 3 }

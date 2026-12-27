@@ -45,6 +45,7 @@ pub fn common_grams_filter(input: Analyzed, common_words: &CharArraySet) -> Anal
                 position_length: 2,
                 token_type: TokenType::Gram,
                 keyword: false,
+                payload: None,
             });
         }
         // saveTermBuffer

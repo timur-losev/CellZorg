@@ -178,6 +178,7 @@ mod tests {
                         position_length: 1,
                         token_type: TokenType::Word,
                         keyword: false,
+                        payload: None,
                     });
                     start = None;
                 }
@@ -341,6 +342,7 @@ mod tests {
                 position_length: 1,
                 token_type: TokenType::Word,
                 keyword: false,
+                payload: None,
             }],
             final_offset: 0,
             final_position_increment: 0,

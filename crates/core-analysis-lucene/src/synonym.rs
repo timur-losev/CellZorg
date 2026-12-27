@@ -418,6 +418,7 @@ fn synonym_token(term: String, start_offset: usize, end_offset: usize) -> Token 
         position_length: 1,
         token_type: TokenType::Synonym,
         keyword: false,
+        payload: None,
     }
 }
 

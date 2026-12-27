@@ -223,7 +223,7 @@ pub fn keep_types(input: Analyzed, types: &[String], use_white_list: bool) -> An
 /// Unicode puts each script's decimal digits in a run of ten, zero first,
 /// and the runs are aligned, so the value is the code point's place in its
 /// run. The general category ranges join adjacent runs.
-fn decimal_digit_value(c: char) -> u32 {
+pub(crate) fn decimal_digit_value(c: char) -> u32 {
     let cp = c as u32;
     let lo = crate::core::java_general_category_range_start(cp);
     (cp - lo) % 10
@@ -283,6 +283,7 @@ pub fn fingerprint(input: Analyzed, max_output_token_size: i32, separator: u16) 
         position_length: 1,
         token_type: crate::standard::TokenType::Fingerprint,
         keyword: false,
+        payload: None,
     };
     Analyzed { tokens: vec![token], ..ended }
 }

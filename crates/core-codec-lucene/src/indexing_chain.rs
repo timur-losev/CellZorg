@@ -1104,6 +1104,8 @@ fn document_term_vectors(
         .into_iter()
         .map(|fi| {
             let st = &states[&fi];
+            // TermVectorsConsumerPerField.doVectorPayloads
+            let vector_payloads = st.tv.positions && st.tv.payloads;
             let mut terms: Vec<&Vec<u8>> = st.terms.keys().collect();
             terms.sort();
             let term = |term: &Vec<u8>| {
@@ -1117,7 +1119,11 @@ fn document_term_vectors(
                                 position: if st.tv.positions { positions[k] } else { -1 },
                                 start_offset: start,
                                 end_offset: end,
-                                payload: Vec::new(),
+                                payload: if vector_payloads {
+                                    st.payloads.get(term).and_then(|p| p.get(k)).cloned().unwrap_or_default()
+                                } else {
+                                    Vec::new()
+                                },
                             }
                         })
                         .collect()
@@ -1133,8 +1139,8 @@ fn document_term_vectors(
                 number: fields[fi].number,
                 positions: st.tv.positions,
                 offsets: st.tv.offsets,
-                // set once a payload is seen (no token here carries one)
-                payloads: false,
+                // hasPayloads: enabled, and a payload seen in the field
+                payloads: vector_payloads && st.payloads.values().flatten().any(|p| !p.is_empty()),
                 terms: terms.into_iter().map(term).collect(),
             }
         })
@@ -1233,9 +1239,12 @@ fn invert(field: &str, opts: IndexOptions, value: &InvertValue, st: &mut DocFiel
                 }
                 let pos = st.invert.position;
                 add_term(st, &t.term, pos);
-                if opts >= IndexOptions::DocsAndFreqsAndPositions {
-                    // FreqProxTermsWriterPerField.writeProx: an empty
-                    // payload is none
+                // FreqProxTermsWriterPerField.writeProx (positions indexed)
+                // and TermVectorsConsumerPerField.writeProx (vector
+                // positions and payloads stored) keep the payloads
+                let vector_payloads = st.tv.store && st.tv.positions && st.tv.payloads;
+                if opts >= IndexOptions::DocsAndFreqsAndPositions || vector_payloads {
+                    // an empty payload is none
                     let payload = t.payload.as_deref().filter(|p| !p.is_empty());
                     let occurrences = st.terms[&t.term].len();
                     match (payload, st.payloads.get_mut(&t.term)) {
@@ -1248,7 +1257,8 @@ fn invert(field: &str, opts: IndexOptions, value: &InvertValue, st: &mut DocFiel
                         (None, Some(list)) => list.push(Vec::new()),
                         (None, None) => {}
                     }
-                    if payload.is_some() {
+                    // FieldInfo.setStorePayloads: payloads in the postings
+                    if payload.is_some() && opts >= IndexOptions::DocsAndFreqsAndPositions {
                         st.saw_payloads = true;
                     }
                 }

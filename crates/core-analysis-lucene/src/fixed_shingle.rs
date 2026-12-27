@@ -188,6 +188,7 @@ pub fn fixed_shingle_filter(input: &Analyzed, shingle_size: usize, separator: &s
             position_length: 1,
             token_type: TokenType::Shingle,
             keyword: false,
+            payload: None,
         });
     }
     // end(): the trailing positions, and the increments of the base
@@ -208,6 +209,7 @@ mod tests {
             position_length: pos_len,
             token_type: TokenType::Alphanum,
             keyword: false,
+            payload: None,
         }
     }
 

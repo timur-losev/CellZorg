@@ -217,6 +217,7 @@ pub(crate) fn keyword_analyzed(value: &str) -> Analyzed {
             position_length: 1,
             token_type: TokenType::Word,
             keyword: false,
+            payload: None,
         }],
         final_offset: value.len(),
         final_position_increment: 0,
@@ -1105,6 +1106,7 @@ mod tests {
             position_length: len,
             token_type: TokenType::Word,
             keyword: false,
+            payload: None,
         }
     }
 

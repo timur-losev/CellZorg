@@ -122,7 +122,7 @@ pub fn char_tokenize(text: &str, max_token_len: usize, is_token_char: impl Fn(ch
 }
 
 fn word(term: String, start_offset: usize, end_offset: usize) -> Token {
-    Token { term, start_offset, end_offset, position_increment: 1, position_length: 1, token_type: TokenType::Word, keyword: false }
+    Token { term, start_offset, end_offset, position_increment: 1, position_length: 1, token_type: TokenType::Word, keyword: false, payload: None }
 }
 
 /// LowerCaseFilter (CharacterUtils.toLowerCase: Character.toLowerCase(int)

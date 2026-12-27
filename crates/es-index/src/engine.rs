@@ -1362,7 +1362,7 @@ impl Engine {
         // the metadata values are filled in once assigned (updateSeqID)
         let placeholder = SeqNos { version: 1, seq_no: UNASSIGNED_SEQ_NO, primary_term: self.primary_term };
         self.last_parsed_id = None;
-        let _ = es_data::analysis_scripts::take_failure();
+        let _ = es_data::analysis_filters::take_failure();
         let mut parsed = match op.templates {
             Some(t) => parse_request_document(&self.mapping, op.id, op.routing, op.source, &placeholder, t),
             None => parse_routed_document(&self.mapping, op.id, op.routing, op.source, &placeholder),
@@ -1371,7 +1371,7 @@ impl Engine {
         // the fields are analyzed as the document is parsed here; in
         // Lucene's inversion a failing analysis script throws out of
         // addDocument, once the operation has its seq_no
-        let analysis_failure = es_data::analysis_scripts::take_failure();
+        let analysis_failure = es_data::analysis_filters::take_failure();
         // IndexShard.applyIndexOperation returns before the engine sees an
         // operation whose parse produced a dynamic mappings update
         if let Some(update) = parsed.dynamic_update.take() {
@@ -1422,7 +1422,13 @@ impl Engine {
         if let Some(e) = analysis_failure {
             // a document failure: a no-op whose reason is the failure's
             // toString() (Throwable's: the class, then the message)
-            let reason = format!("org.elasticsearch.script.ScriptException: {}", e.reason());
+            let class = match &e {
+                es_data::analysis::AnalysisError::Rendered { kind, .. } if kind == "number_format_exception" => {
+                    "java.lang.NumberFormatException"
+                }
+                _ => "org.elasticsearch.script.ScriptException",
+            };
+            let reason = format!("{class}: {}", e.reason());
             self.add_noop_tombstone(seq_no, self.primary_term, &reason)?;
             self.translog.add(&Operation::NoOp { seq_no, primary_term: self.primary_term, reason })?;
             self.advance(seq_no);

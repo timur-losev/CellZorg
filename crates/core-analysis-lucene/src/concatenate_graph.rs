@@ -95,6 +95,7 @@ pub fn concatenate_with_contexts<'a>(
                 position_length: 1,
                 token_type: crate::standard::TokenType::Alphanum,
                 keyword: false,
+                payload: None,
             },
         );
         out.push(concatenate(&stream, preserve_sep, preserve_position_increments)?.expect("the context's token"));
@@ -128,6 +129,7 @@ mod tests {
                     position_length: 1,
                     token_type: TokenType::Alphanum,
                     keyword: false,
+                    payload: None,
                 })
                 .collect(),
             final_offset: 0,

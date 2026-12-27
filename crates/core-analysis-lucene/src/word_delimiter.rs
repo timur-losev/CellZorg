@@ -455,6 +455,7 @@ impl<'a> Wdf<'a> {
             position_length: 1,
             token_type: self.saved_type,
             keyword: false,
+            payload: None,
         }
     }
 
@@ -918,6 +919,7 @@ impl<'a> Wdgf<'a> {
                 position_length: (part.end_pos - part.start_pos) as u32,
                 token_type: token.token_type,
                 keyword: token.keyword,
+                payload: None,
             });
         }
         self.parts = parts;
@@ -972,6 +974,7 @@ mod tests {
             position_length: 1,
             token_type: TokenType::Word,
             keyword: false,
+            payload: None,
         }
     }
 

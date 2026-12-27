@@ -284,16 +284,39 @@ fn run(
         None => get_analyzer(r, index)?,
     };
     // a script that fails while the text is analyzed fails the request
-    let _ = es_data::analysis_scripts::take_failure();
+    let _ = es_data::analysis_filters::take_failure();
     let out = if r.explain {
         detail_analyze(r, &analyzer, limits).map(|detail| Map::from_iter([("detail".to_string(), detail)]))
     } else {
         simple_analyze(r, &analyzer, limits).map(|tokens| Map::from_iter([("tokens".to_string(), Value::Array(tokens))]))
     };
-    if let Some(e) = es_data::analysis_scripts::take_failure() {
+    if let Some(e) = es_data::analysis_filters::take_failure() {
         return Err(analysis_exception(e));
     }
     Ok(Value::Object(out?))
+}
+
+/// The attributes the filters of a chain add to its stream beside those
+/// every stream has, which its tokens then report.
+#[derive(Clone, Copy, Default)]
+struct Added {
+    keyword: bool,
+    payload: bool,
+}
+
+impl Added {
+    fn by(filters: &[TokenFilter]) -> Added {
+        Added {
+            keyword: filters.iter().any(TokenFilter::adds_keyword_attribute),
+            payload: filters.iter().any(TokenFilter::adds_payload_attribute),
+        }
+    }
+}
+
+/// BytesRef.toString: the bytes in lowercase hex between brackets.
+fn payload_string(bytes: &[u8]) -> String {
+    let hex: Vec<String> = bytes.iter().map(|b| format!("{b:x}")).collect();
+    format!("[{}]", hex.join(" "))
 }
 
 /// getAnalyzer: the named analyzer, the named normalizer, the field's index
@@ -424,7 +447,7 @@ impl TokenList {
         &mut self,
         analyzed: Analyzed,
         attributes: Option<&BTreeSet<String>>,
-        keyword_attribute: bool,
+        added: Added,
         gap: i32,
         offset_gap: i32,
     ) -> Result<(), EsException> {
@@ -446,7 +469,11 @@ impl TokenList {
                 // term, offsets, increment and type, sorted by name
                 let extended = [
                     Some(("bytes", Value::from(bytes_ref_string(t.term.as_bytes())))),
-                    keyword_attribute.then(|| ("keyword", Value::Bool(t.keyword))),
+                    added.keyword.then(|| ("keyword", Value::Bool(t.keyword))),
+                    // PayloadAttributeImpl: a BytesRef's toString, or null
+                    added.payload.then(|| {
+                        ("payload", t.payload.as_deref().map_or(Value::Null, |p| Value::from(payload_string(p))))
+                    }),
                     Some(("positionLength", Value::from(t.position_length))),
                     Some(("termFrequency", Value::from(1))),
                 ];
@@ -492,7 +519,7 @@ fn simple_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
         let filtered = analyzer.analyzer.filter_chars(text);
         check_char_count(&filtered.text, limits)?;
         let analyzed = analyzer.analyzer.analyze_filtered(&filtered);
-        list.add(analyzed, None, false, analyzer.position_increment_gap, analyzer.offset_gap)?;
+        list.add(analyzed, None, Added::default(), analyzer.position_increment_gap, analyzer.offset_gap)?;
     }
     Ok(list.tokens)
 }
@@ -529,11 +556,11 @@ fn detail_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
             let chain = stacked(0);
             let filtered = chain.filter_chars(text);
             check_char_count(&filtered.text, limits)?;
-            tokenizer_list.add(chain.analyze_filtered(&filtered, 0), Some(&include), false, gap, offset_gap)?;
+            tokenizer_list.add(chain.analyze_filtered(&filtered, 0), Some(&include), Added::default(), gap, offset_gap)?;
             for (i, list) in filter_lists.iter_mut().enumerate() {
                 let chain = stacked(i + 1);
-                let keyword = chain.filters.iter().any(TokenFilter::adds_keyword_attribute);
-                list.add(chain.analyze_filtered(&filtered, i + 1), Some(&include), keyword, gap, offset_gap)?;
+                let added = Added::by(&chain.filters);
+                list.add(chain.analyze_filtered(&filtered, i + 1), Some(&include), added, gap, offset_gap)?;
             }
         }
         detail.insert("custom_analyzer".into(), Value::Bool(true));
@@ -552,12 +579,12 @@ fn detail_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
         for text in &texts {
             let filtered = analyzer.analyzer.filter_chars(text);
             check_char_count(&filtered.text, limits)?;
-            let keyword = match &analyzer.analyzer {
-                Analyzer::Chain(chain) => chain.filters.iter().any(TokenFilter::adds_keyword_attribute),
-                _ => false,
+            let added = match &analyzer.analyzer {
+                Analyzer::Chain(chain) => Added::by(&chain.filters),
+                _ => Added::default(),
             };
             let analyzed = analyzer.analyzer.analyze_filtered(&filtered);
-            list.add(analyzed, Some(&include), keyword, analyzer.position_increment_gap, analyzer.offset_gap)?;
+            list.add(analyzed, Some(&include), added, analyzer.position_increment_gap, analyzer.offset_gap)?;
         }
         detail.insert("custom_analyzer".into(), Value::Bool(false));
         detail.insert("analyzer".into(), token_list(&analyzer.name, list));

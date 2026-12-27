@@ -13,15 +13,13 @@
 // compiler with set_script_compiler); this crate only runs them.
 //
 // A script that fails while a stream is analyzed throws out of
-// incrementToken in Elasticsearch, failing the whole analysis. Filters
-// here return their stream, so the failure is recorded for the thread
-// (record_failure) and the filter stops accepting; whoever analyzed takes
-// it (take_failure) and fails as Elasticsearch would.
+// incrementToken in Elasticsearch, failing the whole analysis: here the
+// failure is recorded for the thread (analysis_filters::record_failure)
+// and the filter stops accepting.
 //
 // JVM artifact: the Token view over the stream's attribute source. Here
 // the script is handed each token and its position.
 
-use std::cell::RefCell;
 use std::sync::{Arc, OnceLock};
 
 use core_analysis_lucene::chain::{StreamFilter, TokenFilter};
@@ -30,6 +28,7 @@ use core_analysis_lucene::filters::filtering;
 use core_analysis_lucene::standard::{Analyzed, Token};
 
 use crate::analysis::{AnalysisError, ComponentSettings};
+use crate::analysis_filters::{failed, record_failure};
 
 /// An AnalysisPredicateScript, compiled (its factory's newInstance).
 pub trait TokenPredicate: Send + Sync + std::fmt::Debug {
@@ -58,31 +57,6 @@ pub(crate) fn compile(script: &ComponentSettings, filter: &str, kind: &str) -> R
         Some(compile) => compile(script, filter),
         None => Err(AnalysisError::NotSupported(format!("the [{kind}] token filter is not supported without a script service"))),
     }
-}
-
-thread_local! {
-    /// the first script failure of the analysis on this thread
-    static FAILURE: RefCell<Option<AnalysisError>> = const { RefCell::new(None) };
-}
-
-/// A script failed while a stream was analyzed: the first failure is kept.
-pub fn record_failure(e: AnalysisError) {
-    FAILURE.with(|f| {
-        let mut f = f.borrow_mut();
-        if f.is_none() {
-            *f = Some(e);
-        }
-    });
-}
-
-/// The script failure of the analysis on this thread since the last take,
-/// cleared.
-pub fn take_failure() -> Option<AnalysisError> {
-    FAILURE.with(|f| f.borrow_mut().take())
-}
-
-fn failed() -> bool {
-    FAILURE.with(|f| f.borrow().is_some())
 }
 
 /// The script's verdict on each token of the stream, positions counted as
@@ -160,6 +134,10 @@ impl StreamFilter for ConditionFilter {
         // the script's Token reads the KeywordAttribute
         true
     }
+
+    fn adds_payload_attribute(&self) -> bool {
+        self.filters.iter().any(TokenFilter::adds_payload_attribute)
+    }
 }
 
 #[cfg(test)]
@@ -211,11 +189,11 @@ mod tests {
     // a failing script is recorded once for the thread and taken
     #[test]
     fn records_a_failure() {
-        let _ = take_failure();
+        let _ = crate::analysis_filters::take_failure();
         let filter = ScriptFilter { script: Arc::new(Longer { min: 0, from: 0 }) };
         let out = filter.apply(whitespace_analyze("ab fail cd"));
         assert_eq!(out.tokens.iter().map(|t| t.term.as_str()).collect::<Vec<_>>(), ["ab"]);
-        assert_eq!(take_failure(), Some(AnalysisError::IllegalArgument("failed".into())));
-        assert_eq!(take_failure(), None);
+        assert_eq!(crate::analysis_filters::take_failure(), Some(AnalysisError::IllegalArgument("failed".into())));
+        assert_eq!(crate::analysis_filters::take_failure(), None);
     }
 }

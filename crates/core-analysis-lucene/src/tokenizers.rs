@@ -39,6 +39,7 @@ fn token(term: &[u16], start: usize, end: usize) -> Token {
         position_length: 1,
         token_type: TokenType::Word,
         keyword: false,
+        payload: None,
     }
 }
 

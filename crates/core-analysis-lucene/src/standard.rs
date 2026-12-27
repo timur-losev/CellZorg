@@ -119,6 +119,8 @@ pub struct Token {
     pub token_type: TokenType,
     /// KeywordAttribute: marked a keyword (stemmers leave it as is)
     pub keyword: bool,
+    /// PayloadAttribute: the bytes a filter attached (None: none)
+    pub payload: Option<Vec<u8>>,
 }
 
 /// The scanner's tables, as the shared JFlex skeleton reads them.
@@ -194,6 +196,7 @@ impl StandardTokenizer {
                     position_length: 1,
                     token_type,
                     keyword: false,
+                    payload: None,
                 });
             }
             // a too-long term is skipped but still consumes a position

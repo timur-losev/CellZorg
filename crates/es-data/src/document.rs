@@ -5637,7 +5637,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                             position_increment: t.position_increment,
                             start_offset: t.start_offset,
                             end_offset: t.end_offset,
-                            payload: None,
+                            payload: t.payload,
                         })
                         .collect();
                     let opts = match index_options {
@@ -5708,7 +5708,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                             position_increment: t.position_increment,
                             start_offset: t.start_offset,
                             end_offset: t.end_offset,
-                            payload: None,
+                            payload: t.payload,
                         })
                         .collect();
                     s.invert = Some((
@@ -5792,7 +5792,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         position_increment: t.position_increment,
                         start_offset: t.start_offset,
                         end_offset: t.end_offset,
-                        payload: None,
+                        payload: t.payload,
                     })
                     .collect();
                 field.invert = Some((
@@ -5878,7 +5878,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                         position_increment: t.position_increment,
                         start_offset: t.start_offset,
                         end_offset: t.end_offset,
-                        payload: None,
+                        payload: t.payload,
                     })
                     .collect();
                 field.invert = Some((

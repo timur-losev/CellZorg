@@ -116,6 +116,7 @@ mod tests {
             position_length: 1,
             token_type: TokenType::Alphanum,
             keyword: false,
+            payload: None,
         }
     }
 

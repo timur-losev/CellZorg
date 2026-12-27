@@ -182,6 +182,7 @@ impl CjkBigram {
             position_length: len,
             token_type: TokenType::Double,
             keyword: false,
+            payload: None,
         }
     }
 
@@ -198,6 +199,7 @@ impl CjkBigram {
             position_length: 1,
             token_type: TokenType::Single,
             keyword: false,
+            payload: None,
         }
     }
 

@@ -267,6 +267,7 @@ mod tests {
             position_length: len,
             token_type: TokenType::Word,
             keyword: false,
+            payload: None,
         }
     }
 

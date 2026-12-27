@@ -35,6 +35,7 @@ pub mod language;
 pub mod min_hash;
 pub mod ngram;
 pub mod normalizers;
+pub mod payloads;
 pub mod shingle;
 pub mod snowball;
 pub mod standard;
