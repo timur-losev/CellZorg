@@ -1,0 +1,56 @@
+Runtime field script emit(grok('<pattern>').extract('x')?.a) on the 9.6.0
+reference node: the causes under the script_exception, outermost first.
+
+'[b-a]' => illegal_argument_exception: error compiling grok pattern [[b-a]]: empty range in char class <- value_exception: empty range in char class
+'[]' => illegal_argument_exception: error compiling grok pattern [[]]: empty char-class <- syntax_exception: empty char-class
+'\c' => illegal_argument_exception: error compiling grok pattern [\c]: end pattern at control <- syntax_exception: end pattern at control
+'\' => illegal_argument_exception: error compiling grok pattern [\]: end pattern at escape <- syntax_exception: end pattern at escape
+'\M' => illegal_argument_exception: error compiling grok pattern [\M]: end pattern at meta <- syntax_exception: end pattern at meta
+'(?<a' => illegal_argument_exception: error compiling grok pattern [(?<a]: invalid group name <a> <- value_exception: invalid group name <a>
+'(a' => illegal_argument_exception: error compiling grok pattern [(a]: end pattern with unmatched parenthesis <- syntax_exception: end pattern with unmatched parenthesis
+'(?<>a)' => illegal_argument_exception: error compiling grok pattern [(?<>a)]: group name is empty <- value_exception: group name is empty
+'[[:foo:]]' => illegal_argument_exception: error compiling grok pattern [[[:foo:]]]: invalid POSIX bracket type <- syntax_exception: invalid POSIX bracket type
+'\k<zz>' => illegal_argument_exception: error compiling grok pattern [\k<zz>]: undefined name <zz> reference <- value_exception: undefined name <zz> reference
+'\p{Foo}' => illegal_argument_exception: error compiling grok pattern [\p{Foo}]: invalid character property name <Foo> <- character_property_exception: invalid character property name <Foo>
+'(?<2134>a)' => illegal_argument_exception: error compiling grok pattern [(?<2134>a)]: invalid group name <2134> <- value_exception: invalid group name <2134>
+'(?<2134>' => illegal_argument_exception: error compiling grok pattern [(?<2134>]: invalid group name <2134>> <- value_exception: invalid group name <2134>>
+'(?<=a+)b' => illegal_argument_exception: error compiling grok pattern [(?<=a+)b]: invalid pattern in look-behind <- syntax_exception: invalid pattern in look-behind
+'(?<n>a)\1' => illegal_argument_exception: error compiling grok pattern [(?<n>a)\1]: numbered backref/call is not allowed. (use name) <- value_exception: numbered backref/call is not allowed. (use name)
+'[a' => illegal_argument_exception: error compiling grok pattern [[a]: premature end of char-class <- syntax_exception: premature end of char-class
+'*a' => illegal_argument_exception: error compiling grok pattern [*a]: target of repeat operator is not specified <- syntax_exception: target of repeat operator is not specified
+'a{99999999}' => illegal_argument_exception: error compiling grok pattern [a{99999999}]: too big number for repeat range <- syntax_exception: too big number for repeat range
+'a{1,99999999}' => illegal_argument_exception: error compiling grok pattern [a{1,99999999}]: too big number for repeat range <- value_exception: too big number for repeat range
+'\x{FFFFFFFFF}' => illegal_argument_exception: error compiling grok pattern [\x{FFFFFFFFF}]: too big wide-char value <- value_exception: too big wide-char value
+'\x{7FFFFFFF}' => ok
+'(?z)' => illegal_argument_exception: error compiling grok pattern [(?z)]: undefined group option <- syntax_exception: undefined group option
+')' => illegal_argument_exception: error compiling grok pattern [)]: unmatched close parenthesis <- syntax_exception: unmatched close parenthesis
+'[\w-a]' => illegal_argument_exception: error compiling grok pattern [[\w-a]]: unmatched range specifier in char-class <- value_exception: unmatched range specifier in char-class
+'[a-\w]' => illegal_argument_exception: error compiling grok pattern [[a-\w]]: char-class value at end of range <- syntax_exception: char-class value at end of range
+'a{3,2}' => illegal_argument_exception: error compiling grok pattern [a{3,2}]: upper is smaller than lower in repeat range <- value_exception: upper is smaller than lower in repeat range
+'(?<n>a)(?<n>b)' => ok
+'\k<1>' => illegal_argument_exception: error compiling grok pattern [\k<1>]: invalid backref number/name <- value_exception: invalid backref number/name
+'(?<a-b>c)' => ok
+'\8' => illegal_argument_exception: error compiling grok pattern [\8]: invalid backref number/name <- value_exception: invalid backref number/name
+'(?<n>a)\k<2>' => illegal_argument_exception: error compiling grok pattern [(?<n>a)\k<2>]: numbered backref/call is not allowed. (use name) <- value_exception: numbered backref/call is not allowed. (use name)
+'[a-]' => ok
+'[--a]' => illegal_argument_exception: error compiling grok pattern [[--a]]: emitted warnings: [character class has '-' without escape]
+'(?i' => illegal_argument_exception: error compiling grok pattern [(?i]: end pattern in group <- syntax_exception: end pattern in group
+'(?<n>' => illegal_argument_exception: error compiling grok pattern [(?<n>]: end pattern with unmatched parenthesis <- syntax_exception: end pattern with unmatched parenthesis
+'[a-b-c]' => emitted warnings: [character class has '-' without escape]
+'[-a]' => ok
+'[a--]' => illegal_argument_exception: error compiling grok pattern [[a--]]: empty range in char class <- value_exception: empty range in char class
+'[a-b-]' => ok
+'[--]' => emitted warnings: [character class has '-' without escape]
+'[-]' => ok
+'[a-\d-b]' => illegal_argument_exception: error compiling grok pattern [[a-\d-b]]: char-class value at end of range <- syntax_exception: char-class value at end of range
+'[--b]' => emitted warnings: [character class has '-' without escape]
+'[%--a]' => emitted warnings: [character class has '-' without escape]
+'[a-z--]' => emitted warnings: [character class has '-' without escape]
+'(?<a!>a)' => ok
+'(?<a!>' => illegal_argument_exception: error compiling grok pattern [(?<a!>]: end pattern with unmatched parenthesis <- syntax_exception: end pattern with unmatched parenthesis
+'(?<2>' => illegal_argument_exception: error compiling grok pattern [(?<2>]: invalid group name <2>> <- value_exception: invalid group name <2>>
+'(?<2>)' => illegal_argument_exception: error compiling grok pattern [(?<2>)]: invalid group name <2> <- value_exception: invalid group name <2>
+'(?<2' => illegal_argument_exception: error compiling grok pattern [(?<2]: invalid group name <2> <- value_exception: invalid group name <2>
+'(?<a!' => illegal_argument_exception: error compiling grok pattern [(?<a!]: invalid group name <a!> <- value_exception: invalid group name <a!>
+'(?<1a>b' => illegal_argument_exception: error compiling grok pattern [(?<1a>b]: invalid group name <1a> <- value_exception: invalid group name <1a>
+'(?<a b>' => illegal_argument_exception: error compiling grok pattern [(?<a b>]: end pattern with unmatched parenthesis <- syntax_exception: end pattern with unmatched parenthesis
