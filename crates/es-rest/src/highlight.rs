@@ -932,6 +932,25 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str, kinds
     })
 }
 
+/// The `highlight` section of a hit (a leading comma), absent when no
+/// field has a fragment: SearchHit's highlightFields, a HashMap by the
+/// matched name (an alias and its field met by one pattern are both there)
+pub(crate) fn render_fields(highlighted: &[(String, Vec<String>)], out: &mut String) {
+    if highlighted.is_empty() {
+        return;
+    }
+    let keys: Vec<&str> = highlighted.iter().map(|(k, _)| k.as_str()).collect();
+    let parts: Vec<String> = hash_map_order(&keys)
+        .into_iter()
+        .map(|i| {
+            let (name, fragments) = &highlighted[i];
+            let values: Vec<String> = fragments.iter().map(|f| string(f)).collect();
+            format!("{}:[{}]", string(name), values.join(","))
+        })
+        .collect();
+    out.push_str(&format!(r#","highlight":{{{}}}"#, parts.join(",")));
+}
+
 /// A hit as the highlighter reads it.
 pub(crate) struct HitInput<'a> {
     pub(crate) reader: &'a mut IndexReader,
@@ -943,6 +962,10 @@ pub(crate) struct HitInput<'a> {
     pub(crate) hit: &'a HitData<'a>,
     /// the hit's stored values by field name (read for stored fields)
     pub(crate) stored: &'a [(String, StoredValue)],
+    /// Some (the index's nested paths) when the index's document at `doc`
+    /// is not the one whose source is given: a percolated document beside
+    /// nested ones, read at its slot (PercolatorHighlightSubFetchPhase)
+    pub(crate) other_doc: Option<&'a [String]>,
 }
 
 impl HighlightPlan {
@@ -971,32 +994,44 @@ impl HighlightPlan {
         cache: &mut SegmentDocsCache,
         out: &mut String,
     ) -> Result<(), EsException> {
-        let mut highlighted: Vec<(&str, Vec<String>)> = Vec::new();
+        let highlighted = self.fields_of(input, query, cache)?;
+        render_fields(&highlighted, out);
+        Ok(())
+    }
+
+    /// HighlightPhase's processor on one hit: each field with fragments,
+    /// by the name a pattern matched
+    pub(crate) fn fields_of(
+        &self,
+        input: &mut HitInput,
+        query: &HighlightQuery,
+        cache: &mut SegmentDocsCache,
+    ) -> Result<Vec<(String, Vec<String>)>, EsException> {
+        let mut highlighted: Vec<(String, Vec<String>)> = Vec::new();
         for field in &self.fields {
-            let q = match (&field.options.highlight_query, query) {
+            let mut q = match (&field.options.highlight_query, query) {
                 (Some(q), _) => HighlightQuery::Query(q.clone()),
                 (None, q) => q.clone(),
             };
+            // offsets read from the index (term vectors, postings) at a
+            // document that is not the hit's: one that holds none of a
+            // field outside its nested path, so nothing matches
+            let reads_index = field.highlighter == HighlighterKind::Fvh
+                || (field.highlighter == HighlighterKind::Unified && field.offset_source != OffsetSource::Analysis);
+            if let (Some(paths), true) = (input.other_doc, reads_index) {
+                if paths.iter().any(|p| field.name.starts_with(&format!("{p}."))) {
+                    return Err(EsException::not_supported(format!(
+                        "highlighting the nested field [{}] of a percolated document from its offsets in the index is not supported yet",
+                        field.name
+                    )));
+                }
+                q = HighlightQuery::Query(Query::MatchNone);
+            }
             if let Some(fragments) = self.highlight(field, input, &q, cache)? {
-                highlighted.push((&field.key, fragments));
+                highlighted.push((field.key.clone(), fragments));
             }
         }
-        if highlighted.is_empty() {
-            return Ok(());
-        }
-        // SearchHit's highlightFields: a HashMap by the matched name (an
-        // alias and its field met by one pattern are both there)
-        let keys: Vec<&str> = highlighted.iter().map(|(k, _)| *k).collect();
-        let parts: Vec<String> = hash_map_order(&keys)
-            .into_iter()
-            .map(|i| {
-                let (name, fragments) = &highlighted[i];
-                let values: Vec<String> = fragments.iter().map(|f| string(f)).collect();
-                format!("{}:[{}]", string(name), values.join(","))
-            })
-            .collect();
-        out.push_str(&format!(r#","highlight":{{{}}}"#, parts.join(",")));
-        Ok(())
+        Ok(highlighted)
     }
 
     /// DefaultHighlighter.highlight: the field's fragments (None: no

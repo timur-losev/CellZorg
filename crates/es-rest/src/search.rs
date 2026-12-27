@@ -5208,11 +5208,6 @@ fn fetch_hit(
     (inner, inner_state): (&InnerHitsCx, &mut InnerHitsState),
 ) -> Result<String, EsException> {
     let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
-    // PercolatorHighlightSubFetchPhase (the percolated documents' fields)
-    // is not ported
-    if highlight.is_some() && !extra.percolate.is_empty() {
-        return Err(EsException::not_supported("highlighting the documents of a [percolate] query is not supported yet"));
-    }
     if plan.source_refused {
         return Err(EsException::illegal_argument(format!(
             "unable to fetch fields from _source field: _source is disabled in the mappings for index [{index}]"
@@ -5301,8 +5296,10 @@ fn fetch_hit(
     };
     let mut early = script_fields(plan, &leaf.seg, local, early)?;
     // PercolatorMatchedSlotSubFetchPhase
+    let mut slot_fields = Vec::new();
     if !extra.percolate.is_empty() {
-        early.extend(crate::percolator::hit_fields(extra.percolate, &leaf.seg, local as i32)?);
+        slot_fields = crate::percolator::hit_fields(extra.percolate, &leaf.seg, local as i32)?;
+        early.extend(slot_fields.iter().cloned());
     }
     let fetched = match fields {
         Some(fetcher) => {
@@ -5342,7 +5339,10 @@ fn fetch_hit(
     if !early.is_empty() || !fetched.is_empty() {
         crate::fetch_fields::render(&crate::fetch_doc_fields::hit_fields(early, fetched, extra.serialized), &mut one);
     }
-    // HighlightPhase
+    // HighlightPhase, then PercolatorHighlightSubFetchPhase, which puts the
+    // percolated documents' fields into the same map
+    let highlight_plan = highlight.as_ref().map(|(h, ..)| *h);
+    let mut highlighted: Vec<(String, Vec<String>)> = Vec::new();
     if let Some((highlighter, query, cache)) = highlight.filter(|(h, ..)| h.needs_source()) {
         let map = match &loaded {
             Some(l) => {
@@ -5366,9 +5366,18 @@ fn fetch_hit(
             source: &map,
             hit: &hit,
             stored: &stored_values,
+            other_doc: None,
         };
-        highlighter.render(&mut input, query, cache, &mut one)?;
+        highlighted = highlighter.fields_of(&mut input, query, cache)?;
     }
+    if let (Some(plan), false) = (highlight_plan, extra.percolate.is_empty()) {
+        let seg = &reader.leaves[leaf_idx].seg;
+        for (name, fragments) in crate::percolator::highlight_fields(extra.percolate, seg, local as i32, &slot_fields, plan)? {
+            highlighted.retain(|(k, _)| *k != name);
+            highlighted.push((name, fragments));
+        }
+    }
+    crate::highlight::render_fields(&highlighted, &mut one);
     if let Some(values) = extra.sort_values {
         one.push(',');
         one.push_str(values);
@@ -5819,6 +5828,7 @@ fn fetch_nested_hit(
             source: &map,
             hit: &hit,
             stored: &stored_values,
+            other_doc: None,
         };
         highlighter.render(&mut input, query, cache, &mut one)?;
     }

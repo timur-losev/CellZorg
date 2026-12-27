@@ -12,6 +12,7 @@
 //     createStore, readQueryBuilder, newPercolateSearchContext)
 //   PercolateQuery.java (createWeight: the candidates' scores)
 //   PercolatorMatchedSlotSubFetchPhase.java (the slot and matched queries fields)
+//   PercolatorHighlightSubFetchPhase.java (each slot's highlight fields)
 // and server/src/main/java/org/elasticsearch/index/query/AbstractQueryBuilder.java
 // (parseTopLevelQuery's query name consumer, parseInnerQueryBuilder),
 // server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java
@@ -461,7 +462,7 @@ fn to_query(field: &str, set_name: Option<String>, sources: Vec<Vec<u8>>, map: &
     })?;
     let mut context = map.clone();
     context.limits.allow_unmapped_fields = false;
-    let documents = Arc::new(PercolatorDocuments::new(index).map_err(|e| whole(EsException::internal(e.to_string())))?);
+    let documents = Arc::new(PercolatorDocuments::new(index, sources).map_err(|e| whole(EsException::internal(e.to_string())))?);
     let name = set_name.unwrap_or_else(|| field.to_string());
     Ok(Query::Custom(CustomQuery(Arc::new(PercolateQuery {
         name,
@@ -477,6 +478,8 @@ fn to_query(field: &str, set_name: Option<String>, sources: Vec<Vec<u8>>, map: &
 /// holds nested ones
 struct PercolatorDocuments {
     index: Mutex<SampleIndex>,
+    /// the documents percolated, as given (PercolateQuery.getDocuments)
+    sources: Vec<Vec<u8>>,
     max_doc: i32,
     /// buildRootDocsSlots: the root documents' ids, when some documents
     /// are nested ones (they are excluded from the stored queries' matches)
@@ -484,7 +487,7 @@ struct PercolatorDocuments {
 }
 
 impl PercolatorDocuments {
-    fn new(mut index: SampleIndex) -> Result<PercolatorDocuments, BoxErr> {
+    fn new(mut index: SampleIndex, sources: Vec<Vec<u8>>) -> Result<PercolatorDocuments, BoxErr> {
         let reader = index.reader_mut();
         let max_doc: i32 = reader.leaves.iter().map(|l| l.seg.max_doc).sum();
         let mut roots: Vec<i32> =
@@ -494,7 +497,7 @@ impl PercolatorDocuments {
                 .collect();
         roots.sort_unstable();
         let root_docs = (roots.len() as i32 != max_doc).then_some(roots);
-        Ok(PercolatorDocuments { index: Mutex::new(index), max_doc, root_docs })
+        Ok(PercolatorDocuments { index: Mutex::new(index), sources, max_doc, root_docs })
     }
 
     /// filterNestedDocs: a stored query matches root documents only
@@ -826,6 +829,92 @@ pub(crate) fn hit_fields(
             crate::search::runtime_failure(e.as_ref(), &Query::MatchAll).unwrap_or_else(|| EsException::internal(e.to_string()))
         })?;
         out.extend(fields);
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// PercolatorHighlightSubFetchPhase
+
+/// The highlight fields of a hit for the percolate queries of its search:
+/// for each query whose slot field the hit holds, each matched slot's
+/// document highlighted under the hit's stored query, read from the
+/// percolated index with the slot as its doc id (as Elasticsearch reads
+/// it, nested documents among them or not), named by the field, the slot
+/// (several documents) and the query's name (several percolate queries)
+pub(crate) fn highlight_fields(
+    queries: &[Arc<dyn ReaderRewrite>],
+    seg: &core_codec_lucene::reader::SegmentHandle,
+    doc: i32,
+    slot_fields: &[DocumentField],
+    plan: &crate::highlight::HighlightPlan,
+) -> Result<Vec<(String, Vec<String>)>, EsException> {
+    let failure = |e: BoxErr| crate::search::runtime_failure(e.as_ref(), &Query::MatchAll).unwrap_or_else(|| EsException::internal(e.to_string()));
+    let single = queries.len() == 1;
+    let mut out = Vec::new();
+    for q in queries {
+        let pq = q.as_any().downcast_ref::<PercolateQuery>().expect("located");
+        let stored = pq.stored_of(seg).map_err(failure)?;
+        let Some((_, query)) = pq.stored_query(&stored, doc as usize).map_err(failure)? else { continue };
+        let field_name = if single { SLOT_FIELD_PREFIX.to_string() } else { format!("{SLOT_FIELD_PREFIX}_{}", pq.name) };
+        // a hit that matched none of this query's documents
+        let Some(field) = slot_fields.iter().find(|f| f.name == field_name) else { continue };
+        let query = crate::highlight::HighlightQuery::Query(query);
+        let many = pq.documents.sources.len() > 1;
+        let nested_paths: Vec<String> = pq.context.nested.keys().cloned().collect();
+        let mut index = pq.documents.index.lock().unwrap_or_else(|e| e.into_inner());
+        let reader: &mut IndexReader = index.reader_mut();
+        let stored_docs = match plan.reads_stored() {
+            true => Some(reader.leaves[0].seg.stored_documents().map_err(failure)?),
+            false => None,
+        };
+        for value in &field.values {
+            let Fetched::Long(slot) = value else { continue };
+            let slot = *slot as usize;
+            let Some(source) = pq.documents.sources.get(slot) else { continue };
+            let root = es_data::json::parse(source).map_err(|e| EsException::internal(e.message))?;
+            let map = crate::update::from_node(&root, false);
+            let runtime = crate::search::runtime_values(plan.runtime(), &reader.leaves[0].seg, slot as i32, &map)?;
+            // SearchHit.unpooled(slot, "unknown")
+            let hit = crate::fetch_fields::HitData {
+                id: "unknown",
+                ignored: &[],
+                version: None,
+                tsid: None,
+                routing_hash: None,
+                runtime: &runtime,
+                doc_values: &[],
+            };
+            let stored_values: Vec<(String, core_codec_lucene::stored_fields::StoredValue)> = match &stored_docs {
+                Some(docs) => docs
+                    .get(slot)
+                    .map(|d| {
+                        d.iter()
+                            .filter_map(|sf| {
+                                reader.leaves[0].seg.fields.iter().find(|f| f.number == sf.field_number).map(|f| (f.name.clone(), sf.value.clone()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let mut cache = core_codec_lucene::matches::SegmentDocsCache::default();
+            // the slot as a doc id: a nested document where some precede it
+            let other_doc =
+                pq.documents.root_docs.as_ref().is_some_and(|roots| roots.get(slot) != Some(&(slot as i32))).then_some(nested_paths.as_slice());
+            let mut input =
+                crate::highlight::HitInput { reader, leaf: 0, doc: slot as i32, source: &map, hit: &hit, stored: &stored_values, other_doc };
+            for (key, fragments) in plan.fields_of(&mut input, &query, &mut cache)? {
+                let name = match (single, many) {
+                    (true, false) => key,
+                    (false, false) => format!("{}_{key}", pq.name),
+                    (true, true) => format!("{slot}_{key}"),
+                    (false, true) => format!("{}_{slot}_{key}", pq.name),
+                };
+                out.retain(|(k, _): &(String, Vec<String>)| *k != name);
+                out.push((name, fragments));
+            }
+        }
     }
     Ok(out)
 }
