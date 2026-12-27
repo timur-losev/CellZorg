@@ -475,6 +475,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | the analysis-common tokenizers and the classic filter, on a JFlex scanner shared with the standard tokenizer (23f2b70) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 61/131 (+9) |
 | 2026-12-27 | the 30 Snowball stemmers, translated from Lucene's generated Java, with the snowball and stemmer token filters (b4cfeb4) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 63/131 (+2) |
 | 2026-12-27 | language analyzers for 16 languages on the Snowball stemmers, the snowball, fingerprint, pattern and chinese analyzers, every named stop word set (cccdb3a) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 83/131 (+20) |
+| 2026-12-27 | Lucene's own stemmers (light, minimal, KStem, RSLP and others for 33 stemmer languages), the stem filters and the 17 remaining stemming language analyzers, with Elasticsearch's deprecation warnings for the removed stemmers (4be73b8) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 111/131 (+28) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
