@@ -29,6 +29,7 @@ mod java_char_tables;
 pub mod ngram;
 pub mod normalizers;
 pub mod shingle;
+pub mod snowball;
 pub mod standard;
 mod standard_tables;
 pub mod string_distance;

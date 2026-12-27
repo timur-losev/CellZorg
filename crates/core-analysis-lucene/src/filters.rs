@@ -6,8 +6,8 @@
 //     miscellaneous/{LengthFilter,TruncateTokenFilter,LimitTokenCountFilter,KeepWordFilter,
 //       FingerprintFilter,RemoveDuplicatesTokenFilter,ScandinavianFoldingFilter,
 //       ScandinavianNormalizationFilter,ScandinavianNormalizer}.java,
-//     pattern/{PatternCaptureGroupTokenFilter,PatternReplaceFilter}.java, classic/ClassicFilter.java
-//   lucene/analysis/common/src/java/org/apache/lucene/analysis/fr/FrenchAnalyzer.java (DEFAULT_ARTICLES)
+//     pattern/{PatternCaptureGroupTokenFilter,PatternReplaceFilter}.java, classic/ClassicFilter.java,
+//     snowball/SnowballFilter.java, fr/FrenchAnalyzer.java (DEFAULT_ARTICLES)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
 //
@@ -98,6 +98,26 @@ pub fn classic(mut input: Analyzed) -> Analyzed {
             }
             TokenType::Acronym => t.term.retain(|c| c != '.'),
             _ => {}
+        }
+    }
+    input
+}
+
+/// SnowballFilter(in, name)'s stemmer class name: German2 is German. None
+/// when org.tartarus.snowball.ext has no <name>Stemmer.
+pub fn snowball_class(name: &str) -> Option<String> {
+    let name = if name == "German2" { "German" } else { name };
+    crate::snowball::stem(name, &[]).map(|_| name.to_string())
+}
+
+/// SnowballFilter: every term but a keyword stemmed by the stemmer of
+/// this class name (as snowball_class gives it).
+pub fn snowball(mut input: Analyzed, class: &str) -> Analyzed {
+    for t in &mut input.tokens {
+        if !t.keyword {
+            let units: Vec<u16> = t.term.encode_utf16().collect();
+            let stem = crate::snowball::stem(class, &units).expect("a stemmer class");
+            t.term = String::from_utf16_lossy(&stem);
         }
     }
     input

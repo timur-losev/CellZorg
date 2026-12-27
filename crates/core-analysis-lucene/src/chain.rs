@@ -260,6 +260,8 @@ pub enum TokenFilter {
     Apostrophe,
     /// ClassicFilter
     Classic,
+    /// SnowballFilter of the stemmer of this class name
+    Snowball(Arc<str>),
     /// ElisionFilter(input, articles)
     Elision { articles: Arc<CharArraySet> },
     /// LengthFilter(input, min, max), its bounds checked
@@ -341,6 +343,7 @@ impl TokenFilter {
             self,
             TokenFilter::KeywordMarker { .. }
                 | TokenFilter::PorterStem
+                | TokenFilter::Snowball(_)
                 | TokenFilter::Truncate { .. }
                 | TokenFilter::HindiNormalization
                 | TokenFilter::BengaliNormalization
@@ -372,6 +375,7 @@ impl TokenFilter {
             }
             TokenFilter::Apostrophe => filters::apostrophe(input),
             TokenFilter::Classic => filters::classic(input),
+            TokenFilter::Snowball(class) => filters::snowball(input, class),
             TokenFilter::Elision { articles } => filters::elision(input, articles),
             TokenFilter::Length { min, max } => filters::length(input, *min, *max),
             TokenFilter::Truncate { length } => filters::truncate(input, *length),

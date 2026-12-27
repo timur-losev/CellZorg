@@ -30,7 +30,8 @@
 //     BengaliNormalizationFilterFactory,IndicNormalizationFilterFactory,SerbianNormalizationFilterFactory,
 //     PathHierarchyTokenizerFactory,PatternTokenizerFactory,SimplePatternTokenizerFactory,
 //     SimplePatternSplitTokenizerFactory,XLowerCaseTokenizerFactory,CharGroupTokenizerFactory,
-//     ClassicTokenizerFactory,UAX29URLEmailTokenizerFactory,ClassicFilterFactory}.java
+//     ClassicTokenizerFactory,UAX29URLEmailTokenizerFactory,ClassicFilterFactory,
+//     SnowballTokenFilterFactory,StemmerTokenFilterFactory}.java
 //   server/src/main/java/org/elasticsearch/index/analysis/PreConfiguredCharFilter.java
 //   server/src/main/java/org/elasticsearch/index/analysis/NormalizingCharFilterFactory.java
 //   server/src/main/java/org/elasticsearch/common/regex/Regex.java (compile, flagsFromString)
@@ -86,7 +87,7 @@ use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
 use core_codec_lucene::java_hash::JavaHashSet;
 use core_analysis_lucene::synonym::{self, RuleError, RuleSink, SynonymMapBuilder};
-use core_analysis_lucene::standard::DEFAULT_MAX_TOKEN_LENGTH;
+use core_analysis_lucene::standard::{java_to_lower, java_to_upper, DEFAULT_MAX_TOKEN_LENGTH};
 use core_analysis_lucene::{Analyzed, Analyzer};
 use es_codec::index_metadata::SettingValue;
 
@@ -274,6 +275,7 @@ const PORTED_FILTERS: &[&str] = &[
     "cjk_width", "scandinavian_folding", "scandinavian_normalization", "german_normalization", "pattern_replace",
     "pattern_capture", "unique", "arabic_normalization", "persian_normalization", "sorani_normalization",
     "hindi_normalization", "bengali_normalization", "indic_normalization", "serbian_normalization", "classic",
+    "snowball", "stemmer",
 ];
 const PORTED_TOKENIZERS: &[&str] = &[
     "standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram", "path_hierarchy",
@@ -950,6 +952,20 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
         }
         "reverse" => TokenFilterFactory::plain(name, vec![TokenFilter::Reverse], false),
         "porter_stem" => TokenFilterFactory::plain(name, vec![TokenFilter::PorterStem], false),
+        // SnowballTokenFilterFactory: the stemmer class is looked up when a
+        // filter is made
+        "snowball" => {
+            let language = get(s, "language").or_else(|| get(s, "name")).map(|v| v.into_owned());
+            let class = capitalize(language.as_deref().unwrap_or("English"));
+            TokenFilterFactory { create: snowball_filter(&class).map(|f| vec![f]), ..TokenFilterFactory::plain(name, vec![], false) }
+        }
+        // StemmerTokenFilterFactory: the language is checked when the
+        // factory is made
+        "stemmer" => {
+            let language = get(s, "language").or_else(|| get(s, "name")).map(|v| v.into_owned());
+            let language = capitalize(language.as_deref().unwrap_or("porter"));
+            TokenFilterFactory::plain(name, vec![stemmer_filter(&language)?], false)
+        }
         // ShingleTokenFilterFactory: the sizes' spread bounded by the index
         "shingle" => {
             let max_shingle_size = get_as_int(s, "max_shingle_size", shingle::DEFAULT_MAX_SHINGLE_SIZE)?;
@@ -1257,6 +1273,8 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
         "edge_ngram" => Ok(no_synonyms(name, Ok(vec![TokenFilter::EdgeNGram { min_gram: 1, max_gram: 1, preserve_original: false }]))),
         "ngram" => Ok(no_synonyms(name, Ok(vec![TokenFilter::NGram { min_gram: 1, max_gram: 2, preserve_original: false }]))),
         "porter_stem" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::PorterStem], false)),
+        "snowball" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Snowball("English".into())], false)),
+        "stemmer" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::PorterStem], false)),
         "reverse" => Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Reverse], false)),
         // singleton("shingle", false, false, ...): new ShingleFilter(input)
         // with a DisableGraphAttribute
@@ -1650,6 +1668,92 @@ fn parse_token_chars(s: &ComponentSettings) -> Result<Option<Vec<CharClass>>, An
         out.extend(found);
     }
     Ok(Some(out))
+}
+
+/// Strings.capitalize: the first char upper-cased.
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => java_to_upper(first).to_string() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// String.equalsIgnoreCase, char by char: equal, or equal upper-cased, or
+/// equal upper- then lower-cased.
+fn java_equals_ignore_case(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(&x, &y)| {
+            let (ux, uy) = (java_to_upper(x), java_to_upper(y));
+            x == y || ux == uy || java_to_lower(ux) == java_to_lower(uy)
+        })
+}
+
+/// new SnowballFilter(in, name): the stemmer of org.tartarus.snowball.ext,
+/// or the IllegalArgumentException of a class that is not there.
+fn snowball_filter(name: &str) -> Result<TokenFilter, AnalysisError> {
+    match filters::snowball_class(name) {
+        Some(class) => Ok(TokenFilter::Snowball(class.into())),
+        None => {
+            let class = if name == "German2" { "German" } else { name };
+            Err(AnalysisError::Wrapped {
+                kind: "illegal_argument_exception",
+                reason: format!("Invalid stemmer class specified: {class}"),
+                cause: Some(Box::new(AnalysisError::Wrapped {
+                    kind: "class_not_found_exception",
+                    reason: format!("org.tartarus.snowball.ext.{class}Stemmer"),
+                    cause: None,
+                })),
+            })
+        }
+    }
+}
+
+/// StemmerTokenFilterFactory.create: the filter of a language (compared
+/// ignoring case), any other name being a Snowball stemmer class.
+fn stemmer_filter(language: &str) -> Result<TokenFilter, AnalysisError> {
+    const SNOWBALL: &[(&str, &str)] = &[
+        ("armenian", "Armenian"), ("basque", "Basque"), ("catalan", "Catalan"), ("danish", "Danish"),
+        ("dutch", "Dutch"), ("porter2", "English"), ("estonian", "Estonian"), ("finnish", "Finnish"),
+        ("french", "French"), ("german", "German"), ("hungarian", "Hungarian"), ("irish", "Irish"),
+        ("italian", "Italian"), ("lithuanian", "Lithuanian"), ("norwegian", "Norwegian"), ("portuguese", "Portuguese"),
+        ("romanian", "Romanian"), ("russian", "Russian"), ("serbian", "Serbian"), ("spanish", "Spanish"),
+        ("swedish", "Swedish"), ("turkish", "Turkish"),
+    ];
+    // the languages of Lucene's other stemmers, not ported yet
+    const NOT_PORTED: &[&str] = &[
+        "arabic", "bengali", "brazilian", "bulgarian", "czech", "light_english", "lightEnglish", "kstem",
+        "minimal_english", "minimalEnglish", "light_finish", "lightFinish", "light_finnish", "lightFinnish",
+        "light_french", "lightFrench", "minimal_french", "minimalFrench", "galician", "minimal_galician",
+        "light_german", "lightGerman", "minimal_german", "minimalGerman", "greek", "hindi", "light_hungarian",
+        "lightHungarian", "indonesian", "light_italian", "lightItalian", "latvian", "light_norwegian",
+        "lightNorwegian", "minimal_norwegian", "light_nynorsk", "lightNynorsk", "minimal_nynorsk", "minimalNynorsk",
+        "persian", "light_portuguese", "lightPortuguese", "minimal_portuguese", "minimalPortuguese",
+        "portuguese_rslp", "light_russian", "lightRussian", "spanish_plural", "light_spanish", "lightSpanish",
+        "sorani", "light_swedish", "lightSwedish",
+    ];
+    // the deprecated ones, which also log a critical deprecation warning
+    const DEPRECATED: &[&str] = &["dutch_kp", "dutchKp", "kp", "lovins", "german2"];
+    let is = |name: &str| java_equals_ignore_case(name, language);
+    if let Some((_, class)) = SNOWBALL.iter().find(|(l, _)| is(l)) {
+        return Ok(TokenFilter::Snowball((*class).into()));
+    }
+    if is("english") || is("porter") {
+        return Ok(TokenFilter::PorterStem);
+    }
+    if is("possessive_english") || is("possessiveEnglish") {
+        return Ok(TokenFilter::EnglishPossessive);
+    }
+    if DEPRECATED.iter().any(|l| is(l)) {
+        return Err(AnalysisError::NotSupported(format!(
+            "the deprecated [{language}] stemmer is not supported (its deprecation warning is not emitted)"
+        )));
+    }
+    if NOT_PORTED.iter().any(|l| is(l)) {
+        return Err(AnalysisError::NotSupported(format!("the [stemmer] token filter language [{language}] is not supported yet")));
+    }
+    snowball_filter(language)
 }
 
 /// tokenizer_factory in an index of these limits.
