@@ -495,6 +495,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-27 | 764fb59: the join field of parent-join with its parent id fields (modules-parent-join) | 2541 of 2600 (97.7%): no change (its suite is a module suite: 6 of 27 so far, the queries, inner hits and aggregations still to come; first given as 6 of 24, miscounted); no regressions |
 | 2026-12-27 | fdc37cd: the parent_id, has_child and has_parent queries and the children and parent aggregations (modules-parent-join), sub-aggregations of single-bucket aggregations in AggregatorsReducer order | 2541 of 2600 (97.7%): no change (the parent-join module suite went from 6 to 18 of 27; first given as 15 of 24, miscounted); no regressions |
 | 2026-12-27 | 6b0f0c4: the inner hits of has_child and has_parent queries (modules-parent-join) | 2541 of 2600 (97.7%): no change (the parent-join module suite went from 18 to 23 of 27); no regressions |
+| 2026-12-27 | 05f5250: Lucene expressions and the expression script engine (modules-lang-expression), the lang-expression and parent-join modules in nodes info | 2541 of 2600 (97.7%): no change (the lang-expression module suite passes 3 of 3); no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
