@@ -1216,7 +1216,7 @@ pub(crate) fn read_processor(processor_type: &str, value: &JNode) -> Result<Proc
 
 /// The processor types this node runs (the processor factories it has),
 /// sorted.
-pub(crate) const PROCESSOR_TYPES: [&str; 34] = [
+pub(crate) const PROCESSOR_TYPES: [&str; 35] = [
     "append",
     "bytes",
     "community_id",
@@ -1230,6 +1230,7 @@ pub(crate) const PROCESSOR_TYPES: [&str; 34] = [
     "fail",
     "fingerprint",
     "foreach",
+    "grok",
     "gsub",
     "join",
     "json",
@@ -1309,6 +1310,7 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
         "user_agent" => crate::ingest_user_agent::create_user_agent,
         "fingerprint" => crate::ingest_fingerprint::create_fingerprint,
         "network_direction" => crate::ingest_network::create_network_direction,
+        "grok" => crate::grok::create_grok,
         _ if ES_PROCESSOR_TYPES.contains(&processor_type) => {
             return Err(EsException::not_supported(format!("ingest processors are not supported yet: [{processor_type}]")))
         }
@@ -1423,7 +1425,7 @@ mod tests {
         assert_eq!(e.reason, "No processor type exists with name [foo]");
         assert_eq!(e.suppressed.len(), 1);
         assert_eq!(e.suppressed[0].reason, "processor config cannot be [null]");
-        let e = validate(r#"{"processors":[{"grok":{}}]}"#).unwrap_err();
+        let e = validate(r#"{"processors":[{"html_strip":{}}]}"#).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
         let e = validate(r#"{"processors":[{"set":{"tag":"t"}}]}"#).unwrap_err();
         assert_eq!(e.reason, "[field] required property is missing");

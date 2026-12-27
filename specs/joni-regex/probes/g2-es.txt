@@ -1,0 +1,172 @@
+PATTERN "%{NUMBER:val:float} %{NUMBER:status:int} <%{WORD:msg}>"
+  "123.42 400 <foo>" -> {"val": 123.42, "msg": "foo", "status": 400}
+  "1e3 1 <x>" -> {"val": 3.0, "msg": "x", "status": 1}
+  "nope" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [nope]"
+PATTERN "%{NUMBER:a:long} %{NUMBER:b:double} %{WORD:c:boolean} %{WORD:d:string} %{WORD:e:other}"
+  "5 2.5 true x y" -> {"a": 5, "b": 2.5, "c": true, "d": "x", "e": "y"}
+  "5 2.5 TRUE x y" -> {"a": 5, "b": 2.5, "c": true, "d": "x", "e": "y"}
+  "5 2.5 yes x y" -> {"a": 5, "b": 2.5, "c": false, "d": "x", "e": "y"}
+PATTERN "%{NUMBER:a:int}"
+  "1.5" -> ERR number_format_exception "For input string: \"1.5\""
+  "99999999999" -> ERR number_format_exception "For input string: \"99999999999\""
+  "-0" -> {"a": 0}
+  "+3" -> {"a": 3}
+  "007" -> {"a": 7}
+PATTERN "%{NUMBER:a:long}"
+  "99999999999" -> {"a": 99999999999}
+  "1.5" -> ERR number_format_exception "For input string: \"1.5\""
+PATTERN "%{NUMBER:a:float}"
+  "1.1" -> {"a": 1.1}
+  "1e40" -> {"a": 1.0}
+  "-0" -> {"a": -0.0}
+  "3.4028235e38" -> {"a": 3.4028234}
+  "16777217" -> {"a": 16777216.0}
+  "0.1" -> {"a": 0.1}
+PATTERN "%{NUMBER:a:double}"
+  "1.1" -> {"a": 1.1}
+  "1e400" -> {"a": 1.0}
+  "-0" -> {"a": -0.0}
+  "0.1" -> {"a": 0.1}
+  "1E5" -> {"a": 1.0}
+  "1.0" -> {"a": 1.0}
+PATTERN "%{WORD:a:boolean}"
+  "True" -> {"a": true}
+  "false" -> {"a": false}
+  "1" -> {"a": false}
+PATTERN "%{WORD:a:b:c:d}"
+  "x" -> {"a": "x"}
+PATTERN "%{WORD:a:}"
+  "x" -> {"a": "x"}
+PATTERN "%{WORD:a:int:x}"
+  "x" -> {"a": "x"}
+PATTERN "%{WORD:z} %{WORD:y} %{WORD:x} %{WORD:a}"
+  "1 2 3 4" -> {"x": "3", "a": "4", "y": "2", "z": "1"}
+PATTERN "%{WORD:b.c} %{WORD:b.a} %{WORD:a}"
+  "1 2 3" -> {"a": "3", "b": {"a": "2", "c": "1"}}
+PATTERN "%{WORD:a} %{WORD:a} %{WORD:a}"
+  "1 2 3" -> {"a": ["1", "2", "3"]}
+PATTERN "%{WORD:a}(?: %{WORD:a})?"
+  "1" -> {"a": "1"}
+  "1 2" -> {"a": ["1", "2"]}
+PATTERN "%{WORD:a} %{WORD:b} %{WORD:a}"
+  "1 2 3" -> {"a": ["1", "3"], "b": "2"}
+PATTERN "%{WORD:a:int} %{WORD:a}"
+  "1 2" -> {"a": [1, "2"]}
+PATTERN "(?<a>x)%{WORD:a}"
+  "xy" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [xy]"
+PATTERN "%{WORD:[a][b]} %{WORD:@timestamp} %{WORD:x-y}"
+  "1 2 3" -> {"@timestamp": "2", "[a][b]": "1", "x-y": "3"}
+PATTERN "%{WORD} %{WORD:a}"
+  "1 2" -> {"a": "2"}
+PATTERN "%{WORD=foo:a}"
+  "foo" -> {}
+PATTERN "%{WORD:a=x}"
+  "foo" -> {"a": "foo"}
+PATTERN "%{word:a}"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [%{word:a}]. Unable to find pattern [word] in Grok's pattern dictionary"
+PATTERN "%{WORD:a}%{"
+  "foo%{" -> {"a": "foo"}
+PATTERN "%{WORD :a}"
+  "foo" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [foo]"
+PATTERN "%{UNKNOWN:a}"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [%{UNKNOWN:a}]. Unable to find pattern [UNKNOWN] in Grok's pattern dictionary"
+PATTERN "%{IP:client} %{WORD:method} %{URIPATHPARAM:request} %{NUMBER:bytes} %{NUMBER:duration}"
+  "55.3.244.1 GET /index.html 15824 0.043" -> {"duration": "0.043", "request": "/index.html", "client": "55.3.244.1", "method": "GET", "bytes": "15824"}
+PATTERN "%{COMBINEDAPACHELOG}"
+  "127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] \"GET /apache_pb.gif HTTP/1.0\" 200 2326 \"http://ex.com/\" \"Mozilla/4.08\"" -> {"request": "/apache_pb.gif", "referrer": "\"http://ex.com/\"", "agent": "\"Mozilla/4.08\"", "auth": "frank", "ident": "-", "response": "200", "bytes": "2326", "clientip": "127.0.0.1", "verb": "GET", "httpversion": "1.0", "timestamp": "10/Oct/2000:13:55:36 -0700"}
+PATTERN "%{COMBINEDAPACHELOG}" OPTIONS {"ecs_compatibility": "v1"}
+  "127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] \"GET /apache_pb.gif HTTP/1.0\" 200 2326 \"http://ex.com/\" \"Mozilla/4.08\"" -> {"http": {"request": {"method": "GET", "referrer": "http://ex.com/"}, "version": "1.0", "response": {"body": {"bytes": 2326}, "status_code": 200}}, "source": {"address": "127.0.0.1"}, "user": {"name": "frank"}, "url": {"original": "/apache_pb.gif"}, "user_agent": {"original": "Mozilla/4.08"}, "timestamp": "10/Oct/2000:13:55:36 -0700"}
+PATTERN "%{SYSLOGLINE}" OPTIONS {"ecs_compatibility": "v1"}
+  "Mar  1 12:00:00 host prog[123]: message here" -> {"host": {"hostname": "host"}, "process": {"name": "prog", "pid": 123}, "message": "message here", "timestamp": "Mar  1 12:00:00"}
+PATTERN "%{TIMESTAMP_ISO8601:ts} %{LOGLEVEL:lvl} %{GREEDYDATA:msg}"
+  "2026-12-27T10:00:00.123Z ERROR boom it failed" -> {"msg": "boom it failed", "lvl": "ERROR", "ts": "2026-12-27T10:00:00.123Z"}
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"MY": "%{OTHER}b", "OTHER": "a"}}
+  "ab" -> {"a": "ab"}
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"MY": "%{MY}b"}}
+  HTTP 400 "[patterns] Invalid regex pattern found in: [%{MY:a}]. circular reference detected: MY->MY"
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"MY": "%{OTHER}b", "OTHER": "%{MY}"}}
+  HTTP 400 "[patterns] Invalid regex pattern found in: [%{MY:a}]. circular reference detected: OTHER->MY->OTHER"
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"MY": "%{NOPE}b"}}
+  HTTP 400 "[patterns] Invalid regex pattern found in: [%{MY:a}]. pattern [MY] is referencing a non-existent pattern [NOPE]"
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"MY": "%{OTHER:x}b", "OTHER": "a"}}
+  "ab" -> {"x": "a", "a": "ab"}
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"MY": "%{OTHER"}}
+  HTTP 400 "[patterns] Invalid regex pattern found in: [%{MY:a}]. pattern [%{OTHER] has an invalid syntax"
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"MY": "(?<x>a)b"}}
+  "ab" -> {"x": "a", "a": "ab"}
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"MY": 5}}
+  HTTP 400 "[patterns] Invalid regex pattern found in: [%{MY:a}]. class java.lang.Integer cannot be cast to class java.lang.String (java.lang.Integer and java.lang.String are in module java.base of loader 'bootstrap')"
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"UNUSED": "%{NOPE}", "MY": "ab"}}
+  HTTP 400 "[patterns] Invalid regex pattern found in: [%{MY:a}]. pattern [UNUSED] is referencing a non-existent pattern [NOPE]"
+PATTERN "%{MY:a}" OPTIONS {"pattern_definitions": {"MY": "ab", "B": "%{C}", "C": "%{B}"}}
+  HTTP 400 "[patterns] Invalid regex pattern found in: [%{MY:a}]. circular reference detected: B->C->B"
+PATTERN ["%{ONE:one}", "%{TWO:two}"] OPTIONS {"pattern_definitions": {"ONE": "1", "TWO": "2"}, "trace_match": true}
+  "abc2xyz" -> {"two": "2"} _ingest={"_grok_match_index": "1"}
+  "1" -> {"one": "1"} _ingest={"_grok_match_index": "0"}
+  "3" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [3]"
+PATTERN ["%{ONE:one}"] OPTIONS {"pattern_definitions": {"ONE": "1"}, "trace_match": true}
+  "1" -> {"one": "1"} _ingest={"_grok_match_index": "0"}
+PATTERN ["%{ONE:one}", "x"] OPTIONS {"pattern_definitions": {"ONE": "1"}, "trace_match": true}
+  "x" -> {} _ingest={"_grok_match_index": "1"}
+PATTERN ["(?<a>1)", "(?<b>2)"]
+  "2" -> {"b": "2"}
+PATTERN ["(?<a>1)|(?<b>2)"]
+  "2" -> {"b": "2"}
+PATTERN "%{WORD:a}"
+  5 -> ERR illegal_argument_exception "field [f] of type [java.lang.Integer] cannot be cast to [java.lang.String]"
+  null -> ERR illegal_argument_exception "field [f] is null, cannot process it."
+  ["x"] -> ERR illegal_argument_exception "field [f] of type [java.util.ArrayList] cannot be cast to [java.lang.String]"
+  {"k": 1} -> ERR illegal_argument_exception "field [f] of type [java.util.HashMap] cannot be cast to [java.lang.String]"
+  true -> ERR illegal_argument_exception "field [f] of type [java.lang.Boolean] cannot be cast to [java.lang.String]"
+PATTERN "%{WORD:a}" OPTIONS {"ignore_missing": true, "field": "missing"}
+  "x" -> {}
+PATTERN "%{WORD:a}" OPTIONS {"field": "missing"}
+  "x" -> ERR illegal_argument_exception "field [missing] not present as part of path [missing]"
+PATTERN "%{WORD:a}" OPTIONS {"ecs_compatibility": "v2"}
+  HTTP 400 "[ecs_compatibility] unsupported mode 'v2'"
+PATTERN "%{WORD:a}" OPTIONS {"trace_match": "yes"}
+  HTTP 400 "[trace_match] property isn't a boolean, but of type [java.lang.String]"
+PATTERN []
+  HTTP 400 "[patterns] List of patterns must not be empty"
+PATTERN ""
+  "x" -> {}
+PATTERN "%{WORD:f}"
+  "x y" -> {}
+PATTERN "%{WORD:_ingest.z}"
+  "x" -> {} _ingest={"z": "x"}
+PATTERN "%{WORD:_source.z}"
+  "x" -> {"z": "x"}
+PATTERN "%{WORD:_id}"
+  "x" -> {}
+PATTERN "%{WORD:a.b}%{WORD:a}"
+  "x" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [x]"
+PATTERN "%{DATA:a}"
+  "x" -> {"a": ""}
+PATTERN "(?<a>x*)"
+  "yyy" -> {"a": ""}
+PATTERN "(?<a>\u00e9)(?<b>.)"
+  "\u00e9\u00e9" -> {"a": "\u00e9", "b": "\u00e9"}
+  "a\u00e9x" -> {"a": "\u00e9", "b": "x"}
+PATTERN "%{EMAILADDRESS:e}"
+  "a.b@c.d" -> {"e": "a.b@c.d"}
+PATTERN "%{UUID:u}"
+  "123e4567-e89b-12d3-a456-426614174000" -> {"u": "123e4567-e89b-12d3-a456-426614174000"}
+PATTERN "%{IPV6:ip}"
+  "::1" -> {"ip": "::1"}
+  "fe80::1%eth0" -> {"ip": "fe80::1%eth0"}
+PATTERN "%{HOSTNAME:h}"
+  "a.b-c.com" -> {"h": "a.b-c.com"}
+PATTERN "%{QUOTEDSTRING:q}"
+  "\"a \\\" b\"" -> {"q": "\"a \\\" b\""}
+  "'x'" -> {"q": "'x'"}
+PATTERN "%{URI:u}"
+  "https://u:p@h.com:80/a/b?c=d#e" -> {"u": "https://u:p@h.com:80/a/b?c=d#e", "port": "80"}
+PATTERN "%{HTTPDATE:d}"
+  "10/Oct/2000:13:55:36 -0700" -> {"d": "10/Oct/2000:13:55:36 -0700"}
+PATTERN "%{CISCOMAC:m} %{WINDOWSMAC:w} %{COMMONMAC:c}"
+  "0123.4567.89ab 01-23-45-67-89-ab 01:23:45:67:89:ab" -> {"c": "01:23:45:67:89:ab", "m": "0123.4567.89ab", "w": "01-23-45-67-89-ab"}
+PATTERN "%{BASE16FLOAT:f} %{BASE10NUM:n} %{POSINT:p} %{NONNEGINT:nn} %{INT:i}"
+  "0x1.8p3 -12.5 7 0 -3" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [0x1.8p3 -12.5 7 0 -3]"
+PATTERN "%{PATH:p}"
+  "/usr/bin" -> {"p": "/usr/bin"}
+  "C:\\Windows\\x" -> {"p": "C:\\Windows\\x"}

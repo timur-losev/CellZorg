@@ -1,0 +1,1200 @@
+PATTERN "(?<a>.)(?<b>.)"
+  "xx" -> {"a": "x", "b": "x"}
+PATTERN "(?<a>.)(?<c>.)"
+  "xx" -> {"a": "x", "c": "x"}
+PATTERN "(?<a>.)(?<d>.)"
+  "xx" -> {"d": "x", "a": "x"}
+PATTERN "(?<a>.)(?<e>.)"
+  "xx" -> {"a": "x", "e": "x"}
+PATTERN "(?<a>.)(?<g>.)"
+  "xx" -> {"a": "x", "g": "x"}
+PATTERN "(?<a>.)(?<h>.)"
+  "xx" -> {"h": "x", "a": "x"}
+PATTERN "(?<a>.)(?<i>.)"
+  "xx" -> {"a": "x", "i": "x"}
+PATTERN "(?<a>.)(?<j>.)"
+  "xx" -> {"a": "x", "j": "x"}
+PATTERN "(?<a>.)(?<k>.)"
+  "xx" -> {"a": "x", "k": "x"}
+PATTERN "(?<a>.)(?<l>.)"
+  "xx" -> {"l": "x", "a": "x"}
+PATTERN "(?<a>.)(?<m>.)"
+  "xx" -> {"a": "x", "m": "x"}
+PATTERN "(?<a>.)(?<n>.)"
+  "xx" -> {"a": "x", "n": "x"}
+PATTERN "(?<a>.)(?<o>.)"
+  "xx" -> {"a": "x", "o": "x"}
+PATTERN "(?<a>.)(?<p>.)"
+  "xx" -> {"p": "x", "a": "x"}
+PATTERN "(?<a>.)(?<q>.)"
+  "xx" -> {"a": "x", "q": "x"}
+PATTERN "(?<a>.)(?<r>.)"
+  "xx" -> {"a": "x", "r": "x"}
+PATTERN "(?<a>.)(?<s>.)"
+  "xx" -> {"a": "x", "s": "x"}
+PATTERN "(?<a>.)(?<t>.)"
+  "xx" -> {"t": "x", "a": "x"}
+PATTERN "(?<a>.)(?<u>.)"
+  "xx" -> {"a": "x", "u": "x"}
+PATTERN "(?<a>.)(?<v>.)"
+  "xx" -> {"a": "x", "v": "x"}
+PATTERN "(?<a>.)(?<w>.)"
+  "xx" -> {"a": "x", "w": "x"}
+PATTERN "(?<a>.)(?<x>.)"
+  "xx" -> {"x": "x", "a": "x"}
+PATTERN "(?<a>.)(?<y>.)"
+  "xx" -> {"a": "x", "y": "x"}
+PATTERN "(?<a>.)(?<z>.)"
+  "xx" -> {"a": "x", "z": "x"}
+PATTERN "(?<b>.)(?<a>.)"
+  "xx" -> {"a": "x", "b": "x"}
+PATTERN "(?<b>.)(?<c>.)"
+  "xx" -> {"b": "x", "c": "x"}
+PATTERN "(?<b>.)(?<d>.)"
+  "xx" -> {"d": "x", "b": "x"}
+PATTERN "(?<b>.)(?<e>.)"
+  "xx" -> {"e": "x", "b": "x"}
+PATTERN "(?<b>.)(?<g>.)"
+  "xx" -> {"b": "x", "g": "x"}
+PATTERN "(?<b>.)(?<h>.)"
+  "xx" -> {"h": "x", "b": "x"}
+PATTERN "(?<b>.)(?<i>.)"
+  "xx" -> {"i": "x", "b": "x"}
+PATTERN "(?<b>.)(?<j>.)"
+  "xx" -> {"b": "x", "j": "x"}
+PATTERN "(?<b>.)(?<k>.)"
+  "xx" -> {"b": "x", "k": "x"}
+PATTERN "(?<b>.)(?<l>.)"
+  "xx" -> {"l": "x", "b": "x"}
+PATTERN "(?<b>.)(?<m>.)"
+  "xx" -> {"m": "x", "b": "x"}
+PATTERN "(?<b>.)(?<n>.)"
+  "xx" -> {"b": "x", "n": "x"}
+PATTERN "(?<b>.)(?<o>.)"
+  "xx" -> {"b": "x", "o": "x"}
+PATTERN "(?<b>.)(?<p>.)"
+  "xx" -> {"p": "x", "b": "x"}
+PATTERN "(?<b>.)(?<q>.)"
+  "xx" -> {"q": "x", "b": "x"}
+PATTERN "(?<b>.)(?<r>.)"
+  "xx" -> {"b": "x", "r": "x"}
+PATTERN "(?<b>.)(?<s>.)"
+  "xx" -> {"b": "x", "s": "x"}
+PATTERN "(?<b>.)(?<t>.)"
+  "xx" -> {"t": "x", "b": "x"}
+PATTERN "(?<b>.)(?<u>.)"
+  "xx" -> {"u": "x", "b": "x"}
+PATTERN "(?<b>.)(?<v>.)"
+  "xx" -> {"b": "x", "v": "x"}
+PATTERN "(?<b>.)(?<w>.)"
+  "xx" -> {"b": "x", "w": "x"}
+PATTERN "(?<b>.)(?<x>.)"
+  "xx" -> {"x": "x", "b": "x"}
+PATTERN "(?<b>.)(?<y>.)"
+  "xx" -> {"y": "x", "b": "x"}
+PATTERN "(?<b>.)(?<z>.)"
+  "xx" -> {"b": "x", "z": "x"}
+PATTERN "(?<c>.)(?<a>.)"
+  "xx" -> {"a": "x", "c": "x"}
+PATTERN "(?<c>.)(?<b>.)"
+  "xx" -> {"b": "x", "c": "x"}
+PATTERN "(?<c>.)(?<d>.)"
+  "xx" -> {"d": "x", "c": "x"}
+PATTERN "(?<c>.)(?<e>.)"
+  "xx" -> {"e": "x", "c": "x"}
+PATTERN "(?<c>.)(?<g>.)"
+  "xx" -> {"c": "x", "g": "x"}
+PATTERN "(?<c>.)(?<h>.)"
+  "xx" -> {"h": "x", "c": "x"}
+PATTERN "(?<c>.)(?<i>.)"
+  "xx" -> {"i": "x", "c": "x"}
+PATTERN "(?<c>.)(?<j>.)"
+  "xx" -> {"j": "x", "c": "x"}
+PATTERN "(?<c>.)(?<k>.)"
+  "xx" -> {"c": "x", "k": "x"}
+PATTERN "(?<c>.)(?<l>.)"
+  "xx" -> {"l": "x", "c": "x"}
+PATTERN "(?<c>.)(?<m>.)"
+  "xx" -> {"m": "x", "c": "x"}
+PATTERN "(?<c>.)(?<n>.)"
+  "xx" -> {"n": "x", "c": "x"}
+PATTERN "(?<c>.)(?<o>.)"
+  "xx" -> {"c": "x", "o": "x"}
+PATTERN "(?<c>.)(?<p>.)"
+  "xx" -> {"p": "x", "c": "x"}
+PATTERN "(?<c>.)(?<q>.)"
+  "xx" -> {"q": "x", "c": "x"}
+PATTERN "(?<c>.)(?<r>.)"
+  "xx" -> {"r": "x", "c": "x"}
+PATTERN "(?<c>.)(?<s>.)"
+  "xx" -> {"c": "x", "s": "x"}
+PATTERN "(?<c>.)(?<t>.)"
+  "xx" -> {"t": "x", "c": "x"}
+PATTERN "(?<c>.)(?<u>.)"
+  "xx" -> {"u": "x", "c": "x"}
+PATTERN "(?<c>.)(?<v>.)"
+  "xx" -> {"v": "x", "c": "x"}
+PATTERN "(?<c>.)(?<w>.)"
+  "xx" -> {"c": "x", "w": "x"}
+PATTERN "(?<c>.)(?<x>.)"
+  "xx" -> {"x": "x", "c": "x"}
+PATTERN "(?<c>.)(?<y>.)"
+  "xx" -> {"y": "x", "c": "x"}
+PATTERN "(?<c>.)(?<z>.)"
+  "xx" -> {"z": "x", "c": "x"}
+PATTERN "(?<d>.)(?<a>.)"
+  "xx" -> {"d": "x", "a": "x"}
+PATTERN "(?<d>.)(?<b>.)"
+  "xx" -> {"d": "x", "b": "x"}
+PATTERN "(?<d>.)(?<c>.)"
+  "xx" -> {"d": "x", "c": "x"}
+PATTERN "(?<d>.)(?<e>.)"
+  "xx" -> {"d": "x", "e": "x"}
+PATTERN "(?<d>.)(?<g>.)"
+  "xx" -> {"d": "x", "g": "x"}
+PATTERN "(?<d>.)(?<h>.)"
+  "xx" -> {"d": "x", "h": "x"}
+PATTERN "(?<d>.)(?<i>.)"
+  "xx" -> {"d": "x", "i": "x"}
+PATTERN "(?<d>.)(?<j>.)"
+  "xx" -> {"d": "x", "j": "x"}
+PATTERN "(?<d>.)(?<k>.)"
+  "xx" -> {"d": "x", "k": "x"}
+PATTERN "(?<d>.)(?<l>.)"
+  "xx" -> {"d": "x", "l": "x"}
+PATTERN "(?<d>.)(?<m>.)"
+  "xx" -> {"d": "x", "m": "x"}
+PATTERN "(?<d>.)(?<n>.)"
+  "xx" -> {"d": "x", "n": "x"}
+PATTERN "(?<d>.)(?<o>.)"
+  "xx" -> {"d": "x", "o": "x"}
+PATTERN "(?<d>.)(?<p>.)"
+  "xx" -> {"p": "x", "d": "x"}
+PATTERN "(?<d>.)(?<q>.)"
+  "xx" -> {"d": "x", "q": "x"}
+PATTERN "(?<d>.)(?<r>.)"
+  "xx" -> {"d": "x", "r": "x"}
+PATTERN "(?<d>.)(?<s>.)"
+  "xx" -> {"d": "x", "s": "x"}
+PATTERN "(?<d>.)(?<t>.)"
+  "xx" -> {"d": "x", "t": "x"}
+PATTERN "(?<d>.)(?<u>.)"
+  "xx" -> {"d": "x", "u": "x"}
+PATTERN "(?<d>.)(?<v>.)"
+  "xx" -> {"d": "x", "v": "x"}
+PATTERN "(?<d>.)(?<w>.)"
+  "xx" -> {"d": "x", "w": "x"}
+PATTERN "(?<d>.)(?<x>.)"
+  "xx" -> {"d": "x", "x": "x"}
+PATTERN "(?<d>.)(?<y>.)"
+  "xx" -> {"d": "x", "y": "x"}
+PATTERN "(?<d>.)(?<z>.)"
+  "xx" -> {"d": "x", "z": "x"}
+PATTERN "(?<e>.)(?<a>.)"
+  "xx" -> {"a": "x", "e": "x"}
+PATTERN "(?<e>.)(?<b>.)"
+  "xx" -> {"e": "x", "b": "x"}
+PATTERN "(?<e>.)(?<c>.)"
+  "xx" -> {"e": "x", "c": "x"}
+PATTERN "(?<e>.)(?<d>.)"
+  "xx" -> {"d": "x", "e": "x"}
+PATTERN "(?<e>.)(?<g>.)"
+  "xx" -> {"e": "x", "g": "x"}
+PATTERN "(?<e>.)(?<h>.)"
+  "xx" -> {"h": "x", "e": "x"}
+PATTERN "(?<e>.)(?<i>.)"
+  "xx" -> {"e": "x", "i": "x"}
+PATTERN "(?<e>.)(?<j>.)"
+  "xx" -> {"e": "x", "j": "x"}
+PATTERN "(?<e>.)(?<k>.)"
+  "xx" -> {"e": "x", "k": "x"}
+PATTERN "(?<e>.)(?<l>.)"
+  "xx" -> {"l": "x", "e": "x"}
+PATTERN "(?<e>.)(?<m>.)"
+  "xx" -> {"e": "x", "m": "x"}
+PATTERN "(?<e>.)(?<n>.)"
+  "xx" -> {"e": "x", "n": "x"}
+PATTERN "(?<e>.)(?<o>.)"
+  "xx" -> {"e": "x", "o": "x"}
+PATTERN "(?<e>.)(?<p>.)"
+  "xx" -> {"p": "x", "e": "x"}
+PATTERN "(?<e>.)(?<q>.)"
+  "xx" -> {"q": "x", "e": "x"}
+PATTERN "(?<e>.)(?<r>.)"
+  "xx" -> {"e": "x", "r": "x"}
+PATTERN "(?<e>.)(?<s>.)"
+  "xx" -> {"e": "x", "s": "x"}
+PATTERN "(?<e>.)(?<t>.)"
+  "xx" -> {"t": "x", "e": "x"}
+PATTERN "(?<e>.)(?<u>.)"
+  "xx" -> {"e": "x", "u": "x"}
+PATTERN "(?<e>.)(?<v>.)"
+  "xx" -> {"e": "x", "v": "x"}
+PATTERN "(?<e>.)(?<w>.)"
+  "xx" -> {"e": "x", "w": "x"}
+PATTERN "(?<e>.)(?<x>.)"
+  "xx" -> {"x": "x", "e": "x"}
+PATTERN "(?<e>.)(?<y>.)"
+  "xx" -> {"e": "x", "y": "x"}
+PATTERN "(?<e>.)(?<z>.)"
+  "xx" -> {"e": "x", "z": "x"}
+PATTERN "(?<g>.)(?<a>.)"
+  "xx" -> {"a": "x", "g": "x"}
+PATTERN "(?<g>.)(?<b>.)"
+  "xx" -> {"b": "x", "g": "x"}
+PATTERN "(?<g>.)(?<c>.)"
+  "xx" -> {"c": "x", "g": "x"}
+PATTERN "(?<g>.)(?<d>.)"
+  "xx" -> {"d": "x", "g": "x"}
+PATTERN "(?<g>.)(?<e>.)"
+  "xx" -> {"e": "x", "g": "x"}
+PATTERN "(?<g>.)(?<h>.)"
+  "xx" -> {"h": "x", "g": "x"}
+PATTERN "(?<g>.)(?<i>.)"
+  "xx" -> {"i": "x", "g": "x"}
+PATTERN "(?<g>.)(?<j>.)"
+  "xx" -> {"j": "x", "g": "x"}
+PATTERN "(?<g>.)(?<k>.)"
+  "xx" -> {"g": "x", "k": "x"}
+PATTERN "(?<g>.)(?<l>.)"
+  "xx" -> {"l": "x", "g": "x"}
+PATTERN "(?<g>.)(?<m>.)"
+  "xx" -> {"m": "x", "g": "x"}
+PATTERN "(?<g>.)(?<n>.)"
+  "xx" -> {"n": "x", "g": "x"}
+PATTERN "(?<g>.)(?<o>.)"
+  "xx" -> {"g": "x", "o": "x"}
+PATTERN "(?<g>.)(?<p>.)"
+  "xx" -> {"p": "x", "g": "x"}
+PATTERN "(?<g>.)(?<q>.)"
+  "xx" -> {"q": "x", "g": "x"}
+PATTERN "(?<g>.)(?<r>.)"
+  "xx" -> {"r": "x", "g": "x"}
+PATTERN "(?<g>.)(?<s>.)"
+  "xx" -> {"s": "x", "g": "x"}
+PATTERN "(?<g>.)(?<t>.)"
+  "xx" -> {"t": "x", "g": "x"}
+PATTERN "(?<g>.)(?<u>.)"
+  "xx" -> {"u": "x", "g": "x"}
+PATTERN "(?<g>.)(?<v>.)"
+  "xx" -> {"v": "x", "g": "x"}
+PATTERN "(?<g>.)(?<w>.)"
+  "xx" -> {"g": "x", "w": "x"}
+PATTERN "(?<g>.)(?<x>.)"
+  "xx" -> {"x": "x", "g": "x"}
+PATTERN "(?<g>.)(?<y>.)"
+  "xx" -> {"y": "x", "g": "x"}
+PATTERN "(?<g>.)(?<z>.)"
+  "xx" -> {"z": "x", "g": "x"}
+PATTERN "(?<h>.)(?<a>.)"
+  "xx" -> {"h": "x", "a": "x"}
+PATTERN "(?<h>.)(?<b>.)"
+  "xx" -> {"h": "x", "b": "x"}
+PATTERN "(?<h>.)(?<c>.)"
+  "xx" -> {"h": "x", "c": "x"}
+PATTERN "(?<h>.)(?<d>.)"
+  "xx" -> {"d": "x", "h": "x"}
+PATTERN "(?<h>.)(?<e>.)"
+  "xx" -> {"h": "x", "e": "x"}
+PATTERN "(?<h>.)(?<g>.)"
+  "xx" -> {"h": "x", "g": "x"}
+PATTERN "(?<h>.)(?<i>.)"
+  "xx" -> {"h": "x", "i": "x"}
+PATTERN "(?<h>.)(?<j>.)"
+  "xx" -> {"h": "x", "j": "x"}
+PATTERN "(?<h>.)(?<k>.)"
+  "xx" -> {"h": "x", "k": "x"}
+PATTERN "(?<h>.)(?<l>.)"
+  "xx" -> {"h": "x", "l": "x"}
+PATTERN "(?<h>.)(?<m>.)"
+  "xx" -> {"h": "x", "m": "x"}
+PATTERN "(?<h>.)(?<n>.)"
+  "xx" -> {"h": "x", "n": "x"}
+PATTERN "(?<h>.)(?<o>.)"
+  "xx" -> {"h": "x", "o": "x"}
+PATTERN "(?<h>.)(?<p>.)"
+  "xx" -> {"p": "x", "h": "x"}
+PATTERN "(?<h>.)(?<q>.)"
+  "xx" -> {"h": "x", "q": "x"}
+PATTERN "(?<h>.)(?<r>.)"
+  "xx" -> {"h": "x", "r": "x"}
+PATTERN "(?<h>.)(?<s>.)"
+  "xx" -> {"h": "x", "s": "x"}
+PATTERN "(?<h>.)(?<t>.)"
+  "xx" -> {"t": "x", "h": "x"}
+PATTERN "(?<h>.)(?<u>.)"
+  "xx" -> {"h": "x", "u": "x"}
+PATTERN "(?<h>.)(?<v>.)"
+  "xx" -> {"h": "x", "v": "x"}
+PATTERN "(?<h>.)(?<w>.)"
+  "xx" -> {"h": "x", "w": "x"}
+PATTERN "(?<h>.)(?<x>.)"
+  "xx" -> {"h": "x", "x": "x"}
+PATTERN "(?<h>.)(?<y>.)"
+  "xx" -> {"h": "x", "y": "x"}
+PATTERN "(?<h>.)(?<z>.)"
+  "xx" -> {"h": "x", "z": "x"}
+PATTERN "(?<i>.)(?<a>.)"
+  "xx" -> {"a": "x", "i": "x"}
+PATTERN "(?<i>.)(?<b>.)"
+  "xx" -> {"i": "x", "b": "x"}
+PATTERN "(?<i>.)(?<c>.)"
+  "xx" -> {"i": "x", "c": "x"}
+PATTERN "(?<i>.)(?<d>.)"
+  "xx" -> {"d": "x", "i": "x"}
+PATTERN "(?<i>.)(?<e>.)"
+  "xx" -> {"e": "x", "i": "x"}
+PATTERN "(?<i>.)(?<g>.)"
+  "xx" -> {"i": "x", "g": "x"}
+PATTERN "(?<i>.)(?<h>.)"
+  "xx" -> {"h": "x", "i": "x"}
+PATTERN "(?<i>.)(?<j>.)"
+  "xx" -> {"i": "x", "j": "x"}
+PATTERN "(?<i>.)(?<k>.)"
+  "xx" -> {"i": "x", "k": "x"}
+PATTERN "(?<i>.)(?<l>.)"
+  "xx" -> {"l": "x", "i": "x"}
+PATTERN "(?<i>.)(?<m>.)"
+  "xx" -> {"i": "x", "m": "x"}
+PATTERN "(?<i>.)(?<n>.)"
+  "xx" -> {"i": "x", "n": "x"}
+PATTERN "(?<i>.)(?<o>.)"
+  "xx" -> {"i": "x", "o": "x"}
+PATTERN "(?<i>.)(?<p>.)"
+  "xx" -> {"p": "x", "i": "x"}
+PATTERN "(?<i>.)(?<q>.)"
+  "xx" -> {"q": "x", "i": "x"}
+PATTERN "(?<i>.)(?<r>.)"
+  "xx" -> {"i": "x", "r": "x"}
+PATTERN "(?<i>.)(?<s>.)"
+  "xx" -> {"i": "x", "s": "x"}
+PATTERN "(?<i>.)(?<t>.)"
+  "xx" -> {"t": "x", "i": "x"}
+PATTERN "(?<i>.)(?<u>.)"
+  "xx" -> {"u": "x", "i": "x"}
+PATTERN "(?<i>.)(?<v>.)"
+  "xx" -> {"i": "x", "v": "x"}
+PATTERN "(?<i>.)(?<w>.)"
+  "xx" -> {"i": "x", "w": "x"}
+PATTERN "(?<i>.)(?<x>.)"
+  "xx" -> {"x": "x", "i": "x"}
+PATTERN "(?<i>.)(?<y>.)"
+  "xx" -> {"i": "x", "y": "x"}
+PATTERN "(?<i>.)(?<z>.)"
+  "xx" -> {"i": "x", "z": "x"}
+PATTERN "(?<j>.)(?<a>.)"
+  "xx" -> {"a": "x", "j": "x"}
+PATTERN "(?<j>.)(?<b>.)"
+  "xx" -> {"b": "x", "j": "x"}
+PATTERN "(?<j>.)(?<c>.)"
+  "xx" -> {"j": "x", "c": "x"}
+PATTERN "(?<j>.)(?<d>.)"
+  "xx" -> {"d": "x", "j": "x"}
+PATTERN "(?<j>.)(?<e>.)"
+  "xx" -> {"e": "x", "j": "x"}
+PATTERN "(?<j>.)(?<g>.)"
+  "xx" -> {"j": "x", "g": "x"}
+PATTERN "(?<j>.)(?<h>.)"
+  "xx" -> {"h": "x", "j": "x"}
+PATTERN "(?<j>.)(?<i>.)"
+  "xx" -> {"i": "x", "j": "x"}
+PATTERN "(?<j>.)(?<k>.)"
+  "xx" -> {"j": "x", "k": "x"}
+PATTERN "(?<j>.)(?<l>.)"
+  "xx" -> {"l": "x", "j": "x"}
+PATTERN "(?<j>.)(?<m>.)"
+  "xx" -> {"m": "x", "j": "x"}
+PATTERN "(?<j>.)(?<n>.)"
+  "xx" -> {"j": "x", "n": "x"}
+PATTERN "(?<j>.)(?<o>.)"
+  "xx" -> {"j": "x", "o": "x"}
+PATTERN "(?<j>.)(?<p>.)"
+  "xx" -> {"p": "x", "j": "x"}
+PATTERN "(?<j>.)(?<q>.)"
+  "xx" -> {"q": "x", "j": "x"}
+PATTERN "(?<j>.)(?<r>.)"
+  "xx" -> {"r": "x", "j": "x"}
+PATTERN "(?<j>.)(?<s>.)"
+  "xx" -> {"j": "x", "s": "x"}
+PATTERN "(?<j>.)(?<t>.)"
+  "xx" -> {"t": "x", "j": "x"}
+PATTERN "(?<j>.)(?<u>.)"
+  "xx" -> {"u": "x", "j": "x"}
+PATTERN "(?<j>.)(?<v>.)"
+  "xx" -> {"v": "x", "j": "x"}
+PATTERN "(?<j>.)(?<w>.)"
+  "xx" -> {"j": "x", "w": "x"}
+PATTERN "(?<j>.)(?<x>.)"
+  "xx" -> {"x": "x", "j": "x"}
+PATTERN "(?<j>.)(?<y>.)"
+  "xx" -> {"y": "x", "j": "x"}
+PATTERN "(?<j>.)(?<z>.)"
+  "xx" -> {"j": "x", "z": "x"}
+PATTERN "(?<k>.)(?<a>.)"
+  "xx" -> {"a": "x", "k": "x"}
+PATTERN "(?<k>.)(?<b>.)"
+  "xx" -> {"b": "x", "k": "x"}
+PATTERN "(?<k>.)(?<c>.)"
+  "xx" -> {"c": "x", "k": "x"}
+PATTERN "(?<k>.)(?<d>.)"
+  "xx" -> {"d": "x", "k": "x"}
+PATTERN "(?<k>.)(?<e>.)"
+  "xx" -> {"e": "x", "k": "x"}
+PATTERN "(?<k>.)(?<g>.)"
+  "xx" -> {"g": "x", "k": "x"}
+PATTERN "(?<k>.)(?<h>.)"
+  "xx" -> {"h": "x", "k": "x"}
+PATTERN "(?<k>.)(?<i>.)"
+  "xx" -> {"i": "x", "k": "x"}
+PATTERN "(?<k>.)(?<j>.)"
+  "xx" -> {"j": "x", "k": "x"}
+PATTERN "(?<k>.)(?<l>.)"
+  "xx" -> {"l": "x", "k": "x"}
+PATTERN "(?<k>.)(?<m>.)"
+  "xx" -> {"m": "x", "k": "x"}
+PATTERN "(?<k>.)(?<n>.)"
+  "xx" -> {"n": "x", "k": "x"}
+PATTERN "(?<k>.)(?<o>.)"
+  "xx" -> {"k": "x", "o": "x"}
+PATTERN "(?<k>.)(?<p>.)"
+  "xx" -> {"p": "x", "k": "x"}
+PATTERN "(?<k>.)(?<q>.)"
+  "xx" -> {"q": "x", "k": "x"}
+PATTERN "(?<k>.)(?<r>.)"
+  "xx" -> {"r": "x", "k": "x"}
+PATTERN "(?<k>.)(?<s>.)"
+  "xx" -> {"s": "x", "k": "x"}
+PATTERN "(?<k>.)(?<t>.)"
+  "xx" -> {"t": "x", "k": "x"}
+PATTERN "(?<k>.)(?<u>.)"
+  "xx" -> {"u": "x", "k": "x"}
+PATTERN "(?<k>.)(?<v>.)"
+  "xx" -> {"v": "x", "k": "x"}
+PATTERN "(?<k>.)(?<w>.)"
+  "xx" -> {"w": "x", "k": "x"}
+PATTERN "(?<k>.)(?<x>.)"
+  "xx" -> {"x": "x", "k": "x"}
+PATTERN "(?<k>.)(?<y>.)"
+  "xx" -> {"y": "x", "k": "x"}
+PATTERN "(?<k>.)(?<z>.)"
+  "xx" -> {"z": "x", "k": "x"}
+PATTERN "(?<l>.)(?<a>.)"
+  "xx" -> {"l": "x", "a": "x"}
+PATTERN "(?<l>.)(?<b>.)"
+  "xx" -> {"l": "x", "b": "x"}
+PATTERN "(?<l>.)(?<c>.)"
+  "xx" -> {"l": "x", "c": "x"}
+PATTERN "(?<l>.)(?<d>.)"
+  "xx" -> {"d": "x", "l": "x"}
+PATTERN "(?<l>.)(?<e>.)"
+  "xx" -> {"l": "x", "e": "x"}
+PATTERN "(?<l>.)(?<g>.)"
+  "xx" -> {"l": "x", "g": "x"}
+PATTERN "(?<l>.)(?<h>.)"
+  "xx" -> {"h": "x", "l": "x"}
+PATTERN "(?<l>.)(?<i>.)"
+  "xx" -> {"l": "x", "i": "x"}
+PATTERN "(?<l>.)(?<j>.)"
+  "xx" -> {"l": "x", "j": "x"}
+PATTERN "(?<l>.)(?<k>.)"
+  "xx" -> {"l": "x", "k": "x"}
+PATTERN "(?<l>.)(?<m>.)"
+  "xx" -> {"l": "x", "m": "x"}
+PATTERN "(?<l>.)(?<n>.)"
+  "xx" -> {"l": "x", "n": "x"}
+PATTERN "(?<l>.)(?<o>.)"
+  "xx" -> {"l": "x", "o": "x"}
+PATTERN "(?<l>.)(?<p>.)"
+  "xx" -> {"p": "x", "l": "x"}
+PATTERN "(?<l>.)(?<q>.)"
+  "xx" -> {"l": "x", "q": "x"}
+PATTERN "(?<l>.)(?<r>.)"
+  "xx" -> {"l": "x", "r": "x"}
+PATTERN "(?<l>.)(?<s>.)"
+  "xx" -> {"l": "x", "s": "x"}
+PATTERN "(?<l>.)(?<t>.)"
+  "xx" -> {"t": "x", "l": "x"}
+PATTERN "(?<l>.)(?<u>.)"
+  "xx" -> {"l": "x", "u": "x"}
+PATTERN "(?<l>.)(?<v>.)"
+  "xx" -> {"l": "x", "v": "x"}
+PATTERN "(?<l>.)(?<w>.)"
+  "xx" -> {"l": "x", "w": "x"}
+PATTERN "(?<l>.)(?<x>.)"
+  "xx" -> {"x": "x", "l": "x"}
+PATTERN "(?<l>.)(?<y>.)"
+  "xx" -> {"l": "x", "y": "x"}
+PATTERN "(?<l>.)(?<z>.)"
+  "xx" -> {"l": "x", "z": "x"}
+PATTERN "(?<m>.)(?<a>.)"
+  "xx" -> {"a": "x", "m": "x"}
+PATTERN "(?<m>.)(?<b>.)"
+  "xx" -> {"m": "x", "b": "x"}
+PATTERN "(?<m>.)(?<c>.)"
+  "xx" -> {"m": "x", "c": "x"}
+PATTERN "(?<m>.)(?<d>.)"
+  "xx" -> {"d": "x", "m": "x"}
+PATTERN "(?<m>.)(?<e>.)"
+  "xx" -> {"e": "x", "m": "x"}
+PATTERN "(?<m>.)(?<g>.)"
+  "xx" -> {"m": "x", "g": "x"}
+PATTERN "(?<m>.)(?<h>.)"
+  "xx" -> {"h": "x", "m": "x"}
+PATTERN "(?<m>.)(?<i>.)"
+  "xx" -> {"i": "x", "m": "x"}
+PATTERN "(?<m>.)(?<j>.)"
+  "xx" -> {"m": "x", "j": "x"}
+PATTERN "(?<m>.)(?<k>.)"
+  "xx" -> {"m": "x", "k": "x"}
+PATTERN "(?<m>.)(?<l>.)"
+  "xx" -> {"l": "x", "m": "x"}
+PATTERN "(?<m>.)(?<n>.)"
+  "xx" -> {"m": "x", "n": "x"}
+PATTERN "(?<m>.)(?<o>.)"
+  "xx" -> {"m": "x", "o": "x"}
+PATTERN "(?<m>.)(?<p>.)"
+  "xx" -> {"p": "x", "m": "x"}
+PATTERN "(?<m>.)(?<q>.)"
+  "xx" -> {"q": "x", "m": "x"}
+PATTERN "(?<m>.)(?<r>.)"
+  "xx" -> {"m": "x", "r": "x"}
+PATTERN "(?<m>.)(?<s>.)"
+  "xx" -> {"m": "x", "s": "x"}
+PATTERN "(?<m>.)(?<t>.)"
+  "xx" -> {"t": "x", "m": "x"}
+PATTERN "(?<m>.)(?<u>.)"
+  "xx" -> {"u": "x", "m": "x"}
+PATTERN "(?<m>.)(?<v>.)"
+  "xx" -> {"m": "x", "v": "x"}
+PATTERN "(?<m>.)(?<w>.)"
+  "xx" -> {"m": "x", "w": "x"}
+PATTERN "(?<m>.)(?<x>.)"
+  "xx" -> {"x": "x", "m": "x"}
+PATTERN "(?<m>.)(?<y>.)"
+  "xx" -> {"y": "x", "m": "x"}
+PATTERN "(?<m>.)(?<z>.)"
+  "xx" -> {"m": "x", "z": "x"}
+PATTERN "(?<n>.)(?<a>.)"
+  "xx" -> {"a": "x", "n": "x"}
+PATTERN "(?<n>.)(?<b>.)"
+  "xx" -> {"b": "x", "n": "x"}
+PATTERN "(?<n>.)(?<c>.)"
+  "xx" -> {"n": "x", "c": "x"}
+PATTERN "(?<n>.)(?<d>.)"
+  "xx" -> {"d": "x", "n": "x"}
+PATTERN "(?<n>.)(?<e>.)"
+  "xx" -> {"e": "x", "n": "x"}
+PATTERN "(?<n>.)(?<g>.)"
+  "xx" -> {"n": "x", "g": "x"}
+PATTERN "(?<n>.)(?<h>.)"
+  "xx" -> {"h": "x", "n": "x"}
+PATTERN "(?<n>.)(?<i>.)"
+  "xx" -> {"i": "x", "n": "x"}
+PATTERN "(?<n>.)(?<j>.)"
+  "xx" -> {"j": "x", "n": "x"}
+PATTERN "(?<n>.)(?<k>.)"
+  "xx" -> {"n": "x", "k": "x"}
+PATTERN "(?<n>.)(?<l>.)"
+  "xx" -> {"l": "x", "n": "x"}
+PATTERN "(?<n>.)(?<m>.)"
+  "xx" -> {"m": "x", "n": "x"}
+PATTERN "(?<n>.)(?<o>.)"
+  "xx" -> {"n": "x", "o": "x"}
+PATTERN "(?<n>.)(?<p>.)"
+  "xx" -> {"p": "x", "n": "x"}
+PATTERN "(?<n>.)(?<q>.)"
+  "xx" -> {"q": "x", "n": "x"}
+PATTERN "(?<n>.)(?<r>.)"
+  "xx" -> {"r": "x", "n": "x"}
+PATTERN "(?<n>.)(?<s>.)"
+  "xx" -> {"n": "x", "s": "x"}
+PATTERN "(?<n>.)(?<t>.)"
+  "xx" -> {"t": "x", "n": "x"}
+PATTERN "(?<n>.)(?<u>.)"
+  "xx" -> {"u": "x", "n": "x"}
+PATTERN "(?<n>.)(?<v>.)"
+  "xx" -> {"v": "x", "n": "x"}
+PATTERN "(?<n>.)(?<w>.)"
+  "xx" -> {"n": "x", "w": "x"}
+PATTERN "(?<n>.)(?<x>.)"
+  "xx" -> {"x": "x", "n": "x"}
+PATTERN "(?<n>.)(?<y>.)"
+  "xx" -> {"y": "x", "n": "x"}
+PATTERN "(?<n>.)(?<z>.)"
+  "xx" -> {"z": "x", "n": "x"}
+PATTERN "(?<o>.)(?<a>.)"
+  "xx" -> {"a": "x", "o": "x"}
+PATTERN "(?<o>.)(?<b>.)"
+  "xx" -> {"b": "x", "o": "x"}
+PATTERN "(?<o>.)(?<c>.)"
+  "xx" -> {"c": "x", "o": "x"}
+PATTERN "(?<o>.)(?<d>.)"
+  "xx" -> {"d": "x", "o": "x"}
+PATTERN "(?<o>.)(?<e>.)"
+  "xx" -> {"e": "x", "o": "x"}
+PATTERN "(?<o>.)(?<g>.)"
+  "xx" -> {"g": "x", "o": "x"}
+PATTERN "(?<o>.)(?<h>.)"
+  "xx" -> {"h": "x", "o": "x"}
+PATTERN "(?<o>.)(?<i>.)"
+  "xx" -> {"i": "x", "o": "x"}
+PATTERN "(?<o>.)(?<j>.)"
+  "xx" -> {"j": "x", "o": "x"}
+PATTERN "(?<o>.)(?<k>.)"
+  "xx" -> {"k": "x", "o": "x"}
+PATTERN "(?<o>.)(?<l>.)"
+  "xx" -> {"l": "x", "o": "x"}
+PATTERN "(?<o>.)(?<m>.)"
+  "xx" -> {"m": "x", "o": "x"}
+PATTERN "(?<o>.)(?<n>.)"
+  "xx" -> {"n": "x", "o": "x"}
+PATTERN "(?<o>.)(?<p>.)"
+  "xx" -> {"p": "x", "o": "x"}
+PATTERN "(?<o>.)(?<q>.)"
+  "xx" -> {"q": "x", "o": "x"}
+PATTERN "(?<o>.)(?<r>.)"
+  "xx" -> {"r": "x", "o": "x"}
+PATTERN "(?<o>.)(?<s>.)"
+  "xx" -> {"s": "x", "o": "x"}
+PATTERN "(?<o>.)(?<t>.)"
+  "xx" -> {"t": "x", "o": "x"}
+PATTERN "(?<o>.)(?<u>.)"
+  "xx" -> {"u": "x", "o": "x"}
+PATTERN "(?<o>.)(?<v>.)"
+  "xx" -> {"v": "x", "o": "x"}
+PATTERN "(?<o>.)(?<w>.)"
+  "xx" -> {"w": "x", "o": "x"}
+PATTERN "(?<o>.)(?<x>.)"
+  "xx" -> {"x": "x", "o": "x"}
+PATTERN "(?<o>.)(?<y>.)"
+  "xx" -> {"y": "x", "o": "x"}
+PATTERN "(?<o>.)(?<z>.)"
+  "xx" -> {"z": "x", "o": "x"}
+PATTERN "(?<p>.)(?<a>.)"
+  "xx" -> {"p": "x", "a": "x"}
+PATTERN "(?<p>.)(?<b>.)"
+  "xx" -> {"p": "x", "b": "x"}
+PATTERN "(?<p>.)(?<c>.)"
+  "xx" -> {"p": "x", "c": "x"}
+PATTERN "(?<p>.)(?<d>.)"
+  "xx" -> {"p": "x", "d": "x"}
+PATTERN "(?<p>.)(?<e>.)"
+  "xx" -> {"p": "x", "e": "x"}
+PATTERN "(?<p>.)(?<g>.)"
+  "xx" -> {"p": "x", "g": "x"}
+PATTERN "(?<p>.)(?<h>.)"
+  "xx" -> {"p": "x", "h": "x"}
+PATTERN "(?<p>.)(?<i>.)"
+  "xx" -> {"p": "x", "i": "x"}
+PATTERN "(?<p>.)(?<j>.)"
+  "xx" -> {"p": "x", "j": "x"}
+PATTERN "(?<p>.)(?<k>.)"
+  "xx" -> {"p": "x", "k": "x"}
+PATTERN "(?<p>.)(?<l>.)"
+  "xx" -> {"p": "x", "l": "x"}
+PATTERN "(?<p>.)(?<m>.)"
+  "xx" -> {"p": "x", "m": "x"}
+PATTERN "(?<p>.)(?<n>.)"
+  "xx" -> {"p": "x", "n": "x"}
+PATTERN "(?<p>.)(?<o>.)"
+  "xx" -> {"p": "x", "o": "x"}
+PATTERN "(?<p>.)(?<q>.)"
+  "xx" -> {"p": "x", "q": "x"}
+PATTERN "(?<p>.)(?<r>.)"
+  "xx" -> {"p": "x", "r": "x"}
+PATTERN "(?<p>.)(?<s>.)"
+  "xx" -> {"p": "x", "s": "x"}
+PATTERN "(?<p>.)(?<t>.)"
+  "xx" -> {"p": "x", "t": "x"}
+PATTERN "(?<p>.)(?<u>.)"
+  "xx" -> {"p": "x", "u": "x"}
+PATTERN "(?<p>.)(?<v>.)"
+  "xx" -> {"p": "x", "v": "x"}
+PATTERN "(?<p>.)(?<w>.)"
+  "xx" -> {"p": "x", "w": "x"}
+PATTERN "(?<p>.)(?<x>.)"
+  "xx" -> {"p": "x", "x": "x"}
+PATTERN "(?<p>.)(?<y>.)"
+  "xx" -> {"p": "x", "y": "x"}
+PATTERN "(?<p>.)(?<z>.)"
+  "xx" -> {"p": "x", "z": "x"}
+PATTERN "(?<q>.)(?<a>.)"
+  "xx" -> {"q": "x", "a": "x"}
+PATTERN "(?<q>.)(?<b>.)"
+  "xx" -> {"q": "x", "b": "x"}
+PATTERN "(?<q>.)(?<c>.)"
+  "xx" -> {"q": "x", "c": "x"}
+PATTERN "(?<q>.)(?<d>.)"
+  "xx" -> {"d": "x", "q": "x"}
+PATTERN "(?<q>.)(?<e>.)"
+  "xx" -> {"q": "x", "e": "x"}
+PATTERN "(?<q>.)(?<g>.)"
+  "xx" -> {"q": "x", "g": "x"}
+PATTERN "(?<q>.)(?<h>.)"
+  "xx" -> {"h": "x", "q": "x"}
+PATTERN "(?<q>.)(?<i>.)"
+  "xx" -> {"q": "x", "i": "x"}
+PATTERN "(?<q>.)(?<j>.)"
+  "xx" -> {"q": "x", "j": "x"}
+PATTERN "(?<q>.)(?<k>.)"
+  "xx" -> {"q": "x", "k": "x"}
+PATTERN "(?<q>.)(?<l>.)"
+  "xx" -> {"l": "x", "q": "x"}
+PATTERN "(?<q>.)(?<m>.)"
+  "xx" -> {"q": "x", "m": "x"}
+PATTERN "(?<q>.)(?<n>.)"
+  "xx" -> {"q": "x", "n": "x"}
+PATTERN "(?<q>.)(?<o>.)"
+  "xx" -> {"q": "x", "o": "x"}
+PATTERN "(?<q>.)(?<p>.)"
+  "xx" -> {"p": "x", "q": "x"}
+PATTERN "(?<q>.)(?<r>.)"
+  "xx" -> {"q": "x", "r": "x"}
+PATTERN "(?<q>.)(?<s>.)"
+  "xx" -> {"q": "x", "s": "x"}
+PATTERN "(?<q>.)(?<t>.)"
+  "xx" -> {"t": "x", "q": "x"}
+PATTERN "(?<q>.)(?<u>.)"
+  "xx" -> {"q": "x", "u": "x"}
+PATTERN "(?<q>.)(?<v>.)"
+  "xx" -> {"q": "x", "v": "x"}
+PATTERN "(?<q>.)(?<w>.)"
+  "xx" -> {"q": "x", "w": "x"}
+PATTERN "(?<q>.)(?<x>.)"
+  "xx" -> {"x": "x", "q": "x"}
+PATTERN "(?<q>.)(?<y>.)"
+  "xx" -> {"q": "x", "y": "x"}
+PATTERN "(?<q>.)(?<z>.)"
+  "xx" -> {"q": "x", "z": "x"}
+PATTERN "(?<r>.)(?<a>.)"
+  "xx" -> {"a": "x", "r": "x"}
+PATTERN "(?<r>.)(?<b>.)"
+  "xx" -> {"r": "x", "b": "x"}
+PATTERN "(?<r>.)(?<c>.)"
+  "xx" -> {"r": "x", "c": "x"}
+PATTERN "(?<r>.)(?<d>.)"
+  "xx" -> {"d": "x", "r": "x"}
+PATTERN "(?<r>.)(?<e>.)"
+  "xx" -> {"e": "x", "r": "x"}
+PATTERN "(?<r>.)(?<g>.)"
+  "xx" -> {"r": "x", "g": "x"}
+PATTERN "(?<r>.)(?<h>.)"
+  "xx" -> {"h": "x", "r": "x"}
+PATTERN "(?<r>.)(?<i>.)"
+  "xx" -> {"i": "x", "r": "x"}
+PATTERN "(?<r>.)(?<j>.)"
+  "xx" -> {"r": "x", "j": "x"}
+PATTERN "(?<r>.)(?<k>.)"
+  "xx" -> {"r": "x", "k": "x"}
+PATTERN "(?<r>.)(?<l>.)"
+  "xx" -> {"l": "x", "r": "x"}
+PATTERN "(?<r>.)(?<m>.)"
+  "xx" -> {"m": "x", "r": "x"}
+PATTERN "(?<r>.)(?<n>.)"
+  "xx" -> {"r": "x", "n": "x"}
+PATTERN "(?<r>.)(?<o>.)"
+  "xx" -> {"r": "x", "o": "x"}
+PATTERN "(?<r>.)(?<p>.)"
+  "xx" -> {"p": "x", "r": "x"}
+PATTERN "(?<r>.)(?<q>.)"
+  "xx" -> {"q": "x", "r": "x"}
+PATTERN "(?<r>.)(?<s>.)"
+  "xx" -> {"r": "x", "s": "x"}
+PATTERN "(?<r>.)(?<t>.)"
+  "xx" -> {"t": "x", "r": "x"}
+PATTERN "(?<r>.)(?<u>.)"
+  "xx" -> {"u": "x", "r": "x"}
+PATTERN "(?<r>.)(?<v>.)"
+  "xx" -> {"r": "x", "v": "x"}
+PATTERN "(?<r>.)(?<w>.)"
+  "xx" -> {"r": "x", "w": "x"}
+PATTERN "(?<r>.)(?<x>.)"
+  "xx" -> {"x": "x", "r": "x"}
+PATTERN "(?<r>.)(?<y>.)"
+  "xx" -> {"y": "x", "r": "x"}
+PATTERN "(?<r>.)(?<z>.)"
+  "xx" -> {"r": "x", "z": "x"}
+PATTERN "(?<s>.)(?<a>.)"
+  "xx" -> {"a": "x", "s": "x"}
+PATTERN "(?<s>.)(?<b>.)"
+  "xx" -> {"b": "x", "s": "x"}
+PATTERN "(?<s>.)(?<c>.)"
+  "xx" -> {"s": "x", "c": "x"}
+PATTERN "(?<s>.)(?<d>.)"
+  "xx" -> {"d": "x", "s": "x"}
+PATTERN "(?<s>.)(?<e>.)"
+  "xx" -> {"e": "x", "s": "x"}
+PATTERN "(?<s>.)(?<g>.)"
+  "xx" -> {"s": "x", "g": "x"}
+PATTERN "(?<s>.)(?<h>.)"
+  "xx" -> {"h": "x", "s": "x"}
+PATTERN "(?<s>.)(?<i>.)"
+  "xx" -> {"i": "x", "s": "x"}
+PATTERN "(?<s>.)(?<j>.)"
+  "xx" -> {"j": "x", "s": "x"}
+PATTERN "(?<s>.)(?<k>.)"
+  "xx" -> {"s": "x", "k": "x"}
+PATTERN "(?<s>.)(?<l>.)"
+  "xx" -> {"l": "x", "s": "x"}
+PATTERN "(?<s>.)(?<m>.)"
+  "xx" -> {"m": "x", "s": "x"}
+PATTERN "(?<s>.)(?<n>.)"
+  "xx" -> {"n": "x", "s": "x"}
+PATTERN "(?<s>.)(?<o>.)"
+  "xx" -> {"s": "x", "o": "x"}
+PATTERN "(?<s>.)(?<p>.)"
+  "xx" -> {"p": "x", "s": "x"}
+PATTERN "(?<s>.)(?<q>.)"
+  "xx" -> {"q": "x", "s": "x"}
+PATTERN "(?<s>.)(?<r>.)"
+  "xx" -> {"r": "x", "s": "x"}
+PATTERN "(?<s>.)(?<t>.)"
+  "xx" -> {"t": "x", "s": "x"}
+PATTERN "(?<s>.)(?<u>.)"
+  "xx" -> {"u": "x", "s": "x"}
+PATTERN "(?<s>.)(?<v>.)"
+  "xx" -> {"v": "x", "s": "x"}
+PATTERN "(?<s>.)(?<w>.)"
+  "xx" -> {"s": "x", "w": "x"}
+PATTERN "(?<s>.)(?<x>.)"
+  "xx" -> {"x": "x", "s": "x"}
+PATTERN "(?<s>.)(?<y>.)"
+  "xx" -> {"y": "x", "s": "x"}
+PATTERN "(?<s>.)(?<z>.)"
+  "xx" -> {"z": "x", "s": "x"}
+PATTERN "(?<t>.)(?<a>.)"
+  "xx" -> {"t": "x", "a": "x"}
+PATTERN "(?<t>.)(?<b>.)"
+  "xx" -> {"t": "x", "b": "x"}
+PATTERN "(?<t>.)(?<c>.)"
+  "xx" -> {"t": "x", "c": "x"}
+PATTERN "(?<t>.)(?<d>.)"
+  "xx" -> {"t": "x", "d": "x"}
+PATTERN "(?<t>.)(?<e>.)"
+  "xx" -> {"t": "x", "e": "x"}
+PATTERN "(?<t>.)(?<g>.)"
+  "xx" -> {"t": "x", "g": "x"}
+PATTERN "(?<t>.)(?<h>.)"
+  "xx" -> {"t": "x", "h": "x"}
+PATTERN "(?<t>.)(?<i>.)"
+  "xx" -> {"t": "x", "i": "x"}
+PATTERN "(?<t>.)(?<j>.)"
+  "xx" -> {"t": "x", "j": "x"}
+PATTERN "(?<t>.)(?<k>.)"
+  "xx" -> {"t": "x", "k": "x"}
+PATTERN "(?<t>.)(?<l>.)"
+  "xx" -> {"t": "x", "l": "x"}
+PATTERN "(?<t>.)(?<m>.)"
+  "xx" -> {"t": "x", "m": "x"}
+PATTERN "(?<t>.)(?<n>.)"
+  "xx" -> {"t": "x", "n": "x"}
+PATTERN "(?<t>.)(?<o>.)"
+  "xx" -> {"t": "x", "o": "x"}
+PATTERN "(?<t>.)(?<p>.)"
+  "xx" -> {"p": "x", "t": "x"}
+PATTERN "(?<t>.)(?<q>.)"
+  "xx" -> {"t": "x", "q": "x"}
+PATTERN "(?<t>.)(?<r>.)"
+  "xx" -> {"t": "x", "r": "x"}
+PATTERN "(?<t>.)(?<s>.)"
+  "xx" -> {"t": "x", "s": "x"}
+PATTERN "(?<t>.)(?<u>.)"
+  "xx" -> {"t": "x", "u": "x"}
+PATTERN "(?<t>.)(?<v>.)"
+  "xx" -> {"t": "x", "v": "x"}
+PATTERN "(?<t>.)(?<w>.)"
+  "xx" -> {"t": "x", "w": "x"}
+PATTERN "(?<t>.)(?<x>.)"
+  "xx" -> {"t": "x", "x": "x"}
+PATTERN "(?<t>.)(?<y>.)"
+  "xx" -> {"t": "x", "y": "x"}
+PATTERN "(?<t>.)(?<z>.)"
+  "xx" -> {"t": "x", "z": "x"}
+PATTERN "(?<u>.)(?<a>.)"
+  "xx" -> {"a": "x", "u": "x"}
+PATTERN "(?<u>.)(?<b>.)"
+  "xx" -> {"u": "x", "b": "x"}
+PATTERN "(?<u>.)(?<c>.)"
+  "xx" -> {"u": "x", "c": "x"}
+PATTERN "(?<u>.)(?<d>.)"
+  "xx" -> {"d": "x", "u": "x"}
+PATTERN "(?<u>.)(?<e>.)"
+  "xx" -> {"u": "x", "e": "x"}
+PATTERN "(?<u>.)(?<g>.)"
+  "xx" -> {"u": "x", "g": "x"}
+PATTERN "(?<u>.)(?<h>.)"
+  "xx" -> {"h": "x", "u": "x"}
+PATTERN "(?<u>.)(?<i>.)"
+  "xx" -> {"u": "x", "i": "x"}
+PATTERN "(?<u>.)(?<j>.)"
+  "xx" -> {"u": "x", "j": "x"}
+PATTERN "(?<u>.)(?<k>.)"
+  "xx" -> {"u": "x", "k": "x"}
+PATTERN "(?<u>.)(?<l>.)"
+  "xx" -> {"l": "x", "u": "x"}
+PATTERN "(?<u>.)(?<m>.)"
+  "xx" -> {"u": "x", "m": "x"}
+PATTERN "(?<u>.)(?<n>.)"
+  "xx" -> {"u": "x", "n": "x"}
+PATTERN "(?<u>.)(?<o>.)"
+  "xx" -> {"u": "x", "o": "x"}
+PATTERN "(?<u>.)(?<p>.)"
+  "xx" -> {"p": "x", "u": "x"}
+PATTERN "(?<u>.)(?<q>.)"
+  "xx" -> {"q": "x", "u": "x"}
+PATTERN "(?<u>.)(?<r>.)"
+  "xx" -> {"u": "x", "r": "x"}
+PATTERN "(?<u>.)(?<s>.)"
+  "xx" -> {"u": "x", "s": "x"}
+PATTERN "(?<u>.)(?<t>.)"
+  "xx" -> {"t": "x", "u": "x"}
+PATTERN "(?<u>.)(?<v>.)"
+  "xx" -> {"u": "x", "v": "x"}
+PATTERN "(?<u>.)(?<w>.)"
+  "xx" -> {"u": "x", "w": "x"}
+PATTERN "(?<u>.)(?<x>.)"
+  "xx" -> {"x": "x", "u": "x"}
+PATTERN "(?<u>.)(?<y>.)"
+  "xx" -> {"u": "x", "y": "x"}
+PATTERN "(?<u>.)(?<z>.)"
+  "xx" -> {"u": "x", "z": "x"}
+PATTERN "(?<v>.)(?<a>.)"
+  "xx" -> {"a": "x", "v": "x"}
+PATTERN "(?<v>.)(?<b>.)"
+  "xx" -> {"b": "x", "v": "x"}
+PATTERN "(?<v>.)(?<c>.)"
+  "xx" -> {"v": "x", "c": "x"}
+PATTERN "(?<v>.)(?<d>.)"
+  "xx" -> {"d": "x", "v": "x"}
+PATTERN "(?<v>.)(?<e>.)"
+  "xx" -> {"e": "x", "v": "x"}
+PATTERN "(?<v>.)(?<g>.)"
+  "xx" -> {"v": "x", "g": "x"}
+PATTERN "(?<v>.)(?<h>.)"
+  "xx" -> {"h": "x", "v": "x"}
+PATTERN "(?<v>.)(?<i>.)"
+  "xx" -> {"i": "x", "v": "x"}
+PATTERN "(?<v>.)(?<j>.)"
+  "xx" -> {"v": "x", "j": "x"}
+PATTERN "(?<v>.)(?<k>.)"
+  "xx" -> {"v": "x", "k": "x"}
+PATTERN "(?<v>.)(?<l>.)"
+  "xx" -> {"l": "x", "v": "x"}
+PATTERN "(?<v>.)(?<m>.)"
+  "xx" -> {"m": "x", "v": "x"}
+PATTERN "(?<v>.)(?<n>.)"
+  "xx" -> {"v": "x", "n": "x"}
+PATTERN "(?<v>.)(?<o>.)"
+  "xx" -> {"v": "x", "o": "x"}
+PATTERN "(?<v>.)(?<p>.)"
+  "xx" -> {"p": "x", "v": "x"}
+PATTERN "(?<v>.)(?<q>.)"
+  "xx" -> {"q": "x", "v": "x"}
+PATTERN "(?<v>.)(?<r>.)"
+  "xx" -> {"r": "x", "v": "x"}
+PATTERN "(?<v>.)(?<s>.)"
+  "xx" -> {"v": "x", "s": "x"}
+PATTERN "(?<v>.)(?<t>.)"
+  "xx" -> {"t": "x", "v": "x"}
+PATTERN "(?<v>.)(?<u>.)"
+  "xx" -> {"u": "x", "v": "x"}
+PATTERN "(?<v>.)(?<w>.)"
+  "xx" -> {"v": "x", "w": "x"}
+PATTERN "(?<v>.)(?<x>.)"
+  "xx" -> {"x": "x", "v": "x"}
+PATTERN "(?<v>.)(?<y>.)"
+  "xx" -> {"y": "x", "v": "x"}
+PATTERN "(?<v>.)(?<z>.)"
+  "xx" -> {"v": "x", "z": "x"}
+PATTERN "(?<w>.)(?<a>.)"
+  "xx" -> {"a": "x", "w": "x"}
+PATTERN "(?<w>.)(?<b>.)"
+  "xx" -> {"b": "x", "w": "x"}
+PATTERN "(?<w>.)(?<c>.)"
+  "xx" -> {"c": "x", "w": "x"}
+PATTERN "(?<w>.)(?<d>.)"
+  "xx" -> {"d": "x", "w": "x"}
+PATTERN "(?<w>.)(?<e>.)"
+  "xx" -> {"e": "x", "w": "x"}
+PATTERN "(?<w>.)(?<g>.)"
+  "xx" -> {"w": "x", "g": "x"}
+PATTERN "(?<w>.)(?<h>.)"
+  "xx" -> {"h": "x", "w": "x"}
+PATTERN "(?<w>.)(?<i>.)"
+  "xx" -> {"i": "x", "w": "x"}
+PATTERN "(?<w>.)(?<j>.)"
+  "xx" -> {"j": "x", "w": "x"}
+PATTERN "(?<w>.)(?<k>.)"
+  "xx" -> {"w": "x", "k": "x"}
+PATTERN "(?<w>.)(?<l>.)"
+  "xx" -> {"l": "x", "w": "x"}
+PATTERN "(?<w>.)(?<m>.)"
+  "xx" -> {"m": "x", "w": "x"}
+PATTERN "(?<w>.)(?<n>.)"
+  "xx" -> {"n": "x", "w": "x"}
+PATTERN "(?<w>.)(?<o>.)"
+  "xx" -> {"w": "x", "o": "x"}
+PATTERN "(?<w>.)(?<p>.)"
+  "xx" -> {"p": "x", "w": "x"}
+PATTERN "(?<w>.)(?<q>.)"
+  "xx" -> {"q": "x", "w": "x"}
+PATTERN "(?<w>.)(?<r>.)"
+  "xx" -> {"r": "x", "w": "x"}
+PATTERN "(?<w>.)(?<s>.)"
+  "xx" -> {"s": "x", "w": "x"}
+PATTERN "(?<w>.)(?<t>.)"
+  "xx" -> {"t": "x", "w": "x"}
+PATTERN "(?<w>.)(?<u>.)"
+  "xx" -> {"u": "x", "w": "x"}
+PATTERN "(?<w>.)(?<v>.)"
+  "xx" -> {"v": "x", "w": "x"}
+PATTERN "(?<w>.)(?<x>.)"
+  "xx" -> {"x": "x", "w": "x"}
+PATTERN "(?<w>.)(?<y>.)"
+  "xx" -> {"y": "x", "w": "x"}
+PATTERN "(?<w>.)(?<z>.)"
+  "xx" -> {"z": "x", "w": "x"}
+PATTERN "(?<x>.)(?<a>.)"
+  "xx" -> {"x": "x", "a": "x"}
+PATTERN "(?<x>.)(?<b>.)"
+  "xx" -> {"x": "x", "b": "x"}
+PATTERN "(?<x>.)(?<c>.)"
+  "xx" -> {"x": "x", "c": "x"}
+PATTERN "(?<x>.)(?<d>.)"
+  "xx" -> {"d": "x", "x": "x"}
+PATTERN "(?<x>.)(?<e>.)"
+  "xx" -> {"x": "x", "e": "x"}
+PATTERN "(?<x>.)(?<g>.)"
+  "xx" -> {"x": "x", "g": "x"}
+PATTERN "(?<x>.)(?<h>.)"
+  "xx" -> {"x": "x", "h": "x"}
+PATTERN "(?<x>.)(?<i>.)"
+  "xx" -> {"x": "x", "i": "x"}
+PATTERN "(?<x>.)(?<j>.)"
+  "xx" -> {"x": "x", "j": "x"}
+PATTERN "(?<x>.)(?<k>.)"
+  "xx" -> {"x": "x", "k": "x"}
+PATTERN "(?<x>.)(?<l>.)"
+  "xx" -> {"x": "x", "l": "x"}
+PATTERN "(?<x>.)(?<m>.)"
+  "xx" -> {"x": "x", "m": "x"}
+PATTERN "(?<x>.)(?<n>.)"
+  "xx" -> {"x": "x", "n": "x"}
+PATTERN "(?<x>.)(?<o>.)"
+  "xx" -> {"x": "x", "o": "x"}
+PATTERN "(?<x>.)(?<p>.)"
+  "xx" -> {"p": "x", "x": "x"}
+PATTERN "(?<x>.)(?<q>.)"
+  "xx" -> {"x": "x", "q": "x"}
+PATTERN "(?<x>.)(?<r>.)"
+  "xx" -> {"x": "x", "r": "x"}
+PATTERN "(?<x>.)(?<s>.)"
+  "xx" -> {"x": "x", "s": "x"}
+PATTERN "(?<x>.)(?<t>.)"
+  "xx" -> {"t": "x", "x": "x"}
+PATTERN "(?<x>.)(?<u>.)"
+  "xx" -> {"x": "x", "u": "x"}
+PATTERN "(?<x>.)(?<v>.)"
+  "xx" -> {"x": "x", "v": "x"}
+PATTERN "(?<x>.)(?<w>.)"
+  "xx" -> {"x": "x", "w": "x"}
+PATTERN "(?<x>.)(?<y>.)"
+  "xx" -> {"x": "x", "y": "x"}
+PATTERN "(?<x>.)(?<z>.)"
+  "xx" -> {"x": "x", "z": "x"}
+PATTERN "(?<y>.)(?<a>.)"
+  "xx" -> {"a": "x", "y": "x"}
+PATTERN "(?<y>.)(?<b>.)"
+  "xx" -> {"y": "x", "b": "x"}
+PATTERN "(?<y>.)(?<c>.)"
+  "xx" -> {"y": "x", "c": "x"}
+PATTERN "(?<y>.)(?<d>.)"
+  "xx" -> {"d": "x", "y": "x"}
+PATTERN "(?<y>.)(?<e>.)"
+  "xx" -> {"e": "x", "y": "x"}
+PATTERN "(?<y>.)(?<g>.)"
+  "xx" -> {"y": "x", "g": "x"}
+PATTERN "(?<y>.)(?<h>.)"
+  "xx" -> {"h": "x", "y": "x"}
+PATTERN "(?<y>.)(?<i>.)"
+  "xx" -> {"y": "x", "i": "x"}
+PATTERN "(?<y>.)(?<j>.)"
+  "xx" -> {"y": "x", "j": "x"}
+PATTERN "(?<y>.)(?<k>.)"
+  "xx" -> {"y": "x", "k": "x"}
+PATTERN "(?<y>.)(?<l>.)"
+  "xx" -> {"l": "x", "y": "x"}
+PATTERN "(?<y>.)(?<m>.)"
+  "xx" -> {"y": "x", "m": "x"}
+PATTERN "(?<y>.)(?<n>.)"
+  "xx" -> {"y": "x", "n": "x"}
+PATTERN "(?<y>.)(?<o>.)"
+  "xx" -> {"y": "x", "o": "x"}
+PATTERN "(?<y>.)(?<p>.)"
+  "xx" -> {"p": "x", "y": "x"}
+PATTERN "(?<y>.)(?<q>.)"
+  "xx" -> {"q": "x", "y": "x"}
+PATTERN "(?<y>.)(?<r>.)"
+  "xx" -> {"y": "x", "r": "x"}
+PATTERN "(?<y>.)(?<s>.)"
+  "xx" -> {"y": "x", "s": "x"}
+PATTERN "(?<y>.)(?<t>.)"
+  "xx" -> {"t": "x", "y": "x"}
+PATTERN "(?<y>.)(?<u>.)"
+  "xx" -> {"u": "x", "y": "x"}
+PATTERN "(?<y>.)(?<v>.)"
+  "xx" -> {"y": "x", "v": "x"}
+PATTERN "(?<y>.)(?<w>.)"
+  "xx" -> {"y": "x", "w": "x"}
+PATTERN "(?<y>.)(?<x>.)"
+  "xx" -> {"x": "x", "y": "x"}
+PATTERN "(?<y>.)(?<z>.)"
+  "xx" -> {"y": "x", "z": "x"}
+PATTERN "(?<z>.)(?<a>.)"
+  "xx" -> {"a": "x", "z": "x"}
+PATTERN "(?<z>.)(?<b>.)"
+  "xx" -> {"b": "x", "z": "x"}
+PATTERN "(?<z>.)(?<c>.)"
+  "xx" -> {"z": "x", "c": "x"}
+PATTERN "(?<z>.)(?<d>.)"
+  "xx" -> {"d": "x", "z": "x"}
+PATTERN "(?<z>.)(?<e>.)"
+  "xx" -> {"e": "x", "z": "x"}
+PATTERN "(?<z>.)(?<g>.)"
+  "xx" -> {"z": "x", "g": "x"}
+PATTERN "(?<z>.)(?<h>.)"
+  "xx" -> {"h": "x", "z": "x"}
+PATTERN "(?<z>.)(?<i>.)"
+  "xx" -> {"i": "x", "z": "x"}
+PATTERN "(?<z>.)(?<j>.)"
+  "xx" -> {"z": "x", "j": "x"}
+PATTERN "(?<z>.)(?<k>.)"
+  "xx" -> {"z": "x", "k": "x"}
+PATTERN "(?<z>.)(?<l>.)"
+  "xx" -> {"l": "x", "z": "x"}
+PATTERN "(?<z>.)(?<m>.)"
+  "xx" -> {"m": "x", "z": "x"}
+PATTERN "(?<z>.)(?<n>.)"
+  "xx" -> {"z": "x", "n": "x"}
+PATTERN "(?<z>.)(?<o>.)"
+  "xx" -> {"z": "x", "o": "x"}
+PATTERN "(?<z>.)(?<p>.)"
+  "xx" -> {"p": "x", "z": "x"}
+PATTERN "(?<z>.)(?<q>.)"
+  "xx" -> {"q": "x", "z": "x"}
+PATTERN "(?<z>.)(?<r>.)"
+  "xx" -> {"r": "x", "z": "x"}
+PATTERN "(?<z>.)(?<s>.)"
+  "xx" -> {"z": "x", "s": "x"}
+PATTERN "(?<z>.)(?<t>.)"
+  "xx" -> {"t": "x", "z": "x"}
+PATTERN "(?<z>.)(?<u>.)"
+  "xx" -> {"u": "x", "z": "x"}
+PATTERN "(?<z>.)(?<v>.)"
+  "xx" -> {"v": "x", "z": "x"}
+PATTERN "(?<z>.)(?<w>.)"
+  "xx" -> {"z": "x", "w": "x"}
+PATTERN "(?<z>.)(?<x>.)"
+  "xx" -> {"x": "x", "z": "x"}
+PATTERN "(?<z>.)(?<y>.)"
+  "xx" -> {"y": "x", "z": "x"}

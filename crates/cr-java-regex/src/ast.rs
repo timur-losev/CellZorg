@@ -84,6 +84,12 @@ pub(crate) enum Assert {
     Word { negated: bool, unicode: bool },
     /// `\G`
     LastMatch,
+    /// Oniguruma's `\b` under the ASCII option: the boundary of
+    /// `[A-Za-z0-9_]` (specs/joni-regex/behavior.md §3.1)
+    AsciiWord { negated: bool },
+    /// Oniguruma's `^`: at the start (of any text, the empty one too), or
+    /// after a `\n` that does not end the text (behavior.md §2)
+    OnigLineBegin,
 }
 
 /// How a quantifier gives back.

@@ -1,0 +1,22 @@
+PATTERN "(?<A:v>.)(?<B:v>.)"
+  "xy" -> {"v": ["x", "y"]}
+PATTERN "(?<B:v>.)(?<A:v>.)"
+  "xy" -> {"v": ["x", "y"]}
+PATTERN "(?<WORD:v>.)(?<INT:v>.)"
+  "xy" -> {"v": ["x", "y"]}
+PATTERN "(?<INT:v>.)(?<WORD:v>.)"
+  "xy" -> {"v": ["x", "y"]}
+PATTERN "%{WORD:v} %{INT:v}"
+  "x 1" -> {"v": ["x", "1"]}
+PATTERN "%{INT:v} %{WORD:v}"
+  "1 x" -> {"v": ["1", "x"]}
+PATTERN "%{WORD:v} %{INT:v} %{WORD:v}"
+  "x 1 y" -> {"v": ["x", "y", "1"]}
+PATTERN "(?<a:v>.)(?<b:v>.)(?<c:v>.)(?<d:v>.)(?<e:v>.)(?<p:v>.)(?<q:v>.)"
+  "1234567" -> {"v": ["1", "2", "3", "4", "5", "6", "7"]}
+PATTERN "(?<p:v>.)(?<e:v>.)(?<d:v>.)(?<c:v>.)(?<b:v>.)(?<a:v>.)(?<q:v>.)"
+  "1234567" -> {"v": ["1", "2", "3", "4", "5", "6", "7"]}
+PATTERN "(?<NUMBER:v>.)(?<IP:v>.)(?<HOSTNAME:v>.)(?<DATA:v>.)(?<GREEDYDATA:v>.)(?<WORD:v>.)(?<NOTSPACE:v>.)"
+  "1234567" -> {"v": ["1", "2", "3", "4", "5", "6", "7"]}
+PATTERN "(?<WORD:v>.)(?<NOTSPACE:v>.)(?<GREEDYDATA:v>.)(?<DATA:v>.)(?<HOSTNAME:v>.)(?<IP:v>.)(?<NUMBER:v>.)"
+  "1234567" -> {"v": ["1", "2", "3", "4", "5", "6", "7"]}

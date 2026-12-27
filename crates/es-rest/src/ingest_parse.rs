@@ -38,7 +38,7 @@ fn illegal(msg: String) -> EsException {
 }
 
 /// ConfigurationUtils.readStringProperty with a default value.
-fn read_string_or(processor_type: &str, tag: Option<&str>, config: &mut ConfigMap, property: &str, default: &str) -> Result<String, EsException> {
+pub(crate) fn read_string_or(processor_type: &str, tag: Option<&str>, config: &mut ConfigMap, property: &str, default: &str) -> Result<String, EsException> {
     Ok(read_optional_string(Some(processor_type), tag, config, property)?.unwrap_or_else(|| default.to_string()))
 }
 

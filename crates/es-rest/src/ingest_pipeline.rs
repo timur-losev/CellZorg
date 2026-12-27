@@ -109,6 +109,8 @@ pub(crate) enum Kind {
     Fingerprint(Box<crate::ingest_fingerprint::FingerprintProcessor>),
     /// NetworkDirectionProcessor
     NetworkDirection(Box<crate::ingest_network::NetworkDirectionProcessor>),
+    /// GrokProcessor
+    Grok(Box<crate::grok::GrokProcessor>),
 }
 
 impl Processor {
@@ -137,6 +139,7 @@ impl Processor {
             Kind::UserAgent(p) => p.processor_type(),
             Kind::Fingerprint(p) => p.processor_type(),
             Kind::NetworkDirection(p) => p.processor_type(),
+            Kind::Grok(p) => p.processor_type(),
         }
     }
 }
@@ -421,6 +424,7 @@ pub(crate) fn execute_leaf(processor: &Processor, doc: &mut IngestDoc) -> Result
         Kind::UserAgent(p) => p.execute(doc).map(|()| true),
         Kind::Fingerprint(p) => p.execute(doc).map(|()| true),
         Kind::NetworkDirection(p) => p.execute(doc).map(|()| true),
+        Kind::Grok(p) => p.execute(doc).map(|()| true),
         Kind::OnFailure(_) | Kind::Pipeline(..) | Kind::ForEach(_) => unreachable!("a leaf processor"),
     }
 }
@@ -442,7 +446,8 @@ fn execute_processor(processor: &Processor, doc: &mut IngestDoc, pipeline: Optio
         | Kind::Network(_)
         | Kind::UserAgent(_)
         | Kind::Fingerprint(_)
-        | Kind::NetworkDirection(_) => {
+        | Kind::NetworkDirection(_)
+        | Kind::Grok(_) => {
             execute_leaf(processor, doc)
         }
         Kind::OnFailure(inner) => execute_compound(inner, doc, pipeline, cx),

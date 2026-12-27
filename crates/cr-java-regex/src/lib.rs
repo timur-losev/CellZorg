@@ -17,6 +17,7 @@
 mod ast;
 mod compile;
 mod matcher;
+pub mod onig;
 mod parse;
 mod tables;
 mod unicode;

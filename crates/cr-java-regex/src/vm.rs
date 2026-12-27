@@ -119,6 +119,9 @@ pub(crate) struct Vm<'a> {
     pub hit_end: bool,
     pub req_end: bool,
     scratch: Vec<u32>,
+    /// when the operation gives up (the Oniguruma matcher's time limit,
+    /// checked every 1024 reads)
+    pub deadline: Option<std::time::Instant>,
 }
 
 impl<'a> Vm<'a> {
@@ -145,12 +148,16 @@ impl<'a> Vm<'a> {
             hit_end: false,
             req_end: false,
             scratch: Vec::new(),
+            deadline: None,
         }
     }
 
     fn unit(&mut self, i: usize) -> Result<u16, LimitExceeded> {
         self.reads += 1;
         if self.budget.is_some_and(|b| self.reads > b) {
+            return Err(LimitExceeded);
+        }
+        if self.reads & 0x3FF == 0 && self.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             return Err(LimitExceeded);
         }
         Ok(self.t[i])
@@ -590,6 +597,25 @@ impl<'a> Vm<'a> {
                         is_terminator(c) && !(c == 0x0A && pos > self.look_lo && self.unit(pos - 1)? == 0x0D)
                     }
                 }
+            }
+            Assert::OnigLineBegin => {
+                if pos == self.begin_anchor {
+                    true
+                } else if pos >= self.end_anchor || pos <= self.look_lo {
+                    false
+                } else {
+                    self.unit(pos - 1)? == 0x0A
+                }
+            }
+            Assert::AsciiWord { negated } => {
+                let ascii_word = |c: u32| c == '_' as u32 || char::from_u32(c).is_some_and(|c| c.is_ascii_alphanumeric());
+                let before = self.read_back(pos, self.look_lo)?.is_some_and(|(c, _)| ascii_word(c));
+                let after = self.read_in(pos, self.look_hi)?.is_some_and(|(c, _)| ascii_word(c));
+                let holds = (before != after) != negated;
+                if holds && pos >= self.look_hi {
+                    self.require_end();
+                }
+                holds
             }
             Assert::Word { negated, unicode } => {
                 let before = match self.read_back(pos, self.look_lo)? {

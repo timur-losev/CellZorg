@@ -1,0 +1,482 @@
+PATTERN "(?<m>^b$)"
+  "a\nb\nc" -> {"m": "b"}
+  "b" -> {"m": "b"}
+  "b\n" -> {"m": "b"}
+  "a\nb" -> {"m": "b"}
+PATTERN "(?<m>^)(?<r>.*)"
+  "" -> {"m": "", "r": ""}
+  "x" -> {"m": "", "r": "x"}
+  "\n" -> {"m": "", "r": ""}
+  "a\n" -> {"m": "", "r": "a"}
+PATTERN "(?<m>c$)"
+  "c\n" -> {"m": "c"}
+  "c\r\n" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [c\r\n]"
+  "c\nx" -> {"m": "c"}
+  "c" -> {"m": "c"}
+PATTERN "(?<m>\\Ab)"
+  "a\nb\nc" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a\nb\nc]"
+  "b" -> {"m": "b"}
+PATTERN "(?<m>b\\z)"
+  "b" -> {"m": "b"}
+  "b\n" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [b\n]"
+PATTERN "(?<m>b\\Z)"
+  "b" -> {"m": "b"}
+  "b\n" -> {"m": "b"}
+  "b\n\n" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [b\n\n]"
+  "b\r\n" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [b\r\n]"
+PATTERN "(?<m>(?:^|x)$)"
+  "a\n" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a\n]"
+  "a\nx" -> {"m": "x"}
+PATTERN "(?<m>\\Gab)"
+  "ab" -> {"m": "ab"}
+  "xab" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [xab]"
+PATTERN "(?<m>$)(?<r>\\n?)"
+  "a\n" -> {"m": "", "r": "\n"}
+  "a" -> {"m": "", "r": ""}
+PATTERN "(?<m>a.b)"
+  "a\nb" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a\nb]"
+  "a\rb" -> {"m": "a\rb"}
+  "a\u0085b" -> {"m": "a\u0085b"}
+  "a\u2028b" -> {"m": "a\u2028b"}
+  "a\u2029b" -> {"m": "a\u2029b"}
+  "a\u000bb" -> {"m": "a\u000bb"}
+  "a\fb" -> {"m": "a\fb"}
+  "a\u00e9b" -> {"m": "a\u00e9b"}
+  "a\ud83d\ude00b" -> {"m": "a\ud83d\ude00b"}
+PATTERN "(?m)(?<m>a.b)"
+  "a\nb" -> {"m": "a\nb"}
+PATTERN "(?s)(?<m>a.b)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?s)(?<m>a.b)]. undefined group option"
+PATTERN "(?<m>(?m:a.b))"
+  "a\nb" -> {"m": "a\nb"}
+PATTERN "(?<m>(?m)a.)b"
+  "a\nb" -> {"m": "a\n"}
+PATTERN "(?<m>\\w+)"
+  "_a\u00e9\u0663\u00df\u4e2dx" -> {"m": "_a"}
+  "\u00e9" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u00e9]"
+  "\u0663" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u0663]"
+  "\u00aa" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u00aa]"
+  "\u0301" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u0301]"
+  "\u203f" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u203f]"
+PATTERN "(?<m>\\d+)"
+  "\u0663" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u0663]"
+  "\u0967\u0968" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u0967\u0968]"
+  "12" -> {"m": "12"}
+  "\uff11" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\uff11]"
+PATTERN "(?<m>\\s+)x"
+  " x" -> {"m": " "}
+  "\tx" -> {"m": "\t"}
+  "\u00a0x" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u00a0x]"
+  "\u2003x" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u2003x]"
+  "\u3000x" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u3000x]"
+  "\u000bx" -> {"m": "\u000b"}
+  "\u0085x" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u0085x]"
+  "\u2028x" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u2028x]"
+  "\u200bx" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u200bx]"
+  "\u001cx" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u001cx]"
+PATTERN "(?<m>\\h+)"
+  "0aFgx" -> {"m": "0aF"}
+  "\u0663" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u0663]"
+  " \t" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ \t]"
+PATTERN "(?<m>\\H+)"
+  "xyz0" -> {"m": "xyz"}
+  "\t x" -> {"m": "\t x"}
+PATTERN "(?<m>\\W+)"
+  "\u00e9-" -> {"m": "\u00e9-"}
+  "-\u00e9" -> {"m": "-\u00e9"}
+  "\u0663-" -> {"m": "\u0663-"}
+PATTERN "(?<m>\\D+)"
+  "\u0663a1" -> {"m": "\u0663a"}
+  "a1" -> {"m": "a"}
+PATTERN "(?<m>\\S+)"
+  "\u00a0a b" -> {"m": "\u00a0a"}
+  "a\u00a0b" -> {"m": "a\u00a0b"}
+PATTERN "(?<m>\\b\\w+\\b)"
+  "\u00e9a b" -> {"m": "b"}
+  "-\u00e9-" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [-\u00e9-]"
+PATTERN "(?<m>a\\Bb)"
+  "ab" -> {"m": "ab"}
+  "a b" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a b]"
+PATTERN "(?<m>\\R)"
+  "\r\n" -> {"m": "\r\n"}
+  "\n" -> {"m": "\n"}
+  "\u0085" -> {"m": "\u0085"}
+  "\u2028" -> {"m": "\u2028"}
+  "\r" -> {"m": "\r"}
+PATTERN "(?<m>\\X)"
+  "e\u0301x" -> {"m": "e\u0301"}
+  "\r\nx" -> {"m": "\r\n"}
+PATTERN "(?<m>\\N+)"
+  "ab\ncd" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ab\ncd]"
+PATTERN "(?<m>\\O+)"
+  "ab\ncd" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ab\ncd]"
+PATTERN "(?<m>[[:alpha:]]+)"
+  "a\u00e9\u0663\u00df\u4e2d1" -> {"m": "a\u00e9"}
+  "\u00aa" -> {"m": "\u00aa"}
+PATTERN "(?<m>[[:alnum:]]+)"
+  "a1\u0663\u00e9-" -> {"m": "a1\u0663\u00e9"}
+PATTERN "(?<m>[[:digit:]]+)"
+  "1\u0663a" -> {"m": "1\u0663"}
+PATTERN "(?<m>[[:upper:]]+)"
+  "A\u00c9a" -> {"m": "A\u00c9"}
+PATTERN "(?<m>[[:lower:]]+)"
+  "a\u00e9A" -> {"m": "a\u00e9"}
+PATTERN "(?<m>[[:space:]]+)x"
+  "\u00a0x" -> {"m": "\u00a0"}
+  " \tx" -> {"m": " \t"}
+PATTERN "(?<m>[[:blank:]]+)x"
+  "\u00a0x" -> {"m": "\u00a0"}
+  " \tx" -> {"m": " \t"}
+  "\u2003x" -> {"m": "\u2003"}
+  "\nx" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\nx]"
+PATTERN "(?<m>[[:punct:]]+)"
+  "!-_.$+<=>^`|~" -> {"m": "!-_.$+<=>^`|~"}
+  "$" -> {"m": "$"}
+  "+" -> {"m": "+"}
+  "\u00ab\u00bb" -> {"m": "\u00ab\u00bb"}
+  "\u00bf" -> {"m": "\u00bf"}
+PATTERN "(?<m>[[:word:]]+)"
+  "a_1\u00e9\u0663-" -> {"m": "a_1\u00e9\u0663"}
+PATTERN "(?<m>[[:xdigit:]]+)"
+  "0aFgx" -> {"m": "0aF"}
+  "\u0663" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u0663]"
+PATTERN "(?<m>[[:cntrl:]]+)"
+  "\u0001\u007f\u0085x" -> {"m": "\u0001\u007f\u0085"}
+PATTERN "(?<m>[[:print:]]+)"
+  "a b\u0001" -> {"m": "a b"}
+PATTERN "(?<m>[[:graph:]]+)"
+  "ab c" -> {"m": "ab"}
+PATTERN "(?<m>[[:ascii:]]+)"
+  "ab\u00e9" -> {"m": "ab"}
+PATTERN "(?<m>[[:^alpha:]]+)"
+  "12a" -> {"m": "12"}
+PATTERN "(?<m>[[:foo:]]+)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[[:foo:]]+)]. invalid POSIX bracket type"
+PATTERN "(?<m>[:alpha:]+)"
+  ":alph" -> {"m": ":alph"}
+  "x" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [x]"
+PATTERN "(?<m>\\p{L}+)"
+  "a\u00e91" -> {"m": "a\u00e9"}
+PATTERN "(?<m>\\p{Alpha}+)"
+  "a\u00e91" -> {"m": "a\u00e9"}
+PATTERN "(?<m>\\p{^L}+)"
+  "1a" -> {"m": "1"}
+PATTERN "(?<m>\\P{L}+)"
+  "1a" -> {"m": "1"}
+PATTERN "(?<m>\\p{Greek}+)"
+  "\u03b1\u03b2a" -> {"m": "\u03b1\u03b2"}
+PATTERN "(?<m>\\p{Lu}+)"
+  "ABa" -> {"m": "AB"}
+PATTERN "(?<m>\\p{IsAlpha}+)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\p{IsAlpha}+)]. invalid character property name <IsAlpha>"
+PATTERN "(?<m>\\pL+)"
+  "ab" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ab]"
+PATTERN "(?<m>\\p{Foo}+)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\p{Foo}+)]. invalid character property name <Foo>"
+PATTERN "(?<m>\\p{Word}+)"
+  "a_1-" -> {"m": "a_1"}
+PATTERN "(?<m>[a-z&&[^c]]+)"
+  "abcd" -> {"m": "ab"}
+PATTERN "(?<m>[a[bc]]+)"
+  "abcd" -> {"m": "abc"}
+PATTERN "(?<m>[^a]+)"
+  "\nba" -> {"m": "\nb"}
+PATTERN "(?<m>[]a]+)"
+  "]a" -> {"m": "]a"}
+PATTERN "(?<m>[a-]+)"
+  "a-b" -> {"m": "a-"}
+PATTERN "(?<m>[-a]+)"
+  "-a" -> {"m": "-a"}
+PATTERN "(?<m>[a-\\d]+)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[a-\\d]+)]. char-class value at end of range"
+PATTERN "(?<m>[\\w-z]+)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[\\w-z]+)]. unmatched range specifier in char-class"
+PATTERN "(?<m>[z-a])"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[z-a])]. empty range in char class"
+PATTERN "(?<m>[a)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[a)]. premature end of char-class"
+PATTERN "(?<m>[\\]]+)"
+  "]" -> {"m": "]"}
+PATTERN "(?<m>[\\h]+)"
+  "af9g" -> {"m": "af9"}
+PATTERN "(?<m>[.]+)"
+  "a." -> {"m": "."}
+PATTERN "(?<m>[a-c&&b-d]+)"
+  "abcd" -> {"m": "bc"}
+PATTERN "(?<m>[[:alpha:]&&[^a]]+)"
+  "abc" -> {"m": "bc"}
+PATTERN "(?<m>[^[:alpha:]]+)"
+  "1a" -> {"m": "1"}
+PATTERN "(?<m>[\\x41-\\x43]+)"
+  "ABCD" -> {"m": "ABC"}
+PATTERN "(?<m>[&&a]+)"
+  "a&" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a&]"
+PATTERN "(?<m>[a&&]+)"
+  "a&" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a&]"
+PATTERN "(?<m>[[a]]+)"
+  "a[" -> {"m": "a"}
+PATTERN "(?<m>\\x41\\x{263a}\\u0042)"
+  "A\u263aB" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [A\u263aB]"
+PATTERN "(?<m>\\101\\0\\07)"
+  "A\u0000\u0007" -> {"m": "A\u0000\u0007"}
+PATTERN "(?<m>\\t\\n\\r\\f\\v\\a\\e)"
+  "\t\n\r\f\u000b\u0007\u001b" -> {"m": "\t\n\r\f\u000b\u0007\u001b"}
+PATTERN "(?<m>\\cA\\C-b\\M-a)"
+  "\u0001\u0002\u00e1" -> {"m": "\u0001\u0002\u00e1"}
+PATTERN "(?<m>\\q\\y\\j)"
+  "qyj" -> {"m": "qyj"}
+PATTERN "(?<m>\\/\\-\\%)"
+  "/-%" -> {"m": "/-%"}
+PATTERN "(?<m>\\x{110000})"
+  "x" -> {"m": ""}
+PATTERN "(?<m>\\xZ)"
+  "xZ" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [xZ]"
+  "\u0000Z" -> {"m": "\u0000Z"}
+PATTERN "(?<m>\\u12)"
+  "x" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [x]"
+PATTERN "(?<m>\\8)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\8)]. numbered backref/call is not allowed. (use name)"
+PATTERN "(?<m>\\Qa.b\\E)"
+  "a.b" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a.b]"
+  "Qa.bE" -> {"m": "Qa.bE"}
+PATTERN "(?<m>\\K)"
+  "x" -> {"m": ""}
+PATTERN "(?<m>ab\\Kc)"
+  "abc" -> {"m": "abc"}
+PATTERN "(?<m>a{,2})"
+  "aaa" -> {"m": "aa"}
+PATTERN "(?<m>a{2,})"
+  "aaaa" -> {"m": "aaaa"}
+PATTERN "(?<m>a{2})"
+  "aaa" -> {"m": "aa"}
+PATTERN "(?<m>a{,})"
+  "a{,}" -> {"m": "a{,}"}
+PATTERN "(?<m>a{x})"
+  "a{x}" -> {"m": "a{x}"}
+PATTERN "(?<m>a{1)"
+  "a{1" -> {"m": "a{1"}
+PATTERN "(?<m>a{2,1})"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>a{2,1})]. upper is smaller than lower in repeat range"
+PATTERN "(?<m>a{1,2}{2})"
+  "aaaaa" -> {"m": "aaaa"}
+PATTERN "(?<m>a**)"
+  "aa" -> {"m": "aa"}
+PATTERN "(?<m>a+*)"
+  "aa" -> {"m": "aa"}
+PATTERN "(?<m>a{2}?)"
+  "aaa" -> {"m": "aa"}
+PATTERN "(?<m>a{2,3}?)"
+  "aaa" -> {"m": "aa"}
+PATTERN "(?<m>a?+a)"
+  "a" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a]"
+  "aa" -> {"m": "aa"}
+PATTERN "(?<m>a*+a)"
+  "aa" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [aa]"
+PATTERN "(?<m>a{1,2}+a)"
+  "aa" -> {"m": "aa"}
+  "aaa" -> {"m": "aaa"}
+PATTERN "(?<m>a++)"
+  "aa" -> {"m": "aa"}
+PATTERN "(?<m>*a)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>*a)]. target of repeat operator is not specified"
+PATTERN "(?<m>a|*)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>a|*)]. target of repeat operator is not specified"
+PATTERN "(?<m>(?:)*)"
+  "a" -> {"m": ""}
+PATTERN "(?<m>a{100001})"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>a{100001})]. too big number for repeat range"
+PATTERN "(?<m>a{100000})"
+  "a" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a]"
+PATTERN "(?<m>x{0})"
+  "x" -> {"m": ""}
+PATTERN "(?'m'a)"
+  "a" -> {"m": "a"}
+PATTERN "(?P<m>a)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?P<m>a)]. undefined group option"
+PATTERN "(?<m>a(?#comment)b)"
+  "ab" -> {"m": "ab"}
+PATTERN "(?<m>(?i)ab)"
+  "AB" -> {"m": "AB"}
+PATTERN "(?<m>a(?i)b)"
+  "aB" -> {"m": "aB"}
+  "AB" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [AB]"
+PATTERN "(?<m>(?i:a)b)"
+  "AB" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [AB]"
+  "Ab" -> {"m": "Ab"}
+PATTERN "(?i)(?<m>a(?-i)b)"
+  "AB" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [AB]"
+  "Ab" -> {"m": "Ab"}
+PATTERN "(?<m>(?x) a b # c\n)"
+  "ab" -> {"m": "ab"}
+PATTERN "(?<m>(?>a+)a)"
+  "aaa" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [aaa]"
+PATTERN "(?<m>a(?=b))"
+  "ab" -> {"m": "a"}
+PATTERN "(?<m>a(?!b))"
+  "ab" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ab]"
+  "ac" -> {"m": "a"}
+PATTERN "(?<m>(?<=b)a)"
+  "ba" -> {"m": "a"}
+  "ca" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ca]"
+PATTERN "(?<m>(?<!b)a)"
+  "ba" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ba]"
+  "ca" -> {"m": "a"}
+PATTERN "(?<m>(?<=ab|c)d)"
+  "abd" -> {"m": "d"}
+  "cd" -> {"m": "d"}
+PATTERN "(?<m>(?<=a+)b)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(?<=a+)b)]. invalid pattern in look-behind"
+PATTERN "(?<m>(?<=a{2})b)"
+  "aab" -> {"m": "b"}
+PATTERN "(?<m>(?<=a(?:b|cd))e)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(?<=a(?:b|cd))e)]. invalid pattern in look-behind"
+PATTERN "(?<m>(?<=a|bc)d)"
+  "bcd" -> {"m": "d"}
+PATTERN "(?<m>(?<!a|bc)d)"
+  "bcd" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [bcd]"
+  "xd" -> {"m": "d"}
+PATTERN "(?<m>(?~ab))"
+  "xxabyy" -> {"m": "xxa"}
+PATTERN "(?<m>(?<x>a)?(?(<x>)b|c))"
+  "ab" -> {"x": "a", "m": "ab"}
+  "c" -> {"m": "c"}
+PATTERN "(?<m>(a)(?(1)b|c))"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(a)(?(1)b|c))]. numbered backref/call is not allowed. (use name)"
+PATTERN "(?<m>(?<x>a|b)\\k<x>)"
+  "aa" -> {"x": "a", "m": "aa"}
+  "ab" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ab]"
+PATTERN "(?<m>(?<x>a)\\g<x>)"
+  "aa" -> {"x": "a", "m": "aa"}
+PATTERN "(?<m>(?<x>a)\\k'x')"
+  "aa" -> {"x": "a", "m": "aa"}
+PATTERN "(?<m>(?<x>a)\\k<y>)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(?<x>a)\\k<y>)]. undefined name <y> reference"
+PATTERN "(?<m>(a)\\1)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(a)\\1)]. numbered backref/call is not allowed. (use name)"
+PATTERN "(?<m>(?<x>a)\\1)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(?<x>a)\\1)]. numbered backref/call is not allowed. (use name)"
+PATTERN "(?<m>\\1(a))"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\1(a))]. numbered backref/call is not allowed. (use name)"
+PATTERN "(?<m>(?<x>a)(?<x>b)\\k<x>)"
+  "abb" -> {"x": ["a", "b"], "m": "abb"}
+  "aba" -> {"x": ["a", "b"], "m": "aba"}
+PATTERN "(?<m>(?<x>a)|(?<x>b))\\k<x>"
+  "aa" -> {"x": "a", "m": "a"}
+  "bb" -> {"x": "b", "m": "b"}
+PATTERN "(?<m>(?i)\\u00df)"
+  "ss" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ss]"
+  "SS" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [SS]"
+  "\u00df" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u00df]"
+  "\u1e9e" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u1e9e]"
+PATTERN "(?<m>(?i)ss)"
+  "\u00df" -> {"m": "\u00df"}
+PATTERN "(?<m>(?i)k)"
+  "\u212a" -> {"m": "\u212a"}
+  "K" -> {"m": "K"}
+PATTERN "(?<m>(?i)[a-z]+)"
+  "\u00c4bC" -> {"m": "bC"}
+PATTERN "(?<m>(?i)\u00e9)"
+  "\u00c9" -> {"m": "\u00c9"}
+PATTERN "(?<m>(?i)[^a])"
+  "A" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [A]"
+PATTERN "(?<m>(?i)\\x{3a3})"
+  "\u03c2" -> {"m": "\u03c2"}
+  "\u03c3" -> {"m": "\u03c3"}
+PATTERN "(?<m>(?u)a)"
+  "a" -> {"m": "a"}
+PATTERN "(?<m>(?a)\\w+)"
+  "\u00e9a" -> {"m": "a"}
+PATTERN "(?<m>(?d)a)"
+  "a" -> {"m": "a"}
+PATTERN "(?<m>(?z)a)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(?z)a)]. undefined group option"
+PATTERN "(?<m>a)?(?<n>b)"
+  "b" -> {"n": "b"}
+PATTERN "(?:(?<m>[a-z]))+"
+  "abc" -> {"m": "c"}
+PATTERN "(?<b>x)(?<a>y)"
+  "xy" -> {"a": "y", "b": "x"}
+PATTERN "(?<z>x)(?<y>y)(?<x2>z)(?<a>w)(?<b9>v)(?<m>u)"
+  "xyzwvu" -> {"a": "w", "b9": "v", "y": "y", "z": "x", "x2": "z", "m": "u"}
+PATTERN "(?<a>x)(?<b>y)(?<a>z)"
+  "xyz" -> {"a": ["x", "z"], "b": "y"}
+PATTERN "(?<a>x)|(?<a>y)"
+  "y" -> {"a": "y"}
+PATTERN "(?<b>(?<a>x))"
+  "x" -> {"a": "x", "b": "x"}
+PATTERN "(?<m>(a)(b))"
+  "ab" -> {"m": "ab"}
+PATTERN "(?<m>)"
+  "x" -> {"m": ""}
+PATTERN "(?<m>\\d)(?<m2>x)?"
+  "1" -> {"m": "1"}
+PATTERN "(?<m>a"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>a]. end pattern with unmatched parenthesis"
+PATTERN "(?<m>a))"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>a))]. unmatched close parenthesis"
+PATTERN "(?<m>\\)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\)]. end pattern with unmatched parenthesis"
+PATTERN "(?<>a)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<>a)]. group name is empty"
+PATTERN "(?<1a>a)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<1a>a)]. invalid group name <1a>"
+PATTERN "(?<m-x>a)"
+  "a" -> {"m-x": "a"}
+PATTERN "(?<m.x>a)"
+  "a" -> {"m": {"x": "a"}}
+PATTERN "(?<m:x>a)"
+  "a" -> {"x": "a"}
+PATTERN "(?<m x>a)"
+  "a" -> {"m x": "a"}
+PATTERN "(?<m>a)\\k<z>"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>a)\\k<z>]. undefined name <z> reference"
+PATTERN "(?<m>(?<x>a)\\2)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(?<x>a)\\2)]. numbered backref/call is not allowed. (use name)"
+PATTERN "(?<m>(?"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(?]. end pattern in group"
+PATTERN "(?<m>(?Q))"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(?Q))]. undefined group option"
+PATTERN "(?<m>(?<=a*)b)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>(?<=a*)b)]. invalid pattern in look-behind"
+PATTERN "(?<m>(?<=(?<x>a))b)"
+  "ab" -> {"x": "a", "m": "b"}
+PATTERN "(?<m>+)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>+)]. target of repeat operator is not specified"
+PATTERN "(?<m>?)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>?)]. target of repeat operator is not specified"
+PATTERN "(?<m>{1})"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>{1})]. target of repeat operator is not specified"
+PATTERN "(?<m>a{1,2}{1,2})"
+  "a" -> {"m": "a"}
+PATTERN "(?<m>[b-a])"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[b-a])]. empty range in char class"
+PATTERN "(?<m>[[:alpha:)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[[:alpha:)]. premature end of char-class"
+PATTERN "(?<m>\\p{)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\p{)]. invalid character property name <>"
+PATTERN "(?<m>\\p{L)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\p{L)]. invalid character property name <L>"
+PATTERN "(?<m>\\x{zz})"
+  "a" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a]"
+PATTERN "(?<m>\\c)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\c)]. end pattern with unmatched parenthesis"
+PATTERN "(?<m>a)\\"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>a)\\]. end pattern at escape"
+PATTERN "(?<m>(?i-)a)"
+  "a" -> {"m": "a"}
+PATTERN "(?<m>(?-)a)"
+  "a" -> {"m": "a"}
+PATTERN "(?<m>a{2147483648})"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>a{2147483648})]. too big number for repeat range"
+PATTERN "(?<m>(?<=\\b)a)"
+  "a" -> {"m": "a"}
+PATTERN "(?<m>[)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[)]. premature end of char-class"
+PATTERN "(?<m>[])"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[])]. empty char-class"
+PATTERN "(?<m>[^])"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>[^])]. empty char-class"
+PATTERN "(?<m>())"
+  "a" -> {"m": ""}
+PATTERN ")"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [)]. unmatched close parenthesis"

@@ -55,6 +55,7 @@ pub mod fetch_fields;
 pub(crate) mod flattened_query;
 pub(crate) mod function_score;
 pub(crate) mod fuzziness;
+pub(crate) mod grok;
 pub(crate) mod intervals_query;
 pub(crate) mod blended_term_query;
 pub(crate) mod combined_fields;

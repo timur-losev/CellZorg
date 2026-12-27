@@ -429,7 +429,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.get", "indices.exists", "indices.update_aliases", "indices.put_alias", "indices.delete_alias",
     "indices.get_alias", "indices.exists_alias", "indices.put_mapping", "indices.close", "indices.open",
     "cluster.put_component_template", "cluster.get_component_template", "cluster.exists_component_template",
-    "ingest.put_pipeline", "ingest.get_pipeline", "ingest.delete_pipeline", "simulate.ingest", "ingest.simulate",
+    "ingest.put_pipeline", "ingest.get_pipeline", "ingest.delete_pipeline", "simulate.ingest", "ingest.simulate", "ingest.processor_grok",
     "cluster.delete_component_template", "indices.put_index_template", "indices.get_index_template",
     "indices.create_data_stream", "indices.get_data_stream", "indices.delete_data_stream", "indices.data_streams_stats", "indices.modify_data_stream",
     "indices.migrate_to_data_stream",
@@ -750,6 +750,10 @@ impl Node {
             ("PUT", ["_ingest", "pipeline", id]) if route.api == "ingest.put_pipeline" => {
                 bind(r, &[("id", id)]);
                 ("ingest.put_pipeline", Box::new(|r| crate::ingest::put_pipeline(self, r)))
+            }
+            // GrokProcessorGetAction.RestAction
+            ("GET", ["_ingest", "processor", "grok"]) if route.api == "ingest.processor_grok" => {
+                ("ingest.processor_grok", Box::new(crate::grok::get_patterns))
             }
             ("GET", ["_ingest", "pipeline"]) if route.api == "ingest.get_pipeline" => {
                 ("ingest.get_pipeline", Box::new(|r| crate::ingest::get_pipeline(self, r)))

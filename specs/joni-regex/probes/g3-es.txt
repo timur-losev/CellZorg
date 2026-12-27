@@ -1,0 +1,175 @@
+PATTERN "(?<a>.)(?<b>.)(?<c>.)(?<d>.)(?<e>.)(?<f>.)(?<g>.)(?<h>.)(?<i>.)(?<j>.)(?<k>.)(?<l>.)(?<m>.)(?<n>.)(?<o>.)(?<p>.)(?<q>.)(?<r>.)(?<s>.)(?<t>.)(?<u>.)(?<v>.)(?<w>.)(?<x>.)(?<y>.)(?<z>.)"
+  "xxxxxxxxxxxxxxxxxxxxxxxxxx" -> {"a": "x", "b": "x", "c": "x", "d": "x", "e": "x", "g": "x", "h": "x", "i": "x", "j": "x", "k": "x", "l": "x", "m": "x", "n": "x", "o": "x", "p": "x", "q": "x", "r": "x", "s": "x", "t": "x", "u": "x", "v": "x", "w": "x", "x": "x", "y": "x", "z": "x"}
+PATTERN "(?<z>.)(?<y>.)(?<x>.)(?<w>.)(?<v>.)(?<u>.)(?<t>.)(?<s>.)(?<r>.)(?<q>.)(?<p>.)(?<o>.)(?<n>.)(?<m>.)(?<l>.)(?<k>.)(?<j>.)(?<i>.)(?<h>.)(?<g>.)(?<f>.)(?<e>.)(?<d>.)(?<c>.)(?<b>.)(?<a>.)"
+  "xxxxxxxxxxxxxxxxxxxxxxxxxx" -> {"a": "x", "b": "x", "c": "x", "d": "x", "e": "x", "g": "x", "h": "x", "i": "x", "j": "x", "k": "x", "l": "x", "m": "x", "n": "x", "o": "x", "p": "x", "q": "x", "r": "x", "s": "x", "t": "x", "u": "x", "v": "x", "w": "x", "x": "x", "y": "x", "z": "x"}
+PATTERN "(?<A>.)(?<B>.)(?<C>.)(?<D>.)(?<E>.)(?<F>.)(?<G>.)(?<H>.)(?<I>.)(?<J>.)(?<K>.)(?<L>.)(?<M>.)(?<N>.)(?<O>.)(?<P>.)(?<Q>.)(?<R>.)(?<S>.)(?<T>.)(?<U>.)(?<V>.)(?<W>.)(?<X>.)(?<Y>.)(?<Z>.)"
+  "xxxxxxxxxxxxxxxxxxxxxxxxxx" -> {"A": "x", "B": "x", "C": "x", "D": "x", "E": "x", "F": "x", "G": "x", "H": "x", "I": "x", "J": "x", "K": "x", "L": "x", "M": "x", "N": "x", "O": "x", "P": "x", "Q": "x", "R": "x", "S": "x", "T": "x", "U": "x", "V": "x", "W": "x", "X": "x", "Y": "x", "Z": "x"}
+PATTERN "(?<a>.)(?<b>.)(?<c>.)(?<d>.)(?<e>.)(?<f>.)(?<g>.)(?<h>.)"
+  "xxxxxxxx" -> {"a": "x", "b": "x", "c": "x", "d": "x", "e": "x", "g": "x", "h": "x"}
+PATTERN "(?<h>.)(?<g>.)(?<f>.)(?<e>.)(?<d>.)(?<c>.)(?<b>.)(?<a>.)"
+  "xxxxxxxx" -> {"a": "x", "b": "x", "c": "x", "d": "x", "e": "x", "g": "x", "h": "x"}
+PATTERN "(?<a>.)(?<b>.)"
+  "xx" -> {"a": "x", "b": "x"}
+PATTERN "(?<b>.)(?<a>.)"
+  "xx" -> {"a": "x", "b": "x"}
+PATTERN "(?<aa>.)(?<ab>.)(?<ac>.)(?<ba>.)(?<bb>.)(?<bc>.)(?<ca>.)(?<cb>.)(?<cc>.)"
+  "xxxxxxxxx" -> {"aa": "x", "bb": "x", "cc": "x", "ab": "x", "bc": "x", "ac": "x", "ca": "x", "ba": "x", "cb": "x"}
+PATTERN "(?<aa>.)(?<ab>.)(?<ba>.)(?<bb>.)(?<aaa>.)(?<aab>.)(?<abc>.)(?<abcd>.)(?<abcde>.)"
+  "xxxxxxxxx" -> {"aa": "x", "bb": "x", "aaa": "x", "ab": "x", "aab": "x", "abc": "x", "abcde": "x", "ba": "x", "abcd": "x"}
+PATTERN "(?<k0>.)(?<k1>.)(?<k2>.)(?<k3>.)(?<k4>.)(?<k5>.)(?<k6>.)(?<k7>.)(?<k8>.)(?<k9>.)(?<k10>.)(?<k11>.)(?<k12>.)(?<k13>.)(?<k14>.)(?<k15>.)(?<k16>.)(?<k17>.)(?<k18>.)(?<k19>.)"
+  "xxxxxxxxxxxxxxxxxxxx" -> {"k0": "x", "k1": "x", "k2": "x", "k3": "x", "k4": "x", "k5": "x", "k11": "x", "k6": "x", "k10": "x", "k7": "x", "k13": "x", "k8": "x", "k12": "x", "k9": "x", "k15": "x", "k14": "x", "k17": "x", "k16": "x", "k19": "x", "k18": "x"}
+PATTERN "(?<_a>.)(?<_b>.)(?<_c>.)(?<_d>.)(?<_e>.)(?<_f>.)(?<_g>.)(?<_h>.)(?<_i>.)(?<_j>.)"
+  "xxxxxxxxxx" -> {"_a": "x", "_b": "x", "_c": "x", "_d": "x", "_e": "x", "_f": "x", "_g": "x", "_h": "x", "_i": "x", "_j": "x"}
+PATTERN "(?<x>.)(?<y>.)(?<z>.)(?<w>.)"
+  "xxxx" -> {"x": "x", "y": "x", "z": "x", "w": "x"}
+PATTERN "(?<z>.)(?<y>.)(?<x>.)(?<w>.)"
+  "xxxx" -> {"x": "x", "y": "x", "z": "x", "w": "x"}
+PATTERN "(?<client>.)(?<ip>.)(?<verb>.)(?<request>.)(?<httpversion>.)(?<bytes>.)(?<duration>.)(?<timestamp>.)(?<message>.)(?<status>.)"
+  "xxxxxxxxxx" -> {"duration": "x", "request": "x", "bytes": "x", "ip": "x", "verb": "x", "client": "x", "httpversion": "x", "message": "x", "timestamp": "x", "status": "x"}
+PATTERN "(?<a>.)(?<b>.)(?<c>.)(?<d>.)(?<e>.)(?<f>.)(?<g>.)(?<h>.)(?<i>.)(?<j>.)(?<k>.)(?<l>.)(?<m>.)(?<n>.)(?<o>.)(?<p>.)(?<q>.)(?<r>.)(?<s>.)(?<t>.)(?<u>.)(?<v>.)(?<w>.)(?<x>.)(?<y>.)(?<z>.)(?<A>.)(?<B>.)(?<C>.)(?<D>.)"
+  "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" -> {"A": "x", "B": "x", "C": "x", "D": "x", "a": "x", "b": "x", "c": "x", "d": "x", "e": "x", "g": "x", "h": "x", "i": "x", "j": "x", "k": "x", "l": "x", "m": "x", "n": "x", "o": "x", "p": "x", "q": "x", "r": "x", "s": "x", "t": "x", "u": "x", "v": "x", "w": "x", "x": "x", "y": "x", "z": "x"}
+PATTERN "(?<m>\\x{263a})"
+  "\u263a" -> {"m": "\u263a"}
+PATTERN "(?<m>\\u0042)"
+  "B" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [B]"
+  "u0042" -> {"m": "u0042"}
+PATTERN "(?<m>\\u{42})"
+  "B" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [B]"
+  "u{42}" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [u{42}]"
+PATTERN "(?<m>\\x{41}\\x{1F600})"
+  "A\ud83d\ude00" -> {"m": "A\ud83d\ude00"}
+PATTERN "(?<m>\\x{110000})"
+  "x" -> {"m": ""}
+  "" -> {"m": ""}
+PATTERN "(?<m>\\x{7fffffff})"
+  "x" -> {"m": ""}
+PATTERN "(?<m>\\x{80000000})"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\x{80000000})]. too big wide-char value"
+PATTERN "(?<m>\\x{})"
+  "x{}" -> {"m": "x{}"}
+  "\u0000{}" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\u0000{}]"
+PATTERN "(?<m>\\x4)"
+  "\u0004" -> {"m": "\u0004"}
+PATTERN "(?<m>\\x414)"
+  "A4" -> {"m": "A4"}
+PATTERN "(?<m>\\o{101})"
+  "A" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [A]"
+  "o{101}" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [o{101}]"
+PATTERN "(?<m>\\777)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\777)]. too big number"
+PATTERN "(?<m>\\400)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\400)]. too big number"
+PATTERN "(?<m>(?u)\\w+)"
+  "\u00e9a" -> {"m": "\u00e9a"}
+PATTERN "(?<m>(?u)\\d+)"
+  "\u0663" -> {"m": "\u0663"}
+PATTERN "(?<m>(?a)[[:alpha:]]+)"
+  "\u00e9a" -> {"m": "a"}
+PATTERN "(?<m>(?u)\\b.)"
+  "\u00e9" -> {"m": "\u00e9"}
+PATTERN "(a)\\1"
+  "aa" -> {}
+  "ab" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ab]"
+PATTERN "(a)(?<m>\\1)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(a)(?<m>\\1)]. numbered backref/call is not allowed. (use name)"
+PATTERN "(?<m>(a)|b)"
+  "b" -> {"m": "b"}
+PATTERN "(?<m>\\k<1>)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<m>\\k<1>)]. numbered backref/call is not allowed. (use name)"
+PATTERN "(?<x>a)(?<m>\\k<-1>)"
+  HTTP 400 "[patterns] Invalid regex pattern found in: [(?<x>a)(?<m>\\k<-1>)]. numbered backref/call is not allowed. (use name)"
+PATTERN "(?<x>a)(?<m>\\k<x+0>)"
+  "aa" -> {"x": "a", "m": "a"}
+PATTERN "(?<m>\\pL)"
+  "pL" -> {"m": "pL"}
+  "a" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a]"
+PATTERN "(?<m>\\p)"
+  "p" -> {"m": "p"}
+PATTERN "(?<m>\\N)"
+  "N" -> {"m": "N"}
+  "a" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a]"
+PATTERN "(?<m>\\O)"
+  "O" -> {"m": "O"}
+  "a" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a]"
+PATTERN "(?<m>\\y)"
+  "y" -> {"m": "y"}
+PATTERN "(?<m>\\Y)"
+  "Y" -> {"m": "Y"}
+PATTERN "(?<m>\\Qa)"
+  "Qa" -> {"m": "Qa"}
+PATTERN "(?<m>\\E)"
+  "E" -> {"m": "E"}
+PATTERN "(?<m>\\i\\I\\l\\L)"
+  "iIlL" -> {"m": "iIlL"}
+PATTERN "(?<m>\\0101)"
+  "\b1" -> {"m": "\b1"}
+  "A" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [A]"
+PATTERN "(?<m>(?i)\u00df)"
+  "ss" -> {"m": "ss"}
+  "SS" -> {"m": "SS"}
+  "\u00df" -> {"m": "\u00df"}
+  "\u1e9e" -> {"m": "\u1e9e"}
+  "sS" -> {"m": "sS"}
+PATTERN "(?<m>(?i)[\u00df]+)"
+  "ss" -> {"m": "ss"}
+  "\u00df" -> {"m": "\u00df"}
+PATTERN "(?<m>(?i)\u0130)"
+  "i" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [i]"
+  "I" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [I]"
+  "i\u0307" -> {"m": "i\u0307"}
+PATTERN "(?<m>(?i)\uff21)"
+  "\uff41" -> {"m": "\uff41"}
+PATTERN "(?<m>(?i)[k-l]+)"
+  "\u212aL" -> {"m": "\u212aL"}
+PATTERN "(?<m>(?i)st)"
+  "\ufb06" -> {"m": "\ufb06"}
+PATTERN "(?<m>(?i)\ufb06)"
+  "st" -> {"m": "st"}
+  "ST" -> {"m": "ST"}
+PATTERN "(?<m>[\\x{263a}-\\x{263c}]+)"
+  "\u263a\u263b\u263c" -> {"m": "\u263a\u263b\u263c"}
+PATTERN "(?<m>[\\u0041])"
+  "A" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [A]"
+  "u" -> {"m": "u"}
+PATTERN "(?<m>\\b)"
+  "" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: []"
+  " " -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [ ]"
+PATTERN "(?<m>a\\b)"
+  "a\u00e9" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a\u00e9]"
+PATTERN "(?<m>a\\B)"
+  "a\u00e9" -> {"m": "a"}
+PATTERN "(?<m>^$)"
+  "" -> {"m": ""}
+  "\n" -> {"m": ""}
+  "a\n" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [a\n]"
+PATTERN "(?<m>^)"
+  "\n" -> {"m": ""}
+PATTERN "(?<m>\\n^)"
+  "\n" -> ERR illegal_argument_exception "Provided Grok expressions do not match field value: [\n]"
+  "a\nb" -> {"m": "\n"}
+PATTERN "(?<m>$\\n$)"
+  "\n" -> {"m": "\n"}
+  "a\n\n" -> {"m": "\n"}
+PATTERN "(?<m>a)(?<n>(?<=\\Ga))"
+  "a" -> {"m": "a", "n": ""}
+PATTERN "(?<m>\\Ax\\z)"
+  "x" -> {"m": "x"}
+PATTERN "(?<m>x*)(?<n>y)"
+  "xxy" -> {"m": "xx", "n": "y"}
+PATTERN "(?<m>(?:a|ab)(?:c|bcd))"
+  "abcd" -> {"m": "abcd"}
+PATTERN "(?<m>(a|ab)(c|bcd)(d*))"
+  "abcd" -> {"m": "abcd"}
+PATTERN "(?<m>(?:a*)*b)"
+  "aab" -> {"m": "aab"}
+PATTERN "(?<m>(?:a?)*?b)"
+  "aab" -> {"m": "aab"}
+PATTERN "(?:(?<m>a)|b)+"
+  "ab" -> {"m": "a"}
+PATTERN "(?:(?<m>a)|(?<n>b))+"
+  "ab" -> {"m": "a", "n": "b"}
+  "ba" -> {"m": "a", "n": "b"}
+PATTERN "(?:(?<m>a)b?)+"
+  "aba" -> {"m": "a"}
+PATTERN "(?<m>(?:(?<n>x)|y)*)"
+  "xy" -> {"m": "xy", "n": "x"}
