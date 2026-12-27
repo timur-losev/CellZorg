@@ -16,6 +16,7 @@
 
 mod ascii_folding_table;
 pub mod chain;
+pub mod char_filter;
 pub mod concatenate_graph;
 pub mod core;
 pub mod en;
@@ -55,6 +56,27 @@ pub enum Analyzer {
 }
 
 impl Analyzer {
+    /// The value through the analyzer's char filters (initReader).
+    pub fn filter_chars(&self, text: &str) -> char_filter::Filtered {
+        match self {
+            Analyzer::Chain(chain) => chain.filter_chars(text),
+            Analyzer::Wrapped(inner, _) => inner.filter_chars(text),
+            _ => char_filter::Filtered::new(&[], text),
+        }
+    }
+
+    /// The tokens of a value already through filter_chars.
+    pub fn analyze_filtered(&self, filtered: &char_filter::Filtered) -> Analyzed {
+        match self {
+            Analyzer::Chain(chain) => chain.analyze_filtered(filtered, chain.filters.len()),
+            Analyzer::Wrapped(inner, filters) => {
+                filters.iter().fold(inner.analyze_filtered(filtered), |stream, f| f.apply(stream))
+            }
+            // no char filter: the filtered text is the value
+            other => other.analyze(&filtered.text),
+        }
+    }
+
     pub fn analyze(&self, text: &str) -> Analyzed {
         match self {
             Analyzer::Standard => standard_analyze(text, standard::DEFAULT_MAX_TOKEN_LENGTH, &|_| false)

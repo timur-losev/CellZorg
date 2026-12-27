@@ -18,7 +18,9 @@
 //     NGramTokenizerFactory,EdgeNGramTokenizerFactory,CharMatcher,
 //     StopAnalyzerProvider,SimpleAnalyzerProvider,WhitespaceAnalyzerProvider,KeywordAnalyzerProvider,
 //     SynonymTokenFilterFactory,SynonymGraphTokenFilterFactory,ESSynonymMapBuilder,ESSolrSynonymParser,
-//     ESWordnetSynonymParser}.java
+//     ESWordnetSynonymParser,MappingCharFilterFactory,PatternReplaceCharFilterFactory}.java
+//   server/src/main/java/org/elasticsearch/index/analysis/NormalizingCharFilterFactory.java
+//   server/src/main/java/org/elasticsearch/common/regex/Regex.java (compile, flagsFromString)
 //   server/src/main/java/org/elasticsearch/index/analysis/TokenFilterFactory.java
 //     (getChainAwareTokenFilterFactory, getSynonymFilter, IDENTITY_FILTER)
 //   server/src/main/java/org/elasticsearch/index/analysis/{Analysis,ReloadableCustomAnalyzer,
@@ -59,6 +61,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use core_analysis_lucene::chain::{CharArraySet, Chain, TokenFilter, Tokenizer};
+use core_analysis_lucene::char_filter::{CharFilter, NormalizeCharMapBuilder};
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
@@ -442,6 +445,192 @@ impl TokenizerFactory {
         self.tokenizer.validate().map_err(AnalysisError::IllegalArgument)?;
         Ok(self.tokenizer.clone())
     }
+}
+
+/// A char filter factory.
+#[derive(Debug, Clone)]
+pub struct CharFilterFactory {
+    pub name: String,
+    filter: CharFilter,
+    /// a NormalizingCharFilterFactory: normalize() is create(), and a
+    /// normalizer may use it
+    normalizing: bool,
+}
+
+/// The char filter factories of analysis-common (CommonAnalysisPlugin's
+/// getCharFilters); html_strip is not ported.
+fn char_filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<CharFilterFactory, AnalysisError> {
+    let filter = match kind {
+        // MappingCharFilterFactory
+        "mapping" => {
+            if s.contains_key("mappings_path") {
+                return Err(AnalysisError::NotSupported("[mappings_path] is not supported yet".into()));
+            }
+            if !s.contains_key("mappings") {
+                return Err(AnalysisError::iae("mapping requires either `mappings` or `mappings_path` to be configured"));
+            }
+            let mut builder = NormalizeCharMapBuilder::default();
+            for rule in get_as_list(s, "mappings") {
+                let (lhs, rhs) = parse_mapping_rule(&rule)?;
+                builder.add(&lhs, &rhs).map_err(AnalysisError::IllegalArgument)?;
+            }
+            CharFilter::Mapping(Arc::new(builder.build()))
+        }
+        // PatternReplaceCharFilterFactory
+        "pattern_replace" => {
+            let pattern = get(s, "pattern").unwrap_or_default();
+            if pattern.is_empty() {
+                return Err(AnalysisError::iae(format!(
+                    "pattern is missing for [{name}] char filter of type 'pattern_replace'"
+                )));
+            }
+            let pattern = regex_compile(&pattern, get(s, "flags").as_deref())?;
+            let replacement = get(s, "replacement").map(|r| r.into_owned()).unwrap_or_default();
+            // Matcher.appendReplacement throws once a match is replaced: the
+            // filter is refused when it is made instead
+            CharFilter::pattern_replace(pattern, replacement.clone()).map_err(|e| {
+                let reason = match e {
+                    cr_java_regex::MatchError::IllegalState(r)
+                    | cr_java_regex::MatchError::IndexOutOfBounds(r)
+                    | cr_java_regex::MatchError::IllegalArgument(r) => r,
+                    cr_java_regex::MatchError::LimitExceeded => "limit exceeded".into(),
+                };
+                AnalysisError::NotSupported(format!(
+                    "a pattern_replace char filter whose replacement [{replacement}] fails on a match ({reason}) is not supported yet"
+                ))
+            })?
+        }
+        _ => return Err(not_supported(Component::CharFilter, kind)),
+    };
+    Ok(CharFilterFactory { name: name.to_string(), filter, normalizing: true })
+}
+
+/// MappingCharFilterFactory.parseRules: `source => target`, each side
+/// trimmed and unescaped.
+fn parse_mapping_rule(rule: &str) -> Result<(Vec<u16>, Vec<u16>), AnalysisError> {
+    static RULE: OnceLock<cr_java_regex::Pattern> = OnceLock::new();
+    let pattern = RULE.get_or_init(|| {
+        cr_java_regex::Pattern::compile("(.*)\\s*=>\\s*(.*)\\s*$", 0).expect("the rule pattern compiles")
+    });
+    let invalid = || AnalysisError::Wrapped { kind: "runtime_exception", reason: format!("Invalid Mapping Rule : [{rule}]"), cause: None };
+    let mut m = pattern.matcher(rule.encode_utf16().collect(), None);
+    if !m.find().unwrap_or(false) {
+        return Err(invalid());
+    }
+    let side = |n: i64| -> Result<Vec<u16>, AnalysisError> {
+        let group = m.group(n).ok().flatten().unwrap_or_default();
+        parse_mapping_string(java_trim(&group))
+    };
+    Ok((side(1)?, side(2)?))
+}
+
+/// String.trim: the code units up to U+0020 cut from both ends.
+fn java_trim(s: &[u16]) -> &[u16] {
+    let start = s.iter().position(|&u| u > 0x20).unwrap_or(s.len());
+    let end = s.iter().rposition(|&u| u > 0x20).map_or(start, |i| i + 1);
+    &s[start..end]
+}
+
+/// MappingCharFilterFactory.parseString: the backslash escapes of a rule
+/// side (`\\`, `\n`, `\t`, `\r`, `\b`, `\f`, `\uXXXX`; any other escaped
+/// char stands for itself), into its 256-char buffer.
+fn parse_mapping_string(s: &[u16]) -> Result<Vec<u16>, AnalysisError> {
+    let invalid = || AnalysisError::Wrapped {
+        kind: "runtime_exception",
+        reason: format!("Invalid escaped char in [{}]", String::from_utf16_lossy(s)),
+        cause: None,
+    };
+    let mut out = Vec::new();
+    let mut read = 0;
+    while read < s.len() {
+        let mut c = s[read];
+        read += 1;
+        if c == u16::from(b'\\') {
+            if read >= s.len() {
+                return Err(invalid());
+            }
+            c = s[read];
+            read += 1;
+            c = match c {
+                0x6e => 0x0a, // n
+                0x74 => 0x09, // t
+                0x72 => 0x0d, // r
+                0x62 => 0x08, // b
+                0x66 => 0x0c, // f
+                0x75 => {
+                    // u: Integer.parseInt of the next four chars, radix 16
+                    if read + 3 >= s.len() {
+                        return Err(invalid());
+                    }
+                    let digits = String::from_utf16_lossy(&s[read..read + 4]);
+                    read += 4;
+                    java_parse_hex_int(&digits).ok_or_else(|| AnalysisError::Wrapped {
+                        kind: "number_format_exception",
+                        reason: format!("For input string: \"{digits}\" under radix 16"),
+                        cause: None,
+                    })? as u16
+                }
+                other => other,
+            };
+        }
+        // the factory's char[256] buffer
+        if out.len() == 256 {
+            return Err(AnalysisError::Wrapped {
+                kind: "array_index_out_of_bounds_exception",
+                reason: "Index 256 out of bounds for length 256".into(),
+                cause: None,
+            });
+        }
+        out.push(c);
+    }
+    Ok(out)
+}
+
+/// Integer.parseInt(s, 16): an optional sign, then hex digits (any
+/// Unicode digit Character.digit takes is not modelled: ASCII only).
+fn java_parse_hex_int(s: &str) -> Option<i32> {
+    let (negative, digits) = match s.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = i64::from_str_radix(digits, 16).ok()?;
+    i32::try_from(if negative { -v } else { v }).ok()
+}
+
+/// Regex.compile(regex, flags): java.util.regex with the flags
+/// flagsFromString reads.
+fn regex_compile(regex: &str, flags: Option<&str>) -> Result<cr_java_regex::Pattern, AnalysisError> {
+    let mut bits = 0;
+    for flag in flags.unwrap_or_default().split('|') {
+        if flag.is_empty() {
+            continue;
+        }
+        let flag = flag.to_uppercase();
+        bits |= match flag.as_str() {
+            "CASE_INSENSITIVE" => cr_java_regex::CASE_INSENSITIVE,
+            "MULTILINE" => cr_java_regex::MULTILINE,
+            "DOTALL" => cr_java_regex::DOTALL,
+            "UNICODE_CASE" => cr_java_regex::UNICODE_CASE,
+            "CANON_EQ" => cr_java_regex::CANON_EQ,
+            "UNIX_LINES" => cr_java_regex::UNIX_LINES,
+            "LITERAL" => cr_java_regex::LITERAL,
+            "COMMENTS" => cr_java_regex::COMMENTS,
+            "UNICODE_CHAR_CLASS" | "UNICODE_CHARACTER_CLASS" => cr_java_regex::UNICODE_CHARACTER_CLASS,
+            _ => return Err(AnalysisError::iae(format!("Unknown regex flag [{flag}]"))),
+        };
+    }
+    cr_java_regex::Pattern::compile(regex, bits).map_err(|e| match e {
+        // a PatternSyntaxException, an IllegalArgumentException
+        cr_java_regex::CompileError::Syntax(e) => {
+            AnalysisError::Wrapped { kind: "pattern_syntax_exception", reason: e.message(), cause: None }
+        }
+        cr_java_regex::CompileError::Unsupported(what) => {
+            AnalysisError::NotSupported(format!("regular expressions using {what} are not supported yet"))
+        }
+    })
 }
 
 /// A token filter factory.
@@ -898,7 +1087,8 @@ fn synonym_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<Toke
 }
 
 /// The analyzer that parses a synonym filter's rules (buildSynonymAnalyzer):
-/// the chain's tokenizer and the getSynonymFilter of the filters before it,
+/// the chain's char filters and tokenizer and the getSynonymFilter of the
+/// filters before it,
 /// or the IllegalArgumentException a component throws when it is run.
 struct RuleAnalyzer {
     chain: Result<Chain, String>,
@@ -936,6 +1126,7 @@ impl TokenFilterFactory {
     /// itself.
     fn chain_aware(
         self,
+        char_filters: &[CharFilter],
         tokenizer: Result<&Tokenizer, &AnalysisError>,
         previous: &[TokenFilterFactory],
         context: BuildContext,
@@ -953,7 +1144,7 @@ impl TokenFilterFactory {
                     None => filters.extend(f.create.clone().map_err(|e| e.reason().to_string())?),
                 }
             }
-            Ok(Chain { tokenizer: tokenizer.clone(), filters })
+            Ok(Chain { char_filters: char_filters.to_vec(), tokenizer: tokenizer.clone(), filters })
         });
         let (rules, origin) = factory.rules(&self.name, self.mode, context)?;
         let mut parser = RuleAnalyzer { chain, builder: SynonymMapBuilder::new(true), lenient: factory.lenient };
@@ -1261,6 +1452,9 @@ pub struct NamedAnalyzer {
     pub position_increment_gap: i32,
     /// Analyzer.getOffsetGap
     pub offset_gap: i32,
+    /// the char filters Analyzer.normalize reads a value through
+    /// (initReaderForNormalization)
+    pub normalize_char_filters: Vec<CharFilter>,
     /// what Analyzer.normalize applies to a whole value
     pub normalize_filters: Vec<TokenFilter>,
     pub mode: AnalysisMode,
@@ -1279,6 +1473,8 @@ pub struct NamedAnalyzer {
 /// under their names, and the CustomAnalyzer's own gaps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalyzerComponents {
+    /// each char filter factory's name and the filter it creates
+    pub char_filters: Vec<(String, CharFilter)>,
     pub tokenizer_name: String,
     pub tokenizer: Tokenizer,
     /// each factory's name and the filters it creates
@@ -1304,6 +1500,7 @@ impl NamedAnalyzer {
             analyzer,
             position_increment_gap: DEFAULT_POSITION_INCREMENT_GAP,
             offset_gap: DEFAULT_OFFSET_GAP,
+            normalize_char_filters: Vec::new(),
             normalize_filters,
             mode: AnalysisMode::All,
             filter_modes: Vec::new(),
@@ -1337,9 +1534,11 @@ impl NamedAnalyzer {
         self.analyzer.analyze(text)
     }
 
-    /// Analyzer.normalize: the normalizing filters over the whole value as
-    /// one token.
+    /// Analyzer.normalize: the value through the normalizing char filters,
+    /// then the normalizing token filters over it as one token.
     pub fn normalize(&self, text: &str) -> String {
+        let filtered = core_analysis_lucene::char_filter::Filtered::new(&self.normalize_char_filters, text);
+        let text = filtered.text.as_str();
         let len = text.encode_utf16().count();
         let one = Analyzed {
             tokens: vec![core_analysis_lucene::Token {
@@ -1416,6 +1615,7 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
                 let tokenizer = Tokenizer::Standard { max_token_length: max_token_length.into() };
                 tokenizer.validate().map_err(AnalysisError::IllegalArgument)?;
                 let chain = Chain {
+                    char_filters: Vec::new(),
                     tokenizer,
                     filters: vec![TokenFilter::LowerCase, TokenFilter::Stop { stop_words: Arc::new(stop_words) }],
                 };
@@ -1426,6 +1626,7 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
         "stop" => {
             let stop_words = parse_stop_words(s, ENGLISH_STOP_WORDS, get_as_boolean(s, "stopwords_case", false)?)?;
             let chain = Chain {
+                char_filters: Vec::new(),
                 tokenizer: Tokenizer::Letter,
                 filters: vec![TokenFilter::LowerCase, TokenFilter::Stop { stop_words: Arc::new(stop_words) }],
             };
@@ -1449,7 +1650,7 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
                 filters.push(TokenFilter::KeywordMarker { keywords: Arc::new(exclusions) });
             }
             filters.push(TokenFilter::PorterStem);
-            let chain = Chain { tokenizer: Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 }, filters };
+            let chain = Chain::new(Tokenizer::Standard { max_token_length: DEFAULT_MAX_TOKEN_LENGTH as i64 }, filters);
             NamedAnalyzer::built_in(name, Analyzer::Chain(Arc::new(chain)), lower)
         }
         "keyword" => NamedAnalyzer::built_in(name, Analyzer::Keyword, Vec::new()),
@@ -1461,7 +1662,7 @@ fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<Nam
 
 /// The components an index's settings define, by name.
 struct Factories {
-    char_filters: BTreeMap<String, Result<(), AnalysisError>>,
+    char_filters: BTreeMap<String, CharFilterFactory>,
     tokenizers: BTreeMap<String, TokenizerFactory>,
     filters: BTreeMap<String, TokenFilterFactory>,
 }
@@ -1481,13 +1682,19 @@ impl Factories {
         }
     }
 
-    fn char_filter(&self, name: &str) -> Option<AnalysisError> {
+    fn char_filter(&self, name: &str) -> Option<Result<CharFilterFactory, AnalysisError>> {
         match self.char_filters.get(name) {
-            Some(Err(e)) => Some(e.clone()),
-            Some(Ok(())) => unreachable!("no char filter is ported"),
-            None => exists_without_settings(Component::CharFilter, name).then(|| not_supported(Component::CharFilter, name)),
+            Some(f) => Some(Ok(f.clone())),
+            None => default_factory(Component::CharFilter, name, pre_configured_char_filter, char_filter_factory),
         }
     }
+}
+
+/// The char filters a custom analyzer's normalize() reads a value through:
+/// the NormalizingCharFilterFactory ones (the others normalize to the
+/// value itself).
+fn normalizing_char_filters(factories: &[CharFilterFactory]) -> Vec<CharFilter> {
+    factories.iter().filter(|f| f.normalizing).map(|f| f.filter.clone()).collect()
 }
 
 /// buildMapping's lookup of a defined component's type
@@ -1541,16 +1748,22 @@ fn custom_chain(
             }
         }
     };
+    let mut char_filters: Vec<CharFilterFactory> = Vec::new();
     for char_filter in get_as_list(s, "char_filter") {
-        match factories.char_filter(&char_filter) {
-            Some(e) => return Err(e),
+        let factory = match factories.char_filter(&char_filter) {
+            Some(f) => f?,
             None => {
                 return Err(AnalysisError::iae(format!(
                     "{label} [{name}] failed to find char_filter under name [{char_filter}]"
                 )))
             }
+        };
+        if normalizer && !factory.normalizing {
+            return Err(AnalysisError::iae(format!("Custom normalizer [{name}] may not use char filter [{char_filter}]")));
         }
+        char_filters.push(factory);
     }
+    let chain_char_filters: Vec<CharFilter> = char_filters.iter().map(|f| f.filter.clone()).collect();
     let mut filters = Vec::new();
     let mut named_filters = Vec::new();
     let mut normalize_filters = Vec::new();
@@ -1574,7 +1787,7 @@ fn custom_chain(
                 resources.push(set);
             }
         }
-        let factory = factory.chain_aware(Ok(&tokenizer), &previous, context)?;
+        let factory = factory.chain_aware(&chain_char_filters, Ok(&tokenizer), &previous, context)?;
         previous.push(factory.clone());
         mode = mode.merge(factory.mode)?;
         filter_modes.push((factory.name.clone(), factory.mode));
@@ -1592,6 +1805,7 @@ fn custom_chain(
         (gap, if offset_gap < 0 { DEFAULT_OFFSET_GAP } else { offset_gap })
     };
     let components = AnalyzerComponents {
+        char_filters: char_filters.iter().map(|f| (f.name.clone(), f.filter.clone())).collect(),
         tokenizer_name,
         tokenizer: tokenizer.clone(),
         filters: named_filters,
@@ -1603,7 +1817,8 @@ fn custom_chain(
     };
     Ok(NamedAnalyzer {
         name: name.to_string(),
-        analyzer: Analyzer::Chain(Arc::new(Chain { tokenizer, filters })),
+        normalize_char_filters: normalizing_char_filters(&char_filters),
+        analyzer: Analyzer::Chain(Arc::new(Chain { char_filters: chain_char_filters, tokenizer, filters })),
         position_increment_gap,
         offset_gap,
         normalize_filters,
@@ -1742,12 +1957,12 @@ fn analyze_component<T>(
     }
 }
 
-/// No char filter is ported: one that resolves is refused.
-fn char_filter_from_type(kind: &str, _name: &str, _s: &ComponentSettings, _limits: Limits) -> Result<(), AnalysisError> {
-    Err(not_supported(Component::CharFilter, kind))
+fn char_filter_from_type(kind: &str, name: &str, s: &ComponentSettings, _limits: Limits) -> Result<CharFilterFactory, AnalysisError> {
+    char_filter_factory(kind, name, s)
 }
 
-fn pre_configured_char_filter(name: &str) -> Option<Result<(), AnalysisError>> {
+/// The pre-configured char filters: html_strip, which is not ported.
+fn pre_configured_char_filter(name: &str) -> Option<Result<CharFilterFactory, AnalysisError>> {
     PRE_CONFIGURED_CHAR_FILTERS.contains(&name).then(|| Err(not_supported(Component::CharFilter, name)))
 }
 
@@ -1771,9 +1986,18 @@ pub fn build_custom_analyzer(
         pre_configured_tokenizer,
         tokenizer_factory_in,
     )?;
+    let mut char_filter_factories: Vec<CharFilterFactory> = Vec::new();
     for nod in char_filters {
-        analyze_component(index, nod, Component::CharFilter, CHAR_FILTER_TYPES, pre_configured_char_filter, char_filter_from_type)?;
+        char_filter_factories.push(analyze_component(
+            index,
+            nod,
+            Component::CharFilter,
+            CHAR_FILTER_TYPES,
+            pre_configured_char_filter,
+            char_filter_from_type,
+        )?);
     }
+    let chain_char_filters: Vec<CharFilter> = char_filter_factories.iter().map(|f| f.filter.clone()).collect();
     let mut factories: Vec<TokenFilterFactory> = Vec::new();
     let created_tokenizer = tokenizer_factory.create();
     for nod in filters {
@@ -1781,7 +2005,7 @@ pub fn build_custom_analyzer(
         if normalizer && !factory.is_normalizing() {
             return Err(AnalysisError::iae(format!("Custom normalizer may not use filter [{}]", factory.name)));
         }
-        let factory = factory.chain_aware(created_tokenizer.as_ref(), &factories, context)?;
+        let factory = factory.chain_aware(&chain_char_filters, created_tokenizer.as_ref(), &factories, context)?;
         factories.push(factory);
     }
     // CustomAnalyzer.createComponents: each factory's create()
@@ -1796,6 +2020,7 @@ pub fn build_custom_analyzer(
         named_filters.push((f.name.clone(), created));
     }
     let components = AnalyzerComponents {
+        char_filters: char_filter_factories.iter().map(|f| (f.name.clone(), f.filter.clone())).collect(),
         tokenizer_name: tokenizer_factory.name.clone(),
         tokenizer: tokenizer.clone(),
         filters: named_filters,
@@ -1811,7 +2036,8 @@ pub fn build_custom_analyzer(
     // takes TextFieldMapper's gap
     Ok(NamedAnalyzer {
         name: "__custom__".into(),
-        analyzer: Analyzer::Chain(Arc::new(Chain { tokenizer, filters: chain_filters })),
+        normalize_char_filters: normalizing_char_filters(&char_filter_factories),
+        analyzer: Analyzer::Chain(Arc::new(Chain { char_filters: chain_char_filters, tokenizer, filters: chain_filters })),
         position_increment_gap: DEFAULT_POSITION_INCREMENT_GAP,
         offset_gap: DEFAULT_OFFSET_GAP,
         normalize_filters,
@@ -1954,13 +2180,11 @@ impl IndexAnalyzers {
     /// buildCharFilterFactories, buildTokenizerFactories,
     /// buildTokenFilterFactories: every definition is built.
     fn factories(analysis: &BTreeMap<String, SettingValue>, limits: Limits) -> Result<Factories, AnalysisError> {
-        // no char filter type is ported: a definition fails once its type
-        // is known
+        let mut char_filters = BTreeMap::new();
         for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_CHAR_FILTER)?) {
             let kind = component_type(Component::CharFilter, &name, &s)?;
-            return Err(not_supported(Component::CharFilter, &kind));
+            char_filters.insert(name.clone(), char_filter_factory(&kind, &name, &s)?);
         }
-        let char_filters = BTreeMap::new();
         let mut tokenizers = BTreeMap::new();
         for (name, s) in java_order(get_groups(analysis, INDEX_ANALYSIS_TOKENIZER)?) {
             let kind = component_type(Component::Tokenizer, &name, &s)?;
@@ -2142,11 +2366,13 @@ fn lowercase_normalizer(name: &str) -> NamedAnalyzer {
     NamedAnalyzer {
         name: name.into(),
         analyzer: Analyzer::Chain(Arc::new(Chain {
+            char_filters: Vec::new(),
             tokenizer: Tokenizer::Keyword { buffer_size: 256 },
             filters: vec![TokenFilter::LowerCase],
         })),
         position_increment_gap: 0,
         offset_gap: DEFAULT_OFFSET_GAP,
+        normalize_char_filters: Vec::new(),
         normalize_filters: vec![TokenFilter::LowerCase],
         mode: AnalysisMode::All,
         filter_modes: Vec::new(),
@@ -2169,6 +2395,65 @@ mod tests {
 
     fn tokens(a: &NamedAnalyzer, text: &str) -> Vec<String> {
         a.analyze(text).tokens.into_iter().map(|t| t.term).collect()
+    }
+
+    #[test]
+    fn char_filters_map_text_and_offsets() {
+        let list = |v: &[&str]| SettingValue::List(v.iter().map(|s| s.to_string()).collect());
+        let mut s = settings(&[
+            ("index.analysis.analyzer.a.tokenizer", "whitespace"),
+            ("index.analysis.char_filter.m.type", "mapping"),
+            ("index.analysis.char_filter.p.type", "pattern_replace"),
+            ("index.analysis.char_filter.p.pattern", "(\\d+)-(\\d+)"),
+            ("index.analysis.char_filter.p.replacement", "$1$2"),
+            ("index.analysis.normalizer.n.type", "custom"),
+            ("index.analysis.normalizer.n.filter", "lowercase"),
+        ]);
+        s.insert("index.analysis.char_filter.m.mappings".into(), list(&["ph => f", "\\u0041 => b", " qu=>q "]));
+        s.insert("index.analysis.analyzer.a.char_filter".into(), list(&["m", "p"]));
+        s.insert("index.analysis.normalizer.n.char_filter".into(), list(&["m"]));
+        let ia = IndexAnalyzers::build(&s, "i").unwrap();
+        let Resolved::Found(a) = ia.get("a") else { panic!() };
+        let analyzed = a.analyze("phone 12-34 quA");
+        let terms: Vec<(&str, usize, usize)> =
+            analyzed.tokens.iter().map(|t| (t.term.as_str(), t.start_offset, t.end_offset)).collect();
+        assert_eq!(terms, [("fone", 0, 5), ("1234", 6, 11), ("qb", 12, 15)]);
+        assert_eq!(analyzed.final_offset, 15);
+        let Resolved::Found(n) = ia.get_normalizer("n") else { panic!() };
+        assert_eq!(n.normalize("PHph"), "phf");
+
+        let fails = |pairs: &[(&str, &str)]| IndexAnalyzers::build(&settings(pairs), "i").unwrap_err();
+        assert_eq!(
+            fails(&[("index.analysis.char_filter.m.type", "mapping")]).reason(),
+            "mapping requires either `mappings` or `mappings_path` to be configured"
+        );
+        assert_eq!(
+            fails(&[("index.analysis.char_filter.m.type", "mapping"), ("index.analysis.char_filter.m.mappings", "a=b")])
+                .reason(),
+            "Invalid Mapping Rule : [a=b]"
+        );
+        assert_eq!(
+            fails(&[("index.analysis.char_filter.p.type", "pattern_replace")]).reason(),
+            "pattern is missing for [p] char filter of type 'pattern_replace'"
+        );
+        assert_eq!(
+            fails(&[
+                ("index.analysis.char_filter.p.type", "pattern_replace"),
+                ("index.analysis.char_filter.p.pattern", "a"),
+                ("index.analysis.char_filter.p.flags", "CASE_INSENSITIVE|bogus"),
+            ])
+            .reason(),
+            "Unknown regex flag [BOGUS]"
+        );
+        assert_eq!(
+            fails(&[
+                ("index.analysis.char_filter.h.type", "html_strip"),
+                ("index.analysis.normalizer.n.type", "custom"),
+                ("index.analysis.normalizer.n.char_filter", "h"),
+            ])
+            .reason(),
+            "the [html_strip] char filter is not supported yet"
+        );
     }
 
     #[test]

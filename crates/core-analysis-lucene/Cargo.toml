@@ -7,6 +7,7 @@ publish = false
 description = "Lucene 10.5.2 text analysis (StandardTokenizer, core filters), token-for-token compatible"
 
 [dependencies]
+cr-java-regex = { path = "../cr-java-regex" }
 
 [[bin]]
 name = "analyze-dump"

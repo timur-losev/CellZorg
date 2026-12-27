@@ -17,7 +17,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use core_analysis_lucene::chain::{Chain, TokenFilter, Tokenizer};
+use core_analysis_lucene::chain::{Chain, TokenFilter};
+use core_analysis_lucene::char_filter::CharFilter;
 use core_analysis_lucene::{Analyzed, Analyzer};
 use es_data::analysis::{
     build_custom_analyzer, definition_settings, AnalysisError, AnalysisMode, BuildContext, IndexAnalyzers, NameOrDefinition,
@@ -374,6 +375,7 @@ fn keyword_analyzer() -> NamedAnalyzer {
         analyzer: Analyzer::Keyword,
         position_increment_gap: 0,
         offset_gap: es_data::analysis::DEFAULT_OFFSET_GAP,
+        normalize_char_filters: Vec::new(),
         normalize_filters: Vec::new(),
         mode: AnalysisMode::All,
         filter_modes: Vec::new(),
@@ -480,8 +482,12 @@ fn bytes_ref_string(bytes: &[u8]) -> String {
 fn simple_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) -> Result<Vec<Value>, EsException> {
     let mut list = TokenList::new(limits);
     for text in r.text.iter().flatten() {
-        check_char_count(text, limits)?;
-        list.add(analyzer.analyze(text), None, false, analyzer.position_increment_gap, analyzer.offset_gap)?;
+        // LimitCharCountAnalyzer: the characters the tokenizer reads, after
+        // the char filters
+        let filtered = analyzer.analyzer.filter_chars(text);
+        check_char_count(&filtered.text, limits)?;
+        let analyzed = analyzer.analyzer.analyze_filtered(&filtered);
+        list.add(analyzed, None, false, analyzer.position_increment_gap, analyzer.offset_gap)?;
     }
     Ok(list.tokens)
 }
@@ -497,36 +503,56 @@ fn detail_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
     let mut detail = Map::new();
     if let Some(components) = &analyzer.components {
         let (gap, offset_gap) = (components.position_increment_gap, components.offset_gap);
+        let char_filters: Vec<CharFilter> = components.char_filters.iter().map(|(_, f)| f.clone()).collect();
         let stacked = |n: usize| Chain {
+            char_filters: char_filters.clone(),
             tokenizer: components.tokenizer.clone(),
             filters: components.filters[..n].iter().flat_map(|(_, f)| f.iter().cloned()).collect(),
         };
+        let mut char_filter_texts: Vec<Vec<Value>> = components.char_filters.iter().map(|_| Vec::new()).collect();
         let mut tokenizer_list = TokenList::new(limits);
         let mut filter_lists: Vec<TokenList> = components.filters.iter().map(|_| TokenList::new(limits)).collect();
         for text in &texts {
-            check_char_count(text, limits)?;
-            tokenizer_list.add(tokenize(&components.tokenizer, text), Some(&include), false, gap, offset_gap)?;
+            // each char filter's text, written out through a LimitingReader
+            let mut source: Vec<u16> = text.encode_utf16().collect();
+            for (i, f) in char_filters.iter().enumerate() {
+                source = f.apply(&source).0;
+                let written = String::from_utf16_lossy(&source);
+                check_char_count(&written, limits)?;
+                char_filter_texts[i].push(Value::from(written));
+            }
+            let chain = stacked(0);
+            let filtered = chain.filter_chars(text);
+            check_char_count(&filtered.text, limits)?;
+            tokenizer_list.add(chain.analyze_filtered(&filtered, 0), Some(&include), false, gap, offset_gap)?;
             for (i, list) in filter_lists.iter_mut().enumerate() {
                 let chain = stacked(i + 1);
                 let keyword = chain.filters.iter().any(TokenFilter::adds_keyword_attribute);
-                list.add(chain.analyze(text), Some(&include), keyword, gap, offset_gap)?;
+                list.add(chain.analyze_filtered(&filtered, i + 1), Some(&include), keyword, gap, offset_gap)?;
             }
         }
         detail.insert("custom_analyzer".into(), Value::Bool(true));
-        // no char filter is ported, so none ran
-        detail.insert("charfilters".into(), Value::Array(Vec::new()));
+        let char_filtered = components.char_filters.iter().zip(char_filter_texts).map(|((name, _), texts)| {
+            Value::Object(Map::from_iter([
+                ("name".to_string(), Value::from(name.as_str())),
+                ("filtered_text".to_string(), Value::Array(texts)),
+            ]))
+        });
+        detail.insert("charfilters".into(), Value::Array(char_filtered.collect()));
         detail.insert("tokenizer".into(), token_list(&components.tokenizer_name, tokenizer_list));
         let filters = components.filters.iter().zip(filter_lists).map(|((name, _), list)| token_list(name, list)).collect();
         detail.insert("tokenfilters".into(), Value::Array(filters));
     } else {
         let mut list = TokenList::new(limits);
         for text in &texts {
-            check_char_count(text, limits)?;
+            let filtered = analyzer.analyzer.filter_chars(text);
+            check_char_count(&filtered.text, limits)?;
             let keyword = match &analyzer.analyzer {
                 Analyzer::Chain(chain) => chain.filters.iter().any(TokenFilter::adds_keyword_attribute),
                 _ => false,
             };
-            list.add(analyzer.analyze(text), Some(&include), keyword, analyzer.position_increment_gap, analyzer.offset_gap)?;
+            let analyzed = analyzer.analyzer.analyze_filtered(&filtered);
+            list.add(analyzed, Some(&include), keyword, analyzer.position_increment_gap, analyzer.offset_gap)?;
         }
         detail.insert("custom_analyzer".into(), Value::Bool(false));
         detail.insert("analyzer".into(), token_list(&analyzer.name, list));
@@ -534,10 +560,6 @@ fn detail_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
     Ok(Value::Object(detail))
 }
 
-/// A tokenizer alone over a text.
-fn tokenize(tokenizer: &Tokenizer, text: &str) -> Analyzed {
-    Chain { tokenizer: tokenizer.clone(), filters: Vec::new() }.analyze(text)
-}
 
 #[cfg(test)]
 mod tests {

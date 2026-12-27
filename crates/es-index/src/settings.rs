@@ -1397,6 +1397,11 @@ pub fn analysis_exception(e: es_data::analysis::AnalysisError) -> EsException {
                 "illegal_argument_exception" => EsException::illegal_argument(reason),
                 // ResourceNotFoundException (a missing synonyms set)
                 "resource_not_found_exception" => EsException::new(kind, reason, 404),
+                // exceptions that are not IllegalArgumentExceptions: a 500
+                // (ExceptionsHelper.status)
+                "runtime_exception" | "array_index_out_of_bounds_exception" | "index_out_of_bounds_exception" => {
+                    EsException { status: 500, ..EsException::java(kind, reason) }
+                }
                 _ => EsException::java(kind, reason),
             };
             match cause {

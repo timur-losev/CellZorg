@@ -37,6 +37,90 @@ fn no_group(n: i64) -> MatchError {
     MatchError::IndexOutOfBounds(format!("No group {n}"))
 }
 
+/// A piece of a parsed replacement string: text, or a group's text.
+enum Piece {
+    Text(Vec<u16>),
+    Group(usize),
+}
+
+/// The pieces of a replacement string for a pattern (api.md §7.2-§7.3):
+/// its errors depend on the pattern's groups only, not on a match.
+fn parse_replacement(pattern: &Pattern, replacement: &str) -> Result<Vec<Piece>, MatchError> {
+    let group_count = pattern.group_count();
+    let chars: Vec<char> = replacement.chars().collect();
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut text: Vec<u16> = Vec::new();
+    let mut i = 0;
+    let mut buf = [0u16; 2];
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        if c == '\\' {
+            let Some(&next) = chars.get(i) else {
+                return Err(MatchError::IllegalArgument("character to be escaped is missing".into()));
+            };
+            i += 1;
+            text.extend_from_slice(next.encode_utf16(&mut buf));
+        } else if c == '$' {
+            let Some(&next) = chars.get(i) else {
+                return Err(MatchError::IllegalArgument("Illegal group reference: group index is missing".into()));
+            };
+            let group = if next == '{' {
+                i += 1;
+                let start = i;
+                while chars.get(i).is_some_and(|c| c.is_ascii_alphanumeric()) {
+                    i += 1;
+                }
+                if chars.get(i) != Some(&'}') {
+                    return Err(MatchError::IllegalArgument("named capturing group is missing trailing '}'".into()));
+                }
+                let name: String = chars[start..i].iter().collect();
+                i += 1;
+                if name.is_empty() {
+                    return Err(MatchError::IllegalArgument("named capturing group has 0 length name".into()));
+                }
+                if name.starts_with(|c: char| c.is_ascii_digit()) {
+                    return Err(MatchError::IllegalArgument(format!(
+                        "capturing group name {{{name}}} starts with digit character"
+                    )));
+                }
+                pattern
+                    .group_index(&name)
+                    .ok_or_else(|| MatchError::IllegalArgument(format!("No group with name {{{name}}}")))?
+            } else if let Some(d) = next.to_digit(10) {
+                i += 1;
+                let mut n = d as usize;
+                while let Some(d) = chars.get(i).and_then(|c| c.to_digit(10)) {
+                    let more = n * 10 + d as usize;
+                    if more > group_count {
+                        break;
+                    }
+                    n = more;
+                    i += 1;
+                }
+                if n > group_count {
+                    return Err(no_group(n as i64));
+                }
+                n
+            } else {
+                return Err(MatchError::IllegalArgument("Illegal group reference".into()));
+            };
+            pieces.push(Piece::Text(std::mem::take(&mut text)));
+            pieces.push(Piece::Group(group));
+        } else {
+            text.extend_from_slice(c.encode_utf16(&mut buf));
+        }
+    }
+    pieces.push(Piece::Text(text));
+    Ok(pieces)
+}
+
+/// The exception a replacement string throws once a match is replaced by
+/// it, if any (one with no group references never throws).
+pub fn check_replacement(pattern: &Pattern, replacement: &str) -> Result<(), MatchError> {
+    parse_replacement(pattern, replacement).map(|_| ())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Find,
@@ -367,74 +451,15 @@ impl Matcher {
     /// The expansion of a replacement string for the current match
     /// (api.md §7.2-§7.3).
     fn expand(&mut self, replacement: &str) -> Result<Vec<u16>, MatchError> {
-        let chars: Vec<char> = replacement.chars().collect();
         let mut out: Vec<u16> = Vec::new();
-        let mut i = 0;
-        let mut buf = [0u16; 2];
-        while i < chars.len() {
-            let c = chars[i];
-            i += 1;
-            if c == '\\' {
-                let Some(&next) = chars.get(i) else {
-                    return Err(MatchError::IllegalArgument("character to be escaped is missing".into()));
-                };
-                i += 1;
-                out.extend_from_slice(next.encode_utf16(&mut buf));
-            } else if c == '$' {
-                let Some(&next) = chars.get(i) else {
-                    return Err(MatchError::IllegalArgument(
-                        "Illegal group reference: group index is missing".into(),
-                    ));
-                };
-                let group = if next == '{' {
-                    i += 1;
-                    let start = i;
-                    while chars.get(i).is_some_and(|c| c.is_ascii_alphanumeric()) {
-                        i += 1;
+        for piece in parse_replacement(&self.pattern, replacement)? {
+            match piece {
+                Piece::Text(t) => out.extend_from_slice(&t),
+                Piece::Group(group) => {
+                    if let Some((s, e)) = self.group_span(group as i64)? {
+                        self.copy(&mut out, s, e)?;
                     }
-                    if chars.get(i) != Some(&'}') {
-                        return Err(MatchError::IllegalArgument(
-                            "named capturing group is missing trailing '}'".into(),
-                        ));
-                    }
-                    let name: String = chars[start..i].iter().collect();
-                    i += 1;
-                    if name.is_empty() {
-                        return Err(MatchError::IllegalArgument(
-                            "named capturing group has 0 length name".into(),
-                        ));
-                    }
-                    if name.starts_with(|c: char| c.is_ascii_digit()) {
-                        return Err(MatchError::IllegalArgument(format!(
-                            "capturing group name {{{name}}} starts with digit character"
-                        )));
-                    }
-                    self.pattern
-                        .group_index(&name)
-                        .ok_or_else(|| MatchError::IllegalArgument(format!("No group with name {{{name}}}")))?
-                } else if let Some(d) = next.to_digit(10) {
-                    i += 1;
-                    let mut n = d as usize;
-                    while let Some(d) = chars.get(i).and_then(|c| c.to_digit(10)) {
-                        let more = n * 10 + d as usize;
-                        if more > self.group_count() {
-                            break;
-                        }
-                        n = more;
-                        i += 1;
-                    }
-                    if n > self.group_count() {
-                        return Err(no_group(n as i64));
-                    }
-                    n
-                } else {
-                    return Err(MatchError::IllegalArgument("Illegal group reference".into()));
-                };
-                if let Some((s, e)) = self.group_span(group as i64)? {
-                    self.copy(&mut out, s, e)?;
                 }
-            } else {
-                out.extend_from_slice(c.encode_utf16(&mut buf));
             }
         }
         Ok(out)

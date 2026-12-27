@@ -22,6 +22,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::ascii_folding_table::FOLDING;
+use crate::char_filter::{CharFilter, Filtered};
 use crate::core::{char_tokenize, java_is_letter, java_is_whitespace, keyword_analyze};
 use crate::ngram::{ngram_tokenize, CharClass};
 use crate::standard::{java_to_lower, java_to_upper, Analyzed, StandardTokenizer};
@@ -307,17 +308,44 @@ fn ascii_folding(input: Analyzed, preserve_original: bool) -> Analyzed {
     Analyzed { tokens, ..input }
 }
 
-/// A tokenizer and its token filters (TokenStreamComponents).
+/// Char filters, a tokenizer and its token filters (an Analyzer's
+/// initReader and TokenStreamComponents).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chain {
+    pub char_filters: Vec<CharFilter>,
     pub tokenizer: Tokenizer,
     pub filters: Vec<TokenFilter>,
 }
 
 impl Chain {
+    /// A tokenizer and its token filters, with no char filter.
+    pub fn new(tokenizer: Tokenizer, filters: Vec<TokenFilter>) -> Chain {
+        Chain { char_filters: Vec::new(), tokenizer, filters }
+    }
+
     /// The chain's tokens for a value.
     pub fn analyze(&self, text: &str) -> Analyzed {
-        self.filters.iter().fold(self.tokenizer.tokenize(text), |stream, f| f.apply(stream))
+        self.analyze_filtered(&self.filter_chars(text), self.filters.len())
+    }
+
+    /// The value through the char filters.
+    pub fn filter_chars(&self, text: &str) -> Filtered {
+        Filtered::new(&self.char_filters, text)
+    }
+
+    /// The tokenizer over a filtered value, its offsets corrected to the
+    /// original value's (Tokenizer.correctOffset, end()'s final offset
+    /// too), then the first `filters` token filters.
+    pub fn analyze_filtered(&self, filtered: &Filtered, filters: usize) -> Analyzed {
+        let mut stream = self.tokenizer.tokenize(&filtered.text);
+        if !self.char_filters.is_empty() {
+            for t in &mut stream.tokens {
+                t.start_offset = filtered.correct_offset(t.start_offset);
+                t.end_offset = filtered.correct_offset(t.end_offset);
+            }
+            stream.final_offset = filtered.correct_offset(stream.final_offset);
+        }
+        self.filters[..filters].iter().fold(stream, |stream, f| f.apply(stream))
     }
 }
 
@@ -332,7 +360,7 @@ mod tests {
     #[test]
     fn folding_follows_the_switch() {
         assert_eq!(fold_to_ascii("Àçßǅﬃ½⑽x😀"), "AcssDzffi½(10)x😀");
-        let chain = Chain { tokenizer: Tokenizer::Whitespace { max_token_length: 255 }, filters: vec![
+        let chain = Chain { char_filters: Vec::new(), tokenizer: Tokenizer::Whitespace { max_token_length: 255 }, filters: vec![
             TokenFilter::AsciiFolding { preserve_original: true },
         ] };
         let a = chain.analyze("café cafe");
@@ -342,10 +370,10 @@ mod tests {
 
     #[test]
     fn case_filters_map_code_points_one_to_one() {
-        let chain = Chain { tokenizer: Tokenizer::Keyword { buffer_size: 256 }, filters: vec![TokenFilter::UpperCase] };
+        let chain = Chain { char_filters: Vec::new(), tokenizer: Tokenizer::Keyword { buffer_size: 256 }, filters: vec![TokenFilter::UpperCase] };
         // ß and ŉ have no simple uppercase; ᾀ maps to ᾈ
         assert_eq!(chain.analyze("straße ŉ ᾀ").tokens[0].term, "STRAßE ŉ ᾈ");
-        let chain = Chain { tokenizer: Tokenizer::Keyword { buffer_size: 256 }, filters: vec![TokenFilter::LowerCase] };
+        let chain = Chain { char_filters: Vec::new(), tokenizer: Tokenizer::Keyword { buffer_size: 256 }, filters: vec![TokenFilter::LowerCase] };
         assert_eq!(chain.analyze("İSTANBUL").tokens[0].term, "istanbul");
     }
 
@@ -353,6 +381,7 @@ mod tests {
     fn stop_words_pass_their_positions_on() {
         let words = Arc::new(CharArraySet::new(["The", "of"], true));
         let chain = Chain {
+            char_filters: Vec::new(),
             tokenizer: Tokenizer::Standard { max_token_length: 255 },
             filters: vec![TokenFilter::Stop { stop_words: words }, TokenFilter::Trim],
         };

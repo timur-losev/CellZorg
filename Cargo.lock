@@ -47,6 +47,9 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "core-analysis-lucene"
 version = "0.0.1"
+dependencies = [
+ "cr-java-regex",
+]
 
 [[package]]
 name = "core-codec-lucene"
@@ -125,6 +128,7 @@ version = "0.0.1"
 dependencies = [
  "core-analysis-lucene",
  "core-codec-lucene",
+ "cr-java-regex",
  "es-codec",
  "jiff-tzdb",
  "serde_json",

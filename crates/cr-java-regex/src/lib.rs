@@ -28,7 +28,7 @@ mod tests;
 
 use std::sync::Arc;
 
-pub use matcher::{MatchError, Matcher};
+pub use matcher::{check_replacement, MatchError, Matcher};
 
 /// `Pattern.UNIX_LINES`
 pub const UNIX_LINES: u32 = 1;
