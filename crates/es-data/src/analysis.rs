@@ -35,7 +35,8 @@
 //     WordDelimiterTokenFilterFactory,WordDelimiterGraphTokenFilterFactory,CJKBigramFilterFactory,
 //     CjkAnalyzerProvider,CommonGramsTokenFilterFactory,FlattenGraphTokenFilterFactory,
 //     MinHashTokenFilterFactory,AbstractCompoundWordTokenFilterFactory,
-//     DictionaryCompoundWordTokenFilterFactory}.java
+//     DictionaryCompoundWordTokenFilterFactory,MultiplexerTokenFilterFactory,
+//     ReferringFilterResolver}.java
 //   server/src/main/java/org/elasticsearch/index/analysis/PreConfiguredCharFilter.java
 //   server/src/main/java/org/elasticsearch/index/analysis/NormalizingCharFilterFactory.java
 //   server/src/main/java/org/elasticsearch/common/regex/Regex.java (compile, flagsFromString)
