@@ -9,7 +9,9 @@
 //   index/query/{MatchAll,MatchNone,Term,BaseTerm,Terms,Match,MatchPhrase,Bool,Range,
 //     Exists,Prefix,Wildcard,Regexp,Ids,ConstantScore,DisMax,Boosting,Nested,
 //     QueryString,MatchPhrasePrefix,MatchBoolPrefix,MultiMatch,CombinedFields,
-//     Fuzzy}QueryBuilder.java and index/query/SimpleQueryStringBuilder.java
+//     Fuzzy,SpanTerm,SpanNear,SpanOr,SpanFirst,SpanNot,SpanContaining,SpanWithin,
+//     SpanMultiTerm,FieldMaskingSpan}QueryBuilder.java (SpanNearQueryBuilder's
+//     SpanGapQueryBuilder too) and index/query/SimpleQueryStringBuilder.java
 //     (fromXContent, doWriteTo, the StreamInput constructors, doXContent, the
 //     context-free doRewrite)
 //   index/query/{Operator,ZeroTermsQueryOption}.java, common/unit/Fuzziness.java,
@@ -210,6 +212,48 @@ pub enum Kind {
         positive: Box<Builder>,
         negative: Box<Builder>,
         negative_boost: f32,
+    },
+    SpanTerm {
+        field: String,
+        value: Generic,
+    },
+    SpanNear {
+        clauses: Vec<Builder>,
+        slop: i32,
+        in_order: bool,
+    },
+    /// SpanNearQueryBuilder.SpanGapQueryBuilder: no boost, no name
+    SpanGap {
+        field: String,
+        width: i32,
+    },
+    SpanOr {
+        clauses: Vec<Builder>,
+    },
+    SpanFirst {
+        inner: Box<Builder>,
+        end: i32,
+    },
+    SpanNot {
+        include: Box<Builder>,
+        exclude: Box<Builder>,
+        pre: i32,
+        post: i32,
+    },
+    SpanContaining {
+        big: Box<Builder>,
+        little: Box<Builder>,
+    },
+    SpanWithin {
+        big: Box<Builder>,
+        little: Box<Builder>,
+    },
+    SpanMulti {
+        inner: Box<Builder>,
+    },
+    FieldMaskingSpan {
+        inner: Box<Builder>,
+        field: String,
     },
     MatchPhrasePrefix {
         field: String,
@@ -493,6 +537,16 @@ fn inner_boost_name(inner: &Map<String, Value>, b: &mut Builder) {
     if let Some(v) = inner.get("_name") {
         b.name = Some(text(v));
     }
+}
+
+/// A span query's clauses (readQueries order: as given)
+fn span_clauses(obj: &Map<String, Value>) -> Result<Vec<Builder>, Unsupported> {
+    obj.get("clauses").and_then(Value::as_array).into_iter().flatten().map(from_json).collect()
+}
+
+/// The query under `key`
+fn inner_builder(obj: &Map<String, Value>, key: &str) -> Result<Box<Builder>, Unsupported> {
+    from_json(obj.get(key).unwrap_or(&Value::Null)).map(Box::new)
 }
 
 /// parseInnerQueryBuilder over JSON the query parser accepted:
@@ -886,6 +940,64 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             top_boost_name(body, &mut b);
             Kind::QueryString(Box::new(query_string_from_json(&obj)))
         }
+        // SpanTermQueryBuilder.fromXContent: the field's value, or its
+        // object of term or value, boost and _name
+        "span_term" => {
+            let (field, value) = field_entry(body);
+            match value.as_object() {
+                Some(inner) => {
+                    inner_boost_name(inner, &mut b);
+                    let v = inner.get("value").or_else(|| inner.get("term")).unwrap_or(&Value::Null);
+                    Kind::SpanTerm { field, value: object_bytes(v) }
+                }
+                None => Kind::SpanTerm { field, value: object_bytes(&value) },
+            }
+        }
+        "span_near" => {
+            top_boost_name(body, &mut b);
+            Kind::SpanNear {
+                clauses: span_clauses(&obj)?,
+                slop: obj.get("slop").map(int_value).unwrap_or(0),
+                in_order: obj.get("in_order").is_none_or(bool_value),
+            }
+        }
+        // SpanGapQueryBuilder.fromXContent: the last field and its width
+        "span_gap" => match obj.iter().last() {
+            Some((field, width)) => Kind::SpanGap { field: field.clone(), width: int_value(width) },
+            None => Kind::SpanGap { field: String::new(), width: 0 },
+        },
+        "span_or" => {
+            top_boost_name(body, &mut b);
+            Kind::SpanOr { clauses: span_clauses(&obj)? }
+        }
+        "span_first" => {
+            top_boost_name(body, &mut b);
+            Kind::SpanFirst { inner: inner_builder(&obj, "match")?, end: obj.get("end").map(int_value).unwrap_or(0) }
+        }
+        // SpanNotQueryBuilder.fromXContent: dist sets pre and post, each
+        // at least 0
+        "span_not" => {
+            top_boost_name(body, &mut b);
+            let dist = obj.get("dist").map(int_value);
+            let side = |key: &str| obj.get(key).map(int_value).or(dist).unwrap_or(0).max(0);
+            Kind::SpanNot { include: inner_builder(&obj, "include")?, exclude: inner_builder(&obj, "exclude")?, pre: side("pre"), post: side("post") }
+        }
+        "span_containing" => {
+            top_boost_name(body, &mut b);
+            Kind::SpanContaining { big: inner_builder(&obj, "big")?, little: inner_builder(&obj, "little")? }
+        }
+        "span_within" => {
+            top_boost_name(body, &mut b);
+            Kind::SpanWithin { big: inner_builder(&obj, "big")?, little: inner_builder(&obj, "little")? }
+        }
+        "span_multi" => {
+            top_boost_name(body, &mut b);
+            Kind::SpanMulti { inner: inner_builder(&obj, "match")? }
+        }
+        "span_field_masking" | "field_masking_span" => {
+            top_boost_name(body, &mut b);
+            Kind::FieldMaskingSpan { inner: inner_builder(&obj, "query")?, field: obj.get("field").map(text).unwrap_or_default() }
+        }
         "nested" => {
             top_boost_name(body, &mut b);
             // the inner hits' InnerHitBuilder is not ported
@@ -1015,6 +1127,18 @@ fn weighted_fields_json(fields: &[(String, f32)]) -> Value {
 // ---------------------------------------------------------------------------
 // writeNamedWriteable / readNamedWriteable
 
+/// AbstractQueryBuilder.writeQueries: the count, then each builder
+fn write_queries(out: &mut StreamOut, queries: &[Builder]) {
+    out.write_vint(queries.len() as i32);
+    queries.iter().for_each(|q| q.write(out));
+}
+
+/// AbstractQueryBuilder.readQueries
+fn read_queries(input: &mut StreamIn) -> Result<Vec<Builder>, ReadError> {
+    let n = input.read_vint()?;
+    (0..n.max(0)).map(|_| Builder::read(input)).collect()
+}
+
 impl Builder {
     pub fn writeable_name(&self) -> &'static str {
         match &self.kind {
@@ -1035,6 +1159,16 @@ impl Builder {
             Kind::Nested { .. } => "nested",
             Kind::DisMax { .. } => "dis_max",
             Kind::Boosting { .. } => "boosting",
+            Kind::SpanTerm { .. } => "span_term",
+            Kind::SpanNear { .. } => "span_near",
+            Kind::SpanGap { .. } => "span_gap",
+            Kind::SpanOr { .. } => "span_or",
+            Kind::SpanFirst { .. } => "span_first",
+            Kind::SpanNot { .. } => "span_not",
+            Kind::SpanContaining { .. } => "span_containing",
+            Kind::SpanWithin { .. } => "span_within",
+            Kind::SpanMulti { .. } => "span_multi",
+            Kind::FieldMaskingSpan { .. } => "span_field_masking",
             Kind::QueryString(_) => "query_string",
             Kind::MatchPhrasePrefix { .. } => "match_phrase_prefix",
             Kind::MatchBoolPrefix(_) => "match_bool_prefix",
@@ -1048,6 +1182,12 @@ impl Builder {
     /// writeNamedWriteable: the name, then writeTo
     pub fn write(&self, out: &mut StreamOut) {
         out.write_string(self.writeable_name());
+        // SpanGapQueryBuilder.writeTo: no AbstractQueryBuilder fields
+        if let Kind::SpanGap { field, width } = &self.kind {
+            out.write_string(field);
+            out.write_int(*width);
+            return;
+        }
         out.write_float(self.boost);
         out.write_optional_string(self.name.as_deref());
         match &self.kind {
@@ -1173,6 +1313,36 @@ impl Builder {
                 negative.write(out);
                 out.write_float(*negative_boost);
             }
+            Kind::SpanTerm { field, value } => {
+                out.write_string(field);
+                out.write_generic(value);
+            }
+            Kind::SpanNear { clauses, slop, in_order } => {
+                write_queries(out, clauses);
+                out.write_vint(*slop);
+                out.write_bool(*in_order);
+            }
+            Kind::SpanGap { .. } => unreachable!("written above"),
+            Kind::SpanOr { clauses } => write_queries(out, clauses),
+            Kind::SpanFirst { inner, end } => {
+                inner.write(out);
+                out.write_int(*end);
+            }
+            Kind::SpanNot { include, exclude, pre, post } => {
+                include.write(out);
+                exclude.write(out);
+                out.write_vint(*pre);
+                out.write_vint(*post);
+            }
+            Kind::SpanContaining { big, little } | Kind::SpanWithin { big, little } => {
+                big.write(out);
+                little.write(out);
+            }
+            Kind::SpanMulti { inner } => inner.write(out),
+            Kind::FieldMaskingSpan { inner, field } => {
+                inner.write(out);
+                out.write_string(field);
+            }
             Kind::QueryString(q) => {
                 out.write_string(&q.query);
                 out.write_optional_string(q.default_field.as_deref());
@@ -1295,6 +1465,10 @@ impl Builder {
     /// readNamedWriteable(QueryBuilder.class)
     pub fn read(input: &mut StreamIn) -> Result<Builder, ReadError> {
         let name = input.read_string()?;
+        if name == "span_gap" {
+            let kind = Kind::SpanGap { field: input.read_string()?, width: input.read_int()? };
+            return Ok(Builder { boost: 1.0, name: None, kind });
+        }
         let boost = input.read_float()?;
         let query_name = input.read_optional_string()?;
         let kind = match name.as_str() {
@@ -1418,6 +1592,20 @@ impl Builder {
                 negative: Box::new(Builder::read(input)?),
                 negative_boost: input.read_float()?,
             },
+            "span_term" => Kind::SpanTerm { field: input.read_string()?, value: input.read_generic()? },
+            "span_near" => Kind::SpanNear { clauses: read_queries(input)?, slop: input.read_vint()?, in_order: input.read_bool()? },
+            "span_or" => Kind::SpanOr { clauses: read_queries(input)? },
+            "span_first" => Kind::SpanFirst { inner: Box::new(Builder::read(input)?), end: input.read_int()? },
+            "span_not" => Kind::SpanNot {
+                include: Box::new(Builder::read(input)?),
+                exclude: Box::new(Builder::read(input)?),
+                pre: input.read_vint()?,
+                post: input.read_vint()?,
+            },
+            "span_containing" => Kind::SpanContaining { big: Box::new(Builder::read(input)?), little: Box::new(Builder::read(input)?) },
+            "span_within" => Kind::SpanWithin { big: Box::new(Builder::read(input)?), little: Box::new(Builder::read(input)?) },
+            "span_multi" => Kind::SpanMulti { inner: Box::new(Builder::read(input)?) },
+            "span_field_masking" => Kind::FieldMaskingSpan { inner: Box::new(Builder::read(input)?), field: input.read_string()? },
             "query_string" => {
                 let query = input.read_string()?;
                 let default_field = input.read_optional_string()?;
@@ -1559,6 +1747,41 @@ impl Builder {
             other => return Err(ReadError::Unsupported(other.to_string())),
         };
         Ok(Builder { boost, name: query_name, kind })
+    }
+
+    /// The builders this one holds, in toQuery's order.
+    fn children(&self) -> Vec<&Builder> {
+        match &self.kind {
+            Kind::Bool { must, must_not, should, filter, .. } => must.iter().chain(must_not).chain(should).chain(filter).collect(),
+            Kind::ConstantScore { filter: q } | Kind::Nested { query: q, .. } => vec![q],
+            Kind::DisMax { queries: qs, .. } | Kind::SpanNear { clauses: qs, .. } | Kind::SpanOr { clauses: qs } => qs.iter().collect(),
+            Kind::Boosting { positive: a, negative: b, .. }
+            | Kind::SpanNot { include: a, exclude: b, .. }
+            | Kind::SpanContaining { big: a, little: b }
+            | Kind::SpanWithin { big: a, little: b } => vec![a, b],
+            Kind::SpanFirst { inner, .. } | Kind::SpanMulti { inner } | Kind::FieldMaskingSpan { inner, .. } => vec![inner],
+            _ => Vec::new(),
+        }
+    }
+
+    /// toQuery in a context that rewrites to named queries (the
+    /// percolator's): a named query becomes a NamedMatches.NamedQuery,
+    /// which a span query's cast of its span clause to SpanQuery fails on
+    /// (span_near returns a lone clause uncast).
+    pub fn named_span_clause(&self) -> bool {
+        let cast: Vec<&Builder> = match &self.kind {
+            Kind::SpanNear { clauses, .. } if clauses.len() == 1 => Vec::new(),
+            Kind::SpanMulti { .. } => Vec::new(),
+            Kind::SpanNear { .. }
+            | Kind::SpanOr { .. }
+            | Kind::SpanNot { .. }
+            | Kind::SpanContaining { .. }
+            | Kind::SpanWithin { .. }
+            | Kind::SpanFirst { .. }
+            | Kind::FieldMaskingSpan { .. } => self.children(),
+            _ => Vec::new(),
+        };
+        cast.iter().any(|c| c.name.is_some()) || self.children().iter().any(|c| c.named_span_clause())
     }
 
     // -----------------------------------------------------------------------
@@ -1746,6 +1969,55 @@ impl Builder {
                 o.insert("positive".into(), positive.to_json());
                 o.insert("negative".into(), negative.to_json());
                 o.insert("negative_boost".into(), float_json(*negative_boost));
+                self.boost_and_name(&mut o);
+            }
+            Kind::SpanTerm { field, value } => {
+                let mut f = Map::new();
+                f.insert("value".into(), generic_json(value));
+                self.boost_and_name(&mut f);
+                o.insert(field.clone(), Value::Object(f));
+            }
+            Kind::SpanNear { clauses, slop, in_order } => {
+                o.insert("clauses".into(), Value::Array(clauses.iter().map(Builder::to_json).collect()));
+                o.insert("slop".into(), json!(slop));
+                o.insert("in_order".into(), json!(in_order));
+                self.boost_and_name(&mut o);
+            }
+            Kind::SpanGap { field, width } => {
+                o.insert(field.clone(), json!(width));
+            }
+            Kind::SpanOr { clauses } => {
+                o.insert("clauses".into(), Value::Array(clauses.iter().map(Builder::to_json).collect()));
+                self.boost_and_name(&mut o);
+            }
+            Kind::SpanFirst { inner, end } => {
+                o.insert("match".into(), inner.to_json());
+                o.insert("end".into(), json!(end));
+                self.boost_and_name(&mut o);
+            }
+            Kind::SpanNot { include, exclude, pre, post } => {
+                o.insert("include".into(), include.to_json());
+                o.insert("exclude".into(), exclude.to_json());
+                if *pre != 0 {
+                    o.insert("pre".into(), json!(pre));
+                }
+                if *post != 0 {
+                    o.insert("post".into(), json!(post));
+                }
+                self.boost_and_name(&mut o);
+            }
+            Kind::SpanContaining { big, little } | Kind::SpanWithin { big, little } => {
+                o.insert("big".into(), big.to_json());
+                o.insert("little".into(), little.to_json());
+                self.boost_and_name(&mut o);
+            }
+            Kind::SpanMulti { inner } => {
+                o.insert("match".into(), inner.to_json());
+                self.boost_and_name(&mut o);
+            }
+            Kind::FieldMaskingSpan { inner, field } => {
+                o.insert("query".into(), inner.to_json());
+                o.insert("field".into(), json!(field));
                 self.boost_and_name(&mut o);
             }
             Kind::QueryString(q) => query_string_json(q, &mut o, self),
@@ -2155,6 +2427,32 @@ mod tests {
         assert_eq!(back, b);
         assert_eq!(from_json(&b.to_json()).unwrap(), b);
         (b, bytes)
+    }
+
+    #[test]
+    fn span_builders() {
+        let (b, bytes) = round_trip(json!({"span_near": {"clauses": [
+            {"span_term": {"t": "quick"}},
+            {"span_gap": {"t": 2}},
+            {"span_term": {"t": {"value": "fox", "boost": 2, "_name": "x"}}}
+        ], "slop": 1, "in_order": false}}));
+        let Kind::SpanNear { clauses, slop, in_order } = &b.kind else { panic!() };
+        assert_eq!((clauses.len(), *slop, *in_order), (3, 1, false));
+        // span_gap: its name, the field, a 4-byte width; no boost or name
+        let gap = b"\x08span_gap\x01t\x00\x00\x00\x02";
+        assert!(bytes.windows(gap.len()).any(|w| w == gap));
+        let (b, _) = round_trip(json!({"span_not": {"include": {"span_term": {"t": "a"}}, "exclude": {"span_term": {"t": "b"}}, "dist": 3, "post": -2}}));
+        let Kind::SpanNot { pre, post, .. } = b.kind else { panic!() };
+        assert_eq!((pre, post), (3, 0));
+        for v in [
+            json!({"span_or": {"clauses": [{"span_multi": {"match": {"prefix": {"t": "qu"}}}}]}}),
+            json!({"span_first": {"match": {"span_term": {"t": "a"}}, "end": 3, "boost": 2}}),
+            json!({"span_containing": {"big": {"span_term": {"t": "a"}}, "little": {"span_term": {"t": "b"}}}}),
+            json!({"span_within": {"big": {"span_term": {"t": "a"}}, "little": {"span_term": {"t": "b"}}, "_name": "w"}}),
+            json!({"field_masking_span": {"query": {"span_term": {"t2": "a"}}, "field": "t"}}),
+        ] {
+            round_trip(v);
+        }
     }
 
     #[test]

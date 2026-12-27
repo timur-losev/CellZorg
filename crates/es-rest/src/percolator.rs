@@ -59,6 +59,10 @@ const TRANSPORT_VERSION: i32 = 9_610_006;
 /// PercolatorMatchedSlotSubFetchPhase.FIELD_NAME_PREFIX
 const SLOT_FIELD_PREFIX: &str = "_percolator_document_slot";
 
+/// The ClassCastException of a span query's cast of a NamedQuery (the
+/// JDK's message for the two Lucene 10.5.2 classes in their modules)
+const NAMED_SPAN_CAST: &str = "class org.apache.lucene.search.NamedMatches$NamedQuery cannot be cast to class org.apache.lucene.queries.spans.SpanQuery (org.apache.lucene.search.NamedMatches$NamedQuery is in module org.apache.lucene.core@10.5.2 of loader 'app'; org.apache.lucene.queries.spans.SpanQuery is in module org.apache.lucene.queries@10.5.2 of loader 'app')";
+
 /// Install what indexes percolator queries (once, at node start).
 pub fn install() {
     es_data::document::install_percolator_queries(Box::new(Queries));
@@ -102,6 +106,12 @@ impl es_data::document::PercolatorQueries for Queries {
             (doc_error(&e), query.end_location())
         })?;
         let builder = query_wire::rewrite(builder);
+        // toQuery in the percolate context, which rewrites to named
+        // queries: a span query's cast of a named span clause
+        if builder.named_span_clause() {
+            let e = DocError { java: true, ..doc_err("class_cast_exception", NAMED_SPAN_CAST) };
+            return Err((e, query.end_location()));
+        }
         let mut out = StreamOut::new();
         out.write_vint(TRANSPORT_VERSION);
         builder.write(&mut out);
