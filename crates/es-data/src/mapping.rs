@@ -8,6 +8,8 @@
 //     server/src/main/java/org/elasticsearch/script/Script.java (parse, build, toXContent, toString)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
 //     (Builder parameters and validators, getShingleFieldName, Defaults)
+//   server/src/main/java/org/elasticsearch/index/mapper/ParseFieldLimits.java (checkFieldNameLength, at the
+//     sites of ObjectMapper.TypeParser and TypeParsers.parseMultiField)
 //   server/src/main/java/org/elasticsearch/index/mapper/ObjectMapper.java (Subobjects.from, Builder.buildMappers, flattenBuildersIfNeeded,
 //     asFlattenedFieldBuilders, ensureBuilderFlattenable, the nested-prefix check)
 //   server/src/main/java/org/elasticsearch/index/mapper/PassThroughObjectMapper.java (TypeParser, Builder.add, Builder.build, checkForDuplicatePriorities)
@@ -1268,6 +1270,26 @@ pub struct FieldLimits {
     /// index.mapping.array_objects.limit: the objects one document's
     /// arrays may hold, all arrays together
     pub array_objects: u64,
+    /// index.mapping.field_name_length.limit: the longest leaf name, in
+    /// UTF-16 units (String.length)
+    pub name_length: u64,
+    /// index.mapping.field_name_length.ignore_dynamic_beyond_limit: a
+    /// dynamic field whose name is too long is left out of the mapping
+    /// (its value kept in _ignored_source, its name in _ignored) instead
+    /// of failing the document
+    pub ignore_dynamic_names_beyond_limit: bool,
+}
+
+impl FieldLimits {
+    /// ParseFieldLimits.checkFieldNameLength's condition
+    pub fn name_too_long(&self, leaf_name: &str) -> bool {
+        leaf_name.encode_utf16().count() as u64 > self.name_length
+    }
+
+    /// ParseFieldLimits.checkFieldNameLength's message
+    pub fn name_too_long_message(&self, leaf_name: &str) -> String {
+        format!("Field name [{leaf_name}] is longer than the limit of [{}] characters", self.name_length)
+    }
 }
 
 /// The index settings the mappers' builders take parameter defaults from
@@ -1414,6 +1436,8 @@ impl Default for FieldLimits {
             ignore_dynamic_beyond_limit: false,
             nested_objects: NESTED_OBJECTS_LIMIT,
             array_objects: ARRAY_OBJECTS_LIMIT,
+            name_length: i64::MAX as u64,
+            ignore_dynamic_names_beyond_limit: false,
         }
     }
 }
@@ -2383,6 +2407,41 @@ impl Mapping {
         let mut m = Self::parse_root(obj, analysis, columnar, vectordb)?;
         m.build();
         Ok(m)
+    }
+
+    /// ParseFieldLimits.checkFieldNameLength over a parsed mapping, as
+    /// ObjectMapper.TypeParser checks each property's name (a dotted one,
+    /// split where subobjects are on, part by part) and
+    /// TypeParsers.parseMultiField each multi-field's: the limits of the
+    /// index's settings, which the parsing does not know here.
+    pub fn check_field_name_lengths(&self, limits: &FieldLimits) -> Result<(), MappingError> {
+        fn leaf(f: &FieldMapping, limits: &FieldLimits) -> Result<(), MappingError> {
+            for mf in &f.multi_fields {
+                let name = mf.full_path.strip_prefix(f.full_path.as_str()).and_then(|r| r.strip_prefix('.')).unwrap_or(&mf.full_path);
+                if limits.name_too_long(name) {
+                    return Err(mpe(limits.name_too_long_message(name)));
+                }
+                leaf(mf, limits)?;
+            }
+            Ok(())
+        }
+        fn object(o: &ObjectMapping, limits: &FieldLimits) -> Result<(), MappingError> {
+            for (name, m) in &o.properties {
+                if limits.name_too_long(name) {
+                    return Err(mpe(limits.name_too_long_message(name)));
+                }
+                match m {
+                    Mapper::Object(child) => object(child, limits)?,
+                    Mapper::Leaf(f) => leaf(f, limits)?,
+                    Mapper::Alias(_) => {}
+                }
+            }
+            Ok(())
+        }
+        if limits.name_length >= i64::MAX as u64 {
+            return Ok(());
+        }
+        object(&self.root, limits)
     }
 
     /// The build steps a parsed or merged mapping goes through
@@ -6164,6 +6223,23 @@ mod tests {
             (0..=NESTED_FIELDS_LIMIT).map(|i| (format!("n{i}"), json!({"type": "nested"}))).collect();
         let e = Mapping::parse(&json!({"properties": props})).unwrap_err();
         assert_eq!(e.reason, "Failed to parse mapping: Limit of nested fields [100] has been exceeded");
+    }
+
+    #[test]
+    fn field_name_lengths_are_checked() {
+        let m = Mapping::parse(&json!({"properties": {
+            "abcdef": {"type": "keyword", "fields": {"rawlong": {"type": "keyword"}}},
+            "o.b": {"type": "long"}
+        }}))
+        .unwrap();
+        let limits = |n| FieldLimits { name_length: n, ..FieldLimits::default() };
+        assert!(m.check_field_name_lengths(&limits(7)).is_ok());
+        let e = m.check_field_name_lengths(&limits(6)).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Field name [rawlong] is longer than the limit of [6] characters");
+        assert_eq!(e.cause_type, "mapper_parsing_exception");
+        let e = m.check_field_name_lengths(&limits(5)).unwrap_err();
+        assert_eq!(e.reason, "Failed to parse mapping: Field name [abcdef] is longer than the limit of [5] characters");
+        assert!(m.check_field_name_lengths(&limits(1)).is_err());
     }
 
     /// A strictly columnar index's settings as the index gives them.

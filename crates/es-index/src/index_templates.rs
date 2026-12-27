@@ -1113,6 +1113,11 @@ fn validate_composite_template(templates: &Templates, name: &str, t: &Composable
     let analysis = settings.analyzers(&temporary)?;
     let composed = compose_mappings(&mappings, &analysis, mode.columnar, mode.vectordb).and_then(|m| match &m {
         Some(m) => {
+            // the throwaway index's ParseFieldLimits: the names within its
+            // field name length limit
+            let limit = |k: &str| settings.limit_settings.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            let limits = crate::settings::field_limits(&limit)?;
+            m.check_field_name_lengths(&limits).map_err(mapping_exception)?;
             crate::indices::check_new_mapping(&mode, settings.source.mode, m)?;
             // MetadataCreateDataStreamService.validateTimestampFieldMapping
             match t.data_stream {

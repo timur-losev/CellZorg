@@ -1056,15 +1056,24 @@ pub const INDEX_MAPPING_NESTED_OBJECTS_LIMIT: &str = "index.mapping.nested_objec
 /// MapperService.INDEX_MAPPING_ARRAY_OBJECTS_LIMIT_SETTING
 /// (Property.Dynamic): a long of at least 1, 50000 by default.
 pub const INDEX_MAPPING_ARRAY_OBJECTS_LIMIT: &str = "index.mapping.array_objects.limit";
-/// The total fields settings, the dynamic_strings ones and the document
-/// object limits, all dynamic and read by the document parser.
-pub const MAPPING_LIMIT_SETTINGS: [&str; 6] = [
+/// MapperService.INDEX_MAPPING_FIELD_NAME_LENGTH_LIMIT_SETTING
+/// (Property.Dynamic): a long of at least 1, Long.MAX_VALUE by default.
+pub const INDEX_MAPPING_FIELD_NAME_LENGTH_LIMIT: &str = "index.mapping.field_name_length.limit";
+/// MapperService.INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_FIELD_NAME_LENGTH_SETTING
+/// (Property.Dynamic): a boolean, false by default.
+pub const INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_FIELD_NAME_LENGTH: &str = "index.mapping.field_name_length.ignore_dynamic_beyond_limit";
+/// The total fields settings, the dynamic_strings ones, the document
+/// object limits and the field name length ones, all dynamic and read by
+/// the document parser.
+pub const MAPPING_LIMIT_SETTINGS: [&str; 8] = [
     INDEX_MAPPING_TOTAL_FIELDS_LIMIT,
     INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_LIMIT,
     INDEX_MAPPING_DYNAMIC_STRINGS_AUTO_TEXT,
     INDEX_MAPPING_DYNAMIC_STRINGS_AUTO_KEYWORD_SUBFIELD,
     INDEX_MAPPING_NESTED_OBJECTS_LIMIT,
     INDEX_MAPPING_ARRAY_OBJECTS_LIMIT,
+    INDEX_MAPPING_FIELD_NAME_LENGTH_LIMIT,
+    INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_FIELD_NAME_LENGTH,
 ];
 
 /// IndexSettings.DYNAMIC_STRINGS_AUTO_TEXT (Property.Dynamic): a boolean,
@@ -1102,7 +1111,7 @@ const LOGSDB_DEFAULT_IGNORE_DYNAMIC_BEYOND_LIMIT: i32 = 9_001_000;
 pub fn parse_mapping_limit(key: &str, text: &str) -> Result<(), EsException> {
     match key {
         INDEX_MAPPING_TOTAL_FIELDS_LIMIT | INDEX_MAPPING_NESTED_OBJECTS_LIMIT => parse_int_setting(text, 0, i64::MAX, key).map(|_| ()),
-        INDEX_MAPPING_ARRAY_OBJECTS_LIMIT => parse_int_setting(text, 1, i64::MAX, key).map(|_| ()),
+        INDEX_MAPPING_ARRAY_OBJECTS_LIMIT | INDEX_MAPPING_FIELD_NAME_LENGTH_LIMIT => parse_int_setting(text, 1, i64::MAX, key).map(|_| ()),
         _ => parse_bool_setting(text).map(|_| ()),
     }
 }
@@ -1137,7 +1146,19 @@ pub fn field_limits(get: &dyn Fn(&str) -> Option<String>) -> Result<es_data::map
     };
     let nested_objects = long(INDEX_MAPPING_NESTED_OBJECTS_LIMIT, 0, es_data::mapping::NESTED_OBJECTS_LIMIT)?;
     let array_objects = long(INDEX_MAPPING_ARRAY_OBJECTS_LIMIT, 1, es_data::mapping::ARRAY_OBJECTS_LIMIT)?;
-    Ok(es_data::mapping::FieldLimits { total, ignore_dynamic_beyond_limit, nested_objects, array_objects })
+    let name_length = long(INDEX_MAPPING_FIELD_NAME_LENGTH_LIMIT, 1, i64::MAX as u64)?;
+    let ignore_dynamic_names_beyond_limit = match get(INDEX_MAPPING_IGNORE_DYNAMIC_BEYOND_FIELD_NAME_LENGTH) {
+        Some(text) => parse_bool_setting(&text)?,
+        None => false,
+    };
+    Ok(es_data::mapping::FieldLimits {
+        total,
+        ignore_dynamic_beyond_limit,
+        nested_objects,
+        array_objects,
+        name_length,
+        ignore_dynamic_names_beyond_limit,
+    })
 }
 
 /// FieldMapper.IGNORE_MALFORMED_SETTING (Property.IndexScope): a boolean,
@@ -1455,7 +1476,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 85] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 87] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1512,6 +1533,8 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 85] = [
     MAPPING_LIMIT_SETTINGS[3],
     MAPPING_LIMIT_SETTINGS[4],
     MAPPING_LIMIT_SETTINGS[5],
+    MAPPING_LIMIT_SETTINGS[6],
+    MAPPING_LIMIT_SETTINGS[7],
     MAPPING_PARAM_SETTINGS[0],
     MAPPING_PARAM_SETTINGS[1],
     MAPPING_PARAM_SETTINGS[2],

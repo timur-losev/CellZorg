@@ -2336,6 +2336,9 @@ impl IndicesService {
             )));
         }
         mapping.field_limits = crate::settings::field_limits(&given_setting)?;
+        // MappingParserContext's ParseFieldLimits: the names within the
+        // index's field name length limit
+        mapping.check_field_name_lengths(&mapping.field_limits).map_err(mapping_exception)?;
         mapping.dynamic_strings = crate::settings::dynamic_strings(&given_setting)?;
         mapping.param_defaults = crate::settings::param_defaults(&given_setting)?;
         mapping.mode = crate::settings::mode_defaults(&given_setting, &settings.index_sort)?;
@@ -4047,6 +4050,9 @@ fn merge_mapping_update(svc: &IndexService, body: &Value, force: bool) -> Result
         Mapping::parse_put_builders_into(body, &svc.mapping().analysis, Some(&svc.mapping()))
             .map_err(mapping_exception)?;
     es_data::mapping::dynamic_template::warn_duplicate_dynamic_templates(body, &format!("index [{}]", meta.name));
+    // ParseFieldLimits.parseFieldLimits(MAPPING_UPDATE): the update's
+    // names within the index's field name length limit
+    incoming.check_field_name_lengths(&svc.mapping().field_limits).map_err(mapping_exception)?;
     let incoming = &incoming;
     // IdFieldMapper.PARSER: a time_series index's _id is not configurable
     if svc.mapping().time_series.is_some() && incoming.metadata.id_mode.is_some() {

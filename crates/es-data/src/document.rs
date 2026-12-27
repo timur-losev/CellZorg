@@ -500,6 +500,13 @@ impl DynamicMappers {
             ));
         }
         self.budget -= cost;
+        // then the name, the budget spent: a dynamic name beyond the field
+        // name length limit is dropped as the budget drops a mapper
+        // (Reason.FIELD_NAME_TOO_LONG)
+        let leaf_name = path.rsplit('.').next().unwrap_or(path);
+        if self.limits.ignore_dynamic_names_beyond_limit && self.limits.name_too_long(leaf_name) {
+            return Ok(None);
+        }
         let mapper = Rc::new(mapper);
         self.by_path.insert(path.to_string(), self.created.len());
         self.created.push((path.to_string(), mapper.clone()));
@@ -1472,6 +1479,15 @@ pub fn parse_request_document(
         version.doc_value = Some(DocValue::Numeric(seq.version));
         doc.push(version);
     }
+    // MapperService.merge(MAPPING_AUTO_UPDATE) parses the update with the
+    // index's ParseFieldLimits: a new name (a multi-field's included)
+    // beyond the field name length limit fails the document
+    if let Some(name) = dynamic_name_too_long(&ctx.dynamic) {
+        let message = ctx.dynamic.limits.name_too_long_message(&name);
+        let mut e = DocError::new("mapper_parsing_exception", format!("Failed to parse mapping: {message}"));
+        e.caused_by = Some(Box::new(DocError::new("mapper_parsing_exception", message)));
+        return Err(e);
+    }
     let dynamic_update = (!ctx.dynamic.created.is_empty() || !ctx.dynamic.runtime.is_empty()).then(|| DynamicUpdate {
         mappers: std::mem::take(&mut ctx.dynamic.created)
             .into_iter()
@@ -1480,6 +1496,27 @@ pub fn parse_request_document(
         runtime: std::mem::take(&mut ctx.dynamic.runtime),
     });
     Ok(ParsedDocument { fields: ctx.fields, nested, dynamic_update, id: doc_id, description })
+}
+
+/// The first name of the dynamic mappers beyond the field name length
+/// limit: a mapper's leaf name, then its multi-fields'.
+fn dynamic_name_too_long(dynamic: &DynamicMappers) -> Option<String> {
+    let limits = &dynamic.limits;
+    for (path, mapper) in &dynamic.created {
+        let leaf = path.rsplit('.').next().unwrap_or(path);
+        if limits.name_too_long(leaf) {
+            return Some(leaf.to_string());
+        }
+        if let Mapper::Leaf(f) = mapper.as_ref() {
+            for mf in &f.multi_fields {
+                let name = mf.full_path.strip_prefix(f.full_path.as_str()).and_then(|r| r.strip_prefix('.')).unwrap_or(&mf.full_path);
+                if limits.name_too_long(name) {
+                    return Some(name.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// DocumentParserContext.processArrayOffsets (FieldArrayContext
@@ -2813,6 +2850,13 @@ fn parse_unmapped(
                     // parseArrayDynamic without a template: once no field
                     // fits the budget, the array is kept whole
                     None if ctx.dynamic.limits.ignore_dynamic_beyond_limit && ctx.dynamic.budget_exhausted() => {
+                        ctx.add_ignored_source(&full, offset_in(&obj.full_path), xcontent_data::encode_token(node));
+                        ctx.add_ignored(&full);
+                        return Ok(());
+                    }
+                    // the same for a name beyond the field name length
+                    // limit (Reason.FIELD_NAME_TOO_LONG)
+                    None if ctx.dynamic.limits.ignore_dynamic_names_beyond_limit && ctx.dynamic.limits.name_too_long(name) => {
                         ctx.add_ignored_source(&full, offset_in(&obj.full_path), xcontent_data::encode_token(node));
                         ctx.add_ignored(&full);
                         return Ok(());

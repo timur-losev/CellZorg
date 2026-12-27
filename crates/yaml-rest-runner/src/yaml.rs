@@ -65,7 +65,107 @@ impl YNode {
 }
 
 /// Parse a YAML stream into its documents.
+///
+/// Jackson's YAML parser takes a plain key of a flow mapping followed by
+/// `:` and directly by a flow collection (`{_ignored:["x"]}`, as some test
+/// files of 9.6.0 write it), which libyaml refuses; a stream it refuses is
+/// parsed again with a space after each such `:`.
 pub fn parse_documents(text: &str) -> Result<Vec<YNode>, String> {
+    match parse_stream(text) {
+        Ok(docs) => Ok(docs),
+        Err(e) => match spaced_flow_values(text) {
+            Some(spaced) => parse_stream(&spaced).map_err(|_| e),
+            None => Err(e),
+        },
+    }
+}
+
+/// The text with a space after every `:` that ends a plain key inside a
+/// flow collection and is followed by `[` or `{`; None when there is none.
+fn spaced_flow_values(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut depth = 0usize;
+    let mut changed = false;
+    let mut i = 0;
+    // whether the next character starts a node: a flow collection opens
+    // only there, not inside a plain scalar such as a catch regex
+    let mut node_start = true;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\n' => {
+                node_start = true;
+                out.push(c);
+            }
+            '"' | '\'' if node_start || depth > 0 && matches!(out.chars().last(), Some(' ' | '[' | '{' | ',' | ':')) => {
+                // a quoted scalar: copied to its closing quote
+                out.push(c);
+                i += 1;
+                while i < chars.len() {
+                    let q = chars[i];
+                    out.push(q);
+                    if c == '"' && q == '\\' && i + 1 < chars.len() {
+                        i += 1;
+                        out.push(chars[i]);
+                    } else if q == c {
+                        if c == '\'' && chars.get(i + 1) == Some(&'\'') {
+                            i += 1;
+                            out.push('\'');
+                        } else {
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+                node_start = false;
+            }
+            '#' if matches!(out.chars().last(), None | Some(' ' | '\t' | '\n')) => {
+                while i < chars.len() && chars[i] != '\n' {
+                    out.push(chars[i]);
+                    i += 1;
+                }
+                continue;
+            }
+            '[' | '{' if node_start || depth > 0 => {
+                depth += 1;
+                node_start = true;
+                out.push(c);
+            }
+            ']' | '}' if depth > 0 => {
+                depth -= 1;
+                node_start = false;
+                out.push(c);
+            }
+            ',' if depth > 0 => {
+                node_start = true;
+                out.push(c);
+            }
+            ':' => {
+                out.push(c);
+                match chars.get(i + 1) {
+                    Some('[' | '{') if depth > 0 => {
+                        out.push(' ');
+                        changed = true;
+                        node_start = true;
+                    }
+                    Some(' ' | '\t' | '\n') | None => node_start = true,
+                    _ => node_start = false,
+                }
+            }
+            ' ' | '\t' => out.push(c),
+            '-' if node_start && matches!(chars.get(i + 1), Some(' ' | '\n')) => out.push(c),
+            _ => {
+                node_start = false;
+                out.push(c);
+            }
+        }
+        i += 1;
+    }
+    changed.then_some(out)
+}
+
+fn parse_stream(text: &str) -> Result<Vec<YNode>, String> {
     let mut b = Builder { stack: Vec::new(), docs: Vec::new(), anchors: std::collections::HashMap::new() };
     let mut parser = libyaml_safer::Parser::new();
     parser.set_input(text.as_bytes());
@@ -246,5 +346,18 @@ mod tests {
         assert!(matches!(v.get("f"), Some(Value::Str(_))));
         assert!(matches!(v.get("g"), Some(Value::Double(_))));
         assert!(matches!(v.get("h"), Some(Value::Str(s)) if s == "x\n"));
+    }
+
+    #[test]
+    fn flow_keys_run_into_flow_values() {
+        let text = "- catch: /token \\[START_ARRAY\\]/\n- match: {_ignored:[\"a:b\"]}\n- close_to: {x.y:{value: 2, error: 0.1}}\n";
+        let docs = parse_documents(text).unwrap();
+        let Value::List(steps) = docs[0].to_value() else { panic!() };
+        assert!(matches!(steps[0].get("catch"), Some(Value::Str(s)) if s == "/token \\[START_ARRAY\\]/"));
+        let m = steps[1].get("match").unwrap();
+        assert!(matches!(m.get("_ignored"), Some(Value::List(l)) if matches!(&l[0], Value::Str(s) if s == "a:b")));
+        let c = steps[2].get("close_to").unwrap();
+        assert!(matches!(c.get("x.y").and_then(|v| v.get("value")), Some(Value::Int(2))));
+        assert_eq!(spaced_flow_values("a: [b, c]\n"), None);
     }
 }
