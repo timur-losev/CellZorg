@@ -490,6 +490,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-27 | b2c158a: geo_point multi-fields, the en-US date locale, the flexible ingest field access pattern | 2536 (97.7%): +1 (the completion suggester on a geo_point subfield), no regressions; the ingest-common module suite 179/193 (+6 from 173) |
 | 2026-12-27 | 922fb58: the ranking evaluation API, the version script sort, metadata getNow, the pipelines of a lazily rolled-over data stream | 2536 (97.7%): no change, no regressions; module suites: rank-eval 8/8 (new), lang-painless 332/332 (+4), ingest-common 182/193 (+3) |
 | 2026-12-27 | 2eab656: the field name length limit; the runner parses flow mappings that run a key into a value | 2541 of 2600 (97.7%): +5, the tests of index/100_field_name_length_limit, which now parses (the total runs 2,600 from here); no regressions |
+| 2026-12-27 | d5995a0: the normalize_for_stream processor of ingest-otel | 2541 of 2600 (97.7%): no change (its suite is a module suite, 13 of 13 there); no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
