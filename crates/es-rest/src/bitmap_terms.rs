@@ -78,6 +78,9 @@ pub(crate) fn parse(body: &Value, types: &FieldTypes, cx: &mut Cx) -> Result<Que
 
 /// doToQuery
 fn to_query(field_name: &str, value: &str, types: &FieldTypes) -> Result<Query, DslError> {
+    // getFieldType: an unmapped name fails first where the context
+    // disallows unmapped fields (the percolator's)
+    types.require_mapped(field_name)?;
     let field = types.resolve(field_name);
     let mapped = types.mapped(field);
     let long = match (types.kind(field), mapped) {

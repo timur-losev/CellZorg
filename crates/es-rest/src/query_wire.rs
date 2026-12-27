@@ -36,6 +36,9 @@
 //     enums' order), common/unit/DistanceUnit.java (the order),
 //     StreamOutput.writeGeoPoint, and libs/geo/src/main/java/org/elasticsearch/
 //     geometry/{Point,Rectangle,Circle}.java (the EMPTY constructors)
+//   (from the repository root) modules/parent-join/src/main/java/org/elasticsearch/join/query/ParentIdQueryBuilder.java
+//     and modules/bitmap/src/main/java/org/elasticsearch/index/query/bitmapterms/BitmapTermsQueryBuilder.java
+//     (fromXContent, doWriteTo, the StreamInput constructors, doXContent)
 //   index/query/{Operator,ZeroTermsQueryOption}.java, common/unit/Fuzziness.java,
 //   index/query/RegexpFlag.java, index/query/MultiMatchQueryBuilder.java (Type),
 //   index/search/QueryParserHelper.java (parseFieldsAndWeights)
@@ -959,6 +962,15 @@ pub enum Kind {
     Exists {
         field: String,
     },
+    ParentId {
+        child_type: String,
+        id: String,
+        ignore_unmapped: bool,
+    },
+    BitmapTerms {
+        field: String,
+        value: String,
+    },
     Prefix {
         field: String,
         value: String,
@@ -1697,6 +1709,21 @@ pub fn from_json(v: &Value) -> Result<Builder, Unsupported> {
             top_boost_name(body, &mut b);
             Kind::Exists { field: obj.get("field").map(text).unwrap_or_default() }
         }
+        "parent_id" => {
+            top_boost_name(body, &mut b);
+            Kind::ParentId {
+                child_type: obj.get("type").map(text).unwrap_or_default(),
+                id: obj.get("id").map(text).unwrap_or_default(),
+                ignore_unmapped: obj.get("ignore_unmapped").map(bool_value).unwrap_or(false),
+            }
+        }
+        "bitmap_terms" => {
+            top_boost_name(body, &mut b);
+            Kind::BitmapTerms {
+                field: obj.get("field").map(text).unwrap_or_default(),
+                value: obj.get("value").map(text).unwrap_or_default(),
+            }
+        }
         "prefix" | "wildcard" => {
             top_boost_name(body, &mut b);
             let (field, value) = field_entry(body);
@@ -2104,6 +2131,8 @@ impl Builder {
             Kind::Bool { .. } => "bool",
             Kind::Range { .. } => "range",
             Kind::Exists { .. } => "exists",
+            Kind::ParentId { .. } => "parent_id",
+            Kind::BitmapTerms { .. } => "bitmap_terms",
             Kind::Prefix { .. } => "prefix",
             Kind::Wildcard { .. } => "wildcard",
             Kind::Regexp { .. } => "regexp",
@@ -2242,6 +2271,15 @@ impl Builder {
                 out.write_optional_string(relation.as_deref());
             }
             Kind::Exists { field } => out.write_string(field),
+            Kind::ParentId { child_type, id, ignore_unmapped } => {
+                out.write_string(child_type);
+                out.write_string(id);
+                out.write_bool(*ignore_unmapped);
+            }
+            Kind::BitmapTerms { field, value } => {
+                out.write_string(field);
+                out.write_string(value);
+            }
             Kind::Prefix { field, value, rewrite, case_insensitive } => {
                 out.write_string(field);
                 out.write_string(value);
@@ -2601,6 +2639,12 @@ impl Builder {
                 relation: input.read_optional_string()?,
             },
             "exists" => Kind::Exists { field: input.read_string()? },
+            "parent_id" => Kind::ParentId {
+                child_type: input.read_string()?,
+                id: input.read_string()?,
+                ignore_unmapped: input.read_bool()?,
+            },
+            "bitmap_terms" => Kind::BitmapTerms { field: input.read_string()?, value: input.read_string()? },
             "prefix" => Kind::Prefix {
                 field: input.read_string()?,
                 value: input.read_string()?,
@@ -3029,6 +3073,19 @@ impl Builder {
             }
             Kind::Exists { field } => {
                 o.insert("field".into(), json!(field));
+                self.boost_and_name(&mut o);
+            }
+            Kind::ParentId { child_type, id, ignore_unmapped } => {
+                o.insert("type".into(), json!(child_type));
+                o.insert("id".into(), json!(id));
+                if *ignore_unmapped {
+                    o.insert("ignore_unmapped".into(), json!(true));
+                }
+                self.boost_and_name(&mut o);
+            }
+            Kind::BitmapTerms { field, value } => {
+                o.insert("field".into(), json!(field));
+                o.insert("value".into(), json!(value));
                 self.boost_and_name(&mut o);
             }
             Kind::Prefix { field, value, rewrite, case_insensitive } | Kind::Wildcard { field, value, rewrite, case_insensitive, .. } => {
@@ -3728,6 +3785,17 @@ mod tests {
         round_trip(json!({"rank_feature": {"field": "rf", "sigmoid": {"pivot": 7, "exponent": 0.6}}}));
         round_trip(json!({"rank_feature": {"field": "rf", "linear": {}}}));
         round_trip(json!({"rank_feature": {"field": "rf", "saturation": {"pivot": 8}}}));
+    }
+
+    #[test]
+    fn parent_id_and_bitmap_terms() {
+        // ParentIdQueryBuilder.doWriteTo: type, id, ignore_unmapped
+        let (_, bytes) = round_trip(json!({"parent_id": {"type": "answer", "id": "1", "ignore_unmapped": true}}));
+        assert!(bytes.ends_with(b"\x06answer\x011\x01"), "{bytes:?}");
+        round_trip(json!({"parent_id": {"type": "answer", "id": 7, "boost": 2, "_name": "p"}}));
+        // BitmapTermsQueryBuilder.doWriteTo: field, value
+        let (_, bytes) = round_trip(json!({"bitmap_terms": {"field": "n", "value": "OjAAAAEAAAAAAAAAEAAAAAEA"}}));
+        assert!(bytes.ends_with(b"\x01n\x18OjAAAAEAAAAAAAAAEAAAAAEA"), "{bytes:?}");
     }
 
     #[test]
