@@ -818,6 +818,13 @@ impl FunctionScore {
     }
 }
 
+impl FunctionScore {
+    /// FunctionScoreQuery.getMinScore() != null
+    pub(crate) fn has_min_score(&self) -> bool {
+        self.min_score.is_some()
+    }
+}
+
 impl EngineFunction for FunctionScore {
     fn queries(&self) -> Vec<Query> {
         self.filters.clone()

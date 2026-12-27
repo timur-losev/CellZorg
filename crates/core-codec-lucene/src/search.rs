@@ -423,6 +423,14 @@ pub trait ReaderRewrite: std::fmt::Debug + Send + Sync {
     fn equals(&self, other: &dyn ReaderRewrite) -> bool;
 
     fn as_any(&self) -> &dyn std::any::Any;
+
+    /// The query built where there is no reader to ask: a query that
+    /// waits for the reader only to learn which fields its segments hold
+    /// builds as if they held none. None for a query that needs the
+    /// reader itself.
+    fn without_reader(&self) -> Option<Result<Query, BoxErr>> {
+        None
+    }
 }
 
 /// The query of a `Query::Custom`.

@@ -6,6 +6,8 @@
 //   server/src/main/java/org/elasticsearch/index/query/CombinedFieldsQueryBuilder.java
 //   server/src/main/java/org/elasticsearch/index/search/QueryParserHelper.java
 //     (parseFieldsAndWeights)
+//   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java
+//     (fieldExistsInIndex, which no searcher answers with false)
 //   libs/x-content/src/main/java/org/elasticsearch/xcontent/{ObjectParser,
 //     ConstructingObjectParser,AbstractObjectParser}.java (the tokens each
 //     field takes, how failures nest, the fields queued until the query
@@ -470,6 +472,13 @@ impl ReaderRewrite for DeferredCombinedFields {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    /// SearchExecutionContext.fieldExistsInIndex without a searcher: no
+    /// field (the percolator builds its stored queries so)
+    fn without_reader(&self) -> Option<Result<Query, BoxErr>> {
+        let types = FieldTypes::Mapping(&self.kinds);
+        Some(self.query.build(&types, &|_| false).map_err(|e| -> BoxErr { Box::new(e) }))
     }
 }
 

@@ -433,6 +433,13 @@ impl ReaderRewrite for DeferredMultiMatch {
     fn as_any(&self) -> &dyn Any {
         self
     }
+
+    /// SearchExecutionContext.fieldExistsInIndex without a searcher: no
+    /// field (the percolator builds its stored queries so)
+    fn without_reader(&self) -> Option<Result<Query, BoxErr>> {
+        let types = FieldTypes::Mapping(&self.kinds);
+        Some(self.query.build(&types, &|_| false).map_err(|e| -> BoxErr { Box::new(e) }))
+    }
 }
 
 /// A HashMap<String, Float> of fields and boosts: the boosts by name, the

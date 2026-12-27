@@ -9,6 +9,8 @@
 //   server/src/main/java/org/elasticsearch/common/lucene/search/Queries.java
 //     (maybeApplyMinimumShouldMatch)
 //   server/src/main/java/org/elasticsearch/common/Strings.java (cleanTruncate)
+//   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java
+//     (fieldExistsInIndex, which no searcher answers with false)
 //
 // The simple_query_string query: a query string in Lucene's simple
 // syntax (core_codec_lucene::simple_query_parser: `+`, `|`, `-`, quoted
@@ -808,6 +810,13 @@ impl ReaderRewrite for DeferredSimpleQueryString {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    /// SearchExecutionContext.fieldExistsInIndex without a searcher: no
+    /// field (the percolator builds its stored queries so)
+    fn without_reader(&self) -> Option<Result<Query, BoxErr>> {
+        let types = FieldTypes::Mapping(&self.kinds);
+        Some(self.query.build(&types, &|_| false).map_err(|e| -> BoxErr { Box::new(e) }))
     }
 }
 

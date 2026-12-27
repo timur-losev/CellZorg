@@ -15,6 +15,7 @@ pub mod aliases;
 pub mod analysis_scripts;
 pub mod index_time_scripts;
 pub mod percolator;
+pub(crate) mod query_analyzer;
 pub mod allocation_explain;
 pub mod analyze;
 pub mod auto_create;

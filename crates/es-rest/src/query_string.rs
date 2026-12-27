@@ -10,6 +10,8 @@
 //     (fixNegativeQueryIfNeeded, newUnmappedFieldQuery, newLenientFieldQuery)
 //   server/src/main/java/org/elasticsearch/index/query/AbstractQueryBuilder.java
 //     (addValidationError)
+//   server/src/main/java/org/elasticsearch/index/query/SearchExecutionContext.java
+//     (fieldExistsInIndex, which no searcher answers with false)
 //
 // The query_string query: a query string in Lucene's classic syntax
 // (core_codec_lucene::classic_query_parser: fields, boolean operators and
@@ -1032,7 +1034,11 @@ impl ClassicFactories for QsFactories<'_> {
                     }
                     return self.get_range_query(field, None, Some(&text[1..]), true, false);
                 }
-                // a single date field under a time zone: a range
+                // a single date field under a time zone: a range (the
+                // field type asked for first: a name the mapping lacks
+                // fails where unmapped fields are not allowed, the pattern
+                // `*` among them)
+                self.types.require_mapped(f)?;
                 if matches!(self.types.kind(f), FieldKind::Date(..)) && self.q.time_zone.is_some() {
                     return self.get_range_query(field, Some(text), Some(text), true, true);
                 }
@@ -1218,6 +1224,18 @@ impl ReaderRewrite for DeferredQueryString {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    /// SearchExecutionContext.fieldExistsInIndex without a searcher: no
+    /// field (the percolator builds its stored queries so)
+    fn without_reader(&self) -> Option<Result<Query, BoxErr>> {
+        let types = FieldTypes::Mapping(&self.kinds);
+        Some(self.query.build(&types, &|_| false).map_err(|f| -> BoxErr {
+            match f {
+                BuildFailure::Dsl(e) => Box::new(e),
+                BuildFailure::Parse(e) => Box::new(e),
+            }
+        }))
     }
 }
 

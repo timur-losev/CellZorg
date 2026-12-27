@@ -493,6 +493,14 @@ pub struct FieldMap {
     /// SearchExecutionContext.nowInMillisUsed: whether a query built
     /// against these types read `now_millis` (isCacheable is then false)
     pub now_used: NowUsed,
+    /// Build the wrappers Elasticsearch's queries carry that only the
+    /// percolator's QueryAnalyzer tells apart from the query they wrap
+    /// (the searcher rewrites them away): a date range that reads `now`
+    /// as DateRangeIncludingNowQuery (DateFieldType.handleNow), an exact
+    /// numeric term over points and doc values as
+    /// IndexSortSortedNumericDocValuesRangeQuery
+    /// (IntField and LongField.newExactQuery)
+    pub analysis_wrappers: bool,
     /// FieldTypeLookup.fullSubfieldNameToParentPath: a multi-field's
     /// parent, whose source path it reads
     pub subfield_parents: std::collections::BTreeMap<String, String>,
@@ -3309,7 +3317,17 @@ pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Resu
         }
         FieldKind::Number(t) => {
             let points = field_lookup(field, types)? == Lookup::Terms;
-            crate::number_query::term_query(t, field, value, points).map_err(to_query_failure)
+            let q = crate::number_query::term_query(t, field, value, points).map_err(to_query_failure)?;
+            // NumberType.termQuery over points and doc values: the
+            // integer types (byte and short through INTEGER) and long (and
+            // scaled_float through it) build IntField and LongField
+            // .newExactQuery, an IndexSortSortedNumericDocValuesRangeQuery;
+            // FloatField and DoubleField's exact query, and half_float's,
+            // is the IndexOrDocValuesQuery alone
+            let FieldTypes::Mapping(m) = types;
+            let wrapped = matches!(t, NumberType::Byte | NumberType::Short | NumberType::Integer | NumberType::Long | NumberType::ScaledFloat(_));
+            let exact = wrapped && points && types.mapped(field).is_some_and(|f| f.doc_values);
+            Ok(if m.analysis_wrappers && exact && q != Query::MatchNone { crate::query_analyzer::index_sort_exact(q) } else { q })
         }
         FieldKind::Date(formatter, resolution) => date_term(field, value, formatter, resolution, field_lookup(field, types)?, Some(types)),
         FieldKind::Boolean => {
@@ -3735,12 +3753,22 @@ fn date_range(
             hi = hi.wrapping_sub(1);
         }
     }
-    if lo > hi {
-        return Ok(Query::MatchNone);
-    }
-    Ok(match lookup {
-        Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
-        Lookup::DocValues(_) => Query::SortedNumericRange { field: field.into(), lo, hi },
+    let query = if lo > hi {
+        Query::MatchNone
+    } else {
+        match lookup {
+            Lookup::Terms => Query::LongRange { field: field.into(), lo, hi },
+            Lookup::DocValues(_) => Query::SortedNumericRange { field: field.into(), lo, hi },
+        }
+    };
+    // handleNow: JavaDateMathParser read the request's time for a bound
+    // starting with "now"
+    let reads_now = |b: Option<(&Value, bool)>| matches!(b, Some((Value::String(t), _)) if t.starts_with("now"));
+    Ok(match now {
+        Some(FieldTypes::Mapping(m)) if m.analysis_wrappers && (reads_now(bounds.from) || reads_now(bounds.to)) => {
+            crate::query_analyzer::including_now(query)
+        }
+        _ => query,
     })
 }
 

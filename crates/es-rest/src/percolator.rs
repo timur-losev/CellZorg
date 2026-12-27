@@ -23,22 +23,23 @@
 // extracts of it), the percolate query that runs the stored queries of an
 // index against documents given in the request (or fetched), and the
 // fetch sub phase that names the documents (slots) each hit matched and
-// the named queries of it that matched them. QueryAnalyzer is not ported
-// yet: every query is indexed as its UNKNOWN result (extraction_result
-// `failed`), so every stored query is a candidate verified against the
-// documents (DIVERGENCES D-0121).
+// the named queries of it that matched them. What QueryAnalyzer extracts
+// (query_analyzer.rs) is indexed as Elasticsearch indexes it; the
+// percolate query does not read it to pick candidates: it runs every
+// stored query against the documents, which matches the same ones
+// (DIVERGENCES D-0121).
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use core_codec_lucene::indexing_chain::{DocField, DocValue, IndexOptions, InvertValue};
+use core_codec_lucene::indexing_chain::{DocField, DocValue};
 use core_codec_lucene::reader::{BoxErr, IndexReader};
 use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite};
 use es_codec::stream::{StreamIn, StreamOut};
 use es_data::document::DocError;
 use es_data::json::{JVal, Node as JNode};
-use es_data::mapping::percolator::{Percolator, EXTRACTION_FAILED};
+use es_data::mapping::percolator::Percolator;
 use es_data::mapping::Mapping;
 use es_index::errors::EsException;
 use es_index::sample_index::{SampleError, SampleIndex};
@@ -46,6 +47,7 @@ use serde_json::Value;
 
 use crate::dsl::{check_value_type, err, Cx, DslError, FieldKind, FieldMap, FieldTypes, ValueType};
 use crate::fetch_fields::{DocumentField, Fetched};
+use crate::query_analyzer::AnalyzeError;
 use crate::query_wire;
 
 const NAME: &str = "percolate";
@@ -85,10 +87,13 @@ impl es_data::document::PercolatorQueries for Queries {
         // the query as the percolate context builds it (no unmapped
         // fields): its parse and toQuery failures, the latter thrown once
         // the parser stands at the query's end
-        let map = percolate_context(mapping);
+        // (its nowInMillis: the time the document is parsed)
+        let mut map = FieldMap::clone(&percolate_context(mapping));
+        map.now_millis = Some(es_index::shard::now_millis());
+        map.analysis_wrappers = true;
         // (QueryBuilder.toQuery: no SearchExecutionContext.toQuery
         // wrapping)
-        crate::dsl::parse_query_names_dropped(&value, &FieldTypes::Mapping(&map))
+        let lucene = crate::dsl::parse_query_names_dropped(&value, &FieldTypes::Mapping(&map))
             .map_err(|e| (doc_error(&crate::action::dsl_exception(e.without_to_query_wrapping())), query.end_location()))?;
         // Rewriteable.rewriteAndFetch without a shard, then
         // createQueryBuilderField
@@ -109,10 +114,25 @@ impl es_data::document::PercolatorQueries for Queries {
         dv.write_bytes(&bytes);
         let mut qb = DocField::new(p.query_builder_field());
         qb.doc_value = Some(DocValue::Binary(dv.into_bytes()));
-        // processQuery: QueryAnalyzer's UNKNOWN result
-        let mut failed = DocField::new(p.extraction_result_field());
-        failed.invert = Some((IndexOptions::Docs, true, InvertValue::Term(EXTRACTION_FAILED.as_bytes().to_vec())));
-        Ok(vec![qb, failed])
+        // processQuery
+        // (toQuery then processQuery: a query builder built against the
+        // shard's field infos fails here)
+        let analysis = crate::query_analyzer::analyze(&lucene, &map).map_err(|e| {
+            let error = match e {
+                AnalyzeError::Illegal(reason) => doc_err("illegal_argument_exception", reason),
+                AnalyzeError::Build(e) => match e.downcast_ref::<DslError>() {
+                    Some(d) => doc_error(&crate::action::dsl_exception(d.clone().without_to_query_wrapping())),
+                    None => match crate::search::runtime_failure(&*e, &lucene) {
+                        Some(x) => doc_error(&x),
+                        None => doc_err("illegal_state_exception", e.to_string()),
+                    },
+                },
+            };
+            (error, query.end_location())
+        })?;
+        let mut fields = vec![qb];
+        fields.extend(crate::query_analyzer::process_query(p, &analysis));
+        Ok(fields)
     }
 }
 
