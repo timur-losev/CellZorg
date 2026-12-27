@@ -469,6 +469,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | the user_agent, fingerprint and network_direction ingest processors (55b5666) | 2535 (97.7%): no change in the main suite, no regressions; the ingest-common module suite 163/193 (+2 from 161: both tests of 400_useragent_processor) |
 | 2026-12-27 | search templates (search, render, multi-search) and the Mustache template engine (5b19ae8) | 2535 (97.7%): no change in the main suite, no regressions; the lang_mustache module suite 20/21 (all but the nodes info modules list of 10_basic); the ingest-common module suite 164/193 (+1 from 163: the mustache sections of 270_set_processor) |
 | 2026-12-27 | the grok ingest processor and a clean-room engine for its Oniguruma regex syntax (955206c) | 2535 (97.7%): no change in the main suite, no regressions; the ingest-common module suite 172/193 (+8 from 164: all of 120_grok) |
+| 2026-12-27 | the mapping and pattern_replace char filters, with offsets mapped back to the original text (91d489d) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 25/131 (first run) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
