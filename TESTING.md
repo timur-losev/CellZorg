@@ -513,6 +513,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-27 | a11cdfd: percolate highlighting of percolated documents | 2542 of 2600 (97.8%): no change; no regressions |
 | 2026-12-27 | fb682cf: explanations of percolate queries | 2542 of 2600 (97.8%): no change; no regressions |
 | 2026-12-27 | 4e0b756: the percolate query's candidate query | 2542 of 2600 (97.8%): no change; no regressions |
+| 2026-12-27 | e401a6a: percolator queries reading unmapped fields as text | 2542 of 2600 (97.8%): no change; no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
