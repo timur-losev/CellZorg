@@ -108,12 +108,42 @@ struct Reader<'a> {
     /// a repeated key replaces the value it had (a parser whose duplicate
     /// detection is off, read into a map) instead of failing
     allow_duplicates: bool,
+    /// a syntax error inside a container closes it where it stopped
+    /// (parse_recovering), the first error kept
+    recover: bool,
+    failure: Option<JsonError>,
+    /// the locations of the containers closed short
+    cut: Vec<(usize, usize)>,
 }
 
 impl<'a> Reader<'a> {
     fn new(b: &'a [u8]) -> Self {
-        Reader { b, i: 0, depth: 0, last: std::cell::Cell::new((0, 1, 0)), allow_duplicates: false }
+        Reader {
+            b,
+            i: 0,
+            depth: 0,
+            last: std::cell::Cell::new((0, 1, 0)),
+            allow_duplicates: false,
+            recover: false,
+            failure: None,
+            cut: Vec::new(),
+        }
     }
+}
+
+/// What the input holds before a syntax error, as a streaming parser
+/// meets it: the root value with each container the error cut short
+/// closed where it stopped (a member or item that did not complete left
+/// out), the locations of those containers, and the error. None when the
+/// input's first value has no syntax error, or is a scalar that has one.
+pub fn parse_recovering(bytes: &[u8]) -> Option<(Node, Vec<(usize, usize)>, JsonError)> {
+    let mut r = Reader::new(bytes);
+    r.recover = true;
+    r.skip_bom();
+    r.ws().ok()?;
+    let v = r.node().ok()?;
+    let failure = r.failure.take()?;
+    Some((v, r.cut, failure))
 }
 
 /// Parse one JSON value that must be the whole input (whitespace around it
@@ -379,16 +409,41 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// A container that failed at `e`: the error, or in recovery its part
+    /// read so far, the rest of the input given up.
+    fn recovered(&mut self, e: JsonError, start: (usize, usize), partial: JVal) -> Result<JVal, JsonError> {
+        if !self.recover {
+            return Err(e);
+        }
+        if self.failure.is_none() {
+            self.failure = Some(e);
+        }
+        self.cut.push(start);
+        self.i = self.b.len();
+        self.depth -= 1;
+        Ok(partial)
+    }
+
     fn object(&mut self) -> Result<JVal, JsonError> {
+        let start = self.line_col();
         self.enter()?;
         self.i += 1;
         let mut entries: Vec<(String, Node)> = Vec::new();
+        match self.object_entries(&mut entries) {
+            Ok(()) => {
+                self.depth -= 1;
+                Ok(JVal::Obj(entries))
+            }
+            Err(e) => self.recovered(e, start, JVal::Obj(entries)),
+        }
+    }
+
+    fn object_entries(&mut self, entries: &mut Vec<(String, Node)>) -> Result<(), JsonError> {
         let mut seen: HashSet<String> = HashSet::new();
         self.ws()?;
         if self.peek() == Some(b'}') {
             self.i += 1;
-            self.depth -= 1;
-            return Ok(JVal::Obj(entries));
+            return Ok(());
         }
         loop {
             self.ws()?;
@@ -425,19 +480,28 @@ impl<'a> Reader<'a> {
                 _ => return Err(self.err("was expecting comma to separate Object entries")),
             }
         }
-        self.depth -= 1;
-        Ok(JVal::Obj(entries))
+        Ok(())
     }
 
     fn array(&mut self) -> Result<JVal, JsonError> {
+        let start = self.line_col();
         self.enter()?;
         self.i += 1;
         let mut items = Vec::new();
+        match self.array_items(&mut items) {
+            Ok(()) => {
+                self.depth -= 1;
+                Ok(JVal::Arr(items))
+            }
+            Err(e) => self.recovered(e, start, JVal::Arr(items)),
+        }
+    }
+
+    fn array_items(&mut self, items: &mut Vec<Node>) -> Result<(), JsonError> {
         self.ws()?;
         if self.peek() == Some(b']') {
             self.i += 1;
-            self.depth -= 1;
-            return Ok(JVal::Arr(items));
+            return Ok(());
         }
         loop {
             self.ws()?;
@@ -452,8 +516,7 @@ impl<'a> Reader<'a> {
                 _ => return Err(self.err("was expecting comma to separate Array entries")),
             }
         }
-        self.depth -= 1;
-        Ok(JVal::Arr(items))
+        Ok(())
     }
 
     fn hex4(&mut self) -> Result<u32, JsonError> {
@@ -631,5 +694,20 @@ mod tests {
         assert!(parse(br#"{"a":"\ud800"}"#).is_err());
         let e = parse(b"{\n \"a\": tru }").unwrap_err();
         assert_eq!((e.line, e.column), (2, 7));
+    }
+
+    #[test]
+    fn recovering_keeps_the_prefix() {
+        let (v, cut, e) = parse_recovering(br#"{"q": {"x": {}, "y": [1, tru"#).unwrap();
+        let JVal::Obj(root) = &v.val else { panic!() };
+        let JVal::Obj(q) = &root[0].1.val else { panic!() };
+        assert_eq!(q.len(), 2);
+        assert!(matches!(&q[1].1.val, JVal::Arr(items) if items.len() == 1));
+        assert_eq!(cut, vec![(1, 22), (1, 7), (1, 1)]);
+        assert_eq!((e.line, e.column), (1, 26));
+        assert!(parse_recovering(br#"{"a": 1}"#).is_none());
+        // nothing read after the error counts
+        let (v, _, _) = parse_recovering(br#"{"a": {"b" 1}, "c": 2}"#).unwrap();
+        assert!(matches!(&v.val, JVal::Obj(f) if f.len() == 1));
     }
 }

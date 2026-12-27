@@ -1410,6 +1410,25 @@ impl Node {
                 bind(r, &[("scroll_id", id)]);
                 ("clear_scroll", Box::new(|r| self.clear_scroll(r)))
             }
+            ("GET" | "POST", ["_search", "template"]) => ("search_template", Box::new(|r| self.search_template(r))),
+            ("GET" | "POST", [index, "_search", "template"]) => {
+                bind(r, &[("index", index)]);
+                ("search_template", Box::new(|r| self.search_template(r)))
+            }
+            ("GET" | "POST", [index, slice, "_search", "template"]) => {
+                bind(r, &[("index", index), ("_slice", slice)]);
+                ("search_template", Box::new(|r| self.search_template(r)))
+            }
+            ("GET" | "POST", ["_render", "template"]) => ("render_search_template", Box::new(|r| self.render_search_template(r))),
+            ("GET" | "POST", ["_render", "template", id]) => {
+                bind(r, &[("id", id)]);
+                ("render_search_template", Box::new(|r| self.render_search_template(r)))
+            }
+            ("GET" | "POST", ["_msearch", "template"]) => ("msearch_template", Box::new(|r| self.msearch_template(r))),
+            ("GET" | "POST", [index, "_msearch", "template"]) => {
+                bind(r, &[("index", index)]);
+                ("msearch_template", Box::new(|r| self.msearch_template(r)))
+            }
             ("GET" | "POST", ["_search"]) => ("search", Box::new(|r| self.search_or_count(r, true))),
             ("GET" | "POST", [index, "_search"]) => {
                 bind(r, &[("index", index)]);

@@ -1,0 +1,93 @@
+"a {{#t}}\nb{{/t}}" => "a b"
+"{{#t}}x\n{{/t}}" => "x\n"
+"{{#t}} x\n{{/t}}" => " x\n"
+"{{=<% %>=}}\n<%s%>" => "\nstr"
+"x\n{{=<% %>=}}\n<%s%>" => "x\n\nstr"
+"{{#t}}  \t\n{{/t}}" => "  \t"
+"{{#t}}\n\n{{/t}}" => "\n"
+"{{s}}\n" => "str\n"
+"{{#t}}\r{{/t}}" => ""
+"x {{/t}}" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Mismatched start/end tags: null != t in query-template:1 @[query-template:1]","processor_type":"set","script_stack":[],"script":"x {{/t}}","lang":"mustache"}],"type":"script_exception","reason":"Mismatched start/end tags: null != t in query-template:1 @[query-template:1]","processor_type":"set","script_stack":[],"script":"x {{/t}}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Mismatched start/end tags: null != t in query-template:1 @[query-template:1]"}},"status":400}
+"{{#t}}\nA{{/t}}\n" => "A"
+"{{#t}}A\n{{/t}}\nB" => "A\nB"
+"{{#t}}A{{/t}} \nB" => "A \nB"
+"{{^f}} \n{{/f}}" => " "
+"{{#l}}\n{{.}}\n{{/l}}\n" => "a\nb\nc\n"
+"{{! c }}\nx" => "\nx"
+"{{>p}}" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Cannot expand 'p' because partial templates are not supported","processor_type":"set","script_stack":[],"script":"{{>p}}","lang":"mustache"}],"type":"script_exception","reason":"Cannot expand 'p' because partial templates are not supported","processor_type":"set","script_stack":[],"script":"{{>p}}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Cannot expand 'p' because partial templates are not supported"}},"status":400}
+"{{{s}}x" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable: s in query-template:1@6 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{{s}}x","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable: s in query-template:1@6 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{{s}}x","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable: s in query-template:1@6 @[query-template:1]"}},"status":400}
+"{{{s}}xyz" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable: s in query-template:1@6 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{{s}}xyz","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable: s in query-template:1@6 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{{s}}xyz","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable: s in query-template:1@6 @[query-template:1]"}},"status":400}
+"ab{{{s}}x" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable: s in query-template:1@8 @[query-template:1]","processor_type":"set","script_stack":[],"script":"ab{{{s}}x","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable: s in query-template:1@8 @[query-template:1]","processor_type":"set","script_stack":[],"script":"ab{{{s}}x","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable: s in query-template:1@8 @[query-template:1]"}},"status":400}
+"a\nb{{{s}}x" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable: s in query-template:2@7 @[query-template:2]","processor_type":"set","script_stack":[],"script":"a\nb{{{s}}x","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable: s in query-template:2@7 @[query-template:2]","processor_type":"set","script_stack":[],"script":"a\nb{{{s}}x","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable: s in query-template:2@7 @[query-template:2]"}},"status":400}
+"{{{s}" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable: s} in query-template:1@4 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{{s}","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable: s} in query-template:1@4 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{{s}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable: s} in query-template:1@4 @[query-template:1]"}},"status":400}
+"{{{s" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable: s in query-template:1@4 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{{s","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable: s in query-template:1@4 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{{s","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable: s in query-template:1@4 @[query-template:1]"}},"status":400}
+"{{&s" => "str"
+"{{#s" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Failed to close 's' tag @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{#s","lang":"mustache"}],"type":"script_exception","reason":"Failed to close 's' tag @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{#s","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Failed to close 's' tag @[query-template:1]"}},"status":400}
+"{{s}" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{s}","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{s}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable @[query-template:1]"}},"status":400}
+"{{#t}}\n\n{{/u}}" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Mismatched start/end tags: t != u in query-template:3 @[query-template:3]","processor_type":"set","script_stack":[],"script":"{{#t}}\n\n{{/u}}","lang":"mustache"}],"type":"script_exception","reason":"Mismatched start/end tags: t != u in query-template:3 @[query-template:3]","processor_type":"set","script_stack":[],"script":"{{#t}}\n\n{{/u}}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Mismatched start/end tags: t != u in query-template:3 @[query-template:3]"}},"status":400}
+"a\n\n{{#s}}x" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Failed to close 's' tag @[query-template:3]","processor_type":"set","script_stack":[],"script":"a\n\n{{#s}}x","lang":"mustache"}],"type":"script_exception","reason":"Failed to close 's' tag @[query-template:3]","processor_type":"set","script_stack":[],"script":"a\n\n{{#s}}x","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Failed to close 's' tag @[query-template:3]"}},"status":400}
+"{{/s}}\n" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Mismatched start/end tags: null != s in query-template:1 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{/s}}\n","lang":"mustache"}],"type":"script_exception","reason":"Mismatched start/end tags: null != s in query-template:1 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{/s}}\n","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Mismatched start/end tags: null != s in query-template:1 @[query-template:1]"}},"status":400}
+"\n\n{{/s}}" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Mismatched start/end tags: null != s in query-template:3 @[query-template:3]","processor_type":"set","script_stack":[],"script":"\n\n{{/s}}","lang":"mustache"}],"type":"script_exception","reason":"Mismatched start/end tags: null != s in query-template:3 @[query-template:3]","processor_type":"set","script_stack":[],"script":"\n\n{{/s}}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Mismatched start/end tags: null != s in query-template:3 @[query-template:3]"}},"status":400}
+"{{=<% %>=}}<%s" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{=<% %>=}}<%s","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{=<% %>=}}<%s","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable @[query-template:1]"}},"status":400}
+"{{=<% %>=}}<%{s%>" => DOCERR {"root_cause": [{"type": "general_script_exception", "reason": "Error running com.github.mustachejava.codes.DefaultMustache@5c30002c"}], "type": "general_script_exception", "reason": "Error running com.github.mustachejava.codes.DefaultMustache@5c30002c", "caused_by": {"type": "mustache_exception", "reason": "Failed to get value for  @[query-template:1]", "caused_by": {"type": "mustache_exception", "reason": "Index 0 out of bounds for length 0 @[query-template:1]", "caused_by": {"type": "string_index_out_of_bounds_exception", "reason": "Index 0 out of bounds for length 0"}}}}
+"{{=<% %>=}}<%{s}%>" => "str"
+"{{={{ }}=}}{{s}}" => "str"
+"{{= <% %> =}}<%s%>" => "str"
+"{{=<%  %>=}}<%s%>" => "str"
+"{{=<% %>}}<%s%>" => ""
+"{{=a=}}" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Invalid delimiter string: a @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{=a=}}","lang":"mustache"}],"type":"script_exception","reason":"Invalid delimiter string: a @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{=a=}}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Invalid delimiter string: a @[query-template:1]"}},"status":400}
+"{{=<% %> x=}}" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Invalid delimiter string: <% %> x @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{=<% %> x=}}","lang":"mustache"}],"type":"script_exception","reason":"Invalid delimiter string: <% %> x @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{=<% %> x=}}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Invalid delimiter string: <% %> x @[query-template:1]"}},"status":400}
+"{{ s}}" => "str"
+"{{s }}" => "str"
+"{{&  s }}" => "str"
+"{{{ s }}}" => "str"
+"{{# t}}x{{/t}}" => "x"
+"{{#t}}x{{/ t}}" => "x"
+"{{#t }}x{{/t}}" => "x"
+"{{#join  }}l{{/join  }}" => "a,b,c"
+"{{# join}}l{{/ join}}" => "a,b,c"
+"{{#e}}{{/e}}{{^e}}E{{/e}}" => "E"
+"{{#ws}}W{{/ws}}" => "W"
+"{{#zs}}Z{{/zs}}" => "Z"
+"{{#fs}}F{{/fs}}" => "F"
+"{{#dz}}D{{/dz}}" => "D"
+"{{#m}}{{.}}{{/m}}" => "{x=1, y=two}"
+"{{#em}}[{{.}}]{{/em}}" => "[{}]"
+"{{#l}}{{#.}}x{{/.}}{{/l}}" => "xxx"
+"{{#lm}}{{.}}{{/lm}}" => "{k=1}{k=2}"
+"{{#t}}{{.}}{{/t}}" => "true"
+"{{#nested}}{{.}}{{/nested}}" => "{a={b=deep}}"
+"{{#s}}{{s.length}}{{/s}}" => ""
+"{{s.length}}" => ""
+"{{s.0}}" => ""
+"{{m.size}}" => ""
+"{{l.-1}}" => ""
+"{{l.01}}" => "b"
+"{{l.+1}}" => "b"
+"{{l.1.}}" => "b"
+"{{l..1}}" => ""
+"{{.s}}" => DOCERR {"root_cause": [{"type": "general_script_exception", "reason": "Error running com.github.mustachejava.codes.DefaultMustache@f9b391e"}], "type": "general_script_exception", "reason": "Error running com.github.mustachejava.codes.DefaultMustache@f9b391e", "caused_by": {"type": "mustache_exception", "reason": "Failed to get value for .s @[query-template:1]", "caused_by": {"type": "mustache_exception", "reason": "Index 0 out of bounds for length 0 @[query-template:1]", "caused_by": {"type": "string_index_out_of_bounds_exception", "reason": "Index 0 out of bounds for length 0"}}}}
+"{{s.}}" => ""
+"{{l.size.x}}" => ""
+"{{#toJson}}dotted.key{{/toJson}}" => "flat"
+"{{#toJson}}nested.a{{/toJson}}" => "{\"b\":\"deep\"}"
+"{{#toJson}}l.0{{/toJson}}" => "a"
+"{{#toJson}}em{{/toJson}}" => "{}"
+"{{#toJson}}el{{/toJson}}" => "[]"
+"{{#toJson}}ll{{/toJson}}" => "[[1,2],[3]]"
+"{{#toJson}}d{{/toJson}}" => "1.5"
+"{{#toJson}}big{{/toJson}}" => "10000000000"
+"{{#toJson}}q{{/toJson}}" => "a\"b<c>&d"
+"{{#join}}ll{{/join}}" => "[1, 2],[3]"
+"{{#join}}l.0{{/join}}" => "l.0"
+"{{#join delimiter=''}}l{{/join delimiter=''}}" => "abc"
+"{{#join delimiter='a'b'}}l{{/join delimiter='a'b'}}" => "aa'bba'bc"
+"{{#join delimiter=' '}}l{{/join}}" => HTTP 400 {"error":{"root_cause":[{"type":"script_exception","reason":"Mismatched start/end tags: join delimiter=' ' != join in query-template:1 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{#join delimiter=' '}}l{{/join}}","lang":"mustache"}],"type":"script_exception","reason":"Mismatched start/end tags: join delimiter=' ' != join in query-template:1 @[query-template:1]","processor_type":"set","script_stack":[],"script":"{{#join delimiter=' '}}l{{/join}}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Mismatched start/end tags: join delimiter=' ' != joi
+"{{#join}}{{l}}{{/join}}" => "{0=a, 1=b, 2=c}"
+"{{#url}}{{#toJson}}m{{/toJson}}{{/url}}" => "%7B%22x%22%3A1%2C%22y%22%3A%22two%22%7D"
+"{{#url}}\u00e9~!*'(){{/url}}" => "%C3%A9%7E%21*%27%28%29"
+"{{#toJson}}m{{/toJson}}{{#toJson}}m{{/toJson}}" => "{\"x\":1,\"y\":\"two\"}{\"x\":1,\"y\":\"two\"}"
+"{{#t}}{{#toJson}}m{{/toJson}}{{/t}}" => "{\"x\":1,\"y\":\"two\"}"
+"{{#m}}{{#toJson}}x{{/toJson}}{{/m}}" => "1"
+"{{#lm}}{{#toJson}}k{{/toJson}}{{/lm}}" => "12"
+"{{#l}}{{#toJson}}.{{/toJson}}{{/l}}" => "abc"

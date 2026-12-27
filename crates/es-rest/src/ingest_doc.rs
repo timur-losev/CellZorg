@@ -34,7 +34,7 @@ use es_data::json::{JVal, Node as JNode};
 use es_index::errors::EsException;
 use es_index::version_type::VersionType;
 
-use crate::mustache::{self, Part, ScanError};
+use crate::mustache_es::{self, MapView, Value as MV};
 
 /// A value of the document, with no source location.
 pub(crate) fn node(val: JVal) -> JNode {
@@ -72,7 +72,7 @@ pub(crate) fn to_java_string(n: &JNode) -> String {
 }
 
 /// Integer.parseInt
-fn java_parse_int(s: &str) -> Option<i32> {
+pub(crate) fn java_parse_int(s: &str) -> Option<i32> {
     let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -666,97 +666,16 @@ impl IngestDoc {
 
     // -------------------------------------------------------- templates
 
-    /// renderTemplate
+    /// renderTemplate: the template over the document's model
+    /// (DelegatingMapView: `_source` and `_ingest` first, then the context
+    /// map).
     pub(crate) fn render(&self, template: &Template) -> Result<String, EsException> {
         match template {
             Template::Constant(s) => Ok(s.clone()),
-            Template::Mustache { parts, media_type } => {
-                let mut out = String::new();
-                for part in parts {
-                    match part {
-                        Part::Text(t) => out.push_str(t),
-                        Part::Var { name, escaped } => {
-                            if let Some(value) = self.lookup(name) {
-                                if *escaped {
-                                    encode(*media_type, &value, &mut out);
-                                } else {
-                                    out.push_str(&value);
-                                }
-                            }
-                        }
-                    }
-                    if out.chars().count() > MUSTACHE_MAX_OUTPUT_CHARS {
-                        return Err(EsException::new("parse_exception", "Mustache script result size limit exceeded", 400));
-                    }
-                }
-                Ok(out)
+            Template::Mustache(t) => {
+                let root: std::rc::Rc<dyn MapView<'_> + '_> = std::rc::Rc::new(DocView::Root(self));
+                mustache_es::Model::new(MV::Map(root), t).execute(t)
             }
-        }
-    }
-
-    /// The model's get (DelegatingMapView: `_source` and `_ingest` first,
-    /// then the context map).
-    fn model_get(&self, key: &str) -> Option<Looked<'_>> {
-        match key {
-            "_source" => Some(Looked::Ctx),
-            "_ingest" => Some(Looked::Node(&self.ingest, true)),
-            _ => self.ctx_get(key).map(|v| Looked::Node(v, false)),
-        }
-    }
-
-    /// CustomObjectHandler.DirectMapBinding.get and stringify: the text a
-    /// variable renders, None for a missing or null value.
-    fn lookup(&self, name: &str) -> Option<String> {
-        let mut value = None;
-        if name.contains('.') {
-            // the whole dotted name as a key first
-            value = self.model_get(name);
-        }
-        if value.is_none() {
-            let mut parts = name.split('.');
-            let first = parts.next().unwrap_or_default();
-            value = self.model_get(first);
-            for part in parts {
-                value = match value? {
-                    Looked::Ctx => self.ctx_get(part).map(|v| Looked::Node(v, false)),
-                    Looked::Node(n, is_ingest) => match &n.val {
-                        JVal::Obj(_) => field(n, part).map(|v| {
-                            // `_ingest.timestamp` holds a ZonedDateTime
-                            let ts = is_ingest && part == "timestamp" && matches!(&v.val, JVal::Str(s) if *s == self.now_xcontent);
-                            if ts {
-                                Looked::Timestamp
-                            } else {
-                                Looked::Node(v, false)
-                            }
-                        }),
-                        // CollectionMap
-                        JVal::Arr(items) => {
-                            if part == "size" {
-                                Some(Looked::Size(items.len()))
-                            } else {
-                                java_parse_int(part).filter(|i| *i >= 0 && (*i as usize) < items.len()).map(|i| Looked::Node(&items[i as usize], false))
-                            }
-                        }
-                        _ => None,
-                    },
-                    Looked::Size(_) | Looked::Timestamp => None,
-                };
-            }
-        }
-        match value? {
-            Looked::Ctx => Some(self.ctx_to_string()),
-            Looked::Timestamp => Some(self.now_to_string.clone()),
-            Looked::Size(n) => Some(n.to_string()),
-            Looked::Node(n, _) => match &n.val {
-                JVal::Null => None,
-                JVal::Str(s) => Some(s.clone()),
-                // a list is coerced to a CollectionMap: its entries by index
-                JVal::Arr(items) => Some(format!(
-                    "{{{}}}",
-                    items.iter().enumerate().map(|(i, v)| format!("{i}={}", to_java_string(v))).collect::<Vec<_>>().join(", ")
-                )),
-                _ => Some(to_java_string(n)),
-            },
         }
     }
 
@@ -769,16 +688,64 @@ impl IngestDoc {
     }
 }
 
-/// What a template name resolves to.
-enum Looked<'a> {
+/// The maps of an ingest document's template model.
+enum DocView<'a> {
+    /// the model's root: `_source`, `_ingest`, then the context map
+    Root(&'a IngestDoc),
     /// the context map (`_source`)
-    Ctx,
-    /// a value; true for the `_ingest` map itself
-    Node(&'a JNode, bool),
-    /// the `_ingest.timestamp` ZonedDateTime
-    Timestamp,
-    /// a list's size
-    Size(usize),
+    Ctx(&'a IngestDoc),
+    /// the `_ingest` map, its `timestamp` a ZonedDateTime
+    Ingest(&'a IngestDoc),
+    /// a model with nothing in it
+    Empty,
+}
+
+impl<'a> MapView<'a> for DocView<'a> {
+    fn get(&self, key: &str) -> Option<MV<'a>> {
+        match *self {
+            DocView::Root(doc) => match key {
+                "_source" => Some(MV::Map(std::rc::Rc::new(DocView::Ctx(doc)))),
+                "_ingest" => Some(MV::Map(std::rc::Rc::new(DocView::Ingest(doc)))),
+                _ => doc.ctx_get(key).map(MV::Node),
+            },
+            DocView::Ctx(doc) => doc.ctx_get(key).map(MV::Node),
+            DocView::Ingest(doc) => field(&doc.ingest, key).map(|v| {
+                if key == "timestamp" && matches!(&v.val, JVal::Str(s) if *s == doc.now_xcontent) {
+                    MV::Text(doc.now_to_string.clone())
+                } else {
+                    MV::Node(v)
+                }
+            }),
+            DocView::Empty => None,
+        }
+    }
+
+    fn to_java_string(&self) -> String {
+        match *self {
+            DocView::Root(doc) | DocView::Ctx(doc) => doc.ctx_to_string(),
+            DocView::Ingest(doc) => to_java_string(&doc.ingest),
+            DocView::Empty => "{}".into(),
+        }
+    }
+
+    fn write_json(&self, out: &mut String) -> Result<(), EsException> {
+        match *self {
+            DocView::Root(doc) | DocView::Ctx(doc) => {
+                let mut fields: Vec<(String, JNode)> = doc.source_fields().to_vec();
+                fields.extend(doc.meta.iter().cloned());
+                crate::ingest::write_as_map(&node(JVal::Obj(fields)), out)
+            }
+            DocView::Ingest(doc) => crate::ingest::write_as_map(&doc.ingest, out),
+            DocView::Empty => {
+                out.push_str("{}");
+                Ok(())
+            }
+        }
+    }
+
+    fn refuses_dot(&self) -> bool {
+        matches!(self, DocView::Root(_))
+    }
 }
 
 fn field<'a>(map: &'a JNode, key: &str) -> Option<&'a JNode> {
@@ -1020,10 +987,6 @@ pub(crate) fn all_fields(fields: &[(String, JNode)], prefix: &str, out: &mut Vec
 
 // ------------------------------------------------------------ templates
 
-/// mustache.max_output_size_bytes (1mb), counted in characters as the
-/// SizeLimitingStringWriter counts them.
-const MUSTACHE_MAX_OUTPUT_CHARS: usize = 1024 * 1024;
-
 /// The media types a template may escape its values for
 /// (ConfigurationUtils.VALID_MEDIA_TYPES).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1042,13 +1005,28 @@ impl MediaType {
             _ => None,
         }
     }
+
+    /// The content type the template's encoder is made for
+    fn content_type(self) -> &'static str {
+        match self {
+            MediaType::Json => "application/json",
+            MediaType::Plain => "text/plain",
+            MediaType::FormUrlEncoded => "application/x-www-form-urlencoded",
+        }
+    }
 }
 
 /// A TemplateScript.Factory: a constant, or a compiled template.
 #[derive(Clone, Debug)]
 pub(crate) enum Template {
     Constant(String),
-    Mustache { parts: Vec<Part>, media_type: MediaType },
+    Mustache(Box<mustache_es::Template>),
+}
+
+/// MustacheScriptEngine.compile with the media type's content type
+fn compile_mustache(source: &str, media_type: MediaType) -> Result<Template, EsException> {
+    let options = [(mustache_es::CONTENT_TYPE_OPTION.to_string(), media_type.content_type().to_string())];
+    Ok(Template::Mustache(Box::new(mustache_es::compile(source, &options, &format!("inline script [{source}]"))?)))
 }
 
 /// ConfigurationUtils.compileTemplate (and ValueSource.wrap of a string):
@@ -1071,80 +1049,17 @@ pub(crate) fn compile_template(
         }
         e.with_meta("property_name", property)
     };
-    match mustache::scan(value) {
-        Ok(parts) => Ok(Template::Mustache { parts, media_type }),
-        Err(e) => Err(with_meta(scan_error(value, e))),
-    }
-}
-
-/// MustacheScriptEngine.compile's failure for a template that does not
-/// scan: a ScriptException over mustache.java's MustacheException for a
-/// variable tag left open (the line it opens on in the message); any
-/// other tag is not supported here.
-fn scan_error(source: &str, e: ScanError) -> EsException {
-    match e {
-        ScanError::Unclosed(at, false) => {
-            let line = 1 + source[..at].matches('\n').count();
-            let reason = format!("Improperly closed variable @[query-template:{line}]");
-            let mut out = EsException::new("script_exception", reason.clone(), 400);
-            let json = |s: &str| serde_json::Value::String(s.to_string()).to_string();
-            out.own_xcontent = Some(format!("\"script_stack\":[],\"script\":{},\"lang\":\"mustache\"", json(source)));
-            out.caused_by = Some(Box::new(EsException::java("mustache_exception", reason)));
-            out
-        }
-        ScanError::Unclosed(_, true) => EsException::not_supported(format!(
-            "the mustache template [{source}] leaves a triple-brace tag open; the error Elasticsearch reports for it is not modelled yet"
-        )),
-        ScanError::Unsupported(tag) => {
-            EsException::not_supported(format!("mustache templates in ingest pipelines support variables only, not [{tag}], yet"))
-        }
-    }
+    compile_mustache(value, media_type).map_err(with_meta)
 }
 
 /// A template rendered against an empty model (TemplateScript.Factory
 /// .newInstance(Map.of())): its variables render nothing.
-pub(crate) fn render_without_model(template: &Template) -> String {
+pub(crate) fn render_without_model(template: &Template) -> Result<String, EsException> {
     match template {
-        Template::Constant(s) => s.clone(),
-        Template::Mustache { parts, .. } => parts
-            .iter()
-            .filter_map(|p| match p {
-                Part::Text(t) => Some(t.as_str()),
-                Part::Var { .. } => None,
-            })
-            .collect(),
-    }
-}
-
-/// CustomMustacheFactory's encoder for the media type.
-fn encode(media_type: MediaType, s: &str, out: &mut String) {
-    match media_type {
-        MediaType::Plain => out.push_str(s),
-        // JsonStringEncoder.quoteAsString
-        MediaType::Json => {
-            for c in s.chars() {
-                match c {
-                    '"' => out.push_str("\\\""),
-                    '\\' => out.push_str("\\\\"),
-                    '\u{8}' => out.push_str("\\b"),
-                    '\t' => out.push_str("\\t"),
-                    '\n' => out.push_str("\\n"),
-                    '\u{c}' => out.push_str("\\f"),
-                    '\r' => out.push_str("\\r"),
-                    c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04X}", c as u32)),
-                    c => out.push(c),
-                }
-            }
-        }
-        // URLEncoder.encode(s, UTF_8)
-        MediaType::FormUrlEncoded => {
-            for b in s.bytes() {
-                match b {
-                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'-' | b'*' | b'_' => out.push(b as char),
-                    b' ' => out.push('+'),
-                    _ => out.push_str(&format!("%{b:02X}")),
-                }
-            }
+        Template::Constant(s) => Ok(s.clone()),
+        Template::Mustache(t) => {
+            let root: std::rc::Rc<dyn MapView<'_>> = std::rc::Rc::new(DocView::Empty);
+            mustache_es::Model::new(MV::Map(root), t).execute(t)
         }
     }
 }
@@ -1171,10 +1086,7 @@ impl ValueSource {
                     .collect::<Result<_, EsException>>()?,
             ),
             JVal::Arr(items) => ValueSource::List(items.iter().map(|v| ValueSource::wrap(v, media_type)).collect::<Result<_, _>>()?),
-            JVal::Str(s) if s.contains("{{") => match mustache::scan(s) {
-                Ok(parts) => ValueSource::Templated(Template::Mustache { parts, media_type }),
-                Err(e) => return Err(scan_error(s, e)),
-            },
+            JVal::Str(s) if s.contains("{{") => ValueSource::Templated(compile_mustache(s, media_type)?),
             _ => ValueSource::Object(value.clone()),
         })
     }
@@ -1271,7 +1183,9 @@ mod tests {
         assert_eq!(d.render(&t("{{dotted.key}} {{_index}} {{_source.q}}", MediaType::Plain)).unwrap(), "d logs-a-b a\"b");
         assert_eq!(d.render(&t("{{q}}", MediaType::FormUrlEncoded)).unwrap(), "a%22b");
         assert!(d.render(&t("{{_ingest.timestamp}}", MediaType::Plain)).unwrap().ends_with('Z'));
-        let e = compile_template("set", Some("t"), "value", "{{#x}}{{/x}}", MediaType::Json).unwrap_err();
-        assert_eq!(e.error_type, "feature_not_supported");
+        assert_eq!(d.render(&t("{{#list}}[{{.}}]{{/list}}{{^missing}}!{{/missing}}", MediaType::Plain)).unwrap(), "[x][y]!");
+        let e = compile_template("set", Some("t"), "value", "{{#x}}", MediaType::Json).unwrap_err();
+        assert_eq!((e.error_type.as_str(), e.reason.as_str()), ("script_exception", "Failed to close 'x' tag @[query-template:1]"));
+        assert!(e.metadata.iter().any(|(k, v)| k == "processor_tag" && v == &["t".to_string()]));
     }
 }

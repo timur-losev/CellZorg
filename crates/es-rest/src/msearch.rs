@@ -12,6 +12,14 @@
 //     (nodeStringValue, nodeStringArrayValue, nodeBooleanValue)
 //   server/src/main/java/org/elasticsearch/action/search/TransportMultiSearchAction.java
 //     (doExecuteSearch, accountFailureItemOrAbort, MultiSearchBreakerAccounting)
+//   modules/lang-mustache/src/main/java/org/elasticsearch/script/mustache/RestMultiSearchTemplateAction.java
+//     (parseRequest)
+//   modules/lang-mustache/src/main/java/org/elasticsearch/script/mustache/MultiSearchTemplateRequest.java
+//     (validate)
+//   modules/lang-mustache/src/main/java/org/elasticsearch/script/mustache/TransportMultiSearchTemplateAction.java
+//     (doExecute: each item rendered, a render failure the item's)
+//   modules/lang-mustache/src/main/java/org/elasticsearch/script/mustache/MultiSearchTemplateResponse.java
+//     (Item.toXContentChunked)
 //
 // Multi-search: newline-delimited pairs of a header (the item's indices,
 // search type, routing and indices options) and a search body. Every item
@@ -48,6 +56,8 @@ struct Item {
     index: Option<String>,
     request: RestRequest,
     params: SearchParams,
+    /// a multi-search template's item: its template request
+    template: Option<crate::search_template::TemplateRequest>,
 }
 
 /// The parameters an item's header can set, over the outer request's.
@@ -173,21 +183,37 @@ fn find_next_marker(data: &[u8], from: usize) -> Result<Option<usize>, EsExcepti
 impl Node {
     /// RestMultiSearchAction, then TransportMultiSearchAction.
     pub(crate) fn msearch(&self, req: &RestRequest) -> Result<Response, EsException> {
+        self.multi_search(req, false)
+    }
+
+    /// RestMultiSearchTemplateAction: each item's body a search template
+    /// request (TransportMultiSearchTemplateAction renders each, then runs
+    /// the searches; an item whose template fails is that item's failure)
+    pub(crate) fn msearch_template(&self, req: &RestRequest) -> Result<Response, EsException> {
+        self.multi_search(req, true)
+    }
+
+    fn multi_search(&self, req: &RestRequest, template: bool) -> Result<Response, EsException> {
         let started = Instant::now();
-        // parseRequest
-        let options = IndicesOptions::from_request(req, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED)?;
+        // parseRequest (a template's reads neither the URL's indices
+        // options nor its shard request settings)
+        let options = if template {
+            IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED
+        } else {
+            IndicesOptions::from_request(req, IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED)?
+        };
         if req.has_param("max_concurrent_searches") {
             // MultiSearchRequest.maxConcurrentSearchRequests
             if req.param_as_int("max_concurrent_searches")?.unwrap_or(0) < 1 {
                 return Err(EsException::illegal_argument("maxConcurrentSearchRequests must be positive"));
             }
         }
-        let pre_filter_shard_size = if req.has_param("pre_filter_shard_size") {
+        let pre_filter_shard_size = if !template && req.has_param("pre_filter_shard_size") {
             Some(req.param_as_int("pre_filter_shard_size")?.unwrap_or(DEFAULT_PRE_FILTER_SHARD_SIZE))
         } else {
             None
         };
-        let max_shard_requests = if req.has_param("max_concurrent_shard_requests") {
+        let max_shard_requests = if !template && req.has_param("max_concurrent_shard_requests") {
             Some(req.param_as_int("max_concurrent_shard_requests")?.unwrap_or(i32::MIN))
         } else {
             None
@@ -279,12 +305,28 @@ impl Node {
             }
             // the search source is parsed first, then the parser must be
             // at its end
-            let (body, trailing) = match es_data::json::parse_prefix(line) {
+            let (mut body, trailing) = match es_data::json::parse_prefix(line) {
                 Ok((_, end)) => match trailing_token(line, end)? {
                     Some(at) => (line[..end].to_vec(), Some(at)),
                     None => (line.to_vec(), None),
                 },
                 Err(_) => (line.to_vec(), None),
+            };
+            // a template's body is its SearchTemplateRequest; its search
+            // request has no source until the template renders
+            let template_request = if template {
+                let root = es_data::json::parse_prefix(&body).map_err(body_parse_error)?.0;
+                let r = crate::search_template::parse_template(&root)?;
+                if r.project_routing.is_some() {
+                    return Err(EsException::illegal_argument("Unknown key for a VALUE_STRING in [project_routing]"));
+                }
+                if r.script.is_none() {
+                    return Err(EsException::illegal_argument("Malformed search template"));
+                }
+                body = Vec::new();
+                Some(r)
+            } else {
+                None
             };
             let mut params = BTreeMap::new();
             if let Some(t) = &header.search_type {
@@ -327,8 +369,13 @@ impl Node {
                 return Err(unexpected_token_after(line, at));
             }
             item_params.pre_filter_shard_size = None;
-            items.push(Item { index, request, params: item_params });
+            // SearchTemplateRequest.validate: its own errors, then its
+            // search request's
+            if let Some(r) = &template_request {
+                validation.extend(crate::search_template::validation_errors(r));
+            }
             validation.extend(errors);
+            items.push(Item { index, request, params: item_params, template: template_request });
             from = next + 1;
         }
         // parseRequest: the outer shard settings, over each request's
@@ -362,7 +409,11 @@ impl Node {
             }
             let mut params = item.params;
             params.pre_filter_shard_size = pre_filter_shard_size;
-            let (bytes, label) = match self.run_search_or_count(&item.request, true, item.index, params, Instant::now()) {
+            let run = match &item.template {
+                Some(r) => self.run_search_template(&item.request, item.index, params, r, Instant::now()),
+                None => self.run_search_or_count(&item.request, true, item.index, params, Instant::now()),
+            };
+            let (bytes, label) = match run {
                 Ok(response) => {
                     // the search response's fields, then its status
                     let body = response.body.trim();

@@ -1383,6 +1383,8 @@ struct ShardRequest {
     url_track_scores: Option<bool>,
     /// the `explain` URL parameter
     url_explain: Option<bool>,
+    /// the profile a search template's request sets over its source's
+    url_profile: Option<bool>,
     /// the `version` and `seq_no_primary_term` URL parameters
     url_version: Option<bool>,
     url_seq_no: Option<bool>,
@@ -1437,6 +1439,7 @@ impl ShardRequest {
             url_sort: params.sort.clone(),
             url_track_scores: params.track_scores,
             url_explain: params.explain,
+            url_profile: params.profile,
             url_version: params.version,
             url_seq_no: params.seq_no_primary_term,
             url_terminate_after: params.terminate_after,
@@ -1483,6 +1486,7 @@ impl ShardRequest {
             sort: self.url_sort.as_deref(),
             track_scores: self.url_track_scores,
             explain: self.url_explain,
+            profile: self.url_profile,
             version: self.url_version,
             seq_no: self.url_seq_no,
             terminate_after: self.url_terminate_after,
@@ -1501,6 +1505,7 @@ impl ShardRequest {
             sort: self.url_sort.as_deref(),
             track_scores: self.url_track_scores,
             explain: self.url_explain,
+            profile: self.url_profile,
             version: self.url_version,
             seq_no: self.url_seq_no,
             terminate_after: self.url_terminate_after,
@@ -5778,6 +5783,7 @@ struct UrlParams<'a> {
     sort: Option<&'a str>,
     track_scores: Option<bool>,
     explain: Option<bool>,
+    profile: Option<bool>,
     version: Option<bool>,
     seq_no: Option<bool>,
     terminate_after: Option<i32>,
@@ -5790,12 +5796,30 @@ struct UrlParams<'a> {
 /// body's query, `size` / `from` (already validated non-negative) replace
 /// the body's. The knn section takes its default k from the body's size
 /// (KnnSearchBuilder.Builder.build runs inside the body's parse).
+#[allow(clippy::too_many_arguments)]
 fn parse_request(
     q: Option<Value>,
     size_param: Option<i32>,
     from_param: Option<i32>,
     url: UrlParams,
     body: &[u8],
+    types: &dsl::FieldTypes,
+    allowed_body: &[&str],
+    search_source: bool,
+    usage: Option<&mut SearchUsage>,
+) -> Result<Parsed, EsException> {
+    let root = if body.is_empty() { None } else { Some(body_node(body).map_err(dsl_exception)?) };
+    parse_request_root(q, size_param, from_param, url, root.as_ref(), types, allowed_body, search_source, usage)
+}
+
+/// parse_request over the body's value
+#[allow(clippy::too_many_arguments)]
+fn parse_request_root(
+    q: Option<Value>,
+    size_param: Option<i32>,
+    from_param: Option<i32>,
+    url: UrlParams,
+    root: Option<&JNode>,
     types: &dsl::FieldTypes,
     allowed_body: &[&str],
     search_source: bool,
@@ -5824,8 +5848,7 @@ fn parse_request(
     let mut has_aggs = false;
     let mut pit_given = false;
     let mut timeout = None;
-    if !body.is_empty() {
-        let root = body_node(body).map_err(dsl_exception)?;
+    if let Some(root) = root {
         let JVal::Obj(fields) = &root.val else {
             return Err(dsl_exception(DslError { kind: "parsing_exception", reason: "request body must be an object".into(), to_query_cause: None, caused_by: Vec::new(), exception: None }));
         };
@@ -6030,6 +6053,7 @@ fn parse_request(
         track_scores = t;
     }
     explain = url.explain.unwrap_or(explain);
+    profile = url.profile.unwrap_or(profile);
     version = url.version.unwrap_or(version);
     seq_no = url.seq_no.unwrap_or(seq_no);
     sort_given |= url.sort.is_some();
@@ -6174,6 +6198,38 @@ fn collapse_top(
 
 /// The body's query (or a retriever's): a knn query as the whole query,
 /// else the query DSL with the knn queries nested in it.
+/// The DSL translator reads unlocated values: an unknown query's error
+/// gets the location the parser reports it at, the value of the first key
+/// (in document order) that names it.
+fn locate_unknown_query(mut e: EsException, node: &JNode) -> EsException {
+    fn find<'n>(n: &'n JNode, key: &str) -> Option<&'n JNode> {
+        match &n.val {
+            JVal::Obj(fields) => fields.iter().find_map(|(k, v)| {
+                if k == key && matches!(v.val, JVal::Obj(_)) {
+                    Some(v)
+                } else {
+                    find(v, key)
+                }
+            }),
+            JVal::Arr(items) => items.iter().find_map(|i| find(i, key)),
+            _ => None,
+        }
+    }
+    if e.error_type != "parsing_exception" || e.parse_location.is_some() {
+        return e;
+    }
+    let Some(name) = e.reason.strip_prefix("unknown query [").and_then(|r| r.split(']').next()).map(str::to_string) else {
+        return e;
+    };
+    if let Some(at) = find(node, &name) {
+        e.parse_location = Some((at.line, at.column));
+        if let Some(cause) = e.caused_by.as_deref_mut().filter(|c| c.error_type == "named_object_not_found_exception") {
+            cause.reason = format!("[{}:{}] {}", at.line, at.column, cause.reason);
+        }
+    }
+    e
+}
+
 fn main_query(node: &JNode, types: &dsl::FieldTypes) -> Result<MainQuery, EsException> {
     Ok(match knn_query(node) {
         Some(inner) => {
@@ -6183,7 +6239,7 @@ fn main_query(node: &JNode, types: &dsl::FieldTypes) -> Result<MainQuery, EsExce
         }
         None => {
             let value = crate::admin::to_value(node);
-            let parsed = dsl::parse_search_query(&value, types).map_err(dsl_exception)?;
+            let parsed = dsl::parse_search_query(&value, types).map_err(|e| locate_unknown_query(dsl_exception(e), node))?;
             let mut bodies = Vec::with_capacity(parsed.knn_count);
             nested_knn_bodies(node, &mut bodies);
             assert_eq!(bodies.len(), parsed.knn_count, "the knn queries the DSL translator met");
@@ -6427,6 +6483,26 @@ fn body_has_knn(body: &[u8]) -> bool {
 
 /// The body parsed the way ES reads it (comments allowed; syntax errors
 /// were reported by search_params' read of the same body).
+/// SearchSourceBuilder.parseXContent of a source alone (a search
+/// template's rendering): what parsing it rejects, no index's mapping at
+/// hand (each field reads as unmapped).
+pub(crate) fn parse_source_only(root: &JNode) -> Result<(), EsException> {
+    let mut kinds = dsl::FieldMap::new();
+    kinds.parse_only = true;
+    let url = UrlParams {
+        sort: None,
+        track_scores: None,
+        explain: None,
+        profile: None,
+        version: None,
+        seq_no: None,
+        terminate_after: None,
+        min_score: None,
+        timeout: None,
+    };
+    parse_request_root(None, None, None, url, Some(root), &dsl::FieldTypes::Mapping(&kinds), SEARCH_BODY_KEYS, true, None).map(|_| ())
+}
+
 fn body_node(body: &[u8]) -> Result<JNode, DslError> {
     es_data::json::parse(body).map_err(|e| DslError { kind: "x_content_parse_exception", reason: e.message, to_query_cause: None, caused_by: Vec::new(), exception: None })
 }
@@ -6878,6 +6954,7 @@ mod tests {
             url_sort: None,
             url_track_scores: None,
             url_explain: None,
+            url_profile: None,
             url_version: None,
             url_seq_no: None,
             url_terminate_after: None,

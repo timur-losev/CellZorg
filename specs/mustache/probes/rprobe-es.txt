@@ -1,0 +1,100 @@
+## {"source":"{ \"query\" :  {\"match_all\": {}} ,\"size\": {{n}} }","params":{"n":3}}
+{"template_output":{ "query" :  {"match_all": {}} ,"size": 3 }}
+## {"source":{"query":{"match":{"f":"{{v}}"}},"size":"{{n}}"},"params":{"v":"x\"y","n":2}}
+{"template_output":{"query":{"match":{"f":"x\"y"}},"size":"2"}}
+## {"source":"{\"query\":{\"match_all\":{}}","params":{}}
+{"error":{"root_cause":[{"type":"x_content_e_o_f_exception","reason":"[1:26] Unexpected end of file"}],"type":"x_content_e_o_f_exception","reason":"[1:26] Unexpected end of file","caused_by":{"type":"json_e_o_f_exception","reason":"Unexpected end-of-input: expected close marker for Object (start marker at [Source: (String)\"{\"query\":{\"match_all\":{}}\"; line: 1, column: 1])\n at [Source: (String)\"{\"query\":{\"match_all\":{}}\"; line: 1, column: 26]"}},"status":400}
+## {"source":"{\"query\":{\"nope\":{}}}","params":{}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"unknown query [nope]","line":1,"col":18}],"type":"parsing_exception","reason":"unknown query [nope]","line":1,"col":18,"caused_by":{"type":"named_object_not_found_exception","reason":"[1:18] unknown field [nope]"}},"status":400}
+## {"source":"{\"bogus\":1}","params":{}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Unknown key for a VALUE_NUMBER in [bogus].","line":1,"col":10}],"type":"parsing_exception","reason":"Unknown key for a VALUE_NUMBER in [bogus].","line":1,"col":10},"status":400}
+## {"source":"{{{v}}","params":{}}
+{"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable: v in query-template:1@6 @[query-template:1]","script_stack":[],"script":"{{{v}}","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable: v in query-template:1@6 @[query-template:1]","script_stack":[],"script":"{{{v}}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable: v in query-template:1@6 @[query-template:1]"}},"status":400}
+## {"source":"{\"a\":\"{{#x}}\"}","params":{}}
+{"error":{"root_cause":[{"type":"script_exception","reason":"Failed to close 'x' tag @[query-template:1]","script_stack":[],"script":"{\"a\":\"{{#x}}\"}","lang":"mustache"}],"type":"script_exception","reason":"Failed to close 'x' tag @[query-template:1]","script_stack":[],"script":"{\"a\":\"{{#x}}\"}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Failed to close 'x' tag @[query-template:1]"}},"status":400}
+## {"source":"{\"a\":\"{{x}\"}","params":{}}
+{"error":{"root_cause":[{"type":"script_exception","reason":"Improperly closed variable @[query-template:1]","script_stack":[],"script":"{\"a\":\"{{x}\"}","lang":"mustache"}],"type":"script_exception","reason":"Improperly closed variable @[query-template:1]","script_stack":[],"script":"{\"a\":\"{{x}\"}","lang":"mustache","caused_by":{"type":"mustache_exception","reason":"Improperly closed variable @[query-template:1]"}},"status":400}
+## {"source":"{\"size\":{{#toJson}}l{{/toJson}}}","params":{"l":[1]}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Unknown key for a START_ARRAY in [size].","line":1,"col":9}],"type":"parsing_exception","reason":"Unknown key for a START_ARRAY in [size].","line":1,"col":9},"status":400}
+## {"id":"nope","params":{}}
+{"error":{"root_cause":[{"type":"resource_not_found_exception","reason":"unable to find script [nope] in cluster state"}],"type":"resource_not_found_exception","reason":"unable to find script [nope] in cluster state"},"status":404}
+## {"params":{}}
+{"error":{"root_cause":[{"type":"action_request_validation_exception","reason":"Validation Failed: 1: template is missing;2: template's script type is missing;"}],"type":"action_request_validation_exception","reason":"Validation Failed: 1: template is missing;2: template's script type is missing;"},"status":400}
+## {"source":"","params":{}}
+{"error":{"root_cause":[{"type":"action_request_validation_exception","reason":"Validation Failed: 1: template is missing;"}],"type":"action_request_validation_exception","reason":"Validation Failed: 1: template is missing;"},"status":400}
+## {"source":"{}","params":{},"foo":1}
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:28] [search_template] unknown field [foo]"}],"type":"x_content_parse_exception","reason":"[1:28] [search_template] unknown field [foo]"},"status":400}
+## {"source":"{}","params":[]}
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:25] [search_template] params doesn't support values of type: START_ARRAY"}],"type":"x_content_parse_exception","reason":"[1:25] [search_template] params doesn't support values of type: START_ARRAY"},"status":400}
+## {"source":"{}","explain":"x"}
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:26] [search_template] failed to parse field [explain]"}],"type":"x_content_parse_exception","reason":"[1:26] [search_template] failed to parse field [explain]","caused_by":{"type":"illegal_argument_exception","reason":"Failed to parse value [x] as only [true] or [false] are allowed."}},"status":400}
+## {"inline":"{\"size\":1}"}
+{"template_output":{"size":1}}
+## {"template":"{\"size\":1}"}
+{"template_output":{"size":1}}
+## {"source":"{\"size\":1}","explain":true,"profile":true}
+{"template_output":{"size":1}}
+## {"source":"{\"size\":1}","params":{"p":1}}
+{"error":{"root_cause":[{"type":"resource_not_found_exception","reason":"unable to find script [nope] in cluster state"}],"type":"resource_not_found_exception","reason":"unable to find script [nope] in cluster state"},"status":404}
+## {"source":"{\"query\":{\"term\":{\"a\":\"{{x}}\"}}}","params":{"x":"{{y}}","y":1}}
+{"template_output":{"query":{"term":{"a":"{{y}}"}}}}
+## {"source":"{\"size\":\"{{x}}\"}","params":{"x":{"a":[1,2],"b":null}}}
+{"error":{"root_cause":[{"type":"number_format_exception","reason":"For input string: \"{a=[1, 2], b=null}\""}],"type":"number_format_exception","reason":"For input string: \"{a=[1, 2], b=null}\""},"status":400}
+## {"source":"{\"query\":{\"match_all\":{}},\"size\":{{#toJson}}m{{/toJson}}}","params":{"m":{"a":1}}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Unknown key for a START_OBJECT in [size].","line":1,"col":34}],"type":"parsing_exception","reason":"Unknown key for a START_OBJECT in [size].","line":1,"col":34},"status":400}
+## options
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:52] [search_template] unknown field [options]"}],"type":"x_content_parse_exception","reason":"[1:52] [search_template] unknown field [options]"},"status":400}
+## {"source":"{\"a\":\"{{.}}\"}","params":{"x":1}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6}],"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6},"status":400}
+## {"source":"{\"a\":\"{{#l}}[{{.}}]{{/l}}\"}","params":{"l":[1,null,"z"]}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6}],"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6},"status":400}
+## {"source":"{\"a\":\"{{x}}\",\"b\":{{y}},\"c\":\"{{z}}\"}","params":{"x":"\u00e9\t\u0001/<","y":1.0,"z":12345678901234567890}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6}],"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6},"status":400}
+## {"source":"{\"a\":\"{{x}}\"}","params":{"x":[1,{"b":2}],"y":true}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6}],"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6},"status":400}
+## {"source":"{\"a\":\"{{x}}\"}","params":{"x":{"b":1,"a":2,"c":[1]}}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6}],"type":"parsing_exception","reason":"Unknown key for a VALUE_STRING in [a].","line":1,"col":6},"status":400}
+## {"source":"{\"a\":{{#toJson}}x{{/toJson}}}","params":{"x":{"b":1,"a":2,"c":[1.0,"s",null,{"z":-0}]}}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Unknown key for a START_OBJECT in [a].","line":1,"col":6}],"type":"parsing_exception","reason":"Unknown key for a START_OBJECT in [a].","line":1,"col":6},"status":400}
+## {"source":"{\"size\":1}","params":null}
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:35] [search_template] params doesn't support values of type: VALUE_NULL"}],"type":"x_content_parse_exception","reason":"[1:35] [search_template] params doesn't support values of type: VALUE_NULL"},"status":400}
+## {"source":"{\"size\":1}","params":{"x":1},"params":{"y":2}}
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:51] Duplicate field 'params'\n at [Source: (byte[])\"{\"source\":\"{\\\"size\\\":1}\",\"params\":{\"x\":1},\"params\":{\"y\":2}}\"; line: 1, column: 51]"}],"type":"x_content_parse_exception","reason":"[1:51] Duplicate field 'params'\n at [Source: (byte[])\"{\"source\":\"{\\\"size\\\":1}\",\"params\":{\"x\":1},\"params\":{\"y\":2}}\"; line: 1, column: 51]","caused_by":{"type":"json_parse_exception","reason":"Duplicate field 'params'\n at [Source: (byte[])\"{\"source\":\"{\\\"size\\\":1}\",\"params\":{\"x\":1},\"params\":{\"y\":2}}\"; line: 1, column: 51]"}},"status":400}
+## {"source":"{\"size\":1}","id":"x"}
+{"error":{"root_cause":[{"type":"resource_not_found_exception","reason":"unable to find script [x] in cluster state"}],"type":"resource_not_found_exception","reason":"unable to find script [x] in cluster state"},"status":404}
+## {"id":"x","source":"{\"size\":1}"}
+{"template_output":{"size":1}}
+## {"source":{"size":1},"explain":1}
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:32] [search_template] explain doesn't support values of type: VALUE_NUMBER"}],"type":"x_content_parse_exception","reason":"[1:32] [search_template] explain doesn't support values of type: VALUE_NUMBER"},"status":400}
+## {"source":1}
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:11] [search_template] source doesn't support values of type: VALUE_NUMBER"}],"type":"x_content_parse_exception","reason":"[1:11] [search_template] source doesn't support values of type: VALUE_NUMBER"},"status":400}
+## {"source":"{\"size\":1}","project_routing":"x"}
+{"template_output":{"size":1}}
+## []
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:1] [search_template] Expected START_OBJECT but was: START_ARRAY"}],"type":"x_content_parse_exception","reason":"[1:1] [search_template] Expected START_OBJECT but was: START_ARRAY"},"status":400}
+## {"source":"{\"size\":1}"}
+{"error":{"root_cause":[{"type":"illegal_argument_exception","reason":"request [/_render/template] contains unrecognized parameter: [explain]"}],"type":"illegal_argument_exception","reason":"request [/_render/template] contains unrecognized parameter: [explain]"},"status":400}
+## {"source":"{\"size\":1}"}
+{"error":{"root_cause":[{"type":"illegal_argument_exception","reason":"request [/_render/template] contains unrecognized parameter: [size]"}],"type":"illegal_argument_exception","reason":"request [/_render/template] contains unrecognized parameter: [size]"},"status":400}
+## {"source":"{\"query\":{\"match_all\":{}}} trailing"}
+{"template_output":{"query":{"match_all":{}}} trailing}
+## {"source":"{\"size\":1}{\"size\":2}"}
+{"template_output":{"size":1}{"size":2}}
+## {"source":"{{x}}"}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Expected [START_OBJECT] but found [null]","line":1,"col":0}],"type":"parsing_exception","reason":"Expected [START_OBJECT] but found [null]","line":1,"col":0},"status":400}
+## {"source":"\"str\""}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Expected [START_OBJECT] but found [VALUE_STRING]","line":1,"col":1}],"type":"parsing_exception","reason":"Expected [START_OBJECT] but found [VALUE_STRING]","line":1,"col":1},"status":400}
+## {"source":"   "}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"Expected [START_OBJECT] but found [null]","line":1,"col":0}],"type":"parsing_exception","reason":"Expected [START_OBJECT] but found [null]","line":1,"col":0},"status":400}
+## {"source":"{\"aggs\":{\"a\":{\"terms\":{\"field\":\"f\"}}}}"}
+{"template_output":{"aggs":{"a":{"terms":{"field":"f"}}}}}
+## {"source":"{\"size\":\"{{x}}\"}","params":{"x":{"a":{"b":[]}}}}
+{"error":{"root_cause":[{"type":"number_format_exception","reason":"For input string: \"{a={b=[]}}\""}],"type":"number_format_exception","reason":"For input string: \"{a={b=[]}}\""},"status":400}
+## GET
+{"template_output":{"size":1}}
+## id path with body source
+{"error":{"root_cause":[{"type":"resource_not_found_exception","reason":"unable to find script [abc] in cluster state"}],"type":"resource_not_found_exception","reason":"unable to find script [abc] in cluster state"},"status":404}
+## no body
+{"error":{"root_cause":[{"type":"parse_exception","reason":"request body or source parameter is required"}],"type":"parse_exception","reason":"request body or source parameter is required"},"status":400}
+## source param
+{"template_output":{}}

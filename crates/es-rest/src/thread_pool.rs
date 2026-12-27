@@ -254,7 +254,8 @@ pub fn rest_pool(api: &str) -> Option<&'static str> {
         "indices.reload_search_analyzers" | "indices.stats" | "nodes.info" | "nodes.stats" |
         "snapshot.get" | "tasks.list" => "management",
         "indices.refresh" => "refresh",
-        "cat.count" | "count" | "msearch" | "scroll" | "search" => "search",
+        "cat.count" | "count" | "msearch" | "msearch_template" | "render_search_template" | "scroll" | "search" |
+        "search_template" => "search",
         "field_caps" | "open_point_in_time" => "search_coordination",
         "snapshot.cleanup_repository" | "snapshot.clone" | "snapshot.create" |
         "snapshot.create_repository" | "snapshot.delete" | "snapshot.verify_repository" => "snapshot",

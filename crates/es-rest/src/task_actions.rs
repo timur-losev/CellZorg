@@ -98,6 +98,8 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "exists" | "exists_source" | "get" | "get_source" => Some(("indices:data/read/get", false)),
         "mget" => Some(("indices:data/read/mget", false)),
         "msearch" => Some(("indices:data/read/msearch", true)),
+        "msearch_template" => Some(("indices:data/read/msearch/template", true)),
+        "render_search_template" | "search_template" => Some(("indices:data/read/search/template", false)),
         "mtermvectors" => Some(("indices:data/read/mtv", false)),
         "open_point_in_time" => Some(("indices:data/read/open_point_in_time", true)),
         "scroll" => Some(("indices:data/read/scroll", true)),

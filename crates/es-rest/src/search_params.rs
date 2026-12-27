@@ -81,6 +81,8 @@ pub struct SearchParams {
     pub track_scores: Option<bool>,
     /// the `explain` URL parameter (replaces the body's; no text: unset)
     pub explain: Option<bool>,
+    /// a search template's profile, which replaces its source's
+    pub profile: Option<bool>,
     /// include_named_queries_score: matched queries with their scores
     pub named_queries_score: bool,
     /// the `version` and `seq_no_primary_term` URL parameters (replace the
@@ -488,12 +490,12 @@ pub(crate) fn body_root(body: &[u8]) -> Result<Option<Node>, EsException> {
 
 /// The fetch keys of the body, and its track_total_hits.
 #[derive(Default)]
-struct FetchKeys {
-    source: Option<FetchSourceContext>,
-    fields: Option<Vec<FieldAndFormat>>,
-    track_total_hits: Option<i32>,
-    stored_fields: Option<StoredFieldsContext>,
-    docvalue_fields: Option<Vec<FieldAndFormat>>,
+pub(crate) struct FetchKeys {
+    pub(crate) source: Option<FetchSourceContext>,
+    pub(crate) fields: Option<Vec<FieldAndFormat>>,
+    pub(crate) track_total_hits: Option<i32>,
+    pub(crate) stored_fields: Option<StoredFieldsContext>,
+    pub(crate) docvalue_fields: Option<Vec<FieldAndFormat>>,
 }
 
 /// SearchSourceBuilder.parseXContent's `_source`, `fields` and
@@ -502,7 +504,7 @@ struct FetchKeys {
 /// the builder's unknown key; anything else is
 /// FetchSourceContext.fromXContent. `fields` must be an array
 /// (fetch_fields.rs).
-fn body_source_and_fields(body: &[u8]) -> Result<FetchKeys, EsException> {
+pub(crate) fn body_source_and_fields(body: &[u8]) -> Result<FetchKeys, EsException> {
     let Some(JVal::Obj(entries)) = body_root(body)?.map(|n| n.val) else {
         return Ok(FetchKeys::default());
     };

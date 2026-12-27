@@ -1,0 +1,35 @@
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{.}}\"}}}}","params":{"x":1}}
+{"template_output":{"query":{"term":{"f":{"value":"{x=1}"}}}}}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{#l}}[{{.}}]{{/l}}\"}}}}","params":{"l":[1,null,"z"]}}
+{"template_output":{"query":{"term":{"f":{"value":"[1][{l=[1, null, z]}][z]"}}}}}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{#l}}[{{x}}]{{/l}}\"}}}}","params":{"l":[1,null,"z"],"x":"X"}}
+{"template_output":{"query":{"term":{"f":{"value":"[X][X][X]"}}}}}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{x}}\"}}}}","params":{"x":"\u00e9\t\u0001/<\u2028\u007f"}}
+{"template_output":{"query":{"term":{"f":{"value":"é\t\u0001/< "}}}}}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{x}}\"}}}}","params":{"x":[1,{"b":2}],"y":true}}
+{"template_output":{"query":{"term":{"f":{"value":"{0=1, 1={b=2}}"}}}}}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{x}}\"}}}}","params":{"x":{"b":1,"a":2,"c":[1]}}}
+{"template_output":{"query":{"term":{"f":{"value":"{a=2, b=1, c=[1]}"}}}}}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{x}}|{{y}}|{{z}}|{{w}}|{{v}}\"}}}}","params":{"x":1.0,"y":12345678901234567890,"z":-0,"w":1e400,"v":0.1}}
+{"template_output":{"query":{"term":{"f":{"value":"1.0|12345678901234567890|0|Infinity|0.1"}}}}}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{x}}\"}}}}","params":{"x":{"k10":1,"k2":2,"k1":3,"a":4,"Z":5,"aa":6}}}
+{"template_output":{"query":{"term":{"f":{"value":"{aa=6, a=4, k1=3, k2=2, Z=5, k10=1}"}}}}}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":{{#toJson}}x{{/toJson}}}}}}","params":{"x":{"b":1,"a":2,"c":[1.0,"s",null,{"z":-0}],"d":1e400,"e":12345678901234567890}}}
+{"error":{"root_cause":[{"type":"parsing_exception","reason":"[term] query does not support [a]","line":1,"col":37}],"type":"parsing_exception","reason":"[term] query does not support [a]","line":1,"col":37},"status":400}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{#url}}{{x}}{{/url}}\"}}}}","params":{"x":"a\"b"}}
+{"template_output":{"query":{"term":{"f":{"value":"a%5C%22b"}}}}}
+## {"source":"{\"query\":{\"term\":{\"f\":{\"value\":\"{{x}}\"}}}}","params":{"x":"a\"b"}}
+{
+  "template_output" : {
+    "query" : {
+      "term" : {
+        "f" : {
+          "value" : "a\"b"
+        }
+      }
+    }
+  }
+}
+
+## {"source":"{\"size\":1}","params":{"x":1},"params":{"y":2}}
+{"error":{"root_cause":[{"type":"x_content_parse_exception","reason":"[1:51] Duplicate field 'params'\n at [Source: (byte[])\"{\"source\":\"{\\\"size\\\":1}\",\"params\":{\"x\":1},\"params\":{\"y\":2}}\"; line: 1, column: 51]"}],"type":"x_content_parse_exception","reason":"[1:51] Duplicate field 'params'\n at [Source: (byte[])\"{\"source\":\"{\\\"size\\\":1}\",\"params\":{\"x\":1},\"params\":{\"y\":2}}\"; line: 1, column: 51]","caused_by":{"type":"json_parse_exception","reason":"Duplicate field 'params'\n at [Source: (byte[])\"{\"source\":\"{\\\"size\\\":1}\",\"params\":{\"x\":1},\"params\":{\"y\":2}}\"; line: 1, column: 51]"}},"status":400}

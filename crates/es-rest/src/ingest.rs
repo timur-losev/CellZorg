@@ -1008,10 +1008,13 @@ pub(crate) fn java_to_string(n: &JNode) -> String {
         JVal::Null => "null".into(),
         JVal::Bool(b) => b.to_string(),
         JVal::Str(s) => s.clone(),
-        JVal::Num { .. } => match to_value(n) {
-            Value::Number(num) if num.is_f64() => es_data::java_fmt::java_double(num.as_f64().unwrap_or_default()),
-            other => other.to_string(),
+        // an integer token is the Integer, Long or BigInteger it holds; any
+        // other number the Double
+        JVal::Num { raw, is_int: true } => match raw.parse::<i64>() {
+            Ok(v) => v.to_string(),
+            Err(_) => raw.clone(),
         },
+        JVal::Num { raw, is_int: false } => es_data::java_fmt::java_double(raw.parse::<f64>().unwrap_or_default()),
         JVal::Arr(items) => format!("[{}]", items.iter().map(java_to_string).collect::<Vec<_>>().join(", ")),
         JVal::Obj(fields) => {
             let keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();

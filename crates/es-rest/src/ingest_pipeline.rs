@@ -173,7 +173,7 @@ impl Pipeline {
                 let mut name = p.kind_type().to_string();
                 if let Kind::Pipeline(template, _) = &p.kind {
                     name.push(':');
-                    name.push_str(&crate::ingest_doc::render_without_model(template));
+                    name.push_str(&crate::ingest_doc::render_without_model(template).unwrap_or_default());
                 }
                 if let Some(tag) = p.tag.as_deref().filter(|t| !t.is_empty()) {
                     name.push(':');
