@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below), and
+//   apache/lucene 10.5.2 lucene/core/src/java/org/apache/lucene/search/
+//   {NamedMatches,MatchesUtils,BooleanWeight,DisjunctionMaxQuery}.java
+//   (Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources (modules/percolator/src/main/java/org/elasticsearch/percolator/...):
@@ -12,10 +15,8 @@
 // and server/src/main/java/org/elasticsearch/index/query/AbstractQueryBuilder.java
 // (parseTopLevelQuery's query name consumer, parseInnerQueryBuilder),
 // server/src/main/java/org/elasticsearch/index/mapper/BinaryFieldMapper.java
-// (CustomBinaryDocValuesField's encoding), lucene/core 10.5.2
-// search/NamedMatches.java (findNamedMatches), search/MatchesUtils.java
-// (fromSubMatches), search/BooleanWeight.java and DisjunctionMaxQuery.java
-// (matches).
+// (CustomBinaryDocValuesField's encoding); from Lucene, findNamedMatches,
+// fromSubMatches and the matches of BooleanWeight and DisjunctionMaxQuery.
 //
 // The percolator: a field that indexes a query (the query builder
 // serialized as the transport layer writes it, beside what QueryAnalyzer
