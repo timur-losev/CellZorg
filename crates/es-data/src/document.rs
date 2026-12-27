@@ -5,7 +5,8 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/mapper/FieldMapper.java (parse: throwIndexingWithScriptParam;
 //     executeScript), DocumentParser.java (executeIndexTimeScripts), {Number,Keyword,Date,Boolean,Ip,
-//     GeoPoint}FieldMapper.java (indexScriptValues)
+//     GeoPoint}FieldMapper.java (indexScriptValues); GeoPointFieldMapper.java (index: the multi-fields
+//     parse the point's geohash, GeoHashMultiFieldParser)
 //   modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/SearchAsYouTypeFieldMapper.java
 //     (parseCreateField, SearchAsYouTypeAnalyzer, TrailingShingleTokenFilter)
 //   server/src/main/java/org/elasticsearch/index/mapper/DocumentParser.java (parseObject, parseObjectDynamic, parseArray and the
@@ -4227,7 +4228,7 @@ fn parse_geo_point(
             let leaf = f.full_path.rsplit('.').next().unwrap_or_default();
             let point = crate::geo::validate(crate::geo::GeoPoint { lat: y, lon: x }, ignore_malformed, leaf)
                 .map_err(|e| failed_to_parse(&at, e))?;
-            index_geo_point(ctx, f, point).map_err(|e| failed_to_parse(&at, e))?;
+            index_geo_point(ctx, f, point, node).map_err(|e| failed_to_parse(&at, e))?;
             for item in rest {
                 parse_geo_point(ctx, f, item, ignore_malformed, ignore_z_value)?;
             }
@@ -4264,7 +4265,7 @@ fn parse_geo_point(
 /// when the mapping was parsed), if it has one.
 fn geo_null_value(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<(), DocError> {
     match f.kind {
-        LeafKind::GeoPoint { null_value: Some(p), .. } => index_geo_point(ctx, f, p).map_err(|e| failed_to_parse(&node.end_location(), e)),
+        LeafKind::GeoPoint { null_value: Some(p), .. } => index_geo_point(ctx, f, p, node).map_err(|e| failed_to_parse(&node.end_location(), e)),
         _ => Ok(()),
     }
 }
@@ -4282,7 +4283,7 @@ fn consume_geo_value(
     let leaf = f.full_path.rsplit('.').next().unwrap_or_default();
     let result = crate::geo::parse_point(node, ignore_z_value)
         .and_then(|p| crate::geo::validate(p, ignore_malformed, leaf))
-        .and_then(|p| index_geo_point(ctx, f, p));
+        .and_then(|p| index_geo_point(ctx, f, p, node));
     match result {
         Ok(()) => Ok(()),
         Err(e) if e.error_type == "feature_not_supported" => Err(e),
@@ -4409,7 +4410,9 @@ impl<'a, 'm> ScriptedDocument<'a, 'm> {
         match values {
             ScriptValues::Dates(v) => v.into_iter().try_for_each(|ts| index_date(self.ctx, f, ts)),
             ScriptValues::Points(v) => {
-                v.into_iter().try_for_each(|(lat, lon)| index_geo_point(self.ctx, f, crate::geo::GeoPoint { lat, lon }))
+                v.into_iter().try_for_each(|(lat, lon)| {
+                    index_geo_point(self.ctx, f, crate::geo::GeoPoint { lat, lon }, &Node::synthetic(JVal::Null))
+                })
             }
             ScriptValues::Longs(v) => v.into_iter().try_for_each(|n| parse_create_field(self.ctx, f, &number(n.to_string(), true))),
             ScriptValues::Doubles(v) => v.into_iter().try_for_each(|d| {
@@ -4444,7 +4447,10 @@ fn execute_index_time_scripts(ctx: &mut Ctx, source: &[u8]) -> Result<(), DocErr
     scripts.execute(&mut ScriptedDocument { ctx, source })
 }
 
-fn index_geo_point(ctx: &mut Ctx, f: &FieldMapping, p: crate::geo::GeoPoint) -> Result<(), DocError> {
+/// GeoPointFieldMapper.index: the point's fields, then each multi-field
+/// parsing the point's geohash (GeoHashMultiFieldParser: a string token
+/// at the parser's place, `at`).
+fn index_geo_point(ctx: &mut Ctx, f: &FieldMapping, p: crate::geo::GeoPoint, at: &Node) -> Result<(), DocError> {
     use core_codec_lucene::geo_encoding as enc;
     let name = f.full_path.as_str();
     if f.index || f.doc_values {
@@ -4467,6 +4473,13 @@ fn index_geo_point(ctx: &mut Ctx, f: &FieldMapping, p: crate::geo::GeoPoint) -> 
     }
     if !f.doc_values && (f.index || f.store) {
         ctx.add_to_field_names(name);
+    }
+    if !f.multi_fields.is_empty() {
+        let geohash = Node { val: JVal::Str(crate::geo::string_encode(p.lon, p.lat, 12)), ..at.clone() };
+        let outer = std::mem::replace(&mut ctx.in_multi_field, true);
+        let result = f.multi_fields.iter().try_for_each(|sub| parse_field(ctx, sub, &geohash));
+        ctx.in_multi_field = outer;
+        result?;
     }
     Ok(())
 }
@@ -6990,6 +7003,24 @@ mod tests {
         assert_eq!((cause.error_type.as_str(), cause.reason.as_str()), ("illegal_state_exception", "_id should have been set on the coordinating node"));
         let e = parse_routed_document(&mapping(json!({})), None, None, b"{ }", &SEQ).unwrap_err();
         assert_eq!(e.reason, "[1:3] failed to parse: _id should have been set on the coordinating node");
+    }
+
+    #[test]
+    fn geo_point_multi_fields_parse_the_geohash() {
+        let m = mapping(json!({"properties": {"g": {"type": "geo_point", "fields": {"k": {"type": "keyword"}}}}}));
+        // the point read from any form, the multi-field takes its geohash
+        // of 12 characters
+        let parsed = parse_document(&m, "1", br#"{"g": [{"lat": 41.12, "lon": -71.34}, "hgjhrwysvqw7"]}"#, &SEQ).unwrap();
+        let terms: Vec<Vec<u8>> = parsed
+            .fields
+            .iter()
+            .filter(|f| f.name == "g.k")
+            .filter_map(|f| match &f.doc_value {
+                Some(DocValue::SortedSet(t)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(terms, vec![b"drm3btev3e86".to_vec(), b"hgjhrwysvqw7".to_vec()]);
     }
 
     #[test]

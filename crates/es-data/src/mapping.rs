@@ -5304,10 +5304,6 @@ fn parse_leaf(
     if ty == "geo_point" && in_multi_field {
         pending.unsupported(format!("a multi-field [{full}] of type [geo_point] is not supported yet"));
     }
-    if ty == "geo_point" && !f.multi_fields.is_empty() {
-        // they read the point's geohash
-        pending.unsupported(format!("multi-fields on field [{full}] of type [geo_point] are not supported yet"));
-    }
     if let LeafKind::Text { index_options, .. } = f.kind {
         // TextFieldMapper.Builder.buildFieldType (an unindexed field has no
         // index options)
@@ -5771,12 +5767,11 @@ mod tests {
         ] {
             assert_eq!(geo(g).unwrap_err().reason, format!("Failed to parse mapping: {reason}"));
         }
-        for g in [
-            json!({"type": "geo_point", "fields": {"k": {"type": "keyword"}}}),
-            json!({"type": "keyword", "fields": {"g": {"type": "geo_point"}}}),
-        ] {
-            assert_eq!(geo(g).unwrap_err().cause_type, "feature_not_supported");
-        }
+        // the multi-fields of a geo_point take its geohash; a geo_point
+        // multi-field is not supported yet
+        assert!(geo(json!({"type": "geo_point", "fields": {"k": {"type": "keyword"}}})).is_ok());
+        let g = json!({"type": "keyword", "fields": {"g": {"type": "geo_point"}}});
+        assert_eq!(geo(g).unwrap_err().cause_type, "feature_not_supported");
     }
 
     #[test]

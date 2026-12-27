@@ -1878,7 +1878,13 @@ pub fn parse_locale(s: &str) -> Option<Locale> {
         _ if s.eq_ignore_ascii_case("en") => Some(Locale::English),
         _ if s.eq_ignore_ascii_case("fr") => Some(Locale::French),
         _ if s.eq_ignore_ascii_case("de") => Some(Locale::German),
-        _ => None,
+        // language-country, either separator (Locale.of: the language
+        // lowercased, the country uppercased)
+        _ => {
+            let sep = s.chars().find(|c| *c == '-' || *c == '_')?;
+            let (language, country) = s.split_once(sep)?;
+            (language.eq_ignore_ascii_case("en") && country.eq_ignore_ascii_case("us")).then_some(Locale::EnglishUs)
+        }
     }
 }
 
@@ -1887,6 +1893,7 @@ pub fn locale_string(l: Locale) -> &'static str {
     match l {
         Locale::Root => "",
         Locale::English => "en",
+        Locale::EnglishUs => "en_US",
         Locale::French => "fr",
         Locale::German => "de",
     }

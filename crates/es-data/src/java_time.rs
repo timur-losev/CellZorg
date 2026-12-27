@@ -661,6 +661,8 @@ enum Item {
 pub enum Locale {
     Root,
     English,
+    /// en_US: English's texts and the United States' week data
+    EnglishUs,
     French,
     German,
 }
@@ -669,7 +671,18 @@ impl Locale {
     /// WeekFields.of(locale), as the JDK's CLDR data defines it.
     pub fn week_def(&self) -> WeekDef {
         match self {
-            Locale::Root | Locale::English | Locale::French | Locale::German => WeekDef { first_day: 7, min_days: 1 },
+            Locale::Root | Locale::English | Locale::EnglishUs | Locale::French | Locale::German => {
+                WeekDef { first_day: 7, min_days: 1 }
+            }
+        }
+    }
+
+    /// The locale whose texts this one prints (a country's locale prints
+    /// its language's).
+    fn language(self) -> Locale {
+        match self {
+            Locale::EnglishUs => Locale::English,
+            l => l,
         }
     }
 }
@@ -1213,7 +1226,7 @@ pub fn display_text(locale: Locale, field: Field, style: TextStyle, value: i64) 
 fn texts(locale: Locale, field: Field, style: TextStyle) -> Option<(&'static [&'static str], i64)> {
     use Locale::{English, French, German, Root};
     use TextStyle::*;
-    Some(match (locale, field, style) {
+    Some(match (locale.language(), field, style) {
         (English, Field::AmPmOfDay, Narrow | NarrowStandalone) => (&["a", "p"], 0),
         (_, Field::AmPmOfDay, _) => (&AM_PM, 0),
 
