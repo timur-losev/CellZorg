@@ -492,6 +492,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-27 | 2eab656: the field name length limit; the runner parses flow mappings that run a key into a value | 2541 of 2600 (97.7%): +5, the tests of index/100_field_name_length_limit, which now parses (the total runs 2,600 from here); no regressions |
 | 2026-12-27 | d5995a0: the normalize_for_stream processor of ingest-otel | 2541 of 2600 (97.7%): no change (its suite is a module suite, 13 of 13 there); no regressions |
 | 2026-12-27 | 680bbd5: the streams APIs with their write checks (streams), the reindex management APIs (reindex-management) | 2541 of 2600 (97.7%): no change (their suites are module suites: streams 19 of 25, the 6 others failing against Elasticsearch too; reindex-management 11 of 11); no regressions |
+| 2026-12-27 | 764fb59: the join field of parent-join with its parent id fields (modules-parent-join) | 2541 of 2600 (97.7%): no change (its suite is a module suite: 6 of 24 so far, the queries, inner hits and aggregations still to come); no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
