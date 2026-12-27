@@ -883,7 +883,7 @@ pub(crate) fn normalize_wildcard_pattern(value: &str, normalizer: &es_data::anal
 
 /// AutomatonQueries.caseInsensitivePrefix: each code point in either case,
 /// then any string.
-fn case_insensitive_prefix(s: &str) -> Result<Automaton, AutomatonError> {
+pub(crate) fn case_insensitive_prefix(s: &str) -> Result<Automaton, AutomatonError> {
     let mut list: Vec<Automaton> = s.chars().map(|c| ops::make_case_insensitive_char(c as i32)).collect();
     list.push(ops::make_any_string());
     ops::concatenate(&list.iter().collect::<Vec<_>>())

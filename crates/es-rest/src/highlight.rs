@@ -710,6 +710,9 @@ enum HighlighterKind {
 /// HighlightPhase.getProcessor on an index: each field pattern's fields.
 pub(crate) struct HighlightPlan {
     fields: Vec<FieldPlan>,
+    /// the scripts of the runtime fields (and the mapped fields'
+    /// index-time scripts) whose values the fields highlighted read
+    runtime: Vec<(String, std::sync::Arc<crate::runtime_fields::Compiled>)>,
     index: String,
     max_analyzed_offset: i32,
     weight_matches: bool,
@@ -729,7 +732,7 @@ fn sayt_subfield_of(name: &str) -> Option<(&str, Option<usize>)> {
 /// HighlightPhase.contextBuilders: the fields each pattern matches, a
 /// pattern's fields only of the types a highlighter reads; each with its
 /// highlighter (an unknown one fails, the others are not served yet).
-pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Result<HighlightPlan, EsException> {
+pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str, kinds: &dsl::FieldMap) -> Result<HighlightPlan, EsException> {
     let mapped = crate::fetch_fields::mapped_fields(mapping);
     let aliases = mapping.field_type_aliases();
     let mut fields: Vec<FieldPlan> = Vec::new();
@@ -743,11 +746,12 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
             .chain(aliases.iter().filter_map(|(alias, target)| {
                 mapped.iter().find(|(f, _)| f.full_path == target.full_path).map(|&(f, source_path)| (alias.as_str(), f, source_path))
             }));
-        let mut matching: Vec<(&str, &FieldMapping, &str)> = if es_index::glob::is_simple_match_pattern(pattern) {
-            names.filter(|(name, _, _)| es_index::glob::glob_match(pattern, name)).collect()
-        } else {
-            names.filter(|(name, _, _)| name == pattern).collect()
-        };
+        let simple = es_index::glob::is_simple_match_pattern(pattern);
+        let matches = |name: &str| if simple { es_index::glob::glob_match(pattern, name) } else { name == pattern };
+        // a runtime field shadows the mapped field of its name
+        let mut matching: Vec<(&str, &FieldMapping, &str)> =
+            names.filter(|(name, _, _)| matches(name) && !kinds.runtime.contains_key(*name)).collect();
+        let runtime: Vec<&str> = kinds.runtime.keys().map(String::as_str).filter(|n| matches(n)).collect();
         // the subfields of a search_as_you_type field, named in full (a
         // pattern reaches only the types a highlighter reads): their
         // parent's values, through the subfield's analysis
@@ -764,18 +768,33 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 }
             }
         }
-        for (key, fm, source_path) in matching {
-            let highlighter = options.highlighter_type.as_deref().unwrap_or("unified");
-            let kind = match highlighter {
-                "unified" => HighlighterKind::Unified,
-                "plain" => HighlighterKind::Plain,
-                "fvh" => HighlighterKind::Fvh,
-                other => {
-                    return Err(EsException::illegal_argument(format!(
-                        "unknown highlighter type [{other}] for the field [{pattern}]"
-                    )))
+        let highlighter_kind = || match options.highlighter_type.as_deref().unwrap_or("unified") {
+            "unified" => Ok(HighlighterKind::Unified),
+            "plain" => Ok(HighlighterKind::Plain),
+            "fvh" => Ok(HighlighterKind::Fvh),
+            other => Err(EsException::illegal_argument(format!("unknown highlighter type [{other}] for the field [{pattern}]"))),
+        };
+        // the masked fields: Sets.newHashSetWithExpectedSize of
+        // matched_fields
+        let masked_fields = || {
+            let mut masked = Vec::new();
+            if let Some(matched) = options.matched_fields.as_ref().filter(|m| !m.is_empty()) {
+                let n = matched.len();
+                let mut set = JavaHashSet::with_capacity(if n < 2 { n + 1 } else { (n as f64 / 0.75 + 1.0) as usize });
+                for m in matched {
+                    set.insert(m);
                 }
-            };
+                for name in set.iter() {
+                    let analysis = mapped.iter().find(|(f, _)| f.full_path == name).and_then(|(f, _)| field_analysis(mapping, f));
+                    let (analyzer, position_increment_gap) =
+                        analysis.map_or((Analyzer::Keyword, 0), |a| (a.analyzer, a.position_increment_gap));
+                    masked.push(MaskedField { name: name.to_string(), analyzer, position_increment_gap });
+                }
+            }
+            masked
+        };
+        for (key, fm, source_path) in matching {
+            let kind = highlighter_kind()?;
             let type_name = fm.kind.field_type_name();
             let term_vector_offsets = matches!(
                 &fm.kind,
@@ -816,22 +835,7 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 }
                 None => {}
             }
-            // the masked fields: Sets.newHashSetWithExpectedSize of
-            // matched_fields
-            let mut masked = Vec::new();
-            if let Some(matched) = options.matched_fields.as_ref().filter(|m| !m.is_empty()) {
-                let n = matched.len();
-                let mut set = JavaHashSet::with_capacity(if n < 2 { n + 1 } else { (n as f64 / 0.75 + 1.0) as usize });
-                for m in matched {
-                    set.insert(m);
-                }
-                for name in set.iter() {
-                    let analysis = mapped.iter().find(|(f, _)| f.full_path == name).and_then(|(f, _)| field_analysis(mapping, f));
-                    let (analyzer, position_increment_gap) =
-                        analysis.map_or((Analyzer::Keyword, 0), |a| (a.analyzer, a.position_increment_gap));
-                    masked.push(MaskedField { name: name.to_string(), analyzer, position_increment_gap });
-                }
-            }
+            let masked = masked_fields();
             // HighlightUtils.loadFieldValues: the field type's value fetcher
             let fetcher = FieldFetcher::single(mapping, fm, source_path)?;
             let plan = FieldPlan {
@@ -859,9 +863,69 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str) -> Re
                 None => fields.push(plan),
             }
         }
+        // a runtime field: its script's values, analyzed by the context's
+        // index analyzer for a field outside the mapping
+        // (getIndexAnalyzer(f -> Lucene.KEYWORD_ANALYZER))
+        for name in runtime {
+            let kind = highlighter_kind()?;
+            let type_name = kinds.runtime[name].ty.name();
+            // a pattern's fields only of the types a highlighter reads
+            if wildcard && type_name != "keyword" {
+                continue;
+            }
+            // (Highlighter.canHighlight: no term vectors)
+            if wildcard && kind == HighlighterKind::Fvh {
+                continue;
+            }
+            if type_name != "keyword" {
+                return Err(EsException::not_supported(format!(
+                    "highlighting the [{type_name}] runtime field [{name}] is not supported yet"
+                )));
+            }
+            if kind != HighlighterKind::Unified {
+                let kind = if kind == HighlighterKind::Plain { "plain" } else { "fvh" };
+                return Err(EsException::not_supported(format!(
+                    "highlighting runtime field [{name}] with the [{kind}] highlighter is not supported yet"
+                )));
+            }
+            let plan = FieldPlan {
+                key: name.to_string(),
+                name: name.to_string(),
+                values_of: name.to_string(),
+                highlighter: kind,
+                term_vector_offsets: false,
+                options: options.clone(),
+                analyzer: Analyzer::Keyword,
+                position_increment_gap: 0,
+                tokenized: false,
+                offset_source: OffsetSource::Analysis,
+                fetcher: FieldFetcher::runtime(name),
+                stored: false,
+                synthetic_source: false,
+                broken_analysis: false,
+                masked: masked_fields(),
+            };
+            match fields.iter_mut().find(|f| f.key == plan.key) {
+                Some(slot) => *slot = plan,
+                None => fields.push(plan),
+            }
+        }
     }
+    let names: Vec<&str> = {
+        let mut names = Vec::new();
+        for f in &fields {
+            for n in f.fetcher.runtime_fields() {
+                if !names.contains(&n) {
+                    names.push(n);
+                }
+            }
+        }
+        names
+    };
+    let runtime = crate::search::compile_fetched_runtime(&names, kinds, mapping)?;
     Ok(HighlightPlan {
         fields,
+        runtime,
         index: index.to_string(),
         max_analyzed_offset: ctx.max_analyzed_offset,
         weight_matches: ctx.weight_matches,
@@ -882,6 +946,11 @@ pub(crate) struct HitInput<'a> {
 }
 
 impl HighlightPlan {
+    /// The scripts whose values the fields highlighted read.
+    pub(crate) fn runtime(&self) -> &[(String, std::sync::Arc<crate::runtime_fields::Compiled>)] {
+        &self.runtime
+    }
+
     /// Whether the phase reads the source (a field to highlight).
     pub(crate) fn needs_source(&self) -> bool {
         !self.fields.is_empty()
@@ -961,8 +1030,11 @@ impl HighlightPlan {
             crate::search::runtime_failure(e.as_ref(), query).unwrap_or_else(|| highlight_failure(e))
         };
         // CustomUnifiedHighlighter: the WEIGHT_MATCHES flag
-        let term_mode =
-            knn || !self.weight_matches || !o.require_field_match || has_script_query(query) || has_nested_query(query);
+        let term_mode = knn
+            || !self.weight_matches
+            || !o.require_field_match
+            || has_script_query(query, input.reader).map_err(failure)?
+            || has_nested_query(query);
         let query_max_offset = o.max_analyzed_offset.map(|m| if m < 0 { self.max_analyzed_offset } else { m });
         // the term extraction mode's components of each field the offsets
         // come from (each masked field, else the field), with the offset
@@ -1779,18 +1851,33 @@ fn highlight_failure(e: impl std::fmt::Display) -> EsException {
 /// CustomUnifiedHighlighter.weightMatchesUnsupported: a script query
 /// (cz's queries defined outside Lucene other than the ones it can
 /// match are reported by the matches themselves).
-fn has_script_query(q: &Query) -> bool {
-    match q {
-        Query::Bool { must, should, must_not, filter, .. } => {
-            must.iter().chain(should).chain(must_not).chain(filter).any(has_script_query)
+/// A query this node builds against the reader (a custom query that does
+/// not visit itself) is visited as its rewrite, the query Elasticsearch
+/// would have built.
+fn has_script_query(q: &Query, reader: &mut IndexReader) -> Result<bool, BoxErr> {
+    let any = |qs: &mut dyn Iterator<Item = &Query>, reader: &mut IndexReader| -> Result<bool, BoxErr> {
+        for q in qs {
+            if has_script_query(q, reader)? {
+                return Ok(true);
+            }
         }
+        Ok(false)
+    };
+    Ok(match q {
+        Query::Bool { must, should, must_not, filter, .. } => any(&mut must.iter().chain(should).chain(must_not).chain(filter), reader)?,
         // FunctionScoreQuery.visit: its subquery
         Query::ConstantScore(inner) | Query::Boost { query: inner, .. } | Query::FunctionScore { query: inner, .. } => {
-            has_script_query(inner)
+            has_script_query(inner, reader)?
         }
-        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => disjuncts.iter().any(has_script_query),
+        Query::DisMax { disjuncts, .. } | Query::Covering { queries: disjuncts, .. } => any(&mut disjuncts.iter(), reader)?,
+        // a runtime field's query consuming terms
+        Query::Custom(c) if crate::runtime_fields::is_runtime_query(c) => crate::runtime_fields::consumes_terms(c),
+        Query::Custom(c) if !EsTermHooks.visits_itself(c) => {
+            let rewritten = c.0.rewrite(reader)?;
+            has_script_query(&rewritten, reader)?
+        }
         _ => false,
-    }
+    })
 }
 
 /// CustomUnifiedHighlighter.weightMatchesUnsupported: a nested query
@@ -1825,7 +1912,9 @@ struct EsTermHooks;
 impl TermModeHooks for EsTermHooks {
     fn visits_itself(&self, q: &CustomQuery) -> bool {
         let a = q.0.as_any();
-        a.is::<crate::blended_term_query::BlendedTermQuery>() || a.is::<crate::multi_phrase_prefix::MultiPhrasePrefixQuery>()
+        a.is::<crate::blended_term_query::BlendedTermQuery>()
+            || a.is::<crate::multi_phrase_prefix::MultiPhrasePrefixQuery>()
+            || crate::runtime_fields::is_runtime_query(q)
     }
 
     fn visit_custom(&self, q: &CustomQuery, v: &mut dyn QueryVisitor) {
@@ -1835,6 +1924,8 @@ impl TermModeHooks for EsTermHooks {
         } else if let Some(m) = a.downcast_ref::<crate::multi_phrase_prefix::MultiPhrasePrefixQuery>() {
             // the label: the query (its toString)
             m.visit(v, format!("{q:?}").as_bytes());
+        } else {
+            crate::runtime_fields::visit_query(q, v);
         }
     }
 

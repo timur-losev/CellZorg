@@ -493,8 +493,13 @@ pub(crate) fn resolve_mapping_fields(
 }
 
 /// A runtime field among a query's resolved fields: the multi-field
-/// queries do not serve them yet.
+/// queries do not serve them yet, but simple_query_string, whose parts
+/// are each field's own queries (MappedFieldType.termQuery, prefixQuery,
+/// fuzzyQuery, the runtime field's).
 fn refuse_runtime_fields(query: &str, types: &FieldTypes, fields: &[(String, f32)]) -> Result<(), DslError> {
+    if query == "simple_query_string" {
+        return Ok(());
+    }
     match fields.iter().find(|(f, _)| matches!(types.kind(f), FieldKind::Runtime(_))) {
         Some((f, _)) => Err(crate::runtime_fields::query_not_supported(&format!("a [{query}] query"), f, types)),
         None => Ok(()),
@@ -811,6 +816,8 @@ pub(crate) fn search_analyzer(field: &str, types: &FieldTypes, refusal: &dyn Fn(
         FieldKind::Id | FieldKind::Number(_) | FieldKind::Date(..) | FieldKind::Boolean | FieldKind::Ip | FieldKind::Range(..) => {
             SearchAnalyzer::Keyword
         }
+        // AbstractScriptFieldType: TextSearchInfo.SIMPLE_MATCH_WITHOUT_TERMS
+        FieldKind::Runtime(_) => SearchAnalyzer::Keyword,
         _ if no_text_search(field, types) => SearchAnalyzer::Forbidden,
         _ => return Err(unsupported(refusal())),
     })

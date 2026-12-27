@@ -735,30 +735,7 @@ impl Target<'_> {
         };
         // the runtime fields the fields option reads, their scripts
         // compiled for the shard
-        let mut runtime = Vec::new();
-        // (AbstractScriptFieldType.valueFetcher reads the field data,
-        // whose lookup is forked for the field; GeoPointScriptFieldType's
-        // runs the script on the context's lookup)
-        for name in fields.as_ref().map(FieldFetcher::runtime_fields).unwrap_or_default() {
-            let rt = match kinds.runtime.get(name) {
-                Some(rt) => rt.clone(),
-                // a mapped field's index-time script (FieldValues
-                // .valueFetcher: the script on the search's lookup)
-                None => {
-                    let f = mapping.lookup(name).filter(|f| f.script.is_some()).ok_or_else(|| {
-                        EsException::internal(format!("no script for the fields option to run on [{name}]"))
-                    })?;
-                    let script = f.script.as_ref().expect("filtered on a script");
-                    Arc::new(crate::index_time_scripts::runtime_type(f, script).map_err(|e| EsException::illegal_argument(e.reason))?)
-                }
-            };
-            let compiled = match rt.ty {
-                es_data::mapping::runtime::RuntimeType::GeoPoint => crate::runtime_fields::Compiled::new_in_chain(rt, kinds, Vec::new()),
-                _ => crate::runtime_fields::Compiled::new(rt, kinds),
-            }
-            .map_err(dsl_exception)?;
-            runtime.push((name.to_string(), Arc::new(compiled)));
-        }
+        let runtime = compile_fetched_runtime(&fields.as_ref().map(FieldFetcher::runtime_fields).unwrap_or_default(), kinds, &mapping)?;
         // a COLUMNAR_STORED source is read by the synthetic loader too
         // (MappingLookup.newSourceLoader), and so is any source a request
         // forces synthetic (SearchExecutionContext.newSourceLoader)
@@ -875,7 +852,7 @@ impl Target<'_> {
                         "highlighting the inner hits of a nested query that holds a knn query is not supported yet",
                     ));
                 }
-                Some((crate::highlight::plan(&ctx, &mapping, &self.name)?, crate::highlight::HighlightQuery::Query(def.query.clone())))
+                Some((crate::highlight::plan(&ctx, &mapping, &self.name, kinds)?, crate::highlight::HighlightQuery::Query(def.query.clone())))
             }
             None => None,
         };
@@ -3512,7 +3489,7 @@ impl Node {
                 (None, _) => Ok(None),
                 (Some(_), Entry::Occupied(e)) => Ok(Some(&*e.into_mut())),
                 (Some(ctx), Entry::Vacant(v)) => match targets[t].mapping() {
-                    Some(mapping) => crate::highlight::plan(ctx, &mapping, index)
+                    Some(mapping) => crate::highlight::plan(ctx, &mapping, index, &tr(t).kinds)
                         .map(|p| Some(&*v.insert((p, tr(t).highlight_query())))),
                     None => Err(EsException::not_supported("highlighting an index given by its directory is not supported yet")),
                 },
@@ -4297,7 +4274,7 @@ fn profile_query_phase(
     })
 }
 
-fn synth_exception(e: SynthError) -> EsException {
+pub(crate) fn synth_exception(e: SynthError) -> EsException {
     match e {
         SynthError::Unsupported(reason) => EsException::not_supported(reason),
         SynthError::Corrupt(reason) => internal(format!("synthetic _source: {reason}")),
@@ -4410,16 +4387,6 @@ impl TopHitsShard<'_> {
     fn plan(&self, name: &str, th: &crate::aggs::top_hits::TopHitsSpec, nested_scope: bool) -> Result<TopHitsPlan, EsException> {
         let (target, kinds) = (self.target, &self.translated.kinds);
         th.check_window(name, target.setting_limit("index.max_inner_result_window"))?;
-        // the runtime field uses refuse_runtime_uses refuses in the request
-        if !kinds.runtime.is_empty() {
-            let refuse = |what: &str, field: &str| {
-                EsException::not_supported(format!("{what} on runtime field [{field}] is not supported yet"))
-            };
-            let matching = |pattern: &str| kinds.runtime.keys().find(|n| es_data::glob::glob_match(pattern, n)).cloned();
-            if let Some(field) = th.highlight.as_ref().and_then(|h| h.field_patterns().into_iter().find_map(matching)) {
-                return Err(refuse("highlighting", &field));
-            }
-        }
         let mut script_fields = Vec::new();
         for f in th.script_fields.iter().flatten() {
             let compiled = crate::script_score::compile_for(
@@ -4460,7 +4427,7 @@ impl TopHitsShard<'_> {
                 let Some(mapping) = mapping.as_deref() else {
                     return Err(EsException::not_supported("highlighting an index given by its directory is not supported yet"));
                 };
-                Some((crate::highlight::plan(&ctx, mapping, &target.name)?, self.translated.highlight_query()))
+                Some((crate::highlight::plan(&ctx, mapping, &target.name, kinds)?, self.translated.highlight_query()))
             }
             None => None,
         };
@@ -5085,9 +5052,8 @@ fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> 
     }
     let refuse = |what: &str, field: &str| EsException::not_supported(format!("{what} on runtime field [{field}] is not supported yet"));
     let is_runtime = |field: &str| kinds.runtime.contains_key(field) || kinds.lookup.contains_key(field);
-    let matching = |pattern: &str| {
-        kinds.runtime.keys().chain(kinds.lookup.keys()).find(|n| es_data::glob::glob_match(pattern, n)).cloned()
-    };
+    // (a runtime field is highlighted: highlight.rs; a lookup field is not)
+    let matching = |pattern: &str| kinds.lookup.keys().find(|n| es_data::glob::glob_match(pattern, n)).cloned();
     for s in &parsed.sort {
         let field = match s {
             sort::SortSpec::Field(f) => &f.field,
@@ -5135,14 +5101,48 @@ fn refuse_runtime_uses(kinds: &Kinds, parsed: &Parsed, body: Option<&Value>) -> 
     Ok(())
 }
 
+/// The scripts of the runtime fields a fetcher reads, compiled for the
+/// shard: a runtime field's, or a mapped field's index-time script
+/// (FieldValues.valueFetcher: the script on the search's lookup).
+/// (AbstractScriptFieldType.valueFetcher reads the field data, whose
+/// lookup is forked for the field; GeoPointScriptFieldType's runs the
+/// script on the context's lookup)
+pub(crate) fn compile_fetched_runtime(
+    names: &[&str],
+    kinds: &Kinds,
+    mapping: &es_data::mapping::Mapping,
+) -> Result<Vec<(String, Arc<crate::runtime_fields::Compiled>)>, EsException> {
+    let mut runtime = Vec::new();
+    for &name in names {
+        let rt = match kinds.runtime.get(name) {
+            Some(rt) => rt.clone(),
+            None => {
+                let f = mapping
+                    .lookup(name)
+                    .filter(|f| f.script.is_some())
+                    .ok_or_else(|| EsException::internal(format!("no script to run on [{name}]")))?;
+                let script = f.script.as_ref().expect("filtered on a script");
+                Arc::new(crate::index_time_scripts::runtime_type(f, script).map_err(|e| EsException::illegal_argument(e.reason))?)
+            }
+        };
+        let compiled = match rt.ty {
+            es_data::mapping::runtime::RuntimeType::GeoPoint => crate::runtime_fields::Compiled::new_in_chain(rt, kinds, Vec::new()),
+            _ => crate::runtime_fields::Compiled::new(rt, kinds),
+        }
+        .map_err(dsl_exception)?;
+        runtime.push((name.to_string(), Arc::new(compiled)));
+    }
+    Ok(runtime)
+}
+
 /// The values of the runtime fields a hit's fields fetch reads.
-fn runtime_values(
-    plan: &FetchPlan,
+pub(crate) fn runtime_values(
+    runtime: &[(String, Arc<crate::runtime_fields::Compiled>)],
     seg: &core_codec_lucene::reader::SegmentHandle,
     doc: i32,
     source: &JavaValue,
 ) -> Result<Vec<(String, crate::runtime_fields::Emitted)>, EsException> {
-    plan.runtime
+    runtime
         .iter()
         .map(|(name, compiled)| {
             compiled.leaf(seg).values_with_source(doc, Some(source)).map(|v| (name.clone(), v)).map_err(|e| {
@@ -5283,7 +5283,7 @@ fn fetch_hit(
                     ords[local].first().map(|&o| terms[o as usize].as_slice())
                 })
             };
-            let runtime = runtime_values(plan, &leaf.seg, local as i32, &map)?;
+            let runtime = runtime_values(&plan.runtime, &leaf.seg, local as i32, &map)?;
             let doc_values = match fetcher.doc_values() {
                 Some(p) => p.fetch(&[], &fetch.field_columns, local, Some(&leaf.seg))?,
                 None => Vec::new(),
@@ -5313,8 +5313,10 @@ fn fetch_hit(
             }
             None => JavaValue::Map(JMap { entries: Vec::new(), hashed: false }),
         };
+        // the values of the runtime fields highlighted
+        let runtime = runtime_values(highlighter.runtime(), &reader.leaves[leaf_idx].seg, local as i32, &map)?;
         let hit =
-            HitData { id: &id, ignored: &ignored, version: None, tsid: None, routing_hash: None, runtime: &[], doc_values: &[] };
+            HitData { id: &id, ignored: &ignored, version: None, tsid: None, routing_hash: None, runtime: &runtime, doc_values: &[] };
         let stored_values = match highlighter.reads_stored() {
             true => named_stored(doc, &reader.leaves[leaf_idx].seg.fields),
             false => Vec::new(),
@@ -5628,6 +5630,11 @@ fn fetch_nested_hit(
     // HighlightPhase: the nested document, its fields read from the
     // wrapped source (or its own stored fields)
     if let Some((highlighter, query)) = plan.highlight.filter(|(h, _)| h.needs_source()) {
+        if let Some((name, _)) = highlighter.runtime().first() {
+            return Err(EsException::not_supported(format!(
+                "highlighting the script values of field [{name}] in the inner hits of a nested query is not supported yet"
+            )));
+        }
         let map = wrapped.clone().unwrap_or_else(empty);
         let hit =
             HitData { id: parent.id, ignored: &[], version: None, tsid: None, routing_hash: None, runtime: &[], doc_values: &[] };

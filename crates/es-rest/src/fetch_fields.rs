@@ -631,6 +631,17 @@ impl FieldFetcher {
         })
     }
 
+    /// A runtime field's own value fetcher (AbstractScriptFieldType
+    /// .valueFetcher), as the highlighter loads its values: the script's
+    /// values, sorted as doc values.
+    pub(crate) fn runtime(name: &str) -> FieldFetcher {
+        FieldFetcher {
+            contexts: vec![(name.to_string(), ValueFetcher::Runtime { name: name.to_string(), date: None, geo: None, emitted: false })],
+            unmapped: UnmappedFetcher::new(vec![name.to_string()], &[], &[]),
+            doc_values: None,
+        }
+    }
+
     /// The fetch reads the hit's source as a map (Source.source()): a
     /// mapped field read from the source (every one but the metadata
     /// fields and ValueFetcher.EMPTY), or an include_unmapped pattern.

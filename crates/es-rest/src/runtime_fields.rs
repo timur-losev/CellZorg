@@ -10,7 +10,9 @@
 //     Boolean}ScriptFieldType.java (termQuery, termsQuery, rangeQuery, existsQuery)
 //   server/src/main/java/org/elasticsearch/search/runtime/AbstractScriptFieldQuery.java
 //   server/src/main/java/org/elasticsearch/search/runtime/{String,Long,Double,Boolean,
-//     Ip}ScriptField{Term,Terms,Range,Exists}Query.java (matches, toString)
+//     Ip}ScriptField{Term,Terms,Range,Exists}Query.java (matches, toString, visit)
+//   server/src/main/java/org/elasticsearch/search/runtime/{StringScriptFieldPrefixQuery,
+//     AbstractStringScriptFieldAutomatonQuery,StringScriptFieldFuzzyQuery}.java (visit)
 //   server/src/main/java/org/elasticsearch/script/AbstractFieldScript.java
 //     (runForDoc, emitFromSource, on_script_error continue)
 //   server/src/main/java/org/elasticsearch/script/{String,AbstractLong,Double,Boolean,
@@ -345,6 +347,8 @@ pub(crate) struct Compiled {
     pub(crate) field: Arc<RuntimeFieldType>,
     script: Option<ScoreScript>,
     source_stored: bool,
+    /// the loader rebuilding the source when it is not stored
+    synthetic: Option<crate::dsl::SyntheticLoader>,
 }
 
 impl PartialEq for Compiled {
@@ -383,8 +387,8 @@ impl Compiled {
                 Some(compiled)
             }
         };
-        let compiled = Compiled { field, script, source_stored: map.source_stored };
-        if compiled.reads_source() && !compiled.source_stored {
+        let compiled = Compiled { field, script, source_stored: map.source_stored, synthetic: map.synthetic_source.clone() };
+        if compiled.reads_source() && !compiled.source_stored && compiled.synthetic.is_none() {
             return Err(unsupported(format!(
                 "runtime field [{}] reading the _source of an index whose source is not stored is not supported yet",
                 compiled.field.name
@@ -421,21 +425,39 @@ impl LeafValues<'_> {
         }
     }
 
-    /// The document's stored _source, parsed.
+    /// The document's _source, parsed: the stored one, else the one the
+    /// synthetic source loader rebuilds (ConcurrentSegmentSourceProvider
+    /// over the mapping's source loader).
     fn source(&mut self, doc: i32) -> Result<Option<SValue>, BoxErr> {
         if self.sources.is_none() {
-            let number = self.seg.fields.iter().find(|f| f.name == "_source").map(|f| f.number);
             let docs = self.seg.stored_documents()?;
-            self.sources = Some(
-                docs.into_iter()
-                    .map(|fields| {
-                        fields.into_iter().find_map(|sf| match sf.value {
-                            StoredValue::Binary(b) if Some(sf.field_number) == number => Some(b),
-                            _ => None,
+            self.sources = Some(match (&self.compiled.synthetic, self.compiled.source_stored) {
+                (Some(loader), false) => {
+                    let mut seg = self.seg.fresh();
+                    let columns = es_data::synthetic::SegmentColumns::load(&loader.0, &mut seg)?;
+                    let mut out = Vec::with_capacity(docs.len());
+                    for d in 0..docs.len() {
+                        if columns.is_nested(d) {
+                            out.push(None);
+                            continue;
+                        }
+                        let source = columns.source_of(&loader.0, d, &docs, &self.seg.fields).map_err(crate::search::synth_exception)?;
+                        out.push(Some(source));
+                    }
+                    out
+                }
+                _ => {
+                    let number = self.seg.fields.iter().find(|f| f.name == "_source").map(|f| f.number);
+                    docs.into_iter()
+                        .map(|fields| {
+                            fields.into_iter().find_map(|sf| match sf.value {
+                                StoredValue::Binary(b) if Some(sf.field_number) == number => Some(b),
+                                _ => None,
+                            })
                         })
-                    })
-                    .collect(),
-            );
+                        .collect()
+                }
+            });
         }
         let bytes = self.sources.as_ref().and_then(|s| s.get(doc as usize)).and_then(Option::as_ref);
         Ok(match bytes {
@@ -1117,6 +1139,66 @@ fn java_double_compare(a: f64, b: f64) -> std::cmp::Ordering {
 /// Whether a custom query is a runtime field's (AbstractScriptFieldQuery).
 pub(crate) fn is_runtime_query(c: &core_codec_lucene::search::CustomQuery) -> bool {
     c.0.as_any().is::<RuntimeQuery>()
+}
+
+/// Query.visit of a runtime field's query, if `c` is one
+/// (AbstractScriptFieldQuery.visit, a leaf of its field): a keyword
+/// field's term query consumes its term (StringScriptFieldTermQuery, the
+/// field unchecked), its terms query each term; its prefix, range,
+/// wildcard, regexp and fuzzy queries the terms their automaton matches.
+pub(crate) fn visit_query(c: &CustomQuery, v: &mut dyn core_codec_lucene::uh_terms::QueryVisitor) -> bool {
+    use core_codec_lucene::automaton as ops;
+    use core_codec_lucene::uh_terms::{LeafKind, TermMatcher};
+    let Some(q) = c.0.as_any().downcast_ref::<RuntimeQuery>() else { return false };
+    let field = q.compiled.field.name.as_str();
+    // the label: the query's toString()
+    let label = || q.test.to_string(q.compiled.field.ty, field, "");
+    let automaton = |a: ops::Automaton, binary: bool| TermMatcher::Automaton { automaton: Arc::new(a), binary };
+    let matcher = match &q.test {
+        Test::StringTerm { term, .. } => {
+            v.consume_term(field, term.as_bytes());
+            return true;
+        }
+        _ if !v.accept_field(field) => return true,
+        Test::StringTerms(terms) => {
+            for t in terms {
+                v.consume_term(field, t.as_bytes());
+            }
+            return true;
+        }
+        // StringScriptFieldPrefixQuery.buildAutomaton
+        Test::StringPrefix { prefix, case_insensitive: false } => automaton(ops::prefix_automaton(prefix.as_bytes()), true),
+        Test::StringPrefix { prefix, case_insensitive: true } => match crate::multi_term::case_insensitive_prefix(prefix) {
+            Ok(a) => automaton(a, false),
+            Err(_) => {
+                v.visit_leaf(LeafKind::Other);
+                return true;
+            }
+        },
+        Test::StringRange { lower, upper, include_lower, include_upper } => automaton(
+            ops::make_binary_interval(lower.as_deref().map(str::as_bytes), *include_lower, upper.as_deref().map(str::as_bytes), *include_upper),
+            true,
+        ),
+        Test::StringAutomaton { automaton: a, .. } => TermMatcher::Automaton { automaton: a.clone(), binary: false },
+        _ => {
+            v.visit_leaf(LeafKind::Other);
+            return true;
+        }
+    };
+    v.consume_terms_matching(label().as_bytes(), field, matcher);
+    true
+}
+
+/// CustomUnifiedHighlighter.weightMatchesUnsupported: a runtime field's
+/// query that consumes terms (a keyword field's, other than its exists
+/// query) leaves the matches API out.
+pub(crate) fn consumes_terms(c: &CustomQuery) -> bool {
+    c.0.as_any().downcast_ref::<RuntimeQuery>().is_some_and(|q| {
+        matches!(
+            q.test,
+            Test::StringTerm { .. } | Test::StringTerms(_) | Test::StringPrefix { .. } | Test::StringRange { .. } | Test::StringAutomaton { .. }
+        )
+    })
 }
 
 /// A runtime field's query (AbstractScriptFieldQuery) before the reader is

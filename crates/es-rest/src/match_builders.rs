@@ -798,9 +798,18 @@ fn field_fuzzy_query(field: &str, value: &str, f: &FuzzyOptions, types: &FieldTy
         }
         FieldKind::FlattenedKeyed => return Err(crate::flattened_query::unsupported_on_keyed("fuzzy")),
         FieldKind::Unmapped => return Ok(Query::MatchNone),
-        // StringScriptFieldFuzzyQuery; AbstractScriptFieldType's refusal
+        // KeywordScriptFieldType.fuzzyQuery: StringScriptFieldFuzzyQuery
+        // over the run automaton of FuzzyQueries.create's FuzzyQuery (max
+        // expansions 1, the request's unused), its toString the
+        // FuzzyQuery's
         FieldKind::Runtime(es_data::mapping::runtime::RuntimeType::Keyword) => {
-            return Err(crate::runtime_fields::query_not_supported("a fuzzy query", field, types));
+            // applyScriptContext first
+            types.check_expensive(crate::dsl::expensive::runtime)?;
+            let max_edits = f.fuzziness.as_distance(value);
+            levenshtein::check_fuzzy_query(max_edits, f.prefix_length, 1).map_err(|e| illegal(e.message()))?;
+            let automaton = levenshtein::fuzzy_automaton(value, max_edits, f.prefix_length, f.transpositions);
+            let display = format!("{value}~{max_edits}");
+            return crate::runtime_fields::automaton_query(field, automaton, "StringScriptFieldFuzzyQuery", display, types);
         }
         FieldKind::Runtime(_) => return Err(crate::runtime_fields::not_on_runtime("fuzzy", "keyword and text", field, types)),
         k => {

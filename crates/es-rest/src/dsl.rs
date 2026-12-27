@@ -405,6 +405,16 @@ pub struct NestedInfo {
 /// Full field path -> mapped field (a map of them), the nested objects
 /// by path (NestedLookup), and the index settings a query reads as it is
 /// built (SearchExecutionContext.getIndexSettings).
+/// A mapping's synthetic source loader, shared (equal when the same).
+#[derive(Debug, Clone)]
+pub struct SyntheticLoader(pub Arc<es_data::synthetic::SyntheticSource>);
+
+impl PartialEq for SyntheticLoader {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FieldMap {
     fields: std::collections::BTreeMap<String, MappedField>,
@@ -431,6 +441,11 @@ pub struct FieldMap {
     pub lookup: std::collections::BTreeMap<String, Arc<es_data::mapping::runtime::LookupParams>>,
     /// SourceFieldMapper.isStored: a runtime field reads the stored source
     pub source_stored: bool,
+    /// the index's synthetic source loader (MappingLookup.newSourceLoader),
+    /// which rebuilds the source a runtime field reads when it is not
+    /// stored; none when the source is stored, or when this node cannot
+    /// rebuild it
+    pub synthetic_source: Option<SyntheticLoader>,
     /// SearchExecutionContext.defaultFields in a strictly columnar index:
     /// the all-fields wildcard index.query.default_field expanded to the
     /// fields with terms or points
@@ -1175,6 +1190,10 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
     fields.routing_doc_values = mapping.routing_doc_values();
     fields.seq_no_disabled = mapping.seq_no_disabled;
     fields.source_stored = mapping.source_stored();
+    fields.synthetic_source = match fields.source_stored || !mapping.source.mode.rebuilt() {
+        true => None,
+        false => es_data::synthetic::SyntheticSource::new(mapping).ok().map(|s| SyntheticLoader(Arc::new(s))),
+    };
     // SearchExecutionContext.defaultFields: the field mappers (no metadata
     // ones) whose index type has a dense index (terms or points)
     let indexed: Vec<String> = fields
