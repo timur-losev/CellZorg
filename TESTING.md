@@ -482,6 +482,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | the delimited_payload filter, with payloads in the postings and term vectors (3d8a143) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 126/131 (+1) |
 | 2026-12-27 | the nodes info API lists the modules whose features the node serves (e49b073) | 2535 (97.7%): no change in the main suite, no regressions; the analysis-common module suite 127/131 (+1) |
 | 2026-12-27 | e6856d8, whose commit left out the changed files of grok and dissect in runtime field scripts (added in 44bc0b9): the run measured the code before them | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 114/248 (+26 from 88, first measured) was measured on the uncommitted working tree that 44bc0b9 commits |
+| 2026-12-27 | c55c6fe: grok and dissect in runtime field scripts (44bc0b9), runtime fields in aggregations, sorts and docvalue_fields | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 172/248 (+58 from 114) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
