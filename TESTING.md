@@ -503,6 +503,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-27 | bb12984: the boosting query, scored, explained and parsed as Elasticsearch does it (FunctionScoreQuery.boostByQuery) | 2542 of 2600 (97.8%): no change; no regressions |
 | 2026-12-27 | 01a17cc: the wrapper query, its base64 source parsed as a query of its own (JSON or Smile) as Elasticsearch rewrites it | 2542 of 2600 (97.8%): no change; no regressions |
 | 2026-12-27 | 24c1a79, 083e735: the random_sampling query; percolator stored span queries, with the failure Elasticsearch gives for a named span clause | 2542 of 2600 (97.8%): no change; no regressions |
+| 2026-12-27 | 200a814: percolator stored script, terms_set and distance_feature queries; mustache scripts refused in query, sort, field, aggregation and runtime field contexts as Elasticsearch refuses them | 2542 of 2600 (97.8%): no change; no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
