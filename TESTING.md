@@ -153,7 +153,8 @@ the trial license, which confirms the license gap described above.
 
 cz-node progress, against the same reference (prerequisites evaluated on
 it, `--relax D-0003` until 2026-12-24, a fresh data path and `path.repo` per run; same 2,595
-tests run, 60 skipped, 1 file unparsed):
+tests run, 60 skipped, 1 file unparsed; from the run at 2eab656 on, the runner parses that file
+too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 
 | Date | cz-node at | Passed |
 |---|---|---|
@@ -488,6 +489,7 @@ tests run, 60 skipped, 1 file unparsed):
 | 2026-12-27 | 5996e5e: runtime fields in highlighting, simple_query_string and fuzzy queries, and over synthetic source | 2535 (97.7%): no change in the main suite, no regressions; the runtime-fields-common module suite 248/248 (+5 from 243) |
 | 2026-12-27 | b2c158a: geo_point multi-fields, the en-US date locale, the flexible ingest field access pattern | 2536 (97.7%): +1 (the completion suggester on a geo_point subfield), no regressions; the ingest-common module suite 179/193 (+6 from 173) |
 | 2026-12-27 | 922fb58: the ranking evaluation API, the version script sort, metadata getNow, the pipelines of a lazily rolled-over data stream | 2536 (97.7%): no change, no regressions; module suites: rank-eval 8/8 (new), lang-painless 332/332 (+4), ingest-common 182/193 (+3) |
+| 2026-12-27 | 2eab656: the field name length limit; the runner parses flow mappings that run a key into a value | 2541 of 2600 (97.7%): +5, the tests of index/100_field_name_length_limit, which now parses (the total runs 2,600 from here); no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
