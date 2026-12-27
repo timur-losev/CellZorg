@@ -7,7 +7,7 @@
 //   lucene/core/src/java/org/apache/lucene/index/FieldInvertState.java
 //   lucene/core/src/java/org/apache/lucene/index/FreqProxTermsWriterPerField.java
 //   lucene/core/src/java/org/apache/lucene/document/FeatureField.java (FeatureTokenStream: one token
-//     with a custom TermFrequencyAttribute), TermVectorsConsumerPerField.java (newTerm, addTerm)
+//     with a custom TermFrequencyAttribute), TermVectorsConsumerPerField.java (newTerm, addTerm, writeProx)
 //   lucene/core/src/java/org/apache/lucene/index/SortedNumericDocValuesWriter.java
 //   lucene/core/src/java/org/apache/lucene/index/SortedSetDocValuesWriter.java
 //   lucene/core/src/java/org/apache/lucene/index/BinaryDocValuesWriter.java
