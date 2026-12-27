@@ -86,7 +86,7 @@ use core_analysis_lucene::filters::{self, JavaPattern};
 use core_analysis_lucene::chain::{Extension, TokenizerExtension};
 use core_analysis_lucene::tokenizers::Dfa;
 
-use crate::analysis_filters::{CharGroupTokenizer, LowerCaseTokenizer, UniqueTokenFilter};
+use crate::analysis_filters::{CharGroupTokenizer, LowerCaseTokenizer, MultiplexFilter, UniqueTokenFilter};
 use core_analysis_lucene::core::{java_category_constants, ENGLISH_STOP_WORDS, JAVA_DECIMAL_DIGIT_NUMBER};
 use core_analysis_lucene::ngram::CharClass;
 use core_analysis_lucene::shingle;
@@ -289,7 +289,7 @@ const PORTED_FILTERS: &[&str] = &[
     "hindi_normalization", "bengali_normalization", "indic_normalization", "serbian_normalization", "classic",
     "snowball", "stemmer", "arabic_stem", "brazilian_stem", "czech_stem", "dutch_stem", "french_stem", "german_stem",
     "kstem", "persian_stem", "russian_stem", "stemmer_override", "min_hash", "dictionary_decompounder",
-    "word_delimiter", "word_delimiter_graph", "cjk_bigram", "common_grams", "flatten_graph",
+    "word_delimiter", "word_delimiter_graph", "cjk_bigram", "common_grams", "flatten_graph", "multiplexer",
 ];
 const PORTED_TOKENIZERS: &[&str] = &[
     "standard", "keyword", "whitespace", "letter", "ngram", "nGram", "edge_ngram", "edgeNGram", "path_hierarchy",
@@ -811,6 +811,20 @@ pub struct TokenFilterFactory {
     /// a synonym or synonym_graph factory, specialized for each chain it is
     /// in (getChainAwareTokenFilterFactory)
     synonyms: Option<Arc<SynonymFactory>>,
+    /// a multiplexer, which resolves the filters it refers to for each
+    /// chain it is in (getChainAwareTokenFilterFactory)
+    refers: Option<Arc<MultiplexerSpec>>,
+    /// getResourceNames of a resolved multiplexer: the synonyms sets of the
+    /// filters in it
+    resources: Vec<String>,
+}
+
+/// MultiplexerTokenFilterFactory's settings: `filters` (each a filter name
+/// or a comma-separated chain of them) and `preserve_original`.
+#[derive(Debug, PartialEq)]
+struct MultiplexerSpec {
+    filters: Vec<String>,
+    preserve_original: bool,
 }
 
 impl TokenFilterFactory {
@@ -826,6 +840,8 @@ impl TokenFilterFactory {
             disables_graph: false,
             shingle: None,
             synonyms: None,
+            refers: None,
+            resources: Vec::new(),
         }
     }
 
@@ -1055,6 +1071,8 @@ fn no_synonyms(name: &str, create: Result<Vec<TokenFilter>, AnalysisError>) -> T
         disables_graph: false,
         shingle: None,
         synonyms: None,
+        refers: None,
+        resources: Vec::new(),
     }
 }
 
@@ -1148,6 +1166,22 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
             };
             TokenFilterFactory::plain(name, vec![marker, stem], false)
         }
+        // MultiplexerTokenFilterFactory: create() before
+        // getChainAwareTokenFilterFactory throws
+        "multiplexer" => TokenFilterFactory {
+            refers: Some(Arc::new(MultiplexerSpec {
+                filters: get_as_list(s, "filters"),
+                preserve_original: get_as_boolean(s, "preserve_original", true)?,
+            })),
+            ..no_synonyms(
+                name,
+                Err(AnalysisError::Wrapped {
+                    kind: "unsupported_operation_exception",
+                    reason: "TokenFilterFactory.getChainAwareTokenFilterFactory() must be called first".into(),
+                    cause: None,
+                }),
+            )
+        },
         // WordDelimiterTokenFilterFactory, WordDelimiterGraphTokenFilterFactory
         "word_delimiter" => {
             let config = word_delimiter_config(s, false)?;
@@ -1365,6 +1399,8 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
                 disables_graph: false,
                 shingle: None,
                 synonyms: None,
+                refers: None,
+                resources: Vec::new(),
             }
         }
         "uppercase" => TokenFilterFactory::plain(name, vec![TokenFilter::UpperCase], true),
@@ -1384,6 +1420,8 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
                 disables_graph: false,
                 shingle: None,
                 synonyms: None,
+                refers: None,
+                resources: Vec::new(),
             }
         }
         "trim" => {
@@ -1668,6 +1706,8 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
             disables_graph: false,
             shingle: None,
             synonyms: None,
+            refers: None,
+            resources: Vec::new(),
         }),
         other => Err(not_supported(Component::Filter, other)),
     })
@@ -1743,6 +1783,8 @@ fn synonym_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<Toke
             wordnet: format.eq_ignore_ascii_case("wordnet"),
             lenient,
         })),
+        refers: None,
+        resources: Vec::new(),
     })
 }
 
@@ -1780,17 +1822,138 @@ impl RuleSink for RuleAnalyzer {
 }
 
 impl TokenFilterFactory {
+    /// MultiplexerTokenFilterFactory.getChainAwareTokenFilterFactory: the
+    /// filters it refers to, each resolved and made chain-aware after the
+    /// filters before the multiplexer (those of a comma-separated chain
+    /// after the ones before them in it too), behind an identity branch
+    /// when it preserves the original; its mode merges theirs.
+    #[allow(clippy::too_many_arguments)]
+    fn multiplexer(
+        self,
+        spec: &MultiplexerSpec,
+        char_filters: &[CharFilter],
+        tokenizer: Result<&Tokenizer, &AnalysisError>,
+        previous: &[TokenFilterFactory],
+        context: BuildContext,
+        resolve: &dyn Fn(&str) -> Result<Option<TokenFilterFactory>, AnalysisError>,
+        path: &[String],
+    ) -> Result<TokenFilterFactory, AnalysisError> {
+        // ReferringFilterResolver.enter: a cycle of references fails
+        if path.contains(&self.name) {
+            return Err(AnalysisError::iae(format!(
+                "Token filter [{}] refers to itself, either directly or via a cycle of filters [{}]",
+                self.name,
+                path.join(", ")
+            )));
+        }
+        let mut path = path.to_vec();
+        path.push(self.name.clone());
+        let lookup = |name: &str| -> Result<TokenFilterFactory, AnalysisError> {
+            resolve(name)?.ok_or_else(|| {
+                AnalysisError::iae(format!("Multiplexing filter [{}] refers to undefined tokenfilter [{name}]", self.name))
+            })
+        };
+        let mut mode = AnalysisMode::All;
+        let mut resources: Vec<String> = Vec::new();
+        let mut add_resources = |f: &TokenFilterFactory| {
+            for set in f.synonyms.as_ref().and_then(|s| s.sets()).unwrap_or_default().into_iter().chain(f.resources.clone()) {
+                if !resources.contains(&set) {
+                    resources.push(set);
+                }
+            }
+        };
+        // each branch: its name and its filters' create()
+        let mut branches: Vec<(String, Result<Vec<TokenFilter>, AnalysisError>)> = Vec::new();
+        if spec.preserve_original {
+            branches.push((String::new(), Ok(Vec::new())));
+        }
+        for filter in &spec.filters {
+            // Strings.tokenizeToStringArray(filter, ","): trimmed, the
+            // empty ones dropped
+            let parts: Vec<&str> =
+                filter.split(',').map(|p| p.trim_matches(|c: char| c <= ' ')).filter(|p| !p.is_empty()).collect();
+            if parts.len() == 1 {
+                let factory = lookup(parts[0])?;
+                add_resources(&factory);
+                let factory = factory.chain_aware(char_filters, tokenizer, previous, context, resolve, &path)?;
+                mode = mode.merge(factory.mode)?;
+                add_resources(&factory);
+                branches.push((filter.clone(), factory.create.clone()));
+            } else {
+                let mut existing = previous.to_vec();
+                let mut chain: Result<Vec<TokenFilter>, AnalysisError> = Ok(Vec::new());
+                for part in parts {
+                    let factory = lookup(part)?;
+                    add_resources(&factory);
+                    let factory = factory.chain_aware(char_filters, tokenizer, &existing, context, resolve, &path)?;
+                    mode = mode.merge(factory.mode)?;
+                    add_resources(&factory);
+                    if let Ok(filters) = &mut chain {
+                        match &factory.create {
+                            Ok(f) => filters.extend(f.iter().cloned()),
+                            Err(e) => chain = Err(e.clone()),
+                        }
+                    }
+                    existing.push(factory);
+                }
+                branches.push((filter.clone(), chain));
+            }
+        }
+        // a branch that reads a token ahead before it emits a copy's tokens
+        // moves the multiplexer's selector first, so the next branch filters
+        // those tokens too (MultiplexTokenFilter's ConditionalTokenFilters
+        // select by the selector): not reproduced, refused but in the last
+        // branch, after which no branch selects
+        let last = branches.len().saturating_sub(1);
+        let create = branches
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, filters))| {
+                let filters = filters?;
+                if i < last && filters.iter().any(TokenFilter::reads_ahead) {
+                    return Err(AnalysisError::NotSupported(format!(
+                        "a [multiplexer] filter with a branch [{name}] that reads tokens ahead (shingles, synonyms and \
+                         other filters over several tokens) before its last branch is not supported yet"
+                    )));
+                }
+                Ok(filters)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|branches| vec![TokenFilter::Extension(Extension(Arc::new(MultiplexFilter { branches })))]);
+        Ok(TokenFilterFactory {
+            name: self.name,
+            create,
+            normalize: None,
+            mode,
+            synonym_filter: None,
+            rejects_synonyms: true,
+            breaks_fvh: false,
+            disables_graph: false,
+            shingle: None,
+            synonyms: None,
+            refers: None,
+            resources,
+        })
+    }
+
     /// getChainAwareTokenFilterFactory: a synonym factory builds its map
     /// with the analyzer of the chain before it, and becomes the filter of
-    /// that map (none for a map without rules); any other factory is
-    /// itself.
+    /// that map (none for a map without rules); a multiplexer resolves the
+    /// filters it refers to (`resolve`: allFilters, which answers None for
+    /// a name it does not know; `path`: the referring filters being
+    /// expanded, ReferringFilterResolver's); any other factory is itself.
     fn chain_aware(
         self,
         char_filters: &[CharFilter],
         tokenizer: Result<&Tokenizer, &AnalysisError>,
         previous: &[TokenFilterFactory],
         context: BuildContext,
+        resolve: &dyn Fn(&str) -> Result<Option<TokenFilterFactory>, AnalysisError>,
+        path: &[String],
     ) -> Result<TokenFilterFactory, AnalysisError> {
+        if let Some(spec) = self.refers.clone() {
+            return self.multiplexer(&spec, char_filters, tokenizer, previous, context, resolve, path);
+        }
         let Some(factory) = self.synonyms.clone() else { return Ok(self) };
         // buildSynonymAnalyzer: each earlier filter's getSynonymFilter
         if let Some(f) = previous.iter().find(|f| f.rejects_synonyms) {
@@ -1851,6 +2014,8 @@ impl TokenFilterFactory {
             disables_graph: false,
             shingle: None,
             synonyms: None,
+            refers: None,
+            resources: Vec::new(),
         })
     }
 }
@@ -2910,7 +3075,13 @@ fn custom_chain(
                 resources.push(set);
             }
         }
-        let factory = factory.chain_aware(&chain_char_filters, Ok(&tokenizer), &previous, context)?;
+        let resolve = |n: &str| factories.filter(n).transpose();
+        let factory = factory.chain_aware(&chain_char_filters, Ok(&tokenizer), &previous, context, &resolve, &[])?;
+        for set in &factory.resources {
+            if !resources.contains(set) {
+                resources.push(set.clone());
+            }
+        }
         previous.push(factory.clone());
         mode = mode.merge(factory.mode)?;
         filter_modes.push((factory.name.clone(), factory.mode));
@@ -3150,7 +3321,14 @@ pub fn build_custom_analyzer(
         if normalizer && !factory.is_normalizing() {
             return Err(AnalysisError::iae(format!("Custom normalizer may not use filter [{}]", factory.name)));
         }
-        let factory = factory.chain_aware(&chain_char_filters, created_tokenizer.as_ref(), &factories, context)?;
+        // allFilters: getComponentFactory of the name, the index's or else
+        // the global ones
+        let resolve = |n: &str| {
+            let nod = NameOrDefinition::Name(n.to_string());
+            analyze_component(index, &nod, Component::Filter, FILTER_TYPES, pre_configured_filter, filter_factory_in).map(Some)
+        };
+        let factory =
+            factory.chain_aware(&chain_char_filters, created_tokenizer.as_ref(), &factories, context, &resolve, &[])?;
         factories.push(factory);
     }
     // CustomAnalyzer.createComponents: each factory's create()

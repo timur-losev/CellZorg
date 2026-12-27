@@ -18,6 +18,7 @@ mod ascii_folding_table;
 pub mod chain;
 pub mod cjk;
 pub mod common_grams;
+pub mod conditional;
 pub mod compound;
 pub mod char_filter;
 pub mod concatenate_graph;

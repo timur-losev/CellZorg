@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: elastic/elasticsearch v9.6.0
 //   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/{UniqueTokenFilter,
-//     XLowerCaseTokenizer,CharGroupTokenizerFactory,StemmerTokenFilterFactory}.java
+//     XLowerCaseTokenizer,CharGroupTokenizerFactory,StemmerTokenFilterFactory,
+//     MultiplexerTokenFilterFactory}.java
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -9,7 +10,9 @@
 // analysis chains (core-analysis-lucene's StreamTokenizer and
 // StreamFilter).
 
-use core_analysis_lucene::chain::{CharArraySet, StreamFilter, StreamTokenizer, MAX_TOKEN_LENGTH_LIMIT};
+use core_analysis_lucene::chain::{CharArraySet, StreamFilter, StreamTokenizer, TokenFilter, MAX_TOKEN_LENGTH_LIMIT};
+use core_analysis_lucene::conditional::conditional_filter;
+use core_analysis_lucene::filters::remove_duplicates;
 use core_analysis_lucene::core::{char_tokenize, java_is_letter, java_is_whitespace, java_is_digit};
 use core_analysis_lucene::filters::filtering;
 use core_analysis_lucene::ngram::CharClass;
@@ -146,5 +149,98 @@ impl StreamFilter for NoTokensFilter {
 
     fn sharing_key(&self) -> String {
         "no_tokens".to_string()
+    }
+}
+
+/// MultiplexerTokenFilterFactory's filter: RemoveDuplicatesTokenFilter
+/// over a MultiplexTokenFilter, which hands each token on once per branch
+/// (the copies after the first at the same position), each copy filtered
+/// by its own branch only (a ConditionalTokenFilter per branch, selecting
+/// the copies of its slot). An empty branch is the identity
+/// (preserve_original's). With no branch, the tokens pass as they are.
+///
+/// The branches' ConditionalTokenFilters select by the slot of the copy
+/// the multiplexer handed on last, which moves when a branch's filter reads
+/// a token ahead; the copies are matched to their branches here, the same
+/// but for a branch that reads ahead before the last one (the next branch
+/// then filters its tokens too), which is refused where the multiplexer is
+/// made (reads_ahead).
+#[derive(Debug)]
+pub struct MultiplexFilter {
+    pub branches: Vec<Vec<TokenFilter>>,
+}
+
+impl StreamFilter for MultiplexFilter {
+    fn apply(&self, input: Analyzed) -> Analyzed {
+        let count = self.branches.len().max(1);
+        // MultiplexerFilter: each token once per branch
+        let mut tokens = Vec::with_capacity(input.tokens.len() * count);
+        let mut slots = Vec::with_capacity(input.tokens.len() * count);
+        for t in input.tokens {
+            for slot in 0..count {
+                let mut copy = t.clone();
+                if slot > 0 {
+                    copy.position_increment = 0;
+                }
+                tokens.push(copy);
+                slots.push(slot);
+            }
+        }
+        let mut stream = Analyzed { tokens, ..input };
+        for (slot, branch) in self.branches.iter().enumerate() {
+            let selected: Vec<bool> = slots.iter().map(|&s| s == slot).collect();
+            let (out, delegated) =
+                conditional_filter(stream, &selected, |run| branch.iter().fold(run, |run, f| f.apply(run)));
+            // the tokens a branch emits are of its slot; the others keep theirs
+            let mut kept = slots.iter().zip(&selected).filter(|(_, &sel)| !sel).map(|(&s, _)| s);
+            slots = delegated.iter().map(|&d| if d { slot } else { kept.next().expect("a slot for each token") }).collect();
+            stream = out;
+        }
+        remove_duplicates(stream)
+    }
+
+    fn sharing_key(&self) -> String {
+        format!("multiplexer {:?}", self.branches)
+    }
+
+    fn reads_ahead(&self) -> bool {
+        // the next token is read once the last copy's branch asks for one,
+        // after it has emitted that copy's tokens, unless a branch reads
+        // ahead itself
+        self.branches.iter().flatten().any(TokenFilter::reads_ahead)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_analysis_lucene::core::whitespace_analyze;
+
+    fn terms(a: &Analyzed) -> Vec<(String, u32)> {
+        a.tokens.iter().map(|t| (t.term.clone(), t.position_increment)).collect()
+    }
+
+    // the multiplexer YAML test: each token lower- and upper-cased, the
+    // original dropped
+    #[test]
+    fn multiplexes_each_token() {
+        let filter = MultiplexFilter { branches: vec![vec![TokenFilter::LowerCase], vec![TokenFilter::UpperCase]] };
+        let out = filter.apply(whitespace_analyze("The quick fox"));
+        let expected = [("the", 1), ("THE", 0), ("quick", 1), ("QUICK", 0), ("fox", 1), ("FOX", 0)];
+        assert_eq!(terms(&out), expected.map(|(t, i)| (t.to_string(), i)));
+    }
+
+    // copies that come out the same at a position are dropped
+    // (RemoveDuplicatesTokenFilter); a branch that drops a copy leaves no
+    // hole; with no branch the tokens pass as they are
+    #[test]
+    fn removes_duplicates_and_keeps_positions() {
+        let stop = TokenFilter::Stop { stop_words: std::sync::Arc::new(CharArraySet::new(["the"], false)) };
+        let filter = MultiplexFilter { branches: vec![vec![], vec![TokenFilter::LowerCase], vec![stop]] };
+        let out = filter.apply(whitespace_analyze("The fox the"));
+        let expected = [("The", 1), ("the", 0), ("fox", 1), ("the", 1)];
+        assert_eq!(terms(&out), expected.map(|(t, i)| (t.to_string(), i)));
+        let none = MultiplexFilter { branches: vec![] };
+        assert_eq!(terms(&none.apply(whitespace_analyze("a b"))), [("a".to_string(), 1), ("b".to_string(), 1)]);
     }
 }

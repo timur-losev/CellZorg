@@ -351,6 +351,12 @@ pub trait StreamFilter: Send + Sync + std::fmt::Debug {
     /// The filter's configuration: two filters of equal keys are the same
     /// (a factory's sharingKey).
     fn sharing_key(&self) -> String;
+
+    /// The filter reads a token after the current one before it is done
+    /// with the current one (TokenFilter::reads_ahead).
+    fn reads_ahead(&self) -> bool {
+        false
+    }
 }
 
 /// A StreamFilter in a chain.
@@ -385,6 +391,28 @@ impl TokenFilter {
                 | TokenFilter::HindiNormalization
                 | TokenFilter::BengaliNormalization
         )
+    }
+
+    /// The filter reads the tokens after the current one before it has
+    /// emitted all of the current one's (a lookahead: shingles, grams of
+    /// adjacent tokens, synonyms that may span tokens, filters that
+    /// consume the stream or reorder a graph), which a
+    /// ConditionalTokenFilter's condition can observe
+    /// (conditional::conditional_filter).
+    pub fn reads_ahead(&self) -> bool {
+        match self {
+            TokenFilter::Synonym { .. }
+            | TokenFilter::SynonymGraph { .. }
+            | TokenFilter::Shingle(_)
+            | TokenFilter::FixedShingle { .. }
+            | TokenFilter::Fingerprint { .. }
+            | TokenFilter::MinHash { .. }
+            | TokenFilter::CjkBigram { .. }
+            | TokenFilter::CommonGrams { .. }
+            | TokenFilter::FlattenGraph => true,
+            TokenFilter::Extension(Extension(filter)) => filter.reads_ahead(),
+            _ => false,
+        }
     }
 
     /// The filter over the stream of the stage before it.
