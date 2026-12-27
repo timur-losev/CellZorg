@@ -853,11 +853,16 @@ fn execute_do(ctx: &mut Context, d: &DoSection) -> Result<(), Fail> {
                 }
                 let error = ctx.response_value("error")?;
                 let Some(error) = error else { return Err("error was expected in the response".into()) };
-                let re = java_regex(&c[1..c.len() - 1], false)?;
+                // the pattern between the slashes, trimmed: the reference
+                // passes `/ Unexpected token \[START_ARRAY\]/`
+                // (indices.put_alias/10_basic) on a reason that starts with
+                // "Unexpected", which no untrimmed pattern finds
+                let pattern = c[1..c.len() - 1].trim();
+                let re = java_regex(pattern, false)?;
                 if !re.is_match(&error.java_string()) {
                     return Err(format!(
                         "the error message was expected to match the provided regex but didn't\nExpected: matches [{}]\n     but: was [{}]",
-                        &c[1..c.len() - 1],
+                        pattern,
                         error.java_string()
                     ));
                 }
