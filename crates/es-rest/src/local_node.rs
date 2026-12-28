@@ -41,6 +41,10 @@ pub const DEFAULT_ROLES: [&str; 11] = [
 /// The first port of TransportSettings.PORT's default range "9300-9399":
 /// the transport port of a node built without a transport layer
 pub const TRANSPORT_PORT: u16 = 9300;
+/// Version.CURRENT's id: 9.6.0
+pub const VERSION_ID: i32 = 9_06_00_99;
+/// IndexVersions.MINIMUM_READONLY_COMPATIBLE of 9.6.0 (V_7_0_0)
+pub const MIN_READ_ONLY_INDEX_VERSION: i32 = 7_00_00_99;
 /// IndexVersions.MINIMUM_COMPATIBLE of 9.6.0
 pub const MIN_INDEX_VERSION: i32 = 8_000_099;
 /// IndexVersion.current() of 9.6.0
@@ -114,6 +118,43 @@ fn transport_address(settings: &crate::action::NodeSettings, http_host: &str) ->
 
 fn transport_info(settings: &crate::action::NodeSettings) -> Option<(Vec<String>, String)> {
     settings.transport_addresses.as_ref().map(|t| (t.bound.clone(), t.publish.clone()))
+}
+
+/// What the transport layer serves about the node: its DiscoveryNode (for
+/// TransportService's handshake), cluster name, version and build hash.
+pub fn transport_context(node: &crate::action::Node) -> es_transport::server::ServerContext {
+    let local = &node.local;
+    let address = match local.host_address.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.octets().to_vec(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.octets().to_vec(),
+        Err(_) => vec![127, 0, 0, 1],
+    };
+    let discovery = es_transport::discovery::DiscoveryNode {
+        name: local.name.clone(),
+        id: local.id.clone(),
+        ephemeral_id: local.ephemeral_id.clone(),
+        host_name: local.host_name.clone(),
+        host_address: local.host_address.clone(),
+        address: es_transport::discovery::TransportAddress {
+            address,
+            host_string: local.host_name.clone(),
+            port: transport_port(&local.transport_address).unwrap_or(i32::from(TRANSPORT_PORT)),
+        },
+        attributes: local.attributes.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        roles: local.roles.iter().map(|r| r.to_string()).collect(),
+        version: VERSION_ID,
+        min_index_version: MIN_INDEX_VERSION,
+        min_read_only_index_version: MIN_READ_ONLY_INDEX_VERSION,
+        max_index_version: MAX_INDEX_VERSION,
+        external_id: local.external_id.clone(),
+    };
+    es_transport::server::ServerContext {
+        node_name: local.name.clone(),
+        local_node: discovery,
+        cluster_name: node.settings.cluster_name.clone(),
+        version_id: VERSION_ID,
+        build_hash: crate::root::BUILD_HASH.to_string(),
+    }
 }
 
 /// The port of a `host:port` transport address.

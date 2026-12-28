@@ -104,8 +104,9 @@ fn main() {
         args = vec!["--data".to_string(), d.display().to_string()];
     }
     // the transport layer, bound before the HTTP server as TransportService
-    // starts first (TcpTransport.bindServer), then serving its connections
-    match es_rest::network::bind_transport(&settings.transport, &settings.http) {
+    // starts first (TcpTransport.bindServer); it serves its connections once
+    // the local node is known
+    let transport_listeners = match es_rest::network::bind_transport(&settings.transport, &settings.http) {
         Ok(bound) => {
             eprintln!("  {}", bound.description());
             settings.transport_addresses = Some(es_rest::action::TransportAddresses {
@@ -115,17 +116,13 @@ fn main() {
                 host_name: bound.host_name.clone(),
                 host_address: bound.host_address.clone(),
             });
-            let ctx = es_transport::server::ServerContext { node_name: settings.node_name.clone() };
-            if let Err(e) = es_transport::server::start(bound.listeners, ctx) {
-                eprintln!("fatal exception while starting the node: {e}");
-                std::process::exit(1);
-            }
+            bound.listeners
         }
         Err(e) => {
             eprintln!("fatal exception while starting the node: {e}");
             std::process::exit(1);
         }
-    }
+    };
     // the HTTP server: the test form's one socket, or bound from the
     // settings (AbstractHttpServerTransport.bindServer)
     let listeners = match &listen {
@@ -264,6 +261,10 @@ fn main() {
         Node { indices: None, statics: indices, settings, tasks: std::sync::Arc::new(es_rest::tasks::TaskManager::new(&local.id)), thread_pools: es_rest::action::node_thread_pools(), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: es_rest::action::node_request_cache(), this: Default::default() }
     };
     let node = Arc::new(node);
+    if let Err(e) = es_transport::server::start(transport_listeners, es_rest::local_node::transport_context(&node)) {
+        eprintln!("fatal exception while starting the node: {e}");
+        std::process::exit(1);
+    }
     // the shards' recovery: search analyzers load their synonyms sets
     es_rest::synonyms::install(&node);
     // the node client its queries fetch documents with

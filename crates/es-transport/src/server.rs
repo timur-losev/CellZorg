@@ -12,32 +12,87 @@
 //     handler is short-circuited to ActionNotFoundTransportException)
 //   transport/TransportKeepAlive.java (receiveKeepAlive: a server channel
 //     answers each ping with a ping)
+//   transport/TransportService.java (the handshake action and its
+//     handler, HandshakeRequest, HandshakeResponse)
 //   transport/TcpTransportChannel.java, and
 //   modules/transport-netty4/src/main/java/org/elasticsearch/transport/netty4/Netty4TcpChannel.java
 //     (their toString, which handshake refusals name)
 //
 // The server side of the transport layer: each accepted connection reads
-// messages and answers them in order. The node registers no transport
-// action yet, so a request other than the handshake is answered with the
-// error a node gives for an action it has no handler for.
+// messages and answers them in order. The node registers one transport
+// action, TransportService's handshake; any other request is answered with
+// the error a node gives for an action it has no handler for.
 //
 // JVM artifact: Netty's event loops and the channel pipeline - replaced by
 // a thread for each connection over blocking sockets.
 
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Instant;
 
-use es_codec::stream::StreamOut;
+use es_codec::stream::{StreamIn, StreamOut};
 
+use crate::discovery::DiscoveryNode;
 use crate::exception::WireException;
 use crate::framing::{self, ChannelType, Direction, FrameError, Header, MessageLength};
 use crate::handshake;
+use crate::stats::{self, COUNTERS};
 
 /// What the server needs to know about its node.
 #[derive(Debug, Clone)]
 pub struct ServerContext {
     pub node_name: String,
+    /// the local node, as the TransportService handshake describes it
+    pub local_node: DiscoveryNode,
+    pub cluster_name: String,
+    /// Version.CURRENT's id and Build.current().hash()
+    pub version_id: i32,
+    pub build_hash: String,
+}
+
+/// TransportService.HANDSHAKE_ACTION_NAME
+pub const TRANSPORT_HANDSHAKE_ACTION_NAME: &str = "internal:transport/handshake";
+
+/// The actions with a request handler (RequestHandlers).
+fn registered(action: &str) -> Option<&'static str> {
+    [TRANSPORT_HANDSHAKE_ACTION_NAME].into_iter().find(|a| *a == action)
+}
+
+/// TransportService's handshake handler: a HandshakeRequest (only the
+/// parent task id), answered with a HandshakeResponse - the node's
+/// version, build hash, DiscoveryNode and cluster name.
+fn handle_transport_handshake(body: &[u8], request_id: i64, ctx: &ServerContext) -> Result<Vec<u8>, WireException> {
+    let mut input = StreamIn::new(body);
+    let node = input.read_string().map_err(io_exception)?;
+    if !node.is_empty() {
+        input.read_long().map_err(io_exception)?;
+    }
+    verify_request_read_fully(&input, request_id, TRANSPORT_HANDSHAKE_ACTION_NAME)?;
+    let mut out = StreamOut::new();
+    out.write_vint(ctx.version_id);
+    out.write_string(&ctx.build_hash);
+    ctx.local_node.write_to(&mut out);
+    out.write_string(&ctx.cluster_name);
+    Ok(out.into_bytes())
+}
+
+/// A request that cannot be read: its stream's failure.
+fn io_exception(e: es_codec::stream::StreamError) -> WireException {
+    WireException { kind: crate::exception::Kind::Jdk(crate::exception::JdkKind::Io), message: Some(e.0), cause: None }
+}
+
+/// InboundHandler.verifyRequestReadFully
+fn verify_request_read_fully(input: &StreamIn<'_>, request_id: i64, action: &str) -> Result<(), WireException> {
+    if input.remaining() == 0 {
+        return Ok(());
+    }
+    // read() consumed one byte before available() is asked
+    Err(WireException::illegal_state(format!(
+        "Message not fully read (request) for requestId [{request_id}], action [{action}], available [{}]; resetting",
+        input.remaining() - 1
+    )))
 }
 
 /// Serve on sockets already bound (the transport's bound addresses): one
@@ -101,7 +156,35 @@ impl Channel {
     }
 }
 
+/// An accepted channel in the statistics' open channels, until dropped.
+struct Accepted;
+
+impl Accepted {
+    fn new() -> Accepted {
+        COUNTERS.server_open.fetch_add(1, Ordering::Relaxed);
+        Accepted
+    }
+}
+
+impl Drop for Accepted {
+    fn drop(&mut self) {
+        COUNTERS.server_open.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// OutboundHandler.internalSend: the bytes written, counted with the time
+/// they took once they are.
+fn send(writer: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+    let start = Instant::now();
+    writer.write_all(bytes)?;
+    COUNTERS.tx_count.fetch_add(1, Ordering::Relaxed);
+    COUNTERS.tx_size.fetch_add(bytes.len() as i64, Ordering::Relaxed);
+    stats::outbound_handling_time().add_observation(start.elapsed().as_millis() as i64);
+    Ok(())
+}
+
 fn handle_connection(stream: TcpStream, ctx: &ServerContext) -> std::io::Result<()> {
+    let _accepted = Accepted::new();
     let channel = Channel { local: stream.local_addr()?, remote: stream.peer_addr()? };
     let _ = stream.set_nodelay(true);
     let mut writer = stream.try_clone()?;
@@ -111,13 +194,15 @@ fn handle_connection(stream: TcpStream, ctx: &ServerContext) -> std::io::Result<
         if read_fully(&mut reader, &mut head)?.is_none() {
             return Ok(());
         }
+        COUNTERS.rx_size.fetch_add(head.len() as i64, Ordering::Relaxed);
         let length = match framing::read_message_length(&head) {
             Ok(l) => l,
             Err(e) => return close_on(e, &channel, &mut writer),
         };
         let size = match length {
             MessageLength::Ping => {
-                writer.write_all(&framing::PING_MESSAGE)?;
+                // TransportKeepAlive.receiveKeepAlive: a server channel answers
+                send(&mut writer, &framing::PING_MESSAGE)?;
                 continue;
             }
             MessageLength::Message(n) => n,
@@ -126,16 +211,23 @@ fn handle_connection(stream: TcpStream, ctx: &ServerContext) -> std::io::Result<
         if read_fully(&mut reader, &mut message)?.is_none() {
             return Ok(());
         }
+        COUNTERS.rx_size.fetch_add(size as i64, Ordering::Relaxed);
         let (header, body_at) = match framing::read_header(&message, ChannelType::Server) {
             Ok(h) => h,
             Err(e) => return close_on(e, &channel, &mut writer),
         };
-        match handle_request(&header, &message[body_at..], &channel, ctx) {
-            Some(response) => writer.write_all(&response)?,
-            None => {
-                let _ = writer.shutdown(std::net::Shutdown::Both);
-                return Ok(());
-            }
+        COUNTERS.rx_count.fetch_add(1, Ordering::Relaxed);
+        let start = Instant::now();
+        let response = handle_request(&header, &message[body_at..], &channel, ctx);
+        let sent = match &response {
+            Some(r) => send(&mut writer, r),
+            None => Ok(()),
+        };
+        stats::network_handling_time().add_observation(start.elapsed().as_millis() as i64);
+        sent?;
+        if response.is_none() {
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+            return Ok(());
         }
     }
 }
@@ -161,7 +253,7 @@ fn read_fully(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<Option<
 fn close_on(e: FrameError, channel: &Channel, writer: &mut TcpStream) -> std::io::Result<()> {
     match &e {
         FrameError::HttpRequest(m) => {
-            writer.write_all(m.as_bytes())?;
+            send(writer, m.as_bytes())?;
         }
         FrameError::StreamCorrupted(m) => {
             eprintln!("[WARN ][o.e.t.TcpTransport] {m}, [{}], closing connection", channel.describe());
@@ -208,9 +300,31 @@ fn handle_request(header: &Header, body: &[u8], channel: &Channel, ctx: &ServerC
             }
         }
     } else {
-        Err(WireException::action_not_found(action))
+        match registered(action) {
+            Some(name) => {
+                if header.is_compressed() {
+                    // the node reads no compressed message (DIVERGENCES D-0135)
+                    eprintln!(
+                        "[WARN ][o.e.t.InboundHandler] compressed request for action [{action}] received on [{}], closing channel: compressed transport messages are not supported yet",
+                        channel.describe()
+                    );
+                    return None;
+                }
+                stats::add_request_stats(name, (header.network_message_size + framing::BYTES_REQUIRED_FOR_MESSAGE_SIZE) as i32);
+                let response = respond(handle_transport_handshake(body, header.request_id, ctx), header, action, channel, ctx);
+                stats::add_response_stats(name, response.len() as i32);
+                return Some(response);
+            }
+            None => Err(WireException::action_not_found(action)),
+        }
     };
-    Some(match result {
+    Some(respond(result, header, action, channel, ctx))
+}
+
+/// TcpTransportChannel.sendResponse: the response message, or the error
+/// response (OutboundHandler.sendErrorResponse).
+fn respond(result: Result<Vec<u8>, WireException>, header: &Header, action: &str, channel: &Channel, ctx: &ServerContext) -> Vec<u8> {
+    match result {
         Ok(response) => framing::serialize(
             Direction::Response,
             action,
@@ -235,12 +349,71 @@ fn handle_request(header: &Header, body: &[u8], channel: &Channel, ctx: &ServerC
                 &out.into_bytes(),
             )
         }
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn context() -> ServerContext {
+        ServerContext {
+            node_name: "n1".into(),
+            local_node: DiscoveryNode {
+                name: "n1".into(),
+                id: "id".into(),
+                ephemeral_id: "eph".into(),
+                host_name: "127.0.0.1".into(),
+                host_address: "127.0.0.1".into(),
+                address: crate::discovery::TransportAddress { address: vec![127, 0, 0, 1], host_string: "127.0.0.1".into(), port: 9300 },
+                attributes: vec![("k".into(), "v".into())],
+                roles: vec!["data".into(), "master".into()],
+                version: 9_06_00_99,
+                min_index_version: 8_00_00_99,
+                min_read_only_index_version: 7_00_00_99,
+                max_index_version: 9_000_000,
+                external_id: "n1".into(),
+            },
+            cluster_name: "c".into(),
+            version_id: 9_06_00_99,
+            build_hash: "h".into(),
+        }
+    }
+
+    #[test]
+    fn the_transport_handshake_describes_the_node() {
+        let body = handle_transport_handshake(&[0], 3, &context()).unwrap();
+        let mut input = StreamIn::new(&body);
+        assert_eq!(input.read_vint().unwrap(), 9_06_00_99);
+        assert_eq!(input.read_string().unwrap(), "h");
+        for want in ["n1", "id", "eph", "127.0.0.1", "127.0.0.1"] {
+            assert_eq!(input.read_string().unwrap(), want);
+        }
+        assert_eq!(input.read_byte().unwrap(), 4);
+        assert_eq!(input.read_bytes(4).unwrap(), &[127, 0, 0, 1]);
+        assert_eq!(input.read_string().unwrap(), "127.0.0.1");
+        assert_eq!(input.read_int().unwrap(), 9300);
+        assert_eq!(input.read_vint().unwrap(), 1);
+        assert_eq!((input.read_string().unwrap(), input.read_string().unwrap()), ("k".into(), "v".into()));
+        assert_eq!(input.read_vint().unwrap(), 2);
+        assert_eq!((input.read_string().unwrap(), input.read_string().unwrap(), input.read_bool().unwrap()), ("data".into(), "d".into(), true));
+        assert_eq!((input.read_string().unwrap(), input.read_string().unwrap(), input.read_bool().unwrap()), ("master".into(), "m".into(), false));
+        for want in [9_06_00_99, 8_00_00_99, 7_00_00_99, 9_000_000] {
+            assert_eq!(input.read_vint().unwrap(), want);
+        }
+        assert_eq!(input.read_string().unwrap(), "n1");
+        assert_eq!(input.read_string().unwrap(), "c");
+        assert_eq!(input.remaining(), 0);
+    }
+
+    #[test]
+    fn trailing_request_bytes_are_refused() {
+        let e = handle_transport_handshake(&[0, 1, 2, 3], 3, &context()).unwrap_err();
+        assert_eq!(
+            e.message.as_deref(),
+            Some("Message not fully read (request) for requestId [3], action [internal:transport/handshake], available [2]; resetting")
+        );
+    }
 
     #[test]
     fn socket_addresses_as_the_jdk_prints_them() {

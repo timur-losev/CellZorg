@@ -21,13 +21,16 @@
 //   (the http, script and ingest sections: http_stats.rs, cluster_info.rs; indexing_pressure:
 //   es_index::indexing_pressure)
 //   repositories/RepositoriesStats.java (toXContent)
+//   transport/TransportStats.java (toXContentChunked, histogramToXContent)
+//   transport/TransportActionStats.java (toXContent, histogramToXContent)
 //
 // GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: the statistics
 // of this node. The sections it reports: indices (at the node, indices or
 // shards level), os, process, thread_pool (the work done under each pool's
-// name, DIVERGENCES D-0069), fs, breakers (D-0070), repositories (none
+// name, DIVERGENCES D-0069), fs, transport (es_transport::stats),
+// breakers (D-0070), repositories (none
 // can be registered) and allocations. The other metrics are accepted and
-// their sections left out: the node has no JVM, no transport layer, no
+// their sections left out: the node has no JVM, no
 // scripting, no ingest pipelines, no adaptive replica selection and no
 // indexing pressure accounting, and keeps no HTTP
 // connection or cluster coordination statistics (DIVERGENCES D-0034).
@@ -381,6 +384,9 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
     if let Some(fs) = &data.fs {
         render_fs(b, fs, &node.settings.disk_watermarks);
     }
+    if r.metrics.contains("transport") {
+        render_transport(b, &es_transport::stats::stats());
+    }
     if r.metrics.contains("http") {
         crate::http_stats::tracker().to_xcontent(b);
     }
@@ -512,6 +518,73 @@ fn render_os(b: &mut XContentBuilder, os: &OsStats) {
     b.human_readable_bytes("used_in_bytes", "used", used(os.swap_total, os.swap_free));
     b.end_object();
     b.end_object();
+}
+
+/// TransportStats.toXContentChunked
+fn render_transport(b: &mut XContentBuilder, s: &es_transport::stats::TransportStats) {
+    let millis = |v: i64| es_index::settings::human_readable_time(v, 1_000_000);
+    b.start_object(Some("transport"));
+    b.field_i64("server_open", s.server_open);
+    b.field_i64("total_outbound_connections", s.total_outbound_connections);
+    b.field_i64("rx_count", s.rx_count);
+    b.human_readable_bytes("rx_size_in_bytes", "rx_size", s.rx_size);
+    b.field_i64("tx_count", s.tx_count);
+    b.human_readable_bytes("tx_size_in_bytes", "tx_size", s.tx_size);
+    crate::http_stats::histogram_to_xcontent(b, "inbound_handling_time_histogram", "millis", &millis, &s.inbound_handling_time);
+    crate::http_stats::histogram_to_xcontent(b, "outbound_handling_time_histogram", "millis", &millis, &s.outbound_handling_time);
+    b.start_object(Some("actions"));
+    for (action, stats) in &s.actions {
+        b.start_object(Some(action));
+        for (name, side) in [("requests", &stats.requests), ("responses", &stats.responses)] {
+            b.start_object(Some(name));
+            b.field_i64("count", side.count);
+            b.human_readable_bytes("total_size_in_bytes", "total_size", side.total_size);
+            size_histogram(b, &side.histogram);
+            b.end_object();
+        }
+        b.end_object();
+    }
+    b.end_object();
+    b.end_object();
+}
+
+/// TransportActionStats.histogramToXContent: from the first bucket with a
+/// count to the last, bounds 8 << i
+fn size_histogram(b: &mut XContentBuilder, histogram: &[i64]) {
+    let bytes = |v: i64| es_index::byte_size::ByteSizeValue::of_bytes(v).to_java_string();
+    b.start_array("histogram");
+    let mut first = 0;
+    let mut remaining = 0i64;
+    for (i, count) in histogram.iter().enumerate() {
+        if remaining == 0 {
+            first = i;
+        }
+        remaining += count;
+    }
+    let bounds = histogram.len() - 1;
+    let mut i = first;
+    while i < histogram.len() && remaining > 0 {
+        b.start_object(None);
+        if i > 0 {
+            let bound = es_transport::stats::size_bucket_upper_bound(i - 1);
+            if b.human_readable() {
+                b.field_str("ge", &bytes(bound));
+            }
+            b.field_i64("ge_bytes", bound);
+        }
+        if i < bounds {
+            let bound = es_transport::stats::size_bucket_upper_bound(i);
+            if b.human_readable() {
+                b.field_str("lt", &bytes(bound));
+            }
+            b.field_i64("lt_bytes", bound);
+        }
+        b.field_i64("count", histogram[i]);
+        b.end_object();
+        remaining -= histogram[i];
+        i += 1;
+    }
+    b.end_array();
 }
 
 /// ProcessStats.toXContent

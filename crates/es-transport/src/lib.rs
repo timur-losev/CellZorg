@@ -7,10 +7,12 @@
 // The binary transport protocol nodes and remote clusters speak: the
 // transport versions they negotiate, the message framing, the handshakes.
 
+pub mod discovery;
 pub mod exception;
 pub mod framing;
 pub mod handshake;
 pub mod server;
+pub mod stats;
 pub mod version;
 mod version_data;
 

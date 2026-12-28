@@ -169,7 +169,12 @@ fn handle_connection(stream: TcpStream, handler: Handler, channel: &Channel) -> 
         &crate::http_stats::RequestSeen { headers: &headers, uri: &raw_uri, body_len: body.len() as i64 },
     );
     let head = method == "HEAD";
+    // AbstractHttpServerTransport.incomingRequest: the request's handling
+    // time joins the NetworkService tracker the transport stats report
+    // (here the whole request is handled on its connection's thread)
+    let start = std::time::Instant::now();
     let resp = handler(Request { method, raw_uri, headers, body });
+    es_transport::stats::network_handling_time().add_observation(start.elapsed().as_millis() as i64);
     let mut stream = stream;
     if resp.close_without_reply {
         return stream.shutdown(std::net::Shutdown::Both);

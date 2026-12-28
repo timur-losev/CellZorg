@@ -153,7 +153,7 @@ struct RouteTracker {
 /// HttpRouteStats.histogramToXContent: from the first bucket with a count
 /// to the last, each with its bounds (`ge` from the second bucket, `lt`
 /// before the last).
-fn histogram_to_xcontent(b: &mut XContentBuilder, name: &str, unit: &str, human: &dyn Fn(i64) -> String, histogram: &[i64]) {
+pub(crate) fn histogram_to_xcontent(b: &mut XContentBuilder, name: &str, unit: &str, human: &dyn Fn(i64) -> String, histogram: &[i64]) {
     b.start_array(name);
     let mut first = 0;
     let mut remaining = 0i64;
