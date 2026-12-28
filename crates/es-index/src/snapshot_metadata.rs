@@ -12,7 +12,9 @@
 //     ComposableIndexTemplateMetadata.java, IndexGraveyard.java,
 //     RepositoriesMetadata.java, DesiredNodesMetadata.java (context())
 //   snapshots/SnapshotsService.java (metadataForSnapshot)
-//   snapshots/SnapshotsServiceUtils.java (projectForSnapshot)
+//   snapshots/SnapshotsServiceUtils.java (projectForSnapshot, filterDataStreamAliases)
+//   cluster/metadata/DataStream.java (snapshot, isAnyIndexMissing, toXContent)
+//   cluster/metadata/DataStreamAlias.java (intersect, toXContent)
 //   ingest/IngestMetadata.java (context, toXContentChunked)
 //
 // The global metadata a snapshot stores (meta-<snapshot uuid>.dat): the
@@ -107,8 +109,7 @@ fn unbinary(v: &SmileValue, in_template: bool) -> Result<SmileValue, EsException
     })
 }
 
-/// DataStreamMetadata of the snapshot's project: the snapshot holds no data
-/// streams here (a snapshot naming one is refused before it starts).
+/// DataStreamMetadata of a snapshot holding no data streams (a clone's).
 pub fn empty_data_streams() -> SmileValue {
     SmileValue::Object(vec![
         (DATA_STREAM_CUSTOM.into(), SmileValue::Object(Vec::new())),
@@ -116,9 +117,148 @@ pub fn empty_data_streams() -> SmileValue {
     ])
 }
 
+/// projectForSnapshot's data streams: each data stream the snapshot was
+/// asked for (in the request's order) that is still in `custom` (the
+/// stored DataStreamMetadata), reconciled with the snapshot's indices
+/// (DataStream.snapshot: left out when none of its backing indices is in
+/// the snapshot), and the data stream aliases pointing to one of them,
+/// intersected (filterDataStreamAliases), as the SNAPSHOT context renders
+/// DataStreamMetadata. Returns that custom and the names it holds, in the
+/// request's order (SnapshotInfo.dataStreams). Its map is written in name
+/// order (Elasticsearch's HashMap order depends on per-JVM hashing).
+pub fn data_streams_for_snapshot(
+    custom: Option<&SmileValue>,
+    requested: &[String],
+    indices_in_snapshot: &[String],
+) -> Result<(SmileValue, Vec<String>), EsException> {
+    let entries = |key: &str| match custom.and_then(|c| c.get(key)) {
+        Some(SmileValue::Object(fields)) => fields.clone(),
+        _ => Vec::new(),
+    };
+    let stored = entries(DATA_STREAM_CUSTOM);
+    let mut names = Vec::new();
+    let mut streams: Vec<(String, SmileValue)> = Vec::new();
+    for name in requested {
+        // a data stream deleted while a partial snapshot ran is left out
+        let Some((_, ds)) = stored.iter().find(|(k, _)| k == name) else { continue };
+        if let Some(reconciled) = reconciled_data_stream(ds, indices_in_snapshot) {
+            names.push(name.clone());
+            streams.push((name.clone(), snapshot_data_stream(&reconciled)?));
+        }
+    }
+    streams.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut aliases = Vec::new();
+    for (alias, a) in entries("data_stream_aliases") {
+        let members: Vec<&str> = match a.get("data_streams") {
+            Some(SmileValue::Array(items)) => items.iter().filter_map(SmileValue::as_str).collect(),
+            _ => Vec::new(),
+        };
+        if !members.iter().any(|m| names.iter().any(|n| n == m)) {
+            continue;
+        }
+        aliases.push((alias.clone(), snapshot_alias(&a, &names)?));
+    }
+    let custom = SmileValue::Object(vec![
+        (DATA_STREAM_CUSTOM.into(), SmileValue::Object(streams)),
+        ("data_stream_aliases".into(), SmileValue::Object(aliases)),
+    ]);
+    Ok((custom, names))
+}
+
+/// The names of a stored data stream's backing or failure indices.
+fn stored_index_names(ds: &SmileValue, key: &str) -> Vec<String> {
+    match ds.get(key) {
+        Some(SmileValue::Array(items)) => {
+            items.iter().filter_map(|i| i.get("index_name").and_then(SmileValue::as_str)).map(str::to_string).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// DataStream.snapshot: the data stream without the backing and failure
+/// indices the snapshot does not hold, None when it holds none of its
+/// backing indices.
+fn reconciled_data_stream(ds: &SmileValue, indices_in_snapshot: &[String]) -> Option<SmileValue> {
+    let held = |name: &str| indices_in_snapshot.iter().any(|i| i == name);
+    if stored_index_names(ds, "indices").iter().all(|n| !held(n)) {
+        return None;
+    }
+    let SmileValue::Object(fields) = ds else { return Some(ds.clone()) };
+    let fields = fields
+        .iter()
+        .map(|(k, v)| match (k.as_str(), v) {
+            ("indices" | "failure_indices", SmileValue::Array(items)) => {
+                let kept = items
+                    .iter()
+                    .filter(|i| i.get("index_name").and_then(SmileValue::as_str).is_some_and(held))
+                    .cloned()
+                    .collect();
+                (k.clone(), SmileValue::Array(kept))
+            }
+            _ => (k.clone(), v.clone()),
+        })
+        .collect();
+    Some(SmileValue::Object(fields))
+}
+
+/// DataStream.toXContent outside the binary GATEWAY context: its mappings
+/// as an object, left out when empty.
+fn snapshot_data_stream(ds: &SmileValue) -> Result<SmileValue, EsException> {
+    let SmileValue::Object(fields) = ds else { return Ok(ds.clone()) };
+    let mut out = Vec::with_capacity(fields.len());
+    for (k, v) in fields {
+        match (k.as_str(), v) {
+            ("mappings", SmileValue::Binary(b)) => {
+                let mapping = json_tree(b)?;
+                if mapping.as_object().is_some_and(|m| !m.is_empty()) {
+                    out.push((k.clone(), smile_of(&mapping)));
+                }
+            }
+            (_, SmileValue::Binary(_)) => {
+                return Err(EsException::not_supported(format!(
+                    "writing the binary data stream field [{k}] into a snapshot is not supported yet"
+                )))
+            }
+            _ => out.push((k.clone(), v.clone())),
+        }
+    }
+    Ok(SmileValue::Object(out))
+}
+
+/// DataStreamAlias.intersect with the snapshot's data streams, rendered
+/// outside the binary context: its data streams among them (their order
+/// kept), its write data stream when it is one of them, every filter as an
+/// object.
+fn snapshot_alias(alias: &SmileValue, names: &[String]) -> Result<SmileValue, EsException> {
+    let kept = |v: &SmileValue| v.as_str().is_some_and(|d| names.iter().any(|n| n == d));
+    let mut out = Vec::new();
+    let members = match alias.get("data_streams") {
+        Some(SmileValue::Array(items)) => items.iter().filter(|v| kept(v)).cloned().collect(),
+        _ => Vec::new(),
+    };
+    out.push(("data_streams".to_string(), SmileValue::Array(members)));
+    if let Some(w) = alias.get("write_data_stream").filter(|w| kept(w)) {
+        out.push(("write_data_stream".to_string(), w.clone()));
+    }
+    let mut filters = Vec::new();
+    if let Some(SmileValue::Object(entries)) = alias.get("filters") {
+        for (ds, f) in entries {
+            let filter = match f {
+                SmileValue::Binary(b) => smile_of(&json_tree(b)?),
+                other => other.clone(),
+            };
+            filters.push((ds.clone(), filter));
+        }
+    }
+    out.push(("filters".to_string(), SmileValue::Object(filters)));
+    Ok(SmileValue::Object(out))
+}
+
 /// ProjectMetadata.toXContentChunked (SNAPSHOT context) of the snapshot's
-/// project (projectForSnapshot): its legacy templates and its customs.
-fn project_fields(project: &[(String, SmileValue)]) -> Result<Vec<(String, SmileValue)>, EsException> {
+/// project (projectForSnapshot): its legacy templates and its customs,
+/// `data_streams` (data_streams_for_snapshot) in place of the stored data
+/// streams.
+fn project_fields(project: &[(String, SmileValue)], data_streams: &SmileValue) -> Result<Vec<(String, SmileValue)>, EsException> {
     let mut out = Vec::new();
     let templates = project.iter().find(|(k, _)| k == "templates").map(|(_, v)| v.clone()).unwrap_or(SmileValue::Object(Vec::new()));
     out.push(("templates".to_string(), unbinary(&templates, false)?));
@@ -130,7 +270,7 @@ fn project_fields(project: &[(String, SmileValue)]) -> Result<Vec<(String, Smile
             name if TEMPLATE_CUSTOMS.contains(&name) => out.push((k.clone(), unbinary(v, false)?)),
             name if VERBATIM_CUSTOMS.contains(&name) => out.push((k.clone(), v.clone())),
             DATA_STREAM_CUSTOM => {
-                out.push((k.clone(), empty_data_streams()));
+                out.push((k.clone(), data_streams.clone()));
                 data_streams_written = true;
             }
             other => return Err(unsupported_custom(other)),
@@ -138,7 +278,7 @@ fn project_fields(project: &[(String, SmileValue)]) -> Result<Vec<(String, Smile
     }
     if !data_streams_written {
         // ProjectMetadata.Builder.dataStreams always puts the custom
-        out.push((DATA_STREAM_CUSTOM.to_string(), empty_data_streams()));
+        out.push((DATA_STREAM_CUSTOM.to_string(), data_streams.clone()));
     }
     Ok(out)
 }
@@ -148,11 +288,13 @@ fn project_fields(project: &[(String, SmileValue)]) -> Result<Vec<(String, Smile
 /// metadata; without it, Metadata.builder() (version 0, no cluster UUID, an
 /// empty coordination state) holding the snapshot's project. `global` is
 /// the stored `meta-data` object, `project` the default project's stored
-/// fields. Returns the blob's SMILE body.
+/// fields, `data_streams` the snapshot's DataStreamMetadata
+/// (data_streams_for_snapshot). Returns the blob's SMILE body.
 pub fn snapshot_global_metadata(
     global: Option<&SmileValue>,
     project: &[(String, SmileValue)],
     include_global_state: bool,
+    data_streams: &SmileValue,
 ) -> Result<Vec<u8>, EsException> {
     let mut fields: Vec<(String, SmileValue)> = Vec::new();
     if include_global_state {
@@ -165,7 +307,7 @@ pub fn snapshot_global_metadata(
                 fields.push((name.to_string(), v.clone()));
             }
         }
-        fields.extend(project_fields(project)?);
+        fields.extend(project_fields(project, data_streams)?);
         let mut reserved = SmileValue::Object(Vec::new());
         for (k, v) in stored {
             match k.as_str() {
@@ -197,7 +339,7 @@ pub fn snapshot_global_metadata(
         // ProjectMetadata.builder(id) with the indices only: no templates,
         // no customs but the data streams
         fields.push(("templates".into(), SmileValue::Object(Vec::new())));
-        fields.push((DATA_STREAM_CUSTOM.into(), empty_data_streams()));
+        fields.push((DATA_STREAM_CUSTOM.into(), data_streams.clone()));
         fields.push(("reserved_state".into(), SmileValue::Object(Vec::new())));
     }
     let mut g = SmileGenerator::new();
@@ -217,7 +359,7 @@ mod tests {
 
     #[test]
     fn without_global_state_is_a_fresh_metadata() {
-        let v = decode(&snapshot_global_metadata(None, &[], false).unwrap());
+        let v = decode(&snapshot_global_metadata(None, &[], false, &empty_data_streams()).unwrap());
         assert_eq!(
             serde_json::to_string(&v).unwrap(),
             r#"{"meta-data":{"version":0,"cluster_uuid":"_na_","cluster_uuid_committed":false,"cluster_coordination":{"term":0,"last_committed_config":[],"last_accepted_config":[],"voting_config_exclusions":[]},"templates":{},"data_stream":{"data_stream":{},"data_stream_aliases":{}},"reserved_state":{}}}"#
@@ -248,12 +390,62 @@ mod tests {
             ("index-graveyard".to_string(), SmileValue::Object(Vec::new())),
             ("component_template".to_string(), template),
         ];
-        let v = decode(&snapshot_global_metadata(Some(&global), &project, true).unwrap());
+        let v = decode(&snapshot_global_metadata(Some(&global), &project, true, &empty_data_streams()).unwrap());
         assert_eq!(
             serde_json::to_string(&v).unwrap(),
             r#"{"meta-data":{"version":7,"cluster_uuid":"c","cluster_uuid_committed":true,"cluster_coordination":{"term":1},"templates":{},"component_template":{"component_template":{"t":{"template":{"mappings":{"properties":{"f":{"type":"long"}}}}}}},"data_stream":{"data_stream":{},"data_stream_aliases":{}},"reserved_state":{}}}"#
         );
         let unknown = vec![("persistent_tasks".to_string(), SmileValue::Object(Vec::new()))];
-        assert!(snapshot_global_metadata(Some(&global), &unknown, true).is_err());
+        assert!(snapshot_global_metadata(Some(&global), &unknown, true, &empty_data_streams()).is_err());
+    }
+
+    #[test]
+    fn data_streams_are_reconciled_with_the_snapshot_indices() {
+        let index = |n: &str| {
+            SmileValue::Object(vec![
+                ("index_name".into(), SmileValue::String(n.into())),
+                ("index_uuid".into(), SmileValue::String(format!("{n}-uuid"))),
+            ])
+        };
+        let ds = |name: &str, indices: &[&str]| {
+            SmileValue::Object(vec![
+                ("name".into(), SmileValue::String(name.into())),
+                ("indices".into(), SmileValue::Array(indices.iter().map(|i| index(i)).collect())),
+                ("failure_indices".into(), SmileValue::Array(Vec::new())),
+                ("mappings".into(), SmileValue::Binary(es_codec::index_metadata::compress(b"{}"))),
+            ])
+        };
+        let custom = SmileValue::Object(vec![
+            (
+                DATA_STREAM_CUSTOM.into(),
+                SmileValue::Object(vec![("b".into(), ds("b", &[".ds-b-1", ".ds-b-2"])), ("a".into(), ds("a", &[".ds-a-1"]))]),
+            ),
+            (
+                "data_stream_aliases".into(),
+                SmileValue::Object(vec![(
+                    "al".into(),
+                    SmileValue::Object(vec![
+                        ("data_streams".into(), SmileValue::Array(vec![SmileValue::String("a".into()), SmileValue::String("b".into())])),
+                        ("write_data_stream".into(), SmileValue::String("a".into())),
+                        (
+                            "filters".into(),
+                            SmileValue::Object(vec![(
+                                "b".into(),
+                                SmileValue::Binary(es_codec::index_metadata::compress(br#"{"term":{"f":"v"}}"#)),
+                            )]),
+                        ),
+                    ]),
+                )]),
+            ),
+        ]);
+        let held: Vec<String> = [".ds-b-2", "other"].iter().map(|s| s.to_string()).collect();
+        let requested: Vec<String> = ["b", "a", "gone"].iter().map(|s| s.to_string()).collect();
+        let (custom, names) = data_streams_for_snapshot(Some(&custom), &requested, &held).unwrap();
+        // a holds none of its backing indices in the snapshot: left out
+        assert_eq!(names, ["b"]);
+        assert_eq!(
+            serde_json::to_string(&custom.to_json()).unwrap(),
+            r#"{"data_stream":{"b":{"name":"b","indices":[{"index_name":".ds-b-2","index_uuid":".ds-b-2-uuid"}],"failure_indices":[]}},"data_stream_aliases":{"al":{"data_streams":["b"],"filters":{"b":{"term":{"f":"v"}}}}}}"#
+        );
     }
 }

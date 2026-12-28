@@ -79,6 +79,12 @@ impl IndicesOptions {
         ..IndicesOptions::STRICT_EXPAND_OPEN
     };
 
+    /// IndicesOptions.LENIENT_EXPAND_OPEN_CLOSED (lenientExpand()).
+    pub const LENIENT_EXPAND_OPEN_CLOSED: IndicesOptions = IndicesOptions {
+        match_closed: true,
+        ..IndicesOptions::LENIENT_EXPAND_OPEN
+    };
+
     /// IndicesOptions.STRICT_EXPAND_OPEN_FORBID_CLOSED
     /// (BroadcastRequest.DEFAULT_INDICES_OPTIONS).
     pub const STRICT_EXPAND_OPEN_FORBID_CLOSED: IndicesOptions = IndicesOptions {

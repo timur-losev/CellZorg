@@ -2052,7 +2052,7 @@ impl IndicesService {
 
     /// The aliases of every index of the project: `owned` stands for the
     /// indices this node serves, then the read-only ones.
-    fn alias_holders<'a>(&'a self, owned: &'a [IndexMetadata]) -> Vec<AliasHolder<'a>> {
+    pub(crate) fn alias_holders<'a>(&'a self, owned: &'a [IndexMetadata]) -> Vec<AliasHolder<'a>> {
         let mut holders: Vec<AliasHolder> = owned.iter().map(AliasHolder::of).collect();
         for (name, f) in &self.foreign {
             holders.push(AliasHolder { index: name, uuid: &f.uuid, system: f.system, created: f.created, aliases: &f.aliases });

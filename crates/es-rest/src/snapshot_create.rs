@@ -36,9 +36,12 @@
 // data are written, and the repository's generation moves on. A request
 // that does not wait for completion is answered once the snapshot is done.
 //
-// Not supported yet (explicit errors): snapshots that name data streams or
-// their backing indices, indices this node serves read-only from an adopted
-// state, repositories written by versions before shard generations, and
+// A data stream the request names is snapshotted with its backing (and
+// failure store) indices; the global metadata holds it as the snapshot's
+// indices reconcile it (es-index snapshot_metadata).
+//
+// Not supported yet (explicit errors): indices this node serves read-only
+// from an adopted state, indices whose primaries are unassigned, repositories written by versions before shard generations, and
 // cluster state customs whose snapshot form is unknown here. A shard that
 // fails to snapshot fails the request rather than recording a PARTIAL or
 // FAILED snapshot.
@@ -70,7 +73,7 @@ use crate::admin::{body_parse_error, to_value};
 use crate::http::Response;
 use crate::indices_options::{node_boolean_value, split_string_by_comma, IndicesOptions};
 use crate::repositories::{create_repository, get_repository_data, io_cause, registered, FsRepository};
-use crate::resolver::{concrete_index_names, data_stream_of, resolve_date_math, Project};
+use crate::resolver::{concrete_index_names, data_stream_names, resolve_date_math, Project};
 use crate::rest::RestRequest;
 use crate::snapshots::{render_snapshot, Listed, RenderParams};
 
@@ -442,6 +445,9 @@ fn snapshot_shard(
 struct Plan {
     indices: Vec<String>,
     feature_states: Vec<SnapshotFeatureInfo>,
+    /// the request's data streams (dataStreamNames), whose backing indices
+    /// the concrete indices hold
+    data_streams: Vec<String>,
 }
 
 /// CreateSnapshotTask: the concrete indices, the system indices only
@@ -490,11 +496,10 @@ fn plan(node: &Node, request: &CreateSnapshotRequest) -> Result<Plan, EsExceptio
             feature_states.push(SnapshotFeatureInfo { feature_name: feature.to_string(), indices: matching });
         }
     }
-    // the request's data streams (dataStreamNames) and their indices
-    if let Some(ds) = indices.iter().find_map(|i| data_stream_of(&project, i)) {
-        return Err(EsException::not_supported(format!("snapshots of data streams are not supported yet: [{ds}]")));
-    }
-    Ok(Plan { indices, feature_states })
+    // the request's data streams (dataStreamNames); no system data stream
+    // is registered here, so feature states add none
+    let data_streams = data_stream_names(&project, request.indices_options, &request.indices)?;
+    Ok(Plan { indices, feature_states, data_streams })
 }
 
 /// IndexMetaDataGenerations.buildUniqueIdentifier
@@ -588,6 +593,13 @@ fn create_snapshot(node: &Node, request: &CreateSnapshotRequest) -> Result<Snaps
         updated.push((index, generations));
     }
 
+    // metadataForSnapshot: the data streams whose backing indices made it
+    // into the snapshot
+    let (data_streams, data_stream_names) = es_index::snapshot_metadata::data_streams_for_snapshot(
+        indices_service.data_stream_custom().as_ref(),
+        &plan.data_streams,
+        &plan.indices,
+    )?;
     // finalizeSnapshot: the SnapshotInfo
     let end_time = now_millis();
     let info = SnapshotInfo {
@@ -595,7 +607,7 @@ fn create_snapshot(node: &Node, request: &CreateSnapshotRequest) -> Result<Snaps
         uuid: snapshot.uuid.clone(),
         version_id: es_codec::index_metadata::INDEX_VERSION_CURRENT,
         indices: plan.indices.clone(),
-        data_streams: Vec::new(),
+        data_streams: data_stream_names,
         state: SnapshotState::Success,
         reason: None,
         include_global_state: Some(request.include_global_state),
@@ -612,7 +624,7 @@ fn create_snapshot(node: &Node, request: &CreateSnapshotRequest) -> Result<Snaps
         snapshot_exception("snapshot_exception", repository_name, &format!("{}/{}", snapshot.name, snapshot.uuid), "failed to update snapshot in repository", 500)
             .with_cause(e)
     };
-    finalize(node, &repo, &data, &snapshot, &info, &services, &updated, request.include_global_state).map_err(failed)?;
+    finalize(node, &repo, &data, &snapshot, &info, &services, &updated, request.include_global_state, &data_streams).map_err(failed)?;
     Ok(info)
 }
 
@@ -656,12 +668,13 @@ fn finalize(
     services: &[std::sync::Arc<IndexService>],
     updated: &[(RepositoryIndex, Vec<String>)],
     include_global_state: bool,
+    data_streams: &es_codec::smile::SmileValue,
 ) -> Result<(), EsException> {
     let indices_service = node.indices_service()?;
     let root = repo.container(None).map_err(blob_io(repo, "failed to create the repository root"))?;
     // the global metadata (metadataForSnapshot)
     let view = indices_service.state_view();
-    let global = es_index::snapshot_metadata::snapshot_global_metadata(view.global.as_ref(), &view.project, include_global_state)?;
+    let global = es_index::snapshot_metadata::snapshot_global_metadata(view.global.as_ref(), &view.project, include_global_state, data_streams)?;
     FsRepository::write_blob_atomic_as(&root, &format!("meta-{}.dat", snapshot.uuid), &serialize(GLOBAL_METADATA_CODEC, &global, repo.compress), false)
         .map_err(blob_io(repo, "failed to write the global metadata"))?;
     // each index's metadata, once per identifier

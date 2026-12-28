@@ -11,6 +11,7 @@
 pub mod aliases;
 pub mod allocation_filters;
 pub mod data_streams;
+pub mod data_stream_restore;
 pub mod data_stream_options;
 pub mod data_stream_mappings;
 pub mod data_stream_settings;

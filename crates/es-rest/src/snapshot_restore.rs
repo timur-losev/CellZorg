@@ -12,7 +12,9 @@
 //   repositories/blobstore/BlobStoreRepository.java (getSnapshotGlobalMetadata)
 //   snapshots/RestoreService.java (restoreSnapshot, startRestore,
 //     validateSnapshotRestorable, getFeatureStatesToRestore,
-//     getDataStreamsToRestore, renamedIndices, renameIndex, safeRenameIndex,
+//     getDataStreamsToRestore, validateDataStreamTemplatesExistAndWarnIfMissing,
+//     renamedIndices, renameIndex, safeRenameIndex, the data stream targets
+//     of a restore over existing data streams,
 //     updateIndexSettings, RestoreSnapshotStateTask.execute, checkPartial,
 //     validateExistingClosedIndex, ensureNoAliasNameConflicts,
 //     restoreToCreateNewIndex, restoreOverExistingIndex)
@@ -33,11 +35,16 @@
 // component and composable index templates are restored after the
 // indices (es-index global_state_restore).
 //
+// A data stream the request selects brings its backing and failure store
+// indices (renamed keeping their .ds- and .fs- prefixes); once they are
+// restored, the data stream and its aliases are put into the cluster
+// (es-index data_stream_restore). With restore_over_existing, a data
+// stream of the same name is deleted with its indices first.
+//
 // Not supported yet, each an explicit feature_not_supported: restoring
 // the global state of a snapshot holding customs this node does not model,
-// feature states (system indices) or data streams,
-// restoring over an open index, a partial restore of an index with failed
-// shards, and searchable snapshot indices.
+// feature states (system indices, system data streams), a partial restore
+// of an index with failed shards, and searchable snapshot indices.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -46,6 +53,10 @@ use std::path::Path;
 use core_codec_lucene::java_hash::JavaHashSet;
 use es_codec::index_metadata::{IndexMetadata, IndexState, SettingValue};
 use es_index::blob_store_format::{deserialize, deserialize_tree, GLOBAL_METADATA_CODEC, INDEX_METADATA_CODEC, SNAPSHOT_CODEC};
+use es_index::data_stream_restore::{
+    intersect_alias, snapshot_data_stream_template_patterns, snapshot_data_streams, DataStreamToRestore, SnapshotDataStream,
+};
+use es_index::gateway::DataStreamAliasInfo;
 use es_index::global_state_restore::{global_state_from_snapshot, GlobalStateToRestore};
 use es_index::errors::{repository, EsException};
 use es_index::recovery_state::SnapshotSource;
@@ -67,6 +78,10 @@ use crate::repositories::{create_repository, get_repository_data, registered, Fs
 use crate::rest::RestRequest;
 use crate::snapshot_create::{blob_io, indices_options_from_map, scalar_text, string_list, SNAPSHOT_OPERATIONS};
 
+/// DataStream.BACKING_INDEX_PREFIX
+const BACKING_INDEX_PREFIX: &str = ".ds-";
+/// DataStream.FAILURE_STORE_PREFIX
+const FAILURE_STORE_PREFIX: &str = ".fs-";
 /// SnapshotsService.NO_FEATURE_STATES_VALUE
 const NO_FEATURE_STATES_VALUE: &str = "none";
 /// MetadataCreateIndexService.MAX_INDEX_NAME_BYTES
@@ -439,11 +454,22 @@ fn safe_rename_index(index: &str, pattern: &str, replacement: &str) -> Result<St
     Ok(out)
 }
 
-/// RestoreService.renameIndex for an index that is no data stream's
-fn rename_index(index: &str, request: &RestoreSnapshotRequest) -> Result<String, EsException> {
-    match (&request.rename_pattern, &request.rename_replacement) {
-        (Some(pattern), Some(replacement)) => safe_rename_index(index, pattern, replacement),
-        _ => Ok(index.to_string()),
+/// RestoreService.renameIndex: a data stream's backing (.ds-) or failure
+/// store (.fs-) index keeps its prefix, the rest renamed.
+fn rename_data_stream_index(index: &str, request: &RestoreSnapshotRequest, backing: bool, failure_store: bool) -> Result<String, EsException> {
+    let (Some(pattern), Some(replacement)) = (&request.rename_pattern, &request.rename_replacement) else {
+        return Ok(index.to_string());
+    };
+    let prefix = if failure_store && index.starts_with(FAILURE_STORE_PREFIX) {
+        Some(FAILURE_STORE_PREFIX)
+    } else if backing && index.starts_with(BACKING_INDEX_PREFIX) {
+        Some(BACKING_INDEX_PREFIX)
+    } else {
+        None
+    };
+    match prefix {
+        Some(prefix) => Ok(format!("{prefix}{}", safe_rename_index(&index[prefix.len()..], pattern, replacement)?)),
+        None => safe_rename_index(index, pattern, replacement),
     }
 }
 
@@ -470,12 +496,16 @@ pub(crate) fn snapshot_index_metadata(repo: &FsRepository, data: &RepositoryData
 }
 
 /// BlobStoreRepository.getSnapshotGlobalMetadata: the snapshot's global
-/// metadata, read for restoring
-fn snapshot_global_state(repo: &FsRepository, id: &SnapshotId) -> Result<GlobalStateToRestore, EsException> {
+/// metadata blob, decoded
+fn snapshot_global_tree(repo: &FsRepository, id: &SnapshotId) -> Result<es_codec::smile::SmileValue, EsException> {
     let failed = |e: String| repository(Some(&repo.name), &format!("failed to read global metadata for {id}: {e}"), None);
     let blob = fs::read(repo.root.join(format!("meta-{}.dat", id.uuid))).map_err(blob_io(repo, "failed to read global metadata"))?;
-    let doc = deserialize_tree(GLOBAL_METADATA_CODEC, &blob).map_err(|e| failed(format!("{e:?}")))?;
-    global_state_from_snapshot(&doc)
+    deserialize_tree(GLOBAL_METADATA_CODEC, &blob).map_err(|e| failed(format!("{e:?}")))
+}
+
+/// getSnapshotGlobalMetadata, read for restoring the global state
+fn snapshot_global_state(repo: &FsRepository, id: &SnapshotId) -> Result<GlobalStateToRestore, EsException> {
+    global_state_from_snapshot(&snapshot_global_tree(repo, id)?)
 }
 
 /// RestoreService.updateIndexSettings
@@ -616,7 +646,7 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
     } else {
         None
     };
-    let request_indices: Vec<String> = if request.indices.is_empty() { vec!["*".to_string()] } else { request.indices.clone() };
+    let mut request_indices: Vec<String> = if request.indices.is_empty() { vec!["*".to_string()] } else { request.indices.clone() };
     // getFeatureStatesToRestore
     let feature_states = feature_states_to_restore(request, &id, &info)?;
     if let Some(feature) = feature_states.first() {
@@ -625,14 +655,59 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
             request.repository, request.snapshot
         )));
     }
-    // getDataStreamsToRestore: the data streams the request selects
-    let lenient = IndicesOptions::LENIENT_EXPAND_OPEN;
-    let streams = filter_indices(&info.data_streams, &request_indices, &lenient)?;
-    if let Some(stream) = streams.first() {
-        return Err(EsException::not_supported(format!(
-            "[{}:{}] restoring the data stream [{stream}] is not supported yet",
-            request.repository, request.snapshot
-        )));
+    // getDataStreamsToRestore: the data streams the request selects, from
+    // the snapshot's global metadata (no system data stream is registered
+    // here, so a system one is never restored through a feature state)
+    let lenient = IndicesOptions::LENIENT_EXPAND_OPEN_CLOSED;
+    let requested_streams = filter_indices(&info.data_streams, &request_indices, &lenient)?;
+    let mut streams_to_restore: Vec<SnapshotDataStream> = Vec::new();
+    let mut stream_aliases: Vec<DataStreamAliasInfo> = Vec::new();
+    if !requested_streams.is_empty() {
+        let in_snapshot = snapshot_data_streams(&snapshot_global_tree(&repo, &id)?)?;
+        for name in &requested_streams {
+            let ds = in_snapshot.streams.iter().find(|s| &s.name == name).ok_or_else(|| {
+                EsException::internal(format!("data stream [{name}] of snapshot [{}] is not in its global metadata", id.name))
+            })?;
+            if !ds.is_system() {
+                streams_to_restore.push(ds.clone());
+            } else if request_indices.contains(name) {
+                return Err(EsException::illegal_argument(format!(
+                    "requested system data stream [{name}], but system data streams can only be restored as part of a feature state"
+                )));
+            }
+        }
+        if request.include_aliases {
+            for alias in &in_snapshot.aliases {
+                let copy = intersect_alias(alias, &|d| streams_to_restore.iter().any(|s| s.name == d));
+                if !copy.data_streams.is_empty() {
+                    stream_aliases.push(copy);
+                }
+            }
+        }
+    }
+    // validateDataStreamTemplatesExistAndWarnIfMissing
+    if !streams_to_restore.is_empty() {
+        let mut patterns = node.indices_service()?.data_stream_template_patterns();
+        if let Some(state) = &global_state {
+            patterns.extend(snapshot_data_stream_template_patterns(&state.customs));
+        }
+        for ds in &streams_to_restore {
+            if !patterns.iter().any(|p| es_data::glob::glob_match(p, &ds.name)) {
+                es_data::header_warning::add_warning(&format!(
+                    "Snapshot [default:{}:{}/{}] contains data stream [{}] but custer does not have a matching index template. This will cause \
+                     rollover to fail until a matching index template is created",
+                    request.repository, id.name, id.uuid, ds.name
+                ));
+            }
+        }
+    }
+    // the data streams' backing and failure store indices in their place
+    request_indices.retain(|i| !streams_to_restore.iter().any(|s| &s.name == i));
+    let backing: Vec<String> = streams_to_restore.iter().flat_map(|s| s.backing_indices()).collect();
+    let failure: Vec<String> = streams_to_restore.iter().flat_map(|s| s.failure_indices()).collect();
+    for set in [&backing, &failure] {
+        let ordered = JavaHashSet::from_collection(set.iter().map(String::as_str));
+        request_indices.extend(ordered.iter().map(str::to_string));
     }
     // system indices come from feature states only
     let system_in_snapshot: Vec<&String> = info.feature_states.iter().flat_map(|f| f.indices.iter()).collect();
@@ -655,7 +730,7 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
     // renamedIndices: a HashMap of the new names
     let mut renamed: Vec<(String, IndexToRestore)> = Vec::new();
     for index in &requested {
-        let new_name = rename_index(index, request)?;
+        let new_name = rename_data_stream_index(index, request, backing.contains(index), failure.contains(index))?;
         let index_id = data
             .indices
             .iter()
@@ -679,8 +754,24 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
     let ordered: Vec<&(String, IndexToRestore)> =
         order.iter().map(|n| renamed.iter().find(|(r, _)| r == n).expect("same names")).collect();
 
-    // RestoreSnapshotStateTask.execute
+    // restore_over_existing: the cluster's data streams of the restored
+    // names are deleted with their indices, then restored from the snapshot
     let indices_service = node.indices_service()?;
+    let mut streams_over: Vec<String> = Vec::new();
+    let mut replaced_indices: Vec<String> = Vec::new();
+    if request.restore_over_existing {
+        let current = indices_service.data_streams()?;
+        for ds in &streams_to_restore {
+            if let Some(name) = indices_service.data_stream_to_restore_over(&ds.name)? {
+                let existing = current.streams.iter().find(|s| s.name == name).expect("checked");
+                replaced_indices.extend(existing.indices.iter().chain(&existing.failure_indices).cloned());
+                streams_over.push(name);
+            }
+        }
+    }
+    let stream_owned: Vec<&String> = backing.iter().chain(&failure).collect();
+
+    // RestoreSnapshotStateTask.execute
     let restore_uuid = random_base64_uuid();
     let version = crate::index_versions::to_release_version(info.version_id);
     let mut targets = Vec::with_capacity(ordered.len());
@@ -703,16 +794,21 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
                 &format!("index [{}] wasn't fully snapshotted - cannot restore", index.snapshot_name),
             ));
         }
-        let current = indices_service.get(new_name).map(|svc| svc.metadata());
+        // an index of a data stream restored over is deleted first
+        let replaced = replaced_indices.contains(new_name);
+        let current = if replaced { None } else { indices_service.get(new_name).map(|svc| svc.metadata()) };
         let mut updated = match &current {
             None => {
-                if indices_service.foreign().contains_key(new_name.as_str()) {
+                if replaced {
+                    // its name was the deleted index's
+                } else if indices_service.foreign().contains_key(new_name.as_str()) {
                     return Err(EsException::not_supported(format!(
                         "restoring over index [{new_name}], which this node serves read-only, is not supported yet"
                     )));
+                } else {
+                    // ensureValidIndexName, then restoreToCreateNewIndex
+                    indices_service.validate_new_index_name(new_name)?;
                 }
-                // ensureValidIndexName, then restoreToCreateNewIndex
-                indices_service.validate_new_index_name(new_name)?;
                 let mut m = snapshot_meta.clone();
                 m.state = IndexState::Open;
                 m.name = new_name.clone();
@@ -723,7 +819,9 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
                 // validateExistingClosedIndex (an open index is restored
                 // over only when the request asks to)
                 if current.state != IndexState::Close {
-                    if request.restore_over_existing {
+                    // a data stream's index is restored over with its data
+                    // stream only
+                    if request.restore_over_existing && !stream_owned.contains(&new_name) {
                         // validateExistingOpenIndexForRestore (no
                         // resharding, snapshot or other restore of it runs
                         // here at the same time)
@@ -789,9 +887,33 @@ fn restore_snapshot(node: &Node, request: &RestoreSnapshotRequest) -> Result<Res
         let index = by_name.get(name).ok_or("not a restored index")?;
         restore_shard_files(&repo, &id, &index.index_id, shard, dir)
     };
+    // the data streams' renames (String.replaceAll)
+    let renamer = |name: &str| -> Result<String, EsException> {
+        match (&request.rename_pattern, &request.rename_replacement) {
+            (Some(pattern), Some(replacement)) => safe_rename_index(name, pattern, replacement),
+            _ => Ok(name.to_string()),
+        }
+    };
+    let rename: Option<&dyn Fn(&str) -> Result<String, EsException>> =
+        if request.rename_pattern.is_some() && request.rename_replacement.is_some() { Some(&renamer) } else { None };
+    // applyDataStreamRestores' alias merges, checked before anything changes
+    indices_service.check_data_stream_alias_restores(&stream_aliases, rename, &streams_over)?;
+    if !streams_over.is_empty() {
+        indices_service.delete_data_streams(&streams_over)?;
+    }
     if !targets.is_empty() {
         indices_service.restore_indices(targets, &mut fill)?;
     }
+    // applyDataStreamRestores (updateDataStream: renamed, on the restored
+    // indices)
+    let mut restored_streams = Vec::with_capacity(streams_to_restore.len());
+    for ds in &streams_to_restore {
+        let indices = ds.backing_indices().iter().map(|i| rename_data_stream_index(i, request, true, false)).collect::<Result<_, _>>()?;
+        let failure_indices =
+            ds.failure_indices().iter().map(|i| rename_data_stream_index(i, request, false, true)).collect::<Result<_, _>>()?;
+        restored_streams.push(DataStreamToRestore { name: renamer(&ds.name)?, snapshot: ds.clone(), indices, failure_indices });
+    }
+    indices_service.restore_data_streams(&restored_streams, &stream_aliases, rename)?;
     // applyGlobalStateRestore
     if let Some(state) = &global_state {
         indices_service.restore_global_state(state)?;
