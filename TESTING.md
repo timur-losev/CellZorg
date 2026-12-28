@@ -540,6 +540,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | 1fbc972: analysis files from the config directory, the type_as_payload filter | 2561 of 2600 (98.5%): no change; no regressions (in module suites: analysis-common `40_token_filters/stemmer_override file access` and `termvectors/10_payloads` 2 new passes, 156 of 161) |
 | 2026-12-28 | d1f3491: user agent regex files from the config directory | 2561 of 2600 (98.5%): no change; no regressions (in module suites: ingest-common `410_useragent_custom_regex` and `420_useragent_custom_regex_legacy` 2 new passes, 184 of 193) |
 | 2026-12-28 | 8d0bb37: the node's elasticsearch.yml | 2561 of 2600 (98.5%): no change; no regressions |
+| 2026-12-28 | d3ea1f8: completion inputs analyzed into a token graph, match_phrase_prefix in validate_query explanations | 2561 of 2600 (98.5%): no change; no regressions (in module suites: analysis-common `search.suggest/30_synonyms` and `indices/validate_query/10_synonyms` 2 new passes, 158 of 161) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
