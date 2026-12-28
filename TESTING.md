@@ -523,6 +523,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | 0590017: filter and filters aggregation profiles | 2542 of 2600 (97.8%): no change; no regressions (in the aggregations module's suite 614 to 616 of 641) |
 | 2026-12-28 | aa401ea: range, date_range and geo_distance aggregation profiles | 2542 of 2600 (97.8%): no change; no regressions (the aggregations module's suite unchanged at 616 of 641) |
 | 2026-12-28 | 8c3d506: deferred terms sub-aggregators' leaf collectors | 2542 of 2600 (97.8%): no change; no regressions (the aggregations module's suite unchanged at 616 of 641) |
+| 2026-12-28 | 93bd12b: geo grid, ip_prefix, ip_range, rare_terms, variable_width_histogram and adjacency_matrix profiles | 2542 of 2600 (97.8%): no change; no regressions (the aggregations module's suite unchanged at 616 of 641) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
