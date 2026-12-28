@@ -3204,6 +3204,7 @@ fn terms_buckets<K: Ord + std::hash::Hash + Clone>(
     let mut counts: HashMap<K, u64> = HashMap::new();
     let mut docs: HashMap<K, Vec<Vec<i32>>> = HashMap::new();
     let collected: usize = keyed.iter().map(Vec::len).sum();
+    profile::recorded_leaves(keyed.iter().map(|l| !l.is_empty()));
     for (i, pairs) in keyed.into_iter().enumerate() {
         for (doc, key, n) in pairs {
             if with_subs {

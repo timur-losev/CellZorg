@@ -110,7 +110,9 @@
 // The phases: an aggregator initializes once (preCollection), builds a
 // leaf collector for each segment its parent asks it to (once per
 // segment; a FilterByFilterAggregator collecting its sub-aggregations asks
-// once per filter, a sampler once more when it replays the docs it kept),
+// once per filter, a sampler once more when it replays the docs it kept,
+// a deferred sub-aggregator once per leaf its parent recorded documents
+// in),
 // collects each document of each owning bucket (none for a global
 // aggregation, which searches its own documents for its sub-aggregators,
 // a min or max reading its segments' points, a NonCollectingAggregator,
@@ -333,6 +335,11 @@ struct Node {
     weights: Vec<(Query, FilterUse)>,
     /// the leaves it collected documents of
     docs_in: Vec<bool>,
+    /// its sub-aggregations a BestBucketsDeferringCollector defers
+    /// (a terms aggregator's; see defer_leaves)
+    deferred: Vec<String>,
+    /// the leaves a terms aggregator collected values of (recorded_leaves)
+    recorded: Option<Vec<bool>>,
     children: Vec<Node>,
 }
 
@@ -430,14 +437,41 @@ impl Session {
     /// AggregationProfiler.getTree: the aggregators, in request order;
     /// and the weights of their filters
     pub(crate) fn finish(self) -> AggProfile {
-        let Some(st) = STATE.with(|s| s.borrow_mut().take()) else {
+        let Some(mut st) = STATE.with(|s| s.borrow_mut().take()) else {
             return AggProfile::default();
         };
+        for root in &mut st.roots {
+            defer_leaves(root, st.segments);
+        }
         let mut weights = Vec::new();
         for root in &st.roots {
             filter_weights(root, st.segments, &mut weights);
         }
         AggProfile { results: st.roots.iter().map(Node::result).collect(), weights }
+    }
+}
+
+/// BestBucketsDeferringCollector.prepareSelectedBuckets: a terms
+/// aggregator's deferred sub-aggregators build a leaf collector for each
+/// leaf collector of its own that recorded documents (here: in the share
+/// of the leaves it collected documents of), their own sub-aggregators as
+/// many in proportion.
+fn defer_leaves(node: &mut Node, segments: usize) {
+    for c in &mut node.children {
+        defer_leaves(c, segments);
+    }
+    if node.deferred.is_empty() || segments == 0 {
+        return;
+    }
+    fn scale(n: &mut Node, recorded: i64, segments: i64) {
+        n.leaves = n.leaves * recorded / segments;
+        for c in &mut n.children {
+            scale(c, recorded, segments);
+        }
+    }
+    let recorded = node.recorded.as_ref().unwrap_or(&node.docs_in).iter().filter(|&&d| d).count() as i64;
+    for c in node.children.iter_mut().filter(|c| node.deferred.contains(&c.name)) {
+        scale(c, recorded, segments as i64);
     }
 }
 
@@ -635,6 +669,8 @@ fn describe_level(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved], parent: Par
             fixed_buckets: d.fixed_buckets,
             weights: d.weights,
             docs_in: vec![false; cx.reader.leaves.len()],
+            deferred: d.deferred,
+            recorded: None,
             children,
         });
     }
@@ -653,6 +689,7 @@ struct Desc {
     filters: Vec<Vec<u8>>,
     fixed_buckets: Option<i64>,
     weights: Vec<(Query, FilterUse)>,
+    deferred: Vec<String>,
 }
 
 impl Desc {
@@ -668,6 +705,7 @@ impl Desc {
             filters: Vec::new(),
             fixed_buckets: None,
             weights: Vec::new(),
+            deferred: Vec::new(),
         }
     }
 
@@ -1237,6 +1275,7 @@ fn terms(
     if !deferred.is_empty() {
         d.debug.push(("deferred_aggregators".into(), D::Strs(deferred.clone())));
     }
+    d.deferred = deferred.clone();
     // a deferred sub-aggregation collects the docs of the buckets kept;
     // the others every document of every bucket
     d.sub_collect = if deferred.len() == spec.subs.len() { SubCollect::AsEvaluated } else { SubCollect::EveryPair };
@@ -1887,6 +1926,22 @@ pub(super) fn buckets_collected(distinct: usize, pairs: usize) {
     });
 }
 
+/// The leaves a terms aggregation being evaluated collected a value of
+/// (the documents its deferring collector records).
+pub(super) fn recorded_leaves(leaves: impl Iterator<Item = bool>) {
+    if !active() {
+        return;
+    }
+    STATE.with(|s| {
+        if let Some(node) = s.borrow_mut().as_mut().and_then(State::current) {
+            let recorded = node.recorded.get_or_insert_with(|| vec![false; node.docs_in.len()]);
+            for (r, l) in recorded.iter_mut().zip(leaves) {
+                *r |= l;
+            }
+        }
+    });
+}
+
 /// A debug counter of the aggregation being evaluated (an
 /// auto_date_histogram's surviving buckets).
 pub(super) fn counter(key: &'static str, n: i64) {
@@ -2007,6 +2062,44 @@ fn pruning(node: &mut Node, reader: &IndexReader, spec: &AggSpec, matching: &[Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn node(name: &str, leaves: i64, children: Vec<Node>) -> Node {
+        Node {
+            name: name.into(),
+            ty: String::new(),
+            debug: Vec::new(),
+            counters: Vec::new(),
+            mode: Mode::Plain,
+            nanos: 0,
+            leaves,
+            collects: 0,
+            built: 0,
+            never_built: false,
+            sub_collect: SubCollect::AsEvaluated,
+            pairs: 0,
+            filters: Vec::new(),
+            fixed_buckets: None,
+            weights: Vec::new(),
+            docs_in: vec![false; 3],
+            deferred: Vec::new(),
+            recorded: None,
+            children,
+        }
+    }
+
+    #[test]
+    fn deferred_sub_aggregators_build_leaf_collectors_where_documents_were_recorded() {
+        let mut terms = node("t", 3, vec![node("deferred", 3, vec![node("below", 3, vec![])]), node("sorted_on", 3, vec![])]);
+        terms.deferred = vec!["deferred".into()];
+        terms.docs_in = vec![true, true, true];
+        // two of the three leaves had a value of the field
+        terms.recorded = Some(vec![true, false, true]);
+        defer_leaves(&mut terms, 3);
+        assert_eq!(terms.leaves, 3);
+        assert_eq!(terms.children[0].leaves, 2);
+        assert_eq!(terms.children[0].children[0].leaves, 2);
+        assert_eq!(terms.children[1].leaves, 3);
+    }
 
     #[test]
     fn filters_unite_with_the_top_level_query_as_lucene_rewrites_them() {
