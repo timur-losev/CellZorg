@@ -1,0 +1,80 @@
+## logical lines that are empty apart from continuations: where the input ends matters
+"\\"	{1} ""=""
+" \\"	{1} ""=""
+"\x09\\"	{1} ""=""
+"\\\x0A"	{1} ""=""
+"\\\x0D"	{1} ""=""
+"\\\x0D\x0A"	{0}
+" \\\x0A"	{1} ""=""
+"\\\x0A "	{0}
+"\\\x0A\x09"	{0}
+"\\\x0A\x0A"	{0}
+"\\\x0A \x0A"	{0}
+"\\\x0A\\"	{1} ""=""
+"\\\x0A\\\x0A"	{1} ""=""
+"\\\x0A \\"	{1} ""=""
+"\\\x0A \\\x0A"	{1} ""=""
+"\\\x0A \\\x0A "	{0}
+" \\\x0D\x0A"	{0}
+"\\\x0A\\\x0D\x0A"	{0}
+"\\\x0A\\\x0D"	{1} ""=""
+"a=1\x0A\\\x0D\x0A"	{1} "a"="1"
+"a=1\x0A\\\x0D"	{2} ""="" "a"="1"
+"#c\x0A\\"	{1} ""=""
+"#c\\\x0A\\"	{1} ""=""
+"\\\x0A#c\x0A\\"	{1} ""=""
+"\\\\\\"	{1} "\\"=""
+"\\ "	{1} " "=""
+"\\\x09"	{1} "\u0009"=""
+"\\\x0Ax"	{1} "x"=""
+"\\\x0A x"	{1} "x"=""
+"\\\x0A\x0Ax"	{1} "x"=""
+"\\\x0A\x0D\x0Ax"	{1} "x"=""
+"\\\x0A \x0Ax"	{1} "x"=""
+"\\\x0A\\\x0A\x0Ax"	{1} "x"=""
+"a=1\x0A\\"	{2} ""="" "a"="1"
+"a=1\x0A\\\x0A"	{2} ""="" "a"="1"
+"a=1\x0A\\\x0A "	{1} "a"="1"
+"a=1\x0A\\\x0A\x0A"	{1} "a"="1"
+"a=1\x0A\\\x0Ab=2"	{2} "a"="1" "b"="2"
+## continuation of a key-value line ending at end of input, with and without white space after
+"k=v\\\x0A"	{1} "k"="v"
+"k=v\\\x0A "	{1} "k"="v"
+"k=v\\\x0A\x0A"	{1} "k"="v"
+"k=v\\\x0A \x0A"	{1} "k"="v"
+"k=\\\x0A"	{1} "k"=""
+"k=\\\x0A "	{1} "k"=""
+"k\\\x0A"	{1} "k"=""
+"k\\\x0A "	{1} "k"=""
+"k \\\x0A"	{1} "k"=""
+"k \\\x0A "	{1} "k"=""
+## continuation lines that are themselves comments or blank, more than one
+"k=a\\\x0A#b\\\x0Ac"	{1} "k"="a#bc"
+"k=a\\\x0A!b\x0Ac=d"	{2} "c"="d" "k"="a!b"
+"#a\\\x0A#b\\\x0Ak=v"	{1} "k"="v"
+## white space before a comment marker after a CR-only terminator
+"a=1\x0D  #c\x0D  b=2"	{2} "a"="1" "b"="2"
+## form feed and tab as the only characters of a line
+"\x0C\x0Aa=1"	{1} "a"="1"
+"\x09\x0Aa=1"	{1} "a"="1"
+## long lines (over 8192 bytes) and constructs straddling 8192-byte boundaries
+"k=" + 8188 x + "\\u0041\\\x0A  B\x0Az=1"	k is 8188 x + "AB": true
+prefix 8180 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8181 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8182 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8183 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8184 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8185 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8186 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8187 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8188 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8189 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8190 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8191 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8192 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8193 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8194 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8195 bytes then \u0041 + continuation: as expected true, same on all paths true
+prefix 8196 bytes then \u0041 + continuation: as expected true, same on all paths true
+20000-byte key, 70000-byte value: keys 1, key length 20000, value length 70000
+-- 72 cases; one-byte-read and load(Reader) results differing from load(InputStream): 0

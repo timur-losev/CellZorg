@@ -1,0 +1,4 @@
+## shipped descriptors: Properties.load vs naive first-'=' split
+descriptor files: 120, identical to the naive reading: 120
+any CR byte: false, any byte > 0x7E: false, any backslash: false, any BOM: false, any line ending in white space: false
+keys seen: [classname, deployment.target, description, elasticsearch.version, extended.plugins, has.native.controller, java.version, modulename, name, native.controller.enabled.settings, version]

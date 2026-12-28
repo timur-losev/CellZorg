@@ -1,0 +1,71 @@
+## malformed \u escapes: too few hex digits, non-hex digits, \u at end of input
+"k=\\u"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u1"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u123"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u\x0A"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12\x0A"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u123\x0D\x0A"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12\x0Aab"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12\x0Aabcd"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12\x0A\x0A"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12 "	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12  "	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12  x"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12g4"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\uZZZZ"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\uG000"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u000G"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u 123"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u-123"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u+123"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u0x41"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\uuu0041"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\uu0041"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\U0041"	{1} "k"="U0041"
+"k=\\u\\u0041"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u00\\u41"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u00\xE91"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u004\x00"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+## the same in a key, and with a continuation
+"\\u12=v"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"\\uZZ=v"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k\\u=v"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k\\u004=1"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k\\u004 1"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k\\u004:1"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k\\u0041=1"	{1} "kA"="1"
+"k=1\\u004"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12\\\x0A"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12\\\x0A  3"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12\\"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+"k=\\u12\\\x0A\x0A"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={0}
+## the first malformed escape aborts the load; entries of earlier lines stay in the Properties object
+"a=1\x0Ab=\\uZZZZ\x0Ac=3"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={1} "a"="1"
+"a=1\x0Ab=2\\u12"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={1} "a"="1"
+"a=1\x0A\\uZZ=2\x0Ac=3"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={1} "a"="1"
+"a=1\x0Ab=x\\uq\x0Ac=\\u12"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.  partial={1} "a"="1"
+## the exception's message, toString, getCause, and load(Reader)
+stream toString	java.lang.IllegalArgumentException: Malformed \uxxxx encoding.
+stream getCause	null
+stream class hierarchy	java.lang.IllegalArgumentException < java.lang.RuntimeException < java.lang.Exception
+reader "k=\\u12"	EX java.lang.IllegalArgumentException: Malformed \uxxxx encoding.
+## null arguments and I/O errors
+load((InputStream) null)	EX java.lang.NullPointerException: inStream parameter is null
+load((Reader) null)	EX java.lang.NullPointerException: reader parameter is null
+stream that throws IOException("boom") after 4 bytes	EX java.io.IOException: boom  partial={0}
+stream whose read throws UncheckedIOException	EX java.io.UncheckedIOException: java.io.IOException: unchecked
+## stream is left open and positioned at its end
+available() after load	0
+## load() adds to an existing Properties object, it does not clear it
+pre-set x=0 a=0, then load "a=1"	{2} "a"="1" "x"="0"
+## stringPropertyNames / getProperty after a load
+stringPropertyNames().size()	4
+getProperty("")	"e"
+getProperty("k")	""
+getProperty("K")	"2"
+getProperty(" ")	"sp"
+getProperty("missing")	null
+size()	4
+stringPropertyNames().add	EX java.lang.UnsupportedOperationException: null
+-- 44 cases; one-byte-read and load(Reader) results differing from load(InputStream): 0

@@ -1,0 +1,66 @@
+/open prelude.jsh
+h("## logical lines that are empty apart from continuations: where the input ends matters");
+c("\\");
+c(" \\");
+c("\t\\");
+c("\\\n");
+c("\\\r");
+c("\\\r\n");
+c(" \\\n");
+c("\\\n ");
+c("\\\n\t");
+c("\\\n\n");
+c("\\\n \n");
+c("\\\n\\");
+c("\\\n\\\n");
+c("\\\n \\");
+c("\\\n \\\n");
+c("\\\n \\\n ");
+c(" \\\r\n");
+c("\\\n\\\r\n");
+c("\\\n\\\r");
+c("a=1\n\\\r\n");
+c("a=1\n\\\r");
+c("#c\n\\");
+c("#c\\\n\\");
+c("\\\n#c\n\\");
+c("\\\\\\");
+c("\\ ");
+c("\\\t");
+c("\\\nx");
+c("\\\n x");
+c("\\\n\nx");
+c("\\\n\r\nx");
+c("\\\n \nx");
+c("\\\n\\\n\nx");
+c("a=1\n\\");
+c("a=1\n\\\n");
+c("a=1\n\\\n ");
+c("a=1\n\\\n\n");
+c("a=1\n\\\nb=2");
+h("## continuation of a key-value line ending at end of input, with and without white space after");
+c("k=v\\\n");
+c("k=v\\\n ");
+c("k=v\\\n\n");
+c("k=v\\\n \n");
+c("k=\\\n");
+c("k=\\\n ");
+c("k\\\n");
+c("k\\\n ");
+c("k \\\n");
+c("k \\\n ");
+h("## continuation lines that are themselves comments or blank, more than one");
+c("k=a\\\n#b\\\nc");
+c("k=a\\\n!b\nc=d");
+c("#a\\\n#b\\\nk=v");
+h("## white space before a comment marker after a CR-only terminator");
+c("a=1\r  #c\r  b=2");
+h("## form feed and tab as the only characters of a line");
+c("\f\na=1");
+c("\t\na=1");
+h("## long lines (over 8192 bytes) and constructs straddling 8192-byte boundaries");
+{ byte[] b = lat("k=" + "x".repeat(8188) + "\\u0041\\\n  B\nz=1"); String r = viaStream(b); cases++; if (!r.equals(viaOneByte(b)) || !r.equals(viaReader(b))) differ++; h("\"k=\" + 8188 x + \"\\\\u0041\\\\\\x0A  B\\x0Az=1\"\tk is 8188 x + \"AB\": " + r.equals("{2} \"k\"=\"" + "x".repeat(8188) + "AB\" \"z\"=\"1\"")); }
+for (int n = 8180; n <= 8196; n++) { String in = "k=" + "y".repeat(n - 2) + "\\u0041\\\r\n  B\\\\\r\nz=1"; byte[] b = lat(in); String r = viaStream(b), r1 = viaOneByte(b), r2 = viaReader(b); cases++; String exp = "{2} \"k\"=\"" + "y".repeat(n - 2) + "AB\\\\\" \"z\"=\"1\""; System.out.println("prefix " + n + " bytes then \\u0041 + continuation: as expected " + r.equals(exp) + ", same on all paths " + (r.equals(r1) && r.equals(r2))); if (!r.equals(r1) || !r.equals(r2)) differ++; }
+{ String key = "K".repeat(20000); String val = "V".repeat(70000); byte[] b = lat(key + "=" + val + "\n"); Properties p = new Properties(); p.load(new ByteArrayInputStream(b)); h("20000-byte key, 70000-byte value: keys " + p.size() + ", key length " + p.stringPropertyNames().iterator().next().length() + ", value length " + p.getProperty(key).length()); }
+summary();
+/exit

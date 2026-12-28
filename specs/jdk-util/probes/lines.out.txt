@@ -1,0 +1,104 @@
+## empty and blank input
+""	{0}
+"\x0A"	{0}
+"\x0D\x0A\x0D\x0A"	{0}
+" \x09\x0C\x0A \x09\x0C"	{0}
+"   "	{0}
+## line terminators
+"a=1\x0Ab=2"	{2} "a"="1" "b"="2"
+"a=1\x0Db=2"	{2} "a"="1" "b"="2"
+"a=1\x0D\x0Ab=2"	{2} "a"="1" "b"="2"
+"a=1\x0A\x0Db=2"	{2} "a"="1" "b"="2"
+"a=1\x0D\x0D\x0Ab=2"	{2} "a"="1" "b"="2"
+"a=1\x0A\x0A\x0Ab=2\x0A"	{2} "a"="1" "b"="2"
+"a=1\x0D\x0A"	{1} "a"="1"
+"a=1\x0D"	{1} "a"="1"
+"a=1"	{1} "a"="1"
+## comments
+"#c\x0Ak=v"	{1} "k"="v"
+"!c\x0Ak=v"	{1} "k"="v"
+"  #c\x0Ak=v"	{1} "k"="v"
+"\x09!c\x0Ak=v"	{1} "k"="v"
+"\x0C#c\x0Ak=v"	{1} "k"="v"
+"#\x0Ak=v"	{1} "k"="v"
+"!"	{0}
+"#k=v"	{0}
+"# k=v\x0D\x0A!k2=v2\x0Dk3=v3"	{1} "k3"="v3"
+"k=v#c"	{1} "k"="v#c"
+"k=v !c"	{1} "k"="v !c"
+"k #c"	{1} "k"="#c"
+"k\x09!c"	{1} "k"="!c"
+"\\#k=v"	{1} "#k"="v"
+"\\!k=v"	{1} "!k"="v"
+"k=#v"	{1} "k"="#v"
+"#=v"	{0}
+## a comment ending in a backslash does not continue
+"#c\\\x0Ak=v"	{1} "k"="v"
+"#c\\\x0A  k=v"	{1} "k"="v"
+"!c\\\x0D\x0Ak=v"	{1} "k"="v"
+"#c\\"	{0}
+## escapes inside comments are not processed (no error for a malformed one)
+"#\\uZZZZ\x0Ak=v"	{1} "k"="v"
+"!\\u12\x0Ak=v"	{1} "k"="v"
+"#\\u"	{0}
+## continuation: odd vs even backslashes
+"k=a\\\x0Ab"	{1} "k"="ab"
+"k=a\\\\\x0Ab=c"	{2} "b"="c" "k"="a\\"
+"k=a\\\\\\\x0Ab"	{1} "k"="a\\b"
+"k=a\\\\\\\\\x0Ab=c"	{2} "b"="c" "k"="a\\\\"
+"k=a\\\x0D\x0Ab"	{1} "k"="ab"
+"k=a\\\x0Db"	{1} "k"="ab"
+"k=a\\\x0A\x0Db=c"	{2} "b"="c" "k"="a"
+## continuation: leading white space of the continuation line is dropped, trailing white space before the backslash kept
+"k=a\\\x0A   b"	{1} "k"="ab"
+"k=a \\\x0A b"	{1} "k"="a b"
+"k=a\\\x0A \x09\x0Cb"	{1} "k"="ab"
+"k=a\\\x0A\\ b"	{1} "k"="a b"
+"k=a\\\x0A\x0Bb"	{1} "k"="a\u000Bb"
+## continuation across several lines, and onto blank or white-space-only lines
+"fruits                           apple, banana, pear, \\\x0A                                 cantaloupe, watermelon, \\\x0A                                 kiwi, mango"	{1} "fruits"="apple, banana, pear, cantaloupe, watermelon, kiwi, mango"
+"k=a\\\x0A\x0Ab=c"	{2} "b"="c" "k"="a"
+"k=a\\\x0A   \x0Ab=c"	{2} "b"="c" "k"="a"
+"k=a\\\x0A   \\\x0A  b"	{1} "k"="ab"
+"k=a\\\x0A\\\x0Ab"	{1} "k"="ab"
+"k=a\\\x0D\x0A\x0D\x0Ab=c"	{2} "b"="c" "k"="a"
+## continuation into a line that looks like a comment
+"k=a\\\x0A#c"	{1} "k"="a#c"
+"k=a\\\x0A  !c"	{1} "k"="a!c"
+"k=\\\x0A#c"	{1} "k"="#c"
+## continuation at end of input
+"k=a\\"	{1} "k"="a"
+"k=a\\\x0A"	{1} "k"="a"
+"k=a\\\x0D\x0A"	{1} "k"="a"
+"k=a\\\x0D"	{1} "k"="a"
+"k=a\\\x0A   "	{1} "k"="a"
+"k=a\\\\"	{1} "k"="a\\"
+"k=\\"	{1} "k"=""
+"k\\"	{1} "k"=""
+"\\"	{1} ""=""
+"\\\\"	{1} "\\"=""
+"k=a\\\x0A\\"	{1} "k"="a"
+## continuation inside the key, before or after the separator
+"k\\\x0A=v"	{1} "k"="v"
+"k\\\x0A  x=v"	{1} "kx"="v"
+"k\\\x0A  =v"	{1} "k"="v"
+"k=\\\x0A  v"	{1} "k"="v"
+"k \\\x0A  v"	{1} "k"="v"
+"k \\\x0A  =v"	{1} "k"="v"
+"k\\\x0A v"	{1} "kv"=""
+## a logical line that starts with a continuation
+"\\\x0Ak=v"	{1} "k"="v"
+"  \\\x0A  k=v"	{1} "k"="v"
+"  \\\x0A#c"	{0}
+"\\\x0A#c"	{0}
+"\\\x0A  !c\x0Ak=v"	{1} "k"="v"
+"\\\x0A\x0Ak=v"	{1} "k"="v"
+## a backslash produced by a \u escape does not continue the line
+"k=\\u005c\x0Ab=c"	{2} "b"="c" "k"="\\"
+"k=\\u005C\\u000a\x0Ab=c"	{2} "b"="c" "k"="\\\u000A"
+## an escape split by a continuation
+"k=\\u12\\\x0A34"	{1} "k"="\u1234"
+"k=\\u00\\\x0D\x0A  41"	{1} "k"="A"
+"k=\\\\\x0A"	{1} "k"="\\"
+"k=\\\x0At"	{1} "k"="t"
+-- 89 cases; one-byte-read and load(Reader) results differing from load(InputStream): 0
