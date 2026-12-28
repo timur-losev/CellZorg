@@ -562,6 +562,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | c17b807: cross-cluster search with this node as the coordinator (`cluster:index` expressions grouped by cluster, each remote cluster searched over the transport protocol, the responses merged, `_clusters` rendered) | 2569 of 2600 (98.8%): unchanged, no regressions (cluster.stats 30_ccs_stats "search" now gets past its cross-cluster search and fails on `include_remotes`, which comes next) |
 | 2026-12-28 | 9ea57f7: cross-cluster search telemetry under `ccs._search` of `GET /_cluster/stats`, and `include_remotes` over cluster:monitor/stats/remote (answered by this node too) | 2569 of 2600 (98.8%): unchanged, no regressions (cluster.stats 30_ccs_stats "search" now fails only on `max_heap_in_bytes`, which is 0 without a JVM, D-0054) |
 | 2026-12-28 | b752b96: the master's cluster-state update queue (each update a task, timed as MasterService times it) and the node stats `discovery` section | 2572 of 2600 (98.9%): +3, no regressions (nodes.stats 30_discovery: discovery, timing and serialization stats; the applier stats test still fails, its first recording having no time here, D-0139) |
+| 2026-12-29 | e45e9cb: the wire forms of index metadata, the routing table and cluster blocks | 2572 of 2600 (98.9%): no change, the transport layer is outside the YAML suite |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
