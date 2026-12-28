@@ -291,6 +291,7 @@ struct DocFrame {
     offsets: Vec<OffsetsEntry>,
     flattened_offsets: Vec<(String, std::collections::BTreeMap<String, Offsets>)>,
     ignored_source: Vec<NameValue>,
+    satisfied: HashSet<String>,
 }
 
 /// A binary doc values field gathering the values of a document: the
@@ -431,8 +432,9 @@ struct Ctx<'a> {
     /// DocumentParserContext.singleValuedFields: the multi_value=false
     /// fields that took their one value
     single_valued: HashSet<String>,
-    /// LuceneDocument.satisfiedRequiredFields of the root document: the
-    /// nullability=false fields that took a non-null value
+    /// LuceneDocument.satisfiedRequiredFields of the document being
+    /// parsed (the root, or a nested document): the nullability=false
+    /// fields that took a non-null value in it
     satisfied: HashSet<String>,
 }
 
@@ -1431,7 +1433,7 @@ pub fn parse_request_document(
     resolve_contexts(ctx.mapping, &ctx.dynamic, &mut ctx.fields, pending)?;
     execute_index_time_scripts(&mut ctx, source)?;
 
-    enforce_required_fields(&mut ctx).map_err(|e| failed_to_parse(&root.end_location(), e))?;
+    enforce_required_fields(&mut ctx, "").map_err(|e| failed_to_parse(&root.end_location(), e))?;
     process_flattened_offsets(&mut ctx);
     // CustomBinaryDocValuesField.binaryValue, when the document is indexed
     finish_binary_doc_values(&mut ctx.fields, std::mem::take(&mut ctx.binary_dv));
@@ -1470,6 +1472,17 @@ pub fn parse_request_document(
     // _ts_routing_hash and _tsid mappers', then VersionFieldMapper's: every
     // nested document shares the root's _seq_no and _version fields
     let mut nested = std::mem::take(&mut ctx.nested_docs);
+    // ProvidedIdFieldMapper.postParse in Mode.COLUMNAR: the nested
+    // documents carry the _id binary doc values too (the documents of one
+    // block share a field schema)
+    if let (true, Some(id)) = (mapping.columnar_id() && time_series.is_none(), id) {
+        let uid = es_codec::uid::encode_id(id);
+        for doc in &mut nested {
+            let mut id_dv = DocField::new("_id");
+            id_dv.doc_value = Some(DocValue::Binary(uid.clone()));
+            doc.push(id_dv);
+        }
+    }
     for doc in &mut nested {
         doc.push(seq_no_field(seq.seq_no, dv_only));
     }
@@ -1575,12 +1588,13 @@ fn process_flattened_offsets(ctx: &mut Ctx) {
     }
 }
 
-/// DocumentParserContext.enforceRequiredFields for the root document: a
-/// nullability=false field without a non-null value fails the document, or
-/// with on_failure=ignore is named in _ignored.
-fn enforce_required_fields(ctx: &mut Ctx) -> Result<(), DocError> {
+/// DocumentParserContext.enforceRequiredFields for the document being
+/// parsed, whose nested scope is `scope` ("" the root): a nullability=false
+/// field of that scope without a non-null value in the document fails it,
+/// or with on_failure=ignore is named in _ignored.
+fn enforce_required_fields(ctx: &mut Ctx, scope: &str) -> Result<(), DocError> {
     let mut to_fail = Vec::new();
-    for (name, on_failure) in ctx.mapping.required_fields() {
+    for (name, on_failure) in ctx.mapping.required_fields(scope) {
         if ctx.satisfied.contains(name) {
             continue;
         }
@@ -2014,6 +2028,7 @@ fn in_nested_doc(
     ctx: &mut Ctx,
     nested: &ObjectMapping,
     location: &str,
+    end: &str,
     parse: impl FnOnce(&mut Ctx) -> Result<(), DocError>,
 ) -> Result<(), DocError> {
     let includes = nested.nested.expect("a nested object");
@@ -2051,6 +2066,7 @@ fn in_nested_doc(
         offsets: std::mem::take(&mut ctx.offsets),
         flattened_offsets: std::mem::take(&mut ctx.flattened_offsets),
         ignored_source: std::mem::take(&mut ctx.ignored_source),
+        satisfied: std::mem::take(&mut ctx.satisfied),
     };
     ctx.parents.push(parent);
     ctx.doc_paths.push(nested.full_path.clone());
@@ -2058,6 +2074,12 @@ fn in_nested_doc(
     let scope = std::mem::replace(&mut ctx.array_scope, false);
     let mut result = parse(ctx);
     ctx.array_scope = scope;
+    // parseObjectOrNested: this nested instance is a Lucene document of
+    // its own, whose required fields are enforced once it is parsed (the
+    // parser on its last token)
+    if result.is_ok() {
+        result = enforce_required_fields(ctx, &nested.full_path).map_err(|e| failed_to_parse(end, e));
+    }
     if result.is_ok() {
         // DocumentParserContext.processArrayOffsets and
         // IgnoredSourceFieldMapper.postParse, for this document's share
@@ -2078,6 +2100,7 @@ fn in_nested_doc(
     ctx.offsets = parent.offsets;
     ctx.flattened_offsets = parent.flattened_offsets;
     ctx.ignored_source = parent.ignored_source;
+    ctx.satisfied = parent.satisfied;
     result?;
     // the nested document's TypedContextFields read it (copies included
     // in a parent keep what they read here)
@@ -2512,7 +2535,7 @@ fn parse_mapped(
             let parse = |ctx: &mut Ctx| {
                 if child.is_nested() {
                     let (line, column) = node.key.unwrap_or((node.line, node.column));
-                    in_nested_doc(ctx, child, &format!("{line}:{column}"), |ctx| {
+                    in_nested_doc(ctx, child, &format!("{line}:{column}"), &node.end_location(), |ctx| {
                         within(ctx, child, |ctx| parse_path(ctx, child, rest, node, d))
                     })
                 } else {
@@ -2604,7 +2627,7 @@ fn parse_object_contents(
 ) -> Result<(), DocError> {
     match &node.val {
         JVal::Null => Ok(()),
-        JVal::Obj(entries) if child.is_nested() => in_nested_doc(ctx, child, &node.location(), |ctx| {
+        JVal::Obj(entries) if child.is_nested() => in_nested_doc(ctx, child, &node.location(), &node.end_location(), |ctx| {
             parse_object(ctx, child, entries, child.dynamic.unwrap_or(dynamic))
         }),
         JVal::Obj(entries) => parse_object(ctx, child, entries, child.dynamic.unwrap_or(dynamic)),
@@ -2647,7 +2670,7 @@ fn parse_object_contents(
 fn parse_flat(ctx: &mut Ctx, obj: &ObjectMapping, name: &str, node: &Node, dynamic: Dynamic) -> Result<(), DocError> {
     match (obj.properties.get(name), &node.val) {
         (Some(Mapper::Leaf(f)), JVal::Obj(entries)) if !parses_object(f) => {
-            flatten_entries(ctx, obj, name, entries, dynamic)?;
+            flatten_entries(ctx, obj, name, entries, node, dynamic)?;
             // parseObjectOrField: the parser stands on the object's end
             if !ctx.in_copy_to && !f.copy_to.is_empty() {
                 return Err(copy_of_object(f, node));
@@ -2655,7 +2678,7 @@ fn parse_flat(ctx: &mut Ctx, obj: &ObjectMapping, name: &str, node: &Node, dynam
             Ok(())
         }
         (Some(m), _) => parse_mapped(ctx, m, &[], node, dynamic, false),
-        (None, JVal::Obj(entries)) if has_mapped_prefix(obj, name) => flatten_entries(ctx, obj, name, entries, dynamic),
+        (None, JVal::Obj(entries)) if has_mapped_prefix(obj, name) => flatten_entries(ctx, obj, name, entries, node, dynamic),
         (None, JVal::Arr(items)) if has_mapped_prefix(obj, name) => {
             let parent = std::mem::replace(&mut ctx.array_parent, true);
             let result = items.iter().try_for_each(|item| {
@@ -2690,17 +2713,27 @@ fn has_mapped_prefix(obj: &ObjectMapping, prefix: &str) -> bool {
 
 /// DocumentParser.parseObjectOrNested with a flat parent name: the
 /// object's fields are parsed as the parent object's, each name prefixed.
+/// The parent is the context's object, so below a nested object (with
+/// subobjects false) the object's fields are a nested document of that
+/// object of their own, as Elasticsearch writes them.
 fn flatten_entries(
     ctx: &mut Ctx,
     obj: &ObjectMapping,
     prefix: &str,
     entries: &[(String, Node)],
+    node: &Node,
     dynamic: Dynamic,
 ) -> Result<(), DocError> {
-    let parent = std::mem::replace(&mut ctx.array_parent, false);
-    let result = entries.iter().try_for_each(|(key, node)| parse_flat(ctx, obj, &format!("{prefix}.{key}"), node, dynamic));
-    ctx.array_parent = parent;
-    result
+    let parse = |ctx: &mut Ctx| {
+        let parent = std::mem::replace(&mut ctx.array_parent, false);
+        let result = entries.iter().try_for_each(|(key, node)| parse_flat(ctx, obj, &format!("{prefix}.{key}"), node, dynamic));
+        ctx.array_parent = parent;
+        result
+    };
+    if obj.is_nested() {
+        return in_nested_doc(ctx, obj, &node.location(), &node.end_location(), parse);
+    }
+    parse(ctx)
 }
 
 /// parseObjectDynamic below an object with subobjects false: strict
@@ -2744,9 +2777,9 @@ fn parse_flat_object(
     // parseObjectDynamic captures a dynamic runtime object's scope before
     // it flattens it
     if dynamic == Dynamic::Runtime {
-        return runtime_scope(ctx, &full, &obj.full_path, node, &[], |ctx| flatten_entries(ctx, obj, name, entries, dynamic));
+        return runtime_scope(ctx, &full, &obj.full_path, node, &[], |ctx| flatten_entries(ctx, obj, name, entries, node, dynamic));
     }
-    flatten_entries(ctx, obj, name, entries, dynamic)
+    flatten_entries(ctx, obj, name, entries, node, dynamic)
 }
 
 /// A value at a path the parent's mapping does not hold (parseObjectDynamic,

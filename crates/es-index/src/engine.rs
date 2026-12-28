@@ -2047,6 +2047,9 @@ impl Engine {
             return Ok(c.clone());
         }
         let mut handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)?;
+        // the nested paths a synthetic source reads are postings, which a
+        // logsdb index keeps in ES812Postings
+        handle.set_postings_resolver(es_codec::synthetic_id::postings_resolver);
         let number = |n: &str| handle.field(n).map(|f| f.number);
         let (id_no, routing_no, source_no) = (number("_id"), number("_routing"), number("_source"));
         let mut docs = SegmentDocs::default();
@@ -2331,6 +2334,7 @@ impl Engine {
         };
         let mut handle = SegmentHandle::open(&self.index_dir, &r.name, &r.id, r.del_gen, r.field_infos_gen)
             .map_err(|e| EngineError::Internal(format!("segment [{}]: {e}", r.name)))?;
+        handle.set_postings_resolver(es_codec::synthetic_id::postings_resolver);
         let stored = handle
             .stored_documents()
             .map_err(|e| EngineError::Internal(format!("stored fields of segment [{}]: {e}", r.name)))?;
@@ -3394,6 +3398,28 @@ mod tests {
         assert_eq!(leaf.seg.binary_dv_by_doc("b").unwrap().unwrap(), [None, None, Some(vec![1, 2, 1, 2])]);
         drop(reader);
         assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"t": "b", "n": [3, 1]}"#);
+        drop(e);
+        std::fs::remove_dir_all(&shard).unwrap();
+    }
+
+    #[test]
+    fn a_synthetic_source_reads_nested_paths_from_legacy_postings() {
+        use es_data::mapping::{SourceConfig, SourceKeepMode, SourceMode};
+        // a logsdb index keeps _nested_path in ES812Postings, which the
+        // get path reads to find a root's nested documents
+        let shard = temp_shard("es812nested");
+        let m = serde_json::json!({"properties": {"a": {"type": "nested", "properties": {"b": {"type": "long"}}}}});
+        let mut m = Mapping::parse(&m).unwrap();
+        m.source = SourceConfig { mode: SourceMode::Synthetic, keep: SourceKeepMode::None, synthetic_recovery: true };
+        let settings = EngineSettings {
+            codec: es_codec::es_writer::CodecOptions { es812_postings: true, ..Default::default() },
+            ..EngineSettings::default()
+        };
+        let mut e = Engine::create(&shard, 1, Arc::new(m), settings).unwrap();
+        e.index(&op("1", br#"{"a": [{"b": 1}, {"b": 2}]}"#)).unwrap();
+        e.flush(false).unwrap();
+        e.refresh(Scope::External).unwrap();
+        assert_eq!(e.get_from_searcher("1").unwrap().unwrap().source, br#"{"a":[{"b":1},{"b":2}]}"#);
         drop(e);
         std::fs::remove_dir_all(&shard).unwrap();
     }

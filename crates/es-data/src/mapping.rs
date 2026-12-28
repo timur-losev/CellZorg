@@ -1677,6 +1677,9 @@ struct Pending {
     /// .parseMapping: a failure of their build is not wrapped in its
     /// "Failed to parse mapping: ..."
     update: bool,
+    /// the properties being parsed are below a nested object (their
+    /// builders are built in a NestedMapperBuilderContext)
+    in_nested: bool,
 }
 
 impl Pending {
@@ -3112,12 +3115,12 @@ impl Mapping {
         walk(self, &self.root)
     }
 
-    /// MappingLookup.requiredFields(""): the [nullability=false] fields
-    /// (multi-fields included) a document must give a non-null value, with
-    /// their on_failure; by name. Only the strictly columnar modes have
-    /// them, and those map no nested objects, so every one belongs to the
-    /// root document.
-    pub fn required_fields(&self) -> Vec<(&str, OnFailure)> {
+    /// MappingLookup.requiredFields(scope): the [nullability=false] fields
+    /// (multi-fields included) whose nearest nested object is `scope` (""
+    /// the root), which each document of that scope must give a non-null
+    /// value, with their on_failure; by name. Only the strictly columnar
+    /// modes have them.
+    pub fn required_fields(&self, scope: &str) -> Vec<(&str, OnFailure)> {
         fn add<'m>(f: &'m FieldMapping, out: &mut Vec<(&'m str, OnFailure)>) {
             if !f.is_nullable() {
                 out.push((f.full_path.as_str(), f.columnar_doc_values().on_failure));
@@ -3139,6 +3142,9 @@ impl Mapping {
         if self.mode.columnar.is_some() {
             walk(&self.root, &mut out);
         }
+        // MappingLookup.requiredFields(nestedParent): those whose nearest
+        // nested object is `scope` ("" none)
+        out.retain(|(name, _)| self.nested_parent(name).unwrap_or("") == scope);
         out.sort_by_key(|(name, _)| *name);
         out
     }
@@ -4119,7 +4125,7 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
 /// The field types a strictly columnar index maps here: those whose
 /// columns are written as Elasticsearch writes them.
 const COLUMNAR_LEAF_TYPES: &[&str] =
-    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened", "dense_vector"];
+    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened", "dense_vector", "sparse_vector"];
 
 /// A field of type `ty` in a strictly columnar index: the other types'
 /// columns (payloads, failure columns) are not written here yet.
@@ -4229,10 +4235,14 @@ fn parse_object(
     if let Some(sub) = obj.get("subobjects").filter(|v| !v.is_null()) {
         o.subobjects = columnar_subobjects(parse_subobjects(sub)?, pending)?;
     }
-    if let (true, Some(c)) = (nested, pending.columnar) {
-        // the single level of nesting a columnar index takes (an aligned
-        // array column per nested object) is not written here yet
-        pending.unsupported(format!("nested object [{full}] in a [{}] index is not supported yet", c.mode_name));
+    // NestedObjectMapper.Builder.build: a strictly columnar index takes a
+    // single level of nesting. A mapping update's builders are merged
+    // into the built mapping rather than built in a nested context, which
+    // lets a deeper level through (as Elasticsearch does)
+    if nested && pending.in_nested && pending.columnar.is_some() && !pending.update {
+        pending.build(iae(format!(
+            "nested object [{full}] is nested inside another nested object, but columnar index modes support only a single level of nesting"
+        )));
     }
     if nested {
         let mut n = Nested::default();
@@ -4258,9 +4268,12 @@ fn parse_object(
             }
             "properties" => {
                 let outer = pending.flat;
+                let outer_nested = pending.in_nested;
                 pending.flat = o.subobjects_disabled() || (outer && !nested) || pending.flat_paths.contains(full);
+                pending.in_nested |= nested;
                 let parsed = parse_properties(v, full, &mut o.properties, pending);
                 pending.flat = outer;
+                pending.in_nested = outer_nested;
                 parsed?
             }
             "synthetic_source_keep" => {
@@ -6394,11 +6407,19 @@ mod tests {
         for v in [
             json!({"properties": {"b": {"type": "binary"}}}),
             json!({"properties": {"k": {"type": "keyword", "fields": {"r": {"type": "long"}}}}}),
-            json!({"properties": {"n": {"type": "nested"}}}),
             json!({"prefix_properties": {"o": {"passthrough": 1}}}),
         ] {
             assert_eq!(fails(v).error_type, "feature_not_supported");
         }
+        // a single level of nesting (a mapping update's merge lets a
+        // deeper one through)
+        assert!(columnar(json!({"properties": {"n": {"type": "nested", "properties": {"s": {"type": "sparse_vector"}}}}})).is_ok());
+        let e = fails(json!({"properties": {"n": {"type": "nested", "properties": {"o": {"properties": {"m": {"type": "nested"}}}}}}}));
+        assert_eq!((e.error_type, e.cause_type), ("mapper_parsing_exception", "illegal_argument_exception"));
+        assert_eq!(
+            e.reason,
+            "Failed to parse mapping: nested object [n.o.m] is nested inside another nested object, but columnar index modes support only a single level of nesting"
+        );
         // a flattened object's own dynamic and enabled go to the root's
         // prefix_properties, a disabled object's fields are dropped
         let m = columnar(json!({"dynamic": "true", "prefix_properties": {"x": {"dynamic": "STRICT"}}, "properties": {
