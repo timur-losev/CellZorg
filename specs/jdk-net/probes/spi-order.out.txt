@@ -1,0 +1,22 @@
+# Order.java with spi/fixed.jar (test resolver returns [1.1.1.1, ::2, 2.2.2.2, ::3] for zz.test and prints the LookupPolicy characteristics it receives)
+  [policy characteristics=7]
+prop=[null] [/1.1.1.1, /0:0:0:0:0:0:0:2, /2.2.2.2, /0:0:0:0:0:0:0:3] getByName=/1.1.1.1
+  [policy characteristics=11]
+prop=[true] [/1.1.1.1, /0:0:0:0:0:0:0:2, /2.2.2.2, /0:0:0:0:0:0:0:3] getByName=/1.1.1.1
+  [policy characteristics=7]
+prop=[false] [/1.1.1.1, /0:0:0:0:0:0:0:2, /2.2.2.2, /0:0:0:0:0:0:0:3] getByName=/1.1.1.1
+  [policy characteristics=3]
+prop=[system] [/1.1.1.1, /0:0:0:0:0:0:0:2, /2.2.2.2, /0:0:0:0:0:0:0:3] getByName=/1.1.1.1
+  [policy characteristics=3]
+prop=[SYSTEM] [/1.1.1.1, /0:0:0:0:0:0:0:2, /2.2.2.2, /0:0:0:0:0:0:0:3] getByName=/1.1.1.1
+  [policy characteristics=11]
+prop=[TrUe] [/1.1.1.1, /0:0:0:0:0:0:0:2, /2.2.2.2, /0:0:0:0:0:0:0:3] getByName=/1.1.1.1
+  [policy characteristics=7]
+prop=[yes] [/1.1.1.1, /0:0:0:0:0:0:0:2, /2.2.2.2, /0:0:0:0:0:0:0:3] getByName=/1.1.1.1
+# -Djava.net.preferIPv4Stack=true
+  [policy characteristics=1]
+prop=[null] [/1.1.1.1, /0:0:0:0:0:0:0:2, /2.2.2.2, /0:0:0:0:0:0:0:3] getByName=/1.1.1.1
+# Lh.java with -Djava.net.preferIPv4Stack=true
+[localhost/127.0.0.1] loopback=localhost/127.0.0.1 empty=[localhost/127.0.0.1]
+# Lh.java with -Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=true
+[localhost/127.0.0.1] loopback=localhost/127.0.0.1 empty=[localhost/127.0.0.1]

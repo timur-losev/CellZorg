@@ -1,0 +1,28 @@
+# java.net.preferIPv6Addresses=null jdk.net.allowAmbiguousIPAddressLiterals=null
+Arrays.toString(getAllByName("localhost"))	"[localhost/127.0.0.1, localhost/0:0:0:0:0:0:0:1]"
+getByName("localhost")	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("")	[1] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getLoopbackAddress()	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+new ISA("localhost", 1)	"localhost/127.0.0.1:1"
+getByName("017.0.0.1")	Inet4Address /17.0.0.1 bytes4[11 00 00 01]
+getByName("0177.0.0.1")	Inet4Address /177.0.0.1 bytes4[b1 00 00 01]
+getByName("1.2.3")	Inet4Address /1.2.0.3 bytes4[01 02 00 03]
+getByName("127.1")	Inet4Address /127.0.0.1 bytes4[7f 00 00 01]
+getByName("2130706433")	Inet4Address /127.0.0.1 bytes4[7f 00 00 01]
+getByName("01.02.03.04")	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+getByName("08.0.0.1")	Inet4Address /8.0.0.1 bytes4[08 00 00 01]
+getByName("0x7f.1")	EX java.net.UnknownHostException: 0x7f.1
+getByName("4294967295")	Inet4Address /255.255.255.255 bytes4[ff ff ff ff]
+getByName("4294967296")	EX java.net.UnknownHostException: No such host is known (4294967296)
+getByName("1.16777215")	Inet4Address /1.255.255.255 bytes4[01 ff ff ff]
+getByName("1.16777216")	EX java.net.UnknownHostException: No such host is known (1.16777216)
+getByName("1.2.65535")	Inet4Address /1.2.255.255 bytes4[01 02 ff ff]
+getByName("1.2.65536")	EX java.net.UnknownHostException: No such host is known (1.2.65536)
+getByName("00000000000001.2.3.4")	EX java.net.UnknownHostException: 00000000000001.2.3.4
+getByName("1.2.3.04")	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+getByName("1.2.3.00")	Inet4Address /1.2.3.0 bytes4[01 02 03 00]
+getByName("0.0.0.0")	Inet4Address /0.0.0.0 bytes4[00 00 00 00]
+getByName("00.0.0.0")	Inet4Address /0.0.0.0 bytes4[00 00 00 00]
+getByName("::ffff:017.0.0.1")	Inet4Address /17.0.0.1 bytes4[11 00 00 01]
+getByName("::017.0.0.1")	Inet6Address /0:0:0:0:0:0:1100:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 11 00 00 01]
+getByName("::ffff:1.2.3")	EX java.net.UnknownHostException: ::ffff:1.2.3: invalid IPv6 address literal

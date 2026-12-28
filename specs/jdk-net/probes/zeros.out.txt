@@ -1,0 +1,67 @@
+1.2.3.4	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+1.2.3.1	Inet4Address /1.2.3.1 bytes4[01 02 03 01]
+1.1	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+1	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+01.2.3.4	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+1.2.3.01	Inet4Address /1.2.3.1 bytes4[01 02 03 01]
+1.01	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+01	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+001.2.3.4	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+1.2.3.001	Inet4Address /1.2.3.1 bytes4[01 02 03 01]
+1.001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+0001.2.3.4	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+1.2.3.0001	Inet4Address /1.2.3.1 bytes4[01 02 03 01]
+1.0001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+0001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+00001.2.3.4	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+1.2.3.00001	Inet4Address /1.2.3.1 bytes4[01 02 03 01]
+1.00001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+00001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+000001.2.3.4	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+1.2.3.000001	Inet4Address /1.2.3.1 bytes4[01 02 03 01]
+1.000001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+0000001.2.3.4	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+1.2.3.0000001	Inet4Address /1.2.3.1 bytes4[01 02 03 01]
+1.0000001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+0000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+00000001.2.3.4	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+1.2.3.00000001	Inet4Address /1.2.3.1 bytes4[01 02 03 01]
+1.00000001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+00000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+000000001.2.3.4	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+1.2.3.000000001	Inet4Address /1.2.3.1 bytes4[01 02 03 01]
+1.000000001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+000000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+0000000001.2.3.4	EX java.net.UnknownHostException: 0000000001.2.3.4
+1.2.3.0000000001	EX java.net.UnknownHostException: 1.2.3.0000000001
+1.0000000001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+0000000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+00000000001.2.3.4	EX java.net.UnknownHostException: 00000000001.2.3.4
+1.2.3.00000000001	EX java.net.UnknownHostException: 1.2.3.00000000001
+1.00000000001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+00000000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+000000000001.2.3.4	EX java.net.UnknownHostException: 000000000001.2.3.4
+1.2.3.000000000001	EX java.net.UnknownHostException: 1.2.3.000000000001
+1.000000000001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+000000000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+0000000000001.2.3.4	EX java.net.UnknownHostException: 0000000000001.2.3.4
+1.2.3.0000000000001	EX java.net.UnknownHostException: 1.2.3.0000000000001
+1.0000000000001	Inet4Address /1.0.0.1 bytes4[01 00 00 01]
+0000000000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+00000000000001.2.3.4	EX java.net.UnknownHostException: 00000000000001.2.3.4
+1.2.3.00000000000001	EX java.net.UnknownHostException: 1.2.3.00000000000001
+1.00000000000001	EX java.net.UnknownHostException: 1.00000000000001
+00000000000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+000000000000001.2.3.4	EX java.net.UnknownHostException: 000000000000001.2.3.4
+1.2.3.000000000000001	EX java.net.UnknownHostException: 1.2.3.000000000000001
+1.000000000000001	EX java.net.UnknownHostException: 1.000000000000001
+000000000000001	Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+0000000000000001.2.3.4	EX java.net.UnknownHostException: 0000000000000001.2.3.4
+1.2.3.0000000000000001	EX java.net.UnknownHostException: 1.2.3.0000000000000001
+1.0000000000000001	EX java.net.UnknownHostException: 1.0000000000000001
+0000000000000001	EX java.net.UnknownHostException: 0000000000000001
+1.2.3.0000000255	EX java.net.UnknownHostException: 1.2.3.0000000255
+1.2.3.00000000255	EX java.net.UnknownHostException: 1.2.3.00000000255
+1.2.3.0000000256	EX java.net.UnknownHostException: 1.2.3.0000000256

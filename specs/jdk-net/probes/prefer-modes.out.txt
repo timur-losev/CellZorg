@@ -1,0 +1,66 @@
+=== -Djava.net.preferIPv6Addresses=[unset]
+Arrays.toString(getAllByName("localhost"))	"[localhost/127.0.0.1, localhost/0:0:0:0:0:0:0:1]"
+getByName("localhost")	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("")	[1] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getLoopbackAddress()	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+new ISA("localhost", 1)	"localhost/127.0.0.1:1"
+=== -Djava.net.preferIPv6Addresses=[true]
+Arrays.toString(getAllByName("localhost"))	"[localhost/0:0:0:0:0:0:0:1, localhost/127.0.0.1]"
+getByName("localhost")	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("")	[1] Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getLoopbackAddress()	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+new ISA("localhost", 1)	"localhost/[0:0:0:0:0:0:0:1]:1"
+=== -Djava.net.preferIPv6Addresses=[false]
+Arrays.toString(getAllByName("localhost"))	"[localhost/127.0.0.1, localhost/0:0:0:0:0:0:0:1]"
+getByName("localhost")	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("")	[1] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getLoopbackAddress()	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+new ISA("localhost", 1)	"localhost/127.0.0.1:1"
+=== -Djava.net.preferIPv6Addresses=[system]
+Arrays.toString(getAllByName("localhost"))	"[localhost/0:0:0:0:0:0:0:1, localhost/127.0.0.1]"
+getByName("localhost")	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("")	[1] Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getLoopbackAddress()	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+new ISA("localhost", 1)	"localhost/[0:0:0:0:0:0:0:1]:1"
+=== -Djava.net.preferIPv6Addresses=[SYSTEM]
+Arrays.toString(getAllByName("localhost"))	"[localhost/0:0:0:0:0:0:0:1, localhost/127.0.0.1]"
+getByName("localhost")	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("")	[1] Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getLoopbackAddress()	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+new ISA("localhost", 1)	"localhost/[0:0:0:0:0:0:0:1]:1"
+=== -Djava.net.preferIPv6Addresses=[TRUE]
+Arrays.toString(getAllByName("localhost"))	"[localhost/0:0:0:0:0:0:0:1, localhost/127.0.0.1]"
+getByName("localhost")	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("")	[1] Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getLoopbackAddress()	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+new ISA("localhost", 1)	"localhost/[0:0:0:0:0:0:0:1]:1"
+=== -Djava.net.preferIPv6Addresses=[TrUe]
+Arrays.toString(getAllByName("localhost"))	"[localhost/0:0:0:0:0:0:0:1, localhost/127.0.0.1]"
+getByName("localhost")	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("")	[1] Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getLoopbackAddress()	Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+new ISA("localhost", 1)	"localhost/[0:0:0:0:0:0:0:1]:1"
+=== -Djava.net.preferIPv6Addresses=[yes]
+Arrays.toString(getAllByName("localhost"))	"[localhost/127.0.0.1, localhost/0:0:0:0:0:0:0:1]"
+getByName("localhost")	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("")	[1] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getLoopbackAddress()	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+new ISA("localhost", 1)	"localhost/127.0.0.1:1"
+=== -Djava.net.preferIPv6Addresses=[]
+Arrays.toString(getAllByName("localhost"))	"[localhost/127.0.0.1, localhost/0:0:0:0:0:0:0:1]"
+getByName("localhost")	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("")	[1] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getLoopbackAddress()	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+new ISA("localhost", 1)	"localhost/127.0.0.1:1"
+=== -Djava.net.preferIPv6Addresses=[ true]
+Arrays.toString(getAllByName("localhost"))	"[localhost/127.0.0.1, localhost/0:0:0:0:0:0:0:1]"
+getByName("localhost")	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("")	[1] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getLoopbackAddress()	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+new ISA("localhost", 1)	"localhost/127.0.0.1:1"
+=== -Djava.net.preferIPv6Addresses=[true ]
+Arrays.toString(getAllByName("localhost"))	"[localhost/127.0.0.1, localhost/0:0:0:0:0:0:0:1]"
+getByName("localhost")	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("")	[1] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getLoopbackAddress()	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+new ISA("localhost", 1)	"localhost/127.0.0.1:1"

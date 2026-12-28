@@ -1,0 +1,100 @@
+# == equals / hashCode pairs ==
+127.0.0.1 equals ::ffff:127.0.0.1	"true / true hash 2130706433 2130706433"
+1.2.3.4 equals ::ffff:1.2.3.4	"true / true hash 16909060 16909060"
+1.2.3.4 equals ::1.2.3.4	"false / false hash 16909060 16909060"
+fe80::1 equals fe80::1%1	"true / true hash -41943039 -41943039"
+fe80::1%1 equals fe80::1%2	"true / true hash -41943039 -41943039"
+fe80::1%1 equals fe80::1%1	"true / true hash -41943039 -41943039"
+::1 equals 0:0:0:0:0:0:0:1	"true / true hash 1 1"
+::1 equals [::1]	"true / true hash 1 1"
+127.0.0.1 equals ::1	"false / false hash 2130706433 1"
+0.0.0.0 equals ::	"false / false hash 0 0"
+2001:db8::1 equals 2001:DB8:0::1	"true / true hash 536939705 536939705"
+getByAddress(null,fe80::1,3) equals getByAddress(null,fe80::1,4)	true
+getByAddress(null,fe80::1,3) equals fe80::1	true
+getByAddress("a",127.0.0.1) equals getByAddress("b",127.0.0.1)	true
+getByAddress(16-byte ::ffff:1.2.3.4) class	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+Inet6Address.getByAddress(null, 16-byte ::ffff:1.2.3.4, -1)	Inet6Address /0:0:0:0:0:ffff:102:304 bytes16[00 00 00 00 00 00 00 00 00 00 ff ff 01 02 03 04]
+Inet6Address.getByAddress(null, ::ffff:1.2.3.4, -1) equals 1.2.3.4	false
+Inet6Address.getByAddress(null, ::ffff:1.2.3.4, -1).hashCode()	16908803
+Inet6Address.getByAddress(null, ::ffff:1.2.3.4, -1).isIPv4CompatibleAddress()	false
+getByAddress(5 bytes)	EX java.net.UnknownHostException: addr is of illegal length
+getByAddress(null)	EX java.net.UnknownHostException: addr is of illegal length
+Inet6Address.getByAddress(null, 4 bytes, 0)	EX java.net.UnknownHostException: addr is of illegal length
+Inet6Address.getByAddress(null, fe80::1, -1)	Inet6Address /fe80:0:0:0:0:0:0:1 bytes16[fe 80 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+Inet6Address.getByAddress(null, fe80::1, -1).getScopeId()	0
+::1.2.3.4 isIPv4CompatibleAddress	true
+# == HashSet<InetAddress> iteration order ==
+HashSet insert [127.0.0.1, ::1]	"[/127.0.0.1, /0:0:0:0:0:0:0:1]"
+LinkedHashSet insert [127.0.0.1, ::1]	"[/127.0.0.1, /0:0:0:0:0:0:0:1]"
+HashSet insert [::1, 127.0.0.1]	"[/0:0:0:0:0:0:0:1, /127.0.0.1]"
+LinkedHashSet insert [::1, 127.0.0.1]	"[/0:0:0:0:0:0:0:1, /127.0.0.1]"
+bucket(127.0.0.1) cap16	1
+bucket(::1) cap16	1
+HashSet insert [127.0.0.1, ::1, 0.0.0.0, ::, fe80::1%1, fe80::1%2]	"[/0.0.0.0, /0:0:0:0:0:0:0:0, /127.0.0.1, /0:0:0:0:0:0:0:1, /fe80:0:0:0:0:0:0:1%1]"
+HashSet insert [::ffff:127.0.0.1, 127.0.0.1] size	"1 [/127.0.0.1]"
+# == predicates: anyLocal loopback linkLocal siteLocal multicast | MCGlobal MCNodeLocal MCLinkLocal MCSiteLocal MCOrgLocal ==
+0.0.0.0	"Inet4Address T - - - - | - - - - -"
+::	"Inet6Address T - - - - | - - - - -"
+127.0.0.1	"Inet4Address - T - - - | - - - - -"
+127.0.0.2	"Inet4Address - T - - - | - - - - -"
+127.255.255.255	"Inet4Address - T - - - | - - - - -"
+126.255.255.255	"Inet4Address - - - - - | - - - - -"
+128.0.0.1	"Inet4Address - - - - - | - - - - -"
+::1	"Inet6Address - T - - - | - - - - -"
+::2	"Inet6Address - - - - - | - - - - -"
+::ffff:127.0.0.1	"Inet4Address - T - - - | - - - - -"
+::127.0.0.1	"Inet6Address - - - - - | - - - - -"
+::ffff:0.0.0.0	"Inet4Address T - - - - | - - - - -"
+169.254.0.0	"Inet4Address - - T - - | - - - - -"
+169.254.255.255	"Inet4Address - - T - - | - - - - -"
+169.253.255.255	"Inet4Address - - - - - | - - - - -"
+169.255.0.0	"Inet4Address - - - - - | - - - - -"
+fe80::	"Inet6Address - - T - - | - - - - -"
+fe80::1%1	"Inet6Address - - T - - | - - - - -"
+febf:ffff::	"Inet6Address - - T - - | - - - - -"
+fec0::	"Inet6Address - - - T - | - - - - -"
+fec0::1	"Inet6Address - - - T - | - - - - -"
+feff::1	"Inet6Address - - - T - | - - - - -"
+fe7f::1	"Inet6Address - - - - - | - - - - -"
+fc00::1	"Inet6Address - - - - - | - - - - -"
+fd00::1	"Inet6Address - - - - - | - - - - -"
+10.0.0.0	"Inet4Address - - - T - | - - - - -"
+10.255.255.255	"Inet4Address - - - T - | - - - - -"
+11.0.0.0	"Inet4Address - - - - - | - - - - -"
+9.255.255.255	"Inet4Address - - - - - | - - - - -"
+172.16.0.0	"Inet4Address - - - T - | - - - - -"
+172.31.255.255	"Inet4Address - - - T - | - - - - -"
+172.15.255.255	"Inet4Address - - - - - | - - - - -"
+172.32.0.0	"Inet4Address - - - - - | - - - - -"
+192.168.0.0	"Inet4Address - - - T - | - - - - -"
+192.168.255.255	"Inet4Address - - - T - | - - - - -"
+192.167.255.255	"Inet4Address - - - - - | - - - - -"
+192.169.0.0	"Inet4Address - - - - - | - - - - -"
+100.64.0.1	"Inet4Address - - - - - | - - - - -"
+224.0.0.0	"Inet4Address - - - - T | - - T - -"
+224.0.0.1	"Inet4Address - - - - T | - - T - -"
+224.0.1.1	"Inet4Address - - - - T | T - - - -"
+239.255.255.255	"Inet4Address - - - - T | - - - T -"
+239.192.0.1	"Inet4Address - - - - T | - - - - T"
+238.0.0.1	"Inet4Address - - - - T | T - - - -"
+240.0.0.0	"Inet4Address - - - - - | - - - - -"
+223.255.255.255	"Inet4Address - - - - - | - - - - -"
+255.255.255.255	"Inet4Address - - - - - | - - - - -"
+ff00::	"Inet6Address - - - - T | - - - - -"
+ff01::1	"Inet6Address - - - - T | - T - - -"
+ff02::1	"Inet6Address - - - - T | - - T - -"
+ff05::1	"Inet6Address - - - - T | - - - T -"
+ff08::1	"Inet6Address - - - - T | - - - - T"
+ff0e::1	"Inet6Address - - - - T | T - - - -"
+ff0f::1	"Inet6Address - - - - T | - - - - -"
+ff11::1	"Inet6Address - - - - T | - T - - -"
+ff12::1	"Inet6Address - - - - T | - - T - -"
+ff15::1	"Inet6Address - - - - T | - - - T -"
+ff18::1	"Inet6Address - - - - T | - - - - T"
+ff1e::1	"Inet6Address - - - - T | T - - - -"
+feff:ffff::	"Inet6Address - - - T - | - - - - -"
+2001:db8::1	"Inet6Address - - - - - | - - - - -"
+::ffff:224.0.0.1	"Inet4Address - - - - T | - - T - -"
+::ffff:10.0.0.1	"Inet4Address - - - T - | - - - - -"
+::ffff:169.254.1.1	"Inet4Address - - T - - | - - - - -"

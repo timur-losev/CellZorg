@@ -1,0 +1,28 @@
+# jdk.net.allowAmbiguousIPAddressLiterals=true
+getByName("0x7f.0.0.1")	EX java.net.UnknownHostException: No such host is known (0x7f.0.0.1)
+getByName("0X7F.0.0.1")	EX java.net.UnknownHostException: No such host is known (0X7F.0.0.1)
+getByName("0x100.0.0.1")	EX java.net.UnknownHostException: No such host is known (0x100.0.0.1)
+getByName("1.2.3.0x4")	EX java.net.UnknownHostException: No such host is known (1.2.3.0x4)
+getByName("1.2.3.0256")	EX java.net.UnknownHostException: No such host is known (1.2.3.0256)
+getByName("1.2.3.0400")	EX java.net.UnknownHostException: No such host is known (1.2.3.0400)
+getByName("1.2.3.0377")	EX java.net.UnknownHostException: No such host is known (1.2.3.0377)
+getByName("0377.0.0.1")	EX java.net.UnknownHostException: No such host is known (0377.0.0.1)
+getByName("0400.0.0.1")	EX java.net.UnknownHostException: No such host is known (0400.0.0.1)
+getByName("0001.2.3.4")	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+getByName("00001.2.3.4")	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+getByName("000001.2.3.4")	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+getByName("0000001.2.3.4")	Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+getByName("1.2.3.4.")	EX java.net.UnknownHostException: No such host is known (1.2.3.4.)
+getByName("127.0.0.1.")	EX java.net.UnknownHostException: No such host is known (127.0.0.1.)
+getByName("0x7f000001")	EX java.net.UnknownHostException: No such host is known (0x7f000001)
+getByName("017700000001")	EX java.net.UnknownHostException: No such host is known (017700000001)
+getByName("0x")	EX java.net.UnknownHostException: No such host is known (0x)
+getByName("0xg.1")	EX java.net.UnknownHostException: No such host is known (0xg.1)
+getByName("1.2.3.09")	Inet4Address /1.2.3.9 bytes4[01 02 03 09]
+getByName("1.2.3.019")	Inet4Address /1.2.3.19 bytes4[01 02 03 13]
+getByName("1.2.3.0256x")	EX java.net.UnknownHostException: No such host is known (1.2.3.0256x)
+getByName("1..2")	EX java.net.UnknownHostException: No such host is known (1..2)
+getByName(".1.2.3")	EX java.net.UnknownHostException: No such host is known (.1.2.3)
+getByName("1.2.3.4a")	EX java.net.UnknownHostException: No such host is known (1.2.3.4a)
+getByName("zz-no-such-host-xyz")	EX java.net.UnknownHostException: No such host is known (zz-no-such-host-xyz)
+getByName("a.b")	EX java.net.UnknownHostException: No such host is known (a.b)

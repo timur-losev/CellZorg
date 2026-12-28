@@ -1,0 +1,103 @@
+# java.net.preferIPv6Addresses=null java.net.preferIPv4Stack=null
+# == getAllByName / getByName on literals and special names ==
+getAllByName("127.0.0.1")	[1] Inet4Address /127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("::1")	[1] Inet6Address /0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("[::1]")	[1] Inet6Address /0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("[127.0.0.1]")	EX java.net.UnknownHostException: [127.0.0.1]: invalid IPv6 address literal
+getAllByName("::ffff:1.2.3.4")	[1] Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+getAllByName("[::ffff:1.2.3.4]")	[1] Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+getAllByName("fe80::1%1")	[1] Inet6Address /fe80:0:0:0:0:0:0:1%1 bytes16[fe 80 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("[fe80::1%1]")	[1] Inet6Address /fe80:0:0:0:0:0:0:1%1 bytes16[fe 80 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("fe80::1%99")	[1] Inet6Address /fe80:0:0:0:0:0:0:1%99 bytes16[fe 80 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("fe80::1%0")	[1] Inet6Address /fe80:0:0:0:0:0:0:1%0 bytes16[fe 80 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("fe80::1%-1")	EX java.net.UnknownHostException: no such interface -1
+getAllByName("fe80::1%abc")	EX java.net.UnknownHostException: no such interface abc
+getAllByName("fe80::1%loopback_0")	EX java.net.UnknownHostException: no scope_id found
+getAllByName("fe80::1%")	EX java.net.UnknownHostException: fe80::1%: invalid IPv6 address literal
+getAllByName("::1%1")	[1] Inet6Address /0:0:0:0:0:0:0:1%1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("1.2.3.4%1")	EX java.net.UnknownHostException: No such host is known (1.2.3.4%1)
+getAllByName("localhost")	[2] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01] | Inet6Address localhost/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("LOCALHOST")	[2] Inet4Address LOCALHOST/127.0.0.1 bytes4[7f 00 00 01] | Inet6Address LOCALHOST/0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("localhost.")	[2] Inet4Address localhost./127.0.0.1 bytes4[7f 00 00 01] | Inet6Address localhost./0:0:0:0:0:0:0:1 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01]
+getAllByName("")	[1] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getAllByName(null)	[1] Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("1.2.3.256")	EX java.net.UnknownHostException: No such host is known (1.2.3.256)
+getAllByName("256.1.1.1")	EX java.net.UnknownHostException: No such host is known (256.1.1.1)
+getAllByName("[::1")	EX java.net.UnknownHostException: [::1: invalid IPv6 address literal
+getAllByName("::1]")	EX java.net.UnknownHostException: ::1]: invalid IPv6 address literal
+getAllByName("[]")	EX java.net.UnknownHostException: []: invalid IPv6 address literal
+getAllByName("[")	EX java.net.UnknownHostException: [: invalid IPv6 address literal
+getAllByName("]")	EX java.net.UnknownHostException: No such host is known (])
+getAllByName(":::")	EX java.net.UnknownHostException: :::: invalid IPv6 address literal
+getAllByName("1::2::3")	EX java.net.UnknownHostException: 1::2::3: invalid IPv6 address literal
+getAllByName("::g")	EX java.net.UnknownHostException: ::g: invalid IPv6 address literal
+getAllByName("12345::")	EX java.net.UnknownHostException: 12345::: invalid IPv6 address literal
+getAllByName("1.2.3")	[1] Inet4Address /1.2.0.3 bytes4[01 02 00 03]
+getAllByName("1.2")	[1] Inet4Address /1.0.0.2 bytes4[01 00 00 02]
+getAllByName("1")	[1] Inet4Address /0.0.0.1 bytes4[00 00 00 01]
+getAllByName("0x7f.1")	EX java.net.UnknownHostException: 0x7f.1
+getAllByName("017.0.0.1")	[1] Inet4Address /17.0.0.1 bytes4[11 00 00 01]
+getAllByName("127.1")	[1] Inet4Address /127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("2130706433")	[1] Inet4Address /127.0.0.1 bytes4[7f 00 00 01]
+getAllByName("1.2.3.4.5")	EX java.net.UnknownHostException: No such host is known (1.2.3.4.5)
+getAllByName("01.02.03.04")	[1] Inet4Address /1.2.3.4 bytes4[01 02 03 04]
+getAllByName("1.2.3.-1")	EX java.net.UnknownHostException: No such host is known (1.2.3.-1)
+getAllByName(" 127.0.0.1")	EX java.net.UnknownHostException: No such host is known ( 127.0.0.1)
+getAllByName("127.0.0.1 ")	EX java.net.UnknownHostException: No such host is known (127.0.0.1 )
+getAllByName("::ffff:1.2.3.256")	EX java.net.UnknownHostException: ::ffff:1.2.3.256: invalid IPv6 address literal
+getAllByName("[::1]:80")	EX java.net.UnknownHostException: [::1]:80: invalid IPv6 address literal
+getAllByName("0:0:0:0:0:0:0:1:2")	EX java.net.UnknownHostException: 0:0:0:0:0:0:0:1:2: invalid IPv6 address literal
+getAllByName("::1.2.3.4")	[1] Inet6Address /0:0:0:0:0:0:102:304 bytes16[00 00 00 00 00 00 00 00 00 00 00 00 01 02 03 04]
+getAllByName("1:2:3:4:5:6:1.2.3.4")	[1] Inet6Address /1:2:3:4:5:6:102:304 bytes16[00 01 00 02 00 03 00 04 00 05 00 06 01 02 03 04]
+getAllByName("fe80::1%eth0")	EX java.net.UnknownHostException: no such interface eth0
+getByName("")	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getByName(null)	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+getLoopbackAddress()	Inet4Address localhost/127.0.0.1 bytes4[7f 00 00 01]
+# == toString / getHostAddress / getHostName / getCanonicalHostName (literal-built) ==
+127.0.0.1	"toString=/127.0.0.1 | getHostAddress=127.0.0.1"
+::1	"toString=/0:0:0:0:0:0:0:1 | getHostAddress=0:0:0:0:0:0:0:1"
+::	"toString=/0:0:0:0:0:0:0:0 | getHostAddress=0:0:0:0:0:0:0:0"
+fe80::1%1	"toString=/fe80:0:0:0:0:0:0:1%1 | getHostAddress=fe80:0:0:0:0:0:0:1%1"
+[fe80::1%1]	"toString=/fe80:0:0:0:0:0:0:1%1 | getHostAddress=fe80:0:0:0:0:0:0:1%1"
+2001:db8::ff00:42:8329	"toString=/2001:db8:0:0:0:ff00:42:8329 | getHostAddress=2001:db8:0:0:0:ff00:42:8329"
+2001:0DB8:0000:0000:0000:0000:0000:0001	"toString=/2001:db8:0:0:0:0:0:1 | getHostAddress=2001:db8:0:0:0:0:0:1"
+::ffff:1.2.3.4	"toString=/1.2.3.4 | getHostAddress=1.2.3.4"
+::1.2.3.4	"toString=/0:0:0:0:0:0:102:304 | getHostAddress=0:0:0:0:0:0:102:304"
+0.0.0.0	"toString=/0.0.0.0 | getHostAddress=0.0.0.0"
+getByAddress("myhost", 127.0.0.1)	"toString=myhost/127.0.0.1 | getHostAddress=127.0.0.1 | getHostName=myhost"
+getByAddress("myhost", ::1 bytes)	"toString=myhost/0:0:0:0:0:0:0:1 | getHostAddress=0:0:0:0:0:0:0:1"
+Inet6Address.getByAddress("h6", fe80::1, 7)	"toString=h6/fe80:0:0:0:0:0:0:1%7 | getHostAddress=fe80:0:0:0:0:0:0:1%7"
+getByAddress("", 127.0.0.1)	"toString=/127.0.0.1 | getHostAddress=127.0.0.1"
+localhost entries	"toString=localhost/127.0.0.1 getHostAddress=127.0.0.1 ; toString=localhost/0:0:0:0:0:0:0:1 getHostAddress=0:0:0:0:0:0:0:1 ; "
+getLoopbackAddress toString	"localhost/127.0.0.1"
+Arrays.toString(getAllByName("localhost"))	"[localhost/127.0.0.1, localhost/0:0:0:0:0:0:0:1]"
+Arrays.toString([127.0.0.1, ::1])	"[/127.0.0.1, /0:0:0:0:0:0:0:1]"
+List.of(127.0.0.1, ::1).toString()	"[/127.0.0.1, /0:0:0:0:0:0:0:1]"
+Arrays.toString(new InetAddress[0])	"[]"
+literal 127.0.0.1 getHostName (reverse lookup, OS-dependent)	"127.0.0.1"
+literal 127.0.0.1 toString after getHostName	"127.0.0.1/127.0.0.1"
+# == InetSocketAddress ==
+new ISA("127.0.0.1", 9200)	"getHostString=127.0.0.1 | toString=/127.0.0.1:9200 | getAddress=/127.0.0.1 | unresolved=false"
+new ISA("::1", 9200)	"getHostString=0:0:0:0:0:0:0:1 | toString=/[0:0:0:0:0:0:0:1]:9200 | getAddress=/0:0:0:0:0:0:0:1"
+new ISA("[::1]", 9200)	"getHostString=0:0:0:0:0:0:0:1 | toString=/[0:0:0:0:0:0:0:1]:9200 | unresolved=false"
+new ISA("fe80::1%1", 9200)	"getHostString=fe80:0:0:0:0:0:0:1%1 | toString=/[fe80:0:0:0:0:0:0:1%1]:9200"
+new ISA("localhost", 9200)	"getHostString=localhost | toString=localhost/127.0.0.1:9200 | getAddress=localhost/127.0.0.1"
+new ISA(A("127.0.0.1"), 9200)	"getHostString=127.0.0.1 | toString=/127.0.0.1:9200"
+new ISA(A("::1"), 9200)	"getHostString=0:0:0:0:0:0:0:1 | toString=/[0:0:0:0:0:0:0:1]:9200"
+new ISA(A("localhost"), 9200)	"getHostString=localhost | toString=localhost/127.0.0.1:9200"
+new ISA(getByAddress("myhost",127.0.0.1), 9200)	"getHostString=myhost | toString=myhost/127.0.0.1:9200"
+ISA.createUnresolved("::1", 9200)	"getHostString=::1 | toString=::1/<unresolved>:9200"
+ISA.createUnresolved("example.invalid", 9200)	"getHostString=example.invalid | toString=example.invalid/<unresolved>:9200"
+new ISA("no-such-host.invalid", 9200)	"getHostString=no-such-host.invalid | toString=no-such-host.invalid/<unresolved>:9200 | unresolved=true"
+new ISA(9200)	"getHostString=0.0.0.0 | toString=0.0.0.0/0.0.0.0:9200"
+new ISA((InetAddress)null, 9200)	"getHostString=0.0.0.0 | toString=0.0.0.0/0.0.0.0:9200"
+getAllByName("no-such-host.invalid")	EX java.net.UnknownHostException: no-such-host.invalid
+# == String.substring ==
+"_".substring(1, 0)	EX java.lang.StringIndexOutOfBoundsException: Range [1, 0) out of bounds for length 1
+"_".substring(2)	EX java.lang.StringIndexOutOfBoundsException: Range [2, 1) out of bounds for length 1
+"_".substring(-1)	EX java.lang.StringIndexOutOfBoundsException: Range [-1, 1) out of bounds for length 1
+"abc".substring(2, 1)	EX java.lang.StringIndexOutOfBoundsException: Range [2, 1) out of bounds for length 3
+"abc".substring(0, 4)	EX java.lang.StringIndexOutOfBoundsException: Range [0, 4) out of bounds for length 3
+"abc".substring(-1, 2)	EX java.lang.StringIndexOutOfBoundsException: Range [-1, 2) out of bounds for length 3
+"_".substring(1, 1)	""
+"".substring(1, 0)	EX java.lang.StringIndexOutOfBoundsException: Range [1, 0) out of bounds for length 0
