@@ -104,7 +104,7 @@ fn now_millis() -> i64 {
 
 /// Runtime.availableProcessors
 fn available_processors() -> i32 {
-    std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(1)
+    crate::thread_pool::available_processors()
 }
 
 /// The machine's last (busy, total) CPU ticks, and this process's last

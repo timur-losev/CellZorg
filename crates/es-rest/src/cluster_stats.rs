@@ -1020,10 +1020,13 @@ fn nodes_section(b: &mut XContentBuilder, node: &Node, answers: bool) {
     let process = answers.then(process_stats);
     // OsStats: the processors and the names of the node's OS
     b.start_object(Some("os"));
-    let processors = if answers { std::thread::available_parallelism().map_or(1, |n| n.get() as i64) } else { 0 };
-    b.field_i64("available_processors", processors);
-    // node.processors defaults to the available processors
-    b.field_i64("allocated_processors", processors);
+    let (available, allocated) = if answers {
+        (i64::from(crate::thread_pool::available_processors()), i64::from(crate::thread_pool::allocated_processors()))
+    } else {
+        (0, 0)
+    };
+    b.field_i64("available_processors", available);
+    b.field_i64("allocated_processors", allocated);
     let names = answers.then(crate::nodes_info::os_names);
     for (array, key, value) in [
         ("names", "name", names.as_ref().map(|n| n.0.as_str())),

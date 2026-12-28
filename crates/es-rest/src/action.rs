@@ -208,6 +208,8 @@ pub struct NodeSettings {
     /// (TransportReindexAction): the remote hosts a reindex may read from
     pub reindex_remote_whitelist: Vec<String>,
     pub reindex_remote_blocklist: Vec<String>,
+    /// node.processors, when given
+    pub processors: Option<f64>,
 }
 
 impl NodeSettings {
@@ -227,6 +229,7 @@ impl NodeSettings {
         let mut indexing_pressure: Vec<(&str, &str)> = Vec::new();
         let mut reindex_remote_whitelist = Vec::new();
         let mut reindex_remote_blocklist = Vec::new();
+        let mut processors = None;
         let (mut regex_enabled, mut regex_limit_factor) = (None, None);
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
@@ -268,6 +271,7 @@ impl NodeSettings {
                 // Painless's node settings (CompilerSettings)
                 "script.painless.regex.enabled" => regex_enabled = Some(v.to_string()),
                 "script.painless.regex.limit-factor" => regex_limit_factor = Some(v.to_string()),
+                "node.processors" => processors = Some(crate::thread_pool::parse_node_processors(v)?),
                 _ => return Err(format!("setting [{k}] is not supported yet")),
             }
         }
@@ -295,6 +299,7 @@ impl NodeSettings {
             indexing_pressure,
             reindex_remote_whitelist,
             reindex_remote_blocklist,
+            processors,
         })
     }
 }

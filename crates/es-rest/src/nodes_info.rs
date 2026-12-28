@@ -400,15 +400,13 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
     }
     if wants("os") {
         let os = os_info();
-        let processors = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         let mut members = vec![time_field("refresh_interval_in_millis", "refresh_interval", REFRESH_INTERVAL_MS, human)];
         members.push(format!(r#""name":{}"#, string(&os.name)));
         members.push(format!(r#""pretty_name":{}"#, string(&os.pretty_name)));
         members.push(format!(r#""arch":{}"#, string(&os.arch)));
         members.push(format!(r#""version":{}"#, string(&os.version)));
-        members.push(format!(r#""available_processors":{processors}"#));
-        // node.processors defaults to the available processors
-        members.push(format!(r#""allocated_processors":{processors}"#));
+        members.push(format!(r#""available_processors":{}"#, crate::thread_pool::available_processors()));
+        members.push(format!(r#""allocated_processors":{}"#, crate::thread_pool::allocated_processors()));
         f.push(format!(r#""os":{{{}}}"#, members.join(",")));
     }
     if wants("process") {

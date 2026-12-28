@@ -131,10 +131,93 @@ pub fn pools(p: i32) -> Vec<PoolInfo> {
     ordered
 }
 
-/// The node's allocated processors (node.processors defaults to the
-/// available processors).
-pub fn allocated_processors() -> i32 {
+/// node.processors, when the node was given it
+static NODE_PROCESSORS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+
+/// Runtime.availableProcessors of this machine (EsExecutors'
+/// MAX_NUM_PROCESSORS)
+pub fn machine_processors() -> i32 {
     std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(1)
+}
+
+/// EsExecutors.NODE_PROCESSORS_SETTING's parser: Double.parseDouble, a
+/// finite count above 0 and at most the machine's processors, as
+/// Processors keeps it (rounded HALF_UP to 5 decimals, at least 1E-5).
+pub fn parse_node_processors(text: &str) -> Result<f64, String> {
+    let failed = || format!("Failed to parse value [{text}] for setting [node.processors]");
+    let count = es_data::java_fmt::java_parse_double(text).map_err(|_| failed())?;
+    if !count.is_finite() {
+        return Err(failed());
+    }
+    if count <= 0.0 {
+        return Err(format!("{} must be > 0", failed()));
+    }
+    let max = machine_processors();
+    if count > f64::from(max) {
+        return Err(format!("{} must be <= {max}", failed()));
+    }
+    Ok(processors_count(count))
+}
+
+/// Processors(count): the count rounded HALF_UP to 5 decimal places from
+/// its exact binary value (new BigDecimal(count)), at least 1E-5.
+fn processors_count(count: f64) -> f64 {
+    // the exact decimal expansion of a double in this range has fewer
+    // than 80 fractional digits
+    let exact = format!("{count:.80}");
+    let (int_part, frac) = exact.split_once('.').expect("a fraction");
+    let mut digits: Vec<u8> = format!("{int_part}{}", &frac[..5]).into_bytes();
+    if frac.as_bytes()[5] >= b'5' {
+        // carry the half up through the digits
+        let mut i = digits.len();
+        loop {
+            if i == 0 {
+                digits.insert(0, b'1');
+                break;
+            }
+            i -= 1;
+            if digits[i] == b'9' {
+                digits[i] = b'0';
+            } else {
+                digits[i] += 1;
+                break;
+            }
+        }
+    }
+    let text = String::from_utf8(digits).expect("digits");
+    let (whole, places) = text.split_at(text.len() - 5);
+    let rounded: f64 = format!("{whole}.{places}").parse().expect("a decimal");
+    rounded.max(1e-5)
+}
+
+/// Installs node.processors at the node's start.
+pub fn install_node_processors(processors: Option<f64>) {
+    if let Some(p) = processors {
+        let _ = NODE_PROCESSORS.set(p);
+    }
+}
+
+/// EsExecutors.nodeProcessors: node.processors, else the machine's
+pub fn node_processors() -> f64 {
+    NODE_PROCESSORS.get().copied().unwrap_or_else(|| f64::from(machine_processors()))
+}
+
+/// EsExecutors.allocatedProcessors: node.processors rounded up
+/// (Processors.roundUp).
+pub fn allocated_processors() -> i32 {
+    node_processors().ceil() as i32
+}
+
+/// Runtime.availableProcessors as the node's JVM sees it: Elasticsearch's
+/// launcher hands node.processors to the JVM as its active processor
+/// count (observed: node.processors 2 gives 2), taken here as the
+/// allocated processors; else the machine's.
+pub fn available_processors() -> i32 {
+    if NODE_PROCESSORS.get().is_some() {
+        allocated_processors()
+    } else {
+        machine_processors()
+    }
 }
 
 /// ThreadPoolStats.Stats of one pool
@@ -271,6 +354,24 @@ pub fn rest_pool(api: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_processors_parse_as_processors_keeps_them() {
+        assert_eq!(parse_node_processors("1").unwrap(), 1.0);
+        assert_eq!(parse_node_processors(" 1.5d ").unwrap(), 1.5);
+        // 1/64 = 0.015625: the tie rounds half up
+        assert_eq!(processors_count(0.015625), 0.01563);
+        assert_eq!(processors_count(0.000001), 1e-5);
+        assert_eq!(processors_count(0.999996), 1.0);
+        assert_eq!(parse_node_processors("x").unwrap_err(), "Failed to parse value [x] for setting [node.processors]");
+        assert_eq!(parse_node_processors("NaN").unwrap_err(), "Failed to parse value [NaN] for setting [node.processors]");
+        assert_eq!(parse_node_processors("0").unwrap_err(), "Failed to parse value [0] for setting [node.processors] must be > 0");
+        let max = machine_processors();
+        assert_eq!(
+            parse_node_processors("100000").unwrap_err(),
+            format!("Failed to parse value [100000] for setting [node.processors] must be <= {max}")
+        );
+    }
 
     #[test]
     fn pools_are_sized_for_the_processors() {

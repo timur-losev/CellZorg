@@ -64,6 +64,7 @@ fn main() {
         std::process::exit(78); // ExitCodes.CONFIG
     });
     settings.http_address = args[0].clone();
+    es_rest::thread_pool::install_node_processors(settings.processors);
     // Environment: the home and the config directory, with the data and
     // repository paths the server also reads files from
     match (&settings.home, config) {

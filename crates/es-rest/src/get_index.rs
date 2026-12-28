@@ -121,7 +121,7 @@ fn utf16_sort(names: &mut [String]) {
 /// IndexScopedSettings.diff(index settings, Settings.EMPTY) through the
 /// SettingsFilter: the registered settings the index does not hold.
 fn default_settings(settings: &Settings) -> Settings {
-    let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let processors = crate::thread_pool::allocated_processors() as usize;
     es_index::setting_defaults::index_defaults(settings, processors)
 }
 

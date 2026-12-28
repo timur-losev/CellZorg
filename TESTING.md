@@ -83,7 +83,8 @@ yaml-rest-runner --target HOST:PORT [--reference HOST:PORT] [--filter TEXT]...
   and falls back to stored source on a basic one, while the suite's
   INTEG_TEST cluster has no license check at all. To close that gap it
   runs with `xpack.license.self_generated.type=trial`. cz is started with
-  `-Eaction.destructive_requires_name=false` and the same `1b` disk
+  `-Eaction.destructive_requires_name=false`, `-Enode.processors=2` (as of
+  2026-12-28, the suite's processors) and the same `1b` disk
   watermarks (`-Ecluster.routing.allocation.disk.watermark.low=1b`, and
   `.high` and `.flood_stage` likewise). Never point the runner at the
   differential reference (:9200): its cleanup wipes every index.
