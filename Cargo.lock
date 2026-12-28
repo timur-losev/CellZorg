@@ -269,6 +269,7 @@ version = "0.0.1"
 dependencies = [
  "es-codec",
  "es-index",
+ "serde_json",
 ]
 
 [[package]]

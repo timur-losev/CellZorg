@@ -54,9 +54,11 @@ pub struct ServerContext {
     /// Version.CURRENT's id and Build.current().hash()
     pub version_id: i32,
     pub build_hash: String,
-    /// the cluster state's nodes and the rest a nodes-only state holds,
-    /// at the moment of a request
-    pub nodes_state: Arc<dyn Fn() -> Result<crate::cluster_state::NodesState, String> + Send + Sync>,
+    /// the cluster state at the moment of a request: its nodes, and the
+    /// parts of its indices the request asks for
+    pub served_state: Arc<
+        dyn Fn(&crate::cluster_state::RemoteClusterStateRequest) -> Result<crate::cluster_state::ServedState, WireException> + Send + Sync,
+    >,
     /// the actions the node's services handle, by name
     pub handlers: Vec<(&'static str, RequestHandler)>,
 }
@@ -91,12 +93,12 @@ fn handle_transport_handshake(body: &[u8], request_id: i64, ctx: &ServerContext)
     Ok(out.into_bytes())
 }
 
-/// TransportRemoteClusterStateAction: the state of the nodes.
+/// TransportRemoteClusterStateAction
 fn handle_cluster_state(body: &[u8], header: &Header, ctx: &ServerContext) -> Result<Vec<u8>, WireException> {
     let mut input = StreamIn::new(body);
     let request = crate::cluster_state::RemoteClusterStateRequest::read(&mut input, header.version).map_err(io_exception)?;
     verify_request_read_fully(&input, header.request_id, crate::cluster_state::ACTION_NAME)?;
-    let state = (ctx.nodes_state)().map_err(WireException::illegal_state)?;
+    let state = (ctx.served_state)(&request)?;
     crate::cluster_state::respond(&request, &state, header.version)
 }
 
@@ -436,7 +438,7 @@ mod tests {
             cluster_name: "c".into(),
             version_id: 9_06_00_99,
             build_hash: "h".into(),
-            nodes_state: Arc::new(|| Err("no state".to_string())),
+            served_state: Arc::new(|_| Err(WireException::illegal_state("no state"))),
             handlers: Vec::new(),
         }
     }

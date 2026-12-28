@@ -151,7 +151,9 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
     let state_node = node.clone();
     let state_local = discovery.clone();
     es_transport::server::ServerContext {
-        nodes_state: std::sync::Arc::new(move || nodes_state(&state_node, &state_local)),
+        served_state: std::sync::Arc::new(move |request: &es_transport::cluster_state::RemoteClusterStateRequest| {
+            served_state(&state_node, &state_local, request).map_err(|e| es_transport::exception::from_es_exception(&e))
+        }),
         node_name: local.name.clone(),
         local_node: discovery,
         cluster_name: node.settings.cluster_name.clone(),
@@ -164,14 +166,16 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
     }
 }
 
-/// The cluster state of the node's nodes (for a remote cluster connection
-/// that sniffs them): its version and UUIDs and coordination metadata as
-/// stored, this node as the master and only node.
-fn nodes_state(
+/// The cluster state a transport request asks for: its version, UUIDs and
+/// coordination metadata as stored, this node as the master and only
+/// node, and the parts of its indices the request names.
+fn served_state(
     node: &crate::action::Node,
     local: &es_transport::discovery::DiscoveryNode,
-) -> Result<es_transport::cluster_state::NodesState, String> {
-    let svc = node.indices_service().map_err(|e| e.reason.clone())?;
+    request: &es_transport::cluster_state::RemoteClusterStateRequest,
+) -> Result<es_transport::cluster_state::ServedState, es_index::errors::EsException> {
+    let parts = crate::cluster_state::transport_parts(node, request)?;
+    let svc = node.indices_service()?;
     let view = svc.state_view();
     let global = view.global.as_ref();
     let get = |k: &str| global.and_then(|g| g.get(k));
@@ -192,7 +196,7 @@ fn nodes_state(
                 .collect()
         })
         .unwrap_or_default();
-    Ok(es_transport::cluster_state::NodesState {
+    Ok(es_transport::cluster_state::ServedState {
         cluster_name: node.settings.cluster_name.clone(),
         version: view.version,
         state_uuid: view.state_uuid.clone(),
@@ -208,6 +212,7 @@ fn nodes_state(
         node_transport_versions: vec![(local.id.clone(), es_transport::version::TransportVersion::current().id())],
         // the node's features: none (DIVERGENCES D-0034)
         node_features: vec![(local.id.clone(), Vec::new())],
+        parts,
     })
 }
 

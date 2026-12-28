@@ -727,6 +727,163 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
     Ok(out)
 }
 
+/// buildResponse's parts for a transport request
+/// (es_transport::cluster_state::respond writes them): the metadata of the
+/// indices it names, the routing table of those or of all, every block.
+pub(crate) fn transport_parts(
+    node: &Node,
+    request: &es_transport::cluster_state::RemoteClusterStateRequest,
+) -> Result<Option<es_transport::cluster_state::IndicesParts>, EsException> {
+    if !(request.metadata || request.routing_table || request.blocks) {
+        return Ok(None);
+    }
+    let o = &request.indices_options;
+    if o.resolve_views || o.resolve_datasets || o.resolve_cross_project {
+        return Err(EsException::not_supported(
+            "the views, datasets and cross-project modes of indices options over the transport protocol are not supported yet",
+        ));
+    }
+    let options = IndicesOptions {
+        ignore_unavailable: o.ignore_unavailable,
+        match_open: o.match_open,
+        match_closed: o.match_closed,
+        include_hidden: o.include_hidden,
+        allow_no_indices: o.allow_no_indices,
+        allow_alias_to_multiple_indices: o.allow_alias_to_multiple_indices,
+        allow_closed_indices: o.allow_closed_indices,
+        allow_selectors: o.allow_selectors,
+        include_failure_indices: o.include_failure_indices,
+        ignore_throttled: o.ignore_throttled,
+        ignore_aliases: o.ignore_aliases,
+    };
+    let svc = node.indices_service()?;
+    let view = svc.state_view();
+    let project = Project::from_node(node)?;
+    let filtered: Option<Vec<String>> = if request.indices.is_empty() {
+        None
+    } else {
+        Some(concrete_index_names(&project, options, true, &request.indices)?)
+    };
+    let mut parts = es_transport::cluster_state::IndicesParts {
+        metadata_version: view.global.as_ref().and_then(|g| g.get("version")).and_then(SmileValue::as_i64).unwrap_or(0),
+        ..Default::default()
+    };
+    if request.metadata {
+        for name in filtered.as_deref().unwrap_or_default() {
+            let Some(meta) = project.indices.get(name) else { continue };
+            if meta.data_stream.is_some() {
+                return Err(EsException::not_supported(format!(
+                    "the metadata of [{name}], a data stream's backing index, over the transport protocol is not supported yet"
+                )));
+            }
+            match svc.get(name) {
+                Some(index) => parts.indices.push(index.metadata()),
+                None => {
+                    return Err(EsException::not_supported(format!(
+                        "the metadata of [{name}], an index this node does not serve, over the transport protocol is not supported yet"
+                    )))
+                }
+            }
+        }
+    }
+    if request.routing_table {
+        for r in routing_entries(node, &project, filtered.as_deref())? {
+            let uuid = project.indices.get(&r.name).map(|m| m.uuid.clone()).unwrap_or_default();
+            parts.routing.push(r.to_wire(uuid));
+        }
+    }
+    if request.blocks {
+        let mut indices = Vec::new();
+        for (name, meta) in &project.indices {
+            let mut blocks = meta.blocks();
+            if blocks.is_empty() {
+                continue;
+            }
+            blocks.sort_by_key(|b| b.id);
+            indices.push((name.clone(), blocks.into_iter().map(es_transport::blocks::WireBlock::of_index_block).collect()));
+        }
+        if !indices.is_empty() {
+            parts.blocks.projects.push((
+                "default".to_string(),
+                es_transport::blocks::ProjectBlocks { indices, project_global: Vec::new() },
+            ));
+        }
+    }
+    Ok(Some(parts))
+}
+
+impl IndexRouting {
+    /// The index's routing table as the transport protocol carries it: each
+    /// shard's primary, then its replicas.
+    fn to_wire(&self, uuid: String) -> es_transport::routing_table::IndexRoutingTable {
+        use es_transport::routing_table::{IndexRoutingTable, RecoverySource, Role, ShardRouting, ShardState, UnassignedInfo};
+        let unassigned = |primary: bool, reason: &'static str, at_millis: i64, priority: &'static str, source: RecoverySource| ShardRouting {
+            current_node_id: None,
+            relocating_node_id: None,
+            primary,
+            state: ShardState::Unassigned,
+            recovery_source: Some(source),
+            recovery_priority: Some(priority),
+            unassigned_info: Some(UnassignedInfo {
+                reason,
+                at_millis,
+                delayed: false,
+                message: None,
+                failure: None,
+                failed_allocations: 0,
+                last_allocation_status: "no_attempt",
+                failed_node_ids: Vec::new(),
+                last_allocated_node_id: None,
+            }),
+            failed_relocations: 0,
+            allocation_id: None,
+            expected_shard_size: -1,
+            role: Role::Default,
+        };
+        let shards = (0..self.primaries.len())
+            .map(|s| {
+                let primary = match self.unassigned_primaries.get(s).and_then(Option::as_ref) {
+                    None => ShardRouting {
+                        current_node_id: Some(self.node_id.clone()),
+                        relocating_node_id: None,
+                        primary: true,
+                        state: ShardState::Started,
+                        recovery_source: None,
+                        recovery_priority: None,
+                        unassigned_info: None,
+                        failed_relocations: 0,
+                        allocation_id: Some((self.primaries[s].clone(), None)),
+                        expected_shard_size: -1,
+                        role: Role::Default,
+                    },
+                    Some(p) => {
+                        let source = if p.existing_store {
+                            RecoverySource::ExistingStore { bootstrap_new_history_uuid: false }
+                        } else {
+                            RecoverySource::EmptyStore
+                        };
+                        let mut copy = unassigned(true, p.reason, p.at_millis, p.priority, source);
+                        if let Some(info) = copy.unassigned_info.as_mut() {
+                            info.message = p.details.clone();
+                            info.failed_allocations = p.failed_attempts as i32;
+                            info.last_allocation_status = p.allocation_status;
+                            if p.failed_attempts > 0 {
+                                info.failed_node_ids = vec![self.node_id.clone()];
+                                info.last_allocated_node_id = Some(self.node_id.clone());
+                            }
+                        }
+                        copy
+                    }
+                };
+                let mut copies = vec![primary];
+                copies.extend(self.replicas.iter().map(|r| unassigned(false, r.reason, r.at_millis, r.priority, RecoverySource::Peer)));
+                copies
+            })
+            .collect();
+        IndexRoutingTable { index: es_transport::routing_table::Index { name: self.name.clone(), uuid }, shards }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
