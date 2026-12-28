@@ -536,6 +536,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | fdc9d8e: snapshots and restores of data streams | 2561 of 2600 (98.5%): no regressions, 1 new pass (`snapshot.restore/11_restore_over_existing_data_stream`); 60 skipped, 39 failing |
 | 2026-12-28 | de1362d: action.auto_create_index as a dynamic cluster setting; bit vectors in scripts | 2561 of 2600 (98.5%): no change; no regressions (in module suites: reindex `25_no_auto_create` 3 new passes, lang-painless `146_dense_vector_bit_basic` 9 new passes, 342 of 342) |
 | 2026-12-28 | 65bbcfb: past time series backing indices | 2561 of 2600 (98.5%): no change; no regressions (in module suites: data-streams `300_past_tsdb_indexing` 3 new passes, 158 of 176) |
+| 2026-12-28 | f3a95c5: profiling of has_child and has_parent queries | 2561 of 2600 (98.5%): no change; no regressions (in module suites: parent-join `30_inner_hits/profile fetch` 1 new pass, 24 of 24) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
