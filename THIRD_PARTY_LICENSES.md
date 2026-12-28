@@ -183,6 +183,21 @@ Luicid Imagination, Inc. The license, from Lucene's LICENSE.txt:
     OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
     SUCH DAMAGE.
 
+## Smart Chinese analysis (via Apache Lucene)
+
+`crates/core-analysis-lucene/src/smartcn.rs` is ported from Apache Lucene's
+smartcn module (`lucene/analysis/smartcn`, tag `releases/lucene/10.5.2`),
+under the Apache License 2.0 of the Apache Lucene section above. Lucene's
+NOTICE.txt: the SmartChineseAnalyzer source code (smartcn) was provided by
+Xiaoping Gao and copyright 2009 by www.imdict.net. Its dictionaries,
+`crates/core-analysis-lucene/data/smartcn_coredict.bin` and
+`data/smartcn_bigramdict.bin`, hold the arrays of the module's
+`hhmm/coredict.mem` and `hhmm/bigramdict.mem`, converted by
+`tools/GenSmartcnData.java`; per SmartChineseAnalyzer.java, the dictionary
+data is from ICTCLAS1.0, contributed under the Apache 2 License. The stop
+word list `stopwords/smartcn.rs` is generated from the module's
+`stopwords.txt`.
+
 ## Guava (via Elasticsearch)
 
 `crates/es-data/src/inet.rs` is derived from Elasticsearch's

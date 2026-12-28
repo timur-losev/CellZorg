@@ -714,6 +714,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Blocked (2026-12-28): the phonetic encoders come from Apache commons-codec (Metaphone, DoubleMetaphone, Soundex, RefinedSoundex, Caverphone, ColognePhonetic, NYSIIS, Beider-Morse and Daitch-Mokotoff with their rule files), which is Apache-2.0 but not mirrored under sources/; Lucene's analysis/phonetic module is mirrored. The plugin's own HaasePhonetik and KoelnerPhonetik are triple-licensed. Porting needs the maintainer to add commons-codec (the version Elasticsearch 9.6.0 pins) to the mirror."
   - name: plugins-analysis-smartcn
     es_path: plugins/analysis-smartcn
     files: 8
@@ -722,6 +723,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Slice 1 (2026-12-28): the plugin compiled into the node, loaded from <path.home>/plugins/analysis-smartcn as plugins-mapper-size is (cz-node plugin install analysis-smartcn). Its components are registered only when the plugin is installed (es-data analysis/smartcn.rs, through the analysis plugin registry): the smartcn analyzer (SmartChineseAnalyzer with its default stop words, settings ignored as SmartChineseAnalyzerProvider ignores them), the smartcn_tokenizer tokenizer and its alias smartcn_sentence, the smartcn_stop filter (Analysis.parseWords with _smartcn_ its one named set) and the no-op smartcn_word filter. Lucene's smartcn module is ported in core-analysis-lucene smartcn.rs (HHMM segmenter, word and bigram dictionaries with their hash probing, SegmentingTokenizerBase over the JDK sentence BreakIterator of cr-break-iterator); its serialized dictionaries are converted once by tools/GenSmartcnData.java. Differentially tested against Lucene's own smartcn compiled from the mirror (test-oracles/AnalyzeDump.java --analyzer smartcn|smartcn_tokenizer): 1551 generated texts, long ones included, token for token equal. smartcn_stop with remove_trailing false (SuggestStopFilter) is refused as the stop filter's is. Suite analysis_smartcn 3 of 3."
   - name: plugins-analysis-stempel
     es_path: plugins/analysis-stempel
     files: 8
@@ -730,6 +732,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Escalated (2026-12-28, AGENTS.md section 6): not ported. The plugin's own files are triple-licensed, but the Lucene code it needs (lucene/analysis/stempel/src/java/org/egothor/stemmer, and the stemmer_20000.tbl table it builds) is under the Egothor Software License 1.00, not Apache-2.0. That license forbids calling derived products Egothor, the clause that makes the Apache License 1.1 GPL-incompatible per the FSF, and it is not among the licenses AGENTS.md section 5 allows. A maintainer decision on porting it into an AGPL-3.0 crate is needed first."
   - name: plugins-analysis-ukrainian
     es_path: plugins/analysis-ukrainian
     files: 5
@@ -738,6 +741,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Blocked (2026-12-28): needs morfologik-stemming and morfologik-fsa 2.1.1 (BSD) and the Ukrainian dictionary morfologik-ukrainian-search 3.7.5, none mirrored under sources/; Lucene's analysis/morfologik module is mirrored. Porting needs the maintainer to add them to the mirror."
   - name: plugins-discovery-azure-classic
     es_path: plugins/discovery-azure-classic
     files: 11

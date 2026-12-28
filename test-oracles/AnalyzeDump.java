@@ -12,6 +12,9 @@
 //
 // Usage: java -cp "<es>/lib/*;test-oracles" AnalyzeDump <file> [maxTokenLength]
 //        java -cp "<es>/lib/*;test-oracles" AnalyzeDump --analyzer <keyword|whitespace|simple|stop> <file>
+//        java -cp "<es>/lib/*;<smartcn>;test-oracles" AnalyzeDump --analyzer <smartcn|smartcn_tokenizer> <file>
+//          (<smartcn>: Lucene's smartcn module, classes and resources, from
+//          sources/lucene-10.5.2/lucene/analysis/smartcn; loaded by name)
 //        java -cp "<es>/lib/*;test-oracles" AnalyzeDump --lower
 //        java -cp "<es>/lib/*;test-oracles" AnalyzeDump --chartables
 
@@ -134,6 +137,20 @@ public class AnalyzeDump {
                 case "whitespace" -> new WhitespaceAnalyzer();
                 case "simple" -> new SimpleAnalyzer();
                 case "stop" -> new StopAnalyzer(EnglishAnalyzer.ENGLISH_STOP_WORDS_SET);
+                case "smartcn" -> (Analyzer) Class.forName("org.apache.lucene.analysis.cn.smart.SmartChineseAnalyzer")
+                    .getConstructor().newInstance();
+                case "smartcn_tokenizer" -> new Analyzer() {
+                    @Override
+                    protected TokenStreamComponents createComponents(String field) {
+                        try {
+                            return new TokenStreamComponents((org.apache.lucene.analysis.Tokenizer) Class
+                                .forName("org.apache.lucene.analysis.cn.smart.HMMChineseTokenizer")
+                                .getConstructor().newInstance());
+                        } catch (ReflectiveOperationException e) {
+                            throw new RuntimeException(e);
+                        }
+                    }
+                };
                 default -> throw new IllegalArgumentException("unknown analyzer " + args[1]);
             };
         } else {

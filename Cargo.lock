@@ -49,6 +49,7 @@ name = "core-analysis-lucene"
 version = "0.0.1"
 dependencies = [
  "core-codec-lucene",
+ "cr-break-iterator",
  "cr-java-regex",
 ]
 

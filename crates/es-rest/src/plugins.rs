@@ -61,6 +61,13 @@ pub struct CompiledIn {
 /// classname, extendedPlugins).
 pub const COMPILED_IN: &[CompiledIn] = &[
     CompiledIn {
+        name: "analysis-smartcn",
+        description: "Smart Chinese Analysis plugin integrates Lucene Smart Chinese analysis module into elasticsearch.",
+        classname: "org.elasticsearch.plugin.analysis.smartcn.AnalysisSmartChinesePlugin",
+        extended_plugins: &[],
+        install: es_data::analysis::smartcn::install,
+    },
+    CompiledIn {
         name: "mapper-annotated-text",
         description: "The Mapper Annotated_text plugin adds support for text fields with markup used to inject annotation tokens into the index.",
         classname: "org.elasticsearch.index.mapper.annotatedtext.AnnotatedTextPlugin",

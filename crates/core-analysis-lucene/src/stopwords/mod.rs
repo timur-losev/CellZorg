@@ -40,6 +40,7 @@ mod spanish;
 mod swedish;
 mod thai;
 mod turkish;
+mod smartcn;
 
 /// The default stop words of a language analyzer (getDefaultStopSet), by
 /// its language; None for a language without one here.
@@ -80,6 +81,7 @@ pub fn default_set(language: &str) -> Option<&'static [&'static str]> {
         "swedish" => swedish::WORDS,
         "thai" => thai::WORDS,
         "turkish" => turkish::WORDS,
+        "smartcn" => smartcn::WORDS,
         _ => return None,
     })
 }

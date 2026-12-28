@@ -79,7 +79,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use core_analysis_lucene::chain::{CharArraySet, Chain, TokenFilter, Tokenizer};
 use core_analysis_lucene::char_filter::{CharFilter, NormalizeCharMapBuilder};
@@ -356,18 +356,75 @@ fn registered(types: &[(&str, bool)], name: &str) -> Option<bool> {
     types.iter().find(|(n, _)| *n == name).map(|&(_, needs)| needs)
 }
 
+/// The components an analysis plugin registers (AnalysisPlugin's
+/// getAnalyzers, getTokenizers and getTokenFilters), by type name, none
+/// needing settings, and their providers.
+pub struct AnalysisPlugin {
+    pub analyzers: &'static [&'static str],
+    pub tokenizers: &'static [&'static str],
+    pub filters: &'static [&'static str],
+    analyzer: fn(&str, &str, &ComponentSettings) -> Result<NamedAnalyzer, AnalysisError>,
+    tokenizer: fn(&str, &str, &ComponentSettings) -> Result<TokenizerFactory, AnalysisError>,
+    filter: fn(&str, &str, &ComponentSettings) -> Result<TokenFilterFactory, AnalysisError>,
+}
+
+pub mod smartcn;
+
+/// The analysis plugins the node found installed (AnalysisModule adds
+/// their providers to its registries at startup).
+static PLUGINS: RwLock<Vec<&'static AnalysisPlugin>> = RwLock::new(Vec::new());
+
+fn install_plugin(plugin: &'static AnalysisPlugin) {
+    let mut plugins = PLUGINS.write().expect("the plugin registry");
+    if !plugins.iter().any(|p| std::ptr::eq(*p, plugin)) {
+        plugins.push(plugin);
+    }
+}
+
+/// The installed plugin that registers a component type.
+fn plugin_of(component: Component, kind: &str) -> Option<&'static AnalysisPlugin> {
+    let plugins = PLUGINS.read().expect("the plugin registry");
+    plugins.iter().copied().find(|p| {
+        let names = match component {
+            Component::Analyzer => p.analyzers,
+            Component::Tokenizer => p.tokenizers,
+            Component::Filter => p.filters,
+            Component::CharFilter | Component::Normalizer => &[],
+        };
+        names.contains(&kind)
+    })
+}
+
+/// Whether a type of a chain component is registered, and whether it
+/// needs settings: the node's own types, then the installed plugins'.
+fn registered_type(component: Component, name: &str) -> Option<bool> {
+    let types = match component {
+        Component::Filter => FILTER_TYPES,
+        Component::Tokenizer => TOKENIZER_TYPES,
+        Component::CharFilter => CHAR_FILTER_TYPES,
+        Component::Analyzer | Component::Normalizer => return None,
+    };
+    registered(types, name).or_else(|| plugin_of(component, name).map(|_| false))
+}
+
 /// Whether a name refers to a component every index has: a registered type
 /// that needs no settings, or a pre-configured component.
 fn exists_without_settings(component: Component, name: &str) -> bool {
     match component {
-        Component::Filter => registered(FILTER_TYPES, name) == Some(false) || PRE_CONFIGURED_FILTERS.contains(&name),
+        Component::Filter => {
+            registered_type(component, name) == Some(false) || PRE_CONFIGURED_FILTERS.contains(&name)
+        }
         Component::Tokenizer => {
-            registered(TOKENIZER_TYPES, name) == Some(false) || PRE_CONFIGURED_TOKENIZERS.contains(&name)
+            registered_type(component, name) == Some(false) || PRE_CONFIGURED_TOKENIZERS.contains(&name)
         }
         Component::CharFilter => {
-            registered(CHAR_FILTER_TYPES, name) == Some(false) || PRE_CONFIGURED_CHAR_FILTERS.contains(&name)
+            registered_type(component, name) == Some(false) || PRE_CONFIGURED_CHAR_FILTERS.contains(&name)
         }
-        Component::Analyzer => ANALYZER_TYPES.contains(&name) || PRE_BUILT_ANALYZERS.contains(&name),
+        Component::Analyzer => {
+            ANALYZER_TYPES.contains(&name)
+                || PRE_BUILT_ANALYZERS.contains(&name)
+                || plugin_of(component, name).is_some()
+        }
         Component::Normalizer => name == "lowercase",
     }
 }
@@ -997,6 +1054,34 @@ fn parse_words(s: &ComponentSettings, key: &str, ignore_case: bool) -> Result<Op
     }
 }
 
+/// Analysis.parseWords with the named sets a factory gives it (the
+/// default left to the caller): `_none_` (an empty set), a list, else the
+/// `<key>_path` file, each entry naming a set standing for it.
+fn parse_words_named(
+    s: &ComponentSettings,
+    key: &str,
+    named: &[(&str, &[&str])],
+    ignore_case: bool,
+) -> Result<Option<CharArraySet>, AnalysisError> {
+    let resolve = |words: Vec<String>| {
+        let mut set = CharArraySet::new([], ignore_case);
+        for word in &words {
+            match named.iter().find(|(n, _)| n == word) {
+                Some((_, set_words)) => set_words.iter().for_each(|w| set.add(w)),
+                None => set.add(word),
+            }
+        }
+        set
+    };
+    if let Some(value) = get(s, key) {
+        if value == "_none_" {
+            return Ok(Some(CharArraySet::new([], ignore_case)));
+        }
+        return Ok(Some(resolve(get_as_list(s, key))));
+    }
+    Ok(word_list_file(s, key)?.map(resolve))
+}
+
 /// Analysis.resolveNamedWords with the named stop word sets: each
 /// `_<language>_` entry stands for that set.
 fn resolve_named_words(words: &[String], ignore_case: bool) -> Result<CharArraySet, AnalysisError> {
@@ -1169,6 +1254,9 @@ fn no_synonyms(name: &str, create: Result<Vec<TokenFilter>, AnalysisError>) -> T
 /// filter_factory in an index of these limits.
 fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limits) -> Result<TokenFilterFactory, AnalysisError> {
     let max_ngram_diff = limits.max_ngram_diff;
+    if let Some(plugin) = plugin_of(Component::Filter, kind) {
+        return (plugin.filter)(kind, name, s);
+    }
     if !PORTED_FILTERS.contains(&kind) {
         return Err(not_supported(Component::Filter, kind));
     }
@@ -2484,6 +2572,9 @@ fn stemmer_filter(language: &str) -> Result<TokenFilter, AnalysisError> {
 /// tokenizer_factory in an index of these limits.
 fn tokenizer_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limits) -> Result<TokenizerFactory, AnalysisError> {
     let max_ngram_diff = limits.max_ngram_diff;
+    if let Some(plugin) = plugin_of(Component::Tokenizer, kind) {
+        return (plugin.tokenizer)(kind, name, s);
+    }
     if !PORTED_TOKENIZERS.contains(&kind) {
         return Err(not_supported(Component::Tokenizer, kind));
     }
@@ -2766,6 +2857,9 @@ fn pre_built_analyzer(name: &str) -> Option<Result<NamedAnalyzer, AnalysisError>
 
 /// The analyzer of a type other than `custom`, with its settings.
 fn analyzer_of_type(kind: &str, name: &str, s: &ComponentSettings) -> Result<NamedAnalyzer, AnalysisError> {
+    if let Some(plugin) = plugin_of(Component::Analyzer, kind) {
+        return (plugin.analyzer)(kind, name, s);
+    }
     if !PORTED_ANALYZERS.contains(&kind) {
         return Err(not_supported(Component::Analyzer, kind));
     }
@@ -3171,10 +3265,10 @@ fn component_type(component: Component, name: &str, s: &ComponentSettings) -> Re
         return Err(AnalysisError::iae(format!("{component} [{name}] must specify either an analyzer type, or a tokenizer")));
     };
     let known = match component {
-        Component::Filter => registered(FILTER_TYPES, &kind).is_some(),
-        Component::Tokenizer => registered(TOKENIZER_TYPES, &kind).is_some(),
-        Component::CharFilter => registered(CHAR_FILTER_TYPES, &kind).is_some(),
-        Component::Analyzer => ANALYZER_TYPES.contains(&kind.as_ref()),
+        Component::Filter | Component::Tokenizer | Component::CharFilter => {
+            registered_type(component, &kind).is_some()
+        }
+        Component::Analyzer => ANALYZER_TYPES.contains(&kind.as_ref()) || plugin_of(component, &kind).is_some(),
         Component::Normalizer => kind == "lowercase",
     };
     if !known {
@@ -3372,7 +3466,6 @@ fn analyze_component<T>(
     index: Option<&IndexAnalyzers>,
     nod: &NameOrDefinition,
     component: Component,
-    types: &[(&str, bool)],
     pre_configured: fn(&str) -> Option<Result<T, AnalysisError>>,
     from_type: fn(&str, &str, &ComponentSettings, Limits) -> Result<T, AnalysisError>,
 ) -> Result<T, AnalysisError> {
@@ -3393,7 +3486,7 @@ fn analyze_component<T>(
                     settings_json(s)
                 )));
             };
-            if registered(types, &kind).is_some() {
+            if registered_type(component, &kind).is_some() {
                 return from_type(&kind, &format!("__anonymous__{kind}"), s);
             }
             match pre_configured(&kind) {
@@ -3406,7 +3499,7 @@ fn analyze_component<T>(
                 if let Some(f) = pre_configured(name) {
                     return f;
                 }
-                match registered(types, name) {
+                match registered_type(component, name) {
                     Some(false) => from_type(name, name, &ComponentSettings::new()),
                     // AnalysisProvider.get(Environment, String)
                     Some(true) => Err(AnalysisError::iae("Analysis settings required - can't instantiate analysis factory")),
@@ -3418,7 +3511,7 @@ fn analyze_component<T>(
                     let kind = component_type(component, name, s)?;
                     return from_type(&kind, name, s);
                 }
-                if registered(types, name).is_some() {
+                if registered_type(component, name).is_some() {
                     return from_type(name, name, &ComponentSettings::new());
                 }
                 match pre_configured(name) {
@@ -3477,7 +3570,6 @@ pub fn build_custom_analyzer(
         index,
         tokenizer,
         Component::Tokenizer,
-        TOKENIZER_TYPES,
         pre_configured_tokenizer,
         tokenizer_factory_in,
     )?;
@@ -3487,7 +3579,6 @@ pub fn build_custom_analyzer(
             index,
             nod,
             Component::CharFilter,
-            CHAR_FILTER_TYPES,
             pre_configured_char_filter,
             char_filter_from_type,
         )?);
@@ -3496,7 +3587,7 @@ pub fn build_custom_analyzer(
     let mut factories: Vec<TokenFilterFactory> = Vec::new();
     let created_tokenizer = tokenizer_factory.create();
     for nod in filters {
-        let factory = analyze_component(index, nod, Component::Filter, FILTER_TYPES, pre_configured_filter, filter_factory_in)?;
+        let factory = analyze_component(index, nod, Component::Filter, pre_configured_filter, filter_factory_in)?;
         if normalizer && !factory.is_normalizing() {
             return Err(AnalysisError::iae(format!("Custom normalizer may not use filter [{}]", factory.name)));
         }
@@ -3504,7 +3595,7 @@ pub fn build_custom_analyzer(
         // the global ones
         let resolve = |n: &str| {
             let nod = NameOrDefinition::Name(n.to_string());
-            analyze_component(index, &nod, Component::Filter, FILTER_TYPES, pre_configured_filter, filter_factory_in).map(Some)
+            analyze_component(index, &nod, Component::Filter, pre_configured_filter, filter_factory_in).map(Some)
         };
         let factory =
             factory.chain_aware(&chain_char_filters, created_tokenizer.as_ref(), &factories, context, &resolve, &[])?;

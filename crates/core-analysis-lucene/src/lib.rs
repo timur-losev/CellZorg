@@ -37,6 +37,7 @@ pub mod ngram;
 pub mod normalizers;
 pub mod payloads;
 pub mod shingle;
+pub mod smartcn;
 pub mod snowball;
 pub mod standard;
 pub mod stemmers;

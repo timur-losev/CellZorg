@@ -8,11 +8,13 @@
 //
 // Usage: analyze-dump <file of NUL-separated values> [maxTokenLength]
 //        analyze-dump --analyzer <keyword|whitespace|simple|stop> <file>
+//        analyze-dump --analyzer <smartcn|smartcn_tokenizer> <file>
 //        analyze-dump --lower
 
 use std::io::{BufWriter, Write};
 
 use core_analysis_lucene::standard::{java_to_lower, standard_analyze, DEFAULT_MAX_TOKEN_LENGTH};
+use core_analysis_lucene::chain::{Chain, CharArraySet, TokenFilter, Tokenizer};
 use core_analysis_lucene::Analyzer;
 
 fn esc(s: &str) -> String {
@@ -53,6 +55,21 @@ fn main() {
             Some("whitespace") => Analyzer::Whitespace,
             Some("simple") => Analyzer::Simple,
             Some("stop") => Analyzer::Stop,
+            // SmartChineseAnalyzer(): HMMChineseTokenizer, PorterStemFilter,
+            // StopFilter of the default set
+            Some("smartcn") => Analyzer::Chain(std::sync::Arc::new(Chain::new(
+                Tokenizer::SmartChinese,
+                vec![
+                    TokenFilter::PorterStem,
+                    TokenFilter::Stop {
+                        stop_words: std::sync::Arc::new(CharArraySet::new(
+                            core_analysis_lucene::smartcn::default_stop_words().iter().copied(),
+                            false,
+                        )),
+                    },
+                ],
+            ))),
+            Some("smartcn_tokenizer") => Analyzer::Chain(std::sync::Arc::new(Chain::new(Tokenizer::SmartChinese, Vec::new()))),
             other => panic!("unknown analyzer {other:?}"),
         };
         (args.get(3).expect("file"), Some(analyzer))

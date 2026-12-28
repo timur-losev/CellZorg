@@ -16,7 +16,7 @@ SPDX = 'SPDX-License-Identifier: AGPL-3.0-only'
 
 
 def files():
-    for pattern in ('crates/**/*.rs', 'tools/*.py', 'test-oracles/*.java', 'test-oracles/*.py'):
+    for pattern in ('crates/**/*.rs', 'tools/*.py', 'tools/*.java', 'test-oracles/*.java', 'test-oracles/*.py'):
         yield from sorted(ROOT.glob(pattern))
 
 

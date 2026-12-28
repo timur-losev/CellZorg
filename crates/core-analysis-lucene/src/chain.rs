@@ -66,6 +66,8 @@ pub enum Tokenizer {
     SimplePattern(Dfa),
     /// SimplePatternSplitTokenizer(dfa)
     SimplePatternSplit(Dfa),
+    /// HMMChineseTokenizer (the smartcn module)
+    SmartChinese,
     /// A tokenizer defined outside Lucene (an Elasticsearch one)
     Extension(TokenizerExtension),
 }
@@ -123,7 +125,7 @@ impl Tokenizer {
             Tokenizer::NGram { min_gram, max_gram, .. } => crate::ngram::check_grams(min_gram, max_gram),
             Tokenizer::PathHierarchy { buffer_size, skip, .. } => tokenizers::check_path_hierarchy(buffer_size, skip),
             Tokenizer::Pattern { ref pattern, group } => tokenizers::check_pattern_group(pattern, group),
-            Tokenizer::SimplePattern(_) | Tokenizer::SimplePatternSplit(_) => Ok(()),
+            Tokenizer::SimplePattern(_) | Tokenizer::SimplePatternSplit(_) | Tokenizer::SmartChinese => Ok(()),
             Tokenizer::Extension(ref e) => e.0.validate(),
         }
     }
@@ -172,6 +174,7 @@ impl Tokenizer {
             Tokenizer::Pattern { pattern, group } => tokenizers::pattern_tokenize(text, pattern, *group),
             Tokenizer::SimplePattern(dfa) => tokenizers::simple_pattern(text, dfa),
             Tokenizer::SimplePatternSplit(dfa) => tokenizers::simple_pattern_split(text, dfa),
+            Tokenizer::SmartChinese => crate::smartcn::tokenize(text),
             Tokenizer::Extension(e) => e.0.tokenize(text),
         }
     }

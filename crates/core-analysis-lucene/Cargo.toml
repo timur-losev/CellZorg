@@ -9,6 +9,7 @@ description = "Lucene 10.5.2 text analysis (StandardTokenizer, core filters), to
 [dependencies]
 cr-java-regex = { path = "../cr-java-regex" }
 core-codec-lucene = { path = "../core-codec-lucene" }
+cr-break-iterator = { path = "../cr-break-iterator" }
 
 [[bin]]
 name = "analyze-dump"
