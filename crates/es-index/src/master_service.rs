@@ -10,7 +10,6 @@
 //     updateStats, getStats, Stats.toXContent)
 //   cluster/service/ClusterApplierService.java (applyChanges: the actions
 //     recorded)
-//   cluster/ClusterStatePublicationEvent.java
 //   discovery/DiscoveryStats.java, cluster/coordination/PendingClusterStateStats.java,
 //   cluster/coordination/PublishClusterStateStats.java,
 //   cluster/coordination/ClusterStateSerializationStats.java (toXContent)
