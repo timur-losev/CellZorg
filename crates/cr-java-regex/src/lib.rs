@@ -238,6 +238,13 @@ impl Pattern {
 }
 
 /// `Matcher.quoteReplacement(s)`: a backslash before every `\` and `$`.
+/// `Character.getType(codePoint)`: the general category of a code point,
+/// as the public constants of `java.lang.Character` number them (9 is
+/// DECIMAL_DIGIT_NUMBER), from the tables measured on the reference JDK.
+pub fn character_type(code_point: u32) -> u8 {
+    unicode::category(code_point)
+}
+
 pub fn quote_replacement(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

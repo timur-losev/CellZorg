@@ -1414,7 +1414,8 @@ fn update_reindex_request(hit: &HitMeta, metadata: &Metadata, item: &mut WriteIt
 /// IndexSource.sourceAsMap / XContentHelper.convertToMap: the source read
 /// as XContentParser.map (objects as HashMaps) or mapOrdered (as
 /// LinkedHashMaps) reads it: later keys replacing earlier ones, whole
-/// numbers as Integer or Long, others as Double.
+/// numbers as Integer or Long (BigInteger beyond a long), others as
+/// Double.
 fn source_as_map(source: &[u8], ordered: bool) -> Result<PValue, EsException> {
     let root = es_data::json::parse(source).map_err(|e| EsException::internal(format!("an unreadable source: {e:?}")))?;
     from_json(&root.val, ordered)
@@ -1429,11 +1430,11 @@ fn from_json(v: &JVal, ordered: bool) -> Result<PValue, EsException> {
                 Ok(i) => PValue::Int(i),
                 Err(_) => PValue::Long(i),
             },
-            Err(_) => {
-                return Err(EsException::not_supported(format!(
-                    "a source number beyond a long ([{raw}]) in a write script is not supported yet"
-                )))
-            }
+            // the JSON parser's BigInteger
+            Err(_) => match cr_java_math::BigInteger::parse(raw, 10) {
+                Ok(big) => painless::math::value(big),
+                Err(e) => return Err(EsException::internal(format!("an unreadable source number [{raw}]: {}", e.message()))),
+            },
         },
         JVal::Num { raw, .. } => PValue::Double(raw.parse::<f64>().unwrap_or(0.0)),
         JVal::Str(s) => PValue::str(s),
@@ -1522,6 +1523,8 @@ fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
         // non-finite numbers are written as strings
         PValue::Float(_) | PValue::Double(_) | PValue::Char(_) => out.push_str(&crate::json::string(&v.to_java_string())),
         PValue::Str(s) => out.push_str(&crate::json::string(s)),
+        // XContentBuilder's BigInteger: its digits, as a number
+        PValue::Obj(painless::time::Obj::BigInteger(v)) => out.push_str(&v.to_string()),
         // XContentElasticsearchExtension's writers
         PValue::Obj(o) => out.push_str(&crate::json::string(&crate::search::java_time_value(o).map_err(|e| e.reason)?)),
         PValue::List(items) | PValue::PrimArray(_, items) | PValue::RefArray(_, items) => {

@@ -73,6 +73,13 @@ name = "cr-break-iterator"
 version = "0.0.1"
 
 [[package]]
+name = "cr-java-math"
+version = "0.0.1"
+dependencies = [
+ "cr-java-regex",
+]
+
+[[package]]
 name = "cr-java-regex"
 version = "0.0.1"
 
@@ -158,6 +165,7 @@ dependencies = [
  "core-analysis-lucene",
  "core-codec-lucene",
  "cr-break-iterator",
+ "cr-java-math",
  "cr-java-regex",
  "cr-roaring",
  "es-codec",
@@ -285,6 +293,7 @@ name = "painless"
 version = "0.0.1"
 dependencies = [
  "core-codec-lucene",
+ "cr-java-math",
  "cr-java-regex",
  "es-data",
 ]

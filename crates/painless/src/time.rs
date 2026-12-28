@@ -95,6 +95,8 @@ pub enum Obj {
     Zone(TimeZone, Option<Rc<str>>),
     /// a grok or dissect NamedGroupExtractor (crate::extractor)
     Extractor(crate::extractor::Extractor),
+    /// a java.math.BigInteger (crate::math)
+    BigInteger(Rc<cr_java_math::BigInteger>),
 }
 
 /// Object.equals: a ZonedDateTime's by value, a StringBuilder's and an
@@ -125,6 +127,8 @@ impl PartialEq for Obj {
             // ZoneRegion.equals: the ids; ZoneOffset.equals: the offsets
             (Obj::Zone(a, x), Obj::Zone(b, y)) => x == y && (x.is_some() || a == b),
             (Obj::Extractor(a), Obj::Extractor(b)) => a == b,
+            // BigInteger.equals: by value
+            (Obj::BigInteger(a), Obj::BigInteger(b)) => a == b,
             _ => false,
         }
     }
@@ -516,6 +520,7 @@ pub fn class_name(o: &Obj) -> &'static str {
         Obj::Zone(_, None) => ZONE_OFFSET,
         Obj::Zone(_, Some(_)) => ZONE_REGION,
         Obj::Extractor(_) => crate::extractor::NAMED_GROUP_EXTRACTOR,
+        Obj::BigInteger(_) => crate::math::BIG_INTEGER,
     }
 }
 
@@ -542,6 +547,7 @@ pub fn to_java_string(o: &Obj) -> String {
         Obj::PatternPredicate(p) => format!("{}@{:x}", crate::regex::PREDICATE_LAMBDA, p.id() as u32),
         Obj::Zone(zone, id) => zone_id_string(zone, id),
         Obj::Extractor(e) => format!("{}@{:x}", e.0.binary_name(), std::sync::Arc::as_ptr(&e.0) as *const () as usize as u32),
+        Obj::BigInteger(v) => v.to_string(),
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_string(),
         Obj::Const(CHRONO_FIELD, n) => display(&CHRONO_FIELDS, n).to_string(),
         Obj::Const(CHRONO_UNIT, n) => display(&CHRONO_UNITS, n).to_string(),
@@ -700,6 +706,7 @@ pub fn call(o: &Obj, name: &str, args: &[Value]) -> Result<Value, Cause> {
             (n, a) => Err(not_supported(format!("the method [{}, {n}/{}]", crate::regex::PREDICATE_LAMBDA, a.len()))),
         },
         Obj::Extractor(e) => crate::extractor::call(&e.0, name, args),
+        Obj::BigInteger(v) => crate::math::call(v, name, args),
         Obj::Zone(zone, id) => match (name, args.len()) {
             ("getId" | "toString", 0) => Ok(Value::str(&zone_id_string(zone, id))),
             (n, a) => Err(not_supported(format!("the method [{ZONE_ID}, {n}/{a}]"))),

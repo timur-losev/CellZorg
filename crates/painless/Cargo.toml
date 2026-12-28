@@ -9,4 +9,5 @@ description = "The Painless scripting language: lexer, parser, semantic analysis
 [dependencies]
 es-data = { path = "../es-data" }
 core-codec-lucene = { path = "../core-codec-lucene" }
+cr-java-math = { path = "../cr-java-math" }
 cr-java-regex = { path = "../cr-java-regex" }

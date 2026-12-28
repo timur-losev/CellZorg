@@ -76,6 +76,8 @@ pub enum Const {
     Pattern(crate::regex::Compiled),
     /// what a @compile_time_only grok or dissect call returned
     Extractor(crate::extractor::Extractor),
+    /// a java.math constant (BigInteger.ZERO, ONE and TEN)
+    BigInteger(Arc<cr_java_math::BigInteger>),
 }
 
 impl Const {
@@ -94,6 +96,7 @@ impl Const {
             Const::Obj(class, name) => Value::Obj(crate::time::Obj::Const(class, name)),
             Const::Pattern(p) => Value::Obj(crate::time::Obj::Pattern(p.0.clone())),
             Const::Extractor(e) => Value::Obj(crate::time::Obj::Extractor(e.clone())),
+            Const::BigInteger(v) => crate::math::value((**v).clone()),
         }
     }
 }
@@ -1736,6 +1739,7 @@ fn const_of(v: &Value) -> Option<Const> {
         Value::Char(c) => Const::Char(*c),
         Value::Str(s) => Const::Str(s.clone()),
         Value::Obj(crate::time::Obj::Const(class, name)) => Const::Obj(class, name),
+        Value::Obj(crate::time::Obj::BigInteger(v)) => Const::BigInteger(Arc::new((**v).clone())),
         _ => return None,
     })
 }

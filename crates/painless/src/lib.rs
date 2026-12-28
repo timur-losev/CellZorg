@@ -25,6 +25,7 @@ pub mod extractor;
 pub mod interp;
 pub mod lexer;
 pub mod lookup;
+pub mod math;
 pub mod parser;
 pub mod regex;
 pub mod cancel;

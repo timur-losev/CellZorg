@@ -1,0 +1,14 @@
+[package]
+name = "cr-java-math"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Arbitrary-precision numbers as the JDK's java.math classes behave when Painless scripts use them (clean-room, from black-box specs)"
+publish = false
+
+[dependencies]
+cr-java-regex = { path = "../cr-java-regex" }
+
+[lints]
+workspace = true
