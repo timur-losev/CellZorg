@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below), and
+//   apache/lucene 10.5.2 lucene/core/src/java/org/apache/lucene/search/
+//   {Weight,TermQuery,MatchAllDocsQuery,MatchNoDocsQuery,ConstantScoreQuery,
+//   FieldExistsQuery,PointRangeQuery,IndexOrDocValuesQuery}.java and
+//   document/SortedNumericDocValuesRangeQuery.java (Weight.count;
+//   Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/search/:
@@ -14,7 +19,12 @@
 //     MapStringTermsAggregator,NumericTermsAggregator,
 //     StringTermsAggregatorFromFilters,LongKeyedBucketOrds}.java
 //   aggregations/bucket/filter/{FilterByFilterAggregator,FiltersAggregator,
-//     QueryToFilterAdapter}.java
+//     QueryToFilterAdapter,FilterAggregationBuilder,MergedPointRangeQuery,
+//     MergedDocValuesRangeQuery}.java
+//   aggregations/AdaptingAggregator.java, aggregations/support/
+//     AggregationContext.java (hasDocCountField)
+//   profile/query/ProfileWeight.java, internal/ContextIndexSearcher.java
+//     (createWeight under a profiler)
 //   aggregations/bucket/global/GlobalAggregator.java
 //   aggregations/bucket/missing/MissingAggregator.java
 //   aggregations/bucket/nested/{NestedAggregator,ReverseNestedAggregator}.java
@@ -74,6 +84,17 @@
 //   unless collected from one bucket without include/exclude and with no
 //   sub-aggregation, or sub-aggregations collected breadth first and not
 //   sorted on;
+// - filters (FiltersAggregator.build), and filter (a FilterAggregator
+//   adapting a filters aggregator of its one filter): a
+//   FilterByFilterAggregator, counting (or collecting for its
+//   sub-aggregators) each filter united with the top-level query, when the
+//   aggregation is top-level without an other bucket, each union is
+//   efficient (a boolean query does not remain), no leaf has a
+//   `_doc_count` field once a second filter is added and no
+//   sub-aggregation needs scores; else FiltersAggregator.Compatible. The
+//   weight each filter creates on the shard's searcher (as each term query
+//   of a StringTermsAggregatorFromFilters does) adds a tree to the query
+//   profile (ContextIndexSearcher.createWeight under the profiler);
 // - the bucket ordinals: one owning bucket (CardinalityUpperBound ONE),
 //   a known number of them (a range or filters parent multiplies) packed
 //   beside the values when both fit in a long, or many;
@@ -108,12 +129,13 @@ use std::time::Instant;
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::search::Query;
 use core_codec_lucene::segment_writer::sortable_bytes_to_long;
+use core_codec_lucene::weight_explain::{query_string, QueryText};
 
 use super::histogram::DateHistogramSpec;
 use super::{filter_by_filter, leaf_ordinals, AggKind, AggSpec, ExecutionMode, Format, Resolved, Source, TermsOpts};
 use crate::dsl::{DslError, FieldTypes};
 use crate::json::string;
-use crate::profile::{elapsed_nanos, hash_map_ordered, Breakdown, ProfileResult};
+use crate::profile::{elapsed_nanos, hash_map_ordered, Breakdown, FilterUse, FilterWeight, ProfileResult};
 use es_index::errors::EsException;
 
 /// AggregationTimingType, in declaration order
@@ -304,6 +326,10 @@ struct Node {
     /// a range aggregator's: the buckets it builds per owning bucket,
     /// every range's (so its sub-aggregators build as many)
     fixed_buckets: Option<i64>,
+    /// the weights of its filters, and how it uses them
+    weights: Vec<(Query, FilterUse)>,
+    /// the leaves it collected documents of
+    docs_in: Vec<bool>,
     children: Vec<Node>,
 }
 
@@ -362,6 +388,11 @@ struct State {
     suspended: u32,
     /// the shard's query (AggregationContext.query)
     query: Option<Query>,
+    /// the shard's leaves
+    segments: usize,
+    /// the filters of the filter and filters aggregations, by aggregation
+    /// (adapt_filters)
+    adapted: Vec<(*const AggSpec, Vec<Adapted>)>,
 }
 
 impl State {
@@ -393,9 +424,47 @@ impl Session {
         Session(())
     }
 
-    /// AggregationProfiler.getTree: the aggregators, in request order
-    pub(crate) fn finish(self) -> Vec<ProfileResult> {
-        STATE.with(|s| s.borrow_mut().take()).map_or_else(Vec::new, |st| st.roots.iter().map(Node::result).collect())
+    /// AggregationProfiler.getTree: the aggregators, in request order;
+    /// and the weights of their filters
+    pub(crate) fn finish(self) -> AggProfile {
+        let Some(st) = STATE.with(|s| s.borrow_mut().take()) else {
+            return AggProfile::default();
+        };
+        let mut weights = Vec::new();
+        for root in &st.roots {
+            filter_weights(root, st.segments, &mut weights);
+        }
+        AggProfile { results: st.roots.iter().map(Node::result).collect(), weights }
+    }
+}
+
+/// A shard's aggregation profile.
+#[derive(Default)]
+pub(crate) struct AggProfile {
+    pub results: Vec<ProfileResult>,
+    /// the weights its aggregators created (the query profile's trees
+    /// after the main query's)
+    pub weights: Vec<FilterWeight>,
+}
+
+/// The weights of an aggregator and of its sub-aggregators, as they were
+/// created: an aggregator builds its sub-aggregators' leaf collectors
+/// before its own (AggregatorBase.getLeafCollector), which creates the
+/// weights on the first leaf. (A deferred sub-aggregator's are created
+/// when its parent replays the documents, after the others'; not
+/// reordered here.)
+fn filter_weights(node: &Node, segments: usize, out: &mut Vec<FilterWeight>) {
+    for c in &node.children {
+        filter_weights(c, segments, out);
+    }
+    if node.weights.is_empty() || node.never_built || node.leaves == 0 {
+        return;
+    }
+    // the leaves it built collectors for: every leaf, or (fewer
+    // collectors than leaves, a deferred aggregator) those it collected
+    let leaves = if node.leaves >= segments as i64 { vec![true; segments] } else { node.docs_in.clone() };
+    for (query, usage) in &node.weights {
+        out.push(FilterWeight { query: query.clone(), usage: usage.clone(), leaves: leaves.clone() });
     }
 }
 
@@ -443,7 +512,9 @@ pub(crate) fn refusal(specs: &[AggSpec]) -> Option<String> {
             | AggKind::Missing(_)
             | AggKind::Nested(_)
             | AggKind::ReverseNested(_)
-            | AggKind::Sampler(_) => None,
+            | AggKind::Sampler(_)
+            | AggKind::Filter(_)
+            | AggKind::Filters(_) => None,
             other => Some(other.name()),
         };
         if let Some(what) = refused {
@@ -516,6 +587,7 @@ pub(super) fn describe_tree(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved]) -
         if let Some(st) = s.borrow_mut().as_mut() {
             st.roots = roots;
             st.path.clear();
+            st.segments = cx.reader.leaves.len();
         }
     });
     Ok(())
@@ -528,7 +600,7 @@ fn describe_level(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved], parent: Par
         let segments = cx.reader.leaves.len() as i64;
         let sub_leaves = match &d.mode {
             // FilterByFilterAggregator.collectSubs: a sub collector per filter
-            Mode::FromFilters => segments * d.filters.len() as i64,
+            Mode::FromFilters => segments * d.filters.len().max(1) as i64,
             _ if matches!(spec.kind, AggKind::Sampler(_)) => parent.leaves * 2,
             _ => parent.leaves,
         };
@@ -556,6 +628,8 @@ fn describe_level(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved], parent: Par
             pairs: 0,
             filters: d.filters,
             fixed_buckets: d.fixed_buckets,
+            weights: d.weights,
+            docs_in: vec![false; cx.reader.leaves.len()],
             children,
         });
     }
@@ -573,6 +647,7 @@ struct Desc {
     non_collecting: bool,
     filters: Vec<Vec<u8>>,
     fixed_buckets: Option<i64>,
+    weights: Vec<(Query, FilterUse)>,
 }
 
 impl Desc {
@@ -587,6 +662,7 @@ impl Desc {
             non_collecting: false,
             filters: Vec::new(),
             fixed_buckets: None,
+            weights: Vec::new(),
         }
     }
 
@@ -674,6 +750,18 @@ fn describe(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent) -> Result<Des
             Desc { mode: Mode::Buckets { dense: None }, sub_card: Card::Many, ..Desc::of(ty) }
         }
         AggKind::DateHistogram(d) => date_histogram(cx, spec, d, r, parent)?,
+        AggKind::Filter(_) => {
+            // FilterAggregatorFactory: a filters aggregator of the one
+            // filter, under a FilterAggregator adapting its result
+            // (AdaptingAggregator.collectDebugInfo)
+            let inner = filters(cx, spec, false, parent)?;
+            let debug = vec![
+                ("delegate".to_string(), D::Str(inner.ty.clone())),
+                ("delegate_debug".to_string(), D::Map(inner.debug.clone())),
+            ];
+            Desc { ty: "FilterAggregationBuilder.FilterAggregator".into(), debug, ..inner }
+        }
+        AggKind::Filters(f) => filters(cx, spec, f.other.is_some(), parent)?,
         AggKind::AutoDateHistogram(_) => auto_date_histogram(spec, r)?,
         AggKind::Terms { order, opts, .. } => terms(cx, spec, r, parent, order.has_paths(), &order.sorted_on(), opts, false)?,
         AggKind::SignificantTerms(s) => {
@@ -1119,6 +1207,21 @@ fn from_filters(
             constant += 1;
         }
     }
+    // the weights of the term queries (TermQuery.count: without deletions)
+    let usage = match has_subs {
+        true => FilterUse::Collect,
+        false => FilterUse::Count(
+            cx.reader
+                .leaves
+                .iter()
+                .map(|leaf| {
+                    let counted = leaf.seg.numeric_dv_by_doc(es_data::document::DOC_COUNT).map_err(super::internal)?.is_some();
+                    Ok((!counted).then_some(leaf.live.is_none()))
+                })
+                .collect::<Result<_, DslError>>()?,
+        ),
+    };
+    let weights = terms.iter().map(|t| (Query::Term { field: spec.field.clone(), term: t.clone() }, usage.clone())).collect();
     let filters_debug: Vec<Vec<(String, D)>> = terms
         .iter()
         .map(|t| {
@@ -1145,7 +1248,342 @@ fn from_filters(
     d.debug.push(("delegate".into(), D::Str("FilterByFilterAggregator".into())));
     d.debug.push(("delegate_debug".into(), D::Map(delegate)));
     d.filters = terms;
+    d.weights = weights;
     Ok(d)
+}
+
+/// A filter as its QueryToFilterAdapter holds it.
+#[derive(Debug, Clone)]
+struct Adapted {
+    /// QueryToFilterAdapter.build: rewritten in constant score mode, a
+    /// constant score query unwrapped
+    query: Query,
+    /// union: its query united with the top-level query, and whether the
+    /// union is inefficient (a boolean query remains); Err: united by
+    /// merging range queries (MergedPointRangeQuery,
+    /// MergedDocValuesRangeQuery), not modeled
+    union: Result<(Query, bool), String>,
+    /// per leaf, whether the union's Weight.count counts in constant time
+    /// (Err: a weight whose count is not modeled)
+    constant: Result<Vec<bool>, String>,
+}
+
+/// The filters of the shard's filter and filters aggregations as their
+/// adapters hold them, rewritten against the reader: the factories build
+/// them (QueryToFilterAdapter.build), and FilterByFilterAggregator
+/// .AdapterBuilder unites each with the top-level query, rewritten
+/// (QueryToFilterAdapter.union).
+pub(super) fn adapt_filters(reader: &mut IndexReader, specs: &[AggSpec], resolved: &[Resolved], types: &FieldTypes) -> Result<(), DslError> {
+    if !active() {
+        return Ok(());
+    }
+    let top = STATE.with(|s| s.borrow().as_ref().and_then(|st| st.query.clone())).unwrap_or(Query::MatchAll);
+    let top = rewrite(reader, &top)?;
+    let extra = rewrite(reader, &Query::ConstantScore(Box::new(top)))?;
+    let mut out = Vec::new();
+    adapt_level(reader, specs, resolved, types, &extra, &mut out)?;
+    STATE.with(|s| {
+        if let Some(st) = s.borrow_mut().as_mut() {
+            st.adapted = out;
+        }
+    });
+    Ok(())
+}
+
+fn adapt_level(
+    reader: &mut IndexReader,
+    specs: &[AggSpec],
+    resolved: &[Resolved],
+    types: &FieldTypes,
+    extra: &Query,
+    out: &mut Vec<(*const AggSpec, Vec<Adapted>)>,
+) -> Result<(), DslError> {
+    let FieldTypes::Mapping(kinds) = types;
+    let text = crate::explain::EsQueryText::new(kinds);
+    for (spec, r) in specs.iter().zip(resolved) {
+        if matches!(spec.kind, AggKind::Filter(_) | AggKind::Filters(_)) {
+            let mut adapted = Vec::with_capacity(r.queries.len());
+            for q in &r.queries {
+                let query = unwrap_constant_score(rewrite(reader, &Query::ConstantScore(Box::new(q.clone())))?);
+                let union = union(reader, &query, extra)?;
+                let constant = match &union {
+                    Ok((u, _)) => constant_counts(reader, u, &text)?,
+                    Err(e) => Err(e.clone()),
+                };
+                adapted.push(Adapted { query, union, constant });
+            }
+            out.push((spec as *const AggSpec, adapted));
+        }
+        adapt_level(reader, &spec.subs, &r.subs, types, extra, out)?;
+    }
+    Ok(())
+}
+
+/// IndexSearcher.rewrite
+fn rewrite(reader: &mut IndexReader, q: &Query) -> Result<Query, DslError> {
+    core_codec_lucene::search::searcher_rewrite(reader, q).map_err(super::internal)
+}
+
+fn unwrap_constant_score(q: Query) -> Query {
+    match q {
+        Query::ConstantScore(inner) => *inner,
+        other => other,
+    }
+}
+
+/// The field of a range query over points or doc values (unwrapped as
+/// QueryToFilterAdapter.unwrap does: an IndexOrDocValuesQuery is its
+/// points query)
+fn range_field(q: &Query) -> Option<&str> {
+    match q {
+        Query::ConstantScore(inner) => range_field(inner),
+        Query::LongRange { field, .. }
+        | Query::IntRange { field, .. }
+        | Query::PointRange { field, .. }
+        | Query::SortedNumericRange { field, .. } => Some(field),
+        _ => None,
+    }
+}
+
+/// QueryToFilterAdapter.union: the filter and the top-level query
+/// (`extra`, rewritten in constant score mode) as two FILTER clauses,
+/// rewritten in constant score mode, the constant score query unwrapped;
+/// inefficient when a boolean query remains. Two range queries of one
+/// field merge instead.
+fn union(reader: &mut IndexReader, query: &Query, extra: &Query) -> Result<Result<(Query, bool), String>, DslError> {
+    if let (Some(a), Some(b)) = (range_field(query), range_field(extra)) {
+        if a == b {
+            return Ok(Err(format!("a filter that merges with a range query of the top-level query on the field [{a}]")));
+        }
+    }
+    let both = Query::Bool {
+        must: Vec::new(),
+        should: Vec::new(),
+        must_not: Vec::new(),
+        filter: vec![query.clone(), extra.clone()],
+        minimum_should_match: 0,
+    };
+    let united = unwrap_constant_score(rewrite(reader, &Query::ConstantScore(Box::new(both)))?);
+    let inefficient = matches!(united, Query::Bool { .. });
+    Ok(Ok((united, inefficient)))
+}
+
+/// The Lucene weights that count a leaf's matches (Weight.count, -1 by
+/// default) and do not count them in constant time here.
+const COUNTING_WEIGHTS: &[&str] = &[
+    "BooleanQuery",
+    "SortedSetDocValuesRangeQuery",
+    "IndexSortSortedNumericDocValuesRangeQuery",
+    "MergedPointRangeQuery",
+    "KnnScoreDocQuery",
+    "RankDocsQuery",
+    "DocAndScoreQuery",
+];
+
+/// Per leaf, whether the query's Weight.count is not -1 (the weight
+/// counts the leaf's live matches without iterating them).
+fn constant_counts(reader: &mut IndexReader, q: &Query, text: &dyn QueryText) -> Result<Result<Vec<bool>, String>, DslError> {
+    let mut out = Vec::with_capacity(reader.leaves.len());
+    for leaf in reader.leaves.iter_mut() {
+        match constant_count(leaf, q, text)? {
+            Ok(c) => out.push(c),
+            Err(e) => return Ok(Err(e)),
+        }
+    }
+    Ok(Ok(out))
+}
+
+fn constant_count(leaf: &mut core_codec_lucene::reader::Leaf, q: &Query, text: &dyn QueryText) -> Result<Result<bool, String>, DslError> {
+    let class = text.class_name(q).or_else(|| core_codec_lucene::weight_tree::class_name(q));
+    let Some(class) = class else {
+        return Ok(Err(format!("counting the matches of the filter [{}]", query_string(q, "", text))));
+    };
+    let deletions = leaf.live.is_some();
+    let seg = &mut leaf.seg;
+    let max_doc = seg.max_doc as i64;
+    Ok(Ok(match (class, q) {
+        // MatchAllDocsQuery: numDocs; MatchNoDocsQuery: 0
+        ("MatchAllDocsQuery" | "MatchNoDocsQuery", _) => true,
+        // TermQuery: its docFreq without deletions
+        ("TermQuery", _) => !deletions,
+        ("ConstantScoreQuery", Query::ConstantScore(inner)) => {
+            let inner = (**inner).clone();
+            return constant_count(leaf, &inner, text);
+        }
+        ("FieldExistsQuery", Query::FieldExists { field }) => {
+            let Some(info) = seg.field(field).cloned() else {
+                return Ok(Ok(true));
+            };
+            let norms = info.index_options != core_codec_lucene::field_infos::IndexOptions::None && !info.omit_norms;
+            if norms {
+                // every document with the field: numDocs
+                let doc_count = seg.field_data(field).map_err(super::internal)?.map_or(0, |d| d.doc_count as i64);
+                return Ok(Ok(doc_count == max_doc));
+            }
+            let count = if info.vector_dimension > 0 {
+                return Ok(Err("counting the documents with a vector field".to_string()));
+            } else if info.doc_values != core_codec_lucene::field_infos::DocValuesType::None {
+                match seg.dv_skipper(field).map_err(super::internal)? {
+                    Some(skipper) => skipper.doc_count as i64,
+                    // points or terms doc count as a proxy
+                    None if !deletions && (info.point_data_dims > 0 || info.index_options != core_codec_lucene::field_infos::IndexOptions::None) => 0,
+                    None => -1,
+                }
+            } else {
+                return Ok(Err(format!("counting the documents with the field [{field}] without doc values or norms")));
+            };
+            count == 0 || count == max_doc || (count >= 0 && !deletions)
+        }
+        // PointRangeQuery: no points on the leaf (0), or without deletions
+        // points all in the range, or one dimension single valued; an
+        // IndexOrDocValuesQuery then its doc values query's count
+        ("PointRangeQuery" | "IndexOrDocValuesQuery" | "SortedNumericDocValuesRangeQuery", _) => {
+            let Some(field) = range_field(q) else {
+                return Ok(Err(format!("counting the matches of the filter [{}]", query_string(q, "", text))));
+            };
+            let index = class != "SortedNumericDocValuesRangeQuery";
+            if index {
+                let Some(meta) = seg.point_meta(field).map_err(super::internal)? else {
+                    return Ok(Ok(true));
+                };
+                if !deletions {
+                    let inside = match q {
+                        Query::LongRange { lo, hi, .. } => {
+                            *lo <= sortable_bytes_to_long(&meta.min_packed) && sortable_bytes_to_long(&meta.max_packed) <= *hi
+                        }
+                        Query::IntRange { lo, hi, .. } => {
+                            let int = |b: &[u8]| i32::from_be_bytes([b[0] ^ 0x80, b[1], b[2], b[3]]);
+                            *lo <= int(&meta.min_packed) && int(&meta.max_packed) <= *hi
+                        }
+                        Query::PointRange { lower, upper, .. } if meta.num_dims == 1 => {
+                            lower.as_slice() <= meta.min_packed.as_slice() && meta.max_packed.as_slice() <= upper.as_slice()
+                        }
+                        _ => return Ok(Err(format!("counting the matches of the filter [{}]", query_string(q, "", text)))),
+                    };
+                    if inside || (meta.num_dims == 1 && meta.doc_count as u64 == meta.point_count) {
+                        return Ok(Ok(true));
+                    }
+                }
+            }
+            if class == "PointRangeQuery" {
+                false
+            } else if seg.dv_skipper(field).map_err(super::internal)?.is_some() {
+                return Ok(Err(format!("counting the matches of a range of the field [{field}] with a doc values skipper")));
+            } else {
+                false
+            }
+        }
+        (c, _) if COUNTING_WEIGHTS.contains(&c) => {
+            return Ok(Err(format!("counting the matches of the filter [{}]", query_string(q, "", text))));
+        }
+        _ => false,
+    }))
+}
+
+/// FiltersAggregator.build: a FilterByFilterAggregator when the
+/// aggregation is top-level without an other bucket (and not in a time
+/// series search), each filter's union with the top-level query is
+/// efficient, no leaf has a `_doc_count` field once a second filter is
+/// added, the cluster allows the rewrite and no sub-aggregation needs
+/// scores; else a FiltersAggregator.Compatible. Either reports its
+/// filters' queries (the first's united ones) and the leaves each counted
+/// in constant time (only the first counts: without sub-aggregations, on
+/// the leaves without a `_doc_count` field).
+fn filters(cx: &Cx, spec: &AggSpec, other: bool, parent: Parent) -> Result<Desc, DslError> {
+    let adapted = STATE
+        .with(|s| {
+            s.borrow().as_ref().and_then(|st| st.adapted.iter().find(|(p, _)| std::ptr::eq(*p, spec)).map(|(_, a)| a.clone()))
+        })
+        .ok_or_else(|| super::internal("a filters aggregation without its adapted filters".into()))?;
+    let FieldTypes::Mapping(kinds) = cx.types;
+    let text = crate::explain::EsQueryText::new(kinds);
+    let segments = cx.reader.leaves.len();
+    let has_subs = !spec.subs.is_empty();
+    let mut doc_count_field = Vec::with_capacity(segments);
+    for leaf in &cx.reader.leaves {
+        doc_count_field.push(leaf.seg.numeric_dv_by_doc(es_data::document::DOC_COUNT).map_err(super::internal)?.is_some());
+    }
+    // FilterByFilterAggregator.AdapterBuilder
+    let mut valid = parent.top && !other && !cx.time_series;
+    let mut united: Vec<&Adapted> = Vec::new();
+    for (i, a) in adapted.iter().enumerate() {
+        if !valid {
+            break;
+        }
+        let (_, inefficient) = a.union.as_ref().map_err(|e| refused(e.clone()))?;
+        if *inefficient || (i == 1 && doc_count_field.iter().any(|&d| d)) {
+            valid = false;
+            break;
+        }
+        united.push(a);
+    }
+    let by_filter = valid && super::rewrite_to_filter_by_filter(cx.types) && !super::sampler::needs_scores(&spec.subs);
+    let n = adapted.len();
+    if by_filter {
+        let queries: Vec<&Query> = united.iter().map(|a| &a.union.as_ref().expect("an efficient union").0).collect();
+        // QueryToFilterAdapter.matchesNoDocs: no leaf collector
+        let none = queries.iter().all(|q| matches!(q, Query::MatchNone));
+        let deleted = if none { 0 } else { cx.reader.leaves.iter().filter(|l| l.live.is_some()).count() as i64 };
+        let with_doc_count = if none { 0 } else { doc_count_field.iter().filter(|&&d| d).count() as i64 };
+        let counting = !none && !has_subs;
+        let mut filters_debug = Vec::with_capacity(n);
+        let mut weights = Vec::new();
+        for (a, q) in united.iter().zip(&queries) {
+            let mut constant = 0;
+            let usage = if counting {
+                let per_leaf = a.constant.as_ref().map_err(|e| refused(e.clone()))?;
+                let counted: Vec<Option<bool>> = per_leaf.iter().zip(&doc_count_field).map(|(&c, &d)| (!d).then_some(c)).collect();
+                constant = counted.iter().filter(|c| **c == Some(true)).count() as i64;
+                FilterUse::Count(counted)
+            } else {
+                FilterUse::Collect
+            };
+            filters_debug.push(vec![
+                ("query".to_string(), D::Str(query_string(q, "", &text))),
+                ("segments_counted_in_constant_time".to_string(), D::Int(constant)),
+            ]);
+            if !none {
+                weights.push(((*q).clone(), usage));
+            }
+        }
+        let leaves = if none { 0 } else { segments as i64 };
+        let debug = vec![
+            ("filters".to_string(), D::Maps(filters_debug)),
+            ("segments_counted".to_string(), D::Int(if counting { leaves } else { 0 })),
+            ("segments_collected".to_string(), D::Int(if counting { 0 } else { leaves })),
+            ("segments_with_deleted_docs".to_string(), D::Int(deleted)),
+            ("segments_with_doc_count_field".to_string(), D::Int(with_doc_count)),
+        ];
+        return Ok(Desc {
+            debug,
+            mode: Mode::FromFilters,
+            sub_card: parent.card.multiply(n),
+            filters: if none || !has_subs { Vec::new() } else { adapted.iter().map(|_| Vec::new()).collect() },
+            weights,
+            ..Desc::of("FilterByFilterAggregator")
+        });
+    }
+    // FiltersAggregator.Compatible: a random access scorer per filter on
+    // each leaf, none when every filter matches nothing and there is no
+    // other bucket
+    let none = !other && adapted.iter().all(|a| matches!(a.query, Query::MatchNone));
+    let filters_debug = adapted
+        .iter()
+        .map(|a| {
+            vec![
+                ("query".to_string(), D::Str(query_string(&a.query, "", &text))),
+                ("segments_counted_in_constant_time".to_string(), D::Int(0)),
+            ]
+        })
+        .collect();
+    let weights = if none { Vec::new() } else { adapted.iter().map(|a| (a.query.clone(), FilterUse::RandomAccess)).collect() };
+    Ok(Desc {
+        debug: vec![("filters".to_string(), D::Maps(filters_debug))],
+        mode: if none { Mode::NoCollect } else { Mode::Plain },
+        sub_card: parent.card.multiply(n + other as usize),
+        weights,
+        ..Desc::of("FiltersAggregator.Compatible")
+    })
 }
 
 /// CardinalityAggregatorFactory's supplier and the aggregator's leaf
@@ -1291,6 +1729,9 @@ pub(super) fn enter(cx_reader: &IndexReader, spec: &AggSpec, matching: &[Vec<i32
         let node = st.current()?;
         node.built += 1;
         let docs: i64 = matching.iter().map(|l| l.len() as i64).sum();
+        for (seen, leaf) in node.docs_in.iter_mut().zip(matching) {
+            *seen |= !leaf.is_empty();
+        }
         match node.mode {
             Mode::NoCollect | Mode::FromFilters => {}
             _ => node.collects += docs,
@@ -1486,6 +1927,28 @@ fn pruning(node: &mut Node, reader: &IndexReader, spec: &AggSpec, matching: &[Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filters_unite_with_the_top_level_query_as_lucene_rewrites_them() {
+        let mut reader = IndexReader { leaves: Vec::new(), keep_alive: None, statistics: Default::default() };
+        let term = |v: &str| Query::Term { field: "k".into(), term: v.as_bytes().to_vec() };
+        let range = |f: &str| Query::LongRange { field: f.into(), lo: 2, hi: i64::MAX };
+        let mut unite = |filter: Query, top: Query| {
+            let extra = rewrite(&mut reader, &Query::ConstantScore(Box::new(top))).unwrap();
+            union(&mut reader, &filter, &extra).unwrap()
+        };
+        // a match_all query leaves the filter as it is
+        assert_eq!(unite(term("a"), Query::MatchAll), Ok((term("a"), false)));
+        // the same query given twice is one FILTER clause
+        assert_eq!(unite(term("a"), term("a")), Ok((term("a"), false)));
+        // two queries remain a boolean query
+        assert!(matches!(unite(term("a"), term("b")), Ok((Query::Bool { .. }, true))));
+        assert!(matches!(unite(range("n"), range("m")), Ok((Query::Bool { .. }, true))));
+        // a query matching nothing matches nothing with the filter
+        assert_eq!(unite(term("a"), Query::MatchNone), Ok((Query::MatchNone, false)));
+        // two ranges of one field merge
+        assert!(unite(range("n"), range("n")).is_err());
+    }
 
     #[test]
     fn cardinality_upper_bounds_multiply() {

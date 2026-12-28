@@ -21,6 +21,8 @@
 //   search/profile/rescore/RescoreProfiler.java, search/rescore/{RescorePhase,
 //     RescoreContext,QueryRescorer}.java (profileDescription)
 //   search/vectors/KnnScoreDocQuery.java (toString)
+//   search/aggregations/bucket/filter/QueryToFilterAdapter.java (count,
+//     collect, randomAccessScorer: the weights of aggregation filters)
 //   common/util/Maps.java (newMapWithExpectedSize, capacity)
 //
 // What a profiled search reports: per shard the query trees of the query
@@ -556,18 +558,23 @@ struct NodeCx<'a> {
     fail: &'a dyn Fn(BoxErr) -> EsException,
 }
 
+/// The class a profiled query node is named by.
+fn query_class(q: &Query, text: &dyn QueryText) -> Result<&'static str, EsException> {
+    let class = match q {
+        Query::DocScores(_) => text.class_name(q),
+        _ => text.class_name(q).or_else(|| weight_tree::class_name(q)),
+    };
+    class.ok_or_else(|| {
+        EsException::not_supported(format!(
+            "profiling a search with the query [{}] is not supported yet",
+            query_string(q, "", text)
+        ))
+    })
+}
+
 impl NodeCx<'_> {
     fn class(&self, q: &Query) -> Result<&'static str, EsException> {
-        let class = match q {
-            Query::DocScores(_) => self.text.class_name(q),
-            _ => self.text.class_name(q).or_else(|| weight_tree::class_name(q)),
-        };
-        class.ok_or_else(|| {
-            EsException::not_supported(format!(
-                "profiling a search with the query [{}] is not supported yet",
-                query_string(q, "", self.text)
-            ))
-        })
+        query_class(q, self.text)
     }
 
     /// ProfileWeight around one query's weight: createWeight, then on
@@ -661,6 +668,114 @@ impl NodeCx<'_> {
             children,
         })
     }
+}
+
+/// How an aggregation uses the weight of one of its filters
+/// (QueryToFilterAdapter).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FilterUse {
+    /// a FilterByFilterAggregator counting the filter's matches per leaf:
+    /// with Weight.count where the leaf has no `_doc_count` field (Some:
+    /// whether it counted in constant time), else (or when it did not)
+    /// with the weight's bulk scorer
+    Count(Vec<Option<bool>>),
+    /// a FilterByFilterAggregator collecting the matches for its
+    /// sub-aggregators with the weight's bulk scorer
+    Collect,
+    /// a FiltersAggregator.Compatible advancing a random access scorer to
+    /// the documents it collects
+    RandomAccess,
+}
+
+/// A weight an aggregation created on the shard's searcher: under a
+/// profiler ContextIndexSearcher.createWeight adds its query to the query
+/// profile, a tree of its own after the main query's; `leaves` the leaves
+/// it was used on.
+#[derive(Debug, Clone)]
+pub(crate) struct FilterWeight {
+    pub query: Query,
+    pub usage: FilterUse,
+    pub leaves: Vec<bool>,
+}
+
+/// The query profile's trees of the weights the aggregations created, in
+/// the order they were created. ProfileWeight times a scorer supplier and
+/// the scorer it supplies as builds of a scorer (one when the leaf has
+/// none); the default bulk scorer steps through the matches with next_doc,
+/// a random access scorer is advanced (counted here as next_doc steps
+/// through the leaf's matches would be: DIVERGENCES D-0077).
+pub(crate) fn filter_roots(
+    reader: &mut IndexReader,
+    weights: &[FilterWeight],
+    text: &dyn QueryText,
+    sim: Similarity,
+    fail: &dyn Fn(BoxErr) -> EsException,
+) -> Result<Vec<ProfileResult>, EsException> {
+    let mut roots = Vec::with_capacity(weights.len());
+    for w in weights {
+        // the aggregations rewrote the query without the reader: the
+        // multi-term queries it holds are rewritten against it here
+        let query = core_codec_lucene::search::searcher_rewrite(reader, &w.query).map_err(fail)?;
+        let weighted = Weighted::new(reader, query.clone(), sim).map_err(fail)?;
+        roots.push(filter_node(reader, &weighted, &query, w, text, sim, fail)?);
+    }
+    Ok(roots)
+}
+
+fn filter_node(
+    reader: &mut IndexReader,
+    weighted: &Weighted,
+    node: &Query,
+    w: &FilterWeight,
+    text: &dyn QueryText,
+    sim: Similarity,
+    fail: &dyn Fn(BoxErr) -> EsException,
+) -> Result<ProfileResult, EsException> {
+    let ty = query_class(node, text)?;
+    let mut b = Breakdown::new(QUERY_TIMINGS);
+    let start = Instant::now();
+    Weighted::new(reader, node.clone(), sim).map_err(fail)?;
+    b.add("create_weight", elapsed_nanos(start), 1);
+    for (li, leaf) in reader.leaves.iter_mut().enumerate() {
+        if !w.leaves.get(li).copied().unwrap_or(false) {
+            continue;
+        }
+        let seg = &mut leaf.seg;
+        if let FilterUse::Count(counted) = &w.usage {
+            if let Some(constant) = counted.get(li).copied().flatten() {
+                let start = Instant::now();
+                if constant {
+                    weighted.leaf_matches(seg, node, 1.0).map_err(fail)?;
+                }
+                b.add("count_weight", elapsed_nanos(start), 1);
+                if constant {
+                    continue;
+                }
+            }
+        }
+        let start = Instant::now();
+        let has = weighted.has_scorer(seg, node, 1.0).map_err(fail)?;
+        b.add("build_scorer", elapsed_nanos(start), if has { 2 } else { 1 });
+        if !has {
+            continue;
+        }
+        let start = Instant::now();
+        let matches = weighted.leaf_matches(seg, node, 1.0).map_err(fail)?;
+        let step = if w.usage == FilterUse::RandomAccess { "advance" } else { "next_doc" };
+        b.add(step, elapsed_nanos(start), matches.len() as i64 + 1);
+    }
+    let mut children = Vec::new();
+    for c in weight_tree::weight_children(node, 1.0, false) {
+        children.push(filter_node(reader, weighted, &c.query, w, text, sim, fail)?);
+    }
+    Ok(ProfileResult {
+        ty: ty.to_string(),
+        description: query_string(node, "", text),
+        breakdown: b.to_map(),
+        debug: Vec::new(),
+        time: b.node_time(),
+        children,
+    })
 }
 
 /// The collectors of the query phase (QueryPhaseCollectorManager under

@@ -3139,8 +3139,19 @@ impl Node {
             }
             let profile = match translated.profile {
                 true => {
-                    let mut p = profile_query_phase(&mut reader, query, translated, is_search, size, &rescored, knn_count > 0, collect_nanos)?;
-                    p.aggregations = agg_profile.unwrap_or_default();
+                    let agg_profile = agg_profile.unwrap_or_default();
+                    let mut p = profile_query_phase(
+                        &mut reader,
+                        query,
+                        translated,
+                        is_search,
+                        size,
+                        &rescored,
+                        knn_count > 0,
+                        collect_nanos,
+                        &agg_profile.weights,
+                    )?;
+                    p.aggregations = agg_profile.results;
                     Some(p)
                 }
                 false => None,
@@ -4222,7 +4233,8 @@ impl FetchPlan {
 }
 
 /// Profilers over a shard's query phase (QueryPhase and RescorePhase under
-/// the profilers): the searched query's trees, then each rescore query's
+/// the profilers): the searched query's trees, those of the weights the
+/// aggregations created as they collected, then each rescore query's
 /// tagged with its rescorer, the collectors, and the rescorers.
 #[allow(clippy::too_many_arguments)]
 fn profile_query_phase(
@@ -4234,6 +4246,7 @@ fn profile_query_phase(
     rescored: &[Vec<i32>],
     knn_section: bool,
     collect_nanos: i64,
+    agg_weights: &[crate::profile::FilterWeight],
 ) -> Result<crate::profile::ShardQueryProfile, EsException> {
     use crate::profile::{DocScoresAs, ProfileText, QueryMode};
     let doc_scores = match (knn_section, t.knn_in_query > 0) {
@@ -4266,6 +4279,7 @@ fn profile_query_phase(
     let fail = search_failure(query);
     let (mut roots, rewrite_time) =
         crate::profile::profile_query(reader, query, mode, &text, ES_DEFAULT_SIMILARITY, &[], &fail)?;
+    roots.extend(crate::profile::filter_roots(reader, agg_weights, &text, ES_DEFAULT_SIMILARITY, &fail)?);
     // RescorePhase: each rescorer that ran, timed; its query weighted
     // under the main query's profiler, tagged with its position
     let mut rescore = Vec::new();
