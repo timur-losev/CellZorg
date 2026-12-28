@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: apache/httpcomponents-client 4.5.14 (the httpclient jar Elasticsearch 9.6.0 bundles)
-//   httpclient/src/main/java/org/apache/http/conn/util/{PublicSuffixMatcher,PublicSuffixListParser,
+// Derived from: org.apache.httpcomponents:httpclient:4.5.14 (the version Elasticsearch 9.6.0 bundles),
+//   httpclient-4.5.14-sources.jar: org/apache/http/conn/util/{PublicSuffixMatcher,PublicSuffixListParser,
 //   PublicSuffixMatcherLoader,PublicSuffixList,DomainType,DnsUtils}.java
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port

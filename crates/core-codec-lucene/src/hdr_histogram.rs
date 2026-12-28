@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: HdrHistogram/HdrHistogram 2.1.9 (org.hdrhistogram:HdrHistogram:2.1.9, the version
-//   Elasticsearch 9.6.0 bundles: server/build.gradle)
-//   src/main/java/org/HdrHistogram/{DoubleHistogram,AbstractHistogram,Histogram}.java
+// Derived from: org.hdrhistogram:HdrHistogram:2.1.9 (the version Elasticsearch 9.6.0 bundles:
+//   server/build.gradle), HdrHistogram-2.1.9-sources.jar:
+//   org/HdrHistogram/{DoubleHistogram,AbstractHistogram,Histogram}.java
 // Origin license: CC0-1.0 (the files' own headers: "Written by Gil Tene of Azul Systems, and released to
 //   the public domain, as explained at http://creativecommons.org/publicdomain/zero/1.0/";
 //   recorded in THIRD_PARTY_LICENSES.md)
