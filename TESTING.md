@@ -534,6 +534,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | 8360df4: nested objects and sparse_vector in the columnar modes | 2556 of 2600 (98.3%): no regressions, 6 new passes (`mapping/41_doc_values_nullability` per nested instance, `search.vectors/241_source_columnar_stored_vectors`, all five); 60 skipped, 44 failing |
 | 2026-12-28 | bc4669b: indices whose primaries are unassigned | 2560 of 2600 (98.5%): no regressions, 4 new passes (`health/30_shards_availability` red under index allocation enable none, `synonyms/110_synonyms_invalid` x3 failing shard starts with lenient false); 60 skipped, 40 failing |
 | 2026-12-28 | fdc9d8e: snapshots and restores of data streams | 2561 of 2600 (98.5%): no regressions, 1 new pass (`snapshot.restore/11_restore_over_existing_data_stream`); 60 skipped, 39 failing |
+| 2026-12-28 | de1362d: action.auto_create_index as a dynamic cluster setting; bit vectors in scripts | 2561 of 2600 (98.5%): no change; no regressions (in module suites: reindex `25_no_auto_create` 3 new passes, lang-painless `146_dense_vector_bit_basic` 9 new passes, 342 of 342) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
