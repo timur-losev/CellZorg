@@ -20,7 +20,19 @@
 //   aggregations/bucket/nested/{NestedAggregator,ReverseNestedAggregator}.java
 //   aggregations/bucket/sampler/SamplerAggregator.java
 //   aggregations/bucket/histogram/{HistogramAggregatorFactory,
-//     AbstractHistogramAggregator}.java
+//     AbstractHistogramAggregator,DateHistogramAggregatorFactory,
+//     DateHistogramAggregator,LongBounds}.java
+//   aggregations/bucket/range/RangeAggregator.java
+//   aggregations/bucket/{DeferableBucketAggregator,
+//     BestBucketsDeferringCollector}.java
+//   aggregations/support/CoreValuesSourceType.java (prepareDateRounding)
+// and server/src/main/java/org/elasticsearch/common/Rounding.java
+// (maybeUseArray, fixedRoundingPoints), common/LocalTimeOffset.java
+// (lookup of a fixed zone), common/lucene/search/function/
+// FunctionScoreQuery.java and index/query/DateRangeIncludingNowQuery.java
+// (visit), and modules/aggregations/src/main/java/org/elasticsearch/
+// aggregations/bucket/histogram/{AutoDateHistogramAggregatorFactory,
+// AutoDateHistogramAggregator}.java.
 //   aggregations/metrics/{CardinalityAggregatorFactory,CardinalityAggregator,
 //     GlobalOrdCardinalityAggregator,HyperLogLogPlusPlus,
 //     MinAggregatorFactory,MaxAggregatorFactory,SumAggregatorFactory,
@@ -94,8 +106,11 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use core_codec_lucene::reader::IndexReader;
+use core_codec_lucene::search::Query;
+use core_codec_lucene::segment_writer::sortable_bytes_to_long;
 
-use super::{filter_by_filter, leaf_ordinals, AggKind, AggSpec, ExecutionMode, Resolved, Source, TermsOpts};
+use super::histogram::DateHistogramSpec;
+use super::{filter_by_filter, leaf_ordinals, AggKind, AggSpec, ExecutionMode, Format, Resolved, Source, TermsOpts};
 use crate::dsl::{DslError, FieldTypes};
 use crate::json::string;
 use crate::profile::{elapsed_nanos, hash_map_ordered, Breakdown, ProfileResult};
@@ -110,6 +125,10 @@ const MAX_FIELD_CARDINALITY_FOR_DYNAMIC_PRUNING: i64 = 1024;
 const MAX_TERMS_FOR_DYNAMIC_PRUNING: i64 = 128;
 /// TermsAggregatorFactory.MAX_ORDS_TO_TRY_FILTERS
 const MAX_ORDS_TO_TRY_FILTERS: i64 = 1000;
+/// RangeAggregator.DOCS_PER_RANGE_TO_USE_FILTERS
+const DOCS_PER_RANGE_TO_USE_FILTERS: f64 = 5000.0;
+/// RangeAggregator.MAX_ACCURATE_BOUND
+const MAX_ACCURATE_BOUND: i64 = 1 << 53;
 
 /// CardinalityUpperBound: how many owning buckets an aggregator collects
 /// into (NONE: it collects nothing).
@@ -175,6 +194,7 @@ fn value_range_ords(card: Card, max: i64) -> String {
 #[derive(Debug, Clone, PartialEq)]
 enum D {
     Int(i64),
+    Double(f64),
     Str(String),
     Bool(bool),
     Strs(Vec<String>),
@@ -187,6 +207,7 @@ impl D {
     fn render(&self, out: &mut String) {
         match self {
             D::Int(v) => out.push_str(&v.to_string()),
+            D::Double(v) => out.push_str(&crate::sort::json_double(*v)),
             D::Str(s) => out.push_str(&string(s)),
             D::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             D::Strs(v) => {
@@ -280,6 +301,9 @@ struct Node {
     pairs: i64,
     /// FromFilters: the filters' terms
     filters: Vec<Vec<u8>>,
+    /// a range aggregator's: the buckets it builds per owning bucket,
+    /// every range's (so its sub-aggregators build as many)
+    fixed_buckets: Option<i64>,
     children: Vec<Node>,
 }
 
@@ -336,6 +360,8 @@ struct State {
     /// evaluations that are not of owning buckets (a histogram's empty
     /// sub-aggregations) count nothing
     suspended: u32,
+    /// the shard's query (AggregationContext.query)
+    query: Option<Query>,
 }
 
 impl State {
@@ -379,6 +405,16 @@ impl Drop for Session {
     }
 }
 
+/// The query the shard's aggregations collect the matches of, which a
+/// date histogram's rounding reads bounds from (prepareDateRounding).
+pub(crate) fn shard_query(query: &Query) {
+    STATE.with(|s| {
+        if let Some(st) = s.borrow_mut().as_mut() {
+            st.query = Some(query.clone());
+        }
+    });
+}
+
 /// The aggregations whose profile is not modeled: the first one's type.
 pub(crate) fn refusal(specs: &[AggSpec]) -> Option<String> {
     for spec in specs {
@@ -387,6 +423,8 @@ pub(crate) fn refusal(specs: &[AggSpec]) -> Option<String> {
             AggKind::Terms { .. }
             | AggKind::SignificantTerms(_)
             | AggKind::Histogram(_)
+            | AggKind::DateHistogram(_)
+            | AggKind::AutoDateHistogram(_)
             | AggKind::Min
             | AggKind::Max
             | AggKind::Sum
@@ -439,6 +477,8 @@ pub(super) struct Cx<'a> {
     pub match_none: bool,
     /// AggregationContext.isInSortOrderExecutionRequired
     pub time_series: bool,
+    /// AggregationContext.query (set from the profiler's session)
+    pub query: Option<&'a Query>,
 }
 
 /// What a parent hands its sub-aggregators' factories.
@@ -461,6 +501,8 @@ pub(super) fn describe_tree(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved]) -
     if !active() {
         return Ok(());
     }
+    let query = STATE.with(|s| s.borrow_mut().as_mut().and_then(|st| st.query.take()));
+    let cx = &Cx { query: query.as_ref(), ..*cx };
     let parent = Parent {
         top: true,
         card: Card::ONE,
@@ -513,6 +555,7 @@ fn describe_level(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved], parent: Par
             sub_collect: d.sub_collect,
             pairs: 0,
             filters: d.filters,
+            fixed_buckets: d.fixed_buckets,
             children,
         });
     }
@@ -529,6 +572,7 @@ struct Desc {
     sub_collect: SubCollect,
     non_collecting: bool,
     filters: Vec<Vec<u8>>,
+    fixed_buckets: Option<i64>,
 }
 
 impl Desc {
@@ -542,6 +586,7 @@ impl Desc {
             sub_collect: SubCollect::AsEvaluated,
             non_collecting: false,
             filters: Vec::new(),
+            fixed_buckets: None,
         }
     }
 
@@ -628,6 +673,8 @@ fn describe(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent) -> Result<Des
             };
             Desc { mode: Mode::Buckets { dense: None }, sub_card: Card::Many, ..Desc::of(ty) }
         }
+        AggKind::DateHistogram(d) => date_histogram(cx, spec, d, r, parent)?,
+        AggKind::AutoDateHistogram(_) => auto_date_histogram(spec, r)?,
         AggKind::Terms { order, opts, .. } => terms(cx, spec, r, parent, order.has_paths(), &order.sorted_on(), opts, false)?,
         AggKind::SignificantTerms(s) => {
             let opts = TermsOpts {
@@ -640,6 +687,199 @@ fn describe(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent) -> Result<Des
         }
         other => return Err(refused(format!("a [{}] aggregation", other.name()))),
     })
+}
+
+/// DateHistogramAggregatorFactory and DateHistogramAggregator.build: over
+/// a date field whose rounding has fixed points on the shard, a
+/// FromDateRange adapting a RangeAggregator of those points
+/// (adaptIntoRangeOrNull); else a DateHistogramAggregator, whose
+/// createUnmapped one collects nothing.
+fn date_histogram(cx: &Cx, spec: &AggSpec, d: &DateHistogramSpec, r: &Resolved, parent: Parent) -> Result<Desc, DslError> {
+    let plain = || Desc { mode: Mode::Buckets { dense: None }, sub_card: Card::Many, ..Desc::of("DateHistogramAggregator") };
+    match r.source {
+        Source::Range(..) => return Err(refused("a [date_histogram] aggregation of a range field".into())),
+        _ if !has_values(spec, r) => {
+            return Ok(Desc { mode: Mode::NoCollect, counters: vec![("total_buckets", 0)], ..plain() });
+        }
+        _ => {}
+    }
+    // CoreValuesSourceType.DATE: a date field's own values source prepares
+    // its rounding from the field's bounds; a script, a missing value, a
+    // runtime field or a number prepares it for unknown bounds, which has
+    // no fixed points
+    let nanos = match r.source {
+        Source::Long { format: Format::Date(_), nanos }
+            if d.missing.is_none() && spec.missing.is_none() && spec.script.is_none() && r.runtime.is_none() =>
+        {
+            nanos
+        }
+        _ => return Ok(plain()),
+    };
+    let built = r.histogram.as_ref().ok_or_else(|| refused("a [date_histogram] aggregation without its rounding".into()))?;
+    let rounding = built.rounding().ok_or_else(|| refused("a [date_histogram] aggregation without its rounding".into()))?;
+    let Some(points) = fixed_rounding_points(cx, spec, &rounding, nanos, parent)? else {
+        return Ok(plain());
+    };
+    // adaptIntoRangeOrNull: the bounds a double holds exactly
+    let accurate = |p: i64| (-MAX_ACCURATE_BOUND..=MAX_ACCURATE_BOUND).contains(&p);
+    if !accurate(points[0]) || !accurate(points[points.len() - 1]) {
+        return Ok(plain());
+    }
+    // ranges(hardBounds, fixedRoundingPoints): the points LongBounds.contain
+    let ranges = match built.hard() {
+        None => points.len(),
+        Some((min, max)) => points.iter().filter(|&&p| max.is_none_or(|m| p < m) && min.is_none_or(|m| p >= m)).count(),
+    };
+    if ranges == 0 {
+        return Ok(plain());
+    }
+    // RangeAggregator.build: the index's documents per range (nested and
+    // deleted ones included)
+    let max_doc: i64 = cx.reader.leaves.iter().map(|l| l.seg.max_doc as i64).sum();
+    let average = max_doc as f64 / ranges as f64;
+    // adaptIntoFiltersOrNull: a field aligned with the search index (here:
+    // indexed, no script, no missing value), not of nanosecond resolution
+    let indexed = cx.types.mapped(&spec.field).is_some_and(|m| m.indexed);
+    if indexed && !nanos && average >= DOCS_PER_RANGE_TO_USE_FILTERS {
+        return Err(refused("a [date_histogram] aggregation adapted to filters".into()));
+    }
+    // NumericRangeAggregator.getLeafCollector: per leaf collector, whether
+    // the segment's values are single valued (a segment's points and doc
+    // values hold the same values; one without the field reads an empty,
+    // single valued set)
+    let per = parent.leaves / (cx.reader.leaves.len() as i64).max(1);
+    let (mut singletons, mut non_singletons) = (0, 0);
+    for leaf in &cx.reader.leaves {
+        let meta = leaf.seg.point_meta(&spec.field).map_err(super::internal)?;
+        match meta {
+            Some(m) if m.point_count != m.doc_count as u64 => non_singletons += per,
+            _ => singletons += per,
+        }
+    }
+    let delegate = vec![
+        ("ranges".to_string(), D::Int(ranges as i64)),
+        ("average_docs_per_range".to_string(), D::Double(average)),
+        ("singletons".to_string(), D::Int(singletons)),
+        ("non-singletons".to_string(), D::Int(non_singletons)),
+    ];
+    Ok(Desc {
+        // AdaptingAggregator.collectDebugInfo; the ranges of consecutive
+        // points never overlap (RangeAggregator.NoOverlap)
+        debug: vec![
+            ("delegate".into(), D::Str("RangeAggregator.NoOverlap".into())),
+            ("delegate_debug".into(), D::Map(delegate)),
+        ],
+        sub_card: parent.card.multiply(ranges),
+        fixed_buckets: Some(ranges as i64),
+        ..Desc::of("DateHistogramAggregator.FromDateRange")
+    })
+}
+
+/// AutoDateHistogramAggregator.build: FromSingle collecting one owning
+/// bucket (its surviving buckets counted as it collects, see counter), or
+/// FromMany, which an unmapped field's factory creates (cardinality NONE)
+/// and whose buildAggregations rebuckets once. Every sub-aggregation is
+/// deferred (shouldDefer).
+fn auto_date_histogram(spec: &AggSpec, r: &Resolved) -> Result<Desc, DslError> {
+    let mut d = if !has_values(spec, r) {
+        Desc {
+            mode: Mode::NoCollect,
+            counters: vec![
+                ("surviving_buckets", 0),
+                ("wasted_buckets_overestimate", 0),
+                ("next_rebucket_at", 1000),
+                ("rebucket_count", 1),
+            ],
+            ..Desc::of("AutoDateHistogramAggregator.FromMany")
+        }
+    } else if r.histogram.as_ref().is_some_and(|b| b.single()) {
+        Desc::of("AutoDateHistogramAggregator.FromSingle")
+    } else {
+        // FromMany's estimates are kept per owning bucket here (D-0105)
+        return Err(refused("an [auto_date_histogram] aggregation under a multi-bucket aggregation".into()));
+    };
+    d.sub_card = Card::Many;
+    if !spec.subs.is_empty() {
+        d.debug.push(("deferred_aggregators".into(), D::Strs(spec.subs.iter().map(|s| s.name.clone()).collect())));
+    }
+    Ok(d)
+}
+
+/// CoreValuesSourceType.DATE's prepareDateRounding, then
+/// Rounding.prepare(min, max).fixedRoundingPoints (es-data's
+/// fixed_rounding_points): the rounding points from the field's lowest
+/// value to its highest, if there are at most 128. The bounds are the field's points over the shard (millis of a nanos
+/// field), narrowed by the ranges on the field the query requires of every
+/// match, unless the aggregation is under a global one or the field holds
+/// several values in a segment. None: no fixed points (no bounds, bounds
+/// that cross, or too many points).
+fn fixed_rounding_points(
+    cx: &Cx,
+    spec: &AggSpec,
+    rounding: &es_data::rounding::Rounding,
+    nanos: bool,
+    parent: Parent,
+) -> Result<Option<Vec<i64>>, DslError> {
+    let field = &spec.field;
+    let millis = |v: i64| if nanos { v / 1_000_000 } else { v };
+    let (mut lo, mut hi) = (i64::MIN, i64::MAX);
+    let indexed = cx.types.mapped(field).is_some_and(|m| m.indexed);
+    if indexed {
+        if let Some((min, max)) = cx.reader.point_bounds(field).map_err(super::internal)? {
+            lo = millis(sortable_bytes_to_long(&min));
+            hi = millis(sortable_bytes_to_long(&max));
+        }
+    } else {
+        for leaf in &cx.reader.leaves {
+            if leaf.seg.dv_skipper(field).map_err(super::internal)?.is_some() {
+                return Err(refused("a [date_histogram] aggregation of a field with a doc values skipper".into()));
+            }
+        }
+    }
+    if let (false, Some(query)) = (parent.under_global, cx.query) {
+        let mut multi = false;
+        if indexed {
+            for leaf in &cx.reader.leaves {
+                if let Some(m) = leaf.seg.point_meta(field).map_err(super::internal)? {
+                    multi |= m.point_count != m.doc_count as u64;
+                }
+            }
+        }
+        if !multi {
+            visit_bounds(query, field, &mut |a, b| {
+                lo = lo.max(millis(a));
+                hi = hi.min(millis(b));
+            });
+        }
+    }
+    if (lo == i64::MIN && hi == i64::MAX) || lo > hi {
+        return Ok(None);
+    }
+    rounding.fixed_rounding_points(lo, hi).map_err(|m| super::internal(m.into()))
+}
+
+/// Query.visit with prepareDateRounding's visitor: the point ranges on the
+/// field (a date range's LongPoint range) under the clauses every match
+/// satisfies. A boolean query visits its MUST and FILTER clauses with it
+/// and the others with an empty visitor; constant_score, boost,
+/// function_score and a date range that read `now` visit their query.
+fn visit_bounds(query: &Query, field: &str, f: &mut impl FnMut(i64, i64)) {
+    match query {
+        Query::LongRange { field: g, lo, hi } if g == field => f(*lo, *hi),
+        Query::Bool { must, filter, .. } => {
+            for q in must.iter().chain(filter) {
+                visit_bounds(q, field, f);
+            }
+        }
+        Query::ConstantScore(q) => visit_bounds(q, field, f),
+        Query::Boost { query, .. } | Query::FunctionScore { query, .. } => visit_bounds(query, field, f),
+        Query::Custom(c) => {
+            if let Some(now) = c.0.as_any().downcast_ref::<crate::query_analyzer::DateRangeIncludingNow>() {
+                visit_bounds(&now.0, field, f);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The ordinals of a field in each segment, read as the aggregators read
@@ -1030,6 +1270,8 @@ pub(super) struct Frame {
     start: Instant,
     /// the children's collects before this evaluation
     children_before: Vec<i64>,
+    /// the children's built buckets before it
+    children_built: Vec<i64>,
 }
 
 /// ProfilingAggregator around an owning bucket's collection: the
@@ -1057,7 +1299,8 @@ pub(super) fn enter(cx_reader: &IndexReader, spec: &AggSpec, matching: &[Vec<i32
             pruning(node, cx_reader, spec, matching, types);
         }
         let children_before = node.children.iter().map(|c| c.collects).collect();
-        Some(Frame { start: Instant::now(), children_before })
+        let children_built = node.children.iter().map(|c| c.built).collect();
+        Some(Frame { start: Instant::now(), children_before, children_built })
     })
 }
 
@@ -1088,6 +1331,12 @@ pub(super) fn exit(frame: Option<Frame>) {
                     }
                 }
             }
+            if let Some(n) = node.fixed_buckets {
+                // buildAggregationsForFixedBucketCount: every range's bucket
+                for (c, before) in node.children.iter_mut().zip(&frame.children_built) {
+                    c.built = before + n;
+                }
+            }
             node.pairs = 0;
         }
         st.path.pop();
@@ -1112,6 +1361,43 @@ pub(super) fn buckets_collected(distinct: usize, pairs: usize) {
                     }
                     None => node.counter("total_buckets", distinct as i64),
                 }
+            }
+        }
+    });
+}
+
+/// A debug counter of the aggregation being evaluated (an
+/// auto_date_histogram's surviving buckets).
+pub(super) fn counter(key: &'static str, n: i64) {
+    if !active() {
+        return;
+    }
+    STATE.with(|s| {
+        if let Some(node) = s.borrow_mut().as_mut().and_then(State::current) {
+            node.counter(key, n);
+        }
+    });
+}
+
+/// BestBucketsDeferringCollector.prepareSelectedBuckets: the deferred
+/// sub-aggregators of the aggregation being evaluated build a leaf
+/// collector for each segment it recorded a document in (of the
+/// `segments`), and their own sub-aggregators as many in proportion.
+pub(super) fn deferred_leaves(recorded_in: usize, segments: usize) {
+    if !active() || segments == 0 {
+        return;
+    }
+    fn scale(nodes: &mut [Node], recorded_in: i64, segments: i64) {
+        for n in nodes {
+            n.leaves = n.leaves * recorded_in / segments;
+            scale(&mut n.children, recorded_in, segments);
+        }
+    }
+    STATE.with(|s| {
+        if let Some(node) = s.borrow_mut().as_mut().and_then(State::current) {
+            // its first evaluation (one owning bucket: FromSingle)
+            if node.built == 1 {
+                scale(&mut node.children, recorded_in as i64, segments as i64);
             }
         }
     });
@@ -1225,5 +1511,27 @@ mod tests {
         let mut out = String::new();
         D::Map(vec![("b".into(), D::Int(1)), ("a".into(), D::Bool(true)), ("c".into(), D::Strs(vec!["x".into()]))]).render(&mut out);
         assert_eq!(out, r#"{"a":true,"b":1,"c":["x"]}"#);
+    }
+
+    #[test]
+    fn date_bounds_come_from_required_ranges_on_the_field() {
+        let range = |field: &str, lo, hi| Query::LongRange { field: field.into(), lo, hi };
+        let query = Query::Bool {
+            must: vec![Query::Boost { query: Box::new(range("d", 10, 100)), boost: 2.0 }],
+            should: vec![range("d", 50, 60)],
+            must_not: vec![range("d", 0, 5)],
+            filter: vec![Query::ConstantScore(Box::new(range("d", 20, 200))), range("e", 30, 40)],
+            minimum_should_match: 0,
+        };
+        let mut seen = Vec::new();
+        visit_bounds(&query, "d", &mut |a, b| seen.push((a, b)));
+        assert_eq!(seen, vec![(10, 100), (20, 200)]);
+    }
+
+    #[test]
+    fn doubles_render_as_java_prints_them() {
+        let mut out = String::new();
+        D::Double(3.0).render(&mut out);
+        assert_eq!(out, "3.0");
     }
 }

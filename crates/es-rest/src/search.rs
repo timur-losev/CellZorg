@@ -2880,6 +2880,7 @@ impl Node {
                             true => agg_queries.clone(),
                             false => crate::aggs::AggQueries { main: Some((*query).clone()), ..agg_queries.clone() },
                         };
+                        crate::aggs::profile::shard_query(query);
                         Some(crate::aggs::collect(
                             &mut *reader,
                             &matching,
@@ -2941,6 +2942,7 @@ impl Node {
                             None => matching_docs(&mut *reader, query).map_err(search_failure(query))?,
                         };
                         let types = dsl::FieldTypes::Mapping(kinds);
+                        crate::aggs::profile::shard_query(query);
                         Some(crate::aggs::collect(
                             &mut *reader,
                             &matching,

@@ -11,7 +11,8 @@
 //   common/time/DateUtils.java (roundFloor, roundWeekOfWeekYear,
 //     roundMonthOfYear, roundQuarterOfYear, roundYear)
 //   common/LocalTimeOffset.java (utcToLocalTime, localToUtcInThisOffset of a
-//     fixed offset)
+//     fixed offset; lookup, collectTransitions, fixedInRange and
+//     movesBackToPreviousDay, for fixedRoundingPoints)
 //   search/aggregations/bucket/histogram/DateHistogramAggregationBuilder.java
 //     (DATE_FIELD_UNITS)
 // and, for its tests, server/src/test/java/org/elasticsearch/common/
@@ -36,6 +37,9 @@
 // interval), as are the precomputed arrays of maybeUseArray. Here the
 // java.time algorithm always computes the value: JVM artifact (a lookup
 // tree and value arrays standing in for the same arithmetic), not ported.
+// Which preparation is chosen shows only in Prepared.fixedRoundingPoints,
+// which a date histogram's profile reveals (an array of points becomes a
+// range aggregation): fixed_rounding_points ports that choice.
 //
 // Java's long arithmetic wraps; so does this (wrapping operations).
 
@@ -43,6 +47,11 @@ use crate::java_time::{civil, epoch_day, TimeZone};
 use crate::tz::{ValidOffsets, ZoneRules};
 
 const DAY_MILLIS: i64 = 86_400_000;
+/// LocalTimeOffset.MAX_TRANSITIONS: a range with more transitions is
+/// prepared with java.time
+const MAX_TRANSITIONS: usize = 5000;
+/// The most points Rounding.prepare realizes (maybeUseArray's max)
+const MAX_FIXED_POINTS: usize = 128;
 
 /// Rounding.DateTimeUnit
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +111,20 @@ impl DateTimeUnit {
             DateTimeUnit::MinuteOfHour => Some(60_000),
             DateTimeUnit::SecondOfMinute => Some(1_000),
             _ => None,
+        }
+    }
+
+    /// DateTimeUnit.extraLocalOffsetLookup
+    fn extra_local_offset_lookup(self) -> i64 {
+        match self {
+            DateTimeUnit::WeekOfWeekyear => 7 * DAY_MILLIS,
+            DateTimeUnit::YearOfCentury | DateTimeUnit::YearsOfCentury => 366 * DAY_MILLIS,
+            DateTimeUnit::QuarterOfYear => 92 * DAY_MILLIS,
+            DateTimeUnit::MonthOfYear | DateTimeUnit::MonthsOfYear => 31 * DAY_MILLIS,
+            DateTimeUnit::DayOfMonth => DAY_MILLIS,
+            DateTimeUnit::HourOfDay => 3_600_000,
+            DateTimeUnit::MinuteOfHour => 60_000,
+            DateTimeUnit::SecondOfMinute => 1_000,
         }
     }
 
@@ -208,6 +231,76 @@ impl Rounding {
     /// Rounding.withoutOffset()
     pub fn without_offset(&self) -> Rounding {
         Rounding { offset: 0, ..*self }
+    }
+
+    /// Rounding.prepare(min, max).fixedRoundingPoints(): the bucket starts
+    /// from the one holding `min` up to `max`, when there are at most 128
+    /// of them and the prepared rounding realizes them (maybeUseArray).
+    /// OffsetRounding prepares its delegate over the range moved by the
+    /// offset and moves the points back.
+    pub fn fixed_rounding_points(&self, min: i64, max: i64) -> Result<Option<Vec<i64>>, String> {
+        let (lo, hi) = (min.wrapping_sub(self.offset), max.wrapping_sub(self.offset));
+        let delegate = self.without_offset();
+        if !delegate.realizes_points(lo, hi) {
+            return Ok(None);
+        }
+        let mut rounded = delegate.round(lo)?;
+        let mut values = vec![rounded];
+        loop {
+            rounded = delegate.next_rounding_value(rounded)?;
+            if rounded > hi {
+                break;
+            }
+            if values.len() >= MAX_FIXED_POINTS {
+                return Ok(None);
+            }
+            values.push(rounded);
+        }
+        Ok(Some(values.into_iter().map(|v| v.wrapping_add(self.offset)).collect()))
+    }
+
+    /// Whether the rounding prepared for [min, max] keeps
+    /// PreparedRounding.maybeUseArray: every preparation does but those of
+    /// a unit rounding to midnight in a zone whose offset changes in the
+    /// range, where ToMidnightRounding declines when a transition moves the
+    /// local time back to the previous day, and JavaTimeToMidnightRounding
+    /// (a range too long for a lookup) always declines.
+    fn realizes_points(&self, min: i64, max: i64) -> bool {
+        // TimeIntervalRounding: FixedRounding, VariableRounding, JavaTimeRounding
+        let Kind::Unit(unit) = self.kind else {
+            return true;
+        };
+        // FixedNotToMidnightRounding, NotToMidnightRounding, JavaTimeNotToMidnightRounding
+        if unit.sub_day_millis().is_some() {
+            return true;
+        }
+        // LocalTimeOffset.checkForFixedZone
+        let TimeZone::Region(region) = self.zone else {
+            return true;
+        };
+        if region.rules.fixed_offset().is_some() {
+            return true;
+        }
+        // TimeUnitRounding.prepareOffsetOrJavaTimeRounding: the lookup
+        // reaches two units' worth back
+        let min_lookup = min.wrapping_sub(2 * unit.extra_local_offset_lookup());
+        let max_lookup = max;
+        // LocalTimeOffset.collectTransitions, at second precision (Java's
+        // division truncates)
+        let transitions = region.rules.transitions_between(min_lookup / 1000, max_lookup / 1000);
+        if transitions.len() > MAX_TRANSITIONS {
+            return false;
+        }
+        // Lookup.fixedInRange: the offset at the maximum holds back to the
+        // minimum (FixedToMidnightRounding)
+        let inside = |t: &crate::tz::Transition| {
+            let start = t.epoch_second.wrapping_mul(1000);
+            start > min_lookup && start <= max_lookup
+        };
+        if !transitions.iter().any(inside) {
+            return true;
+        }
+        !transitions.iter().any(moves_back_to_previous_day)
     }
 
     /// Prepared.round: the start of the bucket holding `utc`. The error is
@@ -427,6 +520,18 @@ fn truncate_as_local_time(rules: &ZoneRules, unit: DateTimeUnit, instant: i64) -
     offsets.iter().rev().flatten().map(|o| truncated.wrapping_sub(*o as i64 * 1000)).find(|r| *r <= instant)
 }
 
+/// LocalTimeOffset.Lookup.movesBackToPreviousDay: an overlap whose local
+/// time goes back into the previous day of the month, unless it changes
+/// at midnight exactly.
+fn moves_back_to_previous_day(t: &crate::tz::Transition) -> bool {
+    if t.is_gap() {
+        return false;
+    }
+    let (before, after) = (t.local_before(), t.local_after());
+    let day = |local: i64| civil(local.div_euclid(86_400)).2;
+    day(before) != day(after) && before.rem_euclid(86_400) != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +563,42 @@ mod tests {
         assert_eq!(r(DateTimeUnit::MonthOfYear).round(-1).unwrap(), -31 * 24 * H);
         // December rolls into the next year
         assert_eq!(r(DateTimeUnit::MonthOfYear).next_rounding_value(-1).unwrap(), 0);
+    }
+
+    #[test]
+    fn fixed_rounding_points_stop_at_128() {
+        const D: i64 = 24 * H;
+        let day = Rounding::of_unit(DateTimeUnit::DayOfMonth, TimeZone::UTC, 0);
+        // 2020-01-01T05:00Z to 2020-01-05T00:00Z: five days
+        let jan1 = 1_577_836_800_000;
+        assert_eq!(day.fixed_rounding_points(jan1 + 5 * H, jan1 + 4 * D).unwrap(), Some((0..5).map(|i| jan1 + i * D).collect()));
+        // an offset moves the range, then the points
+        let shifted = Rounding::of_unit(DateTimeUnit::DayOfMonth, TimeZone::UTC, 6 * H);
+        assert_eq!(shifted.fixed_rounding_points(jan1, jan1 + D).unwrap(), Some(vec![jan1 - D + 6 * H, jan1 + 6 * H]));
+        // 128 points realized, 129 not
+        assert_eq!(day.fixed_rounding_points(jan1, jan1 + 127 * D).unwrap().map(|p| p.len()), Some(128));
+        assert_eq!(day.fixed_rounding_points(jan1, jan1 + 128 * D).unwrap(), None);
+    }
+
+    #[test]
+    fn regions_realize_points_unless_an_overlap_moves_back_a_day() {
+        const D: i64 = 24 * H;
+        let berlin = TimeZone::of("Europe/Berlin").expect("a region");
+        let day = Rounding::of_unit(DateTimeUnit::DayOfMonth, berlin, 0);
+        // January: no transition; a local midnight is 23:00Z
+        let jan1 = 1_577_836_800_000 - H;
+        assert_eq!(day.fixed_rounding_points(jan1, jan1 + 2 * D).unwrap(), Some(vec![jan1, jan1 + D, jan1 + 2 * D]));
+        // over the spring gap and the autumn overlap (both inside a day):
+        // a lookup with transitions, whose points are still realized
+        let mar28 = 1_585_350_000_000;
+        assert_eq!(day.fixed_rounding_points(mar28, mar28 + 2 * D).unwrap().map(|p| p.len()), Some(3));
+        let oct24 = 1_603_490_400_000;
+        assert_eq!(day.fixed_rounding_points(oct24, oct24 + 2 * D + H).unwrap().map(|p| p.len()), Some(3));
+        // a sub-day unit and an interval always realize theirs
+        let hour = Rounding::of_unit(DateTimeUnit::HourOfDay, berlin, 0);
+        assert!(hour.fixed_rounding_points(oct24, oct24 + 10 * H).unwrap().is_some());
+        let interval = Rounding::of_interval(3 * H, berlin, 0).unwrap();
+        assert!(interval.fixed_rounding_points(oct24, oct24 + 10 * H).unwrap().is_some());
     }
 
     #[test]

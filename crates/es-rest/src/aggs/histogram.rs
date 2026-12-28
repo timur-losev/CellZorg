@@ -193,6 +193,11 @@ impl Built {
         self.rounding
     }
 
+    /// a date histogram's hard bounds, parsed
+    pub(super) fn hard(&self) -> Option<(Option<i64>, Option<i64>)> {
+        self.hard
+    }
+
     /// an auto_date_histogram's aggregator: FromSingle, else FromMany
     pub(super) fn single(&self) -> bool {
         self.single

@@ -2546,7 +2546,7 @@ pub fn collect(
         }
         false => matching,
     };
-    let cx = profile::Cx { reader, types, match_all, match_none, time_series: queries.time_series };
+    let cx = profile::Cx { reader, types, match_all, match_none, time_series: queries.time_series, query: None };
     profile::describe_tree(&cx, specs, &resolved)?;
     collect_level(reader, matching, specs, &resolved, types, Top { match_all, points: match_all })
 }

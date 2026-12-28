@@ -439,9 +439,13 @@ pub(super) fn collect(
             }
         }
     }
+    super::profile::deferred_leaves(c.entries.iter().filter(|e| !e.is_empty()).count(), leaves);
     // FromMany.buildAggregations: a last rebucket at the rounding reached
     if c.many.is_some() {
         c.rebucket()?;
+    } else {
+        // FromSingle.collectDebugInfo: bucketOrds.size()
+        super::profile::counter("surviving_buckets", c.keys.len() as i64);
     }
     let mut order: Vec<usize> = (0..c.keys.len()).collect();
     order.sort_by_key(|&o| c.keys[o]);
@@ -462,7 +466,8 @@ pub(super) fn collect(
         };
         out.push(Bucket { key: c.keys[o], count: c.counts[o], subs });
     }
-    // buildEmptySubAggregations
+    // buildEmptySubAggregations (which builds no sub-aggregator's buckets)
+    let _not_owning = super::profile::Suspend::new();
     let mut empty = collect_level(reader, &vec![Vec::new(); leaves], &spec.subs, &r.subs, types, super::Top::default())?;
     super::empty_scripted_metrics(&spec.subs, &mut empty);
     Ok(ShardAgg::AutoDateHistogram { format: built.format(), buckets: out, idx: c.idx, empty })
