@@ -87,6 +87,20 @@ fn merged_settings(node: &Node) -> BTreeMap<String, SettingValue> {
     m
 }
 
+/// RemoteClusterSettings.REMOTE_CLUSTER_COMPRESS of a remote cluster, as
+/// its Compression.Enabled value prints in lower case: the cluster's own
+/// setting, else transport.compress's default.
+pub fn compression(node: &Node, alias: &str) -> String {
+    merged_settings(node)
+        .get(&format!("cluster.remote.{alias}.transport.compress"))
+        .map(|v| match v {
+            SettingValue::Str(s) => s.clone(),
+            SettingValue::List(l) => l.join(","),
+        })
+        .unwrap_or_else(|| "indexing_data".to_string())
+        .to_ascii_lowercase()
+}
+
 fn node_setting(node: &Node, key: &str) -> Option<String> {
     node.settings.remote_clusters.get(key).map(|v| match v {
         SettingValue::Str(s) => s.clone(),

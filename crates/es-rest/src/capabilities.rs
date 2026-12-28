@@ -98,9 +98,9 @@ fn supported_capabilities(api: &str) -> &'static [&'static str] {
         "cluster.allocation_explain" => &["query_parameter_support"],
         // RestClusterHealthAction
         "cluster.health" => &["unassigned_pri_shard_count"],
-        // RestClusterStatsAction (not ccs-stats, retrievers-usage-stats,
-        // esql-stats, extended-search-usage-stats)
-        "cluster.stats" => &["human-readable-total-docs-size", "verbose-dense-vector-mapping-stats"],
+        // RestClusterStatsAction (not retrievers-usage-stats, esql-stats,
+        // extended-search-usage-stats)
+        "cluster.stats" => &["human-readable-total-docs-size", "verbose-dense-vector-mapping-stats", "ccs-stats"],
         // RestGetComponentTemplateAction, RestGetIndexTemplateAction
         "cluster.get_component_template" | "indices.get_template" => &["local_param_deprecated"],
         // RestGetDesiredBalanceAction

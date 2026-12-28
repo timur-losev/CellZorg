@@ -47,6 +47,7 @@ pub mod remote_clusters;
 pub mod remote_info;
 pub mod remote_search;
 pub mod ccs;
+pub mod ccs_telemetry;
 pub mod disk_usage;
 pub mod voting_exclusions;
 pub(crate) mod yaml_out;

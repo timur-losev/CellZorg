@@ -14,6 +14,8 @@
 //     RepositoryUsageStats}.java
 //   cluster/ClusterSnapshotStats.java (of, toXContent, PerRepositoryStats.toXContent)
 //   cluster/SnapshotsInProgress.java (ShardState)
+//   action/admin/cluster/stats/TransportRemoteClusterStatsAction.java,
+//     TransportClusterStatsAction.java (RemoteStatsFanout)
 //   repositories/RepositoriesService.java (getUsageStats)
 //   repositories/blobstore/BlobStoreRepository.java (getUsageFeatures)
 //   cluster/node/DiscoveryNodeRole.java (the built-in roles)
@@ -34,9 +36,10 @@
 // it). Snapshot operations run to their end within their request: each
 // registered repository is reported with no operation in progress (its
 // oldest start time the current time), and by its type's usage (read_only
-// or read_write, and count). Remote clusters cannot be configured: the
-// cross-cluster search telemetry counts nothing and `include_remotes`
-// lists no cluster.
+// or read_write, and count). The cross-cluster search telemetry is the
+// node's (ccs_telemetry.rs); `include_remotes` asks each registered remote
+// cluster for its statistics (cluster:monitor/stats/remote), which this
+// node also answers for a cluster that has it as a remote cluster.
 //
 // The analysis statistics visit the indices in name order; Elasticsearch
 // visits them in the order of the cluster state's index map, which only
@@ -210,42 +213,147 @@ pub fn cluster_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
     b.end_object();
     b.start_object(Some("ccs"));
     if include_remotes {
-        // no remote cluster registered: Map.of()
-        b.start_object(Some("clusters"));
-        b.end_object();
+        remote_clusters_stats(&mut b, node);
     }
+    // the answering node's telemetry added into an empty snapshot
     b.start_object(Some("_search"));
-    ccs_telemetry(&mut b);
+    if answers {
+        node.ccs_usage.to_xcontent(&mut b);
+    } else {
+        crate::ccs_telemetry::CcsUsageTelemetry::default().to_xcontent(&mut b);
+    }
     b.end_object();
     b.end_object();
     b.end_object();
     Ok(Response::json(200, b.into_string()))
 }
 
-fn now_millis() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+/// ClusterStatsResponse.RemoteClusterStats of each registered remote
+/// cluster (RemoteStatsFanout): the static part from its settings, the
+/// rest from its answer to cluster:monitor/stats/remote, "unavailable"
+/// when it gives none; in the ConcurrentHashMap's order.
+fn remote_clusters_stats(b: &mut XContentBuilder, node: &Node) {
+    use es_transport::remote::Mode;
+    use es_transport::remote_cluster_stats::{RemoteClusterStatsRequest, RemoteClusterStatsResponse, ACTION_NAME};
+    let aliases = node.remote_clusters.aliases();
+    let parent_task = crate::tasks::current().map(|t| (node.local.id.clone(), t.id));
+    let ask = |alias: &str| -> Option<RemoteClusterStatsResponse> {
+        // RECONNECT_IF_DISCONNECTED; a failure is logged and leaves the
+        // cluster unavailable
+        let cluster = node.remote_clusters.get(alias)?;
+        cluster.ensure_connected().ok()?;
+        let connection = cluster.any_connection().ok()?;
+        let mut out = es_codec::stream::StreamOut::new();
+        RemoteClusterStatsRequest { parent_task: parent_task.clone() }.write(&mut out);
+        let reply = connection.request(ACTION_NAME, &out.into_bytes(), std::time::Duration::MAX).ok()?;
+        let mut input = es_codec::stream::StreamIn::new(&reply);
+        RemoteClusterStatsResponse::read(&mut input).ok()
+    };
+    let answers: Vec<Option<RemoteClusterStatsResponse>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = aliases
+            .iter()
+            .map(|alias| {
+                let ask = &ask;
+                std::thread::Builder::new()
+                    .name("search_coordination".into())
+                    .spawn_scoped(scope, move || ask(alias))
+                    .expect("thread")
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
+    b.start_object(Some("clusters"));
+    for i in crate::remote_clusters::concurrent_hash_map_order(&aliases) {
+        let alias = &aliases[i];
+        let Some(cluster) = node.remote_clusters.get(alias) else { continue };
+        let info = cluster.info();
+        b.start_object(Some(alias));
+        let answer = answers[i].as_ref();
+        b.field_str("cluster_uuid", answer.map_or("unavailable", |a| a.cluster_uuid.as_str()));
+        b.field_str("mode", match info.mode {
+            Mode::Sniff { .. } => "sniff",
+            Mode::Proxy { .. } => "proxy",
+        });
+        b.field_bool("skip_unavailable", info.skip_unavailable);
+        b.field_str("transport.compress", &crate::remote_clusters::compression(node, alias));
+        b.field_str("status", answer.map_or("unavailable", |a| a.status.name()));
+        b.start_array("version");
+        for v in answer.map(|a| a.versions.as_slice()).unwrap_or_default() {
+            b.value_str(v);
+        }
+        b.end_array();
+        let n = |f: fn(&RemoteClusterStatsResponse) -> i64| answer.map_or(0, f);
+        b.field_i64("nodes_count", n(|a| a.nodes_count));
+        b.field_i64("shards_count", n(|a| a.shards_count));
+        b.field_i64("indices_count", n(|a| a.indices_count));
+        b.human_readable_bytes("indices_total_size_in_bytes", "indices_total_size", n(|a| a.indices_bytes));
+        b.human_readable_bytes("max_heap_in_bytes", "max_heap", n(|a| a.heap_bytes));
+        b.human_readable_bytes("mem_total_in_bytes", "mem_total", n(|a| a.mem_bytes));
+        b.end_object();
+    }
+    b.end_object();
 }
 
-/// CCSTelemetrySnapshot.toXContent of a snapshot that counted nothing
-/// (useMRT: the request is no cross-project one); an empty histogram's
-/// max, mean and 90th percentile are 0.
-fn ccs_telemetry(b: &mut XContentBuilder) {
-    b.field_i64("total", 0);
-    b.field_i64("success", 0);
-    b.field_i64("skipped", 0);
-    for name in ["took", "took_mrt_true", "took_mrt_false"] {
-        b.start_object(Some(name));
-        b.field_i64("max", 0);
-        b.field_i64("avg", 0);
-        b.field_i64("p90", 0);
-        b.end_object();
+/// The handler of cluster:monitor/stats/remote for the transport server
+/// (TransportRemoteClusterStatsAction): this cluster's statistics, as a
+/// remote cluster's coordinator asks for them.
+pub fn remote_stats_handler(node: std::sync::Arc<Node>) -> es_transport::server::RequestHandler {
+    use es_transport::exception::{from_es_exception, WireException};
+    use es_transport::remote_cluster_stats::{RemoteClusterStatsRequest, ACTION_NAME};
+    std::sync::Arc::new(move |body: &[u8], _version| {
+        let mut input = es_codec::stream::StreamIn::new(body);
+        RemoteClusterStatsRequest::read(&mut input).map_err(|e| WireException::illegal_state(e.0))?;
+        if input.remaining() != 0 {
+            return Err(WireException::illegal_state(format!(
+                "Message not fully read (request) for action [{ACTION_NAME}], available [{}]",
+                input.remaining() - 1
+            )));
+        }
+        let response = remote_stats(&node).map_err(|e| from_es_exception(&e))?;
+        let mut out = es_codec::stream::StreamOut::new();
+        response.write(&mut out);
+        Ok(out.into_bytes())
+    })
+}
+
+/// ClusterStatsRequest.newRemoteClusterStatsRequest's response, as
+/// RemoteClusterStatsResponse takes it: the cluster's UUID and health, the
+/// nodes' versions and count, the shards and indices with their store
+/// size, the heap (none here, D-0054) and memory.
+fn remote_stats(node: &Node) -> Result<es_transport::remote_cluster_stats::RemoteClusterStatsResponse, EsException> {
+    use es_transport::remote_cluster_stats::{HealthStatus, RemoteClusterStatsResponse};
+    let indices = node.indices_service()?;
+    let flags = CommonStatsFlags { flags: [Flag::Store].into_iter().collect(), ..CommonStatsFlags::none() };
+    let (mut shards, mut index_count, mut store) = (0i64, 0i64, StoreStats::default());
+    for svc in indices.all() {
+        let stats = svc.shard_stats(&flags)?;
+        if stats.is_empty() {
+            continue;
+        }
+        index_count += 1;
+        for (_, s) in stats {
+            shards += 1;
+            if let Some(x) = &s.common_stats.store {
+                store.add(x);
+            }
+        }
     }
-    b.field_i64("remotes_per_search_max", 0);
-    b.field_f64("remotes_per_search_avg", 0.0);
-    for name in ["failure_reasons", "features", "clients", "clusters"] {
-        b.start_object(Some(name));
-        b.end_object();
-    }
+    let status = crate::health::cluster_health_summary(node).status;
+    Ok(RemoteClusterStatsResponse {
+        cluster_uuid: indices.cluster_uuid(),
+        status: HealthStatus::of_name(status).unwrap_or(HealthStatus::Red),
+        versions: vec![crate::root::VERSION_NUMBER.to_string()],
+        nodes_count: 1,
+        shards_count: shards,
+        indices_count: index_count,
+        indices_bytes: store.size_in_bytes,
+        heap_bytes: 0,
+        mem_bytes: os_stats().mem_total.max(0),
+    })
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 // ----------------------------------------------------------------- indices

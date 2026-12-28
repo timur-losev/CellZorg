@@ -4048,6 +4048,19 @@ impl Node {
         Ok((project, out))
     }
 
+    /// The indices of a search resolved as its targets would be, for the
+    /// failure that resolving them gives (the local part of a cross-cluster
+    /// search, resolved before it starts).
+    pub(crate) fn check_search_indices(
+        &self,
+        index: &str,
+        routing: Option<&str>,
+        options: IndicesOptions,
+        system_access: bool,
+    ) -> Result<(), EsException> {
+        self.search_targets(Some(index), routing, options, system_access).map(|_| ())
+    }
+
     fn search_targets(
         &self,
         index: Option<&str>,

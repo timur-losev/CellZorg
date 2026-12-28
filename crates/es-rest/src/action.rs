@@ -72,6 +72,8 @@ pub struct Node {
     pub local: crate::local_node::LocalNode,
     /// what the node's searches used (UsageService's SearchUsageHolder)
     pub search_usage: crate::search_usage::SearchUsageHolder,
+    /// the cross-cluster search telemetry (CCSUsageTelemetry)
+    pub ccs_usage: crate::ccs_telemetry::CcsUsageTelemetry,
     /// the node's scroll contexts (SearchService)
     pub scrolls: std::sync::Arc<crate::scroll::ScrollRegistry>,
     /// the point in time contexts
@@ -441,7 +443,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), thread_pools: node_thread_pools(), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache(), this: Default::default(), remote_clusters: crate::remote_clusters::service() })
+        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), thread_pools: node_thread_pools(), local, search_usage: Default::default(), ccs_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache(), this: Default::default(), remote_clusters: crate::remote_clusters::service() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {

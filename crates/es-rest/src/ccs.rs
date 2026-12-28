@@ -49,6 +49,7 @@ use es_transport::version::TransportVersion;
 use serde_json::Value;
 
 use crate::action::Node;
+use crate::ccs_telemetry::{self, Usage};
 use crate::json::string;
 use crate::http::Response;
 use crate::rest::RestRequest;
@@ -1475,6 +1476,49 @@ pub(crate) fn search(
         return Err(not_supported("dfs_query_then_fetch"));
     }
     let source = source_of(req, &params)?;
+    // ResolvedIndices: the local indices resolve before the search starts
+    // (and before its telemetry is taken), so a missing one fails it
+    // before any remote cluster is asked
+    if let Some(l) = &local {
+        let options = params.indices_options.unwrap_or(crate::indices_options::IndicesOptions::STRICT_EXPAND_OPEN_FORBID_CLOSED_IGNORE_THROTTLED);
+        node.check_search_indices(&l.join(","), params.routing.as_deref(), options, req.origin.is_some())?;
+    }
+    // SearchTelemetryListener: the telemetry of a search that names a
+    // remote cluster, recorded when it ends
+    let client = crate::tasks::current().and_then(|t| t.header(PRODUCT_ORIGIN).map(str::to_string));
+    let mut usage = Usage::new(remotes.len(), client);
+    let wildcard = |indices: &[String]| indices.iter().any(|i| i.contains('*'));
+    if local.as_deref().is_some_and(wildcard) || remotes.iter().any(|(_, indices)| wildcard(indices)) {
+        usage.set_feature(ccs_telemetry::WILDCARD_FEATURE);
+    }
+    usage.set_feature(ccs_telemetry::MRT_FEATURE);
+    let result = coordinate(node, local, remotes, &params, source, started, &mut usage);
+    match &result {
+        Ok(_) => usage.outcome = ccs_telemetry::Outcome::Success,
+        Err((_, outcome)) => usage.outcome = *outcome,
+    }
+    node.ccs_usage.update_usage(&usage);
+    result.map_err(|(e, _)| e)
+}
+
+/// Task.X_ELASTIC_PRODUCT_ORIGIN_HTTP_HEADER
+const PRODUCT_ORIGIN: &str = "X-elastic-product-origin";
+
+/// The search of each cluster, the failures handled and the responses
+/// merged; a failure comes with the outcome the telemetry records for it.
+fn coordinate(
+    node: &Node,
+    local: Option<Vec<String>>,
+    remotes: Vec<(String, Vec<String>)>,
+    params: &SearchParams,
+    source: SearchSource,
+    started: Instant,
+    usage: &mut Usage,
+) -> Result<Response, (EsException, ccs_telemetry::Outcome)> {
+    let local_failure = |e: EsException| {
+        let outcome = ccs_telemetry::failure_type_of_local(&e);
+        (e, outcome)
+    };
     let seq_no_asked = source.seq_no_primary_term == Some(true);
     let absolute_start_millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let parent_task = crate::tasks::current().map(|t| (node.local.id.clone(), t.id));
@@ -1527,7 +1571,7 @@ pub(crate) fn search(
         preference: params.preference.clone(),
         scroll: None,
         source: Some(sub_source.clone()),
-        indices_options: wire_indices_options(&params),
+        indices_options: wire_indices_options(params),
         request_cache: params.request_cache,
         batched_reduce_size: params.batched_reduce_size.unwrap_or(512),
         max_concurrent_shard_requests: params.max_concurrent_shard_requests.unwrap_or(0),
@@ -1567,17 +1611,18 @@ pub(crate) fn search(
     // CCSActionListener: the clusters updated, the failures that are not
     // skipped kept (each later one suppressing the earlier)
     let mut responses: Vec<search::SearchResponse> = Vec::new();
-    let mut error: Option<EsException> = None;
-    let fail = |error: &mut Option<EsException>, e: EsException| {
+    let mut error: Option<(EsException, ccs_telemetry::Outcome)> = None;
+    let fail = |error: &mut Option<(EsException, ccs_telemetry::Outcome)>, (e, outcome): (EsException, ccs_telemetry::Outcome)| {
         *error = Some(match error.take() {
-            Some(previous) => {
+            Some((previous, _)) => {
                 let mut e = e;
                 e.suppressed.push(previous);
-                e
+                (e, outcome)
             }
-            None => e,
+            None => (e, outcome),
         });
     };
+    let remote_failure = |e: &FullException| (es_exception(e), ccs_telemetry::failure_type_of_remote(e));
     let at = |clusters: &[ClusterInfo], alias: &str| clusters.iter().position(|c| c.alias == alias).expect("cluster");
     let mut single_response = None;
     for ((alias, skip, _), outcome) in remote_requests.iter().zip(remote_outcomes) {
@@ -1591,14 +1636,14 @@ pub(crate) fn search(
                     responses.push(r);
                 }
             }
-            Ok(Outcome::LocalFailure(e)) => fail(&mut error, e),
+            Ok(Outcome::LocalFailure(e)) => fail(&mut error, local_failure(e)),
             Ok(Outcome::Failure(e)) => {
                 let task_cancelled = e.unwrap_cause().class == "TaskCancelledException";
                 let skipped = *skip && !task_cancelled;
                 clusters[i].failed(Failure::of_exception(&e), skipped);
                 if !skipped {
                     // wrapRemoteClusterFailure: a wrapper, rendered as its cause
-                    fail(&mut error, es_exception(&e));
+                    fail(&mut error, remote_failure(&e));
                 }
             }
             Err(e) => {
@@ -1610,7 +1655,7 @@ pub(crate) fn search(
                     skipped,
                 );
                 if !skipped {
-                    fail(&mut error, e);
+                    fail(&mut error, local_failure(e));
                 }
             }
         }
@@ -1624,8 +1669,8 @@ pub(crate) fn search(
             }
             // the local cluster is never skipped: its failure fails the
             // search, as this node's own exception
-            Outcome::LocalFailure(e) => fail(&mut error, e),
-            Outcome::Failure(e) => fail(&mut error, es_exception(&e)),
+            Outcome::LocalFailure(e) => fail(&mut error, local_failure(e)),
+            Outcome::Failure(e) => fail(&mut error, remote_failure(&e)),
         }
     }
     if let Some(e) = error {
@@ -1642,9 +1687,18 @@ pub(crate) fn search(
             None => (empty_response(), Vec::new()),
         }
     } else {
-        merge(responses, from, size, track_up_to)?
+        merge(responses, from, size, track_up_to).map_err(local_failure)?
     };
-    let body = response_json(&response, &failures, &clusters, took, &params, seq_no_asked)?;
+    // extractCCSTelemetry
+    usage.took = took;
+    for c in &clusters {
+        if c.status == "skipped" {
+            usage.skipped_remote(&c.alias);
+        } else {
+            usage.per_cluster_usage(&c.alias, c.took);
+        }
+    }
+    let body = response_json(&response, &failures, &clusters, took, params, seq_no_asked).map_err(local_failure)?;
     Ok(Response::json(200, body))
 }
 

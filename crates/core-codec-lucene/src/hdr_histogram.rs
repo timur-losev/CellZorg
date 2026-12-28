@@ -13,7 +13,9 @@
 // one value at a time, added one histogram to another, and read by
 // percentile and by the percentile at or below a value. The coordinated
 // omission corrections, the iterators, the encodings and the statistics
-// Elasticsearch does not read are not ported.
+// Elasticsearch does not read are not ported. The integer histogram also
+// serves the cross-cluster search telemetry (LongMetric): auto-resizing,
+// read by its maximum, mean and percentiles.
 //
 // Contract kept: the bucket layout, the auto-range shifts and resizes (with
 // 2.1.9's double scaling of the covered range when a left shift moves
@@ -162,6 +164,15 @@ impl Histogram {
         h.establish_size(highest_trackable_value)?;
         h.leading_zero_count_base = 64 - h.unit_magnitude - h.sub_bucket_half_count_magnitude - 1;
         h.counts = vec![0; h.counts_array_length as usize];
+        Ok(h)
+    }
+
+    /// Histogram(numberOfSignificantValueDigits), and ConcurrentHistogram's
+    /// constructor of the same form: a histogram from 1 to 2 that resizes
+    /// itself to whatever value it records.
+    pub fn auto_resizing(number_of_significant_value_digits: i32) -> Result<Histogram, HdrError> {
+        let mut h = Histogram::new(1, 2, number_of_significant_value_digits)?;
+        h.auto_resize = true;
         Ok(h)
     }
 
@@ -425,6 +436,34 @@ impl Histogram {
         } else {
             self.highest_equivalent_value(self.max_value)
         }
+    }
+
+    /// medianEquivalentValue
+    pub fn median_equivalent_value(&self, value: i64) -> i64 {
+        self.lowest_equivalent_value(value).wrapping_add(self.size_of_equivalent_value_range(value) >> 1)
+    }
+
+    /// getMean: each recorded value's median equivalent value, weighted by
+    /// its count, summed in index order (the recorded values iterator)
+    pub fn mean(&self) -> Result<f64, HdrError> {
+        if self.total_count == 0 {
+            return Ok(0.0);
+        }
+        let mut total_value = 0f64;
+        let mut seen = 0i64;
+        for i in 0..self.counts_array_length {
+            if seen >= self.total_count {
+                break;
+            }
+            let count = self.count_at_index(i)?;
+            if count != 0 {
+                seen = seen.wrapping_add(count);
+                // the value iterated to: the highest equivalent value of the index
+                let value = self.highest_equivalent_value(self.value_from_index(i));
+                total_value += self.median_equivalent_value(value).wrapping_mul(count) as f64;
+            }
+        }
+        Ok(total_value / self.total_count as f64)
     }
 
     pub fn min_non_zero_value(&self) -> i64 {
@@ -854,6 +893,29 @@ mod tests {
         assert_eq!(ulp(f64::MAX), 2f64.powi(971));
         assert_eq!(ulp(2f64.powi(-1022)), f64::from_bits(1));
         assert_eq!(highest_allowed_value_ever(), 2f64.powi(1022));
+    }
+
+    #[test]
+    fn auto_resizing_histograms_read_as_hdr_histogram_does() {
+        // HdrHistogram 2.1.9, new ConcurrentHistogram(2): count, getMaxValue,
+        // getMean and getValueAtPercentile(90) of each set
+        let cases: [(&[i64], i64, i64, f64, i64); 5] = [
+            (&[], 0, 0, 0.0, 0),
+            (&[5], 1, 5, 5.0, 5),
+            (&[3, 7, 120, 4500, 4500, 1], 6, 4511, 1520.5, 4511),
+            (&[0, 0, 2], 3, 2, 0.6666666666666666, 2),
+            (&[123456789, 17, 950, 951, 952, 3000000], 6, 123731967, 2.1079859833333332E7, 3014655),
+        ];
+        for (values, count, max, mean, p90) in cases {
+            let mut h = Histogram::auto_resizing(2).unwrap();
+            for &v in values {
+                h.record_value(v).unwrap();
+            }
+            assert_eq!(h.total_count(), count);
+            assert_eq!(h.max_value(), max);
+            assert_eq!(h.mean().unwrap(), mean);
+            assert_eq!(h.value_at_percentile(90.0).unwrap(), p90);
+        }
     }
 
     #[test]
