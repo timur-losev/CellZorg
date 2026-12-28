@@ -198,6 +198,23 @@ data is from ICTCLAS1.0, contributed under the Apache 2 License. The stop
 word list `stopwords/smartcn.rs` is generated from the module's
 `stopwords.txt`.
 
+## Korean (nori) analysis (via Apache Lucene)
+
+`crates/core-analysis-lucene/src/nori.rs`, `src/nori_dict.rs` and
+`src/morph.rs` are ported from Apache Lucene's nori module
+(`lucene/analysis/nori`) and the morph package of its analysis-common module
+(`lucene/analysis/common/src/java/org/apache/lucene/analysis/morph`), tag
+`releases/lucene/10.5.2`, under the Apache License 2.0 of the Apache Lucene
+section above. The dictionary files in `crates/core-analysis-lucene/data/nori/`
+are copies of the module's resources
+(`org/apache/lucene/analysis/ko/dict/*.dat`, `$` in their names replaced by
+`_`), which Lucene's build compiled from mecab-ko-dic, distributed by Lucene
+under the Apache License 2.0. Lucene's NOTICE.txt, "Nori Korean Morphological
+Analyzer - Apache Lucene Integration": this software includes a binary and/or
+source version of data from mecab-ko-dic-2.1.1-20180720, which can be obtained
+from
+https://bitbucket.org/eunjeon/mecab-ko-dic/downloads/mecab-ko-dic-2.1.1-20180720.tar.gz
+
 ## Guava (via Elasticsearch)
 
 `crates/es-data/src/inet.rs` is derived from Elasticsearch's

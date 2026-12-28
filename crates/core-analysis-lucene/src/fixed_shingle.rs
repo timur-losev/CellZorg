@@ -189,11 +189,12 @@ pub fn fixed_shingle_filter(input: &Analyzed, shingle_size: usize, separator: &s
             token_type: TokenType::Shingle,
             keyword: false,
             payload: None,
+            morph: None,
         });
     }
     // end(): the trailing positions, and the increments of the base
     // tokens that made no shingle
-    Analyzed { tokens: out, final_offset: input.final_offset, final_position_increment: input.final_position_increment + pending_pos_inc }
+    Analyzed { tokens: out, final_offset: input.final_offset, final_position_increment: input.final_position_increment + pending_pos_inc, exhausted: None }
 }
 
 #[cfg(test)]
@@ -210,11 +211,12 @@ mod tests {
             token_type: TokenType::Alphanum,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 
     fn shingles(tokens: Vec<Token>, trailing: u32, size: usize, filler: &str) -> (Vec<(String, u32, usize, usize)>, u32) {
-        let input = Analyzed { tokens, final_offset: 99, final_position_increment: trailing };
+        let input = Analyzed { tokens, final_offset: 99, final_position_increment: trailing, exhausted: None };
         let out = fixed_shingle_filter(&input, size, " ", filler);
         (out.tokens.into_iter().map(|t| (t.term, t.position_increment, t.start_offset, t.end_offset)).collect(), out.final_position_increment)
     }

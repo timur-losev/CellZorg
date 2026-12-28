@@ -183,6 +183,7 @@ impl CjkBigram {
             token_type: TokenType::Double,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 
@@ -200,6 +201,7 @@ impl CjkBigram {
             token_type: TokenType::Single,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 
@@ -239,7 +241,7 @@ pub fn cjk_bigram_filter(input: Analyzed, flags: i32, output_unigrams: bool) -> 
     while let Some(t) = f.increment_token() {
         tokens.push(t);
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment, exhausted: None }
 }
 
 #[cfg(test)]
@@ -255,7 +257,7 @@ mod tests {
             tokens.push(tok);
         }
         let (final_offset, final_position_increment) = t.end();
-        Analyzed { tokens, final_offset, final_position_increment }
+        Analyzed { tokens, final_offset, final_position_increment, exhausted: None }
     }
 
     fn terms(a: &Analyzed) -> Vec<&str> {

@@ -419,6 +419,7 @@ fn synonym_token(term: String, start_offset: usize, end_offset: usize) -> Token 
         token_type: TokenType::Synonym,
         keyword: false,
         payload: None,
+        morph: None,
     }
 }
 
@@ -430,7 +431,7 @@ fn synonym_token(term: String, start_offset: usize, end_offset: usize) -> Token 
 /// first position to the position after it, before the matched tokens when
 /// they are kept, and each output token spans the match's offsets.
 pub fn synonym_graph_filter(input: Analyzed, map: &SynonymMap) -> Analyzed {
-    let Analyzed { tokens, final_offset, final_position_increment } = input;
+    let Analyzed { tokens, final_offset, final_position_increment, .. } = input;
     let mut filter = GraphFilter {
         map,
         input: tokens.into_iter(),
@@ -451,7 +452,7 @@ pub fn synonym_graph_filter(input: Analyzed, map: &SynonymMap) -> Analyzed {
         tokens.push(t);
     }
     // end(): the input's
-    Analyzed { tokens, final_offset, final_position_increment }
+    Analyzed { tokens, final_offset, final_position_increment, exhausted: None }
 }
 
 /// BufferedInputToken
@@ -728,7 +729,7 @@ impl GraphFilter<'_> {
 /// the match's first one on, after the input token at each (kept when the
 /// rule keeps the original or the token is not matched).
 pub fn synonym_filter(input: Analyzed, map: &SynonymMap) -> Analyzed {
-    let Analyzed { tokens, final_offset, final_position_increment } = input;
+    let Analyzed { tokens, final_offset, final_position_increment, .. } = input;
     // 1+ so that a full lookahead differs from an empty buffer
     let roll_buffer_size = 1 + map.max_horizontal_context;
     let mut filter = LegacyFilter {
@@ -749,7 +750,7 @@ pub fn synonym_filter(input: Analyzed, map: &SynonymMap) -> Analyzed {
     while let Some(t) = filter.increment_token() {
         tokens.push(t);
     }
-    Analyzed { tokens, final_offset, final_position_increment }
+    Analyzed { tokens, final_offset, final_position_increment, exhausted: None }
 }
 
 /// PendingInput: a buffered input token at a future position.

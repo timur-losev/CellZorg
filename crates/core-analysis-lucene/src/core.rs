@@ -22,7 +22,7 @@
 // the run starts the next token; offsets count UTF-16 units; end() reports
 // the value's length.
 
-use crate::java_char_tables::{CATEGORY_FIELDS, GENERAL_CATEGORY, LETTER, WHITESPACE};
+use crate::java_char_tables::{CATEGORY_FIELDS, GENERAL_CATEGORY, LETTER, SCRIPTS, SCRIPT_NAMES, WHITESPACE};
 use crate::standard::{java_to_lower, Analyzed, Token, TokenType, DEFAULT_MAX_TOKEN_LENGTH};
 
 /// EnglishAnalyzer.ENGLISH_STOP_WORDS_SET (StopAnalyzer's set in
@@ -75,6 +75,16 @@ pub fn java_general_category_range_start(cp: u32) -> u32 {
     }
 }
 
+/// Character.UnicodeScript.of(int): the name of a code point's script
+/// (UNKNOWN past the tables, which cover every code point).
+pub fn java_unicode_script(cp: u32) -> &'static str {
+    let i = SCRIPTS.partition_point(|&(_, hi, _)| hi < cp);
+    match SCRIPTS.get(i) {
+        Some(&(lo, _, ordinal)) if lo <= cp => SCRIPT_NAMES[ordinal as usize],
+        _ => "UNKNOWN",
+    }
+}
+
 /// Character.isDigit(int): DECIMAL_DIGIT_NUMBER
 pub fn java_is_digit(c: char) -> bool {
     java_general_category(c as u32) == JAVA_DECIMAL_DIGIT_NUMBER
@@ -122,7 +132,7 @@ pub fn char_tokenize(text: &str, max_token_len: usize, is_token_char: impl Fn(ch
 }
 
 fn word(term: String, start_offset: usize, end_offset: usize) -> Token {
-    Token { term, start_offset, end_offset, position_increment: 1, position_length: 1, token_type: TokenType::Word, keyword: false, payload: None }
+    Token { term, start_offset, end_offset, position_increment: 1, position_length: 1, token_type: TokenType::Word, keyword: false, payload: None, morph: None }
 }
 
 /// LowerCaseFilter (CharacterUtils.toLowerCase: Character.toLowerCase(int)
@@ -154,14 +164,14 @@ fn remove_stop_words(tokens: Vec<Token>, stop_words: &[&str]) -> (Vec<Token>, u3
 /// an empty value included.
 pub fn keyword_analyze(text: &str) -> Analyzed {
     let len = text.encode_utf16().count();
-    Analyzed { tokens: vec![word(text.to_string(), 0, len)], final_offset: len, final_position_increment: 0 }
+    Analyzed { tokens: vec![word(text.to_string(), 0, len)], final_offset: len, final_position_increment: 0, exhausted: None }
 }
 
 /// WhitespaceAnalyzer: WhitespaceTokenizer (runs of chars that are not
 /// Character.isWhitespace), no filter.
 pub fn whitespace_analyze(text: &str) -> Analyzed {
     let (tokens, final_offset) = char_tokenize(text, DEFAULT_MAX_TOKEN_LENGTH, |c| !java_is_whitespace(c));
-    Analyzed { tokens, final_offset, final_position_increment: 0 }
+    Analyzed { tokens, final_offset, final_position_increment: 0, exhausted: None }
 }
 
 /// SimpleAnalyzer: LetterTokenizer (runs of Character.isLetter chars) ->
@@ -169,7 +179,7 @@ pub fn whitespace_analyze(text: &str) -> Analyzed {
 pub fn simple_analyze(text: &str) -> Analyzed {
     let (mut tokens, final_offset) = char_tokenize(text, DEFAULT_MAX_TOKEN_LENGTH, java_is_letter);
     lower(&mut tokens);
-    Analyzed { tokens, final_offset, final_position_increment: 0 }
+    Analyzed { tokens, final_offset, final_position_increment: 0, exhausted: None }
 }
 
 /// StopAnalyzer: LetterTokenizer -> LowerCaseFilter -> StopFilter.
@@ -177,7 +187,7 @@ pub fn stop_analyze(text: &str, stop_words: &[&str]) -> Analyzed {
     let (mut tokens, final_offset) = char_tokenize(text, DEFAULT_MAX_TOKEN_LENGTH, java_is_letter);
     lower(&mut tokens);
     let (tokens, skipped) = remove_stop_words(tokens, stop_words);
-    Analyzed { tokens, final_offset, final_position_increment: skipped }
+    Analyzed { tokens, final_offset, final_position_increment: skipped, exhausted: None }
 }
 
 #[cfg(test)]

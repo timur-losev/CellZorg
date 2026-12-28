@@ -214,9 +214,10 @@ mod tests {
                 token_type: TokenType::Alphanum,
                 keyword: false,
                 payload: None,
+                morph: None,
             })
             .collect();
-        f(Analyzed { tokens, final_offset: 0, final_position_increment: 0 }).tokens.into_iter().map(|t| t.term).collect()
+        f(Analyzed { tokens, final_offset: 0, final_position_increment: 0, exhausted: None }).tokens.into_iter().map(|t| t.term).collect()
     }
 
     #[test]

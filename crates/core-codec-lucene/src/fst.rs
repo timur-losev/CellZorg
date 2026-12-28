@@ -842,10 +842,19 @@ impl<T> Fst<T> {
 
 // ---------------- reading ----------------
 
-/// FST.FSTMetadata as FST.readMetadata reads it (BYTE1 inputs only).
+/// FST.INPUT_TYPE.BYTE1: one unsigned byte per label.
+pub const INPUT_TYPE_BYTE1: u8 = 0;
+/// FST.INPUT_TYPE.BYTE2: one unsigned short per label (UTF-16 code units).
+pub const INPUT_TYPE_BYTE2: u8 = 1;
+/// FST.VERSION_LITTLE_ENDIAN: BYTE2 labels before it are big-endian.
+const VERSION_LITTLE_ENDIAN: i32 = 8;
+
+/// FST.FSTMetadata as FST.readMetadata reads it (BYTE1 and BYTE2 inputs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FstMetadata<T = Vec<u8>> {
     pub version: i32,
+    /// INPUT_TYPE_BYTE1 or INPUT_TYPE_BYTE2
+    pub input_type: u8,
     pub empty_output: Option<T>,
     pub start_node: i64,
     pub num_bytes: i64,
@@ -873,12 +882,13 @@ pub fn read_metadata_with<O: Outputs>(input: &mut ByteSliceInput) -> Result<FstM
         None
     };
     let input_type = input.read_u8()?;
-    if input_type != 0 {
-        return Err(CorruptIndex::msg(input.position(), format!("FST input type {input_type} is not BYTE1")));
+    if input_type != INPUT_TYPE_BYTE1 && input_type != INPUT_TYPE_BYTE2 {
+        // BYTE4 (vint labels): no FST read here uses it
+        return Err(CorruptIndex::msg(input.position(), format!("FST input type {input_type} is not BYTE1 or BYTE2")));
     }
     let start_node = input.read_vlong()?;
     let num_bytes = input.read_vlong()?;
-    Ok(FstMetadata { version, empty_output, start_node, num_bytes })
+    Ok(FstMetadata { version, input_type, empty_output, start_node, num_bytes })
 }
 
 /// FST.BytesReader over the node bytes: reads backwards.
@@ -930,7 +940,7 @@ impl ReverseReader<'_> {
 /// An arc as FST.readArc reads it.
 #[derive(Debug, Clone)]
 pub struct ReadArc<T> {
-    pub label: u8,
+    pub label: u32,
     pub flags: u8,
     pub output: T,
     pub next_final_output: T,
@@ -947,7 +957,7 @@ impl<T> ReadArc<T> {
 
 /// FST.readArc after the flags (and the label, for linear and
 /// binary-search nodes).
-fn read_arc_rest<O: Outputs>(r: &mut ReverseReader, flags: u8, label: u8) -> Result<(ReadArc<O::T>, bool)> {
+fn read_arc_rest<O: Outputs>(r: &mut ReverseReader, flags: u8, label: u32) -> Result<(ReadArc<O::T>, bool)> {
     let output = if flags & BIT_ARC_HAS_OUTPUT != 0 { O::read(r)? } else { O::no_output() };
     let next_final_output = if flags & BIT_ARC_HAS_FINAL_OUTPUT != 0 { O::read(r)? } else { O::no_output() };
     let mut target_next = false;
@@ -967,9 +977,43 @@ fn read_arc_rest<O: Outputs>(r: &mut ReverseReader, flags: u8, label: u8) -> Res
     Ok((ReadArc { label, flags, output, next_final_output, target }, target_next))
 }
 
+/// How an FST's labels are stored: its input type and format version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LabelFormat {
+    pub input_type: u8,
+    pub version: i32,
+}
+
+impl LabelFormat {
+    pub const BYTE1: LabelFormat = LabelFormat { input_type: INPUT_TYPE_BYTE1, version: VERSION_CURRENT };
+
+    pub fn of<T>(meta: &FstMetadata<T>) -> LabelFormat {
+        LabelFormat { input_type: meta.input_type, version: meta.version }
+    }
+
+    /// FST.readLabel
+    fn read(self, r: &mut ReverseReader) -> Result<u32> {
+        if self.input_type == INPUT_TYPE_BYTE1 {
+            return Ok(r.read_u8()? as u32);
+        }
+        // DataInput.readShort: little-endian; byte-reversed before
+        // VERSION_LITTLE_ENDIAN
+        let b1 = r.read_u8()? as u32;
+        let b2 = r.read_u8()? as u32;
+        Ok(if self.version < VERSION_LITTLE_ENDIAN { (b1 << 8) | b2 } else { (b2 << 8) | b1 })
+    }
+}
+
 /// The arcs of the node at `address`, in label order (FST.readFirstRealTargetArc
-/// and readNextRealArc over the four node layouts).
+/// and readNextRealArc over the four node layouts), of an FST over BYTE1
+/// inputs.
 pub fn read_node<O: Outputs>(data: &[u8], address: i64) -> Result<Vec<ReadArc<O::T>>> {
+    read_node_with::<O>(data, address, LabelFormat::BYTE1)
+}
+
+/// The arcs of the node at `address`, in label order, its labels stored as
+/// `labels` says.
+pub fn read_node_with<O: Outputs>(data: &[u8], address: i64, labels: LabelFormat) -> Result<Vec<ReadArc<O::T>>> {
     let mut r = ReverseReader { data, pos: address };
     let node_flags = r.read_u8()?;
     let mut arcs = Vec::new();
@@ -978,12 +1022,12 @@ pub fn read_node<O: Outputs>(data: &[u8], address: i64) -> Result<Vec<ReadArc<O:
             let num_arcs = r.read_vint()? as i64;
             let bytes_per_arc = r.read_vint()? as i64;
             let mut presence = Vec::new();
-            let mut first_label = 0u8;
+            let mut first_label = 0u32;
             if node_flags == ARCS_FOR_DIRECT_ADDRESSING {
                 presence = r.read_bytes(num_presence_bytes(num_arcs as usize))?;
-                first_label = r.read_u8()?;
+                first_label = labels.read(&mut r)?;
             } else if node_flags == ARCS_FOR_CONTINUOUS {
-                first_label = r.read_u8()?;
+                first_label = labels.read(&mut r)?;
             }
             let pos_arcs_start = r.pos;
             let mut slot = 0i64;
@@ -998,9 +1042,9 @@ pub fn read_node<O: Outputs>(data: &[u8], address: i64) -> Result<Vec<ReadArc<O:
                 slot += 1;
                 let flags = a.read_u8()?;
                 let label = if node_flags == ARCS_FOR_BINARY_SEARCH {
-                    a.read_u8()?
+                    labels.read(&mut a)?
                 } else {
-                    first_label.wrapping_add(range_index as u8)
+                    first_label + range_index as u32
                 };
                 let (arc, target_next) = read_arc_rest::<O>(&mut a, flags, label)?;
                 if target_next {
@@ -1014,7 +1058,7 @@ pub fn read_node<O: Outputs>(data: &[u8], address: i64) -> Result<Vec<ReadArc<O:
             let mut pending_next = Vec::new();
             loop {
                 let flags = r.read_u8()?;
-                let label = r.read_u8()?;
+                let label = labels.read(&mut r)?;
                 let (arc, target_next) = read_arc_rest::<O>(&mut r, flags, label)?;
                 if target_next {
                     pending_next.push(arcs.len());
@@ -1031,6 +1075,75 @@ pub fn read_node<O: Outputs>(data: &[u8], address: i64) -> Result<Vec<ReadArc<O:
         }
     }
     Ok(arcs)
+}
+
+/// FST.findTargetArc: the arc of the node at `address` with `label`, if
+/// any, found by its layout (binary search, direct addressing, continuous
+/// labels, or a linear scan) without reading the node's other arcs.
+pub fn find_target_arc_with<O: Outputs>(data: &[u8], address: i64, label: u32, labels: LabelFormat) -> Result<Option<ReadArc<O::T>>> {
+    let mut r = ReverseReader { data, pos: address };
+    let node_flags = r.read_u8()?;
+    if node_flags != ARCS_FOR_BINARY_SEARCH && node_flags != ARCS_FOR_DIRECT_ADDRESSING && node_flags != ARCS_FOR_CONTINUOUS {
+        // a linear node: few arcs
+        return Ok(read_node_with::<O>(data, address, labels)?.into_iter().find(|a| a.label == label));
+    }
+    let num_arcs = r.read_vint()? as i64;
+    let bytes_per_arc = r.read_vint()? as i64;
+    let slot = if node_flags == ARCS_FOR_BINARY_SEARCH {
+        let pos_arcs_start = r.pos;
+        let (mut low, mut high) = (0i64, num_arcs - 1);
+        let mut found = None;
+        while low <= high {
+            let mid = (low + high) >> 1;
+            let mut a = ReverseReader { data, pos: pos_arcs_start - mid * bytes_per_arc - 1 };
+            let mid_label = labels.read(&mut a)?;
+            match mid_label.cmp(&label) {
+                std::cmp::Ordering::Less => low = mid + 1,
+                std::cmp::Ordering::Greater => high = mid - 1,
+                std::cmp::Ordering::Equal => {
+                    found = Some(mid);
+                    break;
+                }
+            }
+        }
+        match found {
+            Some(mid) => (pos_arcs_start, mid),
+            None => return Ok(None),
+        }
+    } else {
+        let presence = if node_flags == ARCS_FOR_DIRECT_ADDRESSING {
+            r.read_bytes(num_presence_bytes(num_arcs as usize))?
+        } else {
+            Vec::new()
+        };
+        let first_label = labels.read(&mut r)?;
+        let Some(index) = label.checked_sub(first_label).map(|i| i as i64).filter(|&i| i < num_arcs) else {
+            return Ok(None);
+        };
+        if node_flags == ARCS_FOR_DIRECT_ADDRESSING {
+            let byte = presence[(index >> 3) as usize];
+            if byte & (1 << (index & 7)) == 0 {
+                return Ok(None);
+            }
+            // the arc's slot: the labels present before it
+            let whole: i64 = presence[..(index >> 3) as usize].iter().map(|b| b.count_ones() as i64).sum();
+            let partial = (byte & ((1u16 << (index & 7)) - 1) as u8).count_ones() as i64;
+            (r.pos, whole + partial)
+        } else {
+            (r.pos, index)
+        }
+    };
+    let (pos_arcs_start, slot) = slot;
+    let mut a = ReverseReader { data, pos: pos_arcs_start - slot * bytes_per_arc };
+    let flags = a.read_u8()?;
+    if node_flags == ARCS_FOR_BINARY_SEARCH {
+        labels.read(&mut a)?;
+    }
+    let (arc, target_next) = read_arc_rest::<O>(&mut a, flags, label)?;
+    if target_next {
+        return Err(CorruptIndex::msg(0, "a fixed-length arc pointing to the next node"));
+    }
+    Ok(Some(arc))
 }
 
 /// Every (input, output) pair of an FST, in input order (BytesRefFSTEnum).
@@ -1053,7 +1166,8 @@ pub fn entries_with<O: Outputs>(meta: &FstMetadata<O::T>, data: &[u8]) -> Result
 
 fn collect<O: Outputs>(data: &[u8], node: i64, prefix: &mut Vec<u8>, acc: &O::T, out: &mut Vec<(Vec<u8>, O::T)>) -> Result<()> {
     for arc in read_node::<O>(data, node)? {
-        prefix.push(arc.label);
+        // BYTE1 labels
+        prefix.push(arc.label as u8);
         let output = O::add(acc, &arc.output);
         if arc.flags & BIT_FINAL_ARC != 0 {
             out.push((prefix.clone(), O::add(&output, &arc.next_final_output)));

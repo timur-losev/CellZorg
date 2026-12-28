@@ -61,6 +61,13 @@ pub struct CompiledIn {
 /// classname, extendedPlugins).
 pub const COMPILED_IN: &[CompiledIn] = &[
     CompiledIn {
+        name: "analysis-nori",
+        description: "The Korean (nori) Analysis plugin integrates Lucene nori analysis module into elasticsearch.",
+        classname: "org.elasticsearch.plugin.analysis.nori.AnalysisNoriPlugin",
+        extended_plugins: &[],
+        install: es_data::analysis::nori::install,
+    },
+    CompiledIn {
         name: "analysis-smartcn",
         description: "Smart Chinese Analysis plugin integrates Lucene Smart Chinese analysis module into elasticsearch.",
         classname: "org.elasticsearch.plugin.analysis.smartcn.AnalysisSmartChinesePlugin",

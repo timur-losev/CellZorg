@@ -368,6 +368,7 @@ pub struct AnalysisPlugin {
     filter: fn(&str, &str, &ComponentSettings) -> Result<TokenFilterFactory, AnalysisError>,
 }
 
+pub mod nori;
 pub mod smartcn;
 
 /// The analysis plugins the node found installed (AnalysisModule adds
@@ -2806,9 +2807,11 @@ impl NamedAnalyzer {
                 token_type: core_analysis_lucene::TokenType::Word,
                 keyword: false,
                 payload: None,
+                morph: None,
             }],
             final_offset: len,
             final_position_increment: 0,
+            exhausted: None,
         };
         let out = self.normalize_filters.iter().fold(one, |s, f| f.apply(s));
         out.tokens.into_iter().next().map(|t| t.term).unwrap_or_default()

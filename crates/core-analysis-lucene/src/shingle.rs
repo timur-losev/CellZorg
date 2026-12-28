@@ -174,6 +174,7 @@ impl Shingler<'_> {
                         token_type: TokenType::Word,
                         keyword: false,
                         payload: None,
+                        morph: None,
                     });
                     self.next_token()
                 } else {
@@ -293,7 +294,7 @@ pub fn shingle_filter(input: Analyzed, config: &ShingleConfig) -> Analyzed {
     while let Some(t) = s.increment_token() {
         tokens.push(t);
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment, exhausted: None }
 }
 
 #[cfg(test)]
@@ -316,10 +317,11 @@ mod tests {
                     token_type: TokenType::Alphanum,
                     keyword: false,
                     payload: None,
+                    morph: None,
                 }
             })
             .collect();
-        Analyzed { tokens, final_offset: offset.saturating_sub(1), final_position_increment: final_inc }
+        Analyzed { tokens, final_offset: offset.saturating_sub(1), final_position_increment: final_inc, exhausted: None }
     }
 
     fn out(a: &Analyzed) -> Vec<(String, u32, u32, usize, usize, &'static str)> {

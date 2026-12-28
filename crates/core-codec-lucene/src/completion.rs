@@ -407,7 +407,7 @@ mod tests {
         let s = load_suggester(&lkp, &id, "Completion104_0", index[0].file_pointer).unwrap();
         assert_eq!(s.max_analyzed_paths_per_output, 2);
         assert_eq!(s.payload_sep, PAYLOAD_SEP as i32);
-        let meta = fst::FstMetadata { version: fst::VERSION_CURRENT, empty_output: None, start_node: s.fst.start_node, num_bytes: s.fst.num_bytes };
+        let meta = fst::FstMetadata { version: fst::VERSION_CURRENT, input_type: fst::INPUT_TYPE_BYTE1, empty_output: None, start_node: s.fst.start_node, num_bytes: s.fst.num_bytes };
         let entries = fst::entries_with::<WeightPayloadOutputs>(&meta, &s.fst.bytes).unwrap();
         // the heavier "foo" first (the heap's root), then the lighter one
         assert_eq!(

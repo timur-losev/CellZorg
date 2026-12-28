@@ -60,15 +60,16 @@ mod tests {
             token_type: TokenType::Alphanum,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 
     #[test]
     fn counts_positions() {
-        let a = Analyzed { tokens: vec![token(1), token(2), token(0)], final_offset: 5, final_position_increment: 1 };
+        let a = Analyzed { tokens: vec![token(1), token(2), token(0)], final_offset: 5, final_position_increment: 1, exhausted: None };
         assert_eq!(count_positions(&a, true), 4);
         assert_eq!(count_positions(&a, false), 2);
-        let empty = Analyzed { tokens: vec![], final_offset: 0, final_position_increment: 0 };
+        let empty = Analyzed { tokens: vec![], final_offset: 0, final_position_increment: 0, exhausted: None };
         assert_eq!(count_positions(&empty, true), 0);
     }
 }

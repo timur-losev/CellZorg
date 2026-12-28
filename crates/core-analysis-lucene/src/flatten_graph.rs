@@ -410,7 +410,7 @@ pub fn flatten_graph_filter(input: Analyzed) -> Analyzed {
             None => f.done = true,
         }
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment, exhausted: None }
 }
 
 #[cfg(test)]
@@ -430,12 +430,13 @@ mod tests {
             token_type: TokenType::Word,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 
     /// CannedTokenStream(finalPosInc 0, finalOffset, tokens) through the filter
     fn flatten(final_offset: usize, tokens: Vec<Token>) -> Analyzed {
-        flatten_graph_filter(Analyzed { tokens, final_offset, final_position_increment: 0 })
+        flatten_graph_filter(Analyzed { tokens, final_offset, final_position_increment: 0, exhausted: None })
     }
 
     fn check(

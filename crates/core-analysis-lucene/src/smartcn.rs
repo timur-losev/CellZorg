@@ -786,6 +786,7 @@ pub fn tokenize(text: &str) -> Analyzed {
                         token_type: TokenType::Word,
                         keyword: false,
                         payload: None,
+                        morph: None,
                     });
                 }
             }
@@ -812,7 +813,7 @@ pub fn tokenize(text: &str) -> Analyzed {
         }
     }
     // end(): the offset after the last buffer
-    Analyzed { tokens, final_offset: offset + length, final_position_increment: 0 }
+    Analyzed { tokens, final_offset: offset + length, final_position_increment: 0, exhausted: None }
 }
 
 /// SmartChineseAnalyzer.getDefaultStopSet: punctuation

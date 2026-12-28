@@ -322,10 +322,11 @@ pub fn min_hash_filter(
             token_type: TokenType::MinHash,
             keyword: false,
             payload: None,
+            morph: None,
         })
         .collect();
     // end() restores the state captured after input.end()
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment, exhausted: None }
 }
 
 #[cfg(test)]
@@ -467,9 +468,10 @@ mod tests {
                 token_type: TokenType::Word,
                 keyword: false,
                 payload: None,
+                morph: None,
             });
         }
-        Analyzed { tokens, final_offset: units.len(), final_position_increment: 0 }
+        Analyzed { tokens, final_offset: units.len(), final_position_increment: 0, exhausted: None }
     }
 
     // "℁팽徭聙↝ꇁ홱杯" in the Java test, escaped: its third char is U+FA85, a CJK
@@ -582,7 +584,7 @@ mod tests {
 
     #[test]
     fn empty_input_and_end_state() {
-        let input = Analyzed { tokens: Vec::new(), final_offset: 7, final_position_increment: 2 };
+        let input = Analyzed { tokens: Vec::new(), final_offset: 7, final_position_increment: 2, exhausted: None };
         let out = min_hash_filter(input, 1, 512, 1, true);
         assert!(out.tokens.is_empty());
         assert_eq!((out.final_offset, out.final_position_increment), (7, 2));

@@ -221,6 +221,7 @@ fn cleared_token() -> Token {
         token_type: TokenType::Word,
         keyword: false,
         payload: None,
+        morph: None,
     }
 }
 
@@ -237,7 +238,7 @@ fn cleared_token() -> Token {
 /// replaced by owned tokens in a queue; the queue's order follows the
 /// plugin's insertions exactly.
 pub fn inject(input: Analyzed, text: &AnnotatedText) -> Analyzed {
-    let Analyzed { tokens, final_offset, final_position_increment } = input;
+    let Analyzed { tokens, final_offset, final_position_increment, .. } = input;
     let mut input = tokens.into_iter();
     let mut out = Vec::new();
     let mut pending: Vec<Token> = Vec::new();
@@ -318,7 +319,7 @@ pub fn inject(input: Analyzed, text: &AnnotatedText) -> Analyzed {
             out.push(t);
         }
     }
-    Analyzed { tokens: out, final_offset, final_position_increment }
+    Analyzed { tokens: out, final_offset, final_position_increment, exhausted: None }
 }
 
 /// AnnotationAnalyzerWrapper: the wrapped analyzer over a value's text

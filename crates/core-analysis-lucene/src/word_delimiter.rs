@@ -456,6 +456,7 @@ impl<'a> Wdf<'a> {
             token_type: self.saved_type,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 
@@ -680,7 +681,7 @@ pub fn word_delimiter_filter(input: Analyzed, config: &WordDelimiterConfig) -> A
     for token in input.tokens {
         wdf.process(token, &mut tokens);
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment, exhausted: None }
 }
 
 // ---------------------------------------------------------------------------
@@ -920,6 +921,7 @@ impl<'a> Wdgf<'a> {
                 token_type: token.token_type,
                 keyword: token.keyword,
                 payload: None,
+                morph: None,
             });
         }
         self.parts = parts;
@@ -946,7 +948,7 @@ pub fn word_delimiter_graph_filter(input: Analyzed, config: &WordDelimiterConfig
     for token in input.tokens {
         wdgf.process(token, &mut tokens);
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment, exhausted: None }
 }
 
 #[cfg(test)]
@@ -975,12 +977,13 @@ mod tests {
             token_type: TokenType::Word,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 
     /// CannedTokenStream
     fn canned(tokens: Vec<Token>) -> Analyzed {
-        Analyzed { tokens, final_offset: 0, final_position_increment: 0 }
+        Analyzed { tokens, final_offset: 0, final_position_increment: 0, exhausted: None }
     }
 
     fn config(flags: i32, prot: Option<CharArraySet>) -> WordDelimiterConfig {

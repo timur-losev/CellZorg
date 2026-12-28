@@ -159,7 +159,7 @@ impl StreamTokenizer for LowerCaseTokenizer {
         for t in &mut tokens {
             t.term = t.term.chars().map(java_to_lower).collect();
         }
-        Analyzed { tokens, final_offset, final_position_increment: 0 }
+        Analyzed { tokens, final_offset, final_position_increment: 0, exhausted: None }
     }
 
     fn sharing_key(&self) -> String {
@@ -209,7 +209,7 @@ impl StreamTokenizer for CharGroupTokenizer {
 
     fn tokenize(&self, text: &str) -> Analyzed {
         let (tokens, final_offset) = char_tokenize(text, self.max_token_length as usize, |c| self.is_token_char(c));
-        Analyzed { tokens, final_offset, final_position_increment: 0 }
+        Analyzed { tokens, final_offset, final_position_increment: 0, exhausted: None }
     }
 
     fn sharing_key(&self) -> String {
@@ -269,7 +269,7 @@ pub struct NoTokensFilter;
 
 impl StreamFilter for NoTokensFilter {
     fn apply(&self, _input: Analyzed) -> Analyzed {
-        Analyzed { tokens: Vec::new(), final_offset: 0, final_position_increment: 0 }
+        Analyzed { tokens: Vec::new(), final_offset: 0, final_position_increment: 0, exhausted: None }
     }
 
     fn sharing_key(&self) -> String {

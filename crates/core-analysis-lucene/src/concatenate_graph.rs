@@ -289,6 +289,7 @@ fn context_token(context: &str, position_increment: u32) -> crate::standard::Tok
         token_type: crate::standard::TokenType::Alphanum,
         keyword: false,
         payload: None,
+        morph: None,
     }
 }
 
@@ -352,10 +353,12 @@ mod tests {
                     token_type: TokenType::Alphanum,
                     keyword: false,
                     payload: None,
+                    morph: None,
                 })
                 .collect(),
             final_offset: 0,
             final_position_increment: final_inc,
+            exhausted: None,
         }
     }
 

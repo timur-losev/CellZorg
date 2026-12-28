@@ -68,6 +68,8 @@ pub enum Tokenizer {
     SimplePatternSplit(Dfa),
     /// HMMChineseTokenizer (the smartcn module)
     SmartChinese,
+    /// KoreanTokenizer (the nori module)
+    Korean(Arc<crate::nori::KoreanTokenizerConfig>),
     /// A tokenizer defined outside Lucene (an Elasticsearch one)
     Extension(TokenizerExtension),
 }
@@ -100,6 +102,12 @@ impl PartialEq for TokenizerExtension {
 impl Eq for TokenizerExtension {}
 
 impl Tokenizer {
+    /// The tokenizer adds nori's PartOfSpeechAttribute and
+    /// ReadingAttribute to the stream (KoreanTokenizer does).
+    pub fn adds_korean_attributes(&self) -> bool {
+        matches!(self, Tokenizer::Korean(_))
+    }
+
     /// The checks the tokenizer's constructor makes (an
     /// IllegalArgumentException with this message).
     pub fn validate(&self) -> Result<(), String> {
@@ -125,7 +133,7 @@ impl Tokenizer {
             Tokenizer::NGram { min_gram, max_gram, .. } => crate::ngram::check_grams(min_gram, max_gram),
             Tokenizer::PathHierarchy { buffer_size, skip, .. } => tokenizers::check_path_hierarchy(buffer_size, skip),
             Tokenizer::Pattern { ref pattern, group } => tokenizers::check_pattern_group(pattern, group),
-            Tokenizer::SimplePattern(_) | Tokenizer::SimplePatternSplit(_) | Tokenizer::SmartChinese => Ok(()),
+            Tokenizer::SimplePattern(_) | Tokenizer::SimplePatternSplit(_) | Tokenizer::SmartChinese | Tokenizer::Korean(_) => Ok(()),
             Tokenizer::Extension(ref e) => e.0.validate(),
         }
     }
@@ -142,19 +150,19 @@ impl Tokenizer {
                     tokens.push(t);
                 }
                 let (final_offset, final_position_increment) = tokenizer.end();
-                Analyzed { tokens, final_offset, final_position_increment }
+                Analyzed { tokens, final_offset, final_position_increment, exhausted: None }
             }
             Tokenizer::Keyword { .. } => keyword_analyze(text),
             Tokenizer::Classic { max_token_length } => tokenizers::classic(text, *max_token_length),
             Tokenizer::UaxUrlEmail { max_token_length } => tokenizers::uax_url_email(text, *max_token_length),
             Tokenizer::Whitespace { max_token_length } => {
                 let (tokens, final_offset) = char_tokenize(text, *max_token_length as usize, |c| !java_is_whitespace(c));
-                Analyzed { tokens, final_offset, final_position_increment: 0 }
+                Analyzed { tokens, final_offset, final_position_increment: 0, exhausted: None }
             }
             Tokenizer::Letter => {
                 let (tokens, final_offset) =
                     char_tokenize(text, crate::standard::DEFAULT_MAX_TOKEN_LENGTH, java_is_letter);
-                Analyzed { tokens, final_offset, final_position_increment: 0 }
+                Analyzed { tokens, final_offset, final_position_increment: 0, exhausted: None }
             }
             Tokenizer::NGram { min_gram, max_gram, edges_only, token_chars } => {
                 let (min, max) = (*min_gram as usize, *max_gram as usize);
@@ -175,6 +183,7 @@ impl Tokenizer {
             Tokenizer::SimplePattern(dfa) => tokenizers::simple_pattern(text, dfa),
             Tokenizer::SimplePatternSplit(dfa) => tokenizers::simple_pattern_split(text, dfa),
             Tokenizer::SmartChinese => crate::smartcn::tokenize(text),
+            Tokenizer::Korean(config) => crate::nori::tokenize(text, config),
             Tokenizer::Extension(e) => e.0.tokenize(text),
         }
     }
@@ -251,6 +260,12 @@ pub enum TokenFilter {
     NGram { min_gram: usize, max_gram: usize, preserve_original: bool },
     /// ReverseStringFilter
     Reverse,
+    /// KoreanPartOfSpeechStopFilter(input, stopTags)
+    KoreanPartOfSpeechStop { stop_tags: Arc<std::collections::BTreeSet<crate::nori_dict::Tag>> },
+    /// KoreanReadingFormFilter
+    KoreanReadingForm,
+    /// KoreanNumberFilter
+    KoreanNumber,
     /// PorterStemFilter
     PorterStem,
     /// EnglishPossessiveFilter
@@ -405,6 +420,7 @@ impl TokenFilter {
                 | TokenFilter::Truncate { .. }
                 | TokenFilter::HindiNormalization
                 | TokenFilter::BengaliNormalization
+                | TokenFilter::KoreanNumber
         ) || matches!(self, TokenFilter::Extension(e) if e.0.adds_keyword_attribute())
     }
 
@@ -412,6 +428,18 @@ impl TokenFilter {
     /// (DelimitedPayloadTokenFilter does).
     pub fn adds_payload_attribute(&self) -> bool {
         matches!(self, TokenFilter::Extension(e) if e.0.adds_payload_attribute())
+    }
+
+    /// The filter adds nori's PartOfSpeechAttribute to the stream
+    /// (KoreanPartOfSpeechStopFilter does).
+    pub fn adds_part_of_speech_attribute(&self) -> bool {
+        matches!(self, TokenFilter::KoreanPartOfSpeechStop { .. })
+    }
+
+    /// The filter adds nori's ReadingAttribute to the stream
+    /// (KoreanReadingFormFilter does).
+    pub fn adds_reading_attribute(&self) -> bool {
+        matches!(self, TokenFilter::KoreanReadingForm)
     }
 
     /// The filter reads the tokens after the current one before it has
@@ -453,6 +481,9 @@ impl TokenFilter {
                 crate::ngram::ngram_filter(input, *min_gram, *max_gram, *preserve_original)
             }
             TokenFilter::Reverse => crate::ngram::reverse_filter(input),
+            TokenFilter::KoreanPartOfSpeechStop { stop_tags } => crate::nori::part_of_speech_stop_filter(input, stop_tags),
+            TokenFilter::KoreanReadingForm => crate::nori::reading_form_filter(input),
+            TokenFilter::KoreanNumber => crate::nori::number_filter(input),
             TokenFilter::PorterStem => crate::en::porter_stem_filter(input),
             TokenFilter::EnglishPossessive => crate::en::english_possessive_filter(input),
             TokenFilter::Shingle(config) => crate::shingle::shingle_filter(input, config),

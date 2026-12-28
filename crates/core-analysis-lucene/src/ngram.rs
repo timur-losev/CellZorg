@@ -86,11 +86,12 @@ pub fn ngram_tokenize(text: &str, min_gram: usize, max_gram: usize, edges_only: 
                 token_type: TokenType::Word,
                 keyword: false,
                 payload: None,
+                morph: None,
             });
         }
         p += 1;
     }
-    Analyzed { tokens, final_offset: offset, final_position_increment: 0 }
+    Analyzed { tokens, final_offset: offset, final_position_increment: 0, exhausted: None }
 }
 
 /// The constructors' checks (IllegalArgumentException).
@@ -143,7 +144,7 @@ pub fn edge_ngram_filter(input: Analyzed, min_gram: usize, max_gram: usize, pres
             tokens.push(crate::standard::Token { position_increment: 0, ..t });
         }
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: pending }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: pending, exhausted: None }
 }
 
 /// NGramTokenFilter(input, minGram, maxGram, preserveOriginal): the grams
@@ -180,7 +181,7 @@ pub fn ngram_filter(input: Analyzed, min_gram: usize, max_gram: usize, preserve_
             }
         }
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: pending }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: pending, exhausted: None }
 }
 
 /// ReverseStringFilter: each term's code points in reverse order (a
@@ -209,9 +210,10 @@ mod tests {
                 token_type: TokenType::Word,
                 keyword: false,
                 payload: None,
+                morph: None,
             })
             .collect();
-        Analyzed { tokens, final_offset: 9, final_position_increment: 3 }
+        Analyzed { tokens, final_offset: 9, final_position_increment: 3, exhausted: None }
     }
 
     fn out(a: &Analyzed) -> Vec<(String, u32)> {

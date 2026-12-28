@@ -76,7 +76,7 @@ pub fn conditional_filter(
         } else {
             tokens[j].as_ref().expect("the token after the run").end_offset
         };
-        let result = chain(Analyzed { tokens: run, final_offset: end_offset, final_position_increment: 0 });
+        let result = chain(Analyzed { tokens: run, final_offset: end_offset, final_position_increment: 0, exhausted: None });
         for mut t in result.tokens {
             if adjust {
                 t.position_increment = t.position_increment.saturating_sub(1);
@@ -98,7 +98,7 @@ pub fn conditional_filter(
         }
         i = j;
     }
-    (Analyzed { tokens: out, final_offset: end.0, final_position_increment: end.1 }, delegated)
+    (Analyzed { tokens: out, final_offset: end.0, final_position_increment: end.1, exhausted: None }, delegated)
 }
 
 #[cfg(test)]
@@ -117,6 +117,7 @@ mod tests {
             token_type: TokenType::Alphanum,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 
@@ -130,7 +131,7 @@ mod tests {
                 tok
             })
             .collect();
-        Analyzed { tokens, final_offset: start.saturating_sub(1), final_position_increment: 0 }
+        Analyzed { tokens, final_offset: start.saturating_sub(1), final_position_increment: 0, exhausted: None }
     }
 
     fn upper(input: Analyzed) -> Analyzed {

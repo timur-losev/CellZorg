@@ -147,7 +147,7 @@ pub fn dictionary_compound_filter(input: Analyzed, dictionary: &CharArraySet, co
             tokens.push(Token { term, position_increment: 0, ..original.clone() });
         }
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment, exhausted: None }
 }
 
 #[cfg(test)]
@@ -179,6 +179,7 @@ mod tests {
                         token_type: TokenType::Word,
                         keyword: false,
                         payload: None,
+                        morph: None,
                     });
                     start = None;
                 }
@@ -186,7 +187,7 @@ mod tests {
                 _ => {}
             }
         }
-        Analyzed { tokens, final_offset: units.len(), final_position_increment: 0 }
+        Analyzed { tokens, final_offset: units.len(), final_position_increment: 0, exhausted: None }
     }
 
     fn terms(a: &Analyzed) -> Vec<&str> {
@@ -343,9 +344,11 @@ mod tests {
                 token_type: TokenType::Word,
                 keyword: false,
                 payload: None,
+                morph: None,
             }],
             final_offset: 0,
             final_position_increment: 0,
+            exhausted: None,
         };
         let d = dict(&["a", "e", "i", "o", "u", "y", "bc", "def"]);
         let out = dictionary_compound_filter(input, &d, &CompoundConfig::default());

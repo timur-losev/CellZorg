@@ -57,16 +57,22 @@ fn utf16_len(term: &str) -> usize {
 pub fn filtering(input: Analyzed, mut accept: impl FnMut(&Token) -> bool) -> Analyzed {
     let mut tokens = Vec::with_capacity(input.tokens.len());
     let mut skipped = 0u32;
+    // the attributes left once the input ends: its last token rejected
+    // after the last one accepted, else its own end state
+    let mut last_rejected = None;
     for mut t in input.tokens {
         if accept(&t) {
             t.position_increment += skipped;
             skipped = 0;
+            last_rejected = None;
             tokens.push(t);
         } else {
             skipped += t.position_increment;
+            last_rejected = Some(t);
         }
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment + skipped }
+    let exhausted = last_rejected.map(Box::new).or(input.exhausted);
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment + skipped, exhausted }
 }
 
 fn map_terms(mut input: Analyzed, f: impl Fn(&str) -> String) -> Analyzed {
@@ -262,7 +268,7 @@ pub fn fingerprint(input: Analyzed, max_output_token_size: i32, separator: u16) 
         }
     }
     // the state end() restores is the one the output token was made in
-    let ended = Analyzed { tokens: Vec::new(), final_offset: input.final_offset, final_position_increment: 1 };
+    let ended = Analyzed { tokens: Vec::new(), final_offset: input.final_offset, final_position_increment: 1, exhausted: None };
     if terms.is_empty() || output_token_size > max_output_token_size {
         return ended;
     }
@@ -284,6 +290,7 @@ pub fn fingerprint(input: Analyzed, max_output_token_size: i32, separator: u16) 
         token_type: crate::standard::TokenType::Fingerprint,
         keyword: false,
         payload: None,
+        morph: None,
     };
     Analyzed { tokens: vec![token], ..ended }
 }

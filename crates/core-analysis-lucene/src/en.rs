@@ -375,8 +375,9 @@ mod tests {
             token_type: TokenType::Word,
             keyword: false,
             payload: None,
+            morph: None,
         };
-        let a = Analyzed { tokens: vec![t("john's"), t("JOHN\u{2019}S"), t("'s"), t("s"), t("its")], final_offset: 0, final_position_increment: 0 };
+        let a = Analyzed { tokens: vec![t("john's"), t("JOHN\u{2019}S"), t("'s"), t("s"), t("its")], final_offset: 0, final_position_increment: 0, exhausted: None };
         let out: Vec<String> = english_possessive_filter(a).tokens.into_iter().map(|t| t.term).collect();
         assert_eq!(out, vec!["john", "JOHN", "", "s", "its"]);
     }

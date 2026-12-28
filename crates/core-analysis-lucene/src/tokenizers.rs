@@ -40,6 +40,7 @@ fn token(term: &[u16], start: usize, end: usize) -> Token {
         token_type: TokenType::Word,
         keyword: false,
         payload: None,
+        morph: None,
     }
 }
 
@@ -116,7 +117,7 @@ pub fn path_hierarchy(text: &str, delimiter: u16, replacement: u16, skip: usize)
             break;
         }
     }
-    Analyzed { tokens, final_offset: read, final_position_increment: 0 }
+    Analyzed { tokens, final_offset: read, final_position_increment: 0, exhausted: None }
 }
 
 /// ReversePathHierarchyTokenizer: the path from each part to its end (but
@@ -144,7 +145,7 @@ pub fn reverse_path_hierarchy(text: &str, delimiter: u16, replacement: u16, skip
             tokens.push(token(&buffer[start..end], start, end));
         }
     }
-    Analyzed { tokens, final_offset: input.len(), final_position_increment: 0 }
+    Analyzed { tokens, final_offset: input.len(), final_position_increment: 0, exhausted: None }
 }
 
 /// PatternTokenizer's constructor check.
@@ -186,7 +187,7 @@ pub fn pattern_tokenize(text: &str, pattern: &JavaPattern, group: i32) -> Analyz
             tokens.push(token(&s[index..], index, s.len()));
         }
     }
-    Analyzed { tokens, final_offset: s.len(), final_position_increment: 0 }
+    Analyzed { tokens, final_offset: s.len(), final_position_increment: 0, exhausted: None }
 }
 
 /// A determinized automaton of Lucene's regular expression syntax, and the
@@ -298,7 +299,7 @@ pub fn simple_pattern(text: &str, dfa: &Dfa) -> Analyzed {
             None => cps.pos -= token_upto - 1,
         }
     }
-    Analyzed { tokens, final_offset: s.len(), final_position_increment: 0 }
+    Analyzed { tokens, final_offset: s.len(), final_position_increment: 0, exhausted: None }
 }
 
 /// SimplePatternSplitTokenizer: the non-empty text between the longest
@@ -366,7 +367,7 @@ pub fn simple_pattern_split(text: &str, dfa: &Dfa) -> Analyzed {
             }
         }
     }
-    Analyzed { tokens, final_offset: s.len(), final_position_increment: 0 }
+    Analyzed { tokens, final_offset: s.len(), final_position_increment: 0, exhausted: None }
 }
 
 fn classic_tables() -> &'static Tables {
@@ -424,7 +425,7 @@ pub fn classic(text: &str, max_token_length: i64) -> Analyzed {
             skipped += 1;
         }
     }
-    Analyzed { tokens, final_offset: s.yychar + s.yylength(), final_position_increment: skipped }
+    Analyzed { tokens, final_offset: s.yychar + s.yylength(), final_position_increment: skipped, exhausted: None }
 }
 
 /// UAX29URLEmailTokenizer with setMaxTokenLength (checked as
@@ -485,7 +486,7 @@ pub fn uax_url_email(text: &str, max_token_length: i64) -> Analyzed {
             skipped += 1;
         }
     }
-    Analyzed { tokens, final_offset: s.yychar + s.yylength(), final_position_increment: skipped }
+    Analyzed { tokens, final_offset: s.yychar + s.yylength(), final_position_increment: skipped, exhausted: None }
 }
 
 #[cfg(test)]

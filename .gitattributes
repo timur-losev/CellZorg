@@ -2,3 +2,4 @@
 *.png binary
 *.gz binary
 *.bin binary
+*.dat binary

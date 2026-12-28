@@ -218,9 +218,11 @@ pub(crate) fn keyword_analyzed(value: &str) -> Analyzed {
             token_type: TokenType::Word,
             keyword: false,
             payload: None,
+            morph: None,
         }],
         final_offset: value.len(),
         final_position_increment: 0,
+        exhausted: None,
     }
 }
 
@@ -813,7 +815,7 @@ fn span_failure(reason: String) -> DslError {
 /// offset of their own beyond the last token's).
 fn path_analysis(tokens: Vec<Token>) -> Analyzed {
     let final_offset = tokens.last().map_or(0, |t| t.end_offset);
-    Analyzed { tokens, final_offset, final_position_increment: 0 }
+    Analyzed { tokens, final_offset, final_position_increment: 0, exhausted: None }
 }
 
 fn boolean(clauses: Vec<Query>, must: bool) -> Query {
@@ -874,7 +876,7 @@ pub(crate) fn field_phrase_query(field: &dyn MatchField, tokens: &[Token], end: 
     // attributes, so a path's phrase is shingled too; its end() leaves no
     // final position increment.
     if field.index_phrases() && slop == 0 && !tokens.iter().any(|t| t.position_increment > 1) {
-        let stream = Analyzed { tokens: tokens.to_vec(), final_offset: 0, final_position_increment: end.unwrap_or(0) };
+        let stream = Analyzed { tokens: tokens.to_vec(), final_offset: 0, final_position_increment: end.unwrap_or(0), exhausted: None };
         let shingled = core_analysis_lucene::fixed_shingle::fixed_shingle_filter(&stream, 2, " ", "_");
         let phrase_field = format!("{}{}", field.name(), es_data::mapping::FAST_PHRASE_SUFFIX);
         return Ok(if multi { multi_phrase(&phrase_field, &shingled.tokens, 0) } else { phrase(&phrase_field, &shingled.tokens, 0) });
@@ -912,7 +914,7 @@ fn sayt_shingles(field: &str, max_shingle_size: u32, tokens: &[Token], end: Opti
     }
     let index = (positions - 2).min(u64::from(max_shingle_size) - 2) as usize;
     let size = index + 2;
-    let stream = Analyzed { tokens: tokens.to_vec(), final_offset: 0, final_position_increment: end.unwrap_or(0) };
+    let stream = Analyzed { tokens: tokens.to_vec(), final_offset: 0, final_position_increment: end.unwrap_or(0), exhausted: None };
     let shingled = core_analysis_lucene::fixed_shingle::fixed_shingle_filter(&stream, size, " ", "_");
     Some((es_data::mapping::shingle_field_name(field, size), shingled.tokens))
 }
@@ -1107,6 +1109,7 @@ mod tests {
             token_type: TokenType::Word,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 
@@ -1161,7 +1164,7 @@ mod tests {
 
     fn analyzed(tokens: Vec<Token>) -> Analysis {
         let final_offset = tokens.last().map_or(0, |t| t.end_offset);
-        Analysis::Analyzed(Analyzed { tokens, final_offset, final_position_increment: 0 }, true)
+        Analysis::Analyzed(Analyzed { tokens, final_offset, final_position_increment: 0, exhausted: None }, true)
     }
 
     fn parse(p: &MatchQueryParser, kind: MatchType, f: &F, tokens: Vec<Token>) -> Result<Query, DslError> {
@@ -1314,13 +1317,13 @@ mod tests {
         let tok = |term: &str, start: usize, end: usize| Token { start_offset: start, end_offset: end, ..t(term, 1, 1) };
         // "quick br": the last term a prefix
         let tokens = vec![tok("quick", 0, 5), tok("br", 6, 8)];
-        let a = Analysis::Analyzed(Analyzed { tokens: tokens.clone(), final_offset: 8, final_position_increment: 0 }, true);
+        let a = Analysis::Analyzed(Analyzed { tokens: tokens.clone(), final_offset: 8, final_position_increment: 0, exhausted: None }, true);
         assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap().unwrap(), bool_of(vec![], vec![tq("quick"), pq("br")]));
         // "quick br ": a term
-        let a = Analysis::Analyzed(Analyzed { tokens, final_offset: 9, final_position_increment: 0 }, true);
+        let a = Analysis::Analyzed(Analyzed { tokens, final_offset: 9, final_position_increment: 0, exhausted: None }, true);
         assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap().unwrap(), bool_of(vec![], vec![tq("quick"), tq("br")]));
         // one token
-        let a = Analysis::Analyzed(Analyzed { tokens: vec![tok("br", 0, 2)], final_offset: 2, final_position_increment: 0 }, true);
+        let a = Analysis::Analyzed(Analyzed { tokens: vec![tok("br", 0, 2)], final_offset: 2, final_position_increment: 0, exhausted: None }, true);
         assert_eq!(p.parse(MatchType::BooleanPrefix, &P, a, "").unwrap().unwrap(), pq("br"));
         // the whole value of a keyword field
         assert_eq!(p.parse(MatchType::BooleanPrefix, &P, Analysis::KeywordAnalyzer, "Br").unwrap().unwrap(), pq("Br"));

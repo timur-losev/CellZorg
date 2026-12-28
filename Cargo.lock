@@ -50,6 +50,7 @@ version = "0.0.1"
 dependencies = [
  "core-codec-lucene",
  "cr-break-iterator",
+ "cr-java-math",
  "cr-java-regex",
 ]
 

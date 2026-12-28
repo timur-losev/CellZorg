@@ -46,6 +46,7 @@ pub fn common_grams_filter(input: Analyzed, common_words: &CharArraySet) -> Anal
                 token_type: TokenType::Gram,
                 keyword: false,
                 payload: None,
+                morph: None,
             });
         }
         // saveTermBuffer
@@ -56,7 +57,7 @@ pub fn common_grams_filter(input: Analyzed, common_words: &CharArraySet) -> Anal
         last_was_common = is_common;
         tokens.push(tok);
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment, exhausted: None }
 }
 
 /// new CommonGramsQueryFilter(commonGramsFilter): `input` is a
@@ -90,7 +91,7 @@ pub fn common_grams_query_filter(input: Analyzed) -> Analyzed {
             tokens.push(released(p));
         }
     }
-    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment }
+    Analyzed { tokens, final_offset: input.final_offset, final_position_increment: input.final_position_increment, exhausted: None }
 }
 
 #[cfg(test)]

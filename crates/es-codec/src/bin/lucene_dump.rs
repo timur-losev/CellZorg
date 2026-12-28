@@ -610,6 +610,7 @@ fn dump_completion(
         );
         let meta = core_codec_lucene::fst::FstMetadata {
             version: 0,
+            input_type: core_codec_lucene::fst::INPUT_TYPE_BYTE1,
             empty_output: s.fst.empty_output.clone(),
             start_node: s.fst.start_node,
             num_bytes: s.fst.num_bytes,

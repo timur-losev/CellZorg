@@ -268,6 +268,7 @@ mod tests {
             token_type: TokenType::Word,
             keyword: false,
             payload: None,
+            morph: None,
         }
     }
 

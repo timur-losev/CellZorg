@@ -124,6 +124,8 @@ pub struct Token {
     pub keyword: bool,
     /// PayloadAttribute: the bytes a filter attached (None: none)
     pub payload: Option<Vec<u8>>,
+    /// the attributes of a morphological tokenizer's token (None: none)
+    pub morph: Option<std::sync::Arc<crate::morph::MorphAttributes>>,
 }
 
 /// The scanner's tables, as the shared JFlex skeleton reads them.
@@ -200,6 +202,7 @@ impl StandardTokenizer {
                     token_type,
                     keyword: false,
                     payload: None,
+                    morph: None,
                 });
             }
             // a too-long term is skipped but still consumes a position
@@ -242,6 +245,11 @@ pub struct Analyzed {
     pub final_offset: usize,
     /// position increment reported by end()
     pub final_position_increment: u32,
+    /// the attributes the stream holds once its incrementToken returns
+    /// false, when they are not its last token's (None): a
+    /// FilteringTokenFilter's last rejected token, which a filter reading
+    /// past the end of its input observes
+    pub exhausted: Option<Box<Token>>,
 }
 
 /// StandardAnalyzer: StandardTokenizer -> LowerCaseFilter -> StopFilter
@@ -266,7 +274,7 @@ pub fn standard_analyze(
         tokens.push(t);
     }
     let (final_offset, tok_inc) = tokenizer.end();
-    Ok(Analyzed { tokens, final_offset, final_position_increment: tok_inc + skipped })
+    Ok(Analyzed { tokens, final_offset, final_position_increment: tok_inc + skipped, exhausted: None })
 }
 
 #[cfg(test)]

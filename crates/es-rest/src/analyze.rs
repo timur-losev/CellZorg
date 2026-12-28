@@ -17,7 +17,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use core_analysis_lucene::chain::{Chain, TokenFilter};
+use core_analysis_lucene::chain::{Chain, TokenFilter, Tokenizer};
+use core_analysis_lucene::morph::MorphAttributes;
 use core_analysis_lucene::char_filter::CharFilter;
 use core_analysis_lucene::{Analyzed, Analyzer};
 use es_data::analysis::{
@@ -302,13 +303,20 @@ fn run(
 struct Added {
     keyword: bool,
     payload: bool,
+    /// nori's PartOfSpeechAttribute
+    part_of_speech: bool,
+    /// nori's ReadingAttribute
+    reading: bool,
 }
 
 impl Added {
-    fn by(filters: &[TokenFilter]) -> Added {
+    fn by(tokenizer: &Tokenizer, filters: &[TokenFilter]) -> Added {
+        let korean = tokenizer.adds_korean_attributes();
         Added {
             keyword: filters.iter().any(TokenFilter::adds_keyword_attribute),
             payload: filters.iter().any(TokenFilter::adds_payload_attribute),
+            part_of_speech: korean || filters.iter().any(TokenFilter::adds_part_of_speech_attribute),
+            reading: korean || filters.iter().any(TokenFilter::adds_reading_attribute),
         }
     }
 }
@@ -467,14 +475,26 @@ impl TokenList {
             if let Some(include) = attributes {
                 // extractExtendedAttributes: the attributes other than the
                 // term, offsets, increment and type, sorted by name
+                // nori's PartOfSpeechAttributeImpl and ReadingAttributeImpl:
+                // null without a nori token
+                let korean = match t.morph.as_deref() {
+                    Some(MorphAttributes::Korean(a)) => Some(a),
+                    None => None,
+                };
+                let or_null = |v: Option<String>| v.map_or(Value::Null, Value::from);
                 let extended = [
                     Some(("bytes", Value::from(bytes_ref_string(t.term.as_bytes())))),
                     added.keyword.then(|| ("keyword", Value::Bool(t.keyword))),
+                    added.part_of_speech.then(|| ("leftPOS", or_null(korean.map(|a| a.left_pos.display())))),
+                    added.part_of_speech.then(|| ("morphemes", or_null(korean.and_then(|a| a.display_morphemes())))),
                     // PayloadAttributeImpl: a BytesRef's toString, or null
                     added.payload.then(|| {
                         ("payload", t.payload.as_deref().map_or(Value::Null, |p| Value::from(payload_string(p))))
                     }),
+                    added.part_of_speech.then(|| ("posType", or_null(korean.map(|a| a.pos_type.name().to_string())))),
                     Some(("positionLength", Value::from(t.position_length))),
+                    added.reading.then(|| ("reading", or_null(korean.and_then(|a| a.reading.clone())))),
+                    added.part_of_speech.then(|| ("rightPOS", or_null(korean.map(|a| a.right_pos.display())))),
                     Some(("termFrequency", Value::from(1))),
                 ];
                 for (key, value) in extended.into_iter().flatten() {
@@ -556,10 +576,11 @@ fn detail_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
             let chain = stacked(0);
             let filtered = chain.filter_chars(text);
             check_char_count(&filtered.text, limits)?;
-            tokenizer_list.add(chain.analyze_filtered(&filtered, 0), Some(&include), Added::default(), gap, offset_gap)?;
+            let added = Added::by(&chain.tokenizer, &[]);
+            tokenizer_list.add(chain.analyze_filtered(&filtered, 0), Some(&include), added, gap, offset_gap)?;
             for (i, list) in filter_lists.iter_mut().enumerate() {
                 let chain = stacked(i + 1);
-                let added = Added::by(&chain.filters);
+                let added = Added::by(&chain.tokenizer, &chain.filters);
                 list.add(chain.analyze_filtered(&filtered, i + 1), Some(&include), added, gap, offset_gap)?;
             }
         }
@@ -580,7 +601,7 @@ fn detail_analyze(r: &AnalyzeRequest, analyzer: &NamedAnalyzer, limits: Limits) 
             let filtered = analyzer.analyzer.filter_chars(text);
             check_char_count(&filtered.text, limits)?;
             let added = match &analyzer.analyzer {
-                Analyzer::Chain(chain) => Added::by(&chain.filters),
+                Analyzer::Chain(chain) => Added::by(&chain.tokenizer, &chain.filters),
                 _ => Added::default(),
             };
             let analyzed = analyzer.analyzer.analyze_filtered(&filtered);
