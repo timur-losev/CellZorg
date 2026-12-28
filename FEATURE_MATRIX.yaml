@@ -786,6 +786,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Slice 1 (2026-12-28): the plugin compiled into the node, loaded from <path.home>/plugins/mapper-murmur3 as plugins-mapper-size is (cz-node plugin install mapper-murmur3; its descriptor extends lang-painless, a module of the node). The murmur3 field type (es-data mapping/murmur3.rs) is registered only when the plugin is installed: store and meta parameters, the h1 half of MurmurHash3 x64 128 (seed 0) of the value's UTF-8 bytes as sorted numeric doc values, and a stored long when store is set; synthetic source keeps the values in the ignored source. Term, terms and match queries fail with Murmur3FieldType's messages, a range query with MappedFieldType's; exists reads the doc values; aggregations and sorts read the hashes as longs; field_caps shows the field aggregatable and not searchable; the fields option returns the source values, docvalue_fields the hashes, and the Painless field API a Murmur3DocValueField. Suite mapper_murmur3 5 of 5."
   - name: plugins-mapper-size
     es_path: plugins/mapper-size
     files: 5

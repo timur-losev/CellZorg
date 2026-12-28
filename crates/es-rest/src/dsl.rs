@@ -395,7 +395,7 @@ const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
     "double_range", "date_range", "ip_range", "match_only_text", "sparse_vector", "rank_feature", "rank_features",
-    "scaled_float", "search_as_you_type", "prefix", "join", "parent", "percolator",
+    "scaled_float", "search_as_you_type", "prefix", "join", "parent", "percolator", "murmur3",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -694,6 +694,11 @@ impl FieldTypes<'_> {
             || m.contains_key(field)
             || self.flattened_key(field).is_some();
         (!typed).then_some(text)
+    }
+
+    /// A murmur3 field (mapper-murmur3's Murmur3FieldType).
+    pub(crate) fn is_murmur3(&self, field: &str) -> bool {
+        self.mapped(field).is_some_and(|m| m.type_name == es_data::mapping::murmur3::MURMUR3)
     }
 
     /// The field a name reaches (FieldTypeLookup.get then
@@ -1430,6 +1435,9 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
         "boolean" => FieldKind::Boolean,
         "date" | "date_nanos" => date_kind(ty, def),
         "ip" => FieldKind::Ip,
+        // Murmur3FieldType (mapper-murmur3): long doc values, the hashes
+        // (its queries are refused: murmur3_refusal)
+        es_data::mapping::murmur3::MURMUR3 => FieldKind::Number(NumberType::Long),
         // ScaledFloatFieldType: its scaling factor, as the source shows it
         "scaled_float" => match def.get("scaling_factor").and_then(Value::as_f64) {
             Some(factor) => FieldKind::Number(NumberType::scaled_float(factor)),
@@ -1486,7 +1494,7 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
     // TokenCountFieldType: a NumberFieldType of INTEGER, the type it names
     let ty = if ty == es_data::mapping::token_count::TOKEN_COUNT { "integer" } else { ty };
     let mut f = MappedField::new(mapped_kind(ty, def), mapped_exists(ty, def));
-    f.indexed = ty != "binary" && mapped_indexed(def);
+    f.indexed = !matches!(ty, "binary" | es_data::mapping::murmur3::MURMUR3) && mapped_indexed(def);
     f.doc_values =
         def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text" | "search_as_you_type"));
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
@@ -2490,6 +2498,8 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     types,
                 )?,
                 FieldKind::Id => id_terms(arr)?,
+                // MappedFieldType.termsQuery: termQuery of each value
+                FieldKind::Number(_) if types.is_murmur3(field) && !arr.is_empty() => return Err(murmur3_refusal(field, false)),
                 FieldKind::Number(t) if types.mapped(field).is_some_and(|m| m.index_terms) => {
                     crate::number_query::index_terms_terms_query(t, field, arr).map_err(to_query_failure)?
                 }
@@ -2654,6 +2664,7 @@ pub(crate) fn parse_named(name: &String, body: &Value, types: &FieldTypes, cx: &
                     let lookup = field_lookup(field, types)?;
                     date_range(field, range_bounds(o), formatter, resolution, forced.as_ref(), zone, lookup, Some(types))?
                 }
+                FieldKind::Number(_) if types.is_murmur3(field) => return Err(murmur3_refusal(field, true)),
                 FieldKind::Number(t) if types.mapped(field).is_some_and(|m| m.index_terms) => {
                     let bounds = range_bounds(o);
                     crate::number_query::index_terms_range_query(t, field, bounds.from, bounds.to).map_err(to_query_failure)?
@@ -3375,12 +3386,24 @@ pub(crate) fn encoded_ids(ids: &[String]) -> Result<Query, DslError> {
     Ok(Query::TermSet { field: "_id".into(), terms: ids.iter().map(|i| es_codec::uid::encode_id(i)).collect() })
 }
 
+/// Murmur3FieldType: termQuery's IllegalArgumentException, and
+/// MappedFieldType.rangeQuery's for a range, as query creation fails.
+fn murmur3_refusal(field: &str, range: bool) -> DslError {
+    let reason = if range {
+        format!("Field [{field}] of type [murmur3] does not support range queries")
+    } else {
+        format!("Murmur3 fields are not searchable: [{field}]")
+    };
+    to_query_failure(err("illegal_argument_exception", reason))
+}
+
 pub(crate) fn term_query(field: &str, value: &Value, types: &FieldTypes) -> Result<Query, DslError> {
     match types.kind(field) {
         // termQuery is termsQuery of the one value
         FieldKind::Id => id_terms(std::slice::from_ref(value)),
         FieldKind::Keyword | FieldKind::Text => string_term_query(field, value_to_string(value)?, types),
         FieldKind::FlattenedKeyed => types.flattened_key(field).expect("a key").term(&value_to_string(value)?),
+        FieldKind::Number(_) if types.is_murmur3(field) => Err(murmur3_refusal(field, false)),
         FieldKind::Number(t) if types.mapped(field).is_some_and(|m| m.index_terms) => {
             crate::number_query::index_terms_term_query(t, field, value).map_err(to_query_failure)
         }
@@ -3867,6 +3890,7 @@ pub(crate) fn text_range_query(
             let lookup = field_lookup(field, types)?;
             date_range(field, bounds, formatter, resolution, None, zone, lookup, Some(types))
         }
+        FieldKind::Number(_) if types.is_murmur3(field) => Err(murmur3_refusal(field, true)),
         FieldKind::Number(t) if types.mapped(field).is_some_and(|m| m.index_terms) => {
             crate::number_query::index_terms_range_query(t, field, bounds.from, bounds.to)
         }

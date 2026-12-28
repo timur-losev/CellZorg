@@ -464,8 +464,10 @@ impl<'a> MappedType<'a> {
     /// a field that searches no text.
     fn analysis(&self, kind: MatchType, named: Option<&es_data::analysis::NamedAnalyzer>, value: &str) -> Analysis {
         // UnsearchableFieldType's TextSearchInfo.NONE
+        // (and Murmur3FieldType's, MappedFieldType.getTextSearchInfo)
         if self.kind == FieldKind::Unsupported && NO_TEXT_SEARCH.contains(&self.type_name)
             || self.types.unsearchable(self.field).is_some()
+            || self.types.is_murmur3(self.field)
         {
             return Analysis::NoText;
         }

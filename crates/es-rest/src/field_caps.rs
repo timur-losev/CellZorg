@@ -286,6 +286,8 @@ fn leaf_flags(f: &FieldMapping) -> (bool, bool) {
         // doc values alone give it
         LeafKind::Binary => (f.doc_values, f.doc_values),
         LeafKind::DenseVector(_) => (f.index, false),
+        // Murmur3FieldType.isSearchable: false, over its doc values
+        LeafKind::Murmur3 => (false, true),
         // terms or points, or doc values
         _ => (f.index || f.doc_values, f.doc_values),
     }

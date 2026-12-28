@@ -1205,6 +1205,8 @@ impl Kind {
             LeafKind::Number { ty, .. } => Kind::Number(*ty),
             // TokenCountFieldType: NumberFieldType's INTEGER
             LeafKind::TokenCount(_) => Kind::Number(es_data::mapping::NumberType::Integer),
+            // Murmur3FieldType: SortedNumericIndexFieldData of NumericType.LONG
+            LeafKind::Murmur3 => Kind::Number(es_data::mapping::NumberType::Long),
             LeafKind::FloatingPoint { ty, .. } => Kind::Floating(*ty),
             LeafKind::ScaledFloat(sf) => Kind::Scaled(sf.scaling_factor),
             LeafKind::Date { formatter, locale, resolution, .. } => {

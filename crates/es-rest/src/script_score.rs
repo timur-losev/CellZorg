@@ -1476,6 +1476,9 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "binary" => ("org.elasticsearch.script.field.BinaryDocValuesField", None),
         "_version" => ("org.elasticsearch.script.field.VersionDocValuesField", Some((Prim::Long, Prim::Long))),
         "_seq_no" => ("org.elasticsearch.script.field.SeqNoDocValuesField", Some((Prim::Long, Prim::Long))),
+        // mapper-murmur3's Murmur3FieldType: an AbstractLongDocValuesField
+        // over the hashes (its Painless extension whitelists the class)
+        "murmur3" => ("org.elasticsearch.script.field.murmur3.Murmur3DocValueField", Some((Prim::Long, Prim::Long))),
         _ => return None,
     })
 }

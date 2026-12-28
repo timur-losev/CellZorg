@@ -671,7 +671,8 @@ fn display(fm: &FieldMapping) -> Result<Display, EsException> {
         | LeafKind::Join(_)
         | LeafKind::ParentId { .. }
         | LeafKind::Range { .. } => Display::Text,
-        LeafKind::Number { .. } | LeafKind::TokenCount(_) => Display::Integer,
+        // Murmur3FieldType: the stored long as it is
+        LeafKind::Number { .. } | LeafKind::TokenCount(_) | LeafKind::Murmur3 => Display::Integer,
         LeafKind::FloatingPoint { ty: FloatType::Double, .. } => Display::Double,
         LeafKind::FloatingPoint { .. } => Display::Float,
         LeafKind::ScaledFloat(sf) => Display::Scaled(sf.scaling_factor),
@@ -895,6 +896,8 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
         LeafKind::Join(_) | LeafKind::ParentId { .. } => DocValue::Terms { field, ip: false },
         LeafKind::Ip { .. } => DocValue::Terms { field, ip: true },
         LeafKind::Number { .. } | LeafKind::TokenCount(_) => DocValue::Long(field, decimal),
+        // Murmur3FieldType: DocValueFormat.RAW over the hashes
+        LeafKind::Murmur3 => DocValue::Long(field, None),
         LeafKind::FloatingPoint { ty, .. } => DocValue::Floating(field, *ty, decimal),
         LeafKind::ScaledFloat(sf) => DocValue::Scaled(field, sf.scaling_factor, decimal),
         LeafKind::Boolean { .. } => DocValue::Boolean(field),

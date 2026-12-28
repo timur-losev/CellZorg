@@ -6732,6 +6732,22 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
         LeafKind::GeoPoint { .. } => unreachable!("geo_point values go through parse_geo_point"),
         LeafKind::DenseVector(_) => unreachable!("dense_vector values are refused in parse_leaf"),
         LeafKind::Completion(_) => unreachable!("completion values are parsed by parse_completion"),
+        LeafKind::Murmur3 => {
+            // Murmur3FieldMapper.parseCreateField: textOrNull, hashed into
+            // sorted numeric doc values and, with `store`, a stored long
+            if matches!(node.val, JVal::Null) {
+                return Ok(());
+            }
+            let hash = crate::mapping::murmur3::hash(&text_of(node)?);
+            let mut dv = DocField::new(name);
+            dv.doc_value = Some(DocValue::SortedNumeric(hash));
+            ctx.fields.push(dv);
+            if f.store {
+                let mut stored = DocField::new(name);
+                stored.stored = Some(StoredW::Long(hash));
+                ctx.fields.push(stored);
+            }
+        }
         LeafKind::Binary => {
             // BinaryFieldMapper.parseCreateField
             if !f.store && !f.doc_values {

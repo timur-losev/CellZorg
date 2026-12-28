@@ -949,9 +949,9 @@ fn value_fetcher(
         });
     }
     Ok(match &fm.kind {
-        // MatchOnlyTextFieldType and SearchAsYouTypeFieldType.valueFetcher:
-        // SourceValueFetcher.toString
-        LeafKind::Text { .. } | LeafKind::MatchOnlyText | LeafKind::SearchAsYouType { .. } => {
+        // MatchOnlyTextFieldType, SearchAsYouTypeFieldType and
+        // Murmur3FieldType.valueFetcher: SourceValueFetcher.toString
+        LeafKind::Text { .. } | LeafKind::MatchOnlyText | LeafKind::SearchAsYouType { .. } | LeafKind::Murmur3 => {
             no_format(false)?;
             source(None, SourceParse::ToString)
         }

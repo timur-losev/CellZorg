@@ -639,6 +639,13 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
             put_dv_attrs(m, f, &mut put);
             put_index(m, f, &mut put);
         }
+        // Murmur3FieldMapper.Builder: store, meta
+        LeafKind::Murmur3 => {
+            if f.store {
+                put("store", true.into());
+            }
+            meta(e, &mut put);
+        }
         LeafKind::Binary => {
             meta(e, &mut put);
             if f.store {

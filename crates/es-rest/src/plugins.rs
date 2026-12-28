@@ -59,13 +59,22 @@ pub struct CompiledIn {
 /// The plugins of the default distribution's plugins/ directory whose code
 /// this node holds (each plugin's build.gradle: esplugin description,
 /// classname, extendedPlugins).
-pub const COMPILED_IN: &[CompiledIn] = &[CompiledIn {
-    name: "mapper-size",
-    description: "The Mapper Size plugin allows document to record their uncompressed size at index time.",
-    classname: "org.elasticsearch.plugin.mapper.MapperSizePlugin",
-    extended_plugins: &[],
-    install: es_data::mapping::size::install,
-}];
+pub const COMPILED_IN: &[CompiledIn] = &[
+    CompiledIn {
+        name: "mapper-murmur3",
+        description: "The Mapper Murmur3 plugin allows to compute hashes of a field's values at index-time and to store them in the index.",
+        classname: "org.elasticsearch.plugin.mapper.MapperMurmur3Plugin",
+        extended_plugins: &["lang-painless"],
+        install: es_data::mapping::murmur3::install,
+    },
+    CompiledIn {
+        name: "mapper-size",
+        description: "The Mapper Size plugin allows document to record their uncompressed size at index time.",
+        classname: "org.elasticsearch.plugin.mapper.MapperSizePlugin",
+        extended_plugins: &[],
+        install: es_data::mapping::size::install,
+    },
+];
 
 /// PluginsService.officialPlugins: plugins.txt of the server jar
 const OFFICIAL_PLUGINS: &[&str] = &[
@@ -668,11 +677,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    fn compiled_in_named(name: &str) -> &'static CompiledIn {
+        COMPILED_IN.iter().find(|c| c.name == name).expect("compiled in")
+    }
+
     #[test]
     fn loading() {
         let d = dir("loading");
         assert!(load(&d.join("none"), &[]).unwrap().is_empty());
-        write(&d.join("mapper-size").join(INTERNAL_DESCRIPTOR_FILENAME), &descriptor_text(&COMPILED_IN[0]));
+        write(&d.join("mapper-size").join(INTERNAL_DESCRIPTOR_FILENAME), &descriptor_text(compiled_in_named("mapper-size")));
         let loaded = load(&d, &[]).unwrap();
         assert_eq!(loaded.len(), 1);
         assert!(loaded[0].is_official);

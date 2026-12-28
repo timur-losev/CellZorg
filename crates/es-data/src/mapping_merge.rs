@@ -348,6 +348,8 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             dimension,
         ],
         LeafKind::Binary => vec![Param::updateable("meta"), store, doc_values(true)],
+        // Murmur3FieldMapper.Builder: store, meta
+        LeafKind::Murmur3 => vec![store, Param::updateable("meta")],
         LeafKind::MatchOnlyText => vec![Param::updateable("meta"), doc_values(true), index],
         // Parameter.docValuesParam: a plain boolean
         LeafKind::GeoPoint { null_value, .. } => vec![

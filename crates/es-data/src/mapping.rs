@@ -114,6 +114,7 @@ pub mod dynamic_template;
 pub mod runtime;
 pub mod rank_feature;
 pub mod join;
+pub mod murmur3;
 pub mod percolator;
 pub mod scaled_float;
 pub mod size;
@@ -306,6 +307,9 @@ pub enum LeafKind {
     Ip { ignore_malformed: bool, null_value: Option<[u8; 16]> },
     /// base64 values; never indexed
     Binary,
+    /// Murmur3FieldMapper (the mapper-murmur3 plugin): the values' hashes
+    /// in sorted numeric doc values, not searchable
+    Murmur3,
     /// MatchOnlyTextFieldMapper (mapper-extras): analyzed with the index's
     /// default analyzer, its terms indexed with docs only and no norms;
     /// never stored; doc values off by default
@@ -442,6 +446,7 @@ impl LeafKind {
             LeafKind::Boolean { .. } => "boolean",
             LeafKind::Ip { .. } => "ip",
             LeafKind::Binary => "binary",
+            LeafKind::Murmur3 => murmur3::MURMUR3,
             LeafKind::MatchOnlyText => "match_only_text",
             LeafKind::GeoPoint { .. } => "geo_point",
             LeafKind::Range { ty, .. } => ty.name(),
@@ -3720,6 +3725,18 @@ const KNOWN_TYPES: &[&str] = &[
     "counted_keyword", "semantic_text", "passthrough", "rank_vectors", "pattern_text", "tdigest",
 ];
 
+/// The mapper types of the node: the distribution's, and those of its
+/// installed plugins (mapper-murmur3's murmur3).
+fn is_known_type(ty: &str) -> bool {
+    KNOWN_TYPES.contains(&ty) || (ty == murmur3::MURMUR3 && murmur3::installed())
+}
+
+/// The leaf types parse_leaf maps: SUPPORTED_LEAF_TYPES and the installed
+/// plugins' types.
+fn is_supported_leaf_type(ty: &str) -> bool {
+    SUPPORTED_LEAF_TYPES.contains(&ty) || (ty == murmur3::MURMUR3 && murmur3::installed())
+}
+
 fn unknown_type<T>(ty: &str, key: &str) -> Result<T, MappingError> {
     err(format!(
         "Failed to parse mapping: The mapper type [{ty}] declared on field [{key}] does not exist. It might have been created within a future version or requires a plugin to be installed. Check the documentation."
@@ -3741,7 +3758,7 @@ fn property_type(key: &str, obj: &serde_json::Map<String, Value>) -> Result<Stri
         Some(Value::String(t)) => t.clone(),
         Some(other) => java_class_and_text(other).1, // typeNode.toString()
     };
-    if !KNOWN_TYPES.contains(&ty.as_str()) {
+    if !is_known_type(&ty) {
         return unknown_type(&ty, key);
     }
     Ok(ty)
@@ -4064,7 +4081,7 @@ pub(crate) fn dynamic_template_mapper(
     obj: &serde_json::Map<String, Value>,
     analysis: &Arc<IndexAnalyzers>,
 ) -> Result<Mapper, MappingError> {
-    if !KNOWN_TYPES.contains(&ty) {
+    if !is_known_type(ty) {
         return Err(mpe(format!("failed to find type parsed [{ty}] for [{name}]")));
     }
     template_mapper(full, name, ty, obj, false, analysis)
@@ -4207,7 +4224,7 @@ fn parse_mapper(
     if ty == percolator::PERCOLATOR {
         return percolator::parse(full, name, obj, pending).map(|f| Some(Mapper::Leaf(f)));
     }
-    if SUPPORTED_LEAF_TYPES.contains(&ty) {
+    if is_supported_leaf_type(ty) {
         return parse_leaf(full, name, ty, obj, false, pending).map(|f| Some(Mapper::Leaf(f)));
     }
     pending.unsupported(format!("field type [{ty}] on field [{full}] is not supported yet"));
@@ -4672,6 +4689,7 @@ fn parse_leaf(
             "boolean" => LeafKind::Boolean { null_value: None, ignore_malformed: false },
             "ip" => LeafKind::Ip { ignore_malformed: false, null_value: None },
             "binary" => LeafKind::Binary,
+            murmur3::MURMUR3 => LeafKind::Murmur3,
             "match_only_text" => LeafKind::MatchOnlyText,
             SEARCH_AS_YOU_TYPE => LeafKind::SearchAsYouType {
                 max_shingle_size: DEFAULT_MAX_SHINGLE_SIZE,
@@ -4690,7 +4708,8 @@ fn parse_leaf(
             },
             _ => return unknown_type(ty, name),
         },
-        index: ty != "binary",
+        // Murmur3FieldType: IndexType.docValuesOnly()
+        index: !matches!(ty, "binary" | murmur3::MURMUR3),
         doc_values: !matches!(ty, "text" | "binary" | "match_only_text" | SEARCH_AS_YOU_TYPE),
         store: false,
         time_series_dimension: false,
@@ -4709,6 +4728,7 @@ fn parse_leaf(
         "boolean" => BOOLEAN_PARAMS,
         "ip" => IP_PARAMS,
         "binary" => BINARY_PARAMS,
+        murmur3::MURMUR3 => murmur3::PARAMS,
         "geo_point" => GEO_POINT_PARAMS,
         "match_only_text" => MATCH_ONLY_TEXT_PARAMS,
         SEARCH_AS_YOU_TYPE => SEARCH_AS_YOU_TYPE_PARAMS,
@@ -5568,7 +5588,7 @@ fn parse_multi_fields(
             None | Some(Value::Null) => return Err(mpe(format!("no type specified for property [{sub}]"))),
             Some(t) => java_text(t),
         };
-        if !KNOWN_TYPES.contains(&ty.as_str()) {
+        if !is_known_type(&ty) {
             return unknown_type(&ty, sub);
         }
         if NON_FIELD_TYPES.contains(&ty.as_str()) {
@@ -5594,7 +5614,7 @@ fn parse_multi_fields(
             out.push(rank_feature::parse(&sub_full, sub, &ty, def, true, pending)?);
         } else if ty == join::JOIN {
             out.push(join::parse(&sub_full, sub, def, true, pending)?);
-        } else if SUPPORTED_LEAF_TYPES.contains(&ty.as_str()) {
+        } else if is_supported_leaf_type(&ty) {
             out.push(parse_leaf(&sub_full, sub, &ty, def, true, pending)?);
         } else {
             pending.unsupported(format!("field type [{ty}] on field [{sub_full}] is not supported yet"));
