@@ -17,8 +17,11 @@
 // property's parents are written only when something under it is, a
 // scalar under a path that has not ended is written only by an exclude
 // filter, and an object or array left empty is kept only by an exclude
-// filter that removed nothing from it. Number and string tokens are copied
-// as they were written.
+// filter that removed nothing from it. A filtered generator never writes
+// raw bytes (JsonXContentGenerator.mayWriteRawData): the raw XContent a
+// response embeds, a document's `_source` above all, is parsed and copied
+// token by token, so every scalar is written as crate::json::copied_scalar
+// gives it (the builder's own tokens come out unchanged).
 
 use std::collections::BTreeMap;
 
@@ -362,7 +365,7 @@ fn write(n: &Node<'_>, out: &mut String) {
             }
             out.push(']');
         }
-        Node::Scalar(s) => out.push_str(s),
+        Node::Scalar(s) => out.push_str(&crate::json::copied_scalar(s)),
     }
 }
 

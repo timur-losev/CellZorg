@@ -708,7 +708,7 @@ impl Node {
                 resp.body = body;
             }
         } else if r.pretty_requested() && !resp.close_without_reply && !resp.body.is_empty() && !text_body {
-            resp.body = crate::json::pretty(&resp.body);
+            resp.body = crate::json::pretty_copied(&resp.body);
         }
         // ResourceHandlingHttpChannel.sendResponse: the route's request, the
         // response as sent and the time since the channel was made
