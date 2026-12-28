@@ -17,8 +17,8 @@
 //   action/admin/cluster/node/info/PluginsAndModules.java (getModuleInfos)
 // and modules/{aggregations,analysis-common,bitmap,data-streams,dot-prefix-validation,
 //   ingest-common,ingest-otel,lang-expression,lang-mustache,lang-painless,
-//   mapper-extras,parent-join,rank-eval,reindex,rest-root,
-//   runtime-fields-common,streams}/build.gradle (the esplugin descriptions and classnames)
+//   mapper-extras,parent-join,percolator,rank-eval,reindex,rest-root,
+//   runtime-fields-common,streams,user-agent}/build.gradle (the esplugin descriptions and classnames)
 //
 // `GET /_nodes[/{node_id}][/{metric}]`: the one node of this cluster.
 // The sections describe this node, not a JVM's:
@@ -60,7 +60,7 @@ const MODULE_JAVA_VERSION: &str = "21";
 
 /// The modules of the default distribution whose features this node
 /// serves, in part (FEATURE_MATRIX), by name.
-const MODULES: [Module; 17] = [
+const MODULES: [Module; 19] = [
     Module {
         name: "aggregations",
         description: "Adds \"built in\" aggregations to Elasticsearch.",
@@ -134,6 +134,12 @@ const MODULES: [Module; 17] = [
         extended_plugins: &[],
     },
     Module {
+        name: "percolator",
+        description: "Percolator module adds capability to index queries and query these queries by specifying documents",
+        classname: "org.elasticsearch.percolator.PercolatorPlugin",
+        extended_plugins: &[],
+    },
+    Module {
         name: "rank-eval",
         description: "The Rank Eval module adds APIs to evaluate ranking quality.",
         classname: "org.elasticsearch.index.rankeval.RankEvalPlugin",
@@ -161,6 +167,12 @@ const MODULES: [Module; 17] = [
         name: "streams",
         description: "The module adds support for the wired streams functionality including logs ingest",
         classname: "org.elasticsearch.rest.streams.StreamsPlugin",
+        extended_plugins: &[],
+    },
+    Module {
+        name: "user-agent",
+        description: "A utility for extraction of information from user agent header values",
+        classname: "org.elasticsearch.useragent.UserAgentPlugin",
         extended_plugins: &[],
     },
 ];
