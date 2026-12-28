@@ -1475,6 +1475,12 @@ impl IndicesService {
         self.gateway.lock().unwrap().index_templates()
     }
 
+    /// The default project's component and composable index templates,
+    /// parsed, each in its map's order.
+    pub fn templates(&self) -> Templates {
+        self.gateway.lock().unwrap().templates()
+    }
+
     fn template_checks_inputs(&self, gateway: &GatewayState) -> Result<DataStreams, EsException> {
         gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))
     }

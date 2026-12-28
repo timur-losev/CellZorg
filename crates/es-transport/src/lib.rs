@@ -23,6 +23,7 @@ pub mod routing_table;
 pub mod search;
 pub mod server;
 pub mod stats;
+pub mod template_metadata;
 pub mod version;
 mod version_data;
 

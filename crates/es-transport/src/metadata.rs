@@ -35,6 +35,7 @@ use es_codec::stream::{Generic, Result, StreamError, StreamIn, StreamOut};
 
 use crate::index_metadata::{read_index_metadata, read_mapping, read_settings, write_index_metadata, write_mapping, write_settings};
 use crate::routing_table::Index;
+use crate::template_metadata::{read_component_templates, read_index_templates, read_nullable_settings, write_component_templates, write_index_templates, write_nullable_settings};
 use crate::version::TransportVersion;
 
 fn err<T>(message: impl Into<String>) -> Result<T> {
@@ -133,7 +134,7 @@ pub struct Pipeline {
 }
 
 /// The project customs this node models (Metadata.ProjectCustom)
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum ProjectCustom {
     /// IndexGraveyard ("index-graveyard")
     IndexGraveyard(Vec<Tombstone>),
@@ -143,6 +144,34 @@ pub enum ProjectCustom {
     StoredScripts(Vec<StoredScript>),
     /// RepositoriesMetadata ("repositories")
     Repositories(Vec<Repository>),
+    /// ComponentTemplateMetadata ("component_template")
+    ComponentTemplates(Vec<(String, es_index::templates::ComponentTemplate)>),
+    /// ComposableIndexTemplateMetadata ("index_template")
+    IndexTemplates(Vec<(String, es_index::index_templates::ComposableIndexTemplate)>),
+}
+
+impl PartialEq for ProjectCustom {
+    fn eq(&self, other: &ProjectCustom) -> bool {
+        use ProjectCustom::*;
+        match (self, other) {
+            (IndexGraveyard(a), IndexGraveyard(b)) => a == b,
+            (Ingest(a), Ingest(b)) => a == b,
+            (StoredScripts(a), StoredScripts(b)) => a == b,
+            (Repositories(a), Repositories(b)) => a == b,
+            (ComponentTemplates(a), ComponentTemplates(b)) => a == b,
+            // ComposableIndexTemplate.equals: the content and the dates
+            (IndexTemplates(a), IndexTemplates(b)) => {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|((n, x), (m, y))| {
+                        n == m
+                            && x.content_equals(y)
+                            && x.created_date_millis == y.created_date_millis
+                            && x.modified_date_millis == y.modified_date_millis
+                    })
+            }
+            _ => false,
+        }
+    }
 }
 
 impl ProjectCustom {
@@ -153,12 +182,16 @@ impl ProjectCustom {
             ProjectCustom::Ingest(_) => "ingest",
             ProjectCustom::StoredScripts(_) => "stored_scripts",
             ProjectCustom::Repositories(_) => "repositories",
+            ProjectCustom::ComponentTemplates(_) => "component_template",
+            ProjectCustom::IndexTemplates(_) => "index_template",
         }
     }
 
     /// The custom's writeTo (its name written before it)
-    fn write(&self, out: &mut StreamOut) {
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
         match self {
+            ProjectCustom::ComponentTemplates(templates) => write_component_templates(templates, out, version)?,
+            ProjectCustom::IndexTemplates(templates) => write_index_templates(templates, out, version)?,
             ProjectCustom::IndexGraveyard(tombstones) => {
                 out.write_vint(tombstones.len() as i32);
                 for t in tombstones {
@@ -197,11 +230,14 @@ impl ProjectCustom {
                 }
             }
         }
+        Ok(())
     }
 
     /// readNamedWriteable(Metadata.ProjectCustom.class, name)
-    fn read(name: &str, input: &mut StreamIn<'_>) -> Result<ProjectCustom> {
+    fn read(name: &str, input: &mut StreamIn<'_>, version: TransportVersion) -> Result<ProjectCustom> {
         Ok(match name {
+            "component_template" => ProjectCustom::ComponentTemplates(read_component_templates(input, version)?),
+            "index_template" => ProjectCustom::IndexTemplates(read_index_templates(input, version)?),
             "index-graveyard" => {
                 let n = input.read_count()?;
                 let mut tombstones = Vec::with_capacity(n);
@@ -307,45 +343,6 @@ fn cluster_state_projects_settings() -> TransportVersion {
     TransportVersion::from_name("cluster_state_projects_settings")
 }
 
-/// Settings.writeTo of settings that may hold nulls
-fn write_nullable_settings(settings: &BTreeMap<String, Option<SettingValue>>, out: &mut StreamOut) {
-    out.write_vint(settings.len() as i32);
-    for (key, value) in settings {
-        out.write_string(key);
-        match value {
-            None => out.write_generic(&Generic::Null),
-            Some(SettingValue::Str(s)) => out.write_generic(&Generic::String(s.clone())),
-            Some(SettingValue::List(l)) => out.write_generic(&Generic::List(l.iter().map(|s| Generic::String(s.clone())).collect())),
-        }
-    }
-}
-
-/// Settings.readSettingsFromStream, nulls kept
-fn read_nullable_settings(input: &mut StreamIn<'_>) -> Result<BTreeMap<String, Option<SettingValue>>> {
-    let n = input.read_count()?;
-    let mut settings = BTreeMap::new();
-    for _ in 0..n {
-        let key = input.read_string()?;
-        let value = match input.read_generic()? {
-            Generic::Null => None,
-            Generic::List(items) => Some(SettingValue::List(
-                items.into_iter().map(|g| match g {
-                    Generic::String(s) => Ok(s),
-                    other => err(format!("a list setting holding [{other:?}]")),
-                })
-                .collect::<Result<_>>()?,
-            )),
-            Generic::String(s) => Some(SettingValue::Str(s)),
-            Generic::Int(i) => Some(SettingValue::Str(i.to_string())),
-            Generic::Long(l) => Some(SettingValue::Str(l.to_string())),
-            Generic::Bool(b) => Some(SettingValue::Str(b.to_string())),
-            other => return err(format!("a setting value of the generic type of [{other:?}] is not supported yet")),
-        };
-        settings.insert(key, value);
-    }
-    Ok(settings)
-}
-
 impl LegacyTemplate {
     /// IndexTemplateMetadata.writeTo
     fn write(&self, out: &mut StreamOut) {
@@ -441,7 +438,7 @@ impl Metadata {
         out.write_vint(p.customs.len() as i32);
         for c in &p.customs {
             out.write_string(c.name());
-            c.write(out);
+            c.write(out, version)?;
         }
         if !version.supports(project_reserved_state_move_to_registry()) {
             out.write_vint(0);
@@ -505,7 +502,7 @@ impl Metadata {
             }
             for _ in 0..input.read_count()? {
                 let name = input.read_string()?;
-                p.customs.push(ProjectCustom::read(&name, input)?);
+                p.customs.push(ProjectCustom::read(&name, input, version)?);
             }
             if !version.supports(project_reserved_state_move_to_registry()) && input.read_vint()? != 0 {
                 return err("reserved project state is not supported yet");
@@ -578,6 +575,30 @@ mod tests {
                         source: "1".into(),
                         options: vec![("content_type".into(), "application/json".into())],
                     }]),
+                    ProjectCustom::ComponentTemplates(vec![("ct".into(), component_template())]),
+                    ProjectCustom::IndexTemplates(vec![(
+                        "it".into(),
+                        es_index::index_templates::ComposableIndexTemplate {
+                            index_patterns: vec!["it-*".into()],
+                            template: Some(es_index::templates::Template {
+                                mappings: Some(br#"{"_doc":{}}"#.to_vec()),
+                                mappings_compressed: Some(es_codec::index_metadata::compress(br#"{"_doc":{}}"#)),
+                                ..Default::default()
+                            }),
+                            composed_of: vec!["ct".into()],
+                            priority: Some(10),
+                            version: None,
+                            meta: Some(serde_json::json!({"a": {"b": 1}})),
+                            data_stream: Some(es_index::index_templates::DataStreamTemplate { hidden: false, allow_custom_routing: true }),
+                            allow_auto_create: Some(false),
+                            ignore_missing_component_templates: Some(vec!["missing".into()]),
+                            deprecated: None,
+                            registry_installed: false,
+                            created_date_millis: Some(1),
+                            modified_date_millis: Some(2),
+                            unmodelled: None,
+                        },
+                    )]),
                     ProjectCustom::Repositories(vec![Repository {
                         name: "r".into(),
                         uuid: "ru".into(),
@@ -588,6 +609,54 @@ mod tests {
                     }]),
                 ],
             },
+        }
+    }
+
+    fn component_template() -> es_index::templates::ComponentTemplate {
+        use es_index::data_stream_options::{FailureStoreTemplate, OptionsTemplate};
+        use es_index::lifecycle_template::{DownsamplingRound, LifecycleTemplate, Resettable, SamplingMethod};
+        use es_index::rollover::TimeValue;
+        let days = |d| TimeValue { duration: d, nanos_per_unit: 86_400_000_000_000 };
+        let mut settings = BTreeMap::new();
+        settings.insert("index.number_of_replicas".to_string(), Some(SettingValue::Str("0".into())));
+        let mut alias = AliasMetadata::default();
+        alias.filter = Some(br#"{"term":{"f":"a"}}"#.to_vec());
+        alias.is_hidden = Some(true);
+        es_index::templates::ComponentTemplate {
+            template: es_index::templates::Template {
+                settings: Some(settings),
+                mappings: Some(br#"{"_doc":{"properties":{"f":{"type":"keyword"}}}}"#.to_vec()),
+                // as read back: the bytes received
+                mappings_compressed: Some(es_codec::index_metadata::compress(br#"{"_doc":{"properties":{"f":{"type":"keyword"}}}}"#)),
+                aliases: Some(vec![("al".into(), alias)]),
+                lifecycle: Some(LifecycleTemplate {
+                    enabled: true,
+                    data_retention: Resettable::Value(days(7)),
+                    downsampling: Resettable::Value(vec![DownsamplingRound::new(days(1), "1h".into()).unwrap()]),
+                    downsampling_method: Resettable::Value(SamplingMethod::LastValue),
+                    frozen_after: Resettable::Undefined,
+                }),
+                data_stream_options: Resettable::Value(OptionsTemplate {
+                    failure_store: Resettable::Value(
+                        FailureStoreTemplate::new(
+                            Resettable::Value(true),
+                            Resettable::Value(LifecycleTemplate {
+                                enabled: true,
+                                data_retention: Resettable::Reset,
+                                downsampling: Resettable::Undefined,
+                                downsampling_method: Resettable::Undefined,
+                                frozen_after: Resettable::Undefined,
+                            }),
+                        )
+                        .unwrap(),
+                    ),
+                }),
+            },
+            version: Some(3),
+            meta: Some(serde_json::json!({"n": 5000000000i64, "x": 1.5, "l": [1, "a"]})),
+            deprecated: Some(true),
+            created_date_millis: Some(10),
+            modified_date_millis: None,
         }
     }
 

@@ -924,6 +924,22 @@ fn whole_metadata(
                         .collect(),
                 ));
             }
+            "component_template" => {
+                let mut templates = Vec::new();
+                for (name, t) in svc.templates().components {
+                    let t = t.map_err(|u| u.into_exception(&name))?;
+                    templates.push((name, t));
+                }
+                md.project.customs.push(ProjectCustom::ComponentTemplates(templates));
+            }
+            "index_template" => {
+                let mut templates = Vec::new();
+                for (name, t) in svc.templates().index {
+                    t.modelled(&name)?;
+                    templates.push((name, t));
+                }
+                md.project.customs.push(ProjectCustom::IndexTemplates(templates));
+            }
             "repositories" => {
                 md.project.customs.push(ProjectCustom::Repositories(
                     svc.repositories()?
