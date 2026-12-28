@@ -397,6 +397,15 @@ impl Node {
             .unwrap_or(self.settings.destructive_requires_name)
     }
 
+    /// AutoCreateIndex.getAutoCreate: the cluster settings' value of
+    /// action.auto_create_index, else the node setting.
+    pub fn auto_create_index(&self) -> crate::auto_create::AutoCreate {
+        self.indices
+            .as_ref()
+            .and_then(|i| i.cluster_settings().auto_create_index())
+            .unwrap_or_else(|| self.settings.auto_create_index.clone())
+    }
+
     pub fn indices_service(&self) -> Result<&Arc<IndicesService>, EsException> {
         self.indices
             .as_ref()

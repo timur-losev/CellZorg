@@ -9,6 +9,7 @@
 // scheduling), the node's index registry and the exceptions they raise.
 
 pub mod aliases;
+pub mod auto_create;
 pub mod allocation_filters;
 pub mod data_streams;
 pub mod data_stream_restore;

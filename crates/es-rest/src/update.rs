@@ -443,7 +443,7 @@ fn auto_create(node: &Node, index: &str) -> Result<(), EsException> {
             Some((false, t)) => {
                 Err(index_not_found_named(&format!("composable template {} forbids index auto creation", patterns_string(t))))
             }
-            None => node.settings.auto_create_index.check(index),
+            None => node.auto_create_index().check(index),
         }
     };
     let request = CreateIndexRequest { name: resolved.clone(), ..Default::default() };

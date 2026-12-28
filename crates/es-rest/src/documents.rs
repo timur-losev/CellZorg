@@ -650,7 +650,7 @@ fn auto_create_missing(node: &Node, items: &[WriteItem], targets: &[String], ing
                 Some((false, t)) => {
                     Err(index_not_found_named(&format!("composable template {} forbids index auto creation", patterns_string(t))))
                 }
-                None => node.settings.auto_create_index.check(name),
+                None => node.auto_create_index().check(name),
             }
         };
         let request = CreateIndexRequest { name: name.clone(), initialize_failure_store: *initialize_failure_store, ..Default::default() };

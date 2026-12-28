@@ -119,6 +119,11 @@ pub const REWRITE_TO_FILTER_BY_FILTER: &str = "search.aggs.rewrite_to_filter_by_
 /// or made read-only.
 pub const DEFAULT_REPOSITORY: &str = "repositories.default_repository";
 
+/// AutoCreateIndex.AUTO_CREATE_INDEX_SETTING (true, false or index name
+/// patterns, default true, Dynamic, NodeScope): whether a write to a
+/// missing index may create it (es-index auto_create).
+pub const AUTO_CREATE_INDEX: &str = "action.auto_create_index";
+
 /// ReindexSettings.REINDEX_PIT_KEEP_ALIVE_SETTING (time, at least 1ms,
 /// default 15m, Dynamic, NodeScope): the keep alive of the point in time a
 /// reindex reads.
@@ -164,7 +169,7 @@ pub const ALLOWED_INLINE_METRIC_SCRIPTS: &str = "search.aggs.allowed_inline_metr
 pub const ALLOWED_STORED_METRIC_SCRIPTS: &str = "search.aggs.allowed_stored_metric_scripts";
 
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 24] = [
+const MODELLED: [&str; 25] = [
     MAX_SYNONYM_RULES,
     MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
@@ -189,6 +194,7 @@ const MODELLED: [&str; 24] = [
     ONLY_ALLOWED_METRIC_SCRIPTS,
     ALLOWED_INLINE_METRIC_SCRIPTS,
     ALLOWED_STORED_METRIC_SCRIPTS,
+    AUTO_CREATE_INDEX,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -262,6 +268,15 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
             parse_bool_setting(text).map(|_| ())
         }
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
+        // the AutoCreate parser's IllegalArgumentException, with the
+        // boolean parse failure before it suppressed
+        AUTO_CREATE_INDEX => crate::auto_create::AutoCreate::parse(text).map(|_| ()).map_err(|reason| {
+            let mut e = EsException::illegal_argument(reason);
+            if let Err(boolean) = parse_bool_setting(text) {
+                e.suppressed.push(boolean);
+            }
+            e
+        }),
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
         REINDEX_PIT_KEEP_ALIVE => parse_reindex_pit_keep_alive(text).map(|_| ()),
         MAX_OPEN_SCROLL_CONTEXT | MAX_BUCKETS => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
@@ -354,6 +369,11 @@ impl ClusterSettings {
     /// action.destructive_requires_name when the metadata sets it (the
     /// node setting applies otherwise: ClusterSettings.applySettings puts
     /// the metadata settings over the node's).
+    /// action.auto_create_index as the cluster settings set it, if they do
+    pub fn auto_create_index(&self) -> Option<crate::auto_create::AutoCreate> {
+        self.get(AUTO_CREATE_INDEX).and_then(|t| crate::auto_create::AutoCreate::parse(&t).ok())
+    }
+
     pub fn destructive_requires_name(&self) -> Option<bool> {
         self.get(DESTRUCTIVE_REQUIRES_NAME).and_then(|t| parse_bool_setting(&t).ok())
     }

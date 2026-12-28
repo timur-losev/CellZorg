@@ -480,7 +480,7 @@ fn should_auto_create(node: &Node, project: &Project, index: &str) -> Result<boo
             Some((false, t)) => {
                 Err(index_not_found_named(&format!("composable template {} forbids index auto creation", patterns_string(t))))
             }
-            None => node.settings.auto_create_index.check(index),
+            None => node.auto_create_index().check(index),
         }
     };
     indices.check_auto_create(index, &check)?;

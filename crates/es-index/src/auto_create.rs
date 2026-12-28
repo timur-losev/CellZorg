@@ -10,14 +10,15 @@
 // Whether a write to a missing index may create it: `action.auto_create_index`
 // is true, false, or a comma-separated list of `+pattern` / `-pattern`
 // expressions, the first match deciding. The allow_auto_create of the
-// composable template that matches overrides the setting (documents.rs
-// asks it first); system indices (always created) are not served by this
-// node.
+// composable template that matches overrides the setting (es-rest
+// documents.rs asks it first); system indices (always created) are not
+// served by this node. The setting is a node setting and a dynamic cluster
+// setting, the cluster's value winning (es-rest Node::auto_create_index).
 
-use es_index::errors::EsException;
+use crate::errors::EsException;
 
 use crate::glob::glob_match;
-use crate::rest::parse_boolean;
+use crate::settings::parse_bool_setting as parse_boolean;
 
 /// AutoCreateIndex.AutoCreate: the parsed setting.
 #[derive(Debug, Clone, PartialEq, Eq)]

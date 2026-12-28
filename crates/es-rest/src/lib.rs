@@ -18,7 +18,7 @@ pub mod percolator;
 pub(crate) mod query_analyzer;
 pub mod allocation_explain;
 pub mod analyze;
-pub mod auto_create;
+pub use es_index::auto_create;
 pub mod can_match;
 pub mod bulk_by_query;
 pub mod capabilities;
