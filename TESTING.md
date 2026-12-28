@@ -529,6 +529,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | 10cea9c: significant_text profiles, with the significance background counts in the query profile | 2542 of 2600 (97.8%): no change; no regressions (the aggregations module's suite 617 of 641: its significant_text profile test passes) |
 | 2026-12-28 | 9ba2488: top_hits profiles, with each bucket's fetch profile and the scores the aggregators read | 2542 of 2600 (97.8%): no change; no regressions (the aggregations module's suite unchanged at 617 of 641) |
 | 2026-12-28 | 20b4997: dense_vector in the columnar modes and the vectordb_columnar mode | 2545 of 2600 (97.9%): no regressions, 3 new passes (`search.vectors/280_vectordb_columnar_index_mode`, all three); flushed and merged vectordb_columnar segments byte-equal to the reference node's but for .si |
+| 2026-12-28 | 16bbdc1: field usage statistics | 2548 of 2600 (98.0%): no regressions, 3 new passes (`indices.stats/60_field_usage`, both, and `search.vectors/50_dense_vector_field_usage`); 60 skipped, 52 failing |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
