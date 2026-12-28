@@ -1,0 +1,12 @@
+## encoder self-check (RFC 3492 encoder vs known values)
+puny("\u516C\u53F8")	"55qx5d" ok
+puny("\u0440\u0444")	"p1ai" ok
+puny("abc\u00E9")	"abc-dma" ok
+puny("\u00DF")	"zca" ok
+puny("\uD83D\uDE00")	"e28h" ok
+puny("\uD840\uDC00")	"j50i" ok
+## non-ASCII rules: 467
+## distinct non-ASCII labels: 447
+## labels whose ACE form toUnicode maps back to the label: 447
+## labels whose ACE form does NOT come back: 0
+## whole rules (ACE form, '.'-joined) that come back unchanged: 467 of 467

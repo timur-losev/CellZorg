@@ -5,9 +5,10 @@ Scope: the observable behaviour of `java.net.InetAddress`, `Inet4Address`,
 Elasticsearch-compatible code depends on: hash codes, equality, the address
 predicates, the textual forms, literal parsing and resolution, the
 `java.net.preferIPv6Addresses` switch, and how network interfaces are named
-and listed on Windows and Linux. One unrelated message
-(`String.substring` bounds) is recorded in `misc.md` because it surfaced in the
-same work.
+and listed on Windows and Linux. Also `java.net.IDN.toUnicode` /
+`toASCII` with flag 0 (`idn.md`), which Apache httpclient's public suffix
+matching depends on. One unrelated message (`String.substring` bounds) is
+recorded in `misc.md` because it surfaced in the same work.
 
 ## Pinned JDK
 
@@ -46,8 +47,10 @@ Sources consulted:
    probe in `probes/` unless it is marked otherwise.
 2. The public Java SE 25 API Javadoc on docs.oracle.com: `InetAddress`,
    `Inet4Address`, `Inet6Address`, and the "Networking Properties" page
-   (`java/net/doc-files/net-properties.html`).
-3. For the **Linux** `NetworkInterface` behaviour only, which could not be
+   (`java/net/doc-files/net-properties.html`), and `IDN`.
+3. For `idn.md`: RFC 3490 (IDNA), RFC 3491 (Nameprep), RFC 3492 (Punycode) and
+   RFC 3454 (stringprep).
+4. For the **Linux** `NetworkInterface` behaviour only, which could not be
    observed here because no Linux environment was available: the public
    OpenJDK source file `src/java.base/unix/native/libnet/NetworkInterface.c`
    on the `openjdk/jdk` master branch (not the exact 27.0.1.1 tag), read only
@@ -66,6 +69,7 @@ behaviour wins.
 | `inetaddress.md` | `hashCode()` (exact formula, 30+ worked values), `equals()`, `getAddress()` and the IPv4/IPv6 class split, the predicates `isAnyLocalAddress` … `isMulticastAddress` and the `isMC*` scopes, `toString()` / `getHostAddress()` text, `HashSet<InetAddress>` iteration order |
 | `resolution.md` | `getByName` / `getAllByName` on IPv4 and IPv6 literals (brackets, `%scope`), on `localhost`, `""` and `null`; the strict IPv4 literal grammar and the "ambiguous literal" rejection; every observed exception message; `java.net.preferIPv6Addresses` and `java.net.preferIPv4Stack`; `InetSocketAddress.getHostString()` and `toString()` |
 | `networkinterface.md` | `NetworkInterface` names, display names, `toString()`, `getIndex()`, `isUp()`, enumeration order and per-interface address order on Windows (observed) and Linux (not observed) |
+| `idn.md` | `IDN.toUnicode` and `IDN.toASCII` with flag 0: the four label separators and the re-join with `.`, ACE prefix detection, Punycode decoding, the IDNA2003 round-trip check, what is returned on each failure (the original label), non-ASCII and over-long labels, `toASCII` exception messages, and a check of every non-ASCII label of the public suffix list bundled in httpclient 4.5.14 |
 | `misc.md` | The `StringIndexOutOfBoundsException` message of `String.substring` |
 
 ## Conventions
@@ -85,6 +89,12 @@ behaviour wins.
 - `probes/nif.jsh` lists this machine's interfaces. Its raw output is
   deliberately **not** kept, because it holds machine-specific addresses.
   `networkinterface.md` quotes a redacted excerpt.
+- `probes/idn.jsh` and `probes/psl.jsh` print strings in double quotes, with
+  every UTF-16 unit outside U+0020..U+007E (and `"` and `\`) written as
+  `\uXXXX`. `(=input)` marks a result equal to the input. `psl.jsh` reads
+  `mozilla/public-suffix-list.txt` straight from
+  `sources/es-dist/elasticsearch-9.6.0/modules/ingest-common/httpclient-4.5.14.jar`
+  and builds ACE forms with its own encoder, written from RFC 3492 §6.3.
 - "Message" always means the exact `getMessage()` text.
 - `int` arithmetic is 32-bit two's complement and wraps. `0x…` values are
   written as unsigned hex of the 32-bit pattern.
@@ -123,6 +133,11 @@ behaviour wins.
    `wireless_32768`, `tunnel_32512` and `ppp_32768`, not the `lo` / `eth0` /
    `net0` names of older JDKs. The loopback interface reports both addresses,
    IPv6 first: `[/0:0:0:0:0:0:0:1, /127.0.0.1]`.
+9. `IDN.toUnicode` never throws (except NPE on `null`). It splits at U+002E,
+   U+3002, U+FF0E and U+FF61, converts each label on its own and always
+   re-joins with `.`. A label decodes only if it is `xn--…` (any case) and
+   passes the IDNA2003 round trip. Any other label, failed or not ACE, is
+   returned as it was in the input. See `idn.md`.
 
 ## Open points
 

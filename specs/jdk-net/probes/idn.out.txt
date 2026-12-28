@@ -1,0 +1,294 @@
+## 1. null, empty, dots only
+toUnicode(null)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "s" is null
+toASCII(null)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "s" is null
+toUnicode("")	"" (=input)
+toUnicode(".")	"." (=input)
+toUnicode("..")	".." (=input)
+toUnicode("...")	"..." (=input)
+toUnicode("\u3002")	"."
+toUnicode("\u3002\u3002")	".."
+toUnicode("\uFF0E")	"."
+toUnicode("\uFF61")	"."
+toUnicode(".\u3002\uFF0E\uFF61")	"...."
+## 2. ASCII labels without the ACE prefix
+toUnicode("a")	"a" (=input)
+toUnicode("A")	"A" (=input)
+toUnicode("com")	"com" (=input)
+toUnicode("COM")	"COM" (=input)
+toUnicode("ABC.Def")	"ABC.Def" (=input)
+toUnicode("a.b.c")	"a.b.c" (=input)
+toUnicode(".com")	".com" (=input)
+toUnicode("com.")	"com." (=input)
+toUnicode(".com.")	".com." (=input)
+toUnicode("a..b")	"a..b" (=input)
+toUnicode("-a")	"-a" (=input)
+toUnicode("a-")	"a-" (=input)
+toUnicode("a_b")	"a_b" (=input)
+toUnicode("a b")	"a b" (=input)
+toUnicode("a/b")	"a/b" (=input)
+toUnicode("*")	"*" (=input)
+toUnicode("*.ck")	"*.ck" (=input)
+toUnicode("!")	"!" (=input)
+toUnicode("123")	"123" (=input)
+toUnicode("a\u0000b")	"a\u0000b" (=input)
+toUnicode("a\u007Fb")	"a\u007Fb" (=input)
+toUnicode("xn-")	"xn-" (=input)
+toUnicode("xn-p1ai")	"xn-p1ai" (=input)
+toUnicode("x--p1ai")	"x--p1ai" (=input)
+toUnicode("ab--p1ai")	"ab--p1ai" (=input)
+## 3. label separators (ASCII labels)
+toUnicode("a\u3002b")	"a.b"
+toUnicode("a\uFF0Eb")	"a.b"
+toUnicode("a\uFF61b")	"a.b"
+toUnicode("A\u3002B")	"A.B"
+toUnicode("a\uFE52b")	"a\uFE52b" (=input)
+toUnicode("a\u2024b")	"a\u2024b" (=input)
+toUnicode("a\uFE12b")	"a\uFE12b" (=input)
+toUnicode("a\u0701b")	"a\u0701b" (=input)
+toUnicode("a\u00B7b")	"a\u00B7b" (=input)
+toUnicode("a\u2E3Cb")	"a\u2E3Cb" (=input)
+toUnicode("a\u3002b.c\uFF0Ed\uFF61e")	"a.b.c.d.e"
+## 4. label separators (ACE labels)
+toUnicode("xn--p1ai.xn--p1ai")	"\u0440\u0444.\u0440\u0444"
+toUnicode("xn--p1ai\u3002xn--p1ai")	"\u0440\u0444.\u0440\u0444"
+toUnicode("xn--p1ai\uFF0Exn--p1ai")	"\u0440\u0444.\u0440\u0444"
+toUnicode("xn--p1ai\uFF61xn--p1ai")	"\u0440\u0444.\u0440\u0444"
+toUnicode("xn--p1ai\uFE52xn--p1ai")	"xn--p1ai\uFE52xn--p1ai" (=input)
+toUnicode("xn--p1ai\u2024xn--p1ai")	"xn--p1ai\u2024xn--p1ai" (=input)
+toUnicode("abc\u3002xn--p1ai")	"abc.\u0440\u0444"
+toUnicode("xn--p1ai\u3002abc")	"\u0440\u0444.abc"
+toUnicode("ABC\u3002xn--p1ai")	"ABC.\u0440\u0444"
+toUnicode("xn--p1ai\u3002")	"\u0440\u0444."
+toUnicode("\u3002xn--p1ai")	".\u0440\u0444"
+toUnicode("xn--p1ai.")	"\u0440\u0444."
+toUnicode(".xn--p1ai")	".\u0440\u0444"
+toUnicode(".xn--p1ai.")	".\u0440\u0444."
+toUnicode("xn--p1ai..xn--p1ai")	"\u0440\u0444..\u0440\u0444"
+toUnicode("xn--p1ai\u3002\u3002xn--p1ai")	"\u0440\u0444..\u0440\u0444"
+toUnicode("abc\u3002def.xn--p1ai")	"abc.def.\u0440\u0444"
+toUnicode("a.b\u3002xn--p1ai\uFF61c")	"a.b.\u0440\u0444.c"
+## 5. mixed good and failing labels
+toUnicode("xn--zz!.xn--p1ai")	"xn--zz!.\u0440\u0444"
+toUnicode("xn--p1ai.xn--zz!")	"\u0440\u0444.xn--zz!"
+toUnicode("xn--p1ai.xn--zca")	"\u0440\u0444.xn--zca"
+toUnicode("xn--zca.xn--p1ai")	"xn--zca.\u0440\u0444"
+toUnicode("xn--p1ai\u3002xn--zz!")	"\u0440\u0444.xn--zz!"
+toUnicode("xn--p1ai.\u00C4BC")	"\u0440\u0444.\u00C4BC"
+toUnicode("\u00C4BC.xn--p1ai")	"\u00C4BC.\u0440\u0444"
+toUnicode("xn--p1ai.\uD800")	"\u0440\u0444.\uD800"
+## 6. valid ACE labels
+toUnicode("xn--55qx5d")	"\u516C\u53F8"
+toUnicode("xn--p1ai")	"\u0440\u0444"
+toUnicode("xn--fiqs8s")	"\u4E2D\u56FD"
+toUnicode("xn--j1amh")	"\u0443\u043A\u0440"
+toUnicode("xn--90a3ac")	"\u0441\u0440\u0431"
+toUnicode("xn--mgbaam7a8h")	"\u0627\u0645\u0627\u0631\u0627\u062A"
+toUnicode("xn--zckzah")	"\u30C6\u30B9\u30C8"
+toUnicode("xn--o3cw4h")	"\u0E44\u0E17\u0E22"
+toUnicode("xn--3e0b707e")	"\uD55C\uAD6D"
+toUnicode("xn--kpry57d")	"\u53F0\u7063"
+toUnicode("xn--4dbrk0ce")	"\u05D9\u05E9\u05E8\u05D0\u05DC"
+toUnicode("xn--mgba3a4f16a")	"\u0627\u06CC\u0631\u0627\u0646"
+toUnicode("xn--mgba3a4fra")	"\u0627\u064A\u0631\u0627\u0646"
+toUnicode("xn--9ca")	"\u00E9"
+toUnicode("xn--abc-dma")	"abc\u00E9"
+toUnicode("xn--55qx5d.xn--j6w193g")	"\u516C\u53F8.\u9999\u6E2F"
+toUnicode("www.xn--55qx5d.cn")	"www.\u516C\u53F8.cn"
+toUnicode("xn--55qaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")	"\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C"
+toUnicode("xn--4gqcdefghijklmnop6arstu")	"\u4E00\u4E01\u4E02\u4E03\u4E04\u4E05\u4E06\u4E07\u4E08\u4E09\u4E0A\u4E0B\u4E0C\u4E0D\u4E0E\u4E10\u4E11\u4E12\u4E13\u4E14"
+toUnicode("xn--mgb0j")	"xn--mgb0j" (=input)
+toUnicode("xn--9ca32wba")	"xn--9ca32wba" (=input)
+## 7. ACE prefix and digit case
+toUnicode("XN--P1AI")	"\u0440\u0444"
+toUnicode("Xn--p1ai")	"\u0440\u0444"
+toUnicode("xN--p1ai")	"\u0440\u0444"
+toUnicode("xn--P1AI")	"\u0440\u0444"
+toUnicode("xn--P1ai")	"\u0440\u0444"
+toUnicode("XN--55QX5D")	"\u516C\u53F8"
+toUnicode("xn--55QX5D")	"\u516C\u53F8"
+toUnicode("XN--ABC-DMA")	"ABC\u00E9"
+toUnicode("xn--ABC-dma")	"ABC\u00E9"
+toUnicode("XN--9CA")	"\u00E9"
+## 8. malformed punycode
+toUnicode("xn--")	"xn--" (=input)
+toUnicode("xn--a")	"xn--a" (=input)
+toUnicode("xn---")	"xn---" (=input)
+toUnicode("xn----")	"xn----" (=input)
+toUnicode("xn--a-")	"xn--a-" (=input)
+toUnicode("xn--ab-")	"xn--ab-" (=input)
+toUnicode("xn--abc-")	"xn--abc-" (=input)
+toUnicode("xn--ABC-")	"xn--ABC-" (=input)
+toUnicode("xn--a!b")	"xn--a!b" (=input)
+toUnicode("xn--zz!")	"xn--zz!" (=input)
+toUnicode("xn--55qx5d!")	"xn--55qx5d!" (=input)
+toUnicode("xn--55qx5d-")	"xn--55qx5d-" (=input)
+toUnicode("xn--p1ai-")	"xn--p1ai-" (=input)
+toUnicode("xn--p1ai-a")	"xn--p1ai-a" (=input)
+toUnicode("xn--99999999999999a")	"xn--99999999999999a" (=input)
+toUnicode("xn--zzzzzzzzzzzzzzzzzz")	"xn--zzzzzzzzzzzzzzzzzz" (=input)
+toUnicode("xn--zzzzzzz")	"\u7BA5\u7CEA\u7E16"
+toUnicode("xn--a-b-c")	"xn--a-b-c" (=input)
+toUnicode("xn---p1ai")	"xn---p1ai" (=input)
+toUnicode("xn--p1ai--")	"xn--p1ai--" (=input)
+toUnicode("xn--a b-dma")	"a b\u00E9"
+toUnicode("xn--a.b-dma")	"xn--a.b-dma" (=input)
+toUnicode("xn-- -bga")	" \u00E9"
+toUnicode("xn--p1ai\u00E9")	"xn--p1ai\u00E9" (=input)
+toUnicode("xn--\u00E9")	"xn--\u00E9" (=input)
+toUnicode("xn--_")	"xn--_" (=input)
+toUnicode("xn--0")	"xn--0" (=input)
+toUnicode("xn--9")	"xn--9" (=input)
+toUnicode("xn--90")	"xn--90" (=input)
+toUnicode("xn--a0")	"xn--a0" (=input)
+## 9. round-trip failures (punycode decodes, ToASCII would not map back)
+toUnicode("xn--zca")	"xn--zca" (=input)
+toUnicode("xn--bc-3fa")	"xn--bc-3fa" (=input)
+toUnicode("xn--9ca7331kdae")	"xn--9ca7331kdae" (=input)
+toUnicode("xn--s0ai")	"xn--s0ai" (=input)
+toUnicode("xn--9ca1619j")	"xn--9ca1619j" (=input)
+toUnicode("xn--ABC-dma")	"ABC\u00E9"
+toUnicode("xn--ab-cja0003a")	"xn--ab-cja0003a" (=input)
+toUnicode("xn--ab-5da5v")	"xn--ab-5da5v" (=input)
+toUnicode("xn--9ca3620v")	"xn--9ca3620v" (=input)
+toUnicode("xn--ab-cja0439b")	"xn--ab-cja0439b" (=input)
+## 10. decoded label prohibited / unassigned / bidi-invalid
+toUnicode("xn--ib9b")	"xn--ib9b" (=input)
+toUnicode("xn--a-9z5g")	"xn--a-9z5g" (=input)
+toUnicode("xn--e28h")	"xn--e28h" (=input)
+toUnicode("xn--tma")	"xn--tma" (=input)
+toUnicode("xn--cj7a")	"xn--cj7a" (=input)
+toUnicode("xn--9ca73d")	"xn--9ca73d" (=input)
+toUnicode("xn--9ca322v")	"xn--9ca322v" (=input)
+toUnicode("xn--zn7c")	"xn--zn7c" (=input)
+toUnicode("xn--1n7c")	"xn--1n7c" (=input)
+toUnicode("xn--0y0c")	"xn--0y0c" (=input)
+toUnicode("xn--1426e")	"xn--1426e" (=input)
+toUnicode("xn--eua")	"xn--eua" (=input)
+toUnicode("xn--a-zhc")	"xn--a-zhc" (=input)
+toUnicode("xn--1-ymc")	"xn--1-ymc" (=input)
+toUnicode("xn--1-zmc")	"xn--1-zmc" (=input)
+## 11. non-ASCII input labels
+toUnicode("\u516C\u53F8")	"\u516C\u53F8" (=input)
+toUnicode("\u0440\u0444")	"\u0440\u0444" (=input)
+toUnicode("\u0420\u0424")	"\u0420\u0424" (=input)
+toUnicode("\u00C4BC")	"\u00C4BC" (=input)
+toUnicode("\u00E4bc")	"\u00E4bc" (=input)
+toUnicode("\uFF21\uFF22\uFF23")	"\uFF21\uFF22\uFF23" (=input)
+toUnicode("\uFF41\uFF42\uFF43")	"\uFF41\uFF42\uFF43" (=input)
+toUnicode("\u00DF")	"\u00DF" (=input)
+toUnicode("\uFB01")	"\uFB01" (=input)
+toUnicode("\u3000")	"\u3000" (=input)
+toUnicode("a\u00ADb")	"a\u00ADb" (=input)
+toUnicode("\u0221")	"\u0221" (=input)
+toUnicode("\u0237")	"\u0237" (=input)
+toUnicode("\uD800")	"\uD800" (=input)
+toUnicode("a\uDC00b")	"a\uDC00b" (=input)
+toUnicode("\uDC00\uD800")	"\uDC00\uD800" (=input)
+toUnicode("\uD83D\uDE00")	"\uD83D\uDE00" (=input)
+toUnicode("\uD835\uDC00")	"\uD835\uDC00" (=input)
+toUnicode("\uE000")	"\uE000" (=input)
+toUnicode("\uFFFD")	"\uFFFD" (=input)
+toUnicode("\u06271")	"\u06271" (=input)
+toUnicode("1\u0627")	"1\u0627" (=input)
+toUnicode("\u05D0a")	"\u05D0a" (=input)
+toUnicode("\u516C\u53F8.xn--p1ai")	"\u516C\u53F8.\u0440\u0444"
+toUnicode("xn--p1ai.\u516C\u53F8")	"\u0440\u0444.\u516C\u53F8"
+toUnicode("\u516C\u53F8\u3002\u9999\u6E2F")	"\u516C\u53F8.\u9999\u6E2F"
+toUnicode("a\u0000\u00E9")	"a\u0000\u00E9" (=input)
+## 12. fullwidth / compatibility forms of the ACE prefix
+toUnicode("\uFF58\uFF4E--p1ai")	"\u0440\u0444"
+toUnicode("\uFF38\uFF2E--p1ai")	"\u0440\u0444"
+toUnicode("\uFF58\uFF4E\uFF0D\uFF0Dp1ai")	"\u0440\u0444"
+toUnicode("xn--\uFF50\uFF11\uFF41\uFF49")	"\u0440\u0444"
+toUnicode("\uFF58n--55qx5d")	"\u516C\u53F8"
+toUnicode("xn\u00AD--p1ai")	"\u0440\u0444"
+toUnicode("\uFF58\uFF4E--zca")	"\uFF58\uFF4E--zca" (=input)
+## 13. lengths
+toUnicode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" (=input) len=63
+toUnicode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" (=input) len=64
+toUnicode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" (=input) len=300
+toUnicode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.xn--p1ai")	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.\u0440\u0444" len=67
+toUnicode("xn--p1ai.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")	"\u0440\u0444.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" len=67
+toUnicode("xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-u3e")	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u00E9" len=56
+toUnicode("xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-v6e")	"xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-v6e" (=input) len=64
+toUnicode("xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-w9e")	"xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-w9e" (=input) len=65
+toUnicode("xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-u3e.xn--p1ai")	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u00E9.\u0440\u0444" len=59
+toUnicode("xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-v6e.xn--p1ai")	"xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-v6e.\u0440\u0444" len=67
+toUnicode("xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai.xn--p1ai")	"\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444.\u0440\u0444" len=119
+toUnicode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.xn--p1ai")	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.\u0440\u0444" len=322
+toUnicode(5 x 63 a + .xn--p1ai).length()	322
+## 14. toASCII (supporting the round-trip analysis)
+toASCII("")	"" (=input)
+toASCII(".")	"." (=input)
+toASCII("..")	EX java.lang.IllegalArgumentException: "Empty label is not a legal name"
+toASCII("a..b")	EX java.lang.IllegalArgumentException: "Empty label is not a legal name"
+toASCII("com.")	"com." (=input)
+toASCII(".com")	EX java.lang.IllegalArgumentException: "Empty label is not a legal name"
+toASCII("a")	"a" (=input)
+toASCII("ABC")	"ABC" (=input)
+toASCII("\u516C\u53F8")	"xn--55qx5d"
+toASCII("\u0440\u0444")	"xn--p1ai"
+toASCII("\u0420\u0424")	"xn--p1ai"
+toASCII("\u00DF")	"ss"
+toASCII("\u00C4bc")	"xn--bc-uia"
+toASCII("\u00E4bc")	"xn--bc-uia"
+toASCII("\uFF41\uFF42\uFF43\u00E9")	"xn--abc-dma"
+toASCII("\uFF41\uFF42\uFF43")	"abc"
+toASCII("\uFB01\u00E9")	"xn--fi-cja"
+toASCII("xn--p1ai")	"xn--p1ai" (=input)
+toASCII("XN--P1AI")	"XN--P1AI" (=input)
+toASCII("xn--zz!")	"xn--zz!" (=input)
+toASCII("a\u3002b")	"a.b"
+toASCII("\u516C\u53F8\u3002\u9999\u6E2F")	"xn--55qx5d.xn--j6w193g"
+toASCII("\u516C\u53F8\uFF61\u9999\u6E2F")	"xn--55qx5d.xn--j6w193g"
+toASCII("a\u200Db\u00E9")	"xn--ab-cja"
+toASCII("a\u00ADb\u00E9")	"xn--ab-cja"
+toASCII("\uD835\uDC00\u00E9")	"xn--a-bga"
+toASCII("ABC\u00E9")	"xn--abc-dma"
+toASCII("abc")	"abc" (=input)
+toASCII("\u3000\u00E9")	"xn-- -bga"
+toASCII("\uD800")	EX java.lang.IllegalArgumentException: "java.text.ParseException: A prohibited code point was found in the input\uD800"
+toASCII("\uD83D\uDE00")	EX java.lang.IllegalArgumentException: "java.text.ParseException: An unassigned code point was found in the input \uD83D\uDE00"
+toASCII("\u0221")	EX java.lang.IllegalArgumentException: "java.text.ParseException: An unassigned code point was found in the input \u0221"
+toASCII("\u0237")	EX java.lang.IllegalArgumentException: "java.text.ParseException: An unassigned code point was found in the input \u0237"
+toASCII("\uFFFD")	EX java.lang.IllegalArgumentException: "java.text.ParseException: A prohibited code point was found in the input\uFFFD"
+toASCII("\uE000")	EX java.lang.IllegalArgumentException: "java.text.ParseException: A prohibited code point was found in the input\uE000"
+toASCII("\u0340")	"xn--ksa"
+toASCII("\u06271")	EX java.lang.IllegalArgumentException: "java.text.ParseException: The input does not conform to the rules for BiDi code points.\u06271"
+toASCII("1\u0627")	EX java.lang.IllegalArgumentException: "java.text.ParseException: The input does not conform to the rules for BiDi code points.1\u0627"
+toASCII("\u0627\u0661")	EX java.lang.IllegalArgumentException: "java.text.ParseException: The input does not conform to the rules for BiDi code points.\u0627\u0661"
+toASCII("\u05D0a")	EX java.lang.IllegalArgumentException: "java.text.ParseException: The input does not conform to the rules for BiDi code points.\u05D0a"
+toASCII("a b")	"a b" (=input)
+toASCII("a_b")	"a_b" (=input)
+toASCII("-a")	"-a" (=input)
+toASCII("xn--abc")	"xn--abc" (=input)
+toASCII("xn--\u00E9")	EX java.lang.IllegalArgumentException: "The input starts with the ACE Prefix"
+toASCII("XN--\u00E9")	EX java.lang.IllegalArgumentException: "The input starts with the ACE Prefix"
+toASCII("\uFF58\uFF4E--\u00E9")	EX java.lang.IllegalArgumentException: "The input starts with the ACE Prefix"
+toASCII("\u0080")	EX java.lang.IllegalArgumentException: "java.text.ParseException: A prohibited code point was found in the input\u0080"
+toASCII("a\u0000b")	"a\u0000b" (=input)
+toASCII("a\u0000\u00E9")	"xn--a\u0000-cja"
+toASCII("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")	"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" (=input) len=63
+toASCII("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")	EX java.lang.IllegalArgumentException: "The label in the input is too long"
+toASCII("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u00E9")	"xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-u3e" len=63
+toASCII("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u00E9")	EX java.lang.IllegalArgumentException: "The label in the input is too long"
+toASCII("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com")	EX java.lang.IllegalArgumentException: "The label in the input is too long"
+toASCII("\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C\u516C")	"xn--55qaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+toASCII(5 x 63 a).length()	319
+## 15. supplementary planes, sigma, ZWNJ, trailing fullwidth dots
+toUnicode("xn--j50i")	"\uD840\uDC00"
+toUnicode("xn--hj8c")	"\uD801\uDC28"
+toUnicode("xn--ci8c")	"xn--ci8c" (=input)
+toUnicode("xn--3xa")	"xn--3xa" (=input)
+toUnicode("xn--4xa")	"\u03C3"
+toUnicode("xn--ab-cja6992a")	"xn--ab-cja6992a" (=input)
+toUnicode("xn--mgba8e")	"\u0627\u0640\u0627"
+toUnicode("a\uFF0E")	"a."
+toUnicode("\uFF0Ea")	".a"
+toUnicode("\uD840\uDC00")	"\uD840\uDC00" (=input)
+toUnicode("\uD801\uDC00")	"\uD801\uDC00" (=input)
+toASCII("\uD840\uDC00")	"xn--j50i"
+toASCII("\uD801\uDC00")	"xn--hj8c"
+toASCII("\uD801\uDC28")	"xn--hj8c"
+toASCII("\u03C2")	"xn--4xa"
+toASCII("a\u200Cb\u00E9")	"xn--ab-cja"
