@@ -114,6 +114,7 @@ mod percentiles;
 mod ip_prefix;
 mod ip_range;
 mod pipeline;
+pub(crate) mod profile;
 mod range;
 mod reduced;
 mod sampler;
@@ -265,6 +266,16 @@ pub struct TermsOpts {
     pub missing: Option<Value>,
     /// `value_type`: the user's hint of the values source type
     pub value_type: Option<value_type::ValueType>,
+    /// collect_mode (SubAggCollectionMode), when given: when the
+    /// sub-aggregations collect, which only the profile shows
+    pub collect_mode: Option<CollectMode>,
+}
+
+/// Aggregator.SubAggCollectionMode
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectMode {
+    DepthFirst,
+    BreadthFirst,
 }
 
 impl Default for TermsOpts {
@@ -279,6 +290,7 @@ impl Default for TermsOpts {
             include_exclude: None,
             missing: None,
             value_type: None,
+            collect_mode: None,
         }
     }
 }
@@ -360,6 +372,18 @@ impl TermsOrder {
     /// Whether an element orders on a sub-aggregation path
     fn has_paths(&self) -> bool {
         self.0.iter().any(|(by, _)| matches!(by, OrderBy::Path(_)))
+    }
+
+    /// TermsAggregator.aggsUsedForSorting: the sub-aggregation each path
+    /// starts with
+    fn sorted_on(&self) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter_map(|(by, _)| match by {
+                OrderBy::Path(p) => Some(p.first()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The comparator over (key, doc count) pairs, of an order without
@@ -1022,13 +1046,17 @@ fn parse_typed(name: &str, ty: &str, b: &serde_json::Map<String, Value>) -> Resu
                     // same buckets
                     "collect_mode" => {
                         let mode = histogram::string_value("terms", k, v)?;
-                        if mode != "depth_first" && mode != "breadth_first" {
-                            return Err(field_failure(
-                                "terms",
-                                "collect_mode",
-                                vec![("parse_exception", format!("no [collect_mode] found for value [{mode}]"))],
-                            ));
-                        }
+                        opts.collect_mode = Some(match mode {
+                            "depth_first" => CollectMode::DepthFirst,
+                            "breadth_first" => CollectMode::BreadthFirst,
+                            _ => {
+                                return Err(field_failure(
+                                    "terms",
+                                    "collect_mode",
+                                    vec![("parse_exception", format!("no [collect_mode] found for value [{mode}]"))],
+                                ))
+                            }
+                        });
                     }
                     "size" => {
                         size = int_value("terms", "size", v)?;
@@ -2518,6 +2546,8 @@ pub fn collect(
         }
         false => matching,
     };
+    let cx = profile::Cx { reader, types, match_all, match_none, time_series: queries.time_series };
+    profile::describe_tree(&cx, specs, &resolved)?;
     collect_level(reader, matching, specs, &resolved, types, Top { match_all, points: match_all })
 }
 
@@ -2767,6 +2797,7 @@ fn collect_level(
 ) -> Result<Vec<ShardAgg>, DslError> {
     let mut out = Vec::with_capacity(specs.len());
     for (spec, r) in specs.iter().zip(resolved) {
+        let frame = profile::enter(reader, spec, matching, types);
         out.push(match &spec.kind {
             AggKind::Terms { size, order, opts } => {
                 collect_terms(reader, matching, spec, r, types, *size, order, opts, top.match_all)?
@@ -2817,6 +2848,7 @@ fn collect_level(
             }
             _ => collect_metric(reader, matching, spec, r, types, top.points)?,
         });
+        profile::exit(frame);
     }
     Ok(out)
 }
@@ -3160,6 +3192,7 @@ fn terms_buckets<K: Ord + std::hash::Hash + Clone>(
     let with_subs = !spec.subs.is_empty();
     let mut counts: HashMap<K, u64> = HashMap::new();
     let mut docs: HashMap<K, Vec<Vec<i32>>> = HashMap::new();
+    let collected: usize = keyed.iter().map(Vec::len).sum();
     for (i, pairs) in keyed.into_iter().enumerate() {
         for (doc, key, n) in pairs {
             if with_subs {
@@ -3171,6 +3204,7 @@ fn terms_buckets<K: Ord + std::hash::Hash + Clone>(
     for key in zero_keys {
         counts.entry(key).or_insert(0);
     }
+    profile::buckets_collected(counts.len(), collected);
     if thresholds.order.has_paths() {
         return terms_buckets_by_path(reader, counts, docs, leaves, spec, r, types, thresholds);
     }

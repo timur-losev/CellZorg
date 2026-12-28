@@ -828,6 +828,8 @@ pub(crate) struct ShardQueryProfile {
     pub dfs: Option<DfsProfile>,
     pub searches: Vec<QueryProfile>,
     pub rescore: Vec<ProfileResult>,
+    /// the aggregators (aggs/profile.rs)
+    pub aggregations: Vec<ProfileResult>,
 }
 
 #[cfg(test)]

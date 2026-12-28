@@ -154,6 +154,14 @@ pub fn check_execution_hint(spec: &CardinalitySpec) -> Result<(), DslError> {
 /// HyperLogLogPlusPlus.precisionFromThreshold: the bits a hash table of
 /// `count` entries at the maximum load factor needs, in 4 bytes an entry
 /// (PackedInts.bitsRequired), clamped to the precision range.
+/// CardinalityAggregatorFactory.precision: the threshold's, or the default
+pub(super) fn precision(c: &CardinalitySpec) -> Result<u32, DslError> {
+    match c.precision_threshold {
+        Some(t) => precision_from_threshold(t),
+        None => Ok(DEFAULT_PRECISION),
+    }
+}
+
 fn precision_from_threshold(count: i64) -> Result<u32, DslError> {
     // count / MAX_LOAD_FACTOR: a long over a float, in float arithmetic
     let entries = ((count as f32 / MAX_LOAD_FACTOR) as f64).ceil() as i64;
@@ -394,10 +402,7 @@ pub fn collect(
     if let (Source::Unmapped, None) = (r.source, missing) {
         return Ok(ShardAgg::Cardinality(None));
     }
-    let p = match c.precision_threshold {
-        Some(t) => precision_from_threshold(t)?,
-        None => DEFAULT_PRECISION,
-    };
+    let p = precision(c)?;
     let mut hll = Hll::new(p);
     // the hash of the missing value, by the source's kind; and whether it
     // makes a long source floating point (MissingValues.replaceMissing:

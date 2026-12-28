@@ -1087,6 +1087,8 @@ pub(super) fn collect(
         }
         _ => unreachable!("prepare refused the other sources"),
     };
+    let pairs = entries.iter().map(|(_, _, docs)| docs.iter().map(Vec::len).sum::<usize>()).sum();
+    super::profile::buckets_collected(entries.len(), pairs);
     finish(reader, spec, s, r, types, prepared, subset_size, keys, entries, value_count)
 }
 

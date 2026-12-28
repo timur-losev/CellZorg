@@ -2663,8 +2663,10 @@ impl Node {
         // SearchService.createContext: Profilers when the source asks for a
         // profile
         let profiling = shards.first().is_some_and(|&(_, t)| tr(t).profile);
-        if profiling && !specs.is_empty() {
-            return Err(EsException::not_supported("profiling a search with aggregations is not supported yet"));
+        if profiling {
+            if let Some(reason) = crate::aggs::profile::refusal(specs) {
+                return Err(EsException::not_supported(reason));
+            }
         }
         if profiling && is_scroll {
             return Err(EsException::not_supported("profiling a scroll search is not supported yet"));
@@ -3089,6 +3091,8 @@ impl Node {
             // the search's timeout and task (a timed out result is not
             // cached)
             let executed = Instant::now();
+            // AggregationProfiler: the aggregators of the shard's collection
+            let agg_profiler = (translated.profile && !specs.is_empty()).then(crate::aggs::profile::Session::start);
             let cancellation = crate::search_cancel::ShardCancellation::start(search_task.clone(), translated.timeout, is_scroll);
             let checked = |reader: &mut IndexReader| match execute(reader) {
                 Ok(_) if cancellation.timed_out() => Err(crate::search_cancel::search_timeout_exception()),
@@ -3112,6 +3116,7 @@ impl Node {
                 }
             };
             drop(cancellation);
+            let agg_profile = agg_profiler.map(crate::aggs::profile::Session::finish);
             let QueryPhaseResult { total, hits, sorted, groups, max_score, mut aggs, terminated_early, suggest, rescored } = executed_result;
             let collect_nanos = crate::profile::elapsed_nanos(executed);
             // MatchedQueriesPhase: each named query's weight over the shard
@@ -3126,7 +3131,11 @@ impl Node {
                 crate::percolator::refuse_profile(query)?;
             }
             let profile = match translated.profile {
-                true => Some(profile_query_phase(&mut reader, query, translated, is_search, size, &rescored, knn_count > 0, collect_nanos)?),
+                true => {
+                    let mut p = profile_query_phase(&mut reader, query, translated, is_search, size, &rescored, knn_count > 0, collect_nanos)?;
+                    p.aggregations = agg_profile.unwrap_or_default();
+                    Some(p)
+                }
                 false => None,
             };
             // TopHitsAggregator.buildAggregation: each bucket's top docs
@@ -3798,7 +3807,7 @@ impl Node {
                         shard_id: shards[s].0 as i32,
                         dfs: p.dfs,
                         searches: p.searches,
-                        aggregations: Vec::new(),
+                        aggregations: p.aggregations,
                         rescore: p.rescore,
                         fetch,
                     })
@@ -4296,6 +4305,7 @@ fn profile_query_phase(
         dfs: None,
         searches: vec![crate::profile::QueryProfile { query: roots, rewrite_time, collector, vector_operations_count: None }],
         rescore,
+        aggregations: Vec::new(),
     })
 }
 

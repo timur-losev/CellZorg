@@ -53,6 +53,12 @@ impl OrderPath {
     pub(super) fn text(&self) -> String {
         self.raw.join(">")
     }
+
+    /// AggregationPath.resolveTopmostAggregator: the path's first
+    /// aggregation
+    pub(super) fn first(&self) -> &str {
+        &self.elements[0].name
+    }
 }
 
 /// BucketOrder.aggregation(path, asc) as InternalOrder.Parser calls it:
