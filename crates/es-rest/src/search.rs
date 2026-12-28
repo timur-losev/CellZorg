@@ -3137,29 +3137,10 @@ impl Node {
             if translated.profile {
                 crate::percolator::refuse_profile(query)?;
             }
-            let profile = match translated.profile {
-                true => {
-                    let mut agg_profile = agg_profile.unwrap_or_default();
-                    // a non-collecting aggregator needs no scores
-                    agg_profile.scores = agg_profile.collects && crate::aggs::needs_scores(&specs);
-                    let mut p = profile_query_phase(
-                        &mut reader,
-                        query,
-                        translated,
-                        is_search,
-                        size,
-                        &rescored,
-                        knn_count > 0,
-                        collect_nanos,
-                        &agg_profile,
-                    )?;
-                    p.aggregations = agg_profile.results;
-                    Some(p)
-                }
-                false => None,
-            };
             // TopHitsAggregator.buildAggregation: each bucket's top docs
-            // fetched on the shard
+            // fetched on the shard (in the query phase, which the profile
+            // covers)
+            let mut top_hits_profile = None;
             if let (Some(shard_aggs), true) = (aggs.as_mut(), has_top_hits) {
                 let cx = TopHitsShard {
                     target: &targets[t],
@@ -3173,9 +3154,34 @@ impl Node {
                     field_data: metrics[s].as_ref().map(|m| &m.field_data),
                     node_id: &self.local.id,
                     total_as_int: total_hits_as_int,
+                    profiling: translated.profile,
                 };
-                cx.fetch(&mut reader, specs, shard_aggs)?;
+                top_hits_profile = Some(cx.fetch(&mut reader, specs, shard_aggs)?);
             }
+            let profile = match translated.profile {
+                true => {
+                    let mut agg_profile = agg_profile.unwrap_or_default();
+                    // a non-collecting aggregator needs no scores
+                    agg_profile.scores = agg_profile.collects && agg_profile.needs_scores;
+                    let (fetched, populated) = top_hits_profile.unwrap_or_default();
+                    agg_profile.populated = populated;
+                    let mut p = profile_query_phase(
+                        &mut reader,
+                        query,
+                        translated,
+                        is_search,
+                        size,
+                        &rescored,
+                        knn_count > 0,
+                        collect_nanos,
+                        &agg_profile,
+                    )?;
+                    p.aggregations = agg_profile.results;
+                    crate::aggs::profile::fetch_profiles(&mut p.aggregations, specs, &fetched);
+                    Some(p)
+                }
+                false => None,
+            };
             let explain = translated.explain.then(|| (query.clone(), rescored));
             Ok(ShardResult {
                 total,
@@ -4277,6 +4283,12 @@ fn profile_query_phase(
         count_only: size_zero && t.limits.none(),
         agg_collect: aggs.collects,
     };
+    // where only the aggregations read the scores, as often as they
+    // read them
+    let score_reads = match size_zero && t.limits.min_score.is_none() && aggs.scores {
+        true => aggs.score_reads.as_deref(),
+        false => None,
+    };
     // a join rewrites to the documents it joins, which the profiler
     // cannot tell from other precomputed hits
     if crate::join_query::holds_join(query) {
@@ -4284,7 +4296,7 @@ fn profile_query_phase(
     }
     let fail = search_failure(query);
     let (mut roots, rewrite_time) =
-        crate::profile::profile_query(reader, query, mode, &text, ES_DEFAULT_SIMILARITY, &[], &fail)?;
+        crate::profile::profile_query(reader, query, mode, score_reads, &text, ES_DEFAULT_SIMILARITY, &[], &fail)?;
     let (before, after): (Vec<_>, Vec<_>) = agg_weights.iter().cloned().partition(|w| w.before);
     let first = crate::profile::filter_roots(reader, &before, &text, ES_DEFAULT_SIMILARITY, &fail)?;
     roots.splice(0..0, first);
@@ -4303,7 +4315,7 @@ fn profile_query_phase(
                 let fail = search_failure(&r.query);
                 let scored = QueryMode { scores: true, count_only: false, agg_collect: false };
                 let (trees, _) =
-                    crate::profile::profile_query(reader, &r.query, scored, &text, ES_DEFAULT_SIMILARITY, &debug, &fail)?;
+                    crate::profile::profile_query(reader, &r.query, scored, None, &text, ES_DEFAULT_SIMILARITY, &debug, &fail)?;
                 roots.extend(trees);
                 let description = core_codec_lucene::weight_explain::query_string(&r.query, "", &text);
                 rescore.push(crate::profile::rescore_result("query", description, r.window(), crate::profile::elapsed_nanos(started)));
@@ -4317,6 +4329,24 @@ fn profile_query_phase(
             )),
         }
     }
+    // TopFieldCollector.populateScores: a field sorted top_hits with
+    // track_scores weights the query again for each bucket's top docs
+    // and scores them; Elasticsearch's profile lists its tree twice
+    let leaves = vec![true; reader.leaves.len()];
+    let populated: Vec<crate::profile::FilterWeight> = aggs
+        .populated
+        .iter()
+        .flat_map(|docs| {
+            let w = crate::profile::FilterWeight {
+                query: query.clone(),
+                usage: crate::profile::FilterUse::Scored(docs.clone()),
+                leaves: leaves.clone(),
+                before: false,
+            };
+            [w.clone(), w]
+        })
+        .collect();
+    roots.extend(crate::profile::filter_roots(reader, &populated, &text, ES_DEFAULT_SIMILARITY, &fail)?);
     // QueryPhaseCollectorManager's top docs collector
     let top = if size_zero {
         "PartialHitCountCollector"
@@ -4434,6 +4464,8 @@ struct TopHitsShard<'a> {
     field_data: Option<&'a es_index::fielddata::FieldDataCache>,
     node_id: &'a str,
     total_as_int: bool,
+    /// FetchProfiler: each bucket's fetch profiled
+    profiling: bool,
 }
 
 /// A top_hits aggregation's sub-search on a target
@@ -4500,8 +4532,10 @@ impl TopHitsShard<'_> {
     }
 
     /// TopHitsAggregator.buildAggregation for each bucket of the shard's
-    /// aggregations: its top docs, rescored without a sort, and fetched.
-    fn fetch(&self, reader: &mut IndexReader, specs: &[AggSpec], aggs: &mut [ShardAgg]) -> Result<(), EsException> {
+    /// aggregations: its top docs, rescored without a sort, and fetched;
+    /// under the profiler each bucket's fetch profile (the fetch of a
+    /// bucket that collected docs), by top_hits aggregation.
+    fn fetch(&self, reader: &mut IndexReader, specs: &[AggSpec], aggs: &mut [ShardAgg]) -> Result<TopHitsProfile, EsException> {
         use crate::aggs::top_hits;
         // every factory is built, whether a bucket collects or not
         let plans = top_hits::specs(specs)
@@ -4513,8 +4547,13 @@ impl TopHitsShard<'_> {
         let mut stored: HashMap<usize, HashMap<(usize, usize), LeafFetch>> = HashMap::new();
         let mut highlight_caches: HashMap<usize, SegmentDocsCache> = HashMap::new();
         let mut inner_state = InnerHitsState::default();
-        crate::aggs::for_each_top_hits(specs, aggs, &mut |id, _, th, shard| {
+        let mut profiles: Vec<Vec<crate::profile::ProfileResult>> = vec![Vec::new(); plans.len()];
+        let mut populated: Vec<Vec<(usize, Vec<i32>)>> = Vec::new();
+        crate::aggs::for_each_top_hits::<EsException>(specs, aggs, &mut |id, _, th, shard| {
             let plan = &plans[id];
+            // TopHitsAggregator.buildAggregation: a bucket that collected
+            // no doc builds an empty result, unfetched
+            let fetch_started = (self.profiling && !shard.collected.is_empty()).then(Instant::now);
             let from_size = th.from as usize + th.size as usize;
             let top_n = match plan.sort {
                 // the rescore windows widen an unsorted bucket's top docs
@@ -4623,15 +4662,44 @@ impl TopHitsShard<'_> {
                 };
                 hits.push(top_hits::TopHit { doc, score, values, formatted, head, tail });
             }
+            if let Some(started) = fetch_started {
+                let tally = crate::profile::FetchTally {
+                    hits: hits.len() as i64,
+                    leaves: hits.iter().map(|h| reader.leaves.partition_point(|l| l.doc_base <= h.doc).saturating_sub(1)).collect(),
+                    nanos: crate::profile::elapsed_nanos(started),
+                };
+                profiles[id].push(crate::profile::fetch_result(&plan.fetch.profile_shape(translated), &tally));
+                // TopFieldCollector.populateScores: the top docs by leaf,
+                // in doc order
+                if plan.sort.is_some() && th.track_scores && !hits.is_empty() {
+                    let mut docs: Vec<i32> = hits.iter().map(|h| h.doc).collect();
+                    docs.sort_unstable();
+                    let mut by_leaf: Vec<(usize, Vec<i32>)> = Vec::new();
+                    for doc in docs {
+                        let li = reader.leaves.partition_point(|l| l.doc_base <= doc).saturating_sub(1);
+                        let local = doc - reader.leaves[li].doc_base;
+                        match by_leaf.last_mut() {
+                            Some((l, d)) if *l == li => d.push(local),
+                            _ => by_leaf.push((li, vec![local])),
+                        }
+                    }
+                    populated.push(by_leaf);
+                }
+            }
             shard.hits = hits;
             shard.max_score = max_score;
             shard.sort = plan.sort.clone();
             shard.total_as_int = self.total_as_int;
             shard.collected = Vec::new();
             Ok(())
-        })
+        })?;
+        Ok((profiles, populated))
     }
 }
+
+/// Under the profiler: each top_hits aggregation's fetch profiles, and
+/// the top docs of each bucket whose scores were populated, by leaf.
+type TopHitsProfile = (Vec<Vec<crate::profile::ProfileResult>>, Vec<Vec<(usize, Vec<i32>)>>);
 
 /// Whether the doc (global) is a nested document: its segment, its number
 /// there and the root document it belongs to.

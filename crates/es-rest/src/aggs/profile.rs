@@ -50,6 +50,9 @@
 //     AbstractRareTermsAggregator,StringRareTermsAggregator}.java
 //   aggregations/bucket/histogram/{VariableWidthHistogramAggregatorFactory,
 //     VariableWidthHistogramAggregator}.java
+//   aggregations/metrics/TopHitsAggregator.java (scoreMode,
+//     collectDebugInfo), aggregations/MultiBucketCollector.java
+//     (ScoreCachingScorable)
 //   aggregations/support/CoreValuesSourceType.java (prepareDateRounding)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java
 // (maybeUseArray, fixedRoundingPoints), common/LocalTimeOffset.java
@@ -360,6 +363,10 @@ struct Node {
     /// its factory created its weights as it was built, before the main
     /// query's (AdjacencyMatrixAggregatorFactory)
     weights_first: bool,
+    /// it reads the matches' scores (scoring)
+    scores: bool,
+    /// the scores it read: by leaf, the times it read each document's
+    scored: Vec<std::collections::BTreeMap<i32, i64>>,
     children: Vec<Node>,
 }
 
@@ -470,8 +477,75 @@ impl Session {
         // a global aggregator collects in a search of its own, a
         // non-collecting or filter-by-filter one through no leaf collector
         let collects = st.roots.iter().any(|n| !n.never_built && !matches!(n.mode, Mode::NoCollect | Mode::FromFilters));
-        AggProfile { results: st.roots.iter().map(Node::result).collect(), weights, collects, scores: false }
+        let needs_scores = st.roots.iter().any(needs_scores);
+        // a global aggregator's sub-aggregators read the scores of a
+        // search of their own
+        let collecting: Vec<&Node> = st.roots.iter().filter(|n| n.mode != Mode::NoCollect).collect();
+        let score_reads = score_reads(&collecting, st.segments);
+        AggProfile {
+            results: st.roots.iter().map(Node::result).collect(),
+            weights,
+            collects,
+            needs_scores,
+            score_reads: Some(score_reads),
+            scores: false,
+            populated: Vec::new(),
+        }
     }
+}
+
+/// TopHitsAggregator.collectDebugInfo under the profiler: the fetch of
+/// each bucket it built with top docs (buildAggregation), in the order
+/// it built them, as its time and breakdown. `fetched`: each top_hits
+/// aggregation's (depth first, in request order: for_each_top_hits).
+pub(crate) fn fetch_profiles(results: &mut [ProfileResult], specs: &[AggSpec], fetched: &[Vec<ProfileResult>]) {
+    fn count(specs: &[AggSpec]) -> usize {
+        specs.iter().map(|s| usize::from(matches!(s.kind, AggKind::TopHits(_))) + count(&s.subs)).sum()
+    }
+    fn visit(results: &mut [ProfileResult], specs: &[AggSpec], fetched: &[Vec<ProfileResult>], next: &mut usize) {
+        for spec in specs {
+            let node = results.iter_mut().find(|r| r.description == spec.name);
+            if matches!(spec.kind, AggKind::TopHits(_)) {
+                let id = *next;
+                *next += 1;
+                // a never built aggregator collects no debug
+                let Some(node) = node.filter(|n| n.debug.iter().any(|(k, _)| k == "built_buckets")) else {
+                    continue;
+                };
+                let mut list = String::from("[");
+                for (i, fetch) in fetched.get(id).into_iter().flatten().enumerate() {
+                    if i > 0 {
+                        list.push(',');
+                    }
+                    let mut breakdown = String::from("{");
+                    for (j, (k, v)) in fetch.breakdown.iter().enumerate() {
+                        if j > 0 {
+                            breakdown.push(',');
+                        }
+                        breakdown.push_str(&format!("{}:{v}", string(k)));
+                    }
+                    breakdown.push('}');
+                    // a HashMap of its own
+                    let entry = hash_map_ordered(
+                        vec![("time".to_string(), fetch.time.to_string()), ("breakdown".to_string(), breakdown)],
+                        16,
+                    );
+                    let fields: Vec<String> = entry.iter().map(|(k, v)| format!("{}:{v}", string(k))).collect();
+                    list.push_str(&format!("{{{}}}", fields.join(",")));
+                }
+                list.push(']');
+                let mut debug = std::mem::take(&mut node.debug);
+                debug.push(("fetch_profile".to_string(), list));
+                node.debug = hash_map_ordered(debug, 16);
+                continue;
+            }
+            match node {
+                Some(node) => visit(&mut node.children, &spec.subs, fetched, next),
+                None => *next += count(&spec.subs),
+            }
+        }
+    }
+    visit(results, specs, fetched, &mut 0);
 }
 
 /// BestBucketsDeferringCollector.prepareSelectedBuckets: a terms
@@ -513,8 +587,74 @@ pub(crate) struct AggProfile {
     /// collector is not NO_OP_COLLECTOR, so the searcher builds the
     /// query's scorers for it)
     pub collects: bool,
-    /// one of them needs the matches' scores (set by the search)
+    /// one of them needs the matches' scores (its ScoreMode)
+    pub needs_scores: bool,
+    /// by leaf, the times the aggregators read each document's score
+    pub score_reads: Option<Vec<std::collections::BTreeMap<i32, i64>>>,
+    /// the main query is scored for them (set by the search)
     pub scores: bool,
+    /// the top docs, by leaf, of each bucket of a field sorted top_hits
+    /// with track_scores, scored again (set by the search)
+    pub populated: Vec<Vec<(usize, Vec<i32>)>>,
+}
+
+/// Whether an aggregator reads the matches' scores: a sampler, a
+/// scripted_metric, an aggregation whose script may read `_score`, or a
+/// top_hits (TopHitsAggregator.scoreMode: COMPLETE_NO_SCORES for a sort
+/// that needs no score without track_scores).
+fn scoring(spec: &AggSpec) -> bool {
+    match &spec.kind {
+        AggKind::TopHits(th) => {
+            th.track_scores
+                || th.sort.as_ref().is_none_or(|sort| {
+                    sort.iter().any(|s| match s {
+                        crate::sort::SortSpec::Score(_) => true,
+                        crate::sort::SortSpec::Script(sc) => {
+                            sc.script.script_type == crate::script::ScriptType::Stored || sc.script.id_or_code.contains("_score")
+                        }
+                        _ => false,
+                    })
+                })
+        }
+        _ => super::sampler::scored_kind(&spec.kind) || super::value_script::may_read_score(spec),
+    }
+}
+
+/// An aggregator's ScoreMode needs scores: its own or a sub-aggregator's.
+fn needs_scores(node: &Node) -> bool {
+    node.scores || node.children.iter().any(needs_scores)
+}
+
+/// The scores read through sibling collectors (MultiBucketCollector):
+/// two or more needing scores share a ScoreCachingScorable, which reads
+/// a document's score once whatever reads it below them; one passes the
+/// scorer on as it is, read as often as its aggregator reads it.
+fn score_reads(siblings: &[&Node], segments: usize) -> Vec<std::collections::BTreeMap<i32, i64>> {
+    let needing: Vec<&Node> = siblings.iter().copied().filter(|n| needs_scores(n)).collect();
+    match needing.as_slice() {
+        [] => vec![Default::default(); segments],
+        [one] if one.scores => one.scored.clone(),
+        [one] => score_reads(&one.children.iter().collect::<Vec<_>>(), segments),
+        many => {
+            fn read(node: &Node, out: &mut [std::collections::BTreeMap<i32, i64>]) {
+                if node.scores {
+                    for (o, leaf) in out.iter_mut().zip(&node.scored) {
+                        for &doc in leaf.keys() {
+                            o.insert(doc, 1);
+                        }
+                    }
+                }
+                for c in &node.children {
+                    read(c, out);
+                }
+            }
+            let mut out = vec![Default::default(); segments];
+            for n in many {
+                read(n, &mut out);
+            }
+            out
+        }
+    }
 }
 
 /// The weights of an aggregator and of its sub-aggregators, as they were
@@ -622,7 +762,8 @@ pub(crate) fn refusal(specs: &[AggSpec]) -> Option<String> {
             | AggKind::VariableWidthHistogram(_)
             | AggKind::AdjacencyMatrix(_)
             | AggKind::Diversified(_)
-            | AggKind::SignificantText(_) => None,
+            | AggKind::SignificantText(_)
+            | AggKind::TopHits(_) => None,
             other => Some(other.name()),
         };
         if let Some(what) = refused {
@@ -744,6 +885,8 @@ fn describe_level(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved], parent: Par
             recorded: None,
             sequences: Vec::new(),
             weights_first: d.weights_first,
+            scores: scoring(spec),
+            scored: vec![Default::default(); cx.reader.leaves.len()],
             children,
         });
     }
@@ -845,6 +988,7 @@ fn describe(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent) -> Result<Des
         AggKind::GeoCentroid => Desc::of("GeoCentroidAggregator"),
         AggKind::MatrixStats(_) => Desc::of("MatrixStatsAggregator"),
         AggKind::ScriptedMetric(_) => Desc::of("ScriptedMetricAggregator"),
+        AggKind::TopHits(_) => Desc::of("TopHitsAggregator"),
         AggKind::Cardinality(c) => cardinality(cx, spec, r, parent, c)?,
         AggKind::Global => Desc { mode: Mode::NoCollect, sub_card: Card::ONE, ..Desc::of("GlobalAggregator") },
         AggKind::Missing(_) => Desc { sub_card: parent.card, ..Desc::of("MissingAggregator") },
@@ -2100,6 +2244,13 @@ pub(super) fn enter(cx_reader: &IndexReader, spec: &AggSpec, matching: &[Vec<i32
             Mode::NoCollect | Mode::FromFilters => {}
             _ => node.collects += docs,
         }
+        if node.scores && node.mode == Mode::Plain {
+            for (scored, leaf) in node.scored.iter_mut().zip(matching) {
+                for &doc in leaf {
+                    *scored.entry(doc).or_default() += 1;
+                }
+            }
+        }
         if node.mode == Mode::PruningCardinality {
             pruning(node, cx_reader, spec, matching, types);
         }
@@ -2330,8 +2481,72 @@ mod tests {
             recorded: None,
             sequences: Vec::new(),
             weights_first: false,
+            scores: false,
+            scored: vec![Default::default(); 2],
             children,
         }
+    }
+
+    fn scoring_node(name: &str, reads: &[(usize, i32, i64)]) -> Node {
+        let mut n = node(name, 2, Vec::new());
+        n.scores = true;
+        for &(leaf, doc, times) in reads {
+            n.scored[leaf].insert(doc, times);
+        }
+        n
+    }
+
+    #[test]
+    fn scores_are_read_through_the_score_cache_of_sibling_collectors() {
+        let reads = |r: &[std::collections::BTreeMap<i32, i64>]| -> Vec<Vec<(i32, i64)>> {
+            r.iter().map(|l| l.iter().map(|(d, t)| (*d, *t)).collect()).collect()
+        };
+        // a single top_hits below a filters aggregation: read for each
+        // bucket it collects a document in
+        let filters = node("f", 2, vec![scoring_node("th", &[(0, 1, 2), (1, 0, 1)])]);
+        assert_eq!(reads(&score_reads(&[&filters], 2)), vec![vec![(1, 2)], vec![(0, 1)]]);
+        // two collectors needing scores share a cache: once per document
+        let top = scoring_node("th1", &[(0, 1, 1), (0, 2, 1)]);
+        assert_eq!(reads(&score_reads(&[&top, &filters], 2)), vec![vec![(1, 1), (2, 1)], vec![(0, 1)]]);
+        // none needing scores
+        assert_eq!(reads(&score_reads(&[&node("t", 2, Vec::new())], 2)), vec![vec![], vec![]]);
+    }
+
+    #[test]
+    fn top_hits_fetch_profiles_join_the_debug_of_built_aggregators() {
+        let specs = super::super::parse_aggs(&serde_json::json!({
+            "t": {"global": {}, "aggs": {"a": {"top_hits": {}}}},
+            "b": {"top_hits": {}}
+        }))
+        .unwrap()
+        .aggs;
+        let result = |name: &str, built: bool, children: Vec<ProfileResult>| ProfileResult {
+            ty: String::new(),
+            description: name.into(),
+            breakdown: Vec::new(),
+            debug: if built { vec![("built_buckets".into(), "1".into())] } else { Vec::new() },
+            time: 0,
+            children,
+        };
+        let fetch = ProfileResult {
+            ty: "fetch".into(),
+            description: String::new(),
+            breakdown: vec![("load_stored_fields".into(), 5), ("load_stored_fields_count".into(), 1)],
+            debug: Vec::new(),
+            time: 7,
+            children: Vec::new(),
+        };
+        let mut results = vec![result("t", true, vec![result("a", false, Vec::new())]), result("b", true, Vec::new())];
+        fetch_profiles(&mut results, &specs, &[vec![fetch.clone()], vec![fetch]]);
+        // never built: no debug
+        assert!(results[0].children[0].debug.is_empty());
+        assert_eq!(
+            results[1].debug,
+            vec![
+                ("fetch_profile".to_string(), r#"[{"breakdown":{"load_stored_fields":5,"load_stored_fields_count":1},"time":7}]"#.to_string()),
+                ("built_buckets".to_string(), "1".to_string()),
+            ]
+        );
     }
 
     #[test]

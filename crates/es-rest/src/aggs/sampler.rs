@@ -115,7 +115,7 @@ fn is_sampler(kind: &AggKind) -> bool {
 /// Whether a sampler ranks the docs of an aggregation tree (it needs the
 /// query's scores: ScoreMode.COMPLETE)
 pub fn needs_scores(specs: &[AggSpec]) -> bool {
-    specs.iter().any(|s| scored(&s.kind) || super::value_script::may_read_score(s) || needs_scores(&s.subs))
+    specs.iter().any(|s| scored_kind(&s.kind) || super::value_script::may_read_score(s) || needs_scores(&s.subs))
 }
 
 /// A sampler, or a top_hits aggregation, which keeps its buckets' best
@@ -123,7 +123,7 @@ pub fn needs_scores(specs: &[AggSpec]) -> bool {
 /// that reads no score COMPLETE_NO_SCORES; the scores are taken anyway),
 /// or a scripted_metric (ScriptedMetricAggregator.scoreMode: COMPLETE),
 /// whose map script reads `_score`
-fn scored(kind: &AggKind) -> bool {
+pub(super) fn scored_kind(kind: &AggKind) -> bool {
     is_sampler(kind) || matches!(kind, AggKind::TopHits(_) | AggKind::ScriptedMetric(_))
 }
 
@@ -135,7 +135,7 @@ pub(super) fn check_ancestors(spec: &AggSpec, ancestors: &[&AggKind]) -> Result<
     let below = |reverse_only: bool| {
         ancestors.iter().any(|a| matches!(a, AggKind::ReverseNested(_)) || (!reverse_only && matches!(a, AggKind::Nested(_))))
     };
-    if scored(&spec.kind) && below(!is_sampler(&spec.kind)) {
+    if scored_kind(&spec.kind) && below(!is_sampler(&spec.kind)) {
         return Err(super::unsupported(format!(
             "a [{}] aggregation [{}] below a [nested] or [reverse_nested] aggregation is not supported yet",
             spec.kind.name(),
@@ -174,7 +174,7 @@ fn child_scores(parents: &[Vec<i32>], children: &[Vec<i32>], scores: &[Vec<(i32,
 /// weight over match_all, filtered, with a boost of 1: each doc 1.0).
 pub(super) fn attach_scores(specs: &[AggSpec], resolved: &mut [Resolved], scores: &Scores) {
     for (spec, r) in specs.iter().zip(resolved) {
-        if scored(&spec.kind) || spec.script.is_some() {
+        if scored_kind(&spec.kind) || spec.script.is_some() {
             r.scores = Some(scores.clone());
         }
         let below = match spec.kind {

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below), and
+//   apache/lucene 10.5.2 lucene/core/src/java/org/apache/lucene/search/
+//   TopFieldCollector.java (populateScores; Apache-2.0, notice in
+//   THIRD_PARTY_LICENSES.md)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
@@ -12,10 +15,10 @@
 //   search/profile/aggregation/AggregationProfileShardResult.java
 //   search/fetch/FetchProfiler.java (FetchPhaseTiming, FetchSubPhaseTiming)
 //   search/fetch/FetchPhase.java (getProcessors), search/SearchModule.java
-//   common/lucene/Lucene.java (asSequentialAccessBits)
 //     (registerFetchSubPhases), search/fetch/subphase/*Phase.java
 //     (getProcessor), index/fieldvisitor/StoredFieldLoader.java
 //     (fieldsToLoad)
+//   common/lucene/Lucene.java (asSequentialAccessBits)
 //   search/profile/query/{QueryProfiler,ProfileWeight,
 //     InternalProfileCollector}.java, search/internal/ContextIndexSearcher.java
 //     (createWeight, rewrite under a profiler)
@@ -524,13 +527,19 @@ pub(crate) struct QueryMode {
     pub agg_collect: bool,
 }
 
+/// The times each document's score is read, by leaf, where only the
+/// aggregations read them (else every match's once).
+pub(crate) type ScoreReads = [std::collections::BTreeMap<i32, i64>];
+
 /// QueryProfiler's trees for one query the searcher weights: the
 /// rewritten query's, then those of the queries weighted on leaves while
 /// scorers were built; and the time the rewrite took.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn profile_query(
     reader: &mut IndexReader,
     query: &Query,
     mode: QueryMode,
+    score_reads: Option<&ScoreReads>,
     text: &dyn QueryText,
     sim: Similarity,
     debug: &[(String, String)],
@@ -548,7 +557,7 @@ pub(crate) fn profile_query(
         .iter_mut()
         .map(|leaf| mode.agg_collect || !crate::aggs::profile::counts_up_front(leaf, &rewritten, text))
         .collect();
-    let cx = NodeCx { weighted: &weighted, text, sim, mode, debug, fail, collected: &collected };
+    let cx = NodeCx { weighted: &weighted, text, sim, mode, debug, fail, collected: &collected, score_reads };
     let root = cx.node(reader, &rewritten, 1.0, mode.scores, &mut extra)?;
     let mut roots = vec![root];
     // the leaves' scorers are built one leaf after another, each leaf's
@@ -569,6 +578,7 @@ struct NodeCx<'a> {
     fail: &'a dyn Fn(BoxErr) -> EsException,
     /// per leaf: a counted search collects it all the same
     collected: &'a [bool],
+    score_reads: Option<&'a ScoreReads>,
 }
 
 /// The class a profiled query node is named by.
@@ -632,8 +642,14 @@ impl NodeCx<'_> {
             let start = Instant::now();
             let matches = self.weighted.leaf_matches(seg, node, boost).map_err(self.fail)?;
             b.add("next_doc", elapsed_nanos(start), matches.len() as i64 + 1);
-            if scores && !matches.is_empty() {
-                b.add("score", 0, matches.len() as i64);
+            // ProfileScorer.score: each read of a match's score (a node
+            // below another is read where the one above it is)
+            let reads = match self.score_reads.and_then(|r| r.get(li)) {
+                Some(reads) => matches.keys().map(|d| reads.get(d).copied().unwrap_or(0)).sum(),
+                None => matches.len() as i64,
+            };
+            if scores && reads > 0 {
+                b.add("score", 0, reads);
             }
         }
         let mut children = Vec::new();
@@ -706,6 +722,9 @@ pub(crate) enum FilterUse {
     /// advanced to each document collected that they stand before: the
     /// leaf and the documents, in order
     Sequential(Vec<(usize, Vec<i32>)>),
+    /// TopFieldCollector.populateScores: a scorer for each leaf of the
+    /// top docs (random access), advanced to each and scored
+    Scored(Vec<(usize, Vec<i32>)>),
 }
 
 /// A weight an aggregation created on the shard's searcher: under a
@@ -759,7 +778,7 @@ fn filter_node(
     let start = Instant::now();
     Weighted::new(reader, node.clone(), sim).map_err(fail)?;
     b.add("create_weight", elapsed_nanos(start), 1);
-    if let FilterUse::Sequential(collectors) = &w.usage {
+    if let FilterUse::Sequential(collectors) | FilterUse::Scored(collectors) = &w.usage {
         // each leaf collector's bits: its scorer built (Lucene's supplier,
         // then the scorer), advanced to a document asked about when it
         // stands before it
@@ -782,11 +801,15 @@ fn filter_node(
             b.add("build_scorer", elapsed_nanos(start), if leaf.is_some() { 2 } else { 1 });
             if let Some(leaf) = &leaf {
                 b.add("advance", 0, sequential_advances(leaf, docs));
+                let scored = docs.iter().filter(|d| leaf.binary_search(d).is_ok()).count() as i64;
+                if matches!(w.usage, FilterUse::Scored(_)) && scored > 0 {
+                    b.add("score", 0, scored);
+                }
             }
         }
     }
     for (li, leaf) in reader.leaves.iter_mut().enumerate() {
-        if matches!(w.usage, FilterUse::Sequential(_)) {
+        if matches!(w.usage, FilterUse::Sequential(_) | FilterUse::Scored(_)) {
             break;
         }
         if !w.leaves.get(li).copied().unwrap_or(false) {
@@ -962,7 +985,7 @@ pub(crate) fn dfs_knn_profile(
 ) -> Result<QueryProfile, EsException> {
     let start = Instant::now();
     let mode = QueryMode { scores: true, count_only: false, agg_collect: false };
-    let (query, _) = profile_query(reader, rewritten, mode, text, sim, &[], fail)?;
+    let (query, _) = profile_query(reader, rewritten, mode, None, text, sim, &[], fail)?;
     let collect = elapsed_nanos(start);
     Ok(QueryProfile {
         query,
