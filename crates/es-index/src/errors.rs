@@ -11,6 +11,7 @@
 //   server/src/main/java/org/elasticsearch/repositories/RepositoryException.java,
 //     RepositoryMissingException.java, RepositoryVerificationException.java (messages, status)
 //   server/src/main/java/org/elasticsearch/index/engine/OCCNotSupportedException.java (message, status)
+//   server/src/main/java/org/elasticsearch/rest/RestStatus.java (the error statuses' names)
 //
 // The exceptions the node raises, as data: type name, message, HTTP status,
 // the `es.`-prefixed metadata (kept in java.util.HashMap iteration order,
@@ -381,6 +382,77 @@ impl EsException {
             EngineError::Analysis(e) => crate::settings::analysis_exception(e),
         }
     }
+}
+
+/// RestStatus.name() of an error status.
+pub fn status_name(status: u16) -> &'static str {
+    match status {
+        400 => "BAD_REQUEST",
+        401 => "UNAUTHORIZED",
+        402 => "PAYMENT_REQUIRED",
+        403 => "FORBIDDEN",
+        404 => "NOT_FOUND",
+        405 => "METHOD_NOT_ALLOWED",
+        406 => "NOT_ACCEPTABLE",
+        407 => "PROXY_AUTHENTICATION",
+        408 => "REQUEST_TIMEOUT",
+        409 => "CONFLICT",
+        410 => "GONE",
+        411 => "LENGTH_REQUIRED",
+        412 => "PRECONDITION_FAILED",
+        413 => "REQUEST_ENTITY_TOO_LARGE",
+        414 => "REQUEST_URI_TOO_LONG",
+        415 => "UNSUPPORTED_MEDIA_TYPE",
+        416 => "REQUESTED_RANGE_NOT_SATISFIED",
+        417 => "EXPECTATION_FAILED",
+        422 => "UNPROCESSABLE_ENTITY",
+        423 => "LOCKED",
+        424 => "FAILED_DEPENDENCY",
+        429 => "TOO_MANY_REQUESTS",
+        501 => "NOT_IMPLEMENTED",
+        502 => "BAD_GATEWAY",
+        503 => "SERVICE_UNAVAILABLE",
+        504 => "GATEWAY_TIMEOUT",
+        505 => "HTTP_VERSION_NOT_SUPPORTED",
+        507 => "INSUFFICIENT_STORAGE",
+        _ => "INTERNAL_SERVER_ERROR",
+    }
+}
+
+/// RestStatus.valueOf of an error status's name (None for another name).
+pub fn status_of_name(name: &str) -> Option<u16> {
+    Some(match name {
+        "BAD_REQUEST" => 400,
+        "UNAUTHORIZED" => 401,
+        "PAYMENT_REQUIRED" => 402,
+        "FORBIDDEN" => 403,
+        "NOT_FOUND" => 404,
+        "METHOD_NOT_ALLOWED" => 405,
+        "NOT_ACCEPTABLE" => 406,
+        "PROXY_AUTHENTICATION" => 407,
+        "REQUEST_TIMEOUT" => 408,
+        "CONFLICT" => 409,
+        "GONE" => 410,
+        "LENGTH_REQUIRED" => 411,
+        "PRECONDITION_FAILED" => 412,
+        "REQUEST_ENTITY_TOO_LARGE" => 413,
+        "REQUEST_URI_TOO_LONG" => 414,
+        "UNSUPPORTED_MEDIA_TYPE" => 415,
+        "REQUESTED_RANGE_NOT_SATISFIED" => 416,
+        "EXPECTATION_FAILED" => 417,
+        "UNPROCESSABLE_ENTITY" => 422,
+        "LOCKED" => 423,
+        "FAILED_DEPENDENCY" => 424,
+        "TOO_MANY_REQUESTS" => 429,
+        "NOT_IMPLEMENTED" => 501,
+        "BAD_GATEWAY" => 502,
+        "SERVICE_UNAVAILABLE" => 503,
+        "GATEWAY_TIMEOUT" => 504,
+        "HTTP_VERSION_NOT_SUPPORTED" => 505,
+        "INSUFFICIENT_STORAGE" => 507,
+        "INTERNAL_SERVER_ERROR" => 500,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

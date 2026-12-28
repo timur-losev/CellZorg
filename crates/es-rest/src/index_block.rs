@@ -90,37 +90,7 @@ fn ensure_managed(node: &Node, names: &[String], what: &str) -> Result<(), EsExc
 
 /// RestStatus.name() of an error status.
 pub(crate) fn status_name(status: u16) -> &'static str {
-    match status {
-        400 => "BAD_REQUEST",
-        401 => "UNAUTHORIZED",
-        402 => "PAYMENT_REQUIRED",
-        403 => "FORBIDDEN",
-        404 => "NOT_FOUND",
-        405 => "METHOD_NOT_ALLOWED",
-        406 => "NOT_ACCEPTABLE",
-        407 => "PROXY_AUTHENTICATION",
-        408 => "REQUEST_TIMEOUT",
-        409 => "CONFLICT",
-        410 => "GONE",
-        411 => "LENGTH_REQUIRED",
-        412 => "PRECONDITION_FAILED",
-        413 => "REQUEST_ENTITY_TOO_LARGE",
-        414 => "REQUEST_URI_TOO_LONG",
-        415 => "UNSUPPORTED_MEDIA_TYPE",
-        416 => "REQUESTED_RANGE_NOT_SATISFIED",
-        417 => "EXPECTATION_FAILED",
-        422 => "UNPROCESSABLE_ENTITY",
-        423 => "LOCKED",
-        424 => "FAILED_DEPENDENCY",
-        429 => "TOO_MANY_REQUESTS",
-        501 => "NOT_IMPLEMENTED",
-        502 => "BAD_GATEWAY",
-        503 => "SERVICE_UNAVAILABLE",
-        504 => "GATEWAY_TIMEOUT",
-        505 => "HTTP_VERSION_NOT_SUPPORTED",
-        507 => "INSUFFICIENT_STORAGE",
-        _ => "INTERNAL_SERVER_ERROR",
-    }
+    es_index::errors::status_name(status)
 }
 
 /// AddBlockResult.toXContent: a shard whose verification failed is listed

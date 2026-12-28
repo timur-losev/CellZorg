@@ -10,7 +10,10 @@
 //   transport/ActionNotFoundTransportException.java
 //   transport/RemoteTransportException.java
 //   ElasticsearchException.java (readException: the JDK codes and what
-//     each reads; ElasticsearchException(StreamInput): message, cause)
+//     each reads; ElasticsearchException(StreamInput): message, cause;
+//     getExceptionName)
+//   ElasticsearchStatusException.java, common/ParsingException.java,
+//     common/io/stream/NotSerializableExceptionWrapper.java (their fields)
 //
 // The wire form of an exception: a boolean (present), then either one of
 // the JDK exceptions with a fixed code (6 IllegalArgumentException, 14
@@ -21,6 +24,13 @@
 //
 // JVM artifact: the stack trace elements. They name frames of the Java
 // implementation; the node writes an empty trace (DIVERGENCES D-0135).
+//
+// An exception the node raised itself goes out as its class when the
+// class is a plain one (exception_ids: it writes nothing after the common
+// fields), as ElasticsearchStatusException or ParsingException with their
+// fields, and otherwise as the NotSerializableExceptionWrapper
+// Elasticsearch uses for a class it cannot write, which renders under the
+// original exception's name and status.
 
 use es_codec::stream::{StreamIn, StreamOut};
 
@@ -50,6 +60,23 @@ pub enum EsKind {
     ActionNotFound { action: Option<String> },
     /// RemoteTransportException
     RemoteTransport,
+    /// any other Elasticsearch exception: its id, body headers, metadata
+    /// (keys with their `es.` prefix) and the fields of its class
+    Named { id: i32, headers: Vec<(String, Vec<String>)>, metadata: Vec<(String, Vec<String>)>, fields: ClassFields },
+}
+
+/// The fields an exception class writes after the common ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClassFields {
+    /// a plain class
+    None,
+    /// ElasticsearchStatusException: its RestStatus's name
+    Status(String),
+    /// ParsingException: its line and column (-1 when unknown)
+    Parsing(i32, i32),
+    /// NotSerializableExceptionWrapper: the name it renders as and its
+    /// RestStatus's name
+    Wrapper { name: String, status: String },
 }
 
 impl EsKind {
@@ -57,6 +84,7 @@ impl EsKind {
         match self {
             EsKind::ActionNotFound { .. } => 101,
             EsKind::RemoteTransport => 103,
+            EsKind::Named { id, .. } => *id,
         }
     }
 }
@@ -122,11 +150,31 @@ impl WireException {
                 write_optional(self.cause.as_deref(), out);
                 write_stack_traces(out);
                 // the body headers and the metadata
-                out.write_vint(0);
-                out.write_vint(0);
+                match k {
+                    EsKind::Named { headers, metadata, .. } => {
+                        write_map_of_lists(out, headers);
+                        write_map_of_lists(out, metadata);
+                    }
+                    _ => {
+                        out.write_vint(0);
+                        out.write_vint(0);
+                    }
+                }
                 match k {
                     EsKind::ActionNotFound { action } => out.write_optional_string(action.as_deref()),
                     EsKind::RemoteTransport => {}
+                    EsKind::Named { fields, .. } => match fields {
+                        ClassFields::None => {}
+                        ClassFields::Status(status) => out.write_string(status),
+                        ClassFields::Parsing(line, column) => {
+                            out.write_int(*line);
+                            out.write_int(*column);
+                        }
+                        ClassFields::Wrapper { name, status } => {
+                            out.write_string(name);
+                            out.write_string(status);
+                        }
+                    },
                 }
             }
         }
@@ -213,7 +261,7 @@ pub fn read_exception(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Opti
     if code == 0 {
         let id = input.read_vint()?;
         let class = crate::exception_ids::ES_EXCEPTIONS
-            .binary_search_by_key(&id, |(i, _)| *i)
+            .binary_search_by_key(&id, |(i, _, _)| *i)
             .map(|i| crate::exception_ids::ES_EXCEPTIONS[i].1.to_string())
             .unwrap_or_else(|_| format!("ElasticsearchException[{id}]"));
         let message = input.read_optional_string()?;
@@ -241,6 +289,65 @@ pub fn read_exception(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Opti
         _ => (None, None),
     };
     Ok(Some(ReadException { class: class.to_string(), message, cause }))
+}
+
+/// StreamOutput.writeMap of string lists (writeMapOfLists)
+fn write_map_of_lists(out: &mut StreamOut, map: &[(String, Vec<String>)]) {
+    out.write_vint(map.len() as i32);
+    for (k, values) in map {
+        out.write_string(k);
+        out.write_string_collection(values);
+    }
+}
+
+/// ElasticsearchException.getExceptionName of a class: its simple name in
+/// underscore case (an underscore before each upper-case letter but the
+/// first).
+pub fn exception_name(simple_name: &str) -> String {
+    let mut out = String::with_capacity(simple_name.len() + 8);
+    for (i, c) in simple_name.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// An exception the node raised, as it goes on the wire: the JDK
+/// exceptions with a code by their code, an Elasticsearch exception by
+/// its class (see the file comment), each cause the same way.
+pub fn from_es_exception(e: &es_index::errors::EsException) -> WireException {
+    let message = if e.null_reason { None } else { Some(e.reason.clone()) };
+    let cause = e.caused_by.as_deref().map(|c| Box::new(from_es_exception(c)));
+    if !e.is_elasticsearch {
+        let jdk = match e.error_type.as_str() {
+            "illegal_argument_exception" => Some(JdkKind::IllegalArgument),
+            "illegal_state_exception" => Some(JdkKind::IllegalState),
+            "i_o_exception" => Some(JdkKind::Io),
+            _ => None,
+        };
+        if let Some(jdk) = jdk {
+            return WireException { kind: Kind::Jdk(jdk), message, cause };
+        }
+    }
+    let class = crate::exception_ids::ES_EXCEPTIONS.iter().find(|(_, name, _)| exception_name(name) == e.error_type);
+    let status = es_index::errors::status_name(e.status).to_string();
+    let (id, fields) = match class {
+        Some((id, _, true)) => (*id, ClassFields::None),
+        Some((145, _, _)) => (145, ClassFields::Status(status)),
+        Some((40, _, _)) => {
+            let (line, column) = e.parse_location.map(|(l, c)| (l as i32, c as i32)).unwrap_or((-1, -1));
+            (40, ClassFields::Parsing(line, column))
+        }
+        _ => (62, ClassFields::Wrapper { name: e.error_type.clone(), status }),
+    };
+    let metadata = e.metadata.iter().map(|(k, v)| (format!("es.{k}"), v.clone())).collect();
+    WireException { kind: Kind::Es(EsKind::Named { id, headers: Vec::new(), metadata, fields }), message, cause }
 }
 
 fn write_optional(e: Option<&WireException>, out: &mut StreamOut) {

@@ -19,10 +19,13 @@
 //     (their toString, which handshake refusals name)
 //
 // The server side of the transport layer: each accepted connection reads
-// messages and answers them in order. The node registers two transport
-// actions, TransportService's handshake and the cluster state a remote
-// cluster connection sniffs nodes with; any other request is answered with
-// the error a node gives for an action it has no handler for.
+// messages and answers them. The node registers TransportService's
+// handshake and the cluster state a remote cluster connection sniffs nodes
+// with, answered in order, and the actions its services handle (the search
+// of a cross-cluster search), each run on a thread of its own as
+// Elasticsearch runs them on their executors, the connection reading on
+// meanwhile; any other request is answered with the error a node gives for
+// an action it has no handler for.
 //
 // JVM artifact: Netty's event loops and the channel pipeline - replaced by
 // a thread for each connection over blocking sockets.
@@ -30,7 +33,7 @@
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use es_codec::stream::{StreamIn, StreamOut};
@@ -54,7 +57,13 @@ pub struct ServerContext {
     /// the cluster state's nodes and the rest a nodes-only state holds,
     /// at the moment of a request
     pub nodes_state: Arc<dyn Fn() -> Result<crate::cluster_state::NodesState, String> + Send + Sync>,
+    /// the actions the node's services handle, by name
+    pub handlers: Vec<(&'static str, RequestHandler)>,
 }
+
+/// A service's handler of an action's requests: given the request body
+/// and the sender's version, the response body or the failure.
+pub type RequestHandler = Arc<dyn Fn(&[u8], crate::version::TransportVersion) -> Result<Vec<u8>, WireException> + Send + Sync>;
 
 /// TransportService.HANDSHAKE_ACTION_NAME
 pub const TRANSPORT_HANDSHAKE_ACTION_NAME: &str = "internal:transport/handshake";
@@ -153,6 +162,7 @@ pub(crate) fn network_address(a: &SocketAddr) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Channel {
     local: SocketAddr,
     remote: SocketAddr,
@@ -196,11 +206,19 @@ pub(crate) fn send(writer: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> 
     Ok(())
 }
 
-fn handle_connection(stream: TcpStream, ctx: &ServerContext) -> std::io::Result<()> {
+/// The outbound side of a connection, shared by the threads that answer
+/// its requests.
+type Writer = Arc<Mutex<TcpStream>>;
+
+fn lock(writer: &Writer) -> std::sync::MutexGuard<'_, TcpStream> {
+    writer.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn handle_connection(stream: TcpStream, ctx: &Arc<ServerContext>) -> std::io::Result<()> {
     let _accepted = Accepted::new();
     let channel = Channel { local: stream.local_addr()?, remote: stream.peer_addr()? };
     let _ = stream.set_nodelay(true);
-    let mut writer = stream.try_clone()?;
+    let writer: Writer = Arc::new(Mutex::new(stream.try_clone()?));
     let mut reader = BufReader::new(stream);
     loop {
         let mut head = [0u8; framing::BYTES_REQUIRED_FOR_MESSAGE_SIZE];
@@ -210,12 +228,12 @@ fn handle_connection(stream: TcpStream, ctx: &ServerContext) -> std::io::Result<
         COUNTERS.rx_size.fetch_add(head.len() as i64, Ordering::Relaxed);
         let length = match framing::read_message_length(&head) {
             Ok(l) => l,
-            Err(e) => return close_on(e, &channel, &mut writer),
+            Err(e) => return close_on(e, &channel, &mut lock(&writer)),
         };
         let size = match length {
             MessageLength::Ping => {
                 // TransportKeepAlive.receiveKeepAlive: a server channel answers
-                send(&mut writer, &framing::PING_MESSAGE)?;
+                send(&mut lock(&writer), &framing::PING_MESSAGE)?;
                 continue;
             }
             MessageLength::Message(n) => n,
@@ -227,19 +245,22 @@ fn handle_connection(stream: TcpStream, ctx: &ServerContext) -> std::io::Result<
         COUNTERS.rx_size.fetch_add(size as i64, Ordering::Relaxed);
         let (header, body_at) = match framing::read_header(&message, ChannelType::Server) {
             Ok(h) => h,
-            Err(e) => return close_on(e, &channel, &mut writer),
+            Err(e) => return close_on(e, &channel, &mut lock(&writer)),
         };
         COUNTERS.rx_count.fetch_add(1, Ordering::Relaxed);
         let start = Instant::now();
-        let response = handle_request(&header, &message[body_at..], &channel, ctx);
+        let response = match fork(&header, &message[body_at..], channel, ctx, &writer) {
+            true => Some(None),
+            false => handle_request(&header, &message[body_at..], &channel, ctx).map(Some),
+        };
         let sent = match &response {
-            Some(r) => send(&mut writer, r),
-            None => Ok(()),
+            Some(Some(r)) => send(&mut lock(&writer), r),
+            _ => Ok(()),
         };
         stats::network_handling_time().add_observation(start.elapsed().as_millis() as i64);
         sent?;
         if response.is_none() {
-            let _ = writer.shutdown(std::net::Shutdown::Both);
+            let _ = lock(&writer).shutdown(std::net::Shutdown::Both);
             return Ok(());
         }
     }
@@ -280,6 +301,27 @@ fn close_on(e: FrameError, channel: &Channel, writer: &mut TcpStream) -> std::io
     }
     let _ = writer.shutdown(std::net::Shutdown::Both);
     Ok(())
+}
+
+/// A request for an action of the node's services: handed to a thread of
+/// its own, which sends the response when it has it (false for any other
+/// message, and for a request that cannot get a thread, answered in turn).
+fn fork(header: &Header, body: &[u8], channel: Channel, ctx: &Arc<ServerContext>, writer: &Writer) -> bool {
+    if !header.is_request() || header.is_handshake() || header.is_compressed() {
+        return false;
+    }
+    let Some(action) = header.action.as_deref() else { return false };
+    let Some((name, handler)) = ctx.handlers.iter().find(|(a, _)| *a == action) else { return false };
+    let (name, handler) = (*name, handler.clone());
+    let (header_copy, body, ctx_copy, writer) = (header.clone(), body.to_vec(), ctx.clone(), writer.clone());
+    stats::add_request_stats(name, (header.network_message_size + framing::BYTES_REQUIRED_FOR_MESSAGE_SIZE) as i32);
+    let spawned = std::thread::Builder::new().name(format!("transport_action[{name}]")).spawn(move || {
+        let result = handler(&body, header_copy.version);
+        let response = respond(result, &header_copy, name, &channel, &ctx_copy);
+        stats::add_response_stats(name, response.len() as i32);
+        let _ = send(&mut lock(&writer), &response);
+    });
+    spawned.is_ok()
 }
 
 /// InboundHandler.handleRequest: the response message to a request; None
@@ -395,6 +437,7 @@ mod tests {
             version_id: 9_06_00_99,
             build_hash: "h".into(),
             nodes_state: Arc::new(|| Err("no state".to_string())),
+            handlers: Vec::new(),
         }
     }
 

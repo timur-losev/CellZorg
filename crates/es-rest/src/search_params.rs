@@ -137,6 +137,9 @@ pub struct SearchParams {
     /// the search runs over a point in time a compound retriever opened,
     /// whose id the response leaves out (a keep alive of -1)
     pub hide_pit_id: bool,
+    /// each hit names its shard and node (as an explained hit does): what a
+    /// search a remote cluster's coordinator sent answers with (internal)
+    pub shard_targets: bool,
 }
 
 impl SearchParams {

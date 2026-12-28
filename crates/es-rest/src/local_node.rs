@@ -157,6 +157,7 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
         cluster_name: node.settings.cluster_name.clone(),
         version_id: VERSION_ID,
         build_hash: crate::root::BUILD_HASH.to_string(),
+        handlers: vec![(es_transport::search::ACTION_NAME, crate::remote_search::handler(node.clone()))],
     }
 }
 

@@ -15,6 +15,7 @@ mod exception_ids;
 pub mod framing;
 pub mod handshake;
 pub mod remote;
+pub mod search;
 pub mod server;
 pub mod stats;
 pub mod version;

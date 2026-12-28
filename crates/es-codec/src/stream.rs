@@ -554,7 +554,8 @@ impl<'a> StreamIn<'a> {
         Ok(if self.read_bool()? { Some(self.read_long()?) } else { None })
     }
 
-    fn read_count(&mut self) -> Result<usize> {
+    /// StreamInput.readArraySize: a count no larger than the bytes left
+    pub fn read_count(&mut self) -> Result<usize> {
         let n = self.read_vint()?;
         if n < 0 || n as usize > self.remaining() {
             // StreamInput.readArraySize: a size no stream this long holds
@@ -585,7 +586,8 @@ impl<'a> StreamIn<'a> {
         Ok(ordinal as usize)
     }
 
-    fn read_generics(&mut self) -> Result<Vec<Generic>> {
+    /// a collection of generic values: the count, then each
+    pub fn read_generics(&mut self) -> Result<Vec<Generic>> {
         let n = self.read_count()?;
         (0..n).map(|_| self.read_generic()).collect()
     }

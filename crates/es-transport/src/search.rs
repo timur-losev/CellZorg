@@ -1,0 +1,1736 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   action/search/SearchRequest.java (SearchRequest(StreamInput), writeTo)
+//   action/search/SearchType.java (fromId)
+//   action/support/IndicesOptions.java (writeIndicesOptions,
+//     readIndicesOptions, Option, WildcardStates, CrossProjectModeOptions)
+//   search/builder/SearchSourceBuilder.java (SearchSourceBuilder(StreamInput), writeTo)
+//   search/builder/SubSearchSourceBuilder.java
+//   search/builder/SearchSourceBuilder.java (IndexBoost)
+//   search/fetch/subphase/FetchSourceContext.java (readFrom, writeTo)
+//   search/fetch/StoredFieldsContext.java
+//   search/fetch/subphase/FieldAndFormat.java
+//   index/query/AbstractQueryBuilder.java (writeTo: boost, query name)
+//   index/query/MatchAllQueryBuilder.java, MatchNoneQueryBuilder.java,
+//     MatchQueryBuilder.java, BaseTermQueryBuilder.java, TermQueryBuilder.java,
+//     TermsQueryBuilder.java (BinaryValues), RangeQueryBuilder.java,
+//     BoolQueryBuilder.java, ExistsQueryBuilder.java, IdsQueryBuilder.java (doWriteTo)
+//   index/query/Operator.java, index/query/ZeroTermsQueryOption.java,
+//     common/unit/Fuzziness.java (writeTo)
+//   action/search/SearchResponse.java (writeTo, SearchResponse(StreamInput),
+//     Clusters and Cluster writeTo)
+//   search/SearchHits.java, search/SearchHit.java (writeTo, readFrom)
+//   search/SearchShardTarget.java, index/shard/ShardId.java, index/Index.java
+//   search/SearchSortValues.java, common/lucene/Lucene.java (writeTotalHits,
+//     writeSortValue)
+//   common/document/DocumentField.java (writeTo)
+//   action/search/ShardSearchFailure.java (writeTo)
+//   tasks/TaskId.java (readFromStream, writeTo)
+//
+// The cross-cluster search action's request and response on the wire
+// (indices:data/read/search). A search request carries its search source
+// (SearchSourceBuilder), whose parts are written in a fixed order, each
+// absent part as a marker; the queries are named writeables, written as
+// their name, boost and query name, then their own fields.
+//
+// What is read or written here is a subset: score-ordered searches whose
+// queries are among match_all, match_none, match, term, terms, range,
+// bool, exists and ids, without aggregations, sorts, highlighting,
+// suggesters, rescorers, script fields, collapse, search_after, slices,
+// points in time, knn, rank builders, ext sections or profiling. A request
+// with any other part fails as "not supported yet" (WireError::NotSupported)
+// rather than being answered without it; the same parts are refused before
+// a request is written.
+
+use es_codec::stream::{Generic, StreamError, StreamIn, StreamOut};
+
+use crate::version::TransportVersion;
+
+/// SearchAction.NAME
+pub const ACTION_NAME: &str = "indices:data/read/search";
+
+/// Why a search request or response could not be read or written: the
+/// stream failed, or it holds a part the node does not handle yet.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WireError {
+    Stream(StreamError),
+    /// what is not supported, e.g. "the [knn] section of a search source"
+    NotSupported(String),
+}
+
+impl From<StreamError> for WireError {
+    fn from(e: StreamError) -> WireError {
+        WireError::Stream(e)
+    }
+}
+
+impl std::fmt::Display for WireError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WireError::Stream(e) => write!(f, "{e}"),
+            WireError::NotSupported(what) => write!(f, "{what} over the transport protocol is not supported yet"),
+        }
+    }
+}
+
+type Result<T> = std::result::Result<T, WireError>;
+
+fn not_supported<T>(what: impl Into<String>) -> Result<T> {
+    Err(WireError::NotSupported(what.into()))
+}
+
+/// A TimeValue: its duration and TimeUnit ordinal (NANOSECONDS 0 through
+/// DAYS 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeValue {
+    pub duration: i64,
+    pub unit: u8,
+}
+
+impl TimeValue {
+    pub fn read(input: &mut StreamIn<'_>) -> Result<TimeValue> {
+        let duration = input.read_zlong()?;
+        let unit = input.read_byte()?;
+        if unit > 6 {
+            return Err(StreamError(format!("Index {unit} out of bounds for length 7")).into());
+        }
+        Ok(TimeValue { duration, unit })
+    }
+
+    pub fn write(&self, out: &mut StreamOut) {
+        out.write_zlong(self.duration);
+        out.write_byte(self.unit);
+    }
+
+    fn read_optional(input: &mut StreamIn<'_>) -> Result<Option<TimeValue>> {
+        Ok(if input.read_bool()? { Some(TimeValue::read(input)?) } else { None })
+    }
+
+    fn write_optional(v: Option<&TimeValue>, out: &mut StreamOut) {
+        match v {
+            Some(v) => {
+                out.write_bool(true);
+                v.write(out);
+            }
+            None => out.write_bool(false),
+        }
+    }
+
+    /// TimeValue.getStringRep: the duration and the unit's suffix
+    pub fn string_rep(&self) -> String {
+        let suffix = ["nanos", "micros", "ms", "s", "m", "h", "d"][self.unit as usize];
+        format!("{}{suffix}", self.duration)
+    }
+
+    pub fn millis(&self) -> i64 {
+        let per_unit_nanos: i128 = [1, 1_000, 1_000_000, 1_000_000_000, 60_000_000_000, 3_600_000_000_000, 86_400_000_000_000][self.unit as usize];
+        (self.duration as i128 * per_unit_nanos / 1_000_000) as i64
+    }
+}
+
+/// IndicesOptions as the wire carries it: the options set, the wildcard
+/// states and the cross-project mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndicesOptions {
+    /// ConcreteTargetOptions.allowUnavailableTargets
+    pub ignore_unavailable: bool,
+    /// WildcardOptions
+    pub allow_no_indices: bool,
+    pub match_open: bool,
+    pub match_closed: bool,
+    pub include_hidden: bool,
+    /// GatekeeperOptions
+    pub allow_alias_to_multiple_indices: bool,
+    pub allow_closed_indices: bool,
+    pub allow_selectors: bool,
+    pub include_failure_indices: bool,
+    pub ignore_throttled: bool,
+    /// IndexAbstractionOptions: resolveAliases == false, resolveViews,
+    /// resolveDatasets
+    pub ignore_aliases: bool,
+    pub resolve_views: bool,
+    pub resolve_datasets: bool,
+    /// CrossProjectModeOptions.resolveIndexExpression
+    pub resolve_cross_project: bool,
+}
+
+// IndicesOptions.Option ordinals
+const ALLOW_UNAVAILABLE_CONCRETE_TARGETS: i32 = 0;
+const EXCLUDE_ALIASES: i32 = 1;
+const ALLOW_EMPTY_WILDCARD_EXPRESSIONS: i32 = 2;
+const ERROR_WHEN_ALIASES_TO_MULTIPLE_INDICES: i32 = 3;
+const ERROR_WHEN_CLOSED_INDICES: i32 = 4;
+const IGNORE_THROTTLED: i32 = 5;
+const ALLOW_SELECTORS: i32 = 7;
+const INCLUDE_FAILURE_INDICES: i32 = 8;
+const RESOLVE_VIEWS: i32 = 9;
+const RESOLVE_DATASETS: i32 = 10;
+
+impl IndicesOptions {
+    /// IndicesOptions.readIndicesOptions
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<IndicesOptions> {
+        let options = read_enum_set(input, 11)?;
+        let states = read_enum_set(input, 3)?;
+        let has = |o: i32| options.contains(&o);
+        let resolve_cross_project = if version.supports(TransportVersion::from_name("indices_options_resolution_mode")) {
+            input.read_bool()?
+        } else {
+            false
+        };
+        Ok(IndicesOptions {
+            ignore_unavailable: has(ALLOW_UNAVAILABLE_CONCRETE_TARGETS),
+            allow_no_indices: has(ALLOW_EMPTY_WILDCARD_EXPRESSIONS),
+            match_open: states.contains(&0),
+            match_closed: states.contains(&1),
+            include_hidden: states.contains(&2),
+            allow_alias_to_multiple_indices: !has(ERROR_WHEN_ALIASES_TO_MULTIPLE_INDICES),
+            allow_closed_indices: !has(ERROR_WHEN_CLOSED_INDICES),
+            allow_selectors: has(ALLOW_SELECTORS),
+            include_failure_indices: has(INCLUDE_FAILURE_INDICES),
+            ignore_throttled: has(IGNORE_THROTTLED),
+            ignore_aliases: has(EXCLUDE_ALIASES),
+            resolve_views: has(RESOLVE_VIEWS),
+            resolve_datasets: has(RESOLVE_DATASETS),
+            resolve_cross_project,
+        })
+    }
+
+    /// IndicesOptions.writeIndicesOptions
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        let mut options = Vec::new();
+        if self.ignore_unavailable {
+            options.push(ALLOW_UNAVAILABLE_CONCRETE_TARGETS);
+        }
+        if self.ignore_aliases {
+            options.push(EXCLUDE_ALIASES);
+        }
+        if self.allow_no_indices {
+            options.push(ALLOW_EMPTY_WILDCARD_EXPRESSIONS);
+        }
+        if !self.allow_alias_to_multiple_indices {
+            options.push(ERROR_WHEN_ALIASES_TO_MULTIPLE_INDICES);
+        }
+        if !self.allow_closed_indices {
+            options.push(ERROR_WHEN_CLOSED_INDICES);
+        }
+        if self.ignore_throttled {
+            options.push(IGNORE_THROTTLED);
+        }
+        if self.allow_selectors {
+            options.push(ALLOW_SELECTORS);
+        }
+        if self.include_failure_indices {
+            options.push(INCLUDE_FAILURE_INDICES);
+        }
+        if self.resolve_views && version.supports(TransportVersion::from_name("esql_resolve_fields_response_views")) {
+            options.push(RESOLVE_VIEWS);
+        }
+        if self.resolve_datasets && version.supports(TransportVersion::from_name("indices_options_resolve_datasets")) {
+            options.push(RESOLVE_DATASETS);
+        }
+        // writeEnumSet: the count, then the ordinals in order
+        out.write_vint(options.len() as i32);
+        for o in options {
+            out.write_vint(o);
+        }
+        let states: Vec<i32> =
+            [(self.match_open, 0), (self.match_closed, 1), (self.include_hidden, 2)].iter().filter(|s| s.0).map(|s| s.1).collect();
+        out.write_vint(states.len() as i32);
+        for s in states {
+            out.write_vint(s);
+        }
+        if version.supports(TransportVersion::from_name("indices_options_resolution_mode")) {
+            out.write_bool(self.resolve_cross_project);
+        }
+    }
+}
+
+/// StreamInput.readEnumSet: a count, then each ordinal.
+fn read_enum_set(input: &mut StreamIn<'_>, values: usize) -> Result<Vec<i32>> {
+    let n = input.read_vint()?;
+    let mut set = Vec::new();
+    for _ in 0..n.max(0) {
+        set.push(input.read_enum(values)? as i32);
+    }
+    Ok(set)
+}
+
+fn read_strings(input: &mut StreamIn<'_>) -> Result<Vec<String>> {
+    Ok(input.read_string_collection()?)
+}
+
+/// A field and its format (FieldAndFormat).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldAndFormat {
+    pub field: String,
+    pub format: Option<String>,
+    pub include_unmapped: Option<bool>,
+}
+
+impl FieldAndFormat {
+    fn read(input: &mut StreamIn<'_>) -> Result<FieldAndFormat> {
+        let field = input.read_string()?;
+        let format = input.read_optional_string()?;
+        Ok(FieldAndFormat { field, format, include_unmapped: input.read_optional_bool()? })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_string(&self.field);
+        out.write_optional_string(self.format.as_deref());
+        out.write_optional_bool(self.include_unmapped);
+    }
+
+    fn read_list(input: &mut StreamIn<'_>) -> Result<Option<Vec<FieldAndFormat>>> {
+        if !input.read_bool()? {
+            return Ok(None);
+        }
+        let n = input.read_vint()?;
+        (0..n.max(0)).map(|_| FieldAndFormat::read(input)).collect::<Result<Vec<_>>>().map(Some)
+    }
+
+    fn write_list(list: Option<&[FieldAndFormat]>, out: &mut StreamOut) {
+        match list {
+            Some(list) => {
+                out.write_bool(true);
+                out.write_vint(list.len() as i32);
+                for f in list {
+                    f.write(out);
+                }
+            }
+            None => out.write_bool(false),
+        }
+    }
+}
+
+/// FetchSourceContext
+#[derive(Debug, Clone, PartialEq)]
+pub struct FetchSource {
+    pub fetch_source: bool,
+    pub exclude_vectors: Option<bool>,
+    pub exclude_inference_fields: Option<bool>,
+    pub includes: Vec<String>,
+    pub excludes: Vec<String>,
+}
+
+fn exclude_vectors_version() -> TransportVersion {
+    TransportVersion::from_name("search_source_exclude_vectors_param")
+}
+
+fn exclude_inference_version() -> TransportVersion {
+    TransportVersion::from_name("search_source_exclude_inference_fields_param")
+}
+
+impl FetchSource {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<FetchSource> {
+        let fetch_source = input.read_bool()?;
+        let exclude_vectors = if version.supports(exclude_vectors_version()) { input.read_optional_bool()? } else { None };
+        let exclude_inference_fields =
+            if version.supports(exclude_inference_version()) { input.read_optional_bool()? } else { None };
+        let includes = read_strings(input)?;
+        let excludes = read_strings(input)?;
+        Ok(FetchSource { fetch_source, exclude_vectors, exclude_inference_fields, includes, excludes })
+    }
+
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        out.write_bool(self.fetch_source);
+        if version.supports(exclude_vectors_version()) {
+            out.write_optional_bool(self.exclude_vectors);
+        }
+        if version.supports(exclude_inference_version()) {
+            out.write_optional_bool(self.exclude_inference_fields);
+        }
+        out.write_string_collection(&self.includes);
+        out.write_string_collection(&self.excludes);
+    }
+}
+
+/// StoredFieldsContext: whether stored fields are fetched, and which.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredFields {
+    pub fetch_fields: bool,
+    pub field_names: Vec<String>,
+}
+
+impl StoredFields {
+    fn read(input: &mut StreamIn<'_>) -> Result<StoredFields> {
+        let fetch_fields = input.read_bool()?;
+        let mut field_names = Vec::new();
+        if fetch_fields {
+            // writeGenericValue of the names list
+            match input.read_generic()? {
+                Generic::List(values) => {
+                    for v in values {
+                        match v {
+                            Generic::String(s) => field_names.push(s),
+                            other => return Err(StreamError(format!("a stored field name of {other:?}")).into()),
+                        }
+                    }
+                }
+                Generic::Null => {}
+                other => return Err(StreamError(format!("stored field names as {other:?}")).into()),
+            }
+        }
+        Ok(StoredFields { fetch_fields, field_names })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_bool(self.fetch_fields);
+        if self.fetch_fields {
+            out.write_generic(&Generic::List(self.field_names.iter().map(|s| Generic::String(s.clone())).collect()));
+        }
+    }
+}
+
+/// A query builder: its boost, query name and kind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Query {
+    pub boost: f32,
+    pub name: Option<String>,
+    pub kind: QueryKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueryKind {
+    MatchAll,
+    MatchNone { rewrite_reason: Option<String> },
+    Match(Box<MatchQuery>),
+    Term { field: String, value: Generic, case_insensitive: bool },
+    /// a terms query of values (a terms lookup is not supported)
+    Terms { field: String, values: Vec<Generic> },
+    Range(Box<RangeQuery>),
+    Bool(Box<BoolQuery>),
+    Exists { field: String },
+    Ids { ids: Vec<String> },
+}
+
+/// MatchQueryBuilder's fields
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchQuery {
+    pub field: String,
+    pub value: Generic,
+    /// Operator ordinal: OR 0, AND 1
+    pub operator: i32,
+    pub prefix_length: i32,
+    pub max_expansions: i32,
+    pub fuzzy_transpositions: bool,
+    pub lenient: bool,
+    /// ZeroTermsQueryOption: NONE 0, ALL 1, NULL 2
+    pub zero_terms_query: i32,
+    pub analyzer: Option<String>,
+    pub minimum_should_match: Option<String>,
+    pub fuzzy_rewrite: Option<String>,
+    /// Fuzziness: its text and, for AUTO with custom bounds, the bounds
+    pub fuzziness: Option<(String, Option<(i32, i32)>)>,
+    pub auto_generate_synonyms_phrase_query: bool,
+}
+
+/// RangeQueryBuilder's fields
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeQuery {
+    pub field: String,
+    pub from: Generic,
+    pub to: Generic,
+    pub include_lower: bool,
+    pub include_upper: bool,
+    /// the ZoneId's id
+    pub time_zone: Option<String>,
+    pub format: Option<String>,
+    pub relation: Option<String>,
+}
+
+/// BoolQueryBuilder's fields
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoolQuery {
+    pub must: Vec<Query>,
+    pub must_not: Vec<Query>,
+    pub should: Vec<Query>,
+    pub filter: Vec<Query>,
+    pub adjust_pure_negative: bool,
+    pub minimum_should_match: Option<String>,
+}
+
+impl Query {
+    /// StreamInput.readNamedWriteable(QueryBuilder.class)
+    pub fn read(input: &mut StreamIn<'_>) -> Result<Query> {
+        let name = input.read_string()?;
+        let boost = input.read_float()?;
+        let query_name = input.read_optional_string()?;
+        let kind = match name.as_str() {
+            "match_all" => QueryKind::MatchAll,
+            "match_none" => QueryKind::MatchNone { rewrite_reason: input.read_optional_string()? },
+            "match" => {
+                let field = input.read_string()?;
+                let value = input.read_generic()?;
+                let operator = input.read_enum(2)? as i32;
+                let prefix_length = input.read_vint()?;
+                let max_expansions = input.read_vint()?;
+                let fuzzy_transpositions = input.read_bool()?;
+                let lenient = input.read_bool()?;
+                let zero_terms_query = input.read_vint()?;
+                if !(0..=2).contains(&zero_terms_query) {
+                    return Err(StreamError(format!("unknown serialized type [{zero_terms_query}]")).into());
+                }
+                let analyzer = input.read_optional_string()?;
+                let minimum_should_match = input.read_optional_string()?;
+                let fuzzy_rewrite = input.read_optional_string()?;
+                let fuzziness = if input.read_bool()? {
+                    let text = input.read_string()?;
+                    let bounds = if input.read_bool()? { Some((input.read_vint()?, input.read_vint()?)) } else { None };
+                    Some((text, bounds))
+                } else {
+                    None
+                };
+                let auto_generate_synonyms_phrase_query = input.read_bool()?;
+                QueryKind::Match(Box::new(MatchQuery {
+                    field,
+                    value,
+                    operator,
+                    prefix_length,
+                    max_expansions,
+                    fuzzy_transpositions,
+                    lenient,
+                    zero_terms_query,
+                    analyzer,
+                    minimum_should_match,
+                    fuzzy_rewrite,
+                    fuzziness,
+                    auto_generate_synonyms_phrase_query,
+                }))
+            }
+            "term" => {
+                let field = input.read_string()?;
+                let value = input.read_generic()?;
+                QueryKind::Term { field, value, case_insensitive: input.read_bool()? }
+            }
+            "terms" => {
+                let field = input.read_string()?;
+                if input.read_bool()? {
+                    return not_supported("a terms lookup");
+                }
+                let mut values = Vec::new();
+                if input.read_bool()? {
+                    // BinaryValues: the serialized length, the list header,
+                    // then the generic values
+                    input.read_vint()?;
+                    input.read_byte()?;
+                    let n = input.read_vint()?;
+                    for _ in 0..n.max(0) {
+                        values.push(input.read_generic()?);
+                    }
+                }
+                QueryKind::Terms { field, values }
+            }
+            "range" => {
+                let field = input.read_string()?;
+                let from = input.read_generic()?;
+                let to = input.read_generic()?;
+                let include_lower = input.read_bool()?;
+                let include_upper = input.read_bool()?;
+                let time_zone = if input.read_bool()? { Some(input.read_string()?) } else { None };
+                let format = input.read_optional_string()?;
+                let relation = input.read_optional_string()?;
+                QueryKind::Range(Box::new(RangeQuery { field, from, to, include_lower, include_upper, time_zone, format, relation }))
+            }
+            "bool" => {
+                let must = read_queries(input)?;
+                let must_not = read_queries(input)?;
+                let should = read_queries(input)?;
+                let filter = read_queries(input)?;
+                let adjust_pure_negative = input.read_bool()?;
+                let minimum_should_match = input.read_optional_string()?;
+                QueryKind::Bool(Box::new(BoolQuery { must, must_not, should, filter, adjust_pure_negative, minimum_should_match }))
+            }
+            "exists" => QueryKind::Exists { field: input.read_string()? },
+            "ids" => QueryKind::Ids { ids: read_strings(input)? },
+            other => return not_supported(format!("the [{other}] query")),
+        };
+        Ok(Query { boost, name: query_name, kind })
+    }
+
+    /// StreamOutput.writeNamedWriteable of the query builder
+    pub fn write(&self, out: &mut StreamOut) {
+        out.write_string(self.kind.name());
+        out.write_float(self.boost);
+        out.write_optional_string(self.name.as_deref());
+        match &self.kind {
+            QueryKind::MatchAll => {}
+            QueryKind::MatchNone { rewrite_reason } => out.write_optional_string(rewrite_reason.as_deref()),
+            QueryKind::Match(m) => {
+                out.write_string(&m.field);
+                out.write_generic(&m.value);
+                out.write_vint(m.operator);
+                out.write_vint(m.prefix_length);
+                out.write_vint(m.max_expansions);
+                out.write_bool(m.fuzzy_transpositions);
+                out.write_bool(m.lenient);
+                out.write_vint(m.zero_terms_query);
+                out.write_optional_string(m.analyzer.as_deref());
+                out.write_optional_string(m.minimum_should_match.as_deref());
+                out.write_optional_string(m.fuzzy_rewrite.as_deref());
+                match &m.fuzziness {
+                    Some((text, bounds)) => {
+                        out.write_bool(true);
+                        out.write_string(text);
+                        match bounds {
+                            Some((low, high)) => {
+                                out.write_bool(true);
+                                out.write_vint(*low);
+                                out.write_vint(*high);
+                            }
+                            None => out.write_bool(false),
+                        }
+                    }
+                    None => out.write_bool(false),
+                }
+                out.write_bool(m.auto_generate_synonyms_phrase_query);
+            }
+            QueryKind::Term { field, value, case_insensitive } => {
+                out.write_string(field);
+                out.write_generic(value);
+                out.write_bool(*case_insensitive);
+            }
+            QueryKind::Terms { field, values } => {
+                out.write_string(field);
+                // no terms lookup, then the values as BinaryValues
+                out.write_bool(false);
+                out.write_bool(true);
+                let mut serialized = StreamOut::new();
+                // StreamOutput.GENERIC_LIST_HEADER
+                serialized.write_byte(7);
+                serialized.write_vint(values.len() as i32);
+                for v in values {
+                    serialized.write_generic(v);
+                }
+                out.write_byte_array(&serialized.into_bytes());
+            }
+            QueryKind::Range(r) => {
+                out.write_string(&r.field);
+                out.write_generic(&r.from);
+                out.write_generic(&r.to);
+                out.write_bool(r.include_lower);
+                out.write_bool(r.include_upper);
+                match &r.time_zone {
+                    Some(z) => {
+                        out.write_bool(true);
+                        out.write_string(z);
+                    }
+                    None => out.write_bool(false),
+                }
+                out.write_optional_string(r.format.as_deref());
+                out.write_optional_string(r.relation.as_deref());
+            }
+            QueryKind::Bool(b) => {
+                for clauses in [&b.must, &b.must_not, &b.should, &b.filter] {
+                    out.write_vint(clauses.len() as i32);
+                    for q in clauses {
+                        q.write(out);
+                    }
+                }
+                out.write_bool(b.adjust_pure_negative);
+                out.write_optional_string(b.minimum_should_match.as_deref());
+            }
+            QueryKind::Exists { field } => out.write_string(field),
+            QueryKind::Ids { ids } => out.write_string_collection(ids),
+        }
+    }
+}
+
+impl QueryKind {
+    /// the query builder's NAME
+    pub fn name(&self) -> &'static str {
+        match self {
+            QueryKind::MatchAll => "match_all",
+            QueryKind::MatchNone { .. } => "match_none",
+            QueryKind::Match(_) => "match",
+            QueryKind::Term { .. } => "term",
+            QueryKind::Terms { .. } => "terms",
+            QueryKind::Range(_) => "range",
+            QueryKind::Bool(_) => "bool",
+            QueryKind::Exists { .. } => "exists",
+            QueryKind::Ids { .. } => "ids",
+        }
+    }
+}
+
+/// StreamInput.readNamedWriteableCollectionAsList of queries
+fn read_queries(input: &mut StreamIn<'_>) -> Result<Vec<Query>> {
+    let n = input.read_vint()?;
+    (0..n.max(0)).map(|_| Query::read(input)).collect()
+}
+
+/// The parts of a search source (SearchSourceBuilder) this node reads
+/// and writes. from and size are -1 when unset, terminate_after 0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchSource {
+    pub explain: Option<bool>,
+    pub fetch_source: Option<FetchSource>,
+    pub docvalue_fields: Option<Vec<FieldAndFormat>>,
+    pub stored_fields: Option<StoredFields>,
+    pub from: i32,
+    /// IndexBoost: index name and boost
+    pub index_boosts: Vec<(String, f32)>,
+    pub min_score: Option<f32>,
+    pub post_filter: Option<Query>,
+    /// the sub-searches' queries (one at most without a rank builder)
+    pub query: Option<Query>,
+    pub size: i32,
+    pub stats: Option<Vec<String>>,
+    pub terminate_after: i32,
+    pub timeout: Option<TimeValue>,
+    pub track_scores: bool,
+    pub version: Option<bool>,
+    pub seq_no_primary_term: Option<bool>,
+    pub track_total_hits_up_to: Option<i32>,
+    pub fetch_fields: Option<Vec<FieldAndFormat>>,
+    /// the runtime mappings, a generic map
+    pub runtime_mappings: Vec<(Generic, Generic)>,
+    pub skip_inner_hits: bool,
+}
+
+impl Default for SearchSource {
+    fn default() -> SearchSource {
+        SearchSource {
+            explain: None,
+            fetch_source: None,
+            docvalue_fields: None,
+            stored_fields: None,
+            from: -1,
+            index_boosts: Vec::new(),
+            min_score: None,
+            post_filter: None,
+            query: None,
+            size: -1,
+            stats: None,
+            terminate_after: 0,
+            timeout: None,
+            track_scores: false,
+            version: None,
+            seq_no_primary_term: None,
+            track_total_hits_up_to: None,
+            fetch_fields: None,
+            runtime_mappings: Vec::new(),
+            skip_inner_hits: false,
+        }
+    }
+}
+
+fn source_part<T>(part: &str) -> Result<T> {
+    not_supported(format!("the [{part}] section of a search source"))
+}
+
+fn embeddings_version() -> TransportVersion {
+    TransportVersion::from_name("search_source_embeddings_fields")
+}
+
+impl SearchSource {
+    /// SearchSourceBuilder(StreamInput), refusing the parts not handled
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<SearchSource> {
+        if input.read_bool()? {
+            return source_part("aggregations");
+        }
+        let explain = input.read_optional_bool()?;
+        let fetch_source = if input.read_bool()? { Some(FetchSource::read(input, version)?) } else { None };
+        let docvalue_fields = FieldAndFormat::read_list(input)?;
+        let stored_fields = if input.read_bool()? { Some(StoredFields::read(input)?) } else { None };
+        let from = input.read_vint()?;
+        if input.read_bool()? {
+            return source_part("highlight");
+        }
+        let n = input.read_vint()?;
+        let mut index_boosts = Vec::new();
+        for _ in 0..n.max(0) {
+            let index = input.read_string()?;
+            index_boosts.push((index, input.read_float()?));
+        }
+        let min_score = input.read_optional_float()?;
+        let post_filter = if input.read_bool()? { Some(Query::read(input)?) } else { None };
+        let mut queries = read_queries(input)?;
+        if queries.len() > 1 {
+            return source_part("sub_searches");
+        }
+        let query = queries.pop();
+        if input.read_bool()? {
+            return source_part("rescore");
+        }
+        if input.read_bool()? {
+            return source_part("script_fields");
+        }
+        let size = input.read_vint()?;
+        if input.read_bool()? {
+            return source_part("sort");
+        }
+        let stats = if input.read_bool()? { Some(read_strings(input)?) } else { None };
+        if input.read_bool()? {
+            return source_part("suggest");
+        }
+        let terminate_after = input.read_vint()?;
+        let timeout = TimeValue::read_optional(input)?;
+        let track_scores = input.read_bool()?;
+        let version_requested = input.read_optional_bool()?;
+        let seq_no_primary_term = input.read_optional_bool()?;
+        if input.read_vint()? != 0 {
+            return source_part("ext");
+        }
+        if input.read_bool()? {
+            return source_part("profile");
+        }
+        if input.read_bool()? {
+            return source_part("search_after");
+        }
+        if input.read_bool()? {
+            return source_part("slice");
+        }
+        if input.read_bool()? {
+            return source_part("collapse");
+        }
+        let track_total_hits_up_to = input.read_optional_int()?;
+        let fetch_fields = FieldAndFormat::read_list(input)?;
+        if input.read_bool()? {
+            return source_part("pit");
+        }
+        let runtime_mappings = match input.read_generic()? {
+            Generic::Map { entries, .. } => entries,
+            other => return Err(StreamError(format!("runtime mappings as {other:?}")).into()),
+        };
+        if input.read_vint()? != 0 {
+            return source_part("knn");
+        }
+        if input.read_bool()? {
+            return source_part("rank");
+        }
+        let skip_inner_hits = input.read_bool()?;
+        if version.supports(embeddings_version()) && input.read_vint()? != 0 {
+            return source_part("fetch_embeddings");
+        }
+        Ok(SearchSource {
+            explain,
+            fetch_source,
+            docvalue_fields,
+            stored_fields,
+            from,
+            index_boosts,
+            min_score,
+            post_filter,
+            query,
+            size,
+            stats,
+            terminate_after,
+            timeout,
+            track_scores,
+            version: version_requested,
+            seq_no_primary_term,
+            track_total_hits_up_to,
+            fetch_fields,
+            runtime_mappings,
+            skip_inner_hits,
+        })
+    }
+
+    /// SearchSourceBuilder.writeTo
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        // no aggregations
+        out.write_bool(false);
+        out.write_optional_bool(self.explain);
+        match &self.fetch_source {
+            Some(f) => {
+                out.write_bool(true);
+                f.write(out, version);
+            }
+            None => out.write_bool(false),
+        }
+        FieldAndFormat::write_list(self.docvalue_fields.as_deref(), out);
+        match &self.stored_fields {
+            Some(s) => {
+                out.write_bool(true);
+                s.write(out);
+            }
+            None => out.write_bool(false),
+        }
+        out.write_vint(self.from);
+        // no highlight
+        out.write_bool(false);
+        out.write_vint(self.index_boosts.len() as i32);
+        for (index, boost) in &self.index_boosts {
+            out.write_string(index);
+            out.write_float(*boost);
+        }
+        out.write_optional_float(self.min_score);
+        match &self.post_filter {
+            Some(q) => {
+                out.write_bool(true);
+                q.write(out);
+            }
+            None => out.write_bool(false),
+        }
+        match &self.query {
+            Some(q) => {
+                out.write_vint(1);
+                q.write(out);
+            }
+            None => out.write_vint(0),
+        }
+        // no rescorers, no script fields
+        out.write_bool(false);
+        out.write_bool(false);
+        out.write_vint(self.size);
+        // no sorts
+        out.write_bool(false);
+        match &self.stats {
+            Some(s) => {
+                out.write_bool(true);
+                out.write_string_collection(s);
+            }
+            None => out.write_bool(false),
+        }
+        // no suggest
+        out.write_bool(false);
+        out.write_vint(self.terminate_after);
+        TimeValue::write_optional(self.timeout.as_ref(), out);
+        out.write_bool(self.track_scores);
+        out.write_optional_bool(self.version);
+        out.write_optional_bool(self.seq_no_primary_term);
+        // no ext builders, no profile, search_after, slice or collapse
+        out.write_vint(0);
+        out.write_bool(false);
+        out.write_bool(false);
+        out.write_bool(false);
+        out.write_bool(false);
+        out.write_optional_int(self.track_total_hits_up_to);
+        FieldAndFormat::write_list(self.fetch_fields.as_deref(), out);
+        // no point in time
+        out.write_bool(false);
+        // writeGenericMap of the runtime mappings (a HashMap)
+        out.write_generic(&Generic::Map { linked: false, entries: self.runtime_mappings.clone() });
+        // no knn searches, no rank builder
+        out.write_vint(0);
+        out.write_bool(false);
+        out.write_bool(self.skip_inner_hits);
+        if version.supports(embeddings_version()) {
+            out.write_vint(0);
+        }
+    }
+}
+
+/// A parent task (TaskId): none, or a node id and task id.
+pub type ParentTask = Option<(String, i64)>;
+
+fn read_parent_task(input: &mut StreamIn<'_>) -> Result<ParentTask> {
+    let node = input.read_string()?;
+    if node.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((node, input.read_long()?)))
+}
+
+fn write_parent_task(task: &ParentTask, out: &mut StreamOut) {
+    match task {
+        Some((node, id)) => {
+            out.write_string(node);
+            out.write_long(*id);
+        }
+        None => out.write_string(""),
+    }
+}
+
+/// The search type's id (SearchType.fromId)
+pub const DFS_QUERY_THEN_FETCH: u8 = 0;
+pub const QUERY_THEN_FETCH: u8 = 1;
+
+/// A SearchRequest
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchRequest {
+    pub parent_task: ParentTask,
+    pub search_type: u8,
+    pub indices: Vec<String>,
+    pub routing: Option<String>,
+    pub preference: Option<String>,
+    pub scroll: Option<TimeValue>,
+    pub source: Option<SearchSource>,
+    pub indices_options: IndicesOptions,
+    pub request_cache: Option<bool>,
+    pub batched_reduce_size: i32,
+    pub max_concurrent_shard_requests: i32,
+    pub pre_filter_shard_size: Option<i32>,
+    pub allow_partial_search_results: Option<bool>,
+    /// the cluster alias the remote cluster prefixes its indices with,
+    /// the start time and whether its reduction is the final one
+    pub local_cluster_alias: Option<String>,
+    pub absolute_start_millis: i64,
+    pub final_reduce: bool,
+    pub ccs_minimize_roundtrips: bool,
+    pub wait_for_checkpoints: Vec<(String, Vec<i64>)>,
+    pub wait_for_checkpoints_timeout: TimeValue,
+    pub force_synthetic_source: bool,
+    pub project_routing: Option<String>,
+    pub routing_from_slice: bool,
+}
+
+/// SearchRequest.DEFAULT_ABSOLUTE_START_MILLIS
+pub const DEFAULT_ABSOLUTE_START_MILLIS: i64 = -1;
+
+impl SearchRequest {
+    /// SearchRequest(StreamInput)
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<SearchRequest> {
+        let parent_task = read_parent_task(input)?;
+        let search_type = input.read_byte()?;
+        if search_type > 1 {
+            return Err(StreamError(format!("No search type for [{search_type}]")).into());
+        }
+        let indices = read_strings(input)?;
+        let routing = input.read_optional_string()?;
+        let preference = input.read_optional_string()?;
+        let scroll = TimeValue::read_optional(input)?;
+        let source = if input.read_bool()? { Some(SearchSource::read(input, version)?) } else { None };
+        let indices_options = IndicesOptions::read(input, version)?;
+        let request_cache = input.read_optional_bool()?;
+        let batched_reduce_size = input.read_vint()?;
+        let max_concurrent_shard_requests = input.read_vint()?;
+        let pre_filter_shard_size = input.read_optional_vint()?;
+        let allow_partial_search_results = input.read_optional_bool()?;
+        let local_cluster_alias = input.read_optional_string()?;
+        let (absolute_start_millis, final_reduce) = if local_cluster_alias.is_some() {
+            let start = input.read_vlong()?;
+            (start, input.read_bool()?)
+        } else {
+            (DEFAULT_ABSOLUTE_START_MILLIS, true)
+        };
+        let ccs_minimize_roundtrips = input.read_bool()?;
+        if !version.supports(TransportVersion::from_name("re_remove_min_compatible_shard_node")) && input.read_bool()? {
+            // Version.readVersion, dropped
+            input.read_vint()?;
+        }
+        let n = input.read_vint()?;
+        let mut wait_for_checkpoints = Vec::new();
+        for _ in 0..n.max(0) {
+            let index = input.read_string()?;
+            let m = input.read_vint()?;
+            let mut checkpoints = Vec::new();
+            for _ in 0..m.max(0) {
+                checkpoints.push(input.read_long()?);
+            }
+            wait_for_checkpoints.push((index, checkpoints));
+        }
+        let wait_for_checkpoints_timeout = TimeValue::read(input)?;
+        let force_synthetic_source = input.read_bool()?;
+        let project_routing =
+            if version.supports(TransportVersion::from_name("search_project_routing")) { input.read_optional_string()? } else { None };
+        let routing_from_slice = if version.supports(TransportVersion::from_name("search_slice_routing_state")) {
+            let from_slice = input.read_bool()?;
+            if !version.supports(TransportVersion::from_name("slice_routing_state_derived")) {
+                // the slice an older peer also sends, derived here
+                input.read_optional_string()?;
+            }
+            from_slice
+        } else {
+            false
+        };
+        Ok(SearchRequest {
+            parent_task,
+            search_type,
+            indices,
+            routing,
+            preference,
+            scroll,
+            source,
+            indices_options,
+            request_cache,
+            batched_reduce_size,
+            max_concurrent_shard_requests,
+            pre_filter_shard_size,
+            allow_partial_search_results,
+            local_cluster_alias,
+            absolute_start_millis,
+            final_reduce,
+            ccs_minimize_roundtrips,
+            wait_for_checkpoints,
+            wait_for_checkpoints_timeout,
+            force_synthetic_source,
+            project_routing,
+            routing_from_slice,
+        })
+    }
+
+    /// SearchRequest.writeTo
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        write_parent_task(&self.parent_task, out);
+        out.write_byte(self.search_type);
+        out.write_string_collection(&self.indices);
+        out.write_optional_string(self.routing.as_deref());
+        out.write_optional_string(self.preference.as_deref());
+        TimeValue::write_optional(self.scroll.as_ref(), out);
+        match &self.source {
+            Some(s) => {
+                out.write_bool(true);
+                s.write(out, version);
+            }
+            None => out.write_bool(false),
+        }
+        self.indices_options.write(out, version);
+        out.write_optional_bool(self.request_cache);
+        out.write_vint(self.batched_reduce_size);
+        out.write_vint(self.max_concurrent_shard_requests);
+        out.write_optional_vint(self.pre_filter_shard_size);
+        out.write_optional_bool(self.allow_partial_search_results);
+        out.write_optional_string(self.local_cluster_alias.as_deref());
+        if self.local_cluster_alias.is_some() {
+            out.write_vlong(self.absolute_start_millis);
+            out.write_bool(self.final_reduce);
+        }
+        out.write_bool(self.ccs_minimize_roundtrips);
+        if !version.supports(TransportVersion::from_name("re_remove_min_compatible_shard_node")) {
+            out.write_bool(false);
+        }
+        out.write_vint(self.wait_for_checkpoints.len() as i32);
+        for (index, checkpoints) in &self.wait_for_checkpoints {
+            out.write_string(index);
+            out.write_vint(checkpoints.len() as i32);
+            for c in checkpoints {
+                out.write_long(*c);
+            }
+        }
+        self.wait_for_checkpoints_timeout.write(out);
+        out.write_bool(self.force_synthetic_source);
+        if version.supports(TransportVersion::from_name("search_project_routing")) {
+            out.write_optional_string(self.project_routing.as_deref());
+        }
+        if version.supports(TransportVersion::from_name("search_slice_routing_state")) {
+            out.write_bool(self.routing_from_slice);
+            if !version.supports(TransportVersion::from_name("slice_routing_state_derived")) {
+                // SliceIndexing.toSearchSlice: the routing when it came
+                // from the slice
+                out.write_optional_string(if self.routing_from_slice { self.routing.as_deref() } else { None });
+            }
+        }
+    }
+}
+
+/// A shard a hit or failure came from (SearchShardTarget).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShardTarget {
+    pub node_id: Option<String>,
+    pub index: String,
+    pub index_uuid: String,
+    pub shard: i32,
+    pub cluster_alias: Option<String>,
+}
+
+impl ShardTarget {
+    pub fn read(input: &mut StreamIn<'_>) -> Result<ShardTarget> {
+        let node_id = if input.read_bool()? { Some(read_text(input)?) } else { None };
+        let index = input.read_string()?;
+        let index_uuid = input.read_string()?;
+        let shard = input.read_vint()?;
+        Ok(ShardTarget { node_id, index, index_uuid, shard, cluster_alias: input.read_optional_string()? })
+    }
+
+    pub fn write(&self, out: &mut StreamOut) {
+        match &self.node_id {
+            Some(n) => {
+                out.write_bool(true);
+                write_text(n, out);
+            }
+            None => out.write_bool(false),
+        }
+        out.write_string(&self.index);
+        out.write_string(&self.index_uuid);
+        out.write_vint(self.shard);
+        out.write_optional_string(self.cluster_alias.as_deref());
+    }
+}
+
+/// StreamOutput.writeText: the UTF-8 length as an int, then the bytes
+fn write_text(s: &str, out: &mut StreamOut) {
+    out.write_int(s.len() as i32);
+    out.write_bytes(s.as_bytes());
+}
+
+fn read_text(input: &mut StreamIn<'_>) -> Result<String> {
+    let n = input.read_int()?;
+    if n < 0 {
+        return Err(StreamError(format!("negative text length {n}")).into());
+    }
+    Ok(String::from_utf8_lossy(input.read_bytes(n as usize)?).into_owned())
+}
+
+/// A DocumentField: its name, values and ignored values (lookup fields
+/// are not supported).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentField {
+    pub name: String,
+    pub values: Vec<Generic>,
+    pub ignored_values: Vec<Generic>,
+}
+
+impl DocumentField {
+    fn read(input: &mut StreamIn<'_>) -> Result<DocumentField> {
+        let name = input.read_string()?;
+        let values = input.read_generics()?;
+        let ignored_values = input.read_generics()?;
+        if input.read_vint()? != 0 {
+            return not_supported("the lookup fields of a hit");
+        }
+        Ok(DocumentField { name, values, ignored_values })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        out.write_string(&self.name);
+        out.write_vint(self.values.len() as i32);
+        for v in &self.values {
+            out.write_generic(v);
+        }
+        out.write_vint(self.ignored_values.len() as i32);
+        for v in &self.ignored_values {
+            out.write_generic(v);
+        }
+        out.write_vint(0);
+    }
+}
+
+fn doc_fields_as_list() -> TransportVersion {
+    TransportVersion::from_name("doc_fields_as_list")
+}
+
+fn read_document_fields(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Vec<DocumentField>> {
+    let n = input.read_vint()?;
+    let mut fields = Vec::new();
+    for _ in 0..n.max(0) {
+        if !version.supports(doc_fields_as_list()) {
+            // writeMap: the key, then the field
+            input.read_string()?;
+        }
+        fields.push(DocumentField::read(input)?);
+    }
+    Ok(fields)
+}
+
+fn write_document_fields(fields: &[DocumentField], out: &mut StreamOut, version: TransportVersion) {
+    out.write_vint(fields.len() as i32);
+    for f in fields {
+        if !version.supports(doc_fields_as_list()) {
+            out.write_string(&f.name);
+        }
+        f.write(out);
+    }
+}
+
+/// SearchHit.NO_RANK
+pub const NO_RANK: i32 = -1;
+/// SequenceNumbers.UNASSIGNED_SEQ_NO and UNASSIGNED_PRIMARY_TERM
+pub const UNASSIGNED_SEQ_NO: i64 = -2;
+pub const UNASSIGNED_PRIMARY_TERM: i64 = 0;
+
+/// A SearchHit, for score-ordered searches (no sort values, explanation,
+/// highlight, nested identity or inner hits).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchHit {
+    /// NaN when not scored
+    pub score: f32,
+    pub rank: i32,
+    pub id: Option<String>,
+    /// -1 when not requested
+    pub version: i64,
+    pub seq_no: i64,
+    pub primary_term: i64,
+    pub source: Option<Vec<u8>>,
+    pub document_fields: Vec<DocumentField>,
+    pub meta_fields: Vec<DocumentField>,
+    /// the matched queries' names and scores (NaN unscored), in order
+    pub matched_queries: Vec<(String, f32)>,
+    pub shard: Option<ShardTarget>,
+}
+
+impl SearchHit {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<SearchHit> {
+        let score = input.read_float()?;
+        let rank = input.read_vint()?;
+        let id = {
+            let n = input.read_int()?;
+            if n < 0 {
+                None
+            } else {
+                Some(String::from_utf8_lossy(input.read_bytes(n as usize)?).into_owned())
+            }
+        };
+        if input.read_bool()? {
+            return not_supported("the nested identity of a hit");
+        }
+        let hit_version = input.read_long()?;
+        let seq_no = input.read_zlong()?;
+        let primary_term = input.read_vlong()?;
+        let source = input.read_byte_array()?;
+        let source = if source.is_empty() { None } else { Some(source) };
+        if input.read_bool()? {
+            return not_supported("the explanation of a hit");
+        }
+        let document_fields = read_document_fields(input, version)?;
+        let meta_fields = read_document_fields(input, version)?;
+        if input.read_vint()? != 0 {
+            return not_supported("the highlight of a hit");
+        }
+        // SearchSortValues: the formatted and the raw values
+        if input.read_vint()? != 0 || input.read_vint()? != 0 {
+            return not_supported("the sort values of a hit");
+        }
+        let n = input.read_vint()?;
+        let mut matched_queries = Vec::new();
+        for _ in 0..n.max(0) {
+            let name = input.read_string()?;
+            matched_queries.push((name, input.read_float()?));
+        }
+        let shard = if input.read_bool()? { Some(ShardTarget::read(input)?) } else { None };
+        if input.read_vint()? != 0 {
+            return not_supported("the inner hits of a hit");
+        }
+        Ok(SearchHit {
+            score,
+            rank,
+            id,
+            version: hit_version,
+            seq_no,
+            primary_term,
+            source,
+            document_fields,
+            meta_fields,
+            matched_queries,
+            shard,
+        })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        out.write_float(self.score);
+        out.write_vint(self.rank);
+        match &self.id {
+            Some(id) => write_text(id, out),
+            None => out.write_int(-1),
+        }
+        // no nested identity
+        out.write_bool(false);
+        out.write_long(self.version);
+        out.write_zlong(self.seq_no);
+        out.write_vlong(self.primary_term);
+        out.write_byte_array(self.source.as_deref().unwrap_or_default());
+        // no explanation
+        out.write_bool(false);
+        write_document_fields(&self.document_fields, out, version);
+        write_document_fields(&self.meta_fields, out, version);
+        // no highlight fields, no sort values
+        out.write_vint(0);
+        out.write_vint(0);
+        out.write_vint(0);
+        out.write_vint(self.matched_queries.len() as i32);
+        for (name, score) in &self.matched_queries {
+            out.write_string(name);
+            out.write_float(*score);
+        }
+        match &self.shard {
+            Some(s) => {
+                out.write_bool(true);
+                s.write(out);
+            }
+            None => out.write_bool(false),
+        }
+        // no inner hits
+        out.write_vint(0);
+    }
+}
+
+/// SearchHits without sort fields or collapse: the total hits (value and
+/// whether it is a lower bound), the maximum score (NaN for none) and the
+/// hits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchHits {
+    pub total: Option<(i64, bool)>,
+    pub max_score: f32,
+    pub hits: Vec<SearchHit>,
+}
+
+impl SearchHits {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<SearchHits> {
+        let total = if input.read_bool()? {
+            let value = input.read_vlong()?;
+            // TotalHits.Relation: EQUAL_TO 0, GREATER_THAN_OR_EQUAL_TO 1
+            Some((value, input.read_enum(2)? == 1))
+        } else {
+            None
+        };
+        let max_score = input.read_float()?;
+        let n = input.read_vint()?;
+        let hits = (0..n.max(0)).map(|_| SearchHit::read(input, version)).collect::<Result<Vec<_>>>()?;
+        if input.read_bool()? {
+            return not_supported("the sort fields of search hits");
+        }
+        if input.read_optional_string()?.is_some() || input.read_bool()? {
+            return not_supported("the collapse of search hits");
+        }
+        Ok(SearchHits { total, max_score, hits })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        match self.total {
+            Some((value, lower_bound)) => {
+                out.write_bool(true);
+                out.write_vlong(value);
+                out.write_vint(lower_bound as i32);
+            }
+            None => out.write_bool(false),
+        }
+        out.write_float(self.max_score);
+        out.write_vint(self.hits.len() as i32);
+        for h in &self.hits {
+            h.write(out, version);
+        }
+        // no sort fields, collapse field or collapse values
+        out.write_bool(false);
+        out.write_bool(false);
+        out.write_bool(false);
+    }
+}
+
+/// A ShardSearchFailure to write: the shard, the reason, the RestStatus
+/// name and the cause.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShardFailure {
+    pub shard: Option<ShardTarget>,
+    pub reason: String,
+    pub status: String,
+    pub cause: crate::exception::WireException,
+}
+
+impl ShardFailure {
+    fn write(&self, out: &mut StreamOut) {
+        match &self.shard {
+            Some(s) => {
+                out.write_bool(true);
+                s.write(out);
+            }
+            None => out.write_bool(false),
+        }
+        out.write_string(&self.reason);
+        out.write_string(&self.status);
+        self.cause.write(out);
+    }
+}
+
+/// One cluster of a response's Clusters (SearchResponse.Cluster), without
+/// failures.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cluster {
+    pub alias: String,
+    pub index_expression: String,
+    /// Status.toString(): successful, skipped, running, partial, failed
+    pub status: String,
+    pub total_shards: Option<i32>,
+    pub successful_shards: Option<i32>,
+    pub skipped_shards: Option<i32>,
+    pub failed_shards: Option<i32>,
+    pub took_millis: Option<i64>,
+    pub timed_out: bool,
+    pub skip_unavailable: bool,
+    pub origin_cluster_label: Option<String>,
+}
+
+/// A response's Clusters: total, successful and skipped, with each
+/// cluster's details when there are any.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Clusters {
+    pub total: i32,
+    pub successful: i32,
+    pub skipped: i32,
+    pub clusters: Vec<Cluster>,
+}
+
+impl Clusters {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Clusters> {
+        let total = input.read_vint()?;
+        let successful = input.read_vint()?;
+        let skipped = input.read_vint()?;
+        let n = input.read_vint()?;
+        let mut clusters = Vec::new();
+        for _ in 0..n.max(0) {
+            let alias = input.read_string()?;
+            let index_expression = input.read_string()?;
+            let status = input.read_string()?;
+            let total_shards = input.read_optional_int()?;
+            let successful_shards = input.read_optional_int()?;
+            let skipped_shards = input.read_optional_int()?;
+            let failed_shards = input.read_optional_int()?;
+            let took_millis = input.read_optional_long()?;
+            let timed_out = input.read_bool()?;
+            if input.read_vint()? != 0 {
+                return not_supported("the failures of a cluster in a search response");
+            }
+            let skip_unavailable = input.read_bool()?;
+            let origin_cluster_label = if version.supports(origin_label_version()) { input.read_optional_string()? } else { None };
+            clusters.push(Cluster {
+                alias,
+                index_expression,
+                status,
+                total_shards,
+                successful_shards,
+                skipped_shards,
+                failed_shards,
+                took_millis,
+                timed_out,
+                skip_unavailable,
+                origin_cluster_label,
+            });
+        }
+        Ok(Clusters { total, successful, skipped, clusters })
+    }
+
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        out.write_vint(self.total);
+        out.write_vint(self.successful);
+        out.write_vint(self.skipped);
+        out.write_vint(self.clusters.len() as i32);
+        for c in &self.clusters {
+            out.write_string(&c.alias);
+            out.write_string(&c.index_expression);
+            out.write_string(&c.status);
+            out.write_optional_int(c.total_shards);
+            out.write_optional_int(c.successful_shards);
+            out.write_optional_int(c.skipped_shards);
+            out.write_optional_int(c.failed_shards);
+            out.write_optional_long(c.took_millis);
+            out.write_bool(c.timed_out);
+            out.write_vint(0);
+            out.write_bool(c.skip_unavailable);
+            if version.supports(origin_label_version()) {
+                out.write_optional_string(c.origin_cluster_label.as_deref());
+            }
+        }
+    }
+}
+
+fn origin_label_version() -> TransportVersion {
+    TransportVersion::from_name("search_response_origin_cluster_label")
+}
+
+fn directory_metrics_version() -> TransportVersion {
+    TransportVersion::from_name("search_directory_metrics")
+}
+
+/// A SearchResponse without aggregations, suggestions or profile results.
+/// Shard failures are written; a response read with any fails as not
+/// supported (reading them needs every exception class's fields).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchResponse {
+    pub hits: SearchHits,
+    pub timed_out: bool,
+    pub terminated_early: Option<bool>,
+    pub num_reduce_phases: i32,
+    pub total_shards: i32,
+    pub successful_shards: i32,
+    pub skipped_shards: i32,
+    pub shard_failures: Vec<ShardFailure>,
+    pub clusters: Clusters,
+    pub scroll_id: Option<String>,
+    pub took_millis: i64,
+}
+
+impl SearchResponse {
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<SearchResponse> {
+        let hits = SearchHits::read(input, version)?;
+        if input.read_bool()? {
+            return not_supported("the aggregations of a search response");
+        }
+        if input.read_bool()? {
+            return not_supported("the suggestions of a search response");
+        }
+        let timed_out = input.read_bool()?;
+        let terminated_early = input.read_optional_bool()?;
+        if input.read_bool()? {
+            return not_supported("the profile results of a search response");
+        }
+        let num_reduce_phases = input.read_vint()?;
+        let total_shards = input.read_vint()?;
+        let successful_shards = input.read_vint()?;
+        if input.read_vint()? != 0 {
+            return not_supported("the shard failures of a search response");
+        }
+        let clusters = Clusters::read(input, version)?;
+        let scroll_id = input.read_optional_string()?;
+        let took_millis = input.read_vlong()?;
+        let skipped_shards = input.read_vint()?;
+        if input.read_bool()? {
+            return not_supported("the point in time of a search response");
+        }
+        if version.supports(directory_metrics_version()) && input.read_vint()? != 0 {
+            return not_supported("the directory metrics of a search response");
+        }
+        Ok(SearchResponse {
+            hits,
+            timed_out,
+            terminated_early,
+            num_reduce_phases,
+            total_shards,
+            successful_shards,
+            skipped_shards,
+            shard_failures: Vec::new(),
+            clusters,
+            scroll_id,
+            took_millis,
+        })
+    }
+
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        self.hits.write(out, version);
+        // no aggregations, no suggest
+        out.write_bool(false);
+        out.write_bool(false);
+        out.write_bool(self.timed_out);
+        out.write_optional_bool(self.terminated_early);
+        // no profile results
+        out.write_bool(false);
+        out.write_vint(self.num_reduce_phases);
+        out.write_vint(self.total_shards);
+        out.write_vint(self.successful_shards);
+        out.write_vint(self.shard_failures.len() as i32);
+        for f in &self.shard_failures {
+            f.write(out);
+        }
+        self.clusters.write(out, version);
+        out.write_optional_string(self.scroll_id.as_deref());
+        out.write_vlong(self.took_millis);
+        out.write_vint(self.skipped_shards);
+        // no point in time id
+        out.write_bool(false);
+        if version.supports(directory_metrics_version()) {
+            out.write_vint(0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Method: original.
+    use super::*;
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    fn v9610006() -> TransportVersion {
+        TransportVersion::from_id(9610006)
+    }
+
+    // the body of a search request an Elasticsearch 9.6.0 node sent to a
+    // remote cluster for `zz-r:zz-cc1` with a match query
+    const MATCH_REQUEST: &str = "1679586d6934484c675130717071435430625a58755967000000000006c7ed0101067a7a2d636331000000010002000000ffffffff0f0000000001056d617463683f8000000003666f6f000362617200003201000000000000010000ffffffff0f000000000000020200000000000000000a0000000000040204050701000002800400000101047a7a2d7299d1f9f2ab340101003c03000000";
+
+    // a bool query of term, exists, ids and range clauses, with
+    // track_total_hits, version and seq_no_primary_term
+    const BOOL_REQUEST: &str = "1679586d6934484c675130717071435430625a58755967000000000006c8110101067a7a2d636331000000010002000000ffffffff0f000000000104626f6f6c3f8000000001047465726d3f8000000003666f6f15036261720001066578697374733f80000000027a7a01036964733f80000000010131010572616e67653f80000000016e0100000003010000000a010000000001000000ffffffff0f00000000000001010000000000017fffffff00000a0000000000040204050701000002800400000101047a7a2d7290b7faf2ab340101003c03000000";
+
+    // match_all with _source false, docvalue_fields, stored_fields and fields
+    const FIELDS_REQUEST: &str = "1679586d6934484c675130717071435430625a58755967000000000006c8360101067a7a2d6363310000000100020100020200000101016e0002010107010003666f6fffffffff0f0000000001096d617463685f616c6c40000000000000ffffffff0f00000000000002020000000000000101016e0002000a0000000000040204050701000002800400000101047a7a2d72d696fbf2ab340101003c03000000";
+
+    // a terms query with _source includes, from and size
+    const TERMS_REQUEST: &str = "1679586d6934484c675130717071435430625a58755967000000000006c80c0101067a7a2d6363310000000100020101020201016e000000010000000001057465726d733f8000000003666f6f00010c07021503626172150362617a000001000000000000020200000000000000000a0000000000040204050701000002800400000101047a7a2d72a3b2faf2ab340101003c03000000";
+
+    // the remote cluster's response to MATCH_REQUEST
+    const MATCH_RESPONSE: &str = "0102003e582d02023e582d02ffffffff0f000000013100ffffffffffffffff0300137b22666f6f223a22626172222c226e223a357d0000000000000001010000001679586d6934484c675130717071435430625a58755967067a7a2d636331167a3364784a394c545441365f354445633759315834670101047a7a2d72003e244b2bffffffff0f000000013200ffffffffffffffff0300177b22666f6f223a226261722062617a222c226e223a377d0000000000000001010000001679586d6934484c675130717071435430625a58755967067a7a2d636331167a3364784a394c545441365f354445633759315834670101047a7a2d7200000000000000020001020200000000000002000000";
+
+    fn round_trip_request(hex: &str) -> SearchRequest {
+        let bytes = unhex(hex);
+        let mut input = StreamIn::new(&bytes);
+        let request = SearchRequest::read(&mut input, v9610006()).unwrap();
+        assert_eq!(input.remaining(), 0);
+        let mut out = StreamOut::new();
+        request.write(&mut out, v9610006());
+        assert_eq!(out.into_bytes(), bytes);
+        request
+    }
+
+    #[test]
+    fn a_match_request_reads_and_writes_back() {
+        let r = round_trip_request(MATCH_REQUEST);
+        assert_eq!(r.parent_task, Some(("yXmi4HLgQ0qpqCT0bZXuYg".to_string(), 444397)));
+        assert_eq!(r.search_type, QUERY_THEN_FETCH);
+        assert_eq!(r.indices, ["zz-cc1"]);
+        assert_eq!(r.local_cluster_alias.as_deref(), Some("zz-r"));
+        assert!(r.final_reduce && r.ccs_minimize_roundtrips);
+        assert_eq!(r.batched_reduce_size, 512);
+        assert_eq!(r.allow_partial_search_results, Some(true));
+        assert_eq!(r.wait_for_checkpoints_timeout.string_rep(), "30s");
+        // strictExpandOpenAndForbidClosedIgnoreThrottled
+        let o = r.indices_options;
+        assert!(o.allow_no_indices && o.match_open && !o.allow_closed_indices && o.ignore_throttled && o.allow_selectors);
+        assert!(!o.ignore_unavailable && !o.match_closed && !o.include_hidden);
+        let source = r.source.unwrap();
+        assert_eq!((source.from, source.size), (-1, -1));
+        let query = source.query.unwrap();
+        match query.kind {
+            QueryKind::Match(m) => {
+                assert_eq!(m.field, "foo");
+                assert_eq!(m.value, Generic::String("bar".into()));
+                assert_eq!((m.operator, m.max_expansions, m.fuzzy_transpositions), (0, 50, true));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn bool_terms_and_fields_requests_read_and_write_back() {
+        let r = round_trip_request(BOOL_REQUEST);
+        let source = r.source.unwrap();
+        assert_eq!(source.track_total_hits_up_to, Some(i32::MAX));
+        assert_eq!((source.version, source.seq_no_primary_term), (Some(true), Some(true)));
+        let QueryKind::Bool(b) = source.query.unwrap().kind else { panic!() };
+        assert_eq!(b.must[0].kind, QueryKind::Term { field: "foo".into(), value: Generic::BytesRef(b"bar".to_vec()), case_insensitive: false });
+        let QueryKind::Range(range) = &b.filter[0].kind else { panic!() };
+        assert_eq!((&range.from, &range.to, range.include_lower, range.include_upper), (&Generic::Int(3), &Generic::Int(10), true, false));
+        assert_eq!(b.must_not[0].kind, QueryKind::Exists { field: "zz".into() });
+        assert_eq!(b.should[0].kind, QueryKind::Ids { ids: vec!["1".into()] });
+
+        let r = round_trip_request(FIELDS_REQUEST);
+        let source = r.source.unwrap();
+        assert!(!source.fetch_source.unwrap().fetch_source);
+        assert_eq!(source.stored_fields, Some(StoredFields { fetch_fields: true, field_names: vec!["foo".into()] }));
+        assert_eq!(source.fetch_fields.unwrap()[0].field, "n");
+        assert_eq!(source.query.unwrap().boost, 2.0);
+
+        let r = round_trip_request(TERMS_REQUEST);
+        let source = r.source.unwrap();
+        assert_eq!((source.from, source.size), (1, 1));
+        assert_eq!(source.fetch_source.unwrap().includes, ["n"]);
+        assert_eq!(
+            source.query.unwrap().kind,
+            QueryKind::Terms { field: "foo".into(), values: vec![Generic::BytesRef(b"bar".to_vec()), Generic::BytesRef(b"baz".to_vec())] }
+        );
+    }
+
+    #[test]
+    fn a_response_reads_and_writes_back() {
+        let bytes = unhex(MATCH_RESPONSE);
+        let mut input = StreamIn::new(&bytes);
+        let response = SearchResponse::read(&mut input, v9610006()).unwrap();
+        assert_eq!(input.remaining(), 0);
+        assert_eq!(response.hits.total, Some((2, false)));
+        assert_eq!(response.hits.hits.len(), 2);
+        let hit = &response.hits.hits[0];
+        assert_eq!(hit.id.as_deref(), Some("1"));
+        assert_eq!(hit.source.as_deref(), Some(&br#"{"foo":"bar","n":5}"#[..]));
+        assert_eq!((hit.version, hit.seq_no, hit.primary_term, hit.rank), (-1, UNASSIGNED_SEQ_NO, UNASSIGNED_PRIMARY_TERM, NO_RANK));
+        let shard = hit.shard.as_ref().unwrap();
+        assert_eq!((shard.index.as_str(), shard.shard, shard.cluster_alias.as_deref()), ("zz-cc1", 1, Some("zz-r")));
+        assert_eq!((response.num_reduce_phases, response.total_shards, response.successful_shards), (1, 2, 2));
+        assert_eq!(response.clusters, Clusters::default());
+        let mut out = StreamOut::new();
+        response.write(&mut out, v9610006());
+        assert_eq!(out.into_bytes(), bytes);
+    }
+
+    #[test]
+    fn unsupported_parts_fail_explicitly() {
+        // the match request with its query renamed to an unknown one
+        let mut bytes = unhex(MATCH_REQUEST);
+        let at = bytes.windows(6).position(|w| w == b"\x05match").unwrap();
+        bytes[at + 1..at + 6].copy_from_slice(b"fuzzy");
+        let e = SearchRequest::read(&mut StreamIn::new(&bytes), v9610006()).unwrap_err();
+        assert_eq!(e.to_string(), "the [fuzzy] query over the transport protocol is not supported yet");
+    }
+}

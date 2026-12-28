@@ -3656,6 +3656,9 @@ impl Node {
                     matched: matched.as_deref(),
                     percolate: &percolate,
                     explanation: explained.as_ref(),
+                    target: outer_params
+                        .shard_targets
+                        .then(|| (crate::explain::shard_id(&targets[shards[i].1].name, shards[i].0), self.local.id.as_str())),
                     serialized,
                 };
                 let highlight = highlight?.map(|(p, q)| (p, q, cache));
@@ -4732,6 +4735,7 @@ impl TopHitsShard<'_> {
                     matched: matched.as_deref(),
                     percolate: &percolate,
                     explanation: explanation.as_ref(),
+                    target: None,
                     serialized: false,
                 };
                 let json = match nested_identity(reader, self.shard, doc, &translated.nested_parents, &mut inner_state)? {
@@ -4900,6 +4904,9 @@ struct HitExtras<'a> {
     percolate: &'a [Arc<dyn core_codec_lucene::search::ReaderRewrite>],
     /// the hit's explanation (ExplainPhase): its shard, node and JSON
     explanation: Option<&'a (String, String, String)>,
+    /// the hit's shard and node, named without an explanation
+    /// (SearchParams.shard_targets)
+    target: Option<(String, &'a str)>,
     /// the hit reaches the response serialized (a fetch phase of its own)
     serialized: bool,
 }
@@ -5539,9 +5546,10 @@ fn fetch_hit(
     // and no phase fetches the metadata fields
     let (ignored, routing) = if plan.no_metadata { (Vec::new(), None) } else { (ignored, routing) };
     // a hit with an explanation names its shard and node first
-    let mut one = match extra.explanation {
-        Some((shard, node, _)) => format!(r#"{{"_shard":{},"_node":{},"#, string(shard), string(node)),
-        None => "{".to_string(),
+    let mut one = match (extra.explanation, &extra.target) {
+        (Some((shard, node, _)), _) => format!(r#"{{"_shard":{},"_node":{},"#, string(shard), string(node)),
+        (None, Some((shard, node))) => format!(r#"{{"_shard":{},"_node":{},"#, string(shard), string(node)),
+        (None, None) => "{".to_string(),
     };
     if plan.no_metadata && plan.script_fields.is_empty() {
         one.push_str(&format!(r#""_index":{}"#, string(index)));
@@ -5935,7 +5943,14 @@ fn render_join_inner_hits(
         }
         let matched = matched_queries_in(cx.named, &reader.leaves, doc, cx.named_scores);
         let extra =
-            HitExtras { sort_values: None, matched: matched.as_deref(), percolate: &[], explanation: None, serialized: cx.serialized };
+            HitExtras {
+                sort_values: None,
+                matched: matched.as_deref(),
+                percolate: &[],
+                explanation: None,
+                target: None,
+                serialized: cx.serialized,
+            };
         let highlight = plan.highlight.as_ref().map(|(p, q)| (p, q, &mut cache));
         match fetch_hit(reader, &mut stored, shard, doc, Some(score), extra, index, &plan.fetch, highlight, (&inner, state)) {
             Ok(hit) => out.push_str(&hit),

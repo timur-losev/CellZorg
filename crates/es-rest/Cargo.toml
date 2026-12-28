@@ -24,7 +24,7 @@ painless = { path = "../painless" }
 libyaml-safer = "0.3.0"
 # rename_pattern in snapshot restores (the java.util.regex subset it shares)
 regex = "1.13.2"
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 
 [target.'cfg(unix)'.dependencies]
 # statvfs, for the data path's disk space (fs_probe.rs)

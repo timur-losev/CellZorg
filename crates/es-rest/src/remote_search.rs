@@ -1,0 +1,718 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   action/search/TransportSearchAction.java (the search a remote cluster
+//     runs for a coordinating cluster: its local cluster alias on the
+//     shard targets of its hits)
+//   search/builder/SearchSourceBuilder.java (innerToXContent: the source's
+//     parts as JSON)
+//   index/query/MatchAllQueryBuilder.java, MatchNoneQueryBuilder.java,
+//     MatchQueryBuilder.java, BaseTermQueryBuilder.java, TermQueryBuilder.java,
+//     TermsQueryBuilder.java, RangeQueryBuilder.java, BoolQueryBuilder.java,
+//     ExistsQueryBuilder.java, IdsQueryBuilder.java (doXContent)
+//   index/query/AbstractQueryBuilder.java (boostAndQueryNameToXContent,
+//     maybeConvertToString)
+//   common/unit/Fuzziness.java (toXContent)
+//   search/SearchHit.java, action/search/SearchResponse.java,
+//     action/search/ShardSearchFailure.java (what a hit and a response hold)
+//
+// The search a remote cluster's coordinator sends this node
+// (indices:data/read/search): the request read from the wire becomes the
+// search this node runs for a REST request - its source printed as the
+// JSON body Elasticsearch prints for it, its options set as the search's
+// parameters - and the search's response is read back into the wire form,
+// each hit naming the shard it came from and the coordinator's alias for
+// this cluster. What the wire form of the search does not handle yet
+// (es-transport search.rs) fails as not supported, and so do the parts of
+// a request that have no REST form here: scrolls, checkpoints to wait for,
+// project routing and the views and datasets of indices options.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use es_codec::stream::{Generic, StreamIn, StreamOut};
+use es_index::errors::EsException;
+use es_transport::exception::{from_es_exception, WireException};
+use es_transport::search::{self, Query, QueryKind, SearchRequest, SearchSource, WireError};
+use es_transport::version::TransportVersion;
+use serde_json::value::RawValue;
+use serde_json::{Map, Value};
+
+use crate::action::{Node, Resolved};
+use crate::rest::RestRequest;
+
+/// The handler of the search action for the transport server.
+pub fn handler(node: Arc<Node>) -> es_transport::server::RequestHandler {
+    Arc::new(move |body: &[u8], version: TransportVersion| handle(&node, body, version))
+}
+
+fn wire_failure(e: WireError) -> WireException {
+    match e {
+        WireError::Stream(s) => WireException {
+            kind: es_transport::exception::Kind::Jdk(es_transport::exception::JdkKind::Io),
+            message: Some(s.0),
+            cause: None,
+        },
+        WireError::NotSupported(_) => from_es_exception(&EsException::not_supported(e.to_string())),
+    }
+}
+
+fn handle(node: &Node, body: &[u8], version: TransportVersion) -> Result<Vec<u8>, WireException> {
+    let mut input = StreamIn::new(body);
+    let request = SearchRequest::read(&mut input, version).map_err(wire_failure)?;
+    if input.remaining() != 0 {
+        return Err(WireException::illegal_state(format!(
+            "Message not fully read (request) for action [{}], available [{}]",
+            search::ACTION_NAME,
+            input.remaining() - 1
+        )));
+    }
+    let response = run(node, &request).map_err(|e| from_es_exception(&e))?;
+    let mut out = StreamOut::new();
+    response.write(&mut out, version);
+    Ok(out.into_bytes())
+}
+
+fn not_supported(what: &str) -> EsException {
+    EsException::not_supported(format!("{what} over the transport protocol is not supported yet"))
+}
+
+/// The search of a request, run as this node runs a REST search, and its
+/// response in the wire form.
+fn run(node: &Node, request: &SearchRequest) -> Result<search::SearchResponse, EsException> {
+    if request.scroll.is_some() {
+        return Err(not_supported("a scroll search"));
+    }
+    if !request.wait_for_checkpoints.is_empty() {
+        return Err(not_supported("wait_for_checkpoints"));
+    }
+    if request.project_routing.is_some() {
+        return Err(not_supported("project routing"));
+    }
+    let o = &request.indices_options;
+    if o.resolve_views || o.resolve_datasets || o.resolve_cross_project {
+        return Err(not_supported("the views, datasets and cross-project modes of indices options"));
+    }
+    let body = match &request.source {
+        Some(source) => source_json(source)?.to_string(),
+        None => String::new(),
+    };
+    let index = (!request.indices.is_empty()).then(|| request.indices.join(","));
+    // the indices as the route binds them (a name the path could not hold
+    // as it is, a date math one, goes in as a parameter)
+    let path_params: Vec<(&str, &str)> = index.as_deref().map(|i| vec![("index", i)]).unwrap_or_default();
+    let mut req = RestRequest::internal("POST", "/_search", &path_params, (!body.is_empty()).then_some(body), "transport");
+    // a coordinating cluster's user request: no system index access
+    req.origin = None;
+    let mut params = crate::search_params::read_search_params(&req)?;
+    req.finish_prepare()?;
+    params.internal = true;
+    params.shard_targets = true;
+    // the scores of the named queries go back with each hit; the
+    // coordinator prints them if its request asks
+    params.named_queries_score = true;
+    params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
+    params.routing = request.routing.clone();
+    params.preference = request.preference.clone();
+    params.request_cache = request.request_cache;
+    params.batched_reduce_size = Some(request.batched_reduce_size);
+    params.pre_filter_shard_size = request.pre_filter_shard_size;
+    params.allow_partial_search_results = request.allow_partial_search_results;
+    params.force_synthetic_source = request.force_synthetic_source;
+    params.indices_options = Some(crate::indices_options::IndicesOptions {
+        ignore_unavailable: o.ignore_unavailable,
+        match_open: o.match_open,
+        match_closed: o.match_closed,
+        include_hidden: o.include_hidden,
+        allow_no_indices: o.allow_no_indices,
+        allow_alias_to_multiple_indices: o.allow_alias_to_multiple_indices,
+        allow_closed_indices: o.allow_closed_indices,
+        allow_selectors: o.allow_selectors,
+        include_failure_indices: o.include_failure_indices,
+        ignore_throttled: o.ignore_throttled,
+        ignore_aliases: o.ignore_aliases,
+    });
+    let response = node.run_search_or_count(&req, true, index, params, Instant::now())?;
+    response_of(node, &response.body, request.local_cluster_alias.as_deref())
+}
+
+/// A generic value as JSON (XContentBuilder.value of the Java object;
+/// a BytesRef as its string, maybeConvertToString).
+fn generic_json(v: &Generic) -> Result<Value, EsException> {
+    Ok(match v {
+        Generic::Null => Value::Null,
+        Generic::String(s) | Generic::Text(s) => Value::String(s.clone()),
+        Generic::BytesRef(b) => Value::String(String::from_utf8_lossy(b).into_owned()),
+        Generic::Int(i) => Value::from(*i),
+        Generic::Long(l) => Value::from(*l),
+        Generic::Short(s) => Value::from(*s),
+        Generic::Byte(b) => Value::from(*b),
+        // Float.toString's digits
+        Generic::Float(f) => float_json(format!("{f}").parse::<f64>().unwrap_or(f64::NAN)),
+        Generic::Double(d) => float_json(*d),
+        Generic::Bool(b) => Value::Bool(*b),
+        Generic::List(values) | Generic::Array(values) => Value::Array(values.iter().map(generic_json).collect::<Result<_, _>>()?),
+        Generic::Map { entries, .. } => {
+            let mut m = Map::new();
+            for (k, v) in entries {
+                let key = match k {
+                    Generic::String(s) => s.clone(),
+                    other => return Err(not_supported(&format!("a map key of {other:?}"))),
+                };
+                m.insert(key, generic_json(v)?);
+            }
+            Value::Object(m)
+        }
+        other => return Err(not_supported(&format!("the value {other:?} in a search source"))),
+    })
+}
+
+fn float_json(f: f64) -> Value {
+    serde_json::Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
+}
+
+/// boostAndQueryNameToXContent, or printBoostAndQueryName (`always`)
+fn boost_and_name(q: &Query, m: &mut Map<String, Value>, always: bool) {
+    if always || q.boost != 1.0 {
+        m.insert("boost".into(), generic_json(&Generic::Float(q.boost)).unwrap_or(Value::Null));
+    }
+    if let Some(name) = &q.name {
+        m.insert("_name".into(), Value::String(name.clone()));
+    }
+}
+
+fn wrap(name: &str, inner: Value) -> Value {
+    let mut m = Map::new();
+    m.insert(name.into(), inner);
+    Value::Object(m)
+}
+
+/// A query builder's toXContent.
+fn query_json(q: &Query) -> Result<Value, EsException> {
+    let mut m = Map::new();
+    let inner = match &q.kind {
+        QueryKind::MatchAll => {
+            boost_and_name(q, &mut m, true);
+            Value::Object(m)
+        }
+        QueryKind::MatchNone { rewrite_reason } => {
+            if let Some(r) = rewrite_reason {
+                m.insert("rewrite_reason".into(), Value::String(r.clone()));
+            }
+            boost_and_name(q, &mut m, true);
+            Value::Object(m)
+        }
+        QueryKind::Match(mq) => {
+            m.insert("query".into(), generic_json(&mq.value)?);
+            if mq.operator != 0 {
+                m.insert("operator".into(), Value::String("AND".into()));
+            }
+            if let Some(a) = &mq.analyzer {
+                m.insert("analyzer".into(), Value::String(a.clone()));
+            }
+            if let Some((text, bounds)) = &mq.fuzziness {
+                let text = match bounds {
+                    Some((low, high)) => format!("AUTO:{low},{high}"),
+                    None => text.clone(),
+                };
+                m.insert("fuzziness".into(), Value::String(text));
+            }
+            if mq.prefix_length != 0 {
+                m.insert("prefix_length".into(), Value::from(mq.prefix_length));
+            }
+            if mq.max_expansions != 50 {
+                m.insert("max_expansions".into(), Value::from(mq.max_expansions));
+            }
+            if let Some(msm) = &mq.minimum_should_match {
+                m.insert("minimum_should_match".into(), Value::String(msm.clone()));
+            }
+            if let Some(r) = &mq.fuzzy_rewrite {
+                m.insert("fuzzy_rewrite".into(), Value::String(r.clone()));
+            }
+            if !mq.fuzzy_transpositions {
+                m.insert("fuzzy_transpositions".into(), Value::Bool(false));
+            }
+            if mq.lenient {
+                m.insert("lenient".into(), Value::Bool(true));
+            }
+            if mq.zero_terms_query != 0 {
+                let option = ["NONE", "ALL", "NULL"][mq.zero_terms_query as usize];
+                m.insert("zero_terms_query".into(), Value::String(option.into()));
+            }
+            if !mq.auto_generate_synonyms_phrase_query {
+                m.insert("auto_generate_synonyms_phrase_query".into(), Value::Bool(false));
+            }
+            boost_and_name(q, &mut m, false);
+            wrap(&mq.field, Value::Object(m))
+        }
+        QueryKind::Term { field, value, case_insensitive } => {
+            m.insert("value".into(), generic_json(value)?);
+            if *case_insensitive {
+                m.insert("case_insensitive".into(), Value::Bool(true));
+            }
+            boost_and_name(q, &mut m, false);
+            wrap(field, Value::Object(m))
+        }
+        QueryKind::Terms { field, values } => {
+            m.insert(field.clone(), Value::Array(values.iter().map(generic_json).collect::<Result<_, _>>()?));
+            boost_and_name(q, &mut m, true);
+            Value::Object(m)
+        }
+        QueryKind::Range(r) => {
+            if r.from != Generic::Null {
+                m.insert(if r.include_lower { "gte" } else { "gt" }.into(), generic_json(&r.from)?);
+            }
+            if r.to != Generic::Null {
+                m.insert(if r.include_upper { "lte" } else { "lt" }.into(), generic_json(&r.to)?);
+            }
+            if let Some(z) = &r.time_zone {
+                m.insert("time_zone".into(), Value::String(z.clone()));
+            }
+            if let Some(f) = r.format.as_ref().filter(|f| !f.trim().is_empty()) {
+                m.insert("format".into(), Value::String(f.clone()));
+            }
+            if let Some(rel) = &r.relation {
+                m.insert("relation".into(), Value::String(rel.clone()));
+            }
+            boost_and_name(q, &mut m, true);
+            wrap(&r.field, Value::Object(m))
+        }
+        QueryKind::Bool(b) => {
+            for (key, clauses) in [("must", &b.must), ("filter", &b.filter), ("must_not", &b.must_not), ("should", &b.should)] {
+                if !clauses.is_empty() {
+                    m.insert(key.into(), Value::Array(clauses.iter().map(query_json).collect::<Result<_, _>>()?));
+                }
+            }
+            if !b.adjust_pure_negative {
+                m.insert("adjust_pure_negative".into(), Value::Bool(false));
+            }
+            if let Some(msm) = &b.minimum_should_match {
+                m.insert("minimum_should_match".into(), Value::String(msm.clone()));
+            }
+            boost_and_name(q, &mut m, true);
+            Value::Object(m)
+        }
+        QueryKind::Exists { field } => {
+            m.insert("field".into(), Value::String(field.clone()));
+            boost_and_name(q, &mut m, true);
+            Value::Object(m)
+        }
+        QueryKind::Ids { ids } => {
+            m.insert("values".into(), Value::Array(ids.iter().map(|i| Value::String(i.clone())).collect()));
+            boost_and_name(q, &mut m, true);
+            Value::Object(m)
+        }
+    };
+    Ok(wrap(q.kind.name(), inner))
+}
+
+fn field_and_format_json(f: &search::FieldAndFormat) -> Value {
+    let mut m = Map::new();
+    m.insert("field".into(), Value::String(f.field.clone()));
+    if let Some(format) = &f.format {
+        m.insert("format".into(), Value::String(format.clone()));
+    }
+    if let Some(u) = f.include_unmapped {
+        m.insert("include_unmapped".into(), Value::Bool(u));
+    }
+    Value::Object(m)
+}
+
+/// SearchSourceBuilder.innerToXContent of the parts the wire form holds.
+fn source_json(s: &SearchSource) -> Result<Value, EsException> {
+    if s.skip_inner_hits {
+        return Err(not_supported("skipping inner hits"));
+    }
+    let mut m = Map::new();
+    if s.from != -1 {
+        m.insert("from".into(), Value::from(s.from));
+    }
+    if s.size != -1 {
+        m.insert("size".into(), Value::from(s.size));
+    }
+    if let Some(t) = &s.timeout {
+        m.insert("timeout".into(), Value::String(t.string_rep()));
+    }
+    if s.terminate_after != 0 {
+        m.insert("terminate_after".into(), Value::from(s.terminate_after));
+    }
+    if let Some(q) = &s.query {
+        m.insert("query".into(), query_json(q)?);
+    }
+    if let Some(q) = &s.post_filter {
+        m.insert("post_filter".into(), query_json(q)?);
+    }
+    if let Some(score) = s.min_score {
+        m.insert("min_score".into(), generic_json(&Generic::Float(score))?);
+    }
+    if let Some(v) = s.version {
+        m.insert("version".into(), Value::Bool(v));
+    }
+    if let Some(v) = s.seq_no_primary_term {
+        m.insert("seq_no_primary_term".into(), Value::Bool(v));
+    }
+    if let Some(e) = s.explain {
+        m.insert("explain".into(), Value::Bool(e));
+    }
+    if let Some(f) = &s.fetch_source {
+        if f.exclude_vectors.is_some() || f.exclude_inference_fields.is_some() {
+            return Err(not_supported("the exclude_vectors and exclude_inference_fields options of _source"));
+        }
+        let value = if !f.fetch_source {
+            Value::Bool(false)
+        } else {
+            let mut src = Map::new();
+            src.insert("includes".into(), Value::Array(f.includes.iter().map(|i| Value::String(i.clone())).collect()));
+            src.insert("excludes".into(), Value::Array(f.excludes.iter().map(|i| Value::String(i.clone())).collect()));
+            Value::Object(src)
+        };
+        m.insert("_source".into(), value);
+    }
+    if let Some(sf) = &s.stored_fields {
+        // StoredFieldsContext.toXContent: _none_ when stored fields are off
+        let names = if sf.fetch_fields { sf.field_names.clone() } else { vec!["_none_".to_string()] };
+        m.insert("stored_fields".into(), Value::Array(names.into_iter().map(Value::String).collect()));
+    }
+    if let Some(fields) = &s.docvalue_fields {
+        m.insert("docvalue_fields".into(), Value::Array(fields.iter().map(field_and_format_json).collect()));
+    }
+    if let Some(fields) = &s.fetch_fields {
+        m.insert("fields".into(), Value::Array(fields.iter().map(field_and_format_json).collect()));
+    }
+    if s.track_scores {
+        m.insert("track_scores".into(), Value::Bool(true));
+    }
+    match s.track_total_hits_up_to {
+        None => {}
+        Some(i32::MAX) => {
+            m.insert("track_total_hits".into(), Value::Bool(true));
+        }
+        Some(-1) => {
+            m.insert("track_total_hits".into(), Value::Bool(false));
+        }
+        Some(n) => {
+            m.insert("track_total_hits".into(), Value::from(n));
+        }
+    }
+    if !s.index_boosts.is_empty() {
+        let boosts = s.index_boosts.iter().map(|(i, b)| Ok(wrap(i, generic_json(&Generic::Float(*b))?))).collect::<Result<_, EsException>>()?;
+        m.insert("indices_boost".into(), Value::Array(boosts));
+    }
+    if let Some(stats) = &s.stats {
+        m.insert("stats".into(), Value::Array(stats.iter().map(|g| Value::String(g.clone())).collect()));
+    }
+    if !s.runtime_mappings.is_empty() {
+        m.insert("runtime_mappings".into(), generic_json(&Generic::Map { linked: false, entries: s.runtime_mappings.clone() })?);
+    }
+    Ok(Value::Object(m))
+}
+
+type RawMap = std::collections::HashMap<String, Box<RawValue>>;
+
+fn internal(what: impl std::fmt::Display) -> EsException {
+    EsException::internal(format!("the search response could not be read back: {what}"))
+}
+
+fn raw_map(raw: &RawValue) -> Result<RawMap, EsException> {
+    serde_json::from_str(raw.get()).map_err(internal)
+}
+
+fn value_of(raw: &RawValue) -> Result<Value, EsException> {
+    serde_json::from_str(raw.get()).map_err(internal)
+}
+
+fn as_i64(v: &Value, what: &str) -> Result<i64, EsException> {
+    v.as_i64().ok_or_else(|| internal(format!("{what} is not a number")))
+}
+
+/// A score as printed (null for none: NaN).
+fn score_of(v: &Value) -> Result<f32, EsException> {
+    match v {
+        Value::Null => Ok(f32::NAN),
+        Value::Number(n) => Ok(n.as_f64().unwrap_or(f64::NAN) as f32),
+        other => Err(internal(format!("a score of {other}"))),
+    }
+}
+
+/// A JSON value as the generic value a DocumentField holds.
+fn json_generic(v: &Value) -> Generic {
+    match v {
+        Value::Null => Generic::Null,
+        Value::Bool(b) => Generic::Bool(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) if i32::try_from(i).is_ok() => Generic::Int(i as i32),
+            Some(i) => Generic::Long(i),
+            None => Generic::Double(n.as_f64().unwrap_or(f64::NAN)),
+        },
+        Value::String(s) => Generic::String(s.clone()),
+        Value::Array(a) => Generic::List(a.iter().map(json_generic).collect()),
+        Value::Object(o) => Generic::Map {
+            linked: true,
+            entries: o.iter().map(|(k, v)| (Generic::String(k.clone()), json_generic(v))).collect(),
+        },
+    }
+}
+
+/// The index's UUID, as the shard target of its hits names it.
+fn index_uuid(node: &Node, index: &str) -> String {
+    match node.resolve(index) {
+        Some(Resolved::Managed(svc)) => svc.uuid().to_string(),
+        _ => "_na_".to_string(),
+    }
+}
+
+/// The shard number of an `[index][shard]` name.
+fn shard_number(name: &str) -> Option<i32> {
+    let open = name.rfind('[')?;
+    name[open + 1..].strip_suffix(']')?.parse().ok()
+}
+
+/// A hit of the response, as SearchHit holds it.
+fn hit_of(node: &Node, raw: &RawValue, alias: Option<&str>) -> Result<search::SearchHit, EsException> {
+    let map = raw_map(raw)?;
+    let mut hit = search::SearchHit {
+        score: f32::NAN,
+        rank: search::NO_RANK,
+        id: None,
+        version: -1,
+        seq_no: search::UNASSIGNED_SEQ_NO,
+        primary_term: search::UNASSIGNED_PRIMARY_TERM,
+        source: None,
+        document_fields: Vec::new(),
+        meta_fields: Vec::new(),
+        matched_queries: Vec::new(),
+        shard: None,
+    };
+    let (mut index, mut shard, mut node_id) = (None, None, None);
+    for (key, value) in &map {
+        match key.as_str() {
+            "_index" => index = value_of(value)?.as_str().map(str::to_string),
+            "_shard" => shard = value_of(value)?.as_str().and_then(shard_number),
+            "_node" => node_id = value_of(value)?.as_str().map(str::to_string),
+            "_id" => hit.id = value_of(value)?.as_str().map(str::to_string),
+            "_score" => hit.score = score_of(&value_of(value)?)?,
+            "_version" => hit.version = as_i64(&value_of(value)?, "_version")?,
+            "_seq_no" => hit.seq_no = as_i64(&value_of(value)?, "_seq_no")?,
+            "_primary_term" => hit.primary_term = as_i64(&value_of(value)?, "_primary_term")?,
+            // the source as this node printed it, its bytes unchanged
+            "_source" => hit.source = Some(value.get().as_bytes().to_vec()),
+            "fields" => {
+                if let Value::Object(fields) = value_of(value)? {
+                    for (name, values) in fields {
+                        let values = match values {
+                            Value::Array(a) => a.iter().map(json_generic).collect(),
+                            other => vec![json_generic(&other)],
+                        };
+                        hit.document_fields.push(search::DocumentField { name, values, ignored_values: Vec::new() });
+                    }
+                }
+            }
+            "matched_queries" => match value_of(value)? {
+                Value::Object(scores) => {
+                    for (name, score) in scores {
+                        hit.matched_queries.push((name, score_of(&score)?));
+                    }
+                }
+                Value::Array(names) => {
+                    for name in names {
+                        hit.matched_queries.push((name.as_str().unwrap_or_default().to_string(), f32::NAN));
+                    }
+                }
+                other => return Err(internal(format!("matched_queries of {other}"))),
+            },
+            // the metadata fields: `_ignored` as its values, the others as
+            // their one value
+            meta if meta.starts_with('_') && !matches!(meta, "_explanation" | "_nested" | "_rank") => {
+                let values = match value_of(value)? {
+                    Value::Array(a) => a.iter().map(json_generic).collect(),
+                    other => vec![json_generic(&other)],
+                };
+                hit.meta_fields.push(search::DocumentField { name: meta.to_string(), values, ignored_values: Vec::new() });
+            }
+            other => return Err(not_supported(&format!("the [{other}] of a search hit"))),
+        }
+    }
+    if let (Some(index), Some(shard)) = (index, shard) {
+        hit.shard = Some(search::ShardTarget {
+            node_id,
+            index_uuid: index_uuid(node, &index),
+            index,
+            shard,
+            cluster_alias: alias.map(str::to_string),
+        });
+    }
+    Ok(hit)
+}
+
+/// An exception as the response printed it, back as the node's exception.
+fn exception_of(v: &Value) -> EsException {
+    let Value::Object(m) = v else { return EsException::internal(v.to_string()) };
+    let error_type = m.get("type").and_then(Value::as_str).unwrap_or("exception");
+    let reason = m.get("reason").and_then(Value::as_str).unwrap_or_default();
+    let mut e = EsException::new(error_type, reason, 500);
+    if let Some(cause) = m.get("caused_by") {
+        e.caused_by = Some(Box::new(exception_of(cause)));
+    }
+    for (k, value) in m {
+        if matches!(k.as_str(), "type" | "reason" | "caused_by" | "root_cause" | "stack_trace" | "suppressed") {
+            continue;
+        }
+        let values = match value {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) if a.iter().all(Value::is_string) => a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
+            _ => continue,
+        };
+        e.metadata.push((k.clone(), values));
+    }
+    e
+}
+
+/// A shard failure as `_shards.failures` printed it.
+fn shard_failure_of(node: &Node, v: &Value, alias: Option<&str>) -> Result<search::ShardFailure, EsException> {
+    let Value::Object(m) = v else { return Err(internal(format!("a shard failure of {v}"))) };
+    let cause = exception_of(m.get("reason").unwrap_or(&Value::Null));
+    let index = m.get("index").and_then(Value::as_str);
+    let shard = m.get("shard").and_then(Value::as_i64);
+    let target = match (index, shard) {
+        (Some(index), Some(shard)) if shard >= 0 => Some(search::ShardTarget {
+            node_id: m.get("node").and_then(Value::as_str).map(str::to_string),
+            index: index.to_string(),
+            index_uuid: index_uuid(node, index),
+            shard: shard as i32,
+            cluster_alias: alias.map(str::to_string),
+        }),
+        _ => None,
+    };
+    let status = m.get("status").and_then(Value::as_str).unwrap_or("INTERNAL_SERVER_ERROR").to_string();
+    Ok(search::ShardFailure { shard: target, reason: cause.reason.clone(), status, cause: from_es_exception(&cause) })
+}
+
+/// The search response this node printed, as SearchResponse holds it.
+fn response_of(node: &Node, body: &str, alias: Option<&str>) -> Result<search::SearchResponse, EsException> {
+    let top: RawMap = serde_json::from_str(body).map_err(internal)?;
+    let get = |k: &str| top.get(k).map(|r| value_of(r)).transpose();
+    let shards = get("_shards")?.unwrap_or(Value::Null);
+    let count = |k: &str| shards.get(k).and_then(Value::as_i64).unwrap_or(0) as i32;
+    let mut shard_failures = Vec::new();
+    if let Some(Value::Array(failures)) = shards.get("failures") {
+        for f in failures {
+            shard_failures.push(shard_failure_of(node, f, alias)?);
+        }
+    }
+    let hits_raw = top.get("hits").ok_or_else(|| internal("no hits"))?;
+    let hits_map = raw_map(hits_raw)?;
+    let total = match hits_map.get("total").map(|r| value_of(r)).transpose()? {
+        Some(Value::Object(t)) => {
+            let value = t.get("value").and_then(Value::as_i64).unwrap_or(0);
+            Some((value, t.get("relation").and_then(Value::as_str) == Some("gte")))
+        }
+        Some(Value::Number(n)) => Some((n.as_i64().unwrap_or(0), false)),
+        _ => None,
+    };
+    let max_score = match hits_map.get("max_score") {
+        Some(r) => score_of(&value_of(r)?)?,
+        None => f32::NAN,
+    };
+    let mut hits = Vec::new();
+    if let Some(list) = hits_map.get("hits") {
+        let list: Vec<Box<RawValue>> = serde_json::from_str(list.get()).map_err(internal)?;
+        for h in &list {
+            hits.push(hit_of(node, h, alias)?);
+        }
+    }
+    for k in top.keys() {
+        if !matches!(
+            k.as_str(),
+            "took" | "timed_out" | "terminated_early" | "num_reduce_phases" | "_shards" | "hits" | "_scroll_id"
+        ) {
+            return Err(not_supported(&format!("the [{k}] of a search response")));
+        }
+    }
+    Ok(search::SearchResponse {
+        hits: search::SearchHits { total, max_score, hits },
+        timed_out: get("timed_out")?.and_then(|v| v.as_bool()).unwrap_or(false),
+        terminated_early: get("terminated_early")?.and_then(|v| v.as_bool()),
+        num_reduce_phases: get("num_reduce_phases")?.and_then(|v| v.as_i64()).unwrap_or(1) as i32,
+        total_shards: count("total"),
+        successful_shards: count("successful"),
+        skipped_shards: count("skipped"),
+        shard_failures,
+        clusters: search::Clusters::default(),
+        scroll_id: None,
+        took_millis: get("took")?.and_then(|v| v.as_i64()).unwrap_or(0),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    // Method: original.
+    use super::*;
+
+    #[test]
+    fn queries_print_as_their_builders_do() {
+        let match_query = Query {
+            boost: 1.0,
+            name: Some("q1".into()),
+            kind: QueryKind::Match(Box::new(search::MatchQuery {
+                field: "foo".into(),
+                value: Generic::String("bar baz".into()),
+                operator: 1,
+                prefix_length: 0,
+                max_expansions: 50,
+                fuzzy_transpositions: true,
+                lenient: false,
+                zero_terms_query: 0,
+                analyzer: None,
+                minimum_should_match: None,
+                fuzzy_rewrite: None,
+                fuzziness: None,
+                auto_generate_synonyms_phrase_query: true,
+            })),
+        };
+        assert_eq!(query_json(&match_query).unwrap().to_string(), r#"{"match":{"foo":{"query":"bar baz","operator":"AND","_name":"q1"}}}"#);
+        let range = Query {
+            boost: 1.0,
+            name: None,
+            kind: QueryKind::Range(Box::new(search::RangeQuery {
+                field: "n".into(),
+                from: Generic::Int(3),
+                to: Generic::Int(10),
+                include_lower: true,
+                include_upper: false,
+                time_zone: None,
+                format: None,
+                relation: None,
+            })),
+        };
+        let term = Query {
+            boost: 2.0,
+            name: None,
+            kind: QueryKind::Term { field: "foo".into(), value: Generic::BytesRef(b"bar".to_vec()), case_insensitive: false },
+        };
+        let bool_query = Query {
+            boost: 1.0,
+            name: None,
+            kind: QueryKind::Bool(Box::new(search::BoolQuery {
+                must: vec![term],
+                must_not: Vec::new(),
+                should: Vec::new(),
+                filter: vec![range],
+                adjust_pure_negative: true,
+                minimum_should_match: None,
+            })),
+        };
+        assert_eq!(
+            query_json(&bool_query).unwrap().to_string(),
+            r#"{"bool":{"must":[{"term":{"foo":{"value":"bar","boost":2.0}}}],"filter":[{"range":{"n":{"gte":3,"lt":10,"boost":1.0}}}],"boost":1.0}}"#
+        );
+    }
+
+    #[test]
+    fn shard_names_give_their_numbers() {
+        assert_eq!(shard_number("[zz-cc1][1]"), Some(1));
+        assert_eq!(shard_number("[a[b]][12]"), Some(12));
+        assert_eq!(shard_number("nope"), None);
+    }
+}
