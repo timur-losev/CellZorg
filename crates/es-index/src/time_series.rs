@@ -492,10 +492,10 @@ pub fn validate_alias_routing(index_routing: Option<&str>, search_routing: Optio
 }
 
 /// IndexRouting.ExtractFromSource.error: `operation` refused for the
-/// time_series index `index`.
-pub fn routing_error(index: &str, operation: &str) -> EsException {
+/// index `index` routed from its source, in the index mode `mode`.
+pub fn routing_error(index: &str, mode: &str, operation: &str) -> EsException {
     EsException::illegal_argument(format!(
-        "{operation} is not supported because the destination index [{index}] is in time_series mode"
+        "{operation} is not supported because the destination index [{index}] is in {mode} mode"
     ))
 }
 

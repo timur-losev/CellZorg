@@ -106,10 +106,7 @@ impl IndicesService {
         let source_meta = source.metadata();
         // ExtractFromSource.checkIndexSplitAllowed
         if req.ty == ResizeType::Split && source.routing().is_extract_from_source() {
-            return Err(EsException::illegal_argument(format!(
-                "index-split is not supported because the destination index [{}] is in time_series mode",
-                req.source
-            )));
+            return Err(crate::time_series::routing_error(&req.source, source.routing().mode_name(), "index-split"));
         }
         let source_shards = source_meta.number_of_shards() as i32;
         let source_routing_shards = source_meta.routing_num_shards;

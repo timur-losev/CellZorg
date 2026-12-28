@@ -2327,7 +2327,13 @@ fn leaf_cost(seg: &mut crate::reader::SegmentHandle, q: &Query) -> Result<Result
                 }
             }
         },
-        Query::Automaton { .. } | Query::MultiTerm { .. } => return Ok(Err("multi-term")),
+        // an AutomatonQuery's term count is unknown (MultiTermQuery
+        // .getTermsCount: -1): AbstractMultiTermQueryConstantScoreWrapper
+        // .scorerSupplier defers collecting its terms, null where the leaf
+        // has no terms of the field, else estimateCost's sum of the
+        // field's docFreqs
+        Query::Automaton { field, .. } => seg.field_data(field)?.map(|d| d.sum_doc_freq),
+        Query::MultiTerm { .. } => return Ok(Err("multi-term")),
         Query::DocValues { .. }
         | Query::BinaryDocValues { .. }
         | Query::SortedNumericRange { .. }

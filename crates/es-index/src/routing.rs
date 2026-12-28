@@ -89,10 +89,17 @@ pub struct IndexRouting {
     function: RoutingFunction,
     /// IndexMetadata.getRoutingPartitionSize (1: unpartitioned)
     partition_size: i32,
-    /// ExtractFromSource: documents route by their dimensions
+    /// ExtractFromSource: documents route by their dimensions, or by
+    /// their routing path's fields
     extract_from_source: bool,
     /// IndexMetadata.useTimeSeriesSyntheticId: the routing hash ends the id
     synthetic_id: bool,
+    /// ExtractFromSource.addIdWithRoutingHash: a logsdb or logsdb_columnar
+    /// index routed by its routing path; the routing hash sits nine bytes
+    /// before the end of the K-ordered id
+    id_with_routing_hash: bool,
+    /// the index mode ExtractFromSource's errors name
+    mode_name: &'static str,
 }
 
 impl IndexRouting {
@@ -100,11 +107,24 @@ impl IndexRouting {
     /// implement are an error naming the setting that selects them.
     pub fn from_metadata(meta: &IndexMetadata) -> Result<IndexRouting, String> {
         let partition_size = partition_size(meta)?;
-        // a time-series index routes by its dimensions (ExtractFromSource)
-        let extract_from_source = meta.setting("index.mode").is_some_and(|m| m.eq_ignore_ascii_case("time_series"));
-        if meta.settings.contains_key("index.routing_path") && !extract_from_source {
-            return Err("index setting [index.routing_path] is not supported yet outside the time_series index mode".into());
-        }
+        // a time-series index routes by its dimensions or routing path,
+        // an index of another mode with a routing path by that path
+        // (ExtractFromSource.ForRoutingPath: a logsdb or logsdb_columnar
+        // index routed on its sort fields)
+        let mode = meta.setting("index.mode").map(str::to_ascii_lowercase);
+        let time_series = mode.as_deref() == Some("time_series");
+        let routing_paths = !crate::indices::meta_routing_paths(meta).is_empty();
+        let extract_from_source = time_series || routing_paths;
+        let (id_with_routing_hash, mode_name) = match mode.as_deref() {
+            Some("time_series") => (false, "time_series"),
+            Some("logsdb") => (true, "logsdb"),
+            Some("logsdb_columnar") => (true, "logsdb_columnar"),
+            Some("columnar") => (true, "columnar"),
+            _ if extract_from_source => {
+                return Err("index setting [index.routing_path] is not supported yet outside the time_series, logsdb and logsdb_columnar index modes".into())
+            }
+            _ => (false, "standard"),
+        };
         let shards = meta.number_of_shards() as i32;
         let created = meta.setting("index.version.created").and_then(|s| s.parse().ok()).unwrap_or(0);
         let function = if created >= MOD_ROUTING_FUNCTION {
@@ -118,7 +138,7 @@ impl IndexRouting {
         if extract_from_source && partition_size != 1 {
             return Err("routing_partition_size is incompatible with routing_path".into());
         }
-        Ok(IndexRouting { function, partition_size, extract_from_source, synthetic_id })
+        Ok(IndexRouting { function, partition_size, extract_from_source, synthetic_id, id_with_routing_hash, mode_name })
     }
 
     /// The routing of a new index created by this node (current version).
@@ -128,13 +148,26 @@ impl IndexRouting {
             partition_size: 1,
             extract_from_source: false,
             synthetic_id: false,
+            id_with_routing_hash: false,
+            mode_name: "standard",
         }
     }
 
     /// IndexRouting.ExtractFromSource: the index is in the time_series
-    /// mode.
+    /// mode, or routes by its routing path.
     pub fn is_extract_from_source(&self) -> bool {
         self.extract_from_source
+    }
+
+    /// ExtractFromSource.addIdWithRoutingHash: documents get a K-ordered
+    /// id carrying their routing hash (postProcess) rather than a routing.
+    pub fn id_with_routing_hash(&self) -> bool {
+        self.extract_from_source && self.id_with_routing_hash
+    }
+
+    /// The index mode ExtractFromSource's errors name.
+    pub fn mode_name(&self) -> &'static str {
+        self.mode_name
     }
 
     /// Whether one routing value spreads over several shards
@@ -175,10 +208,11 @@ impl IndexRouting {
             return self.shard_id(id, routing);
         }
         if routing.is_some() {
-            return Err(crate::time_series::routing_error(index, "specifying routing"));
+            return Err(crate::time_series::routing_error(index, self.mode_name, "specifying routing"));
         }
+        let mode = self.mode_name;
         let invalid = || {
-            crate::errors::EsException::new("resource_not_found_exception", format!("invalid id [{id}] for index [{index}] in time_series mode"), 404)
+            crate::errors::EsException::new("resource_not_found_exception", format!("invalid id [{id}] for index [{index}] in {mode} mode"), 404)
         };
         // Base64.getUrlDecoder().decode(String): the id's chars as ISO-8859-1
         let bytes = es_data::java_codec::base64_url_decode(&es_data::java_codec::latin1(id)).map_err(|_| invalid())?;
@@ -186,7 +220,21 @@ impl IndexRouting {
         if n < 4 {
             return Err(invalid());
         }
-        let hash = if self.synthetic_id {
+        let hash = if self.id_with_routing_hash {
+            // IndexRequest.autoGenerateTimeBasedId: the hash in the bytes
+            // [len - 9, len - 5), little-endian. A shorter id reads out of
+            // bounds: ByteUtils.readIntLE's int view of the array checks
+            // the index against the length less three
+            // (ArrayIndexOutOfBoundsException, as Elasticsearch answers)
+            if n < 9 {
+                return Err(crate::errors::EsException::new(
+                    "array_index_out_of_bounds_exception",
+                    format!("Index {} out of bounds for length {}", n as i64 - 9, n - 3),
+                    500,
+                ));
+            }
+            i32::from_le_bytes(bytes[n - 9..n - 5].try_into().expect("4 bytes"))
+        } else if self.synthetic_id {
             i32::from_be_bytes(bytes[n - 4..].try_into().expect("4 bytes"))
         } else {
             i32::from_le_bytes(bytes[..4].try_into().expect("4 bytes"))
@@ -259,6 +307,31 @@ mod tests {
     }
 
     #[test]
+    fn logsdb_ids_route_by_the_hash_they_carry() {
+        // ExtractFromSource.idToHash of a logsdb index routed on its sort
+        // fields: the little-endian int nine bytes before the id's end
+        let r = IndexRouting {
+            function: RoutingFunction::Modulo { number_of_shards: 5 },
+            partition_size: 1,
+            extract_from_source: true,
+            synthetic_id: false,
+            id_with_routing_hash: true,
+            mode_name: "logsdb",
+        };
+        assert!(r.id_with_routing_hash());
+        for hash in [0, 3, -7, i32::MAX] {
+            let id = crate::uuids::base64_k_ordered_uuid_with_hash(hash);
+            assert_eq!(r.id_shard("logs", &id, None).unwrap(), hash.rem_euclid(5) as u32);
+        }
+        let e = r.id_shard("logs", "AAAAAAA", None).unwrap_err();
+        assert_eq!(e.status, 500);
+        let e = r.id_shard("logs", "AQ", None).unwrap_err();
+        assert_eq!(e.reason, "invalid id [AQ] for index [logs] in logsdb mode");
+        let e = r.id_shard("logs", "x", Some("r")).unwrap_err();
+        assert_eq!(e.reason, "specifying routing is not supported because the destination index [logs] is in logsdb mode");
+    }
+
+    #[test]
     fn partitioned_documents_route_like_elasticsearch() {
         // 5 shards, index.routing_partition_size 3: ids 0..40 routed by
         // a, b, c, x9 in turn land as the shards' doc counts on ES show
@@ -267,6 +340,8 @@ mod tests {
             partition_size: 3,
             extract_from_source: false,
             synthetic_id: false,
+            id_with_routing_hash: false,
+            mode_name: "standard",
         };
         let mut counts = [0; 5];
         for i in 0..40 {

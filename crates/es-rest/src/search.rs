@@ -519,7 +519,7 @@ impl Target<'_> {
             Resolved::Managed(svc) => svc.check_search_routing().map(|_| svc.routing()),
             Resolved::Static(e) => match e.routing.clone() {
                 Ok(r) if r.is_extract_from_source() => {
-                    Err(es_index::time_series::routing_error(&self.name, "searching with a specified routing"))
+                    Err(es_index::time_series::routing_error(&self.name, r.mode_name(), "searching with a specified routing"))
                 }
                 Ok(r) => Ok(r),
                 Err(reason) => Err(EsException::not_supported(format!("search routing on index [{}]: {reason}", self.name))),

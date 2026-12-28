@@ -136,6 +136,29 @@ pub fn base64_k_ordered_uuid() -> String {
     k_ordered_bytes(sequence_id, timestamp, mac_address())
 }
 
+/// UUIDs.base64TimeBasedKOrderedUUIDWithHash with a routing hash: the
+/// hash, little-endian, after the MAC address (19 bytes, 26 chars).
+pub fn base64_k_ordered_uuid_with_hash(hash: i32) -> String {
+    let (sequence_id, timestamp) = k_ordered().next();
+    k_ordered_bytes_with_hash(sequence_id, timestamp, mac_address(), hash)
+}
+
+fn k_ordered_bytes_with_hash(sequence_id: i32, timestamp: i64, mac: &[u8; 6], hash: i32) -> String {
+    let mut b = [0u8; 19];
+    b[0] = (timestamp >> 40) as u8;
+    b[1] = (timestamp >> 32) as u8;
+    b[2] = (timestamp >> 24) as u8;
+    b[3] = (timestamp >> 16) as u8;
+    b[4..10].copy_from_slice(mac);
+    b[10..14].copy_from_slice(&hash.to_le_bytes());
+    b[14] = (sequence_id >> 16) as u8;
+    b[15] = (timestamp >> 8) as u8;
+    b[16] = (sequence_id >> 8) as u8;
+    b[17] = timestamp as u8;
+    b[18] = sequence_id as u8;
+    base64url_no_padding(&b)
+}
+
 fn k_ordered_bytes(sequence_id: i32, timestamp: i64, mac: &[u8; 6]) -> String {
     let mut b = [0u8; 15];
     b[0] = (timestamp >> 40) as u8;
@@ -168,6 +191,17 @@ mod tests {
         let k = base64_k_ordered_uuid();
         assert_eq!(k.len(), 20);
         assert_ne!(k, base64_k_ordered_uuid());
+    }
+
+    #[test]
+    fn k_ordered_ids_carry_the_routing_hash() {
+        let id = k_ordered_bytes_with_hash(0x0a0b0c, 0x0102_0304_0506, &[0x11, 0x12, 0x13, 0x14, 0x15, 0x16], -2);
+        assert_eq!(id.len(), 26);
+        let bytes = es_data::java_codec::base64_url_decode(id.as_bytes()).unwrap();
+        let n = bytes.len();
+        assert_eq!(i32::from_le_bytes(bytes[n - 9..n - 5].try_into().unwrap()), -2);
+        assert_eq!(&bytes[..4], &[1, 2, 3, 4]);
+        assert_eq!(&bytes[14..], &[0x0a, 0x05, 0x0b, 0x06, 0x0c]);
     }
 
     #[test]

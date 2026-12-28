@@ -1136,14 +1136,20 @@ fn write_items(
                     return Ok(None);
                 }
                 if item.delete {
-                    return svc.id_shard(item.id.as_deref().unwrap_or_default(), None).map(|s| Some((s, None)));
+                    return svc.id_shard(item.id.as_deref().unwrap_or_default(), None).map(|s| Some((s, RoutedBy::Id)));
                 }
                 let hash = match svc.tsid_dimensions() {
                     // ForIndexDimensions: the hash of the tsid
                     Some((dimensions, version)) => crate::ts_routing::tsid_routing_hash(&item.source, &dimensions, version)?,
                     None => crate::ts_routing::routing_hash(&item.source, &svc.routing_paths())?,
                 };
-                Ok(Some((svc.hash_shard(hash), Some(es_data::time_series::encode_routing_hash(hash)))))
+                if svc.routing().id_with_routing_hash() {
+                    // a logsdb index routed on its sort fields: postProcess
+                    // names the document by a K-ordered id carrying the
+                    // hash (autoGenerateTimeBasedId, over any id given)
+                    return Ok(Some((svc.hash_shard(hash), RoutedBy::IdWithHash(hash))));
+                }
+                Ok(Some((svc.hash_shard(hash), RoutedBy::Routing(es_data::time_series::encode_routing_hash(hash)))))
             }),
         };
         let time_series_route = match routed {
@@ -1163,9 +1169,14 @@ fn write_items(
         let mut timestamp = UNSET_AUTO_GENERATED_TIMESTAMP;
         let shard = match time_series_route {
             // a time_series document is named by the _id its parse derives
-            Some((shard, routing_hash)) => {
-                if routing_hash.is_some() {
-                    item.routing = routing_hash;
+            Some((shard, routed_by)) => {
+                match routed_by {
+                    RoutedBy::Routing(routing_hash) => item.routing = Some(routing_hash),
+                    RoutedBy::IdWithHash(hash) => {
+                        timestamp = now_millis().max(0);
+                        item.id = Some(es_index::uuids::base64_k_ordered_uuid_with_hash(hash));
+                    }
+                    RoutedBy::Id => {}
                 }
                 shard
             }
@@ -1869,6 +1880,16 @@ pub(crate) fn resolve_get_index(node: &Node, index: &str, routing: Option<String
             }
         }
     }
+}
+
+/// How IndexRouting.ExtractFromSource routed a write: by the hash its id
+/// carries (a delete), by a routing hash it sets as the routing
+/// (time_series), or by a K-ordered id it generates around the hash
+/// (logsdb routed on its sort fields).
+enum RoutedBy {
+    Id,
+    Routing(String),
+    IdWithHash(i32),
 }
 
 /// The shard-level get (ShardGetService.get through the engine): the

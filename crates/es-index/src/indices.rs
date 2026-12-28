@@ -736,7 +736,7 @@ impl IndexService {
     /// (documents are not routed by their dimensions here).
     pub fn check_document_routing(&self, routing: Option<&str>) -> Result<(), EsException> {
         if self.routing.is_extract_from_source() && routing.is_some() {
-            return Err(crate::time_series::routing_error(&self.name, "specifying routing"));
+            return Err(crate::time_series::routing_error(&self.name, self.routing.mode_name(), "specifying routing"));
         }
         Ok(())
     }
@@ -801,7 +801,7 @@ impl IndexService {
     /// takes no updates.
     pub fn check_update_routing(&self) -> Result<(), EsException> {
         if self.routing.is_extract_from_source() {
-            return Err(crate::time_series::routing_error(&self.name, "update"));
+            return Err(crate::time_series::routing_error(&self.name, self.routing.mode_name(), "update"));
         }
         Ok(())
     }
@@ -810,7 +810,7 @@ impl IndexService {
     /// index is not searched by routing value.
     pub fn check_search_routing(&self) -> Result<(), EsException> {
         if self.routing.is_extract_from_source() {
-            return Err(crate::time_series::routing_error(&self.name, "searching with a specified routing"));
+            return Err(crate::time_series::routing_error(&self.name, self.routing.mode_name(), "searching with a specified routing"));
         }
         Ok(())
     }

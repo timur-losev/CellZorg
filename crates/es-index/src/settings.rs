@@ -2185,19 +2185,27 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     let mode = out.mode.as_deref().map(index_mode_from_string).transpose()?.unwrap_or(IndexMode::Standard);
     if mode != IndexMode::TimeSeries {
         if let Some(raw) = settings.get(INDEX_ROUTING_PATH) {
-            if mode == IndexMode::Standard && !crate::time_series::routing_paths(Some(raw)).is_empty() {
-                // the standard mode's validator (index.mode not given)
+            // IndexMode.validateWithOtherSettings: logsdb and
+            // logsdb_columnar take a routing path when routed on their
+            // sort fields (index.logsdb.route_on_sort_fields; its documents
+            // route by the path: IndexRouting.ExtractFromSource
+            // .ForRoutingPath), the other modes never
+            // (validateRoutingPathSettings)
+            let on_sort_fields = match settings.get(INDEX_LOGSDB_ROUTE_ON_SORT_FIELDS).and_then(SettingRaw::as_text) {
+                Some(text) => parse_bool_setting(&text)?,
+                None => false,
+            };
+            let takes_path = matches!(mode, IndexMode::Logsdb | IndexMode::LogsdbColumnar) && on_sort_fields;
+            if !takes_path && !crate::time_series::routing_paths(Some(raw)).is_empty() {
                 return Err(EsException::illegal_argument(format!(
                     "[{INDEX_ROUTING_PATH}] requires [{INDEX_MODE}=time_series]"
                 )));
             }
-            // a logsdb index routed on its sort fields
-            // (index.logsdb.route_on_sort_fields) takes the routing path
-            // its documents are routed by (IndexRouting.ExtractFromSource
-            // .ForRoutingPath)
-            return Err(EsException::not_supported(format!(
-                "index setting [{INDEX_ROUTING_PATH}] is not supported yet outside the time_series index mode"
-            )));
+            // IndexSettings builds the index's IndexRouting: the
+            // ExtractFromSource a routing path gives takes no partitions
+            if !crate::time_series::routing_paths(Some(raw)).is_empty() && out.routing_partition_size() != 1 {
+                return Err(EsException::illegal_argument("routing_partition_size is incompatible with routing_path"));
+            }
         }
     }
     // a time_series index sorts by _tsid and @timestamp (the sort settings
@@ -2441,12 +2449,24 @@ mod tests {
         let e = validate_create_settings(&flat(&[("mode", "logsdb"), ("sort.order", "desc")])).unwrap_err();
         assert_eq!(e.reason, "setting [index.sort.order] requires [index.sort.field] to be configured");
         // a logsdb index takes a routing path only when routed on its sort
-        // fields (which this node does not route by yet)
+        // fields, and then no routing partitions
         let e = validate_create_settings(&flat(&[("mode", "logsdb"), ("routing_path", "foo")])).unwrap_err();
         assert_eq!(e.reason, "[index.routing_path] requires [index.mode=time_series]");
-        let e = validate_create_settings(&flat(&[("mode", "logsdb"), ("routing_path", "foo"), ("logsdb.route_on_sort_fields", "true")]))
+        let ok = validate_create_settings(&flat(&[("mode", "logsdb"), ("routing_path", "foo"), ("logsdb.route_on_sort_fields", "true")]))
+            .unwrap();
+        assert_eq!(ok.mode.as_deref(), Some("logsdb"));
+        let e = validate_create_settings(&flat(&[
+            ("mode", "logsdb"),
+            ("routing_path", "foo"),
+            ("logsdb.route_on_sort_fields", "true"),
+            ("routing_partition_size", "2"),
+            ("number_of_shards", "4"),
+        ]))
+        .unwrap_err();
+        assert_eq!(e.reason, "routing_partition_size is incompatible with routing_path");
+        let e = validate_create_settings(&flat(&[("mode", "columnar"), ("routing_path", "foo"), ("logsdb.route_on_sort_fields", "true")]))
             .unwrap_err();
-        assert_eq!(e.error_type, "feature_not_supported");
+        assert_eq!(e.reason, "[index.routing_path] requires [index.mode=time_series]");
         // the strictly columnar modes: synthetic source keeping nothing,
         // their own mapping settings
         let ok = validate_create_settings(&flat(&[("mode", "columnar"), ("mapping.doc_values.on_failure", "ignore")])).unwrap();
