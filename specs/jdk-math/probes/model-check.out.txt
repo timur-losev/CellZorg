@@ -1,0 +1,16 @@
+add	agree=60000	disagree=0
+add(mc)	agree=60000	disagree=0
+divide	agree=60000	disagree=0
+divide(mc)	agree=60000	disagree=0
+divideAndRemainder(mc)	agree=60000	disagree=0
+divideToIntegralValue	agree=60000	disagree=0
+divideToIntegralValue(mc)	agree=60000	disagree=0
+multiply	agree=60000	disagree=0
+multiply(mc)	agree=60000	disagree=0
+negate(mc)	agree=60000	disagree=0
+remainder	agree=60000	disagree=0
+remainder(mc)	agree=60000	disagree=0
+round	agree=60000	disagree=0
+setScale(rm)	agree=60000	disagree=0
+subtract	agree=60000	disagree=0
+subtract(mc)	agree=60000	disagree=0

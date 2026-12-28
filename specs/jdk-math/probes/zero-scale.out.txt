@@ -1,0 +1,37 @@
+# == zero results whose ideal scale falls outside the int range ==
+D("0E-2147483647").multiply(D("0E-1"))	0E-2147483647 (scale 2147483647)
+D("0E-2147483647").multiply(D("1E-1"))	0E-2147483647 (scale 2147483647)
+D("0E+2147483647").multiply(D("1E+5"))	0E+2147483648 (scale -2147483648)
+D("0E-2147483647").divide(D("1E+5"))	0E-2147483647 (scale 2147483647)
+D("0E+2147483647").divide(D("1E-5"))	0E+2147483648 (scale -2147483648)
+D("0E-2147483647").divide(D("7E+5"), mc(3))	0E-2147483647 (scale 2147483647)
+D("0E-1000").pow(3000000)	0E-2147483647 (scale 2147483647)
+D("0E+1000").pow(3000000)	0E+2147483648 (scale -2147483648)
+D("0E-1000").pow(3000000, mc(9))	0E-2147483647 (scale 2147483647)
+D("0E-2147483647").movePointLeft(5)	0E-2147483647 (scale 2147483647)
+D("0E+2147483647").movePointRight(5)	0 (scale 0)
+D("0E-2147483647").scaleByPowerOfTen(-5)	0E-2147483647 (scale 2147483647)
+D("0E+2147483647").scaleByPowerOfTen(5)	0E+2147483648 (scale -2147483648)
+D("0E-2147483647").divideToIntegralValue(D("1E+5"))	0E-2147483647 (scale 2147483647)
+D("0E-2147483647").remainder(D("1E+5"))	0E-2147483647 (scale 2147483647)
+D("0E-2147483647").divideToIntegralValue(D("1E+5"), mc(3))	0E-2147483647 (scale 2147483647)
+D("0E-2147483647").stripTrailingZeros()	0 (scale 0)
+D("0E+2147483648").ulp()	1E+2147483648 (scale -2147483648)
+D("0E-2147483647").setScale(Integer.MIN_VALUE)	0E+2147483648 (scale -2147483648)
+D("0E-2147483647").add(D("0E+2147483648"), mc(3))	0E-2147483647 (scale 2147483647)
+D("0E-2147483647").add(D("1E+2147483647"), mc(3))	EX java.lang.ArithmeticException: Underflow
+# == nonzero results whose scale falls below Integer.MIN_VALUE ==
+D("1E+1000").pow(3000000)	EX java.lang.ArithmeticException: Overflow
+D("1E+5").scaleByPowerOfTen(Integer.MAX_VALUE)	EX java.lang.ArithmeticException: Overflow
+D("1E+5").movePointLeft(-Integer.MAX_VALUE)	EX java.lang.ArithmeticException: Overflow
+D("1E+2147483647").multiply(D("1E+1"))	1E+2147483648 (scale -2147483648)
+D("1E+2147483648").multiply(D("1E+1"))	EX java.lang.ArithmeticException: Overflow
+D("1E+2147483648").multiply(D("10"), mc(1))	EX java.lang.ArithmeticException: Underflow
+D("1E+2147483648").divide(D("0.1"))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("1E+2147483648").divide(D("0.1"), mc(3))	EX java.lang.ArithmeticException: Underflow
+D("1E+2147483648").add(D("1E+2147483648"))	2E+2147483648 (scale -2147483648)
+D("9E+2147483648").add(D("1E+2147483648"), mc(1))	EX java.lang.ArithmeticException: Underflow
+D("9E+2147483648").round(mc(1))	9E+2147483648 (scale -2147483648)
+D("95E+2147483647").round(mc(1))	EX java.lang.ArithmeticException: Underflow
+D("1E+1000").pow(3000000, mc(5))	EX java.lang.ArithmeticException: Invalid operation
+D("1E-1000").pow(3000000, mc(5))	EX java.lang.ArithmeticException: Invalid operation

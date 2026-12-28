@@ -1,0 +1,98 @@
+# == check order when several argument problems coexist ==
+D("2147483648.5").intValueExact()	EX java.lang.ArithmeticException: Rounding necessary
+D("-9223372036854775809.5").longValueExact()	EX java.lang.ArithmeticException: Rounding necessary
+D("128.5").byteValueExact()	EX java.lang.ArithmeticException: Rounding necessary
+D("1E+2147483647").longValueExact()	EX java.lang.ArithmeticException: Overflow
+D("1.5").pow(-1, mc(0))	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(1000000000, mc(0))	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(1000000000, mc(0, UNNECESSARY))	EX java.lang.ArithmeticException: Invalid operation
+D("0").pow(-1, mc(0))	EX java.lang.ArithmeticException: Invalid operation
+D("0").pow(-1000000000, mc(5))	EX java.lang.ArithmeticException: Invalid operation
+D("0").pow(-123456, mc(5))	EX java.lang.ArithmeticException: Invalid operation
+D("0").pow(-12345, mc(5))	EX java.lang.ArithmeticException: Division by zero
+D("0").divide(D("0"), mc(3, UNNECESSARY))	EX java.lang.ArithmeticException: Division undefined
+D("1").divide(D("0"), mc(3, UNNECESSARY))	EX java.lang.ArithmeticException: Division by zero
+D("0").divideToIntegralValue(D("0"), mc(1))	EX java.lang.ArithmeticException: Division undefined
+D("0").remainder(D("0"), mc(1))	EX java.lang.ArithmeticException: Division undefined
+D("0").divideAndRemainder(D("0"))	EX java.lang.ArithmeticException: Division undefined
+D("1.25").setScale(1, UNNECESSARY)	EX java.lang.ArithmeticException: Rounding necessary
+D("1.25").setScale(Integer.MIN_VALUE, UNNECESSARY)	EX java.lang.ArithmeticException: Underflow
+I("0").modPow(I("-1"), I("0"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("2").modPow(I("-1"), I("4"))	EX java.lang.ArithmeticException: BigInteger not invertible.
+I("0").modInverse(I("0"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("0").divide(I("0"))	EX java.lang.ArithmeticException: BigInteger divide by zero
+I("0").mod(I("-5"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("-1").pow(-1)	EX java.lang.ArithmeticException: Negative exponent
+I("", 1)	EX java.lang.NumberFormatException: Radix out of range
+I("x", 37)	EX java.lang.NumberFormatException: Radix out of range
+# == Comparable.compareTo(def) with a foreign type (Painless whitelists compareTo(def) on Comparable) ==
+((Comparable) D("1")).compareTo(I("1"))	EX java.lang.ClassCastException: class java.math.BigInteger cannot be cast to class java.math.BigDecimal (java.math.BigInteger and java.math.BigDecimal are in module java.base of loader 'bootstrap')
+Warning:
+unchecked call to compareTo(T) as a member of the raw type java.lang.Comparable
+p("((Comparable) D(\"1\")).compareTo(I(\"1\"))", () -> ((Comparable) D("1")).compareTo(I("1")));
+                                                       ^-------------------------------------^
+((Comparable) I("1")).compareTo(D("1"))	EX java.lang.ClassCastException: class java.math.BigDecimal cannot be cast to class java.math.BigInteger (java.math.BigDecimal and java.math.BigInteger are in module java.base of loader 'bootstrap')
+Warning:
+unchecked call to compareTo(T) as a member of the raw type java.lang.Comparable
+p("((Comparable) I(\"1\")).compareTo(D(\"1\"))", () -> ((Comparable) I("1")).compareTo(D("1")));
+                                                       ^-------------------------------------^
+((Comparable) D("1")).compareTo("1")	EX java.lang.ClassCastException: class java.lang.String cannot be cast to class java.math.BigDecimal (java.lang.String and java.math.BigDecimal are in module java.base of loader 'bootstrap')
+Warning:
+unchecked call to compareTo(T) as a member of the raw type java.lang.Comparable
+p("((Comparable) D(\"1\")).compareTo(\"1\")", () -> ((Comparable) D("1")).compareTo("1"));
+                                                    ^----------------------------------^
+((Comparable) D("1")).compareTo(1)	EX java.lang.ClassCastException: class java.lang.Integer cannot be cast to class java.math.BigDecimal (java.lang.Integer and java.math.BigDecimal are in module java.base of loader 'bootstrap')
+Warning:
+unchecked call to compareTo(T) as a member of the raw type java.lang.Comparable
+p("((Comparable) D(\"1\")).compareTo(1)", () -> ((Comparable) D("1")).compareTo(1));
+                                                ^--------------------------------^
+((Comparable) HALF_UP).compareTo("HALF_UP")	EX java.lang.ClassCastException: class java.lang.String cannot be cast to class java.lang.Enum (java.lang.String and java.lang.Enum are in module java.base of loader 'bootstrap')
+Warning:
+unchecked call to compareTo(T) as a member of the raw type java.lang.Comparable
+p("((Comparable) HALF_UP).compareTo(\"HALF_UP\")", () -> ((Comparable) HALF_UP).compareTo("HALF_UP"));
+                                                         ^-----------------------------------------^
+((Comparable) D("1")).compareTo(null)	EX java.lang.NullPointerException: Cannot read field "scale" because "val" is null
+Warning:
+unchecked call to compareTo(T) as a member of the raw type java.lang.Comparable
+p("((Comparable) D(\"1\")).compareTo(null)", () -> ((Comparable) D("1")).compareTo(null));
+                                                   ^-----------------------------------^
+# == identity of results (observable with Painless ===) ==
+BigDecimal.valueOf(0.0) == BigDecimal.valueOf(0.0)	true
+D("1.5").plus() == D("1.5").plus()	false
+BigDecimal.ONE.plus() == BigDecimal.ONE	true
+BigDecimal.ONE.plus(mc(5)) == BigDecimal.ONE	true
+BigDecimal.ONE.round(mc(5)) == BigDecimal.ONE	true
+BigDecimal.ONE.round(mc(0)) == BigDecimal.ONE	true
+BigDecimal.ONE.abs() == BigDecimal.ONE	true
+BigDecimal.ONE.abs(mc(5)) == BigDecimal.ONE	true
+BigDecimal.ONE.setScale(0) == BigDecimal.ONE	true
+BigDecimal.ONE.setScale(0, UP) == BigDecimal.ONE	true
+BigDecimal.ONE.stripTrailingZeros() == BigDecimal.ONE	true
+BigDecimal.TEN.max(BigDecimal.ONE) == BigDecimal.TEN	true
+BigDecimal.TEN.min(BigDecimal.TEN.setScale(1)) == BigDecimal.TEN	true
+BigDecimal.ONE.movePointLeft(0) == BigDecimal.ONE	true
+BigDecimal.ONE.scaleByPowerOfTen(0) == BigDecimal.ONE	false
+BigDecimal.ONE.add(BigDecimal.ZERO) == BigDecimal.ONE	true
+BigDecimal.ONE.multiply(BigDecimal.ONE) == BigDecimal.ONE	true
+BigDecimal.ZERO.negate() == BigDecimal.ZERO	true
+D("0.000").stripTrailingZeros() == BigDecimal.ZERO	true
+D("1").pow(0) == BigDecimal.ONE	false
+BigInteger.ONE.abs() == BigInteger.ONE	true
+BigInteger.ONE.shiftLeft(0) == BigInteger.ONE	true
+BigInteger.ONE.add(BigInteger.ZERO) == BigInteger.ONE	true
+BigInteger.ZERO.add(BigInteger.ONE) == BigInteger.ONE	true
+BigInteger.TEN.max(BigInteger.ONE) == BigInteger.TEN	true
+BigInteger.TEN.max(BigInteger.valueOf(10)) == BigInteger.TEN	true
+BigInteger.TEN.min(BigInteger.valueOf(10)) == BigInteger.TEN	true
+BigInteger.ONE.pow(1) == BigInteger.ONE	true
+BigInteger.ONE.multiply(BigInteger.ONE) == BigInteger.ONE	false
+I("12345678901234567890").negate().negate() == I("12345678901234567890")	false
+I("5").setBit(0) == I("5")	false
+BigDecimal.ONE.toBigInteger() == BigInteger.ONE	true
+D("2").toBigInteger() == BigInteger.TWO	true
+I("1").equals(BigInteger.ONE)	true
+# == ZERO/ONE/TEN fields ==
+BigDecimal.ZERO	0 (scale 0)
+BigDecimal.ONE	1 (scale 0)
+BigDecimal.TEN	10 (scale 0)
+BigDecimal.TEN.precision()	2

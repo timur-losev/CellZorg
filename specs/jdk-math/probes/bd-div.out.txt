@@ -1,0 +1,207 @@
+# == divide(BigDecimal) exact: preferred scale this.scale - divisor.scale ==
+D("6").divide(D("2"))	3 (scale 0)
+D("6.0").divide(D("2"))	3.0 (scale 1)
+D("6").divide(D("2.0"))	3 (scale 0)
+D("6.00").divide(D("2.0"))	3.0 (scale 1)
+D("1").divide(D("8"))	0.125 (scale 3)
+D("1").divide(D("32"))	0.03125 (scale 5)
+D("1.0").divide(D("32"))	0.03125 (scale 5)
+D("1").divide(D("0.5"))	2 (scale 0)
+D("1").divide(D("0.25"))	4 (scale 0)
+D("100").divide(D("4"))	25 (scale 0)
+D("1E+2").divide(D("4"))	25 (scale 0)
+D("1E+3").divide(D("1E+1"))	1E+2 (scale -2)
+D("1E+3").divide(D("8"))	125 (scale 0)
+D("10").divide(D("4"))	2.5 (scale 1)
+D("-10").divide(D("4"))	-2.5 (scale 1)
+D("10").divide(D("-4"))	-2.5 (scale 1)
+D("1").divide(D("3"))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("1.00").divide(D("3"))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("2").divide(D("6"))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("1").divide(D("1024"))	0.0009765625 (scale 10)
+D("1").divide(D("5E-10"))	2E+9 (scale -9)
+D("7").divide(D("1E+5"))	0.00007 (scale 5)
+D("0").divide(D("7"))	0 (scale 0)
+D("0.00").divide(D("7"))	0.00 (scale 2)
+D("0.00").divide(D("7.000"))	0E+1 (scale -1)
+D("0E+3").divide(D("1E-3"))	0E+6 (scale -6)
+D("0").divide(D("3"))	0 (scale 0)
+D("0").divide(D("0"))	EX java.lang.ArithmeticException: Division undefined
+D("0.0").divide(D("0.00"))	EX java.lang.ArithmeticException: Division undefined
+D("1").divide(D("0"))	EX java.lang.ArithmeticException: Division by zero
+D("1").divide(D("0E+5"))	EX java.lang.ArithmeticException: Division by zero
+D("123456789012345678901234567890").divide(D("2"))	61728394506172839450617283945 (scale 0)
+D("123456789012345678901234567890").divide(D("1.6"))	77160493132716049313271604931.25 (scale 2)
+D("123456789012345678901234567890").divide(D("7"))	17636684144620811271604938270 (scale 0)
+D("1").divide(D("1E+2147483647"))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("1").divide(D("1E-2147483647"))	1E+2147483647 (scale -2147483647)
+D("1E-2147483647").divide(D("10"))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("1").divide(D("2E-2147483647"))	5E+2147483646 (scale -2147483646)
+D("1").divide(D("2E+2147483647"))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("1").divide(D("4096"))	0.000244140625 (scale 12)
+D("1").divide(D("78125"))	0.0000128 (scale 7)
+D("12").divide(D("0.0016"))	7.5E+3 (scale -2)
+D("1").divide(null)	EX java.lang.NullPointerException: Cannot invoke "java.math.BigDecimal.signum()" because "divisor" is null
+# == divide(BigDecimal, MathContext) ==
+D("1").divide(D("3"), mc(5))	0.33333 (scale 5)
+D("2").divide(D("3"), mc(5))	0.66667 (scale 5)
+D("2").divide(D("3"), mc(5, DOWN))	0.66666 (scale 5)
+D("2").divide(D("3"), mc(5, UNNECESSARY))	EX java.lang.ArithmeticException: Rounding necessary
+D("1").divide(D("3"), mc(0))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("1").divide(D("4"), mc(0))	0.25 (scale 2)
+D("6").divide(D("2"), mc(5))	3 (scale 0)
+D("6.00").divide(D("2"), mc(5))	3.00 (scale 2)
+D("6.00").divide(D("2"), mc(2))	3.0 (scale 1)
+D("6.00").divide(D("2"), mc(1))	3 (scale 0)
+D("6").divide(D("2.00"), mc(5))	3 (scale 0)
+D("6").divide(D("2.00"), mc(1))	3 (scale 0)
+D("600").divide(D("2.00"), mc(1))	3E+2 (scale -2)
+D("600").divide(D("2.00"), mc(5))	3E+2 (scale -2)
+D("1").divide(D("8"), mc(2))	0.13 (scale 2)
+D("1").divide(D("8"), mc(3))	0.125 (scale 3)
+D("1").divide(D("8"), mc(10))	0.125 (scale 3)
+D("1").divide(D("8"), mc(2, UNNECESSARY))	EX java.lang.ArithmeticException: Rounding necessary
+D("1").divide(D("8"), mc(3, UNNECESSARY))	0.125 (scale 3)
+D("19").divide(D("100"), mc(3, FLOOR))	0.19 (scale 2)
+D("21").divide(D("110"), mc(3, FLOOR))	0.190 (scale 3)
+D("1").divide(D("3"), MathContext.DECIMAL32)	0.3333333 (scale 7)
+D("1").divide(D("3"), MathContext.DECIMAL64)	0.3333333333333333 (scale 16)
+D("1").divide(D("3"), MathContext.DECIMAL128)	0.3333333333333333333333333333333333 (scale 34)
+D("2").divide(D("3"), MathContext.DECIMAL128)	0.6666666666666666666666666666666667 (scale 34)
+D("-2").divide(D("3"), MathContext.DECIMAL64)	-0.6666666666666667 (scale 16)
+D("1E+10").divide(D("3"), mc(3))	3.33E+9 (scale -7)
+D("1E-10").divide(D("3"), mc(3))	3.33E-11 (scale 13)
+D("0").divide(D("3"), mc(3))	0 (scale 0)
+D("0.000").divide(D("3"), mc(3))	0.000 (scale 3)
+D("0E+5").divide(D("3.0"), mc(3))	0E+6 (scale -6)
+D("0").divide(D("0"), mc(3))	EX java.lang.ArithmeticException: Division undefined
+D("1").divide(D("0"), mc(3))	EX java.lang.ArithmeticException: Division by zero
+D("0").divide(D("0"), mc(0))	EX java.lang.ArithmeticException: Division undefined
+D("1").divide(D("0"), mc(0))	EX java.lang.ArithmeticException: Division by zero
+D("10").divide(D("4"), mc(1))	3 (scale 0)
+D("10").divide(D("4"), mc(1, HALF_EVEN))	2 (scale 0)
+D("10").divide(D("4"), mc(1, HALF_UP))	3 (scale 0)
+D("10").divide(D("4"), mc(1, HALF_DOWN))	2 (scale 0)
+D("-10").divide(D("4"), mc(1, HALF_DOWN))	-2 (scale 0)
+D("-10").divide(D("4"), mc(1, CEILING))	-2 (scale 0)
+D("-10").divide(D("4"), mc(1, FLOOR))	-3 (scale 0)
+D("999").divide(D("1"), mc(2))	1.0E+3 (scale -2)
+D("995").divide(D("1"), mc(2))	1.0E+3 (scale -2)
+D("994").divide(D("1"), mc(2))	9.9E+2 (scale -1)
+D("1").divide(D("1E+2147483647"), mc(3))	EX java.lang.ArithmeticException: Overflow
+D("1").divide(D("1E-2147483647"), mc(3))	1E+2147483647 (scale -2147483647)
+D("1").divide(D("7E-2147483647"), mc(3))	1.43E+2147483646 (scale -2147483644)
+D("7").divide(D("1E+2147483647"), mc(3))	EX java.lang.ArithmeticException: Overflow
+D("123456789012345678901234567890").divide(D("7"), mc(20))	1.7636684144620811272E+28 (scale -9)
+D("1").divide(D("3"), (MathContext) null)	EX java.lang.NullPointerException: Cannot read field "precision" because "mc" is null
+# == divideToIntegralValue ==
+D("7").divideToIntegralValue(D("2"))	3 (scale 0)
+D("-7").divideToIntegralValue(D("2"))	-3 (scale 0)
+D("7.5").divideToIntegralValue(D("2"))	3.0 (scale 1)
+D("7.50").divideToIntegralValue(D("2"))	3.00 (scale 2)
+D("7.5").divideToIntegralValue(D("0.2"))	37 (scale 0)
+D("7.5").divideToIntegralValue(D("0.20"))	37 (scale 0)
+D("75").divideToIntegralValue(D("0.20"))	375 (scale 0)
+D("1E+3").divideToIntegralValue(D("3"))	333 (scale 0)
+D("1E+3").divideToIntegralValue(D("1E+1"))	1E+2 (scale -2)
+D("1E+3").divideToIntegralValue(D("10"))	1E+2 (scale -2)
+D("1E+3").divideToIntegralValue(D("1E+4"))	0.0 (scale 1)
+D("100").divideToIntegralValue(D("1E+1"))	10.0 (scale 1)
+D("0.5").divideToIntegralValue(D("2"))	0.0 (scale 1)
+D("0.50").divideToIntegralValue(D("2"))	0.00 (scale 2)
+D("-0.5").divideToIntegralValue(D("2"))	0.0 (scale 1)
+D("0").divideToIntegralValue(D("2.0"))	0E+1 (scale -1)
+D("0.000").divideToIntegralValue(D("2"))	0.000 (scale 3)
+D("6").divideToIntegralValue(D("2.0"))	3 (scale 0)
+D("6.0").divideToIntegralValue(D("2"))	3.0 (scale 1)
+D("6.00").divideToIntegralValue(D("2"))	3.00 (scale 2)
+D("1").divideToIntegralValue(D("0"))	EX java.lang.ArithmeticException: Division by zero
+D("0").divideToIntegralValue(D("0"))	EX java.lang.ArithmeticException: Division undefined
+D("1").divideToIntegralValue(D("1E-2147483647"))	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("123456789012345678901234567890").divideToIntegralValue(D("0.7"))	1.7636684144620811271604938270E+29 (scale -1)
+# == divideToIntegralValue(BigDecimal, MathContext) ==
+D("7").divideToIntegralValue(D("2"), mc(1))	3 (scale 0)
+D("70").divideToIntegralValue(D("2"), mc(1))	EX java.lang.ArithmeticException: Division impossible
+D("70").divideToIntegralValue(D("2"), mc(2))	35 (scale 0)
+D("70").divideToIntegralValue(D("2"), mc(0))	35 (scale 0)
+D("700").divideToIntegralValue(D("2"), mc(2))	3.5E+2 (scale -1)
+D("700").divideToIntegralValue(D("2"), mc(3))	350 (scale 0)
+D("700").divideToIntegralValue(D("2.0"), mc(3))	3.5E+2 (scale -1)
+D("7.5").divideToIntegralValue(D("2"), mc(1))	3 (scale 0)
+D("7.50").divideToIntegralValue(D("2"), mc(1))	3 (scale 0)
+D("7.50").divideToIntegralValue(D("2"), mc(5))	3.00 (scale 2)
+D("1E+3").divideToIntegralValue(D("3"), mc(3))	333 (scale 0)
+D("1E+3").divideToIntegralValue(D("3"), mc(2))	EX java.lang.ArithmeticException: Division impossible
+D("1E+3").divideToIntegralValue(D("1"), mc(1))	1E+3 (scale -3)
+D("1E+3").divideToIntegralValue(D("1"), mc(5))	1E+3 (scale -3)
+D("-7").divideToIntegralValue(D("2"), mc(1, UP))	-3 (scale 0)
+D("7").divideToIntegralValue(D("2"), mc(1, UNNECESSARY))	3 (scale 0)
+D("0").divideToIntegralValue(D("2"), mc(1))	0 (scale 0)
+D("0.000").divideToIntegralValue(D("2"), mc(1))	0.000 (scale 3)
+D("7").divideToIntegralValue(D("0"), mc(1))	EX java.lang.ArithmeticException: Division by zero
+D("7").divideToIntegralValue(D("2"), null)	EX java.lang.NullPointerException: Cannot read field "precision" because "mc" is null
+# == remainder ==
+D("7").remainder(D("2"))	1 (scale 0)
+D("-7").remainder(D("2"))	-1 (scale 0)
+D("7").remainder(D("-2"))	1 (scale 0)
+D("-7").remainder(D("-2"))	-1 (scale 0)
+D("7.5").remainder(D("2"))	1.5 (scale 1)
+D("7.5").remainder(D("0.2"))	0.1 (scale 1)
+D("7.5").remainder(D("0.20"))	0.10 (scale 2)
+D("7.50").remainder(D("0.2"))	0.10 (scale 2)
+D("1E+3").remainder(D("3"))	1 (scale 0)
+D("1E+3").remainder(D("7E+1"))	2E+1 (scale -1)
+D("1E+3").remainder(D("1E+4"))	1E+3 (scale -3)
+D("0.5").remainder(D("2"))	0.5 (scale 1)
+D("6").remainder(D("2"))	0 (scale 0)
+D("6").remainder(D("2.0"))	0.0 (scale 1)
+D("6.00").remainder(D("2"))	0.00 (scale 2)
+D("0").remainder(D("2.0"))	0 (scale 0)
+D("7").remainder(D("0"))	EX java.lang.ArithmeticException: Division by zero
+D("0").remainder(D("0"))	EX java.lang.ArithmeticException: Division undefined
+D("123456789012345678901234567890").remainder(D("0.7"))	0 (scale 0)
+D("70").remainder(D("3"), mc(1))	EX java.lang.ArithmeticException: Division impossible
+D("70").remainder(D("3"), mc(2))	1 (scale 0)
+D("700").remainder(D("3"), mc(2))	EX java.lang.ArithmeticException: Division impossible
+D("7").remainder(D("3"), mc(1, UNNECESSARY))	1 (scale 0)
+D("7").remainder(D("0"), mc(1))	EX java.lang.ArithmeticException: Division by zero
+# == divideAndRemainder ==
+D("7").divideAndRemainder(D("2"))	[3 (scale 0), 1 (scale 0)]
+D("-7.5").divideAndRemainder(D("2"))	[-3.0 (scale 1), -1.5 (scale 1)]
+D("7.5").divideAndRemainder(D("0.20"))	[37 (scale 0), 0.10 (scale 2)]
+D("1E+3").divideAndRemainder(D("7E+1"))	[14 (scale 0), 2E+1 (scale -1)]
+D("0.000").divideAndRemainder(D("7"))	[0.000 (scale 3), 0.000 (scale 3)]
+D("7").divideAndRemainder(D("0"))	EX java.lang.ArithmeticException: Division by zero
+D("700").divideAndRemainder(D("3"), mc(2))	EX java.lang.ArithmeticException: Division impossible
+D("700").divideAndRemainder(D("3"), mc(3))	[233 (scale 0), 1 (scale 0)]
+D("7.50").divideAndRemainder(D("2"), mc(5))	[3.00 (scale 2), 1.50 (scale 2)]
+D("7").divideAndRemainder(D("0"), mc(1))	EX java.lang.ArithmeticException: Division by zero
+# == scale-extreme quirks ==
+D("1").divide(D("1E+2147483646"))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("1").divide(D("1E+2147483646"), mc(3))	EX java.lang.ArithmeticException: Overflow
+D("1").divide(D("1E+2147483640"), mc(3))	1E-2147483640 (scale 2147483640)
+D("1").divide(D("1E+2147483640"))	1E-2147483640 (scale 2147483640)
+D("1E-2147483640").divide(D("1E+7"))	EX java.lang.ArithmeticException: Non-terminating decimal expansion; no exact representable decimal result.
+D("1E-2147483640").divide(D("1E+7"), mc(3))	EX java.lang.ArithmeticException: Overflow
+D("1E-2147483640").divide(D("1E+8"), mc(3))	EX java.lang.ArithmeticException: Overflow
+D("1E-2147483640").divide(D("3E+7"), mc(3))	EX java.lang.ArithmeticException: Overflow
+D("1E-2147483640").divide(D("3E+6"), mc(3))	EX java.lang.ArithmeticException: Overflow
+D("1E+2147483647").divide(D("0.1"))	1E+2147483648 (scale -2147483648)
+D("1E+2147483647").divide(D("0.1"), mc(3))	1E+2147483648 (scale -2147483648)
+D("1E+2147483647").divide(D("3"), mc(3))	3.33E+2147483646 (scale -2147483644)
+D("1E+2147483647").divide(D("0.3"), mc(3))	3.33E+2147483647 (scale -2147483645)
+D("0E+2147483647").divide(D("1E-5"))	0E+2147483648 (scale -2147483648)
+D("0E-2147483647").divide(D("1E+5"))	0E-2147483647 (scale 2147483647)
+D("0E-2147483647").divide(D("1E+5"), mc(3))	0E-2147483647 (scale 2147483647)
+D("1E+2147483647").add(D("1E-1"))	EX java.lang.ArithmeticException: Underflow
+D("1E+2147483647").add(D("1E+2147483646"))	1.1E+2147483647 (scale -2147483646)
+D("1E-2147483647").add(D("1E-2147483646"))	1.1E-2147483646 (scale 2147483647)
+D("1E-2147483647").add(D("1E-10"))	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("1E-20").add(D("1E+2147483647"), mc(5))	1.0000E+2147483647 (scale -2147483643)
+D("1E+2147483647").subtract(D("1E-2147483647"), mc(5))	1.0000E+2147483647 (scale -2147483643)
+D("1").setScale(-1000, DOWN)	0E+1000 (scale -1000)
+D("1").setScale(-1000000, DOWN)	0E+1000000 (scale -1000000)
+D("1").setScale(Integer.MIN_VALUE + 1, DOWN)	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("1E-5").setScale(Integer.MIN_VALUE + 10, DOWN)	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("0").setScale(Integer.MIN_VALUE, DOWN)	0E+2147483648 (scale -2147483648)
+D("1").setScale(1000000).precision()	1000001

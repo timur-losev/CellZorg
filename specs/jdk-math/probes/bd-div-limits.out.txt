@@ -1,0 +1,26 @@
+1 / 1E+2147483647	exact=EX Non-terminating decimal expansion; no exact representable decimal result.	mc(1)=EX Overflow	mc(3)=EX Overflow	mc(10)=EX Overflow
+1 / 1E+2147483646	exact=EX Non-terminating decimal expansion; no exact representable decimal result.	mc(1)=1E-2147483646 (scale 2147483646)	mc(3)=EX Overflow	mc(10)=EX Overflow
+1 / 1E+2147483645	exact=EX Non-terminating decimal expansion; no exact representable decimal result.	mc(1)=1E-2147483645 (scale 2147483645)	mc(3)=EX Overflow	mc(10)=EX Overflow
+1 / 1E+2147483644	exact=EX Non-terminating decimal expansion; no exact representable decimal result.	mc(1)=1E-2147483644 (scale 2147483644)	mc(3)=1E-2147483644 (scale 2147483644)	mc(10)=EX Overflow
+1 / 1E+2147483643	exact=EX Non-terminating decimal expansion; no exact representable decimal result.	mc(1)=1E-2147483643 (scale 2147483643)	mc(3)=1E-2147483643 (scale 2147483643)	mc(10)=EX Overflow
+1 / 1E+2147483642	exact=1E-2147483642 (scale 2147483642)	mc(1)=1E-2147483642 (scale 2147483642)	mc(3)=1E-2147483642 (scale 2147483642)	mc(10)=EX Overflow
+1 / 1E+2147483641	exact=1E-2147483641 (scale 2147483641)	mc(1)=1E-2147483641 (scale 2147483641)	mc(3)=1E-2147483641 (scale 2147483641)	mc(10)=EX Overflow
+1 / 1E+2147483640	exact=1E-2147483640 (scale 2147483640)	mc(1)=1E-2147483640 (scale 2147483640)	mc(3)=1E-2147483640 (scale 2147483640)	mc(10)=EX Overflow
+1 / 1E+2147483639	exact=1E-2147483639 (scale 2147483639)	mc(1)=1E-2147483639 (scale 2147483639)	mc(3)=1E-2147483639 (scale 2147483639)	mc(10)=EX Overflow
+1 / 1E+2147483638	exact=1E-2147483638 (scale 2147483638)	mc(1)=1E-2147483638 (scale 2147483638)	mc(3)=1E-2147483638 (scale 2147483638)	mc(10)=EX Overflow
+1 / 1E+2147483637	exact=1E-2147483637 (scale 2147483637)	mc(1)=1E-2147483637 (scale 2147483637)	mc(3)=1E-2147483637 (scale 2147483637)	mc(10)=1E-2147483637 (scale 2147483637)
+1 / 1E+2147483636	exact=1E-2147483636 (scale 2147483636)	mc(1)=1E-2147483636 (scale 2147483636)	mc(3)=1E-2147483636 (scale 2147483636)	mc(10)=1E-2147483636 (scale 2147483636)
+1 / 1E+2147483635	exact=1E-2147483635 (scale 2147483635)	mc(1)=1E-2147483635 (scale 2147483635)	mc(3)=1E-2147483635 (scale 2147483635)	mc(10)=1E-2147483635 (scale 2147483635)
+1E-2147483647 / 3	mc(1)=EX Overflow	mc(3)=EX Overflow	/2 exact=EX Non-terminating decimal expansion; no exact representable decimal result.	/2 mc(3)=EX Overflow
+1E-2147483646 / 3	mc(1)=3E-2147483647 (scale 2147483647)	mc(3)=EX Overflow	/2 exact=EX Non-terminating decimal expansion; no exact representable decimal result.	/2 mc(3)=EX Overflow
+1E-2147483645 / 3	mc(1)=3E-2147483646 (scale 2147483646)	mc(3)=EX Overflow	/2 exact=EX Non-terminating decimal expansion; no exact representable decimal result.	/2 mc(3)=EX Overflow
+1E-2147483644 / 3	mc(1)=3E-2147483645 (scale 2147483645)	mc(3)=3.33E-2147483645 (scale 2147483647)	/2 exact=EX Non-terminating decimal expansion; no exact representable decimal result.	/2 mc(3)=5E-2147483645 (scale 2147483645)
+1E-2147483643 / 3	mc(1)=3E-2147483644 (scale 2147483644)	mc(3)=3.33E-2147483644 (scale 2147483646)	/2 exact=EX Non-terminating decimal expansion; no exact representable decimal result.	/2 mc(3)=5E-2147483644 (scale 2147483644)
+1E-2147483642 / 3	mc(1)=3E-2147483643 (scale 2147483643)	mc(3)=3.33E-2147483643 (scale 2147483645)	/2 exact=5E-2147483643 (scale 2147483643)	/2 mc(3)=5E-2147483643 (scale 2147483643)
+1E-2147483641 / 3	mc(1)=3E-2147483642 (scale 2147483642)	mc(3)=3.33E-2147483642 (scale 2147483644)	/2 exact=5E-2147483642 (scale 2147483642)	/2 mc(3)=5E-2147483642 (scale 2147483642)
+1E-2147483640 / 3	mc(1)=3E-2147483641 (scale 2147483641)	mc(3)=3.33E-2147483641 (scale 2147483643)	/2 exact=5E-2147483641 (scale 2147483641)	/2 mc(3)=5E-2147483641 (scale 2147483641)
+1E-2147483639 / 3	mc(1)=3E-2147483640 (scale 2147483640)	mc(3)=3.33E-2147483640 (scale 2147483642)	/2 exact=5E-2147483640 (scale 2147483640)	/2 mc(3)=5E-2147483640 (scale 2147483640)
+1E-2147483638 / 3	mc(1)=3E-2147483639 (scale 2147483639)	mc(3)=3.33E-2147483639 (scale 2147483641)	/2 exact=5E-2147483639 (scale 2147483639)	/2 mc(3)=5E-2147483639 (scale 2147483639)
+1E-2147483637 / 3	mc(1)=3E-2147483638 (scale 2147483638)	mc(3)=3.33E-2147483638 (scale 2147483640)	/2 exact=5E-2147483638 (scale 2147483638)	/2 mc(3)=5E-2147483638 (scale 2147483638)
+1E-2147483636 / 3	mc(1)=3E-2147483637 (scale 2147483637)	mc(3)=3.33E-2147483637 (scale 2147483639)	/2 exact=5E-2147483637 (scale 2147483637)	/2 mc(3)=5E-2147483637 (scale 2147483637)
+1E-2147483635 / 3	mc(1)=3E-2147483636 (scale 2147483636)	mc(3)=3.33E-2147483636 (scale 2147483638)	/2 exact=5E-2147483636 (scale 2147483636)	/2 mc(3)=5E-2147483636 (scale 2147483636)

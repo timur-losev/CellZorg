@@ -1,0 +1,177 @@
+# == embedded sign corner cases ==
+I("+-")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("-+")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("0-")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("-", 1)	EX java.lang.NumberFormatException: Radix out of range
+I("+-", 37)	EX java.lang.NumberFormatException: Radix out of range
+# == add/subtract/multiply/negate/abs/signum ==
+I("7").add(I("-7"))	0
+I("-123456789012345678901234567890").add(I("123456789012345678901234567891"))	1
+I("5").subtract(I("8"))	-3
+I("-5").multiply(I("0"))	0
+I("-12345678901234567890").multiply(I("-98765432109876543210"))	1219326311370217952237463801111263526900
+I("0").negate()	0
+I("-5").negate()	5
+I("-5").abs()	5
+I("0").signum()	0
+I("-99999999999999999999").signum()	-1
+I("99999999999999999999").signum()	1
+# == divide (truncates toward zero) ==
+I("7").divide(I("2"))	3
+I("-7").divide(I("2"))	-3
+I("7").divide(I("-2"))	-3
+I("-7").divide(I("-2"))	3
+I("1").divide(I("2"))	0
+I("-1").divide(I("2"))	0
+I("0").divide(I("-3"))	0
+I("7").divide(I("0"))	EX java.lang.ArithmeticException: BigInteger divide by zero
+I("0").divide(I("0"))	EX java.lang.ArithmeticException: BigInteger divide by zero
+I("123456789012345678901234567890").divide(I("-1234567890"))	-100000000010000000001
+# == divideAndRemainder ==
+I("7").divideAndRemainder(I("2"))	[3, 1]
+I("-7").divideAndRemainder(I("2"))	[-3, -1]
+I("7").divideAndRemainder(I("-2"))	[-3, 1]
+I("-7").divideAndRemainder(I("-2"))	[3, -1]
+I("-6").divideAndRemainder(I("3"))	[-2, 0]
+I("5").divideAndRemainder(I("0"))	EX java.lang.ArithmeticException: BigInteger divide by zero
+I("123456789012345678901234567890").divideAndRemainder(I("987654321"))	[124999998873437499901, 574845669]
+I("-123456789012345678901234567890").divideAndRemainder(I("987654321987654321"))	[-124999998748, -432099904777777782]
+# == remainder vs mod ==
+I("7").remainder(I("3"))	1
+I("-7").remainder(I("3"))	-1
+I("7").remainder(I("-3"))	1
+I("-7").remainder(I("-3"))	-1
+I("7").remainder(I("0"))	EX java.lang.ArithmeticException: BigInteger divide by zero
+I("7").mod(I("3"))	1
+I("-7").mod(I("3"))	2
+I("-6").mod(I("3"))	0
+I("7").mod(I("-3"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("7").mod(I("0"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("0").mod(I("0"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("0").mod(I("-1"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("-1").mod(I("1"))	0
+I("-123456789012345678901234567890").mod(I("97"))	45
+I("-123456789012345678901234567890").mod(I("1000000000000000000007"))	987654321099629629640
+# == gcd ==
+I("0").gcd(I("0"))	0
+I("0").gcd(I("-5"))	5
+I("-12").gcd(I("18"))	6
+I("-12").gcd(I("-18"))	6
+I("17").gcd(I("1"))	1
+I("123456789012345678901234567890").gcd(I("987654321098765432109876543210"))	9000000000900000000090
+I("-9223372036854775808").gcd(I("0"))	9223372036854775808
+# == pow ==
+I("0").pow(0)	1
+I("2").pow(0)	1
+I("-2").pow(3)	-8
+I("-2").pow(4)	16
+I("0").pow(5)	0
+I("2").pow(-1)	EX java.lang.ArithmeticException: Negative exponent
+I("0").pow(-1)	EX java.lang.ArithmeticException: Negative exponent
+I("1").pow(-1)	EX java.lang.ArithmeticException: Negative exponent
+I("10").pow(30)	1000000000000000000000000000000
+I("-3").pow(41)	-36472996377170786403
+I("1").pow(Integer.MAX_VALUE)	1
+I("-1").pow(Integer.MAX_VALUE)	-1
+I("-1").pow(Integer.MAX_VALUE - 1)	1
+I("2").pow(Integer.MAX_VALUE)	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+I("2").pow(Integer.MAX_VALUE - 1).bitLength()	2147483647
+I("3").pow(Integer.MAX_VALUE)	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+I("10").pow(1000000000)	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+# == modPow ==
+I("4").modPow(I("13"), I("497"))	445
+I("-4").modPow(I("13"), I("497"))	52
+I("4").modPow(I("0"), I("497"))	1
+I("0").modPow(I("0"), I("497"))	1
+I("0").modPow(I("0"), I("1"))	0
+I("5").modPow(I("3"), I("1"))	0
+I("3").modPow(I("-1"), I("7"))	5
+I("3").modPow(I("-2"), I("7"))	4
+I("2").modPow(I("-1"), I("4"))	EX java.lang.ArithmeticException: BigInteger not invertible.
+I("0").modPow(I("-1"), I("7"))	EX java.lang.ArithmeticException: BigInteger not invertible.
+I("3").modPow(I("2"), I("0"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("3").modPow(I("2"), I("-7"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("2").modPow(I("-1"), I("0"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("2").modPow(I("-1"), I("-4"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("3").modPow(I("-1"), I("1"))	0
+I("2").modPow(I("-1"), I("1"))	0
+I("0").modPow(I("-1"), I("1"))	0
+I("-5").modPow(I("-3"), I("11"))	8
+I("123456789").modPow(I("987654321987654321"), I("1000000007"))	689051811
+I("123456789").modPow(I("987654321987654321"), I("1000000008"))	460341981
+I("2").modPow(I("100"), I("340282366920938463463374607431768211456"))	1267650600228229401496703205376
+I("7").modPow(I("123456789012345678901234567890"), I("123456789012345678901234567891"))	110758497013150585010685194271
+# == modInverse ==
+I("3").modInverse(I("7"))	5
+I("-3").modInverse(I("7"))	2
+I("10").modInverse(I("7"))	5
+I("2").modInverse(I("4"))	EX java.lang.ArithmeticException: BigInteger not invertible.
+I("0").modInverse(I("7"))	EX java.lang.ArithmeticException: BigInteger not invertible.
+I("0").modInverse(I("1"))	0
+I("5").modInverse(I("1"))	0
+I("3").modInverse(I("0"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("3").modInverse(I("-7"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("2").modInverse(I("-4"))	EX java.lang.ArithmeticException: BigInteger: modulus not positive
+I("123456789").modInverse(I("1000000007"))	18633540
+I("123456789012345678901234567890").modInverse(I("1000000000000000000000000000057"))	702408638268987573765028300612
+I("6").modInverse(I("1000000000000000000000000000000"))	EX java.lang.ArithmeticException: BigInteger not invertible.
+# == min/max/compareTo/equals ==
+I("3").max(I("-4"))	3
+I("3").min(I("-4"))	-4
+I("3").compareTo(I("3"))	0
+I("-3").compareTo(I("3"))	-1
+I("30000000000000000000").compareTo(I("3"))	1
+I("-30000000000000000000").compareTo(I("-3"))	-1
+I("3").equals(I("3"))	true
+I("3").equals(Integer.valueOf(3))	false
+I("3").equals(Long.valueOf(3))	false
+I("3").equals(D("3"))	false
+I("3").equals(null)	false
+I("3").compareTo(null)	EX java.lang.NullPointerException: Cannot read field "signum" because "val" is null
+# == exact narrowing ==
+I("127").byteValueExact()	(byte)127
+I("128").byteValueExact()	EX java.lang.ArithmeticException: BigInteger out of byte range
+I("-128").byteValueExact()	(byte)-128
+I("-129").byteValueExact()	EX java.lang.ArithmeticException: BigInteger out of byte range
+I("32767").shortValueExact()	(short)32767
+I("32768").shortValueExact()	EX java.lang.ArithmeticException: BigInteger out of short range
+I("-32768").shortValueExact()	(short)-32768
+I("-32769").shortValueExact()	EX java.lang.ArithmeticException: BigInteger out of short range
+I("2147483647").intValueExact()	2147483647
+I("2147483648").intValueExact()	EX java.lang.ArithmeticException: BigInteger out of int range
+I("-2147483648").intValueExact()	-2147483648
+I("-2147483649").intValueExact()	EX java.lang.ArithmeticException: BigInteger out of int range
+I("9223372036854775807").longValueExact()	9223372036854775807L
+I("9223372036854775808").longValueExact()	EX java.lang.ArithmeticException: BigInteger out of long range
+I("-9223372036854775808").longValueExact()	-9223372036854775808L
+I("-9223372036854775809").longValueExact()	EX java.lang.ArithmeticException: BigInteger out of long range
+# == Number conversions (wrap / round) ==
+I("128").byteValue()	(byte)-128
+I("-129").byteValue()	(byte)127
+I("65535").shortValue()	(short)-1
+I("4294967295").intValue()	-1
+I("-4294967297").intValue()	-1
+I("18446744073709551615").longValue()	-1L
+I("-18446744073709551617").longValue()	-1L
+I("123456789012345678901234567890").intValue()	1312754386
+I("-123456789012345678901234567890").longValue()	4362896299872285998L
+I("9007199254740993").doubleValue()	9.007199254740992E15d
+I("9007199254740995").doubleValue()	9.007199254740996E15d
+I("9007199254740997").doubleValue()	9.007199254740996E15d
+I("-9007199254740993").doubleValue()	-9.007199254740992E15d
+I("18014398509481987").doubleValue()	1.8014398509481988E16d
+I("16777217").floatValue()	1.6777216E7f
+I("16777219").floatValue()	1.677722E7f
+I("16777218").floatValue()	1.6777218E7f
+I("-16777217").floatValue()	-1.6777216E7f
+I("33554435").floatValue()	3.3554436E7f
+I("179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368").doubleValue()	1.7976931348623157E308d
+I("179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497791").doubleValue()	1.7976931348623157E308d
+I("179769313486231580793728971405303415079934132710037826936173778980444968292764750946649017977587207096330286416692887910946555547851940402630657488671505820681908902000708383676273854845817711531764475730270069855571366959622842914819860834936475292719074168444365510704342711559699508093042880177904174497792").doubleValue()	Infinityd
+I("-1").shiftLeft(1100).doubleValue()	-Infinityd
+I("340282356779733661637539395458142568447").floatValue()	3.4028235E38f
+I("340282356779733661637539395458142568448").floatValue()	Infinityf
+I("1").shiftLeft(200).floatValue()	Infinityf
+I("1").shiftLeft(1023).doubleValue()	8.98846567431158E307d
+# == toString of operations on ZERO/ONE/TEN constants ==
+BigInteger.ONE.add(BigInteger.TEN).multiply(BigInteger.TEN)	110

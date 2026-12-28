@@ -1,0 +1,105 @@
+prefix '' suffix 'x': n14(len15)=CHAR[x] n15(len16)=CHAR[x] n16(len17)=CHAR[x] n17(len18)=CHAR[x] n18(len19)=MISSING_E n19(len20)=MISSING_E n20(len21)=MISSING_E n21(len22)=MISSING_E
+prefix '' suffix '-': n14(len15)=CHAR[-] n15(len16)=CHAR[-] n16(len17)=CHAR[-] n17(len18)=CHAR[-] n18(len19)=MISSING_E n19(len20)=MISSING_E n20(len21)=MISSING_E n21(len22)=MISSING_E
+prefix '' suffix '+': n14(len15)=CHAR[+] n15(len16)=CHAR[+] n16(len17)=CHAR[+] n17(len18)=CHAR[+] n18(len19)=MISSING_E n19(len20)=MISSING_E n20(len21)=MISSING_E n21(len22)=MISSING_E
+prefix '' suffix '.x': n14(len16)=CHAR[x] n15(len17)=CHAR[x] n16(len18)=CHAR[x] n17(len19)=MISSING_E n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '' suffix 'E': n14(len15)=null n15(len16)=null n16(len17)=null n17(len18)=null n18(len19)=null n19(len20)=null n20(len21)=null n21(len22)=null
+prefix '' suffix 'Ex': n14(len16)=Not a digit. n15(len17)=Not a digit. n16(len18)=Not a digit. n17(len19)=Not a digit. n18(len20)=Not a digit. n19(len21)=Not a digit. n20(len22)=Not a digit. n21(len23)=Not a digit.
+prefix '' suffix '..': n14(len16)=Character array contains more than one decimal point. n15(len17)=Character array contains more than one decimal point. n16(len18)=Character array contains more than one decimal point. n17(len19)=Character array contains more than one decimal point. n18(len20)=Character array contains more than one decimal point. n19(len21)=Character array contains more than one decimal point. n20(len22)=Character array contains more than one decimal point. n21(len23)=Character array contains more than one decimal point.
+prefix '' suffix ' ': n14(len15)=CHAR[ ] n15(len16)=CHAR[ ] n16(len17)=CHAR[ ] n17(len18)=CHAR[ ] n18(len19)=MISSING_E n19(len20)=MISSING_E n20(len21)=MISSING_E n21(len22)=MISSING_E
+prefix '-' suffix 'x': n14(len16)=CHAR[x] n15(len17)=CHAR[x] n16(len18)=CHAR[x] n17(len19)=CHAR[x] n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '-' suffix '-': n14(len16)=CHAR[-] n15(len17)=CHAR[-] n16(len18)=CHAR[-] n17(len19)=CHAR[-] n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '-' suffix '+': n14(len16)=CHAR[+] n15(len17)=CHAR[+] n16(len18)=CHAR[+] n17(len19)=CHAR[+] n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '-' suffix '.x': n14(len17)=CHAR[x] n15(len18)=CHAR[x] n16(len19)=CHAR[x] n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '-' suffix 'E': n14(len16)=null n15(len17)=null n16(len18)=null n17(len19)=null n18(len20)=null n19(len21)=null n20(len22)=null n21(len23)=null
+prefix '-' suffix 'Ex': n14(len17)=Not a digit. n15(len18)=Not a digit. n16(len19)=Not a digit. n17(len20)=Not a digit. n18(len21)=Not a digit. n19(len22)=Not a digit. n20(len23)=Not a digit. n21(len24)=Not a digit.
+prefix '-' suffix '..': n14(len17)=Character array contains more than one decimal point. n15(len18)=Character array contains more than one decimal point. n16(len19)=Character array contains more than one decimal point. n17(len20)=Character array contains more than one decimal point. n18(len21)=Character array contains more than one decimal point. n19(len22)=Character array contains more than one decimal point. n20(len23)=Character array contains more than one decimal point. n21(len24)=Character array contains more than one decimal point.
+prefix '-' suffix ' ': n14(len16)=CHAR[ ] n15(len17)=CHAR[ ] n16(len18)=CHAR[ ] n17(len19)=CHAR[ ] n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '+' suffix 'x': n14(len16)=CHAR[x] n15(len17)=CHAR[x] n16(len18)=CHAR[x] n17(len19)=CHAR[x] n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '+' suffix '-': n14(len16)=CHAR[-] n15(len17)=CHAR[-] n16(len18)=CHAR[-] n17(len19)=CHAR[-] n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '+' suffix '+': n14(len16)=CHAR[+] n15(len17)=CHAR[+] n16(len18)=CHAR[+] n17(len19)=CHAR[+] n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '+' suffix '.x': n14(len17)=CHAR[x] n15(len18)=CHAR[x] n16(len19)=CHAR[x] n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '+' suffix 'E': n14(len16)=null n15(len17)=null n16(len18)=null n17(len19)=null n18(len20)=null n19(len21)=null n20(len22)=null n21(len23)=null
+prefix '+' suffix 'Ex': n14(len17)=Not a digit. n15(len18)=Not a digit. n16(len19)=Not a digit. n17(len20)=Not a digit. n18(len21)=Not a digit. n19(len22)=Not a digit. n20(len23)=Not a digit. n21(len24)=Not a digit.
+prefix '+' suffix '..': n14(len17)=Character array contains more than one decimal point. n15(len18)=Character array contains more than one decimal point. n16(len19)=Character array contains more than one decimal point. n17(len20)=Character array contains more than one decimal point. n18(len21)=Character array contains more than one decimal point. n19(len22)=Character array contains more than one decimal point. n20(len23)=Character array contains more than one decimal point. n21(len24)=Character array contains more than one decimal point.
+prefix '+' suffix ' ': n14(len16)=CHAR[ ] n15(len17)=CHAR[ ] n16(len18)=CHAR[ ] n17(len19)=CHAR[ ] n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '0.' suffix 'x': n14(len17)=CHAR[x] n15(len18)=CHAR[x] n16(len19)=MISSING_E n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '0.' suffix '-': n14(len17)=CHAR[-] n15(len18)=CHAR[-] n16(len19)=MISSING_E n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '0.' suffix '+': n14(len17)=CHAR[+] n15(len18)=CHAR[+] n16(len19)=MISSING_E n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '0.' suffix '.x': n14(len18)=Character array contains more than one decimal point. n15(len19)=Character array contains more than one decimal point. n16(len20)=Character array contains more than one decimal point. n17(len21)=Character array contains more than one decimal point. n18(len22)=Character array contains more than one decimal point. n19(len23)=Character array contains more than one decimal point. n20(len24)=Character array contains more than one decimal point. n21(len25)=Character array contains more than one decimal point.
+prefix '0.' suffix 'E': n14(len17)=null n15(len18)=null n16(len19)=null n17(len20)=null n18(len21)=null n19(len22)=null n20(len23)=null n21(len24)=null
+prefix '0.' suffix 'Ex': n14(len18)=Not a digit. n15(len19)=Not a digit. n16(len20)=Not a digit. n17(len21)=Not a digit. n18(len22)=Not a digit. n19(len23)=Not a digit. n20(len24)=Not a digit. n21(len25)=Not a digit.
+prefix '0.' suffix '..': n14(len18)=Character array contains more than one decimal point. n15(len19)=Character array contains more than one decimal point. n16(len20)=Character array contains more than one decimal point. n17(len21)=Character array contains more than one decimal point. n18(len22)=Character array contains more than one decimal point. n19(len23)=Character array contains more than one decimal point. n20(len24)=Character array contains more than one decimal point. n21(len25)=Character array contains more than one decimal point.
+prefix '0.' suffix ' ': n14(len17)=CHAR[ ] n15(len18)=CHAR[ ] n16(len19)=MISSING_E n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '.' suffix 'x': n14(len16)=CHAR[x] n15(len17)=CHAR[x] n16(len18)=CHAR[x] n17(len19)=MISSING_E n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '.' suffix '-': n14(len16)=CHAR[-] n15(len17)=CHAR[-] n16(len18)=CHAR[-] n17(len19)=MISSING_E n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '.' suffix '+': n14(len16)=CHAR[+] n15(len17)=CHAR[+] n16(len18)=CHAR[+] n17(len19)=MISSING_E n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '.' suffix '.x': n14(len17)=Character array contains more than one decimal point. n15(len18)=Character array contains more than one decimal point. n16(len19)=Character array contains more than one decimal point. n17(len20)=Character array contains more than one decimal point. n18(len21)=Character array contains more than one decimal point. n19(len22)=Character array contains more than one decimal point. n20(len23)=Character array contains more than one decimal point. n21(len24)=Character array contains more than one decimal point.
+prefix '.' suffix 'E': n14(len16)=null n15(len17)=null n16(len18)=null n17(len19)=null n18(len20)=null n19(len21)=null n20(len22)=null n21(len23)=null
+prefix '.' suffix 'Ex': n14(len17)=Not a digit. n15(len18)=Not a digit. n16(len19)=Not a digit. n17(len20)=Not a digit. n18(len21)=Not a digit. n19(len22)=Not a digit. n20(len23)=Not a digit. n21(len24)=Not a digit.
+prefix '.' suffix '..': n14(len17)=Character array contains more than one decimal point. n15(len18)=Character array contains more than one decimal point. n16(len19)=Character array contains more than one decimal point. n17(len20)=Character array contains more than one decimal point. n18(len21)=Character array contains more than one decimal point. n19(len22)=Character array contains more than one decimal point. n20(len23)=Character array contains more than one decimal point. n21(len24)=Character array contains more than one decimal point.
+prefix '.' suffix ' ': n14(len16)=CHAR[ ] n15(len17)=CHAR[ ] n16(len18)=CHAR[ ] n17(len19)=MISSING_E n18(len20)=MISSING_E n19(len21)=MISSING_E n20(len22)=MISSING_E n21(len23)=MISSING_E
+prefix '-0.' suffix 'x': n14(len18)=CHAR[x] n15(len19)=CHAR[x] n16(len20)=MISSING_E n17(len21)=MISSING_E n18(len22)=MISSING_E n19(len23)=MISSING_E n20(len24)=MISSING_E n21(len25)=MISSING_E
+prefix '-0.' suffix '-': n14(len18)=CHAR[-] n15(len19)=CHAR[-] n16(len20)=MISSING_E n17(len21)=MISSING_E n18(len22)=MISSING_E n19(len23)=MISSING_E n20(len24)=MISSING_E n21(len25)=MISSING_E
+prefix '-0.' suffix '+': n14(len18)=CHAR[+] n15(len19)=CHAR[+] n16(len20)=MISSING_E n17(len21)=MISSING_E n18(len22)=MISSING_E n19(len23)=MISSING_E n20(len24)=MISSING_E n21(len25)=MISSING_E
+prefix '-0.' suffix '.x': n14(len19)=Character array contains more than one decimal point. n15(len20)=Character array contains more than one decimal point. n16(len21)=Character array contains more than one decimal point. n17(len22)=Character array contains more than one decimal point. n18(len23)=Character array contains more than one decimal point. n19(len24)=Character array contains more than one decimal point. n20(len25)=Character array contains more than one decimal point. n21(len26)=Character array contains more than one decimal point.
+prefix '-0.' suffix 'E': n14(len18)=null n15(len19)=null n16(len20)=null n17(len21)=null n18(len22)=null n19(len23)=null n20(len24)=null n21(len25)=null
+prefix '-0.' suffix 'Ex': n14(len19)=Not a digit. n15(len20)=Not a digit. n16(len21)=Not a digit. n17(len22)=Not a digit. n18(len23)=Not a digit. n19(len24)=Not a digit. n20(len25)=Not a digit. n21(len26)=Not a digit.
+prefix '-0.' suffix '..': n14(len19)=Character array contains more than one decimal point. n15(len20)=Character array contains more than one decimal point. n16(len21)=Character array contains more than one decimal point. n17(len22)=Character array contains more than one decimal point. n18(len23)=Character array contains more than one decimal point. n19(len24)=Character array contains more than one decimal point. n20(len25)=Character array contains more than one decimal point. n21(len26)=Character array contains more than one decimal point.
+prefix '-0.' suffix ' ': n14(len18)=CHAR[ ] n15(len19)=CHAR[ ] n16(len20)=MISSING_E n17(len21)=MISSING_E n18(len22)=MISSING_E n19(len23)=MISSING_E n20(len24)=MISSING_E n21(len25)=MISSING_E
+prefix '00000' suffix 'x': n14(len20)=MISSING_E n15(len21)=MISSING_E n16(len22)=MISSING_E n17(len23)=MISSING_E n18(len24)=MISSING_E n19(len25)=MISSING_E n20(len26)=MISSING_E n21(len27)=MISSING_E
+prefix '00000' suffix '-': n14(len20)=MISSING_E n15(len21)=MISSING_E n16(len22)=MISSING_E n17(len23)=MISSING_E n18(len24)=MISSING_E n19(len25)=MISSING_E n20(len26)=MISSING_E n21(len27)=MISSING_E
+prefix '00000' suffix '+': n14(len20)=MISSING_E n15(len21)=MISSING_E n16(len22)=MISSING_E n17(len23)=MISSING_E n18(len24)=MISSING_E n19(len25)=MISSING_E n20(len26)=MISSING_E n21(len27)=MISSING_E
+prefix '00000' suffix '.x': n14(len21)=MISSING_E n15(len22)=MISSING_E n16(len23)=MISSING_E n17(len24)=MISSING_E n18(len25)=MISSING_E n19(len26)=MISSING_E n20(len27)=MISSING_E n21(len28)=MISSING_E
+prefix '00000' suffix 'E': n14(len20)=null n15(len21)=null n16(len22)=null n17(len23)=null n18(len24)=null n19(len25)=null n20(len26)=null n21(len27)=null
+prefix '00000' suffix 'Ex': n14(len21)=Not a digit. n15(len22)=Not a digit. n16(len23)=Not a digit. n17(len24)=Not a digit. n18(len25)=Not a digit. n19(len26)=Not a digit. n20(len27)=Not a digit. n21(len28)=Not a digit.
+prefix '00000' suffix '..': n14(len21)=Character array contains more than one decimal point. n15(len22)=Character array contains more than one decimal point. n16(len23)=Character array contains more than one decimal point. n17(len24)=Character array contains more than one decimal point. n18(len25)=Character array contains more than one decimal point. n19(len26)=Character array contains more than one decimal point. n20(len27)=Character array contains more than one decimal point. n21(len28)=Character array contains more than one decimal point.
+prefix '00000' suffix ' ': n14(len20)=MISSING_E n15(len21)=MISSING_E n16(len22)=MISSING_E n17(len23)=MISSING_E n18(len24)=MISSING_E n19(len25)=MISSING_E n20(len26)=MISSING_E n21(len27)=MISSING_E
+prefix '1.' suffix 'x': n14(len17)=CHAR[x] n15(len18)=CHAR[x] n16(len19)=MISSING_E n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '1.' suffix '-': n14(len17)=CHAR[-] n15(len18)=CHAR[-] n16(len19)=MISSING_E n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '1.' suffix '+': n14(len17)=CHAR[+] n15(len18)=CHAR[+] n16(len19)=MISSING_E n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '1.' suffix '.x': n14(len18)=Character array contains more than one decimal point. n15(len19)=Character array contains more than one decimal point. n16(len20)=Character array contains more than one decimal point. n17(len21)=Character array contains more than one decimal point. n18(len22)=Character array contains more than one decimal point. n19(len23)=Character array contains more than one decimal point. n20(len24)=Character array contains more than one decimal point. n21(len25)=Character array contains more than one decimal point.
+prefix '1.' suffix 'E': n14(len17)=null n15(len18)=null n16(len19)=null n17(len20)=null n18(len21)=null n19(len22)=null n20(len23)=null n21(len24)=null
+prefix '1.' suffix 'Ex': n14(len18)=Not a digit. n15(len19)=Not a digit. n16(len20)=Not a digit. n17(len21)=Not a digit. n18(len22)=Not a digit. n19(len23)=Not a digit. n20(len24)=Not a digit. n21(len25)=Not a digit.
+prefix '1.' suffix '..': n14(len18)=Character array contains more than one decimal point. n15(len19)=Character array contains more than one decimal point. n16(len20)=Character array contains more than one decimal point. n17(len21)=Character array contains more than one decimal point. n18(len22)=Character array contains more than one decimal point. n19(len23)=Character array contains more than one decimal point. n20(len24)=Character array contains more than one decimal point. n21(len25)=Character array contains more than one decimal point.
+prefix '1.' suffix ' ': n14(len17)=CHAR[ ] n15(len18)=CHAR[ ] n16(len19)=MISSING_E n17(len20)=MISSING_E n18(len21)=MISSING_E n19(len22)=MISSING_E n20(len23)=MISSING_E n21(len24)=MISSING_E
+prefix '-1.' suffix 'x': n14(len18)=CHAR[x] n15(len19)=CHAR[x] n16(len20)=MISSING_E n17(len21)=MISSING_E n18(len22)=MISSING_E n19(len23)=MISSING_E n20(len24)=MISSING_E n21(len25)=MISSING_E
+prefix '-1.' suffix '-': n14(len18)=CHAR[-] n15(len19)=CHAR[-] n16(len20)=MISSING_E n17(len21)=MISSING_E n18(len22)=MISSING_E n19(len23)=MISSING_E n20(len24)=MISSING_E n21(len25)=MISSING_E
+prefix '-1.' suffix '+': n14(len18)=CHAR[+] n15(len19)=CHAR[+] n16(len20)=MISSING_E n17(len21)=MISSING_E n18(len22)=MISSING_E n19(len23)=MISSING_E n20(len24)=MISSING_E n21(len25)=MISSING_E
+prefix '-1.' suffix '.x': n14(len19)=Character array contains more than one decimal point. n15(len20)=Character array contains more than one decimal point. n16(len21)=Character array contains more than one decimal point. n17(len22)=Character array contains more than one decimal point. n18(len23)=Character array contains more than one decimal point. n19(len24)=Character array contains more than one decimal point. n20(len25)=Character array contains more than one decimal point. n21(len26)=Character array contains more than one decimal point.
+prefix '-1.' suffix 'E': n14(len18)=null n15(len19)=null n16(len20)=null n17(len21)=null n18(len22)=null n19(len23)=null n20(len24)=null n21(len25)=null
+prefix '-1.' suffix 'Ex': n14(len19)=Not a digit. n15(len20)=Not a digit. n16(len21)=Not a digit. n17(len22)=Not a digit. n18(len23)=Not a digit. n19(len24)=Not a digit. n20(len25)=Not a digit. n21(len26)=Not a digit.
+prefix '-1.' suffix '..': n14(len19)=Character array contains more than one decimal point. n15(len20)=Character array contains more than one decimal point. n16(len21)=Character array contains more than one decimal point. n17(len22)=Character array contains more than one decimal point. n18(len23)=Character array contains more than one decimal point. n19(len24)=Character array contains more than one decimal point. n20(len25)=Character array contains more than one decimal point. n21(len26)=Character array contains more than one decimal point.
+prefix '-1.' suffix ' ': n14(len18)=CHAR[ ] n15(len19)=CHAR[ ] n16(len20)=MISSING_E n17(len21)=MISSING_E n18(len22)=MISSING_E n19(len23)=MISSING_E n20(len24)=MISSING_E n21(len25)=MISSING_E
+# invalid char in the middle of a long string
+MISSING_E
+MISSING_E
+MISSING_E
+MISSING_E
+Not a digit.
+CHAR[x]
+CHAR[x]
+CHAR[x]
+MISSING_E
+# exponent digit counts
+1-digit body, E2147483647 -> OK 1E+2147483647
+1-digit body, E2147483648 -> OK 1E+2147483648
+1-digit body, E9999999999 -> Exponent overflow.
+1-digit body, E99999999999 -> Too many nonzero exponent digits.
+1-digit body, E10000000000 -> Too many nonzero exponent digits.
+1-digit body, E00000000002147483647 -> OK 1E+2147483647
+1-digit body, E-00000000002147483647 -> OK 1E-2147483647
+1-digit body, E0000000000000000000000000000 -> OK 1
+1-digit body, E1000000000000000000 -> Too many nonzero exponent digits.
+1-digit body, E-99999999999 -> Too many nonzero exponent digits.
+1-digit body, E+00000000000000000000000000001 -> OK 1E+1
+30-digit body, E2147483647 -> OK 1.11111111111111111111111111111E+2147483676
+30-digit body, E2147483648 -> OK 1.11111111111111111111111111111E+2147483677
+30-digit body, E9999999999 -> Exponent overflow.
+30-digit body, E99999999999 -> Too many nonzero exponent digits.
+30-digit body, E10000000000 -> Too many nonzero exponent digits.
+30-digit body, E00000000002147483647 -> OK 1.11111111111111111111111111111E+2147483676
+30-digit body, E-00000000002147483647 -> OK 1.11111111111111111111111111111E-2147483618
+30-digit body, E0000000000000000000000000000 -> OK 111111111111111111111111111111
+30-digit body, E1000000000000000000 -> Too many nonzero exponent digits.
+30-digit body, E-99999999999 -> Too many nonzero exponent digits.
+30-digit body, E+00000000000000000000000000001 -> OK 1.11111111111111111111111111111E+30

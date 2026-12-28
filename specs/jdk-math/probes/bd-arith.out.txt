@@ -1,0 +1,277 @@
+# == add / subtract (exact): scale = max(scales) ==
+D("1.5").add(D("2.25"))	3.75 (scale 2)
+D("1.50").add(D("-1.5"))	0.00 (scale 2)
+D("0").add(D("0.000"))	0.000 (scale 3)
+D("1E+3").add(D("1"))	1001 (scale 0)
+D("1E+3").add(D("1E+2"))	1.1E+3 (scale -2)
+D("0E+3").add(D("0E+5"))	0E+3 (scale -3)
+D("-0.000").subtract(D("0E+2"))	0.000 (scale 3)
+D("1E-2147483647").add(D("1"))	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("123456789012345678901234567890").subtract(D("0.0000000001"))	123456789012345678901234567889.9999999999 (scale 10)
+D("9223372036854775807").add(D("1"))	9223372036854775808 (scale 0)
+D("-9223372036854775808").subtract(D("1"))	-9223372036854775809 (scale 0)
+D("1E+2147483647").add(D("1E-2147483647")).precision()	EX java.lang.ArithmeticException: Underflow
+# == add / subtract with MathContext ==
+D("1.5").add(D("2.25"), mc(2))	3.8 (scale 1)
+D("1.5").add(D("2.25"), mc(0))	3.75 (scale 2)
+D("1.5").add(D("2.25"), mc(10))	3.75 (scale 2)
+D("1E+3").add(D("1"), mc(2))	1.0E+3 (scale -2)
+D("1E+3").add(D("1"), mc(4))	1001 (scale 0)
+D("1E+3").add(D("1"), mc(5))	1001 (scale 0)
+D("1000").add(D("0.00"), mc(10))	1000.00 (scale 2)
+D("1000").add(D("0.00"), mc(2))	1.0E+3 (scale -2)
+D("0.00").add(D("1000"), mc(2))	1.0E+3 (scale -2)
+D("0.00").add(D("1E+3"), mc(10))	1000.00 (scale 2)
+D("0E+5").add(D("1.234"), mc(10))	1.234 (scale 3)
+D("0E+5").add(D("1.234"), mc(2))	1.2 (scale 1)
+D("0E-5").add(D("1.234"), mc(10))	1.23400 (scale 5)
+D("1.234").add(D("0E-5"), mc(10))	1.23400 (scale 5)
+D("0E-5").add(D("0E+5"), mc(10))	0.00000 (scale 5)
+D("0E-5").add(D("0E+5"), mc(0))	0.00000 (scale 5)
+D("1.234").subtract(D("1.234"), mc(10))	0.000 (scale 3)
+D("1.234").subtract(D("1.23400"), mc(2))	0.00000 (scale 5)
+D("1").add(D("1E-20"), mc(5))	1.0000 (scale 4)
+D("1").add(D("1E-20"), mc(5, UP))	1.0001 (scale 4)
+D("1").add(D("1E-20"), mc(5, CEILING))	1.0001 (scale 4)
+D("1").subtract(D("1E-20"), mc(5, CEILING))	1.0000 (scale 4)
+D("1").subtract(D("1E-20"), mc(5, FLOOR))	0.99999 (scale 5)
+D("1").subtract(D("1E-20"), mc(5, DOWN))	0.99999 (scale 5)
+D("1").subtract(D("1E-20"), mc(5))	1.0000 (scale 4)
+D("1").add(D("1E-20"), mc(5, UNNECESSARY))	EX java.lang.ArithmeticException: Rounding necessary
+D("1").add(D("1E-200000"), mc(5, UNNECESSARY))	EX java.lang.ArithmeticException: Rounding necessary
+D("1").add(D("1E-2147483647"), mc(5))	1.0000 (scale 4)
+D("1").add(D("1E-2147483647"), mc(5, UP))	1.0001 (scale 4)
+D("-1").add(D("1E-2147483647"), mc(3, UP))	-1.00 (scale 2)
+D("1E+2147483647").add(D("1"), mc(3))	1.00E+2147483647 (scale -2147483645)
+D("9.99").add(D("0.01"), mc(3))	10.0 (scale 1)
+D("-5").subtract(D("0"), mc(3))	-5 (scale 0)
+D("0").subtract(D("-5.678"), mc(2))	5.7 (scale 1)
+D("0").subtract(D("-5.678"), mc(0))	5.678 (scale 3)
+D("0.000").subtract(D("5"), mc(3))	-5.00 (scale 2)
+D("1.5").add(null)	EX java.lang.NullPointerException: Cannot read field "intCompact" because "augend" is null
+D("1.5").add(D("1"), null)	EX java.lang.NullPointerException: Cannot read field "precision" because "mc" is null
+# == multiply: scale = sum of scales ==
+D("1.5").multiply(D("2.25"))	3.375 (scale 3)
+D("-1.50").multiply(D("0.0"))	0.000 (scale 3)
+D("1E+3").multiply(D("1E-5"))	0.01 (scale 2)
+D("1E+2147483647").multiply(D("1E+1"))	1E+2147483648 (scale -2147483648)
+D("1E-2147483647").multiply(D("1E-1"))	EX java.lang.ArithmeticException: Underflow
+D("1E+2147483647").multiply(D("1E-2147483647"))	1 (scale 0)
+D("0E+2147483647").multiply(D("0E+1"))	0E+2147483648 (scale -2147483648)
+D("0E-2147483647").multiply(D("0E-1"))	0E-2147483647 (scale 2147483647)
+D("123456789.123456789").multiply(D("987654321.987654321"))	121932631356500531.347203169112635269 (scale 18)
+D("123456789.123456789").multiply(D("987654321.987654321"), mc(10))	1.219326314E+17 (scale -8)
+D("123456789.123456789").multiply(D("987654321.987654321"), MathContext.DECIMAL32)	1.219326E+17 (scale -11)
+D("0.00").multiply(D("123"), mc(2))	0.00 (scale 2)
+D("1.5").multiply(D("1.5"), mc(2))	2.3 (scale 1)
+D("1.5").multiply(D("1.5"), mc(2, HALF_EVEN))	2.2 (scale 1)
+D("1.5").multiply(D("1.5"), mc(2, UNNECESSARY))	EX java.lang.ArithmeticException: Rounding necessary
+D("1E+2147483647").multiply(D("10"), mc(3))	1.0E+2147483648 (scale -2147483647)
+D("1E-2147483647").multiply(D("0.1"), mc(3))	EX java.lang.ArithmeticException: Underflow
+D("15E-2147483647").multiply(D("0.1"), mc(1))	EX java.lang.ArithmeticException: Underflow
+# == negate / abs / plus / signum / precision / scale ==
+D("-1.50").negate()	1.50 (scale 2)
+D("0.00").negate()	0.00 (scale 2)
+D("-1.50").abs()	1.50 (scale 2)
+D("1.50").plus()	1.50 (scale 2)
+D("-123.456").negate(mc(4))	123.5 (scale 1)
+D("-123.456").abs(mc(4))	123.5 (scale 1)
+D("123.456").plus(mc(4))	123.5 (scale 1)
+D("123.456").plus(mc(0))	123.456 (scale 3)
+D("0.000").plus(mc(2))	0.000 (scale 3)
+D("0E+5").plus(mc(2))	0E+5 (scale -5)
+D("0.000").negate(mc(2))	0.000 (scale 3)
+D("0.000").abs(mc(2))	0.000 (scale 3)
+D("999.5").plus(mc(3))	1.00E+3 (scale -1)
+D("999.5").plus(mc(3, UNNECESSARY))	EX java.lang.ArithmeticException: Rounding necessary
+D("-999.5").abs(mc(3, DOWN))	999 (scale 0)
+D("0").precision()	1
+D("0.000").precision()	1
+D("0E+9").precision()	1
+D("1").precision()	1
+D("-99.99").precision()	4
+D("1E+100").precision()	1
+D("123456789012345678901234567890").precision()	30
+D("1.0E-5").scale()	6
+D("1.0E-5").signum()	1
+D("-0.0").signum()	0
+# == round / setScale ==
+D("123.455").round(mc(5))	123.46 (scale 2)
+D("123.455").round(mc(5, HALF_EVEN))	123.46 (scale 2)
+D("123.465").round(mc(5, HALF_EVEN))	123.46 (scale 2)
+D("123.455").round(mc(5, HALF_DOWN))	123.45 (scale 2)
+D("123.4551").round(mc(5, HALF_DOWN))	123.46 (scale 2)
+D("123.455").round(mc(6))	123.455 (scale 3)
+D("123.455").round(mc(7))	123.455 (scale 3)
+D("123.455").round(mc(2))	1.2E+2 (scale -1)
+D("123.455").round(mc(1))	1E+2 (scale -2)
+D("987.455").round(mc(1))	1E+3 (scale -3)
+D("0.000123455").round(mc(3))	0.000123 (scale 6)
+D("99.99").round(mc(2))	1.0E+2 (scale -1)
+D("99.99").round(mc(2, DOWN))	99 (scale 0)
+D("-99.99").round(mc(2, CEILING))	-99 (scale 0)
+D("-99.99").round(mc(2, FLOOR))	-1.0E+2 (scale -1)
+D("1.20").round(mc(2, UNNECESSARY))	1.2 (scale 1)
+D("1.21").round(mc(2, UNNECESSARY))	EX java.lang.ArithmeticException: Rounding necessary
+D("1E+2147483647").round(mc(1))	1E+2147483647 (scale -2147483647)
+D("99E+2147483646").round(mc(1))	1E+2147483648 (scale -2147483648)
+D("95E+2147483646").round(mc(1, DOWN))	9E+2147483647 (scale -2147483647)
+D("1.5").round(null)	EX java.lang.NullPointerException: Cannot read field "precision" because "mc" is null
+D("1.5").setScale(0)	EX java.lang.ArithmeticException: Rounding necessary
+D("1.5").setScale(3)	1.500 (scale 3)
+D("1.500").setScale(1)	1.5 (scale 1)
+D("1.550").setScale(1)	EX java.lang.ArithmeticException: Rounding necessary
+D("1.5").setScale(-1)	EX java.lang.ArithmeticException: Rounding necessary
+D("1500").setScale(-2)	1.5E+3 (scale -2)
+D("1550").setScale(-2)	EX java.lang.ArithmeticException: Rounding necessary
+D("0.000").setScale(-5)	0E+5 (scale -5)
+D("0E+5").setScale(5)	0.00000 (scale 5)
+D("1.5").setScale(0, HALF_UP)	2 (scale 0)
+D("-1.5").setScale(0, HALF_UP)	-2 (scale 0)
+D("2.5").setScale(0, HALF_EVEN)	2 (scale 0)
+D("2.5").setScale(0, HALF_DOWN)	2 (scale 0)
+D("2.51").setScale(0, HALF_DOWN)	3 (scale 0)
+D("-2.5").setScale(0, CEILING)	-2 (scale 0)
+D("-2.5").setScale(0, FLOOR)	-3 (scale 0)
+D("1.5").setScale(0, UNNECESSARY)	EX java.lang.ArithmeticException: Rounding necessary
+D("1.0").setScale(0, UNNECESSARY)	1 (scale 0)
+D("1.5").setScale(5, UNNECESSARY)	1.50000 (scale 5)
+D("12345").setScale(-3, HALF_UP)	1.2E+4 (scale -3)
+D("12345").setScale(-5, HALF_UP)	0E+5 (scale -5)
+D("12345").setScale(-6, HALF_UP)	0E+6 (scale -6)
+D("12345").setScale(-6, UP)	1E+6 (scale -6)
+D("-12345").setScale(-6, UP)	-1E+6 (scale -6)
+D("12345").setScale(-6, UNNECESSARY)	EX java.lang.ArithmeticException: Rounding necessary
+D("0").setScale(-6, UNNECESSARY)	0E+6 (scale -6)
+D("1").setScale(Integer.MAX_VALUE).precision()	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("1").setScale(Integer.MIN_VALUE, DOWN)	EX java.lang.ArithmeticException: Underflow
+D("1").setScale(Integer.MIN_VALUE, UP)	EX java.lang.ArithmeticException: Underflow
+D("1").setScale(Integer.MIN_VALUE, UP).scale()	EX java.lang.ArithmeticException: Underflow
+D("1").setScale(Integer.MIN_VALUE)	EX java.lang.ArithmeticException: Underflow
+D("0").setScale(Integer.MIN_VALUE)	0E+2147483648 (scale -2147483648)
+D("1.5").setScale(0, null)	EX java.lang.NullPointerException: Cannot read field "oldMode" because "roundingMode" is null
+D("1.5").setScale(1, null)	EX java.lang.NullPointerException: Cannot read field "oldMode" because "roundingMode" is null
+# == stripTrailingZeros ==
+D("600.0").stripTrailingZeros()	6E+2 (scale -2)
+D("0.000").stripTrailingZeros()	0 (scale 0)
+D("0E+5").stripTrailingZeros()	0 (scale 0)
+D("-0.000").stripTrailingZeros() == BigDecimal.ZERO	true
+D("1.2300").stripTrailingZeros()	1.23 (scale 2)
+D("100").stripTrailingZeros()	1E+2 (scale -2)
+D("-100").stripTrailingZeros()	-1E+2 (scale -2)
+D("1E+3").stripTrailingZeros()	1E+3 (scale -3)
+D("10E-2147483647").stripTrailingZeros()	1E-2147483646 (scale 2147483646)
+D("10E+2147483647").stripTrailingZeros()	1E+2147483648 (scale -2147483648)
+D("100E+2147483647").stripTrailingZeros()	EX java.lang.ArithmeticException: Overflow
+D("1E+2147483648").stripTrailingZeros()	1E+2147483648 (scale -2147483648)
+D("10E+2147483648").stripTrailingZeros()	EX java.lang.ArithmeticException: Overflow
+D("123456789012345678901234567890000000").stripTrailingZeros()	1.2345678901234567890123456789E+35 (scale -7)
+# == movePointLeft / movePointRight / scaleByPowerOfTen ==
+D("123.45").movePointLeft(2)	1.2345 (scale 4)
+D("123.45").movePointLeft(-2)	12345 (scale 0)
+D("123.45").movePointLeft(-5)	12345000 (scale 0)
+D("123.45").movePointRight(2)	12345 (scale 0)
+D("123.45").movePointRight(5)	12345000 (scale 0)
+D("123.45").movePointRight(-2)	1.2345 (scale 4)
+D("1E+5").movePointLeft(0)	100000 (scale 0)
+D("1E+5").movePointRight(0)	100000 (scale 0)
+D("1E+5").movePointLeft(2)	1000 (scale 0)
+D("1E+5").movePointRight(2)	10000000 (scale 0)
+D("1E-5").movePointRight(2)	0.001 (scale 3)
+D("1E-5").movePointRight(7)	100 (scale 0)
+D("0.00").movePointRight(5)	0 (scale 0)
+D("0E+3").movePointLeft(1)	0 (scale 0)
+D("1").movePointLeft(Integer.MAX_VALUE)	1E-2147483647 (scale 2147483647)
+D("1").movePointLeft(Integer.MIN_VALUE)	EX java.lang.ArithmeticException: Underflow
+D("1").movePointRight(Integer.MIN_VALUE)	EX java.lang.ArithmeticException: Underflow
+D("1").movePointRight(Integer.MAX_VALUE).scale()	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("1.5").movePointLeft(Integer.MAX_VALUE)	EX java.lang.ArithmeticException: Underflow
+D("1E+5").movePointRight(Integer.MAX_VALUE)	EX java.lang.ArithmeticException: Overflow
+D("1E-5").movePointLeft(Integer.MAX_VALUE)	EX java.lang.ArithmeticException: Underflow
+D("123.45").scaleByPowerOfTen(2)	12345 (scale 0)
+D("123.45").scaleByPowerOfTen(-2)	1.2345 (scale 4)
+D("123.45").scaleByPowerOfTen(5)	1.2345E+7 (scale -3)
+D("0.00").scaleByPowerOfTen(5)	0E+3 (scale -3)
+D("1").scaleByPowerOfTen(Integer.MAX_VALUE)	1E+2147483647 (scale -2147483647)
+D("1").scaleByPowerOfTen(Integer.MIN_VALUE)	EX java.lang.ArithmeticException: Underflow
+D("1.5").scaleByPowerOfTen(Integer.MIN_VALUE)	EX java.lang.ArithmeticException: Underflow
+D("1.5").scaleByPowerOfTen(Integer.MIN_VALUE + 1)	EX java.lang.ArithmeticException: Underflow
+D("0.0").scaleByPowerOfTen(Integer.MIN_VALUE)	0E-2147483647 (scale 2147483647)
+D("1E-5").scaleByPowerOfTen(Integer.MAX_VALUE)	1E+2147483642 (scale -2147483642)
+# == ulp ==
+D("123.45").ulp()	0.01 (scale 2)
+D("1E+5").ulp()	1E+5 (scale -5)
+D("0.000").ulp()	0.001 (scale 3)
+D("0").ulp()	1 (scale 0)
+D("-7").ulp()	1 (scale 0)
+D("1E-2147483647").ulp()	1E-2147483647 (scale 2147483647)
+# == pow(int) ==
+D("1.5").pow(2)	2.25 (scale 2)
+D("1.5").pow(0)	1 (scale 0)
+D("0.00").pow(0)	1 (scale 0)
+D("0.00").pow(3)	0.000000 (scale 6)
+D("-1.1").pow(3)	-1.331 (scale 3)
+D("1E+2").pow(3)	1E+6 (scale -6)
+D("10").pow(999999999).precision()	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("1.5").pow(-1)	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(1000000000)	EX java.lang.ArithmeticException: Invalid operation
+D("1").pow(999999999)	1 (scale 0)
+D("1.0").pow(999999999)	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("1E-1000000").pow(3000)	EX java.lang.ArithmeticException: Underflow
+D("1E-1000").pow(3000000)	EX java.lang.ArithmeticException: Underflow
+D("0.1").pow(999999999).scale()	999999999
+D("0.0").pow(999999999).scale()	999999999
+D("0.00").pow(999999999)	0E-1999999998 (scale 1999999998)
+D("0.00").pow(-1)	EX java.lang.ArithmeticException: Invalid operation
+# == pow(int, MathContext) ==
+D("1.5").pow(2, mc(2))	2.3 (scale 1)
+D("1.5").pow(2, mc(0))	2.25 (scale 2)
+D("1.5").pow(-1, mc(0))	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(-1, mc(5))	0.66667 (scale 5)
+D("2").pow(-1, mc(5))	0.5 (scale 1)
+D("2").pow(-2, mc(5))	0.25 (scale 2)
+D("3").pow(-1, mc(5))	0.33333 (scale 5)
+D("0").pow(-1, mc(5))	EX java.lang.ArithmeticException: Division by zero
+D("0").pow(0, mc(5))	1 (scale 0)
+D("0").pow(0, mc(0))	1 (scale 0)
+D("1.5").pow(1000000000, mc(5))	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(999999999, mc(5))	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(-999999999, mc(5))	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(1234567, mc(5))	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(123456, mc(5))	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(12345, mc(5))	7.0241E+2173 (scale -2169)
+D("1.5").pow(1000000000, mc(0))	EX java.lang.ArithmeticException: Invalid operation
+D("1.5").pow(12345, mc(3))	EX java.lang.ArithmeticException: Invalid operation
+D("3").pow(40, MathContext.DECIMAL32)	1.215767E+19 (scale -13)
+D("3").pow(40, MathContext.DECIMAL64)	1.215766545905693E+19 (scale -4)
+D("3").pow(40, mc(7, DOWN))	1.215766E+19 (scale -13)
+D("1.1").pow(2, mc(2, UNNECESSARY))	EX java.lang.ArithmeticException: Rounding necessary
+D("1.1").pow(2, mc(3, UNNECESSARY))	1.21 (scale 2)
+D("2").pow(10, mc(2))	1.0E+3 (scale -2)
+D("2").pow(10, mc(4))	1024 (scale 0)
+D("2").pow(10, mc(10))	1024 (scale 0)
+D("2.00").pow(10, mc(10))	1024.000000 (scale 6)
+D("10").pow(3, mc(10))	1000 (scale 0)
+D("1.5").pow(2, null)	EX java.lang.NullPointerException: Cannot read field "precision" because "mc" is null
+# == min / max ==
+D("2.0").max(D("2.00"))	2.0 (scale 1)
+D("2.00").max(D("2.0"))	2.00 (scale 2)
+D("2.0").min(D("2.00"))	2.0 (scale 1)
+D("2.00").min(D("2.0"))	2.00 (scale 2)
+D("-1").max(D("1E+3"))	1E+3 (scale -3)
+D("-1").min(D("1E+3"))	-1 (scale 0)
+# == compareTo / equals ==
+D("2.0").compareTo(D("2.00"))	0
+D("2.0").equals(D("2.00"))	false
+D("2.0").equals(D("2.0"))	true
+D("0").equals(D("0.0"))	false
+D("0E+2").compareTo(D("0.00"))	0
+D("-0.1").compareTo(D("0"))	-1
+D("1E+2147483647").compareTo(D("1E-2147483647"))	1
+D("1E+2147483647").compareTo(D("9E+2147483646"))	1
+D("-1E+2147483647").compareTo(D("-9E+2147483646"))	-1
+D("123456789012345678901234567890").compareTo(D("123456789012345678901234567890.0000001"))	-1
+D("2").equals(I("2"))	false
+D("2").equals(2)	false
+D("2").equals(null)	false
+D("2").compareTo(null)	EX java.lang.NullPointerException: Cannot read field "scale" because "val" is null

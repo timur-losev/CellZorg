@@ -1,0 +1,184 @@
+# == BigDecimal(String): accepted forms (result printed as toString + scale) ==
+D("0")	0 (scale 0)
+D("-0")	0 (scale 0)
+D("+0")	0 (scale 0)
+D("0.00")	0.00 (scale 2)
+D("-0.00")	0.00 (scale 2)
+D("00.000")	0.000 (scale 3)
+D("123")	123 (scale 0)
+D("-123")	-123 (scale 0)
+D("+123")	123 (scale 0)
+D("1.23E3")	1.23E+3 (scale -1)
+D("1.23E+3")	1.23E+3 (scale -1)
+D("1.23e3")	1.23E+3 (scale -1)
+D("1.23e+3")	1.23E+3 (scale -1)
+D("12.3E+7")	1.23E+8 (scale -6)
+D("12.0")	12.0 (scale 1)
+D("0.00123")	0.00123 (scale 5)
+D("-1.23E-12")	-1.23E-12 (scale 14)
+D("1234.5E-4")	0.12345 (scale 5)
+D("0E+7")	0E+7 (scale -7)
+D("0E-7")	0E-7 (scale 7)
+D("-0E-7")	0E-7 (scale 7)
+D(".5")	0.5 (scale 1)
+D("-.5")	-0.5 (scale 1)
+D("+.5")	0.5 (scale 1)
+D("5.")	5 (scale 0)
+D("-5.")	-5 (scale 0)
+D("5.E3")	5E+3 (scale -3)
+D(".5E-3")	0.0005 (scale 4)
+D("0001.2300")	1.2300 (scale 4)
+D("1E0")	1 (scale 0)
+D("1E-0")	1 (scale 0)
+D("1E+0")	1 (scale 0)
+D("1E00000000000000000000000000003")	1E+3 (scale -3)
+D("1E-00000000000000000000000000003")	0.001 (scale 3)
+D("1E2147483647")	1E+2147483647 (scale -2147483647)
+D("1E-2147483647")	1E-2147483647 (scale 2147483647)
+D("1E-2147483648")	EX java.lang.NumberFormatException: Exponent overflow.
+D("1E2147483648")	1E+2147483648 (scale -2147483648)
+D("10E2147483647")	1.0E+2147483648 (scale -2147483647)
+D("0.1E-2147483647")	EX java.lang.NumberFormatException: Exponent overflow.
+D("0.1E2147483647")	1E+2147483646 (scale -2147483646)
+D("1.1E-2147483647")	EX java.lang.NumberFormatException: Exponent overflow.
+D("0E-2147483648")	EX java.lang.NumberFormatException: Exponent overflow.
+D("0E2147483648")	0E+2147483648 (scale -2147483648)
+D("1E9999999999")	EX java.lang.NumberFormatException: Exponent overflow.
+D("1E-9999999999")	EX java.lang.NumberFormatException: Exponent overflow.
+D("1E99999999999999999999")	EX java.lang.NumberFormatException: Too many nonzero exponent digits.
+D("\u0663.\u0661\u0664")	3.14 (scale 2)
+D("\uff11\uff12E\uff13")	1.2E+4 (scale -3)
+D("1E\u0663")	1E+3 (scale -3)
+D("123456789012345678901234567890.123456789012345678901234567890")	123456789012345678901234567890.123456789012345678901234567890 (scale 30)
+D("-123456789012345678901234567890E-40")	-1.23456789012345678901234567890E-11 (scale 40)
+D("9223372036854775807")	9223372036854775807 (scale 0)
+D("9223372036854775808")	9223372036854775808 (scale 0)
+D("-9223372036854775808")	-9223372036854775808 (scale 0)
+D("-9223372036854775809")	-9223372036854775809 (scale 0)
+D("922337203685477580.7")	922337203685477580.7 (scale 1)
+D("92233720368547758.08")	92233720368547758.08 (scale 2)
+# == BigDecimal(String): rejected forms ==
+D("")	EX java.lang.NumberFormatException: null
+D("+")	EX java.lang.NumberFormatException: No digits found.
+D("-")	EX java.lang.NumberFormatException: No digits found.
+D(".")	EX java.lang.NumberFormatException: No digits found.
+D("-.")	EX java.lang.NumberFormatException: No digits found.
+D("+.")	EX java.lang.NumberFormatException: No digits found.
+D("E5")	EX java.lang.NumberFormatException: No digits found.
+D(".E5")	EX java.lang.NumberFormatException: No digits found.
+D("1E")	EX java.lang.NumberFormatException: null
+D("1E+")	EX java.lang.NumberFormatException: null
+D("1E-")	EX java.lang.NumberFormatException: null
+D("1E+-3")	EX java.lang.NumberFormatException: Not a digit.
+D("1E--3")	EX java.lang.NumberFormatException: Not a digit.
+D("1E3.5")	EX java.lang.NumberFormatException: Not a digit.
+D("1EE3")	EX java.lang.NumberFormatException: Not a digit.
+D("1E3E4")	EX java.lang.NumberFormatException: Not a digit.
+D("1.2.3")	EX java.lang.NumberFormatException: Character array contains more than one decimal point.
+D("..1")	EX java.lang.NumberFormatException: Character array contains more than one decimal point.
+D("1..")	EX java.lang.NumberFormatException: Character array contains more than one decimal point.
+D("--1")	EX java.lang.NumberFormatException: Character - is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("+-1")	EX java.lang.NumberFormatException: Character - is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("-+1")	EX java.lang.NumberFormatException: Character + is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1-")	EX java.lang.NumberFormatException: Character - is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1+")	EX java.lang.NumberFormatException: Character + is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D(" 1")	EX java.lang.NumberFormatException: Character   is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1 ")	EX java.lang.NumberFormatException: Character   is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1_000")	EX java.lang.NumberFormatException: Character _ is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1,000")	EX java.lang.NumberFormatException: Character , is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("0x10")	EX java.lang.NumberFormatException: Character x is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("NaN")	EX java.lang.NumberFormatException: Character N is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("Infinity")	EX java.lang.NumberFormatException: Character I is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("-Infinity")	EX java.lang.NumberFormatException: Character I is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1f")	EX java.lang.NumberFormatException: Character f is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1d")	EX java.lang.NumberFormatException: Character d is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1L")	EX java.lang.NumberFormatException: Character L is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("abc")	EX java.lang.NumberFormatException: Character a is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("12a")	EX java.lang.NumberFormatException: Character a is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("a12")	EX java.lang.NumberFormatException: Character a is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1.2a")	EX java.lang.NumberFormatException: Character a is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1E3a")	EX java.lang.NumberFormatException: Not a digit.
+D("1Ea")	EX java.lang.NumberFormatException: Not a digit.
+D("\u00b2")	EX java.lang.NumberFormatException: Character ² is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1E\u00b2")	EX java.lang.NumberFormatException: Not a digit.
+D(null)	EX java.lang.NullPointerException: Cannot invoke "String.toCharArray()" because "val" is null
+D("1".repeat(30) + "x")	EX java.lang.NumberFormatException: Character array is missing "e" notation exponential mark.
+D("1".repeat(30) + ".x")	EX java.lang.NumberFormatException: Character array is missing "e" notation exponential mark.
+D("1".repeat(30) + "-")	EX java.lang.NumberFormatException: Character array is missing "e" notation exponential mark.
+D("1".repeat(30) + "E")	EX java.lang.NumberFormatException: null
+D("1".repeat(30) + "E+")	EX java.lang.NumberFormatException: null
+D("1".repeat(30) + ".1.")	EX java.lang.NumberFormatException: Character array contains more than one decimal point.
+D("1".repeat(30) + "EE")	EX java.lang.NumberFormatException: Not a digit.
+D("1".repeat(30) + "E1.")	EX java.lang.NumberFormatException: Not a digit.
+D("1".repeat(30) + "E9999999999")	EX java.lang.NumberFormatException: Exponent overflow.
+D("1".repeat(30) + "E2147483648")	1.11111111111111111111111111111E+2147483677 (scale -2147483648)
+D("1".repeat(30) + "E-2147483648")	EX java.lang.NumberFormatException: Exponent overflow.
+D("1".repeat(30) + ".5E-2147483647")	EX java.lang.NumberFormatException: Exponent overflow.
+D("1".repeat(30) + "E-2147483647")	1.11111111111111111111111111111E-2147483618 (scale 2147483647)
+D("0".repeat(30) + "E-2147483648")	EX java.lang.NumberFormatException: Exponent overflow.
+D("1".repeat(17) + "E-2147483648")	EX java.lang.NumberFormatException: Exponent overflow.
+D("1".repeat(17) + "x")	EX java.lang.NumberFormatException: Character x is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1".repeat(17) + "-")	EX java.lang.NumberFormatException: Character - is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1".repeat(17) + "E")	EX java.lang.NumberFormatException: null
+D("1".repeat(17) + "..")	EX java.lang.NumberFormatException: Character array contains more than one decimal point.
+D("1".repeat(18) + "E-2147483648")	EX java.lang.NumberFormatException: Exponent overflow.
+D("1".repeat(18) + "x")	EX java.lang.NumberFormatException: Character array is missing "e" notation exponential mark.
+D("1".repeat(19) + "x")	EX java.lang.NumberFormatException: Character array is missing "e" notation exponential mark.
+D("1".repeat(19) + "E")	EX java.lang.NumberFormatException: null
+# == BigDecimal(String, MathContext) ==
+new BigDecimal("123.456", mc(4))	123.5 (scale 1)
+new BigDecimal("123.456", mc(4, DOWN))	123.4 (scale 1)
+new BigDecimal("123.456", mc(2))	1.2E+2 (scale -1)
+new BigDecimal("123.456", mc(0))	123.456 (scale 3)
+new BigDecimal("999.99", mc(3))	1.00E+3 (scale -1)
+new BigDecimal("-999.99", mc(3))	-1.00E+3 (scale -1)
+new BigDecimal("0.000", mc(1))	0.000 (scale 3)
+new BigDecimal("0E+5", mc(1))	0E+5 (scale -5)
+new BigDecimal("1.25", mc(2, HALF_EVEN))	1.2 (scale 1)
+new BigDecimal("1.35", mc(2, HALF_EVEN))	1.4 (scale 1)
+new BigDecimal("1.25", mc(2, UNNECESSARY))	EX java.lang.ArithmeticException: Rounding necessary
+new BigDecimal("1.20", mc(2, UNNECESSARY))	1.2 (scale 1)
+new BigDecimal("123456789012345678901234567890", MathContext.DECIMAL32)	1.234568E+29 (scale -23)
+new BigDecimal("123456789012345678901234567890", MathContext.DECIMAL64)	1.234567890123457E+29 (scale -14)
+new BigDecimal("1234567890123456789", mc(18))	1.23456789012345679E+18 (scale -1)
+new BigDecimal("12345678901234567890123", mc(18))	1.23456789012345679E+22 (scale -5)
+new BigDecimal("1E-2147483647", mc(1))	1E-2147483647 (scale 2147483647)
+new BigDecimal("15E-2147483648", mc(1))	2E-2147483647 (scale 2147483647)
+new BigDecimal("15E-2147483647", mc(1))	2E-2147483646 (scale 2147483646)
+new BigDecimal("99E-2147483647", mc(1))	1E-2147483645 (scale 2147483645)
+new BigDecimal("99E+2147483647", mc(1))	EX java.lang.NumberFormatException: Exponent overflow.
+new BigDecimal("999E+2147483646", mc(1))	EX java.lang.NumberFormatException: Exponent overflow.
+new BigDecimal("999E+2147483647", mc(1))	EX java.lang.NumberFormatException: Exponent overflow.
+new BigDecimal("1.5", mc(0, UNNECESSARY))	1.5 (scale 1)
+new BigDecimal("", mc(2))	EX java.lang.NumberFormatException: null
+new BigDecimal("x", mc(2))	EX java.lang.NumberFormatException: Character x is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+new BigDecimal("1x", (MathContext) null)	EX java.lang.NumberFormatException: Character x is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+new BigDecimal("1", (MathContext) null)	EX java.lang.NullPointerException: Cannot read field "precision" because "mc" is null
+new BigDecimal("1.5", (MathContext) null)	EX java.lang.NullPointerException: Cannot read field "precision" because "mc" is null
+# == long-path (more than 18 characters after the sign) variants of the short-path errors ==
+D("E" + "1".repeat(20))	EX java.lang.NumberFormatException: Too many nonzero exponent digits.
+D(".E" + "1".repeat(20))	EX java.lang.NumberFormatException: Too many nonzero exponent digits.
+D("-.E" + "1".repeat(20))	EX java.lang.NumberFormatException: Too many nonzero exponent digits.
+D("1".repeat(20) + "E+")	EX java.lang.NumberFormatException: null
+D("1".repeat(20) + "E+-1")	EX java.lang.NumberFormatException: Not a digit.
+D("1".repeat(20) + "e1E2")	EX java.lang.NumberFormatException: Not a digit.
+D("." + "1".repeat(20))	0.11111111111111111111 (scale 20)
+D("1".repeat(20) + ".")	11111111111111111111 (scale 0)
+D("1".repeat(20) + ".E5")	1.1111111111111111111E+24 (scale -5)
+D("." + "0".repeat(20))	0E-20 (scale 20)
+D("+" + "0".repeat(20) + "E-5")	0.00000 (scale 5)
+D("1".repeat(19) + "\u0663")	11111111111111111113 (scale 0)
+D("1".repeat(19) + "\u2212")	EX java.lang.NumberFormatException: Character array is missing "e" notation exponential mark.
+D("E" + "0".repeat(17) + "5")	EX java.lang.NumberFormatException: No digits found.
+D("E" + "0".repeat(10) + "9999999999")	EX java.lang.NumberFormatException: No digits found.
+D(".E" + "0".repeat(10) + "2147483647")	EX java.lang.NumberFormatException: No digits found.
+D("E" + "1".repeat(10))	EX java.lang.NumberFormatException: No digits found.
+D("E" + "1".repeat(11))	EX java.lang.NumberFormatException: Too many nonzero exponent digits.
+D("1.2.x")	EX java.lang.NumberFormatException: Character array contains more than one decimal point.
+D("1x.2.3")	EX java.lang.NumberFormatException: Character x is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1E5.5.5")	EX java.lang.NumberFormatException: Not a digit.
+D("1.2.3E99999999999")	EX java.lang.NumberFormatException: Character array contains more than one decimal point.
+D("1E99999999999.1.1")	EX java.lang.NumberFormatException: Too many nonzero exponent digits.
+D("1".repeat(20) + ".2.x")	EX java.lang.NumberFormatException: Character array contains more than one decimal point.
+D("1".repeat(20) + "x.2.3")	EX java.lang.NumberFormatException: Character array is missing "e" notation exponential mark.
+D("1".repeat(20) + "E99999999999x")	EX java.lang.NumberFormatException: Too many nonzero exponent digits.

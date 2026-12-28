@@ -1,0 +1,123 @@
+# == valueOf(double): equals new BigDecimal(Double.toString(d)) ==
+BigDecimal.valueOf(0.1)	0.1 (scale 1)
+BigDecimal.valueOf(0.0)	0.0 (scale 1)
+BigDecimal.valueOf(-0.0)	0.0 (scale 1)
+BigDecimal.valueOf(1.0)	1.0 (scale 1)
+BigDecimal.valueOf(1)	1 (scale 0)
+BigDecimal.valueOf(100.0)	100.0 (scale 1)
+BigDecimal.valueOf(123.456)	123.456 (scale 3)
+BigDecimal.valueOf(-123.456)	-123.456 (scale 3)
+BigDecimal.valueOf(1e-3)	0.001 (scale 3)
+BigDecimal.valueOf(1e-4)	0.00010 (scale 5)
+BigDecimal.valueOf(0.001234)	0.001234 (scale 6)
+BigDecimal.valueOf(1e6)	1000000.0 (scale 1)
+BigDecimal.valueOf(1e7)	1.0E+7 (scale -6)
+BigDecimal.valueOf(1.5e7)	1.5E+7 (scale -6)
+BigDecimal.valueOf(12345678.9)	12345678.9 (scale 1)
+BigDecimal.valueOf(1e21)	1.0E+21 (scale -20)
+BigDecimal.valueOf(1e22)	1.0E+22 (scale -21)
+BigDecimal.valueOf(1e23)	1.0E+23 (scale -22)
+BigDecimal.valueOf(2e-323)	2.0E-323 (scale 324)
+BigDecimal.valueOf(Double.MIN_VALUE)	4.9E-324 (scale 325)
+BigDecimal.valueOf(Double.MAX_VALUE)	1.7976931348623157E+308 (scale -292)
+BigDecimal.valueOf(Double.MIN_NORMAL)	2.2250738585072014E-308 (scale 324)
+BigDecimal.valueOf(9007199254740993.0)	9007199254740992 (scale 0)
+BigDecimal.valueOf(0.30000000000000004)	0.30000000000000004 (scale 17)
+BigDecimal.valueOf(1.0/3)	0.3333333333333333 (scale 16)
+BigDecimal.valueOf(2.0/3)	0.6666666666666666 (scale 16)
+BigDecimal.valueOf((double) 0.1f)	0.10000000149011612 (scale 17)
+BigDecimal.valueOf(1.0E-5)	0.000010 (scale 6)
+BigDecimal.valueOf(5e-324)	4.9E-324 (scale 325)
+BigDecimal.valueOf(Double.NaN)	EX java.lang.NumberFormatException: Infinite or NaN
+BigDecimal.valueOf(Double.POSITIVE_INFINITY)	EX java.lang.NumberFormatException: Infinite or NaN
+BigDecimal.valueOf(Double.NEGATIVE_INFINITY)	EX java.lang.NumberFormatException: Infinite or NaN
+# == BigDecimal Number conversions ==
+D("1.99").intValue()	1
+D("-1.99").intValue()	-1
+D("1E+10").intValue()	1410065408
+D("4294967297.9").intValue()	1
+D("-4294967297.9").longValue()	-4294967297L
+D("18446744073709551617").longValue()	1L
+D("1E+20").longValue()	7766279631452241920L
+D("1E+2147483647").intValue()	0
+D("1E-2147483647").intValue()	0
+D("300.7").byteValue()	(byte)44
+D("-129.5").byteValue()	(byte)127
+D("65537.5").shortValue()	(short)1
+D("0.1").doubleValue()	0.1d
+D("0.1").floatValue()	0.1f
+D("1E+400").doubleValue()	Infinityd
+D("-1E+400").doubleValue()	-Infinityd
+D("1E-400").doubleValue()	0.0d
+D("-1E-400").doubleValue()	-0.0d
+D("1E-50").floatValue()	0.0f
+D("-1E-50").floatValue()	-0.0f
+D("4.9E-324").doubleValue()	4.9E-324d
+D("2.4703282292062327E-324").doubleValue()	0.0d
+D("2.4703282292062328E-324").doubleValue()	4.9E-324d
+D("1.7976931348623157E+308").doubleValue()	1.7976931348623157E308d
+D("1.797693134862315799999E+308").doubleValue()	1.7976931348623157E308d
+D("1.7976931348623158E+308").doubleValue()	1.7976931348623157E308d
+D("9007199254740993").doubleValue()	9.007199254740992E15d
+D("9007199254740993.000000000000000000001").doubleValue()	9.007199254740994E15d
+D("0.30000000000000004").doubleValue()	0.30000000000000004d
+D("123456789.123456789").doubleValue()	1.2345678912345679E8d
+D("123456789.123456789").floatValue()	1.2345679E8f
+D("16777217").floatValue()	1.6777216E7f
+D("16777217.0000000001").floatValue()	1.6777218E7f
+D("3.4028235E+38").floatValue()	3.4028235E38f
+D("3.4028236E+38").floatValue()	Infinityf
+D("1.4E-45").floatValue()	1.4E-45f
+D("7E-46").floatValue()	0.0f
+D("7.1E-46").floatValue()	1.4E-45f
+D("0.000").doubleValue()	0.0d
+D("-0.000").doubleValue()	0.0d
+D("1E+2147483647").doubleValue()	Infinityd
+D("1E-2147483647").doubleValue()	0.0d
+D("-1E-2147483647").doubleValue()	-0.0d
+# == exact narrowing ==
+D("127").byteValueExact()	(byte)127
+D("127.0").byteValueExact()	(byte)127
+D("128").byteValueExact()	EX java.lang.ArithmeticException: Overflow
+D("1.5").byteValueExact()	EX java.lang.ArithmeticException: Rounding necessary
+D("-128.000").byteValueExact()	(byte)-128
+D("-129").byteValueExact()	EX java.lang.ArithmeticException: Overflow
+D("32767").shortValueExact()	(short)32767
+D("32768").shortValueExact()	EX java.lang.ArithmeticException: Overflow
+D("0.5").shortValueExact()	EX java.lang.ArithmeticException: Rounding necessary
+D("2147483647").intValueExact()	2147483647
+D("2147483648").intValueExact()	EX java.lang.ArithmeticException: Overflow
+D("2147483647.5").intValueExact()	EX java.lang.ArithmeticException: Rounding necessary
+D("21474836470E-1").intValueExact()	2147483647
+D("1E+9").intValueExact()	1000000000
+D("1E+10").intValueExact()	EX java.lang.ArithmeticException: Overflow
+D("1E+2147483647").intValueExact()	EX java.lang.ArithmeticException: Overflow
+D("1E-2147483647").intValueExact()	EX java.lang.ArithmeticException: Rounding necessary
+D("0E-2147483647").intValueExact()	0
+D("0E+2147483647").intValueExact()	0
+D("9223372036854775807").longValueExact()	9223372036854775807L
+D("9223372036854775808").longValueExact()	EX java.lang.ArithmeticException: Overflow
+D("-9223372036854775808").longValueExact()	-9223372036854775808L
+D("-9223372036854775809").longValueExact()	EX java.lang.ArithmeticException: Overflow
+D("9223372036854775807.1").longValueExact()	EX java.lang.ArithmeticException: Rounding necessary
+D("4294967296").intValueExact()	EX java.lang.ArithmeticException: Overflow
+D("18446744073709551616").longValueExact()	EX java.lang.ArithmeticException: Overflow
+D("18446744073709551616").intValueExact()	EX java.lang.ArithmeticException: Overflow
+D("1E+19").longValueExact()	EX java.lang.ArithmeticException: Overflow
+D("1E+100").longValueExact()	EX java.lang.ArithmeticException: Overflow
+D("1.0E+1").longValueExact()	10L
+D("123.000").longValueExact()	123L
+D("123.001").longValueExact()	EX java.lang.ArithmeticException: Rounding necessary
+# == toBigInteger / toBigIntegerExact ==
+D("123.99").toBigInteger()	123
+D("-123.99").toBigInteger()	-123
+D("1E+30").toBigInteger()	1000000000000000000000000000000
+D("1E-30").toBigInteger()	0
+D("-1E-30").toBigInteger()	0
+D("123.000").toBigIntegerExact()	123
+D("123.001").toBigIntegerExact()	EX java.lang.ArithmeticException: Rounding necessary
+D("1E+3").toBigIntegerExact()	1000
+D("1E-2147483647").toBigInteger()	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("1E-2147483647").toBigIntegerExact()	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("0E-2147483647").toBigIntegerExact()	0
+D("1E+2147483647").toBigInteger()	EX java.lang.ArithmeticException: BigInteger would overflow supported range

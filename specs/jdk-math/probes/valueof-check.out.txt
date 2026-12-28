@@ -1,0 +1,13 @@
+valueOf(double) vs new BigDecimal(Double.toString(d)): mismatches 0
+# supplementary-plane digits (surrogate pairs) and other exotic digits
+I("\uD835\uDFCE")	EX java.lang.NumberFormatException: For input string: "𝟎"
+D("\uD835\uDFCE")	EX java.lang.NumberFormatException: Character ? is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("1\uFF25\u0033")	EX java.lang.NumberFormatException: Character Ｅ is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("\u0966\u0967.\u0968")	1.2 (scale 1)
+I("\u0966\u0967\u0968")	12
+D("1\u00B7")	EX java.lang.NumberFormatException: Character · is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+D("\u2212" + "1")	EX java.lang.NumberFormatException: Character − is neither a decimal digit number, decimal point, nor "e" notation exponential mark.
+I("\u2212" + "1")	EX java.lang.NumberFormatException: For input string: "−1"
+D("0000000000000000000000001")	1 (scale 0)
+D("-0000000000000000000000000.000")	0.000 (scale 3)
+message char at index 10 for the surrogate-pair input: U+D835

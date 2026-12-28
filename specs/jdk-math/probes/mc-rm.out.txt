@@ -1,0 +1,70 @@
+# == MathContext constants and constructors ==
+MathContext.UNLIMITED.toString()	"precision=0 roundingMode=HALF_UP"
+MathContext.DECIMAL32.toString()	"precision=7 roundingMode=HALF_EVEN"
+MathContext.DECIMAL64.toString()	"precision=16 roundingMode=HALF_EVEN"
+MathContext.DECIMAL128.toString()	"precision=34 roundingMode=HALF_EVEN"
+MathContext.DECIMAL32.getPrecision()	7
+MathContext.DECIMAL32.getRoundingMode()	HALF_EVEN
+MathContext.UNLIMITED.getRoundingMode()	HALF_UP
+new MathContext(5).toString()	"precision=5 roundingMode=HALF_UP"
+new MathContext(0).toString()	"precision=0 roundingMode=HALF_UP"
+new MathContext(5, FLOOR).toString()	"precision=5 roundingMode=FLOOR"
+new MathContext(Integer.MAX_VALUE, UNNECESSARY).toString()	"precision=2147483647 roundingMode=UNNECESSARY"
+new MathContext(-1)	EX java.lang.IllegalArgumentException: Digits < 0
+new MathContext(-1, FLOOR)	EX java.lang.IllegalArgumentException: Digits < 0
+new MathContext(Integer.MIN_VALUE)	EX java.lang.IllegalArgumentException: Digits < 0
+new MathContext(5, null)	EX java.lang.NullPointerException: null RoundingMode
+new MathContext(-1, null)	EX java.lang.IllegalArgumentException: Digits < 0
+# == MathContext equality ==
+new MathContext(7, HALF_EVEN).equals(MathContext.DECIMAL32)	true
+new MathContext(7, HALF_EVEN) == MathContext.DECIMAL32	false
+new MathContext(7).equals(MathContext.DECIMAL32)	false
+new MathContext(0, HALF_UP).equals(MathContext.UNLIMITED)	true
+new MathContext(0, HALF_EVEN).equals(MathContext.UNLIMITED)	false
+new MathContext(7).equals(null)	false
+new MathContext(7).equals("precision=7 roundingMode=HALF_UP")	false
+new MathContext(7).hashCode() == new MathContext(7).hashCode()	true
+new MathContext(7).hashCode() - HALF_UP.hashCode()	-1265413257
+new MathContext(8).hashCode() - HALF_UP.hashCode()	-1265413256
+new MathContext(1000, DOWN).hashCode() - DOWN.hashCode()	-256193742
+new MathContext(Integer.MAX_VALUE, DOWN).hashCode() - DOWN.hashCode()	1891288905
+new MathContext(0, CEILING).hashCode() - CEILING.hashCode()	-749711778
+HALF_UP.hashCode() == System.identityHashCode(HALF_UP)	true
+# == precision huge: behaviour with operations ==
+D("1").divide(D("3"), new MathContext(Integer.MAX_VALUE))	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("2").divide(D("4"), new MathContext(Integer.MAX_VALUE))	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+D("123.456").round(new MathContext(Integer.MAX_VALUE))	123.456 (scale 3)
+D("123.456").add(D("1"), new MathContext(Integer.MAX_VALUE))	124.456 (scale 3)
+D("1.5").pow(3, new MathContext(Integer.MAX_VALUE))	EX java.lang.IllegalArgumentException: Digits < 0
+D("1.5").pow(3, new MathContext(Integer.MAX_VALUE - 1))	EX java.lang.IllegalArgumentException: Digits < 0
+D("1.5").pow(3, new MathContext(999999999))	3.375 (scale 3)
+D("1.5").pow(3, new MathContext(999999998))	3.375 (scale 3)
+D("1.5").pow(-3, new MathContext(999999998))	EX java.lang.ArithmeticException: BigInteger would overflow supported range
+# == RoundingMode ==
+Arrays.toString(RoundingMode.values())	"[UP, DOWN, CEILING, FLOOR, HALF_UP, HALF_DOWN, HALF_EVEN, UNNECESSARY]"
+RoundingMode.values() == RoundingMode.values()	false
+UP.ordinal()	0
+DOWN.ordinal()	1
+CEILING.ordinal()	2
+FLOOR.ordinal()	3
+HALF_UP.ordinal()	4
+HALF_DOWN.ordinal()	5
+HALF_EVEN.ordinal()	6
+UNNECESSARY.ordinal()	7
+HALF_EVEN.name()	"HALF_EVEN"
+HALF_EVEN.toString()	"HALF_EVEN"
+UP.compareTo(UNNECESSARY)	-7
+UNNECESSARY.compareTo(UP)	7
+FLOOR.compareTo(FLOOR)	0
+HALF_UP.compareTo(DOWN)	3
+HALF_UP.equals(HALF_UP)	true
+HALF_UP.equals("HALF_UP")	false
+RoundingMode.valueOf("HALF_UP")	HALF_UP
+RoundingMode.valueOf("UNNECESSARY")	UNNECESSARY
+RoundingMode.valueOf("half_up")	EX java.lang.IllegalArgumentException: No enum constant java.math.RoundingMode.half_up
+RoundingMode.valueOf(" HALF_UP")	EX java.lang.IllegalArgumentException: No enum constant java.math.RoundingMode. HALF_UP
+RoundingMode.valueOf("HALF_UP ")	EX java.lang.IllegalArgumentException: No enum constant java.math.RoundingMode.HALF_UP 
+RoundingMode.valueOf("")	EX java.lang.IllegalArgumentException: No enum constant java.math.RoundingMode.
+RoundingMode.valueOf("ROUND_HALF_UP")	EX java.lang.IllegalArgumentException: No enum constant java.math.RoundingMode.ROUND_HALF_UP
+RoundingMode.valueOf((String) null)	EX java.lang.NullPointerException: Name is null
+HALF_UP.compareTo(null)	EX java.lang.NullPointerException: Cannot invoke "Object.getClass()" because "other" is null

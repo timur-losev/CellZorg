@@ -1,0 +1,74 @@
+# == check order when several argument problems coexist ==
+D("2147483648.5").intValueExact()
+D("-9223372036854775809.5").longValueExact()
+D("128.5").byteValueExact()
+D("1E+2147483647").longValueExact()
+D("1.5").pow(-1, mc(0))
+D("1.5").pow(1000000000, mc(0))
+D("1.5").pow(1000000000, mc(0, UNNECESSARY))
+D("0").pow(-1, mc(0))
+D("0").pow(-1000000000, mc(5))
+D("0").pow(-123456, mc(5))
+D("0").pow(-12345, mc(5))
+D("0").divide(D("0"), mc(3, UNNECESSARY))
+D("1").divide(D("0"), mc(3, UNNECESSARY))
+D("0").divideToIntegralValue(D("0"), mc(1))
+D("0").remainder(D("0"), mc(1))
+D("0").divideAndRemainder(D("0"))
+D("1.25").setScale(1, UNNECESSARY)
+D("1.25").setScale(Integer.MIN_VALUE, UNNECESSARY)
+I("0").modPow(I("-1"), I("0"))
+I("2").modPow(I("-1"), I("4"))
+I("0").modInverse(I("0"))
+I("0").divide(I("0"))
+I("0").mod(I("-5"))
+I("-1").pow(-1)
+I("", 1)
+I("x", 37)
+# == Comparable.compareTo(def) with a foreign type (Painless whitelists compareTo(def) on Comparable) ==
+((Comparable) D("1")).compareTo(I("1"))
+((Comparable) I("1")).compareTo(D("1"))
+((Comparable) D("1")).compareTo("1")
+((Comparable) D("1")).compareTo(1)
+((Comparable) HALF_UP).compareTo("HALF_UP")
+((Comparable) D("1")).compareTo(null)
+# == identity of results (observable with Painless ===) ==
+BigDecimal.valueOf(0.0) == BigDecimal.valueOf(0.0)
+D("1.5").plus() == D("1.5").plus()
+BigDecimal.ONE.plus() == BigDecimal.ONE
+BigDecimal.ONE.plus(mc(5)) == BigDecimal.ONE
+BigDecimal.ONE.round(mc(5)) == BigDecimal.ONE
+BigDecimal.ONE.round(mc(0)) == BigDecimal.ONE
+BigDecimal.ONE.abs() == BigDecimal.ONE
+BigDecimal.ONE.abs(mc(5)) == BigDecimal.ONE
+BigDecimal.ONE.setScale(0) == BigDecimal.ONE
+BigDecimal.ONE.setScale(0, UP) == BigDecimal.ONE
+BigDecimal.ONE.stripTrailingZeros() == BigDecimal.ONE
+BigDecimal.TEN.max(BigDecimal.ONE) == BigDecimal.TEN
+BigDecimal.TEN.min(BigDecimal.TEN.setScale(1)) == BigDecimal.TEN
+BigDecimal.ONE.movePointLeft(0) == BigDecimal.ONE
+BigDecimal.ONE.scaleByPowerOfTen(0) == BigDecimal.ONE
+BigDecimal.ONE.add(BigDecimal.ZERO) == BigDecimal.ONE
+BigDecimal.ONE.multiply(BigDecimal.ONE) == BigDecimal.ONE
+BigDecimal.ZERO.negate() == BigDecimal.ZERO
+D("0.000").stripTrailingZeros() == BigDecimal.ZERO
+D("1").pow(0) == BigDecimal.ONE
+BigInteger.ONE.abs() == BigInteger.ONE
+BigInteger.ONE.shiftLeft(0) == BigInteger.ONE
+BigInteger.ONE.add(BigInteger.ZERO) == BigInteger.ONE
+BigInteger.ZERO.add(BigInteger.ONE) == BigInteger.ONE
+BigInteger.TEN.max(BigInteger.ONE) == BigInteger.TEN
+BigInteger.TEN.max(BigInteger.valueOf(10)) == BigInteger.TEN
+BigInteger.TEN.min(BigInteger.valueOf(10)) == BigInteger.TEN
+BigInteger.ONE.pow(1) == BigInteger.ONE
+BigInteger.ONE.multiply(BigInteger.ONE) == BigInteger.ONE
+I("12345678901234567890").negate().negate() == I("12345678901234567890")
+I("5").setBit(0) == I("5")
+BigDecimal.ONE.toBigInteger() == BigInteger.ONE
+D("2").toBigInteger() == BigInteger.TWO
+I("1").equals(BigInteger.ONE)
+# == ZERO/ONE/TEN fields ==
+BigDecimal.ZERO
+BigDecimal.ONE
+BigDecimal.TEN
+BigDecimal.TEN.precision()

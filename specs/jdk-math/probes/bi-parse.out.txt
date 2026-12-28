@@ -1,0 +1,104 @@
+# == BigInteger(String) grammar ==
+I("0")	0
+I("-0")	0
+I("+0")	0
+I("000123")	123
+I("-000123")	-123
+I("+123")	123
+I("123456789012345678901234567890")	123456789012345678901234567890
+I("-123456789012345678901234567890")	-123456789012345678901234567890
+I("")	EX java.lang.NumberFormatException: Zero length BigInteger
+I("+")	EX java.lang.NumberFormatException: Zero length BigInteger
+I("-")	EX java.lang.NumberFormatException: Zero length BigInteger
+I("+-1")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("-+1")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("--1")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("++1")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("1-")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("1+")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("1-2")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("12+3")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I(" 1")	EX java.lang.NumberFormatException: For input string: " 1"
+I("1 ")	EX java.lang.NumberFormatException: For input string: "1 "
+I("1_000")	EX java.lang.NumberFormatException: For input string: "1_000"
+I("1,000")	EX java.lang.NumberFormatException: For input string: "1,000"
+I("1.0")	EX java.lang.NumberFormatException: For input string: "1.0"
+I("1e3")	EX java.lang.NumberFormatException: For input string: "1e3"
+I("0x10")	EX java.lang.NumberFormatException: For input string: "x10"
+I("\u0663\u0664")	34
+I("\uff11\uff12")	12
+I("\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660\u0661\u0662")	123456789012
+I("-\u0663")	-3
+I("abc")	EX java.lang.NumberFormatException: For input string: "abc"
+I("1a")	EX java.lang.NumberFormatException: For input string: "1a"
+I("\u00b2")	EX java.lang.NumberFormatException: For input string: "²"
+I("\u2163")	EX java.lang.NumberFormatException: For input string: "Ⅳ"
+I("12345678901234567890x")	EX java.lang.NumberFormatException: For input string: "34567890x"
+I("x12345678901234567890")	EX java.lang.NumberFormatException: For input string: "x12"
+I("1234567890123456789012345678901234567890-")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I("1234567890123456789-012345678901234567890")	EX java.lang.NumberFormatException: Illegal embedded sign character
+I(null)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "val" is null
+# == BigInteger(String,int) ==
+I("ff", 16)	255
+I("FF", 16)	255
+I("-ff", 16)	-255
+I("+Ff", 16)	255
+I("zz", 36)	1295
+I("ZZ", 36)	1295
+I("-zZ", 36)	-1295
+I("101", 2)	5
+I("102", 2)	EX java.lang.NumberFormatException: For input string: "102" under radix 2
+I("10", 1)	EX java.lang.NumberFormatException: Radix out of range
+I("10", 0)	EX java.lang.NumberFormatException: Radix out of range
+I("10", -1)	EX java.lang.NumberFormatException: Radix out of range
+I("10", 37)	EX java.lang.NumberFormatException: Radix out of range
+I("", 1)	EX java.lang.NumberFormatException: Radix out of range
+I("", 37)	EX java.lang.NumberFormatException: Radix out of range
+I("", 16)	EX java.lang.NumberFormatException: Zero length BigInteger
+I("-", 16)	EX java.lang.NumberFormatException: Zero length BigInteger
+I("+", 37)	EX java.lang.NumberFormatException: Radix out of range
+I("g", 16)	EX java.lang.NumberFormatException: For input string: "g" under radix 16
+I("7fffffffffffffffffffffffffff", 16)	2596148429267413814265248164610047
+I("\uff21", 16)	10
+I("\uff41", 16)	10
+I("\u0663", 16)	3
+I("00000000000000000000000000000000000000001", 2)	1
+I("-0", 36)	0
+I(null, 1)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "val" is null
+I(null, 10)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "val" is null
+# == valueOf(long) ==
+BigInteger.valueOf(0)	0
+BigInteger.valueOf(-1)	-1
+BigInteger.valueOf(Long.MAX_VALUE)	9223372036854775807
+BigInteger.valueOf(Long.MIN_VALUE)	-9223372036854775808
+BigInteger.valueOf(16) == BigInteger.valueOf(16)	true
+BigInteger.valueOf(17) == BigInteger.valueOf(17)	false
+BigInteger.valueOf(-16) == BigInteger.valueOf(-16)	true
+BigInteger.valueOf(-17) == BigInteger.valueOf(-17)	false
+BigInteger.valueOf(10) == BigInteger.TEN	true
+BigInteger.ZERO	0
+BigInteger.ONE	1
+BigInteger.TEN	10
+# == toString / toString(radix) ==
+I("255").toString()	"255"
+I("-255").toString()	"-255"
+I("0").toString(2)	"0"
+I("255").toString(2)	"11111111"
+I("-255").toString(2)	"-11111111"
+I("255").toString(16)	"ff"
+I("-255").toString(16)	"-ff"
+I("35").toString(36)	"z"
+I("-1295").toString(36)	"-zz"
+I("255").toString(1)	"255"
+I("255").toString(0)	"255"
+I("255").toString(-16)	"255"
+I("255").toString(37)	"255"
+I("255").toString(Integer.MIN_VALUE)	"255"
+I("-255").toString(37)	"-255"
+I("123456789012345678901234567890").toString(36)	"byw97um9s91dlz68tsi"
+I("123456789012345678901234567890").toString(7)	"21653251153414601406403630240331250"
+I("-123456789012345678901234567890").toString(3)	"-2220122002021101200211000020222201221211022210022221220222000"
+I("123456789012345678901234567890").toString(16)	"18ee90ff6c373e0ee4e3f0ad2"
+BigInteger.TEN.pow(100).toString(36)	"2hqbczu2ow52bala8lgc3s5y9mm5tiy0vo9tke25466gfi6ax8gs22x7kuu8l1tds"
+BigInteger.ONE.shiftLeft(200).subtract(BigInteger.ONE).toString(32)	"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+BigInteger.ONE.shiftLeft(200).negate().toString(8)	"-4000000000000000000000000000000000000000000000000000000000000000000"
