@@ -527,6 +527,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | 8201a0b: diversified_sampler profiles | 2542 of 2600 (97.8%): no change; no regressions (the aggregations module's suite unchanged at 616 of 641) |
 | 2026-12-28 | 9fc82a5: a counted search's main query profiled with the scorer its aggregations collect through | 2542 of 2600 (97.8%): no change; no regressions (the aggregations module's suite unchanged at 616 of 641) |
 | 2026-12-28 | 10cea9c: significant_text profiles, with the significance background counts in the query profile | 2542 of 2600 (97.8%): no change; no regressions (the aggregations module's suite 617 of 641: its significant_text profile test passes) |
+| 2026-12-28 | 9ba2488: top_hits profiles, with each bucket's fetch profile and the scores the aggregators read | 2542 of 2600 (97.8%): no change; no regressions (the aggregations module's suite unchanged at 617 of 641) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
