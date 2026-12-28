@@ -61,6 +61,13 @@ pub struct CompiledIn {
 /// classname, extendedPlugins).
 pub const COMPILED_IN: &[CompiledIn] = &[
     CompiledIn {
+        name: "mapper-annotated-text",
+        description: "The Mapper Annotated_text plugin adds support for text fields with markup used to inject annotation tokens into the index.",
+        classname: "org.elasticsearch.index.mapper.annotatedtext.AnnotatedTextPlugin",
+        extended_plugins: &[],
+        install: es_data::mapping::annotated_text::install,
+    },
+    CompiledIn {
         name: "mapper-murmur3",
         description: "The Mapper Murmur3 plugin allows to compute hashes of a field's values at index-time and to store them in the index.",
         classname: "org.elasticsearch.plugin.mapper.MapperMurmur3Plugin",

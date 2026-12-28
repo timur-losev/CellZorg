@@ -151,6 +151,7 @@ version = "0.0.1"
 dependencies = [
  "core-analysis-lucene",
  "core-codec-lucene",
+ "cr-java-net",
  "cr-java-regex",
  "es-codec",
  "jiff-tzdb",

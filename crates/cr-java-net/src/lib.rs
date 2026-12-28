@@ -13,6 +13,7 @@
 pub mod idn;
 mod interfaces;
 mod literal;
+pub mod url_codec;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 

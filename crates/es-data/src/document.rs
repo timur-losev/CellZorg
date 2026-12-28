@@ -6031,7 +6031,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             }
             ctx.record_offset(f, Some(key));
         }
-        LeafKind::Text { position_increment_gap, norms, index_options, term_vector } => {
+        LeafKind::Text { position_increment_gap, norms, index_options, term_vector, annotated } => {
             let value = match &node.val {
                 // keepsNullSlot: a payload under synthetic source keeps a
                 // null's slot where the immediate parent is an array
@@ -6059,7 +6059,16 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 let mut sub_fields = Vec::new();
                 let mut sub_fields_out = Vec::new();
                 if f.index {
-                    let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
+                    let analyzer = f.index_analyzer(&ctx.mapping.analysis);
+                    // an annotated_text value whose markup fails to parse:
+                    // its analysis throws in Lucene's inversion, once the
+                    // document is parsed (an analysis failure the engine
+                    // reports)
+                    if *annotated {
+                        if let Err(e) = crate::mapping::annotated_text::parse(&analyzer.analyzer.filter_chars(&value).text) {
+                            crate::analysis_filters::record_failure(e.into_analysis_error());
+                        }
+                    }
                     let analyzed = analyzer.analyze(&value);
                     let sub_analyzed = (f.echo.index_prefixes.is_some() || f.echo.index_phrases).then(|| analyzed.clone());
                     let tokens = analyzed
@@ -6131,7 +6140,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 for (sub, analyzed) in sub_fields.drain(..) {
                     let (sub_name, sub_opts, omit_norms): (String, IndexOptions, bool) = sub;
                     let analyzed: core_analysis_lucene::Analyzed = analyzed;
-                    let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
+                    let analyzer = f.index_analyzer(&ctx.mapping.analysis);
                     let mut s = DocField::new(sub_name);
                     let tokens = analyzed
                         .tokens
@@ -6213,7 +6222,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 }
                 IndexOptionsParam::Offsets => IndexOptions::DocsAndFreqsAndPositionsAndOffsets,
             };
-            let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
+            let analyzer = f.index_analyzer(&ctx.mapping.analysis);
             let analyzed = analyzer.analyze(&value);
             let invert = |field_name: String, analyzed: core_analysis_lucene::Analyzed, omit_norms: bool, term_vectors: TermVectorOptions| {
                 let mut field = DocField::new(field_name);
@@ -6301,7 +6310,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
             };
             if f.index {
                 let mut field = DocField::new(name);
-                let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
+                let analyzer = f.index_analyzer(&ctx.mapping.analysis);
                 let analyzed = analyzer.analyze(&value);
                 let tokens = analyzed
                     .tokens
@@ -6435,7 +6444,7 @@ fn parse_create_field(ctx: &mut Ctx, f: &FieldMapping, node: &Node) -> Result<()
                 },
                 _ => {
                     let value = text_of(node)?;
-                    let analyzer = ctx.mapping.analysis.analyzer(f.echo.index_analyzer_name());
+                    let analyzer = f.index_analyzer(&ctx.mapping.analysis);
                     crate::mapping::token_count::count_positions(&analyzer.analyze(&value), tc.enable_position_increments)
                 }
             };

@@ -114,6 +114,7 @@ pub mod dynamic_template;
 pub mod runtime;
 pub mod rank_feature;
 pub mod join;
+pub mod annotated_text;
 pub mod murmur3;
 pub mod percolator;
 pub mod scaled_float;
@@ -262,7 +263,9 @@ pub enum IndexOptionsParam {
 #[derive(Clone, Debug)]
 pub enum LeafKind {
     /// `term_vector`: TextParams.termVectors' value ("no" by default)
-    Text { position_increment_gap: u32, norms: bool, index_options: IndexOptionsParam, term_vector: &'static str },
+    /// (also mapper-annotated-text's AnnotatedTextFieldMapper, a text
+    /// field whose values carry annotations: `annotated`)
+    Text { position_increment_gap: u32, norms: bool, index_options: IndexOptionsParam, term_vector: &'static str, annotated: bool },
     /// SearchAsYouTypeFieldMapper: a text field indexed with its shingle
     /// sub-fields (`._2gram` up to `._{max_shingle_size}gram`) and its
     /// edge n-gram prefix sub-field (`._index_prefix`)
@@ -435,6 +438,7 @@ impl Default for Flattened {
 impl LeafKind {
     pub fn type_name(&self) -> &'static str {
         match self {
+            LeafKind::Text { annotated: true, .. } => annotated_text::ANNOTATED_TEXT,
             LeafKind::Text { .. } => "text",
             LeafKind::SearchAsYouType { .. } => SEARCH_AS_YOU_TYPE,
             LeafKind::Keyword { .. } => "keyword",
@@ -669,6 +673,17 @@ impl FieldMapping {
     /// columnar index (high cardinality there) writes them to the ColumNAR
     /// codec as a payload of slots, whether multi-valued or not (outside
     /// those modes they are SeparateCount binary doc values).
+    /// The analyzer the field is indexed with (the mapper's
+    /// indexAnalyzers entry)
+    pub fn index_analyzer(&self, analysis: &IndexAnalyzers) -> std::sync::Arc<crate::analysis::NamedAnalyzer> {
+        let analyzer = analysis.analyzer(self.echo.index_analyzer_name());
+        match self.kind {
+            // AnnotatedTextFieldMapper.indexAnalyzers: wrapAnalyzer
+            LeafKind::Text { annotated: true, .. } => std::sync::Arc::new(annotated_text::wrap_analyzer(&analyzer)),
+            _ => analyzer,
+        }
+    }
+
     pub fn columnar_text(&self) -> bool {
         matches!(self.kind, LeafKind::Text { .. } | LeafKind::MatchOnlyText) && self.doc_values && self.echo.dv_attrs.effective.is_some()
     }
@@ -2360,13 +2375,15 @@ impl Mapping {
                 _ => {}
             }
             let norms_given = f.echo.norms_given;
-            if let (None, LeafKind::Text { norms, .. }) = (norms_given, &mut f.kind) {
+            // (an annotated_text field takes its own defaults: norms,
+            // positions, no doc values)
+            if let (None, LeafKind::Text { norms, annotated: false, .. }) = (norms_given, &mut f.kind) {
                 *norms = m.default_text_norms();
             }
             if matches!(f.kind, LeafKind::MatchOnlyText) && !f.echo.doc_values_given {
                 f.doc_values = m.mode.columnar.is_some();
             }
-            if let LeafKind::Text { index_options, .. } = &mut f.kind {
+            if let LeafKind::Text { index_options, annotated: false, .. } = &mut f.kind {
                 if !f.echo.index_options_given {
                     *index_options = m.default_text_index_options(f.echo.position_increment_gap.is_some());
                 }
@@ -3728,13 +3745,18 @@ const KNOWN_TYPES: &[&str] = &[
 /// The mapper types of the node: the distribution's, and those of its
 /// installed plugins (mapper-murmur3's murmur3).
 fn is_known_type(ty: &str) -> bool {
-    KNOWN_TYPES.contains(&ty) || (ty == murmur3::MURMUR3 && murmur3::installed())
+    KNOWN_TYPES.contains(&ty) || is_plugin_type(ty)
 }
 
 /// The leaf types parse_leaf maps: SUPPORTED_LEAF_TYPES and the installed
 /// plugins' types.
 fn is_supported_leaf_type(ty: &str) -> bool {
-    SUPPORTED_LEAF_TYPES.contains(&ty) || (ty == murmur3::MURMUR3 && murmur3::installed())
+    SUPPORTED_LEAF_TYPES.contains(&ty) || is_plugin_type(ty)
+}
+
+/// A field type of an installed plugin
+fn is_plugin_type(ty: &str) -> bool {
+    (ty == murmur3::MURMUR3 && murmur3::installed()) || (ty == annotated_text::ANNOTATED_TEXT && annotated_text::installed())
 }
 
 fn unknown_type<T>(ty: &str, key: &str) -> Result<T, MappingError> {
@@ -4627,11 +4649,12 @@ fn parse_leaf(
     let mut f = FieldMapping {
         full_path: full.to_string(),
         kind: match ty {
-            "text" => LeafKind::Text {
+            "text" | annotated_text::ANNOTATED_TEXT => LeafKind::Text {
                 position_increment_gap: POSITION_INCREMENT_GAP,
                 norms: true,
                 index_options: IndexOptionsParam::Positions,
                 term_vector: "no",
+                annotated: ty == annotated_text::ANNOTATED_TEXT,
             },
             "keyword" => {
                 LeafKind::Keyword {
@@ -4710,7 +4733,7 @@ fn parse_leaf(
         },
         // Murmur3FieldType: IndexType.docValuesOnly()
         index: !matches!(ty, "binary" | murmur3::MURMUR3),
-        doc_values: !matches!(ty, "text" | "binary" | "match_only_text" | SEARCH_AS_YOU_TYPE),
+        doc_values: !matches!(ty, "text" | "binary" | "match_only_text" | SEARCH_AS_YOU_TYPE | annotated_text::ANNOTATED_TEXT),
         store: false,
         time_series_dimension: false,
         time_series_metric: None,
@@ -4723,6 +4746,7 @@ fn parse_leaf(
     };
     let params: &[&str] = match ty {
         "text" => TEXT_PARAMS,
+        annotated_text::ANNOTATED_TEXT => annotated_text::PARAMS,
         "keyword" => KEYWORD_PARAMS,
         "date" | "date_nanos" => DATE_PARAMS,
         "boolean" => BOOLEAN_PARAMS,

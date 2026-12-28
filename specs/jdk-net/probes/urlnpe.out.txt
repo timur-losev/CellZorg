@@ -1,0 +1,24 @@
+$ java UrlNpe.java
+decode(null, UTF_8)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "s" is null
+decode("a", (String) null)	EX java.lang.NullPointerException: Cannot invoke "String.isEmpty()" because "enc" is null
+encode(null, UTF_8)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "s" is null
+encode(null, (Charset) null)	EX java.lang.NullPointerException: charset
+decode("%C3%A9%ED%A0%80%F0%9F%98%80") as hex code units	[e9, fffd, d83d, de00]
+encode "\u00e9\ud800 "	%C3%A9%3F+
+default charset	UTF-8
+$ java -Dfile.encoding=ISO-8859-1 UrlNpe.java
+decode(null, UTF_8)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "s" is null
+decode("a", (String) null)	EX java.lang.NullPointerException: Cannot invoke "String.isEmpty()" because "enc" is null
+encode(null, UTF_8)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "s" is null
+encode(null, (Charset) null)	EX java.lang.NullPointerException: charset
+decode("%C3%A9%ED%A0%80%F0%9F%98%80") as hex code units	[e9, fffd, d83d, de00]
+encode "\u00e9\ud800 "	%C3%A9%3F+
+default charset	ISO-8859-1
+$ java -XX:-ShowCodeDetailsInExceptionMessages UrlNpe.java
+decode(null, UTF_8)	EX java.lang.NullPointerException: null
+decode("a", (String) null)	EX java.lang.NullPointerException: null
+encode(null, UTF_8)	EX java.lang.NullPointerException: null
+encode(null, (Charset) null)	EX java.lang.NullPointerException: charset
+decode("%C3%A9%ED%A0%80%F0%9F%98%80") as hex code units	[e9, fffd, d83d, de00]
+encode "\u00e9\ud800 "	%C3%A9%3F+
+default charset	UTF-8

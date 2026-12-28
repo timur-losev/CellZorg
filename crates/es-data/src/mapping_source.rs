@@ -376,6 +376,40 @@ fn field_body(m: &Mapping, f: &FieldMapping, out: &mut Map<String, Value>) {
                 put("synthetic_source_keep", keep.as_str().into());
             }
         }
+        // AnnotatedTextFieldMapper: FieldMapper.doXContentBody, the
+        // parameters in Builder.getParameters order (defaults: positions,
+        // norms, no term vectors), then multi-fields and copy_to
+        LeafKind::Text { norms, index_options, term_vector, annotated: true, .. } => {
+            if f.store {
+                put("store", true.into());
+            }
+            if *index_options != IndexOptionsParam::Positions {
+                put("index_options", index_options_name(*index_options).into());
+            }
+            if !*norms {
+                put("norms", false.into());
+            }
+            if *term_vector != "no" {
+                put("term_vector", (*term_vector).into());
+            }
+            if let Some(s) = &e.similarity {
+                put("similarity", s.clone().into());
+            }
+            put_text_analyzers(m, e, &mut put);
+            if let Some(g) = e.position_increment_gap {
+                put("position_increment_gap", (g as i64).into());
+            }
+            meta(e, &mut put);
+            if let Some(fields) = multi_fields(m, f) {
+                put("fields", fields);
+            }
+            if !f.copy_to.is_empty() {
+                put("copy_to", f.copy_to.clone().into());
+            }
+            if let Some(keep) = f.source_keep {
+                put("synthetic_source_keep", keep.as_str().into());
+            }
+        }
         // TextFieldMapper.doXContentBody writes its own order: multi-fields
         // and meta come before the text parameters
         LeafKind::Text { norms, index_options, term_vector, .. } => {

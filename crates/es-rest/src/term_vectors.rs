@@ -948,7 +948,7 @@ fn field_type<'m>(mapping: &'m Mapping, field: &str) -> Option<TvFieldType<'m>> 
         });
     }
     let (fm, source_path) = crate::fetch_fields::mapped_fields(mapping).into_iter().find(|(f, _)| f.full_path == field)?;
-    let index_analyzer = || mapping.analysis.analyzer(fm.echo.index_analyzer_name());
+    let index_analyzer = || fm.index_analyzer(&mapping.analysis);
     Some(match &fm.kind {
         LeafKind::Text { position_increment_gap, term_vector, .. } => TvFieldType {
             valid: fm.index,

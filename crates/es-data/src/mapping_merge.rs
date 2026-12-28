@@ -236,6 +236,19 @@ fn params(f: &FieldMapping) -> Vec<Param> {
             Param::new("term_vector", Equal, *term_vector),
             Param::updateable("meta"),
         ],
+        // AnnotatedTextFieldMapper.Builder.getParameters
+        LeafKind::Text { norms, index_options, term_vector, annotated: true, .. } => vec![
+            store,
+            Param::new("index_options", Equal, index_options_name(*index_options)),
+            Param::flag("norms", NormsOff, *norms),
+            Param::new("term_vector", Equal, *term_vector),
+            Param::nullable("similarity", e.similarity.clone()),
+            Param::new("analyzer", Equal, e.analyzer.as_deref().unwrap_or("default")),
+            Param::updateable("search_analyzer"),
+            Param::updateable("search_quote_analyzer"),
+            Param::new("position_increment_gap", Equal, e.position_increment_gap.unwrap_or(100).to_string()),
+            Param::updateable("meta"),
+        ],
         LeafKind::Text { norms, index_options, term_vector, .. } => vec![
             index,
             store,

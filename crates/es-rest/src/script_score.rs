@@ -1467,7 +1467,7 @@ fn field_class(type_name: &str) -> Option<(&'static str, Option<(Prim, Prim)>)> 
         "scaled_float" => ("org.elasticsearch.script.field.ScaledFloatDocValuesField", Some((Prim::Double, Prim::Double))),
         "boolean" => ("org.elasticsearch.script.field.BooleanDocValuesField", Some((Prim::Boolean, Prim::Boolean))),
         "keyword" => ("org.elasticsearch.script.field.KeywordDocValuesField", None),
-        "text" | "match_only_text" => ("org.elasticsearch.script.field.TextDocValuesField", None),
+        "text" | "match_only_text" | es_data::mapping::annotated_text::ANNOTATED_TEXT => ("org.elasticsearch.script.field.TextDocValuesField", None),
         "flattened" => ("org.elasticsearch.script.field.FlattenedDocValuesField", None),
         "date" => ("org.elasticsearch.script.field.DateMillisDocValuesField", None),
         "date_nanos" => ("org.elasticsearch.script.field.DateNanosDocValuesField", None),
@@ -2456,7 +2456,7 @@ impl Leaf<'_> {
             ),
             // SourceValueFetcherSortedBinaryDocValues: a TreeSet of the
             // values' UTF-8 bytes
-            (FieldKind::Keyword, "keyword") | (_, "text" | "match_only_text") => Values::Strings(
+            (FieldKind::Keyword, "keyword") | (_, "text" | "match_only_text" | es_data::mapping::annotated_text::ANNOTATED_TEXT) => Values::Strings(
                 per_doc
                     .iter()
                     .map(|vs| {

@@ -8,7 +8,10 @@ predicates, the textual forms, literal parsing and resolution, the
 and listed on Windows and Linux. Also `java.net.IDN.toUnicode` /
 `toASCII` with flag 0 (`idn.md`), which Apache httpclient's public suffix
 matching depends on. One unrelated message (`String.substring` bounds) is
-recorded in `misc.md` because it surfaced in the same work.
+recorded in `misc.md` because it surfaced in the same work. `urlcodec.md`
+covers `java.net.URLDecoder.decode` and `URLEncoder.encode` with UTF-8, used
+by the mapper-annotated-text plugin and the `urldecode` ingest processor; its
+own "Method and provenance" section lists the sources it used.
 
 ## Pinned JDK
 
@@ -71,6 +74,7 @@ behaviour wins.
 | `networkinterface.md` | `NetworkInterface` names, display names, `toString()`, `getIndex()`, `isUp()`, enumeration order and per-interface address order on Windows (observed) and Linux (not observed) |
 | `idn.md` | `IDN.toUnicode` and `IDN.toASCII` with flag 0: the four label separators and the re-join with `.`, ACE prefix detection, Punycode decoding, the IDNA2003 round-trip check, what is returned on each failure (the original label), non-ASCII and over-long labels, `toASCII` exception messages, and a check of every non-ASCII label of the public suffix list bundled in httpclient 4.5.14 |
 | `misc.md` | The `StringIndexOutOfBoundsException` message of `String.substring` |
+| `urlcodec.md` | `URLEncoder.encode` and `URLDecoder.decode` with UTF-8: safe characters, upper-case `%XX`, unpaired surrogates as `%3F`, `+`, escape runs, ASCII-only hex digits, U+FFFD counts for malformed UTF-8 (with the `ED A0..BF` exception), every exception message, the `String` overloads |
 
 ## Conventions
 

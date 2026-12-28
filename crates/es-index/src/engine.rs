@@ -1446,6 +1446,11 @@ impl Engine {
                 es_data::analysis::AnalysisError::Rendered { kind, .. } if kind == "number_format_exception" => {
                     "java.lang.NumberFormatException"
                 }
+                // an annotated_text value's markup (AnnotatedText.parse)
+                es_data::analysis::AnalysisError::Rendered { kind, .. } if kind == "parse_exception" => {
+                    "org.elasticsearch.ElasticsearchParseException"
+                }
+                es_data::analysis::AnalysisError::IllegalArgument(_) => "java.lang.IllegalArgumentException",
                 _ => "org.elasticsearch.script.ScriptException",
             };
             let reason = format!("{class}: {}", e.reason());

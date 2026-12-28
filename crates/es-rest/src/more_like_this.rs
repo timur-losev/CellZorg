@@ -318,7 +318,8 @@ fn field_use(types: &FieldTypes, field: &str) -> Result<FieldUse, DslError> {
     }
     if let Some(m) = types.mapped(resolved) {
         return match m.type_name {
-            "text" | "keyword" => Ok(FieldUse::Usable(resolved.to_string())),
+            // TextFieldType (annotated_text's too) or KeywordFieldType
+            "text" | "keyword" | es_data::mapping::annotated_text::ANNOTATED_TEXT => Ok(FieldUse::Usable(resolved.to_string())),
             "" => Err(unsupported(format!("[{NAME}] on field [{field}], of a type this node does not map, is not supported yet"))),
             _ => Ok(FieldUse::Other),
         };

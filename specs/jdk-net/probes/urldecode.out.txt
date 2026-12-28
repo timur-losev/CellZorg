@@ -1,0 +1,305 @@
+## 1. plain characters and '+'
+""	""
+"abc"	"abc"
+"+"	" "
+"a+b"	"a b"
+"++"	"  "
+" "	" "
+"a b"	"a b"
+"~!*'();:@&=$,/?#[]"	"~!*'();:@&=$,/?#[]"
+"-_.*"	"-_.*"
+"\u00E9"	"\u00E9"
+"\u20AC"	"\u20AC"
+"\uD83D\uDE00"	"\uD83D\uDE00"
+"\uD800"	"\uD800"
+"\uDC00"	"\uDC00"
+"a\uDC00b"	"a\uDC00b"
+"\uDC00\uD800"	"\uDC00\uD800"
+"\u0000"	"\u0000"
+"\uFFFD"	"\uFFFD"
+"Hello G\u00FCnter"	"Hello G\u00FCnter"
+## 2. escapes of ASCII bytes, hex case
+"%41"	"A"
+"%61"	"a"
+"%7a%7A"	"zz"
+"%2B"	"+"
+"%2b"	"+"
+"%25"	"%"
+"%2541"	"%41"
+"%20"	" "
+"%00"	"\u0000"
+"%7F"	"\u007F"
+"%0a"	"\u000A"
+"%0A"	"\u000A"
+"a%41b"	"aAb"
+"%41%42%43"	"ABC"
+"%41+%42"	"A B"
+"The+string+%C3%BC%40foo-bar"	"The string \u00FC@foo-bar"
+"http%3A%2F%2Fexample.com%2Fa%3Fb%3Dc%26d%3De%23f"	"http://example.com/a?b=c&d=e#f"
+## 3. escapes of multi-byte UTF-8, hex case
+"%C3%A9"	"\u00E9"
+"%c3%a9"	"\u00E9"
+"%C3%a9"	"\u00E9"
+"%c3%A9"	"\u00E9"
+"%E2%82%AC"	"\u20AC"
+"%e2%82%ac"	"\u20AC"
+"%F0%9F%98%80"	"\uD83D\uDE00"
+"%f0%9f%98%80"	"\uD83D\uDE00"
+"%F4%8F%BF%BF"	"\uDBFF\uDFFF"
+"%EF%BB%BF"	"\uFEFF"
+"%EF%BB%BFabc"	"\uFEFFabc"
+"%EF%BF%BF"	"\uFFFF"
+"%EF%BF%BE"	"\uFFFE"
+"%EF%B7%90"	"\uFDD0"
+"caf%C3%A9+%E2%82%AC%F0%9F%98%80.txt"	"caf\u00E9 \u20AC\uD83D\uDE00.txt"
+"%C3%A9%C3%A9"	"\u00E9\u00E9"
+"\u00E9%C3%A9"	"\u00E9\u00E9"
+## 4. a run of escapes is broken by '+' or by any plain character
+"%C3+%A9"	"\uFFFD \uFFFD"
+"%C3a%A9"	"\uFFFDa\uFFFD"
+"%C3.%A9"	"\uFFFD.\uFFFD"
+"%E2%82+%AC"	"\uFFFD \uFFFD"
+"%E2+%82%AC"	"\uFFFD \uFFFD\uFFFD"
+"%F0%9F%98a%80"	"\uFFFDa\uFFFD"
+"%F0%9F%98%80%F0%9F%98%80"	"\uD83D\uDE00\uD83D\uDE00"
+"%C3\u00E9%A9"	"\uFFFD\u00E9\uFFFD"
+"%C3%2B%A9"	"\uFFFD+\uFFFD"
+"%C3%25%A9"	"\uFFFD%\uFFFD"
+"%C3%A"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+## 5. malformed UTF-8: lone continuation bytes, bad leads
+"%80"	"\uFFFD"
+"%BF"	"\uFFFD"
+"%80%80"	"\uFFFD\uFFFD"
+"%80%80%80"	"\uFFFD\uFFFD\uFFFD"
+"a%80b"	"a\uFFFDb"
+"%C0"	"\uFFFD"
+"%C1"	"\uFFFD"
+"%F5"	"\uFFFD"
+"%F8"	"\uFFFD"
+"%FC"	"\uFFFD"
+"%FE"	"\uFFFD"
+"%FF"	"\uFFFD"
+"%FF%FE"	"\uFFFD\uFFFD"
+"%FE%FF"	"\uFFFD\uFFFD"
+"%80%41"	"\uFFFDA"
+"%FF%41"	"\uFFFDA"
+## 6. malformed UTF-8: truncated sequences (at end, before ASCII escape, before plain char)
+"%C3"	"\uFFFD"
+"%C3%41"	"\uFFFDA"
+"%C3a"	"\uFFFDa"
+"%C3%C3%A9"	"\uFFFD\u00E9"
+"%E2"	"\uFFFD"
+"%E2%82"	"\uFFFD"
+"%E2%82%41"	"\uFFFDA"
+"%E2%82a"	"\uFFFDa"
+"%E2%41%AC"	"\uFFFDA\uFFFD"
+"%E2%82%E2%82%AC"	"\uFFFD\u20AC"
+"%F0"	"\uFFFD"
+"%F0%9F"	"\uFFFD"
+"%F0%9F%98"	"\uFFFD"
+"%F0%9F%98%41"	"\uFFFDA"
+"%F0%9F%98a"	"\uFFFDa"
+"%F0%9F%41%80"	"\uFFFDA\uFFFD"
+"%F0%41%98%80"	"\uFFFDA\uFFFD\uFFFD"
+"%F0%9F%98%F0%9F%98%80"	"\uFFFD\uD83D\uDE00"
+"%F1%80%80"	"\uFFFD"
+"%F4%8F%BF"	"\uFFFD"
+## 7. malformed UTF-8: overlong encodings
+"%C0%80"	"\uFFFD\uFFFD"
+"%C0%AF"	"\uFFFD\uFFFD"
+"%C1%BF"	"\uFFFD\uFFFD"
+"%C1%81"	"\uFFFD\uFFFD"
+"%E0%80%80"	"\uFFFD\uFFFD\uFFFD"
+"%E0%80%AF"	"\uFFFD\uFFFD\uFFFD"
+"%E0%9F%BF"	"\uFFFD\uFFFD\uFFFD"
+"%E0%A0%80"	"\u0800"
+"%F0%80%80%80"	"\uFFFD\uFFFD\uFFFD\uFFFD"
+"%F0%80%80%AF"	"\uFFFD\uFFFD\uFFFD\uFFFD"
+"%F0%8F%BF%BF"	"\uFFFD\uFFFD\uFFFD\uFFFD"
+"%F0%90%80%80"	"\uD800\uDC00"
+"%F8%88%80%80%80"	"\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD"
+"%FC%84%80%80%80%80"	"\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD\uFFFD"
+## 8. malformed UTF-8: surrogate code points (CESU-8 style)
+"%ED%A0%80"	"\uFFFD"
+"%ED%AF%BF"	"\uFFFD"
+"%ED%B0%80"	"\uFFFD"
+"%ED%BF%BF"	"\uFFFD"
+"%ED%A0%BD%ED%B8%80"	"\uFFFD\uFFFD"
+"%ED%9F%BF"	"\uD7FF"
+"%ED%A0"	"\uFFFD"
+"%ED%80"	"\uFFFD"
+"%EDa"	"\uFFFDa"
+## 9. malformed UTF-8: above U+10FFFF
+"%F4%90%80%80"	"\uFFFD\uFFFD\uFFFD\uFFFD"
+"%F4%8F%BF%BF"	"\uDBFF\uDFFF"
+"%F4%BF%BF%BF"	"\uFFFD\uFFFD\uFFFD\uFFFD"
+"%F5%80%80%80"	"\uFFFD\uFFFD\uFFFD\uFFFD"
+"%F7%BF%BF%BF"	"\uFFFD\uFFFD\uFFFD\uFFFD"
+"%F4%90"	"\uFFFD\uFFFD"
+"%F4%90%80"	"\uFFFD\uFFFD\uFFFD"
+## 10. incomplete trailing escapes
+"%"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"a%"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%4"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"a%4"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%41%"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%41%4"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%%"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%C3%A9%"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%C3%"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%C3%A"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"abc%"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"+%"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%\u00E9"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%\uD83D\uDE00"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uD83D" = 55357
+## 11. escape followed by non-hex characters
+"%4g"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "g" = 103
+"%g4"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "g" = 103
+"%gg"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "g" = 103
+"%zz"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "z" = 122
+"%G0"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "G" = 71
+"%0G"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "G" = 71
+"%%%"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "%" = 37
+"%%41"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "%" = 37
+"%4%41"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "%" = 37
+"% 1"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: " " = 32
+"%1 "	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: " " = 32
+"%  "	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: " " = 32
+"%+1"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "+" = 43
+"%+F"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "+" = 43
+"%+f"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "+" = 43
+"%+0"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "+" = 43
+"%++"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "+" = 43
+"%+-"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "+" = 43
+"%-1"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "-" = 45
+"%-F"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "-" = 45
+"%-f"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "-" = 45
+"%-0"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "-" = 45
+"%--"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "-" = 45
+"%-+"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "-" = 45
+"%+"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%-"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%x1"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "x" = 120
+"%0x"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "x" = 120
+"%.1"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "." = 46
+"%1."	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "." = 46
+"%\u00E91"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u00E9" = 233
+"%1\u00E9"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u00E9" = 233
+"%\uD83D\uDE00"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uD83D" = 55357
+"%\uD83D\uDE00a"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uD83D" = 55357
+"%\uD800a"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uD800" = 55296
+"%a\uDC00"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uDC00" = 56320
+"%41%4g"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "g" = 103
+"%gz"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "g" = 103
+"%zg"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "z" = 122
+"%g"	EX java.lang.IllegalArgumentException: URLDecoder: Incomplete trailing escape (%) pattern
+"%zz%4"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "z" = 122
+"%\u0000\u0000"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0000" = 0
+"%0\u0000"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0000" = 0
+"%\u005C4"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u005C" = 92
+"%\u00224"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: """ = 34
+"%4\uD800"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uD800" = 55296
+"%\uFFFD0"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFFFD" = 65533
+"a%zzb"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "z" = 122
+"%zz%"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "z" = 122
+"%C3%A9%zz"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "z" = 122
+"%+1%-1"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "+" = 43
+## 12. non-ASCII decimal digits and letters inside an escape (Character.digit-style digits)
+"%\uFF10\uFF11"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFF10" = 65296
+"%\uFF11\uFF10"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFF11" = 65297
+"%\uFF14\uFF11"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFF14" = 65300
+"%\uFF21\uFF21"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFF21" = 65313
+"%\uFF41\uFF41"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFF41" = 65345
+"%\uFF26\uFF26"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFF26" = 65318
+"%\uFF27\uFF10"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFF27" = 65319
+"%4\uFF11"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFF11" = 65297
+"%\u0664\u0661"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0664" = 1636
+"%\u06F4\u06F1"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u06F4" = 1780
+"%\u0966\u0967"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0966" = 2406
+"%\u096A\u0967"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u096A" = 2410
+"%\u0E54\u0E51"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0E54" = 3668
+"%\u0663\u0663"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0663" = 1635
+"%\u0660\u0660"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0660" = 1632
+"%-\u0661"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "-" = 45
+"%+\u0661"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "+" = 43
+"%\u00B2\u00B3"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u00B2" = 178
+"%\u2460\u2461"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u2460" = 9312
+"%\u2154\u2155"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u2154" = 8532
+"%\u0391\u0392"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0391" = 913
+"%\u0430\u0431"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0430" = 1072
+"%\u0663\u0663\u0663"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0663" = 1635
+"%\u0663\u0663%\u0663"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0663" = 1635
+"%\uD835\uDFCE\uD835\uDFCF"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uD835" = 55349
+"%\u0664\u0661%\uFF14\uFF12"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0664" = 1636
+"%\u0644\u0661"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\u0644" = 1604
+"%\uFF23\uFF13%\uFF41\uFF19"	EX java.lang.IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "\uFF23" = 65315
+## 13. exhaustive scan: every UTF-16 unit c in the first position ("%" + c + "0") and second position ("%0" + c)
+##     value read with decode(s, ISO_8859_1) (so the byte is visible as one char); UTF-8 success/failure checked to agree
+position 1: 22 units accepted, in 3 runs of consecutive units with consecutive values:
+  U+0030..U+0039 -> 0..9
+  U+0041..U+0046 -> 10..15
+  U+0061..U+0066 -> 10..15
+position 1: failure messages, with counts; <the standard message naming c> = IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "<c>" = <decimal value of c>
+  65514	<the standard message naming c>
+position 1: UTF_8 and ISO_8859_1 disagreeing on success or message: 0
+position 2: 22 units accepted, in 3 runs of consecutive units with consecutive values:
+  U+0030..U+0039 -> 0..9
+  U+0041..U+0046 -> 10..15
+  U+0061..U+0066 -> 10..15
+position 2: failure messages, with counts; <the standard message naming c> = IllegalArgumentException: URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: "<c>" = <decimal value of c>
+  65514	<the standard message naming c>
+position 2: UTF_8 and ISO_8859_1 disagreeing on success or message: 0
+## 14. exhaustive: every pair of printable ASCII chars after '%' that is accepted, other than two hex digits
+0 accepted:
+## 14b. exhaustive: for every pair of chars from U+0020..U+007E and a few others after '%' that fails, the message names the first non-hex char of the two
+failing pairs checked: 9717, with another message: 0
+## 15. exhaustive: every 1-, 2- and 3-byte run of escapes (all 256 values per byte, upper-case hex), against the Unicode U+FFFD maximal-subpart model and the observed model
+  differs from Unicode model: %ED%A0	"\uFFFD"	Unicode model "\uFFFD\uFFFD"
+  differs from Unicode model: %ED%A1	"\uFFFD"	Unicode model "\uFFFD\uFFFD"
+  differs from Unicode model: %ED%A2	"\uFFFD"	Unicode model "\uFFFD\uFFFD"
+  differs from Unicode model: %ED%A3	"\uFFFD"	Unicode model "\uFFFD\uFFFD"
+  differs from Unicode model: %ED%A4	"\uFFFD"	Unicode model "\uFFFD\uFFFD"
+  differs from Unicode model: %ED%A5	"\uFFFD"	Unicode model "\uFFFD\uFFFD"
+runs checked: 16843008, differing from the Unicode maximal-subpart model: 16416, differing from the observed model (ED rule): 0
+## 16. 4-, 5- and 6-byte runs over the boundary byte values, against both models
+  differs from Unicode model: %00%00%ED%A0	"\u0000\u0000\uFFFD"	Unicode model "\u0000\u0000\uFFFD\uFFFD"
+  differs from Unicode model: %00%00%ED%BF	"\u0000\u0000\uFFFD"	Unicode model "\u0000\u0000\uFFFD\uFFFD"
+  differs from Unicode model: %00%41%ED%A0	"\u0000A\uFFFD"	Unicode model "\u0000A\uFFFD\uFFFD"
+  differs from Unicode model: %00%41%ED%BF	"\u0000A\uFFFD"	Unicode model "\u0000A\uFFFD\uFFFD"
+  differs from Unicode model: %00%7F%ED%A0	"\u0000\u007F\uFFFD"	Unicode model "\u0000\u007F\uFFFD\uFFFD"
+  differs from Unicode model: %00%7F%ED%BF	"\u0000\u007F\uFFFD"	Unicode model "\u0000\u007F\uFFFD\uFFFD"
+runs checked: 6008102, differing from the Unicode maximal-subpart model: 304378, differing from the observed model (ED rule): 0
+## 16b. 2,000,000 random runs of 1..12 escaped bytes (fixed seed), bytes drawn half uniformly, half from the boundary values, against the observed model
+  differs from Unicode model: %C2%80%ED%A0%00%61%F4%A6%F4%A0%F1%4E	"\u0080\uFFFD\u0000a\uFFFD\uFFFD\uFFFD\uFFFD\uFFFDN"	Unicode model "\u0080\uFFFD\uFFFD\u0000a\uFFFD\uFFFD\uFFFD\uFFFD\uFFFDN"
+  differs from Unicode model: %EF%FE%00%1E%F1%ED%A5%93	"\uFFFD\uFFFD\u0000\u001E\uFFFD\uFFFD"	Unicode model "\uFFFD\uFFFD\u0000\u001E\uFFFD\uFFFD\uFFFD\uFFFD"
+  differs from Unicode model: %ED%A0%41%F4%C2%A9%08%BB%9F%7F%F1%FE	"\uFFFDA\uFFFD\u00A9\u0008\uFFFD\uFFFD\u007F\uFFFD\uFFFD"	Unicode model "\uFFFD\uFFFDA\uFFFD\u00A9\u0008\uFFFD\uFFFD\u007F\uFFFD\uFFFD"
+  differs from Unicode model: %F0%FF%2C%ED%BD%32%DE	"\uFFFD\uFFFD,\uFFFD2\uFFFD"	Unicode model "\uFFFD\uFFFD,\uFFFD\uFFFD2\uFFFD"
+  differs from Unicode model: %ED%B1%F3	"\uFFFD\uFFFD"	Unicode model "\uFFFD\uFFFD\uFFFD"
+  differs from Unicode model: %ED%BF%E0	"\uFFFD\uFFFD"	Unicode model "\uFFFD\uFFFD\uFFFD"
+runs checked: 2000000, differing from the observed model: 0
+## 16c. runs separated by one plain char or '+' are decoded independently: 500,000 random pairs (fixed seed)
+pairs checked: 500000, differing: 0
+## 17. lower-case hex gives the same result as upper-case on every 1- and 2-byte run
+differing: 0
+## 18. round trip: decode(encode(x)) == x for every code point except surrogates
+differing: 0
+## 19. plain (unescaped) UTF-16 units pass through unchanged: every unit 0..FFFF except '%' and '+', alone and between 'a' and 'b'
+differing: 0
+## 20. null and other arguments
+decode(null, UTF_8)	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "s" is null
+decode("a", (Charset) null)	EX java.lang.NullPointerException: Charset
+decode("", (Charset) null)	EX java.lang.NullPointerException: Charset
+decode(null, (Charset) null)	EX java.lang.NullPointerException: Charset
+decode(null, "UTF-8")	EX java.lang.NullPointerException: Cannot invoke "String.length()" because "s" is null
+decode("a", (String) null)	EX java.lang.NullPointerException: Cannot invoke "String.isEmpty()" because "enc" is null
+decode("a", "bogus")	EX java.io.UnsupportedEncodingException: bogus
+decode("a+b", "bogus")	EX java.io.UnsupportedEncodingException: bogus
+decode("%41", "bogus")	EX java.io.UnsupportedEncodingException: bogus
+decode("%", "bogus")	EX java.io.UnsupportedEncodingException: bogus
+decode("%zz", "bogus")	EX java.io.UnsupportedEncodingException: bogus
+decode("", "")	EX java.io.UnsupportedEncodingException: URLDecoder: empty string enc parameter
+decode("a", "")	EX java.io.UnsupportedEncodingException: URLDecoder: empty string enc parameter
+decode("%C3%A9", "utf8")	"\u00E9"
+decode("%C3%A9", "utf-8")	"\u00E9"
+decode("%C3", "utf8")	"\uFFFD"
+-- 223 D cases; decode(s, "UTF-8") differing from decode(s, UTF_8): 0

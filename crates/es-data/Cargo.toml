@@ -9,6 +9,7 @@ description = "Elasticsearch-compatible mappings and document parsing into Lucen
 [dependencies]
 core-analysis-lucene = { path = "../core-analysis-lucene" }
 core-codec-lucene = { path = "../core-codec-lucene" }
+cr-java-net = { path = "../cr-java-net" }
 cr-java-regex = { path = "../cr-java-regex" }
 es-codec = { path = "../es-codec" }
 serde_json = { version = "1", features = ["preserve_order"] }

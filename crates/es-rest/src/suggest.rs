@@ -591,7 +591,7 @@ fn search_analyzer(types: &dsl::FieldTypes, field: &str, kind: &str) -> Result<c
 fn search_named(types: &dsl::FieldTypes, field: &str) -> Option<std::sync::Arc<es_data::analysis::NamedAnalyzer>> {
     let f = types.mapped(field)?;
     match f.type_name {
-        "text" => f.search_named.clone(),
+        "text" | es_data::mapping::annotated_text::ANNOTATED_TEXT => f.search_named.clone(),
         "keyword" => f.keyword_search.clone(),
         _ => None,
     }

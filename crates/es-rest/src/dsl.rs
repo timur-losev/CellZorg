@@ -395,7 +395,7 @@ const TYPE_NAMES: &[&str] = &[
     "text", "keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos",
     "boolean", "ip", "binary", "geo_point", "dense_vector", "flattened", "integer_range", "long_range", "float_range",
     "double_range", "date_range", "ip_range", "match_only_text", "sparse_vector", "rank_feature", "rank_features",
-    "scaled_float", "search_as_you_type", "prefix", "join", "parent", "percolator", "murmur3",
+    "scaled_float", "search_as_you_type", "prefix", "join", "parent", "percolator", "murmur3", "annotated_text",
 ];
 
 /// A nested object's includes, as its mapping source shows them (the
@@ -1133,10 +1133,10 @@ fn mapped_exists(ty: &str, def: &Value) -> ExistsVia {
     if ty == "rank_features" {
         return ExistsVia::Refused;
     }
-    let doc_values = flag("doc_values", !matches!(ty, "text" | "binary" | "match_only_text" | "search_as_you_type"));
+    let doc_values = flag("doc_values", !matches!(ty, "text" | "binary" | "match_only_text" | "search_as_you_type" | es_data::mapping::annotated_text::ANNOTATED_TEXT));
     let indexed = ty != "binary" && flag("index", true);
     let norms = match ty {
-        "text" | "search_as_you_type" => flag("norms", true),
+        "text" | "search_as_you_type" | es_data::mapping::annotated_text::ANNOTATED_TEXT => flag("norms", true),
         "keyword" => flag("norms", false),
         _ => false,
     };
@@ -1165,7 +1165,7 @@ fn mot_phrase_values(
     m: &es_data::mapping::FieldMapping,
 ) -> crate::reanalyzing::PhraseValues {
     use crate::reanalyzing::{PhraseValues, Values, ValuesFrom};
-    let analyzer = mapping.analysis.analyzer(m.echo.index_analyzer_name());
+    let analyzer = m.index_analyzer(&mapping.analysis);
     let position_increment_gap = analyzer.position_increment_gap.max(0) as u32;
     let read = |from| PhraseValues::Read(Values { from, analyzer: analyzer.clone(), position_increment_gap, constant_score: true, approximate: true });
     if m.doc_values {
@@ -1277,7 +1277,9 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
         }
         // a text field, indexed or not (an unindexed one is Unsupported
         // until its doc values make it queryable)
-        let text = mapping.lookup(path).filter(|m| f.type_name == "text" && matches!(m.kind, es_data::mapping::LeafKind::Text { .. }));
+        let text = mapping
+            .lookup(path)
+            .filter(|m| matches!(f.type_name, "text" | es_data::mapping::annotated_text::ANNOTATED_TEXT) && matches!(m.kind, es_data::mapping::LeafKind::Text { .. }));
         if let Some(m) = text {
             if let es_data::mapping::LeafKind::Text { norms, index_options, position_increment_gap, .. } = m.kind {
                 use es_data::mapping::IndexOptionsParam;
@@ -1299,7 +1301,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
                     if f.positions_from_values && f.kind == FieldKind::Text {
                         f.positions_values = Some(crate::reanalyzing::Values {
                             from: crate::reanalyzing::ValuesFrom::DocValues(split),
-                            analyzer: mapping.analysis.analyzer(m.echo.index_analyzer_name()),
+                            analyzer: m.index_analyzer(&mapping.analysis),
                             position_increment_gap,
                             constant_score: false,
                             approximate: true,
@@ -1308,7 +1310,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
                     if m.columnar_text() && !m.index && f.kind == FieldKind::Text {
                         f.values = Some(crate::reanalyzing::Values {
                             from: crate::reanalyzing::ValuesFrom::DocValues(split),
-                            analyzer: mapping.analysis.analyzer(m.echo.index_analyzer_name()),
+                            analyzer: m.index_analyzer(&mapping.analysis),
                             position_increment_gap,
                             constant_score: false,
                             approximate: false,
@@ -1347,7 +1349,7 @@ pub fn index_flags_from(fields: &mut FieldMap, mapping: &es_data::mapping::Mappi
                 // MatchOnlyTextFieldType.answersTextQueryFromValues; its
                 // queries read the values under a constant score (toQuery)
                 if m.columnar_text() {
-                    let analyzer = mapping.analysis.analyzer(m.echo.index_analyzer_name());
+                    let analyzer = m.index_analyzer(&mapping.analysis);
                     let position_increment_gap = analyzer.position_increment_gap.max(0) as u32;
                     f.values = Some(crate::reanalyzing::Values {
                         from: crate::reanalyzing::ValuesFrom::DocValues(split),
@@ -1429,6 +1431,8 @@ fn mapped_kind(ty: &str, def: &Value) -> FieldKind {
     let indexed = mapped_indexed(def);
     match ty {
         "text" | "search_as_you_type" if indexed => FieldKind::Text,
+        // AnnotatedTextFieldType: a TextFieldType, always indexed
+        es_data::mapping::annotated_text::ANNOTATED_TEXT => FieldKind::Text,
         // RootFlattenedFieldType: a StringFieldType over the root's terms;
         // JoinFieldType and ParentIdFieldType likewise (SIMPLE_MATCH_ONLY)
         "keyword" | "flattened" | "join" | "parent" => FieldKind::Keyword,
@@ -1496,7 +1500,7 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
     let mut f = MappedField::new(mapped_kind(ty, def), mapped_exists(ty, def));
     f.indexed = !matches!(ty, "binary" | es_data::mapping::murmur3::MURMUR3) && mapped_indexed(def);
     f.doc_values =
-        def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text" | "search_as_you_type"));
+        def.get("doc_values").and_then(Value::as_bool).unwrap_or(!matches!(ty, "text" | "binary" | "match_only_text" | "search_as_you_type" | es_data::mapping::annotated_text::ANNOTATED_TEXT));
     f.type_name = TYPE_NAMES.iter().find(|t| **t == ty).copied().unwrap_or("");
     f.similarity = def.get("similarity").is_some_and(|v| !v.is_null());
     f.match_only_text = ty == "match_only_text";
@@ -1513,7 +1517,8 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
         });
         f.index_phrases = def.get("index_phrases").and_then(Value::as_bool).unwrap_or(false);
     }
-    if ty == "text" || ty == "match_only_text" || ty == "search_as_you_type" {
+    let annotated = ty == es_data::mapping::annotated_text::ANNOTATED_TEXT;
+    if ty == "text" || ty == "match_only_text" || ty == "search_as_you_type" || annotated {
         // MatchOnlyTextFieldMapper.Defaults.FIELD_TYPE: docs only
         f.has_positions = ty != "match_only_text" && !matches!(def.get("index_options").and_then(Value::as_str), Some("docs" | "freqs"));
         let given = |k: &str| def.get(k).and_then(Value::as_str).map(str::to_string);
@@ -1523,11 +1528,18 @@ fn mapped_field(ty: &str, def: &Value, analysis: &IndexAnalyzers) -> MappedField
             search_quote_analyzer: given("search_quote_analyzer"),
             ..Echo::default()
         };
+        // AnnotatedTextFieldMapper.wrapAnalyzer: every analyzer of the
+        // field parses annotations
+        let wrap = |a: Arc<es_data::analysis::NamedAnalyzer>| match annotated {
+            true => Arc::new(es_data::mapping::annotated_text::wrap_analyzer(&a)),
+            false => a,
+        };
         if let Resolved::Found(a) = analysis.get(echo.index_analyzer_name()) {
-            f.index_analyzer = Some(a.analyzer.clone());
+            f.index_analyzer = Some(wrap(a).analyzer.clone());
         }
         match (analysis.get(echo.search_analyzer_name(analysis)), analysis.get(echo.search_quote_analyzer_name(analysis))) {
             (Resolved::Found(s), Resolved::Found(q)) => {
+                let (s, q) = (wrap(s), wrap(q));
                 f.search_analyzer = s.analyzer.clone();
                 f.search_quote_analyzer = q.analyzer.clone();
                 f.search_disables_graph = s.disables_graph();

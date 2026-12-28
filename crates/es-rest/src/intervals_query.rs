@@ -457,7 +457,7 @@ fn to_query(field: &str, rule: &Rule, types: &FieldTypes) -> Result<Query, DslEr
     let reads_values = |f: &str| {
         types
             .mapped(types.resolve(f))
-            .is_some_and(|m| m.phrase_values.is_some() || (m.type_name == "text" && (m.values.is_some() || m.positions_values.is_some())))
+            .is_some_and(|m| m.phrase_values.is_some() || (matches!(m.type_name, "text" | es_data::mapping::annotated_text::ANNOTATED_TEXT) && (m.values.is_some() || m.positions_values.is_some())))
     };
     let read: Vec<&str> = std::iter::once(field).chain(masked.iter().map(String::as_str)).collect();
     if read.iter().any(|f| reads_values(f)) && !read.iter().all(|f| reads_values(f)) {
@@ -552,7 +552,7 @@ fn text_type(given: &str, types: &FieldTypes) -> Result<TextType, DslError> {
         FieldKind::FlattenedKeyed => Err(not_text("flattened")),
         FieldKind::Id => Err(not_text("_id")),
         _ => match types.mapped(resolved) {
-            Some(m) if m.type_name == "text" => match &m.search_named {
+            Some(m) if matches!(m.type_name, "text" | es_data::mapping::annotated_text::ANNOTATED_TEXT) => match &m.search_named {
                 // a text field indexing no terms has no positions either
                 Some(a) => Ok(TextType {
                     name: types.resolve(given).to_string(),

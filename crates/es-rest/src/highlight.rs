@@ -640,7 +640,7 @@ struct FieldAnalysis {
 /// The analysis of a field the highlighters read (None: a field type they
 /// do not serve).
 fn field_analysis(mapping: &Mapping, fm: &FieldMapping) -> Option<FieldAnalysis> {
-    let index_analyzer = || mapping.analysis.analyzer(fm.echo.index_analyzer_name());
+    let index_analyzer = || fm.index_analyzer(&mapping.analysis);
     let analysis = |analyzer, position_increment_gap, tokenized, offset_source| FieldAnalysis {
         analyzer,
         position_increment_gap,
@@ -705,6 +705,9 @@ enum HighlighterKind {
     Unified,
     Plain,
     Fvh,
+    /// mapper-annotated-text's AnnotatedTextHighlighter: the unified
+    /// highlighter over values read as annotated text
+    Annotated,
 }
 
 /// HighlightPhase.getProcessor on an index: each field pattern's fields.
@@ -772,6 +775,7 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str, kinds
             "unified" => Ok(HighlighterKind::Unified),
             "plain" => Ok(HighlighterKind::Plain),
             "fvh" => Ok(HighlighterKind::Fvh),
+            es_data::mapping::annotated_text::HIGHLIGHTER if es_data::mapping::annotated_text::installed() => Ok(HighlighterKind::Annotated),
             other => Err(EsException::illegal_argument(format!("unknown highlighter type [{other}] for the field [{pattern}]"))),
         };
         // the masked fields: Sets.newHashSetWithExpectedSize of
@@ -807,7 +811,7 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str, kinds
             if wildcard && kind == HighlighterKind::Fvh && !term_vector_offsets {
                 continue;
             }
-            let index_analyzer = || mapping.analysis.analyzer(fm.echo.index_analyzer_name());
+            let index_analyzer = || fm.index_analyzer(&mapping.analysis);
             let Some(FieldAnalysis { mut analyzer, position_increment_gap, tokenized, offset_source }) = field_analysis(mapping, fm)
             else {
                 return Err(EsException::not_supported(format!(
@@ -883,7 +887,11 @@ pub(crate) fn plan(ctx: &HighlightContext, mapping: &Mapping, index: &str, kinds
                 )));
             }
             if kind != HighlighterKind::Unified {
-                let kind = if kind == HighlighterKind::Plain { "plain" } else { "fvh" };
+                let kind = match kind {
+                    HighlighterKind::Plain => "plain",
+                    HighlighterKind::Fvh => "fvh",
+                    _ => es_data::mapping::annotated_text::HIGHLIGHTER,
+                };
                 return Err(EsException::not_supported(format!(
                     "highlighting runtime field [{name}] with the [{kind}] highlighter is not supported yet"
                 )));
@@ -1017,7 +1025,8 @@ impl HighlightPlan {
             // document that is not the hit's: one that holds none of a
             // field outside its nested path, so nothing matches
             let reads_index = field.highlighter == HighlighterKind::Fvh
-                || (field.highlighter == HighlighterKind::Unified && field.offset_source != OffsetSource::Analysis);
+                || (matches!(field.highlighter, HighlighterKind::Unified | HighlighterKind::Annotated)
+                    && field.offset_source != OffsetSource::Analysis);
             if let (Some(paths), true) = (input.other_doc, reads_index) {
                 if paths.iter().any(|p| field.name.starts_with(&format!("{p}."))) {
                     return Err(EsException::not_supported(format!(
@@ -1046,7 +1055,7 @@ impl HighlightPlan {
         match field.highlighter {
             HighlighterKind::Plain => return self.highlight_plain(field, input, query),
             HighlighterKind::Fvh => return self.highlight_fvh(field, input, query),
-            HighlighterKind::Unified => {}
+            HighlighterKind::Unified | HighlighterKind::Annotated => {}
         }
         let o = &field.options;
         // buildHighlighter
@@ -1104,10 +1113,25 @@ impl HighlightPlan {
             Some(m) if !reads(0, &m.name) => None,
             _ => Some(field.offset_source),
         };
-        let values = self.load_values(field, input)?;
+        let mut values = self.load_values(field, input)?;
         if values.is_empty() {
             return Ok(None);
         }
+        // AnnotatedTextHighlighter.loadFieldValues: the values without
+        // their markup, their annotations for the analyzer and formatter
+        let annotations = match field.highlighter {
+            HighlighterKind::Annotated => {
+                let mut parsed = Vec::with_capacity(values.len());
+                for v in &values {
+                    let at = es_data::mapping::annotated_text::parse(v)
+                        .map_err(|e| EsException::java(e.error_type, e.reason))?;
+                    parsed.push(at);
+                }
+                values = parsed.iter().map(|at| at.text_minus_markup.clone()).collect();
+                Some(parsed)
+            }
+            _ => None,
+        };
         let content: Vec<u16> = values.join("\u{0}").encode_utf16().collect();
         let len = content.len() as i64;
         if query_max_offset.is_none_or(|m| m > self.max_analyzed_offset)
@@ -1168,6 +1192,15 @@ impl HighlightPlan {
                 .map(|m| (m.name.as_str(), &m.analyzer, m.position_increment_gap))
                 .chain(std::iter::once((field.name.as_str(), &field.analyzer, field.position_increment_gap)));
             for (i, (name, analyzer, gap)) in sources.enumerate() {
+                // AnnotatedHighlighterAnalyzer: the field's own analysis
+                // injects each value's annotations
+                let annotated_analyzer = match &annotations {
+                    Some(parsed) if name == field.name => {
+                        Some(es_data::mapping::annotated_text::highlighter_analyzer(analyzer, parsed.clone()))
+                    }
+                    _ => None,
+                };
+                let analyzer = annotated_analyzer.as_ref().unwrap_or(analyzer);
                 let memory = Self::memory_field(name, analyzer, gap, &content, query_max_offset)?;
                 if let Some(list) = &term_components {
                     // FieldOffsetStrategy.getOffsetsEnum of the strategy
@@ -1208,7 +1241,10 @@ impl HighlightPlan {
         if passages.is_empty() {
             return Ok(None);
         }
-        let mut snippets = format(&passages, &content, o);
+        let mut snippets = match &annotations {
+            Some(parsed) => crate::annotated_highlight::format(&passages, &content, parsed, o.html_encoder),
+            None => format(&passages, &content, o),
+        };
         // the snippets with text, by score when asked
         snippets.retain(|(text, _)| text.chars().any(|c| !is_java_whitespace(c)));
         if snippets.is_empty() {

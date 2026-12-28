@@ -778,6 +778,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Slice 1 (2026-12-28): the plugin compiled into the node, loaded from <path.home>/plugins/mapper-annotated-text as plugins-mapper-size is (cz-node plugin install mapper-annotated-text). The annotated_text field type (es-data mapping/annotated_text.rs) and the annotated highlighter are registered only when the plugin is installed. The field takes the text parameters with positions as its default index_options, no fielddata and no index_phrases or index_prefixes; its index, search and search_quote analyzers are wrapped so the markup is parsed and the annotation tokens injected at the positions of the text they cover (type annotation). The annotation values are URL-decoded by the clean-room java.net.URLDecoder of cr-java-net (spec: specs/jdk-net/urlcodec.md), which the ingest urldecode processor now shares. A value whose markup fails fails its document as its analysis fails in Lucene's inversion: the bare parse_exception or illegal_argument_exception, a no-op holding its sequence number. Markup that fails outside indexing is analyzed as raw text (D-0133). The annotated highlighter highlights the text without the markup and returns it with the markup of the annotations that intersect the highlighted passages merged in. Suite mapper_annotatedtext 15 of 15."
   - name: plugins-mapper-murmur3
     es_path: plugins/mapper-murmur3
     files: 6

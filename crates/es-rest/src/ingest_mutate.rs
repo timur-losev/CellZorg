@@ -19,11 +19,7 @@
 // configuration as its factory does and changes the document as its
 // execute does, failing with the same messages.
 //
-// URLDecoder.decode (the JDK's) is written out here from its documented
-// contract: `+` is a space, each run of `%XX` escapes is a run of UTF-8
-// bytes. Character.digit is taken over ASCII and the full-width Latin
-// letters and digits; the other Unicode decimal digits it accepts in an
-// escape are refused as illegal hex characters.
+// URLDecoder.decode (the JDK's) comes from cr-java-net (clean-room).
 
 use std::cmp::Ordering;
 
@@ -410,84 +406,15 @@ impl StringProcessor {
     }
 }
 
-/// Character.digit(c, 16) over ASCII and the full-width Latin forms.
-fn hex_digit(c: u16) -> Option<u32> {
-    match c {
-        0x30..=0x39 => Some((c - 0x30) as u32),
-        0x41..=0x46 => Some((c - 0x41 + 10) as u32),
-        0x61..=0x66 => Some((c - 0x61 + 10) as u32),
-        0xFF10..=0xFF19 => Some((c - 0xFF10) as u32),
-        0xFF21..=0xFF26 => Some((c - 0xFF21 + 10) as u32),
-        0xFF41..=0xFF46 => Some((c - 0xFF41 + 10) as u32),
-        _ => None,
-    }
-}
-
-/// Integer.parseInt(s, begin, begin + 2, 16), with its error message.
-fn parse_hex_pair(units: &[u16], begin: usize) -> Result<i32, String> {
-    let text = String::from_utf16_lossy(&units[begin..begin + 2]);
-    let error = |at: usize| format!("Error at index {at} in: \"{text}\"");
-    let (negative, start) = match units[begin] {
-        0x2D => (true, 1),
-        0x2B => (false, 1),
-        c if c < 0x30 => return Err(error(0)),
-        _ => (false, 0),
-    };
-    let mut v: i32 = 0;
-    for (i, &c) in units[begin + start..begin + 2].iter().enumerate() {
-        match hex_digit(c) {
-            Some(d) => v = v * 16 + d as i32,
-            None => return Err(error(start + i)),
-        }
-    }
-    Ok(if negative { -v } else { v })
-}
-
 /// BytesProcessor.apply: ByteSizeValue.parseBytesSizeValue(value, null,
 /// "Ingest Field").getBytes()
 pub(crate) fn parse_bytes(value: &str) -> Result<i64, EsException> {
     Ok(es_index::byte_size::parse_bytes_size_value(value, "Ingest Field")?.bytes)
 }
 
-/// URLDecoder.decode(value, UTF-8)
+/// URLDecoder.decode(value, UTF-8) (cr-java-net)
 pub(crate) fn url_decode(value: &str) -> Result<String, EsException> {
-    let units: Vec<u16> = value.encode_utf16().collect();
-    let n = units.len();
-    let mut out: Vec<u16> = Vec::with_capacity(n);
-    let mut i = 0;
-    while i < n {
-        let mut c = units[i];
-        match c {
-            0x2B => {
-                out.push(0x20);
-                i += 1;
-            }
-            0x25 => {
-                let mut bytes: Vec<u8> = Vec::new();
-                while i + 2 < n && c == 0x25 {
-                    let v = parse_hex_pair(&units, i + 1)
-                        .map_err(|m| illegal(format!("URLDecoder: Illegal hex characters in escape (%) pattern - {m}")))?;
-                    if v < 0 {
-                        return Err(illegal("URLDecoder: Illegal hex characters in escape (%) pattern - negative value".into()));
-                    }
-                    bytes.push(v as u8);
-                    i += 3;
-                    if i < n {
-                        c = units[i];
-                    }
-                }
-                if i < n && c == 0x25 {
-                    return Err(illegal("URLDecoder: Incomplete trailing escape (%) pattern".into()));
-                }
-                out.extend(String::from_utf8_lossy(&bytes).encode_utf16());
-            }
-            _ => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    Ok(String::from_utf16_lossy(&out))
+    cr_java_net::url_codec::decode(value).map_err(|e| illegal(e.message().to_string()))
 }
 
 // ------------------------------------------------------------ factories
@@ -680,9 +607,10 @@ mod tests {
         assert_eq!(url_decode("%").unwrap_err().reason, "URLDecoder: Incomplete trailing escape (%) pattern");
         assert_eq!(url_decode("%4").unwrap_err().reason, "URLDecoder: Incomplete trailing escape (%) pattern");
         assert_eq!(url_decode("%41%").unwrap_err().reason, "URLDecoder: Incomplete trailing escape (%) pattern");
-        assert_eq!(url_decode("%zz1").unwrap_err().reason, "URLDecoder: Illegal hex characters in escape (%) pattern - Error at index 0 in: \"zz\"");
-        assert_eq!(url_decode("%4z1").unwrap_err().reason, "URLDecoder: Illegal hex characters in escape (%) pattern - Error at index 1 in: \"4z\"");
-        assert_eq!(url_decode("%-1x").unwrap_err().reason, "URLDecoder: Illegal hex characters in escape (%) pattern - negative value");
+        let illegal = |c: &str, n: u32| format!("URLDecoder: Illegal hex characters in escape (%) pattern - not a hexadecimal digit: \"{c}\" = {n}");
+        assert_eq!(url_decode("%zz1").unwrap_err().reason, illegal("z", 122));
+        assert_eq!(url_decode("%4z1").unwrap_err().reason, illegal("z", 122));
+        assert_eq!(url_decode("%-1x").unwrap_err().reason, illegal("-", 45));
         assert_eq!(url_decode("%FF").unwrap(), "\u{FFFD}");
     }
 

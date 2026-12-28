@@ -73,6 +73,8 @@ pub enum TokenType {
     Gram,
     /// MinHashFilter.MIN_HASH_TYPE
     MinHash,
+    /// TypeAttribute.setType with a type a filter outside Lucene names
+    Named(&'static str),
 }
 
 impl TokenType {
@@ -102,6 +104,7 @@ impl TokenType {
             TokenType::Single => "<SINGLE>",
             TokenType::Gram => "gram",
             TokenType::MinHash => "MIN_HASH",
+            TokenType::Named(name) => name,
         }
     }
 }

@@ -381,11 +381,11 @@ fn field_analyzer(analysis: &IndexAnalyzers, mapping: &Mapping, field: &str) -> 
     Ok(Some(match &fm.kind {
         // TextParams.Analyzers.getIndexAnalyzer: the gap the field gives it
         LeafKind::Text { position_increment_gap, .. } => {
-            let mut a = (*analysis.analyzer(fm.echo.index_analyzer_name())).clone();
+            let mut a = (*fm.index_analyzer(&analysis)).clone();
             a.position_increment_gap = *position_increment_gap as i32;
             a
         }
-        LeafKind::MatchOnlyText | LeafKind::SearchAsYouType { .. } => (*analysis.analyzer(fm.echo.index_analyzer_name())).clone(),
+        LeafKind::MatchOnlyText | LeafKind::SearchAsYouType { .. } => (*fm.index_analyzer(&analysis)).clone(),
         // KeywordFieldMapper.indexAnalyzers: the normalizer, else
         // Lucene.KEYWORD_ANALYZER
         LeafKind::Keyword { normalizer, .. } => match analysis.keyword_normalizer(normalizer.as_deref()) {
