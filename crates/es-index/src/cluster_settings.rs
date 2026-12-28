@@ -20,7 +20,8 @@
 //     (MAXIMUM_VOTING_CONFIG_EXCLUSIONS_SETTING)
 //   server/src/main/java/org/elasticsearch/search/SearchService.java (DEFAULT_KEEPALIVE_SETTING,
 //     MAX_KEEPALIVE_SETTING, MAX_OPEN_SCROLL_CONTEXT, validateKeepAlives,
-//     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS, ALLOW_EXPENSIVE_QUERIES)
+//     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS, ALLOW_EXPENSIVE_QUERIES,
+//     ENABLE_REWRITE_AGGS_TO_FILTER_BY_FILTER)
 //   server/src/main/java/org/elasticsearch/common/settings/AbstractScopedSettings.java (validateUpdate)
 //   server/src/main/java/org/elasticsearch/ingest/IngestSettings.java (MAX_PIPELINES,
 //     MAX_PIPELINE_SIZE, MAX_TOTAL_METADATA_SIZE)
@@ -105,6 +106,12 @@ pub const DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS: &str = "search.default_allow_par
 /// (SearchExecutionContext.allowExpensiveQueries).
 pub const ALLOW_EXPENSIVE_QUERIES: &str = "search.allow_expensive_queries";
 
+/// SearchService.ENABLE_REWRITE_AGGS_TO_FILTER_BY_FILTER (boolean, default
+/// true, Dynamic, NodeScope): whether aggregations may be rewritten into
+/// filter-by-filter collection (AggregationContext
+/// .enableRewriteToFilterByFilter).
+pub const REWRITE_TO_FILTER_BY_FILTER: &str = "search.aggs.rewrite_to_filter_by_filter";
+
 /// RepositoriesService.DEFAULT_REPOSITORY_SETTING (simpleString, Dynamic,
 /// NodeScope): the repository snapshot operations default to; empty for
 /// none. It is validated as a repository name, and against the registered
@@ -157,7 +164,7 @@ pub const ALLOWED_INLINE_METRIC_SCRIPTS: &str = "search.aggs.allowed_inline_metr
 pub const ALLOWED_STORED_METRIC_SCRIPTS: &str = "search.aggs.allowed_stored_metric_scripts";
 
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 23] = [
+const MODELLED: [&str; 24] = [
     MAX_SYNONYM_RULES,
     MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
@@ -169,6 +176,7 @@ const MODELLED: [&str; 23] = [
     MAX_BUCKETS,
     DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS,
     ALLOW_EXPENSIVE_QUERIES,
+    REWRITE_TO_FILTER_BY_FILTER,
     crate::ingest::MAX_PIPELINES,
     crate::ingest::MAX_PIPELINE_SIZE,
     crate::ingest::MAX_TOTAL_METADATA_SIZE,
@@ -249,6 +257,7 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         DESTRUCTIVE_REQUIRES_NAME
         | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS
         | ALLOW_EXPENSIVE_QUERIES
+        | REWRITE_TO_FILTER_BY_FILTER
         | ONLY_ALLOWED_METRIC_SCRIPTS => {
             parse_bool_setting(text).map(|_| ())
         }
@@ -358,6 +367,11 @@ impl ClusterSettings {
 
     pub fn allow_expensive_queries(&self) -> bool {
         self.get(ALLOW_EXPENSIVE_QUERIES).and_then(|t| parse_bool_setting(&t).ok()).unwrap_or(true)
+    }
+
+    /// search.aggs.rewrite_to_filter_by_filter (true when unset)
+    pub fn rewrite_to_filter_by_filter(&self) -> bool {
+        self.get(REWRITE_TO_FILTER_BY_FILTER).and_then(|t| parse_bool_setting(&t).ok()).unwrap_or(true)
     }
 
     /// The text of a keep alive setting (its default's when unset).

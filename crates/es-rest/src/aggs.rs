@@ -1565,9 +1565,11 @@ struct Thresholds<'a> {
 /// MAX_ORDS_TO_TRY_FILTERS (1000) values, each term query unites with the
 /// top-level query into one query (here: a query that rewrites to
 /// match_all), and, with a second value, no segment has a `_doc_count`
-/// field. The caller checks the mode and the query.
+/// field; and the cluster allows the rewrite
+/// (search.aggs.rewrite_to_filter_by_filter, AdapterBuilder.build). The
+/// caller checks the mode and the query.
 fn filter_by_filter(reader: &IndexReader, spec: &AggSpec, r: &Resolved, types: &FieldTypes) -> Result<bool, DslError> {
-    if r.text.is_some() {
+    if !rewrite_to_filter_by_filter(types) || r.text.is_some() {
         return Ok(false);
     }
     let indexed = match types.flattened_key(&spec.field) {
@@ -1587,6 +1589,14 @@ fn filter_by_filter(reader: &IndexReader, spec: &AggSpec, r: &Resolved, types: &
     }
     let max_ord = values.len();
     Ok(max_ord > 0 && max_ord <= 1000 && !(max_ord >= 2 && doc_count_field))
+}
+
+/// AggregationContext.enableRewriteToFilterByFilter: the cluster's
+/// search.aggs.rewrite_to_filter_by_filter
+fn rewrite_to_filter_by_filter(types: &FieldTypes) -> bool {
+    match types {
+        FieldTypes::Mapping(m) => m.limits.rewrite_to_filter_by_filter,
+    }
 }
 
 /// NumericTermsAggregator's collectZeroDocEntriesIfNeeded: with

@@ -916,6 +916,11 @@ impl Target<'_> {
                         .node()
                         .and_then(|n| n.indices.as_ref().map(|i| i.cluster_settings().allow_expensive_queries()))
                         .unwrap_or(true),
+                    rewrite_to_filter_by_filter: self
+                        .client
+                        .node()
+                        .and_then(|n| n.indices.as_ref().map(|i| i.cluster_settings().rewrite_to_filter_by_filter()))
+                        .unwrap_or(true),
                     allow_unmapped_fields: es_index::settings::allow_unmapped_fields(&get),
                 };
                 Ok(kinds)

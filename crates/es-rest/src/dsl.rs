@@ -570,6 +570,9 @@ pub struct QueryLimits {
     /// search.allow_expensive_queries, the cluster's
     /// (SearchExecutionContext.allowExpensiveQueries)
     pub allow_expensive_queries: bool,
+    /// search.aggs.rewrite_to_filter_by_filter, the cluster's
+    /// (AggregationContext.enableRewriteToFilterByFilter)
+    pub rewrite_to_filter_by_filter: bool,
     /// index.query.parse.allow_unmapped_fields
     /// (IndexSettings.isDefaultAllowUnmappedFields)
     pub allow_unmapped_fields: bool,
@@ -591,6 +594,7 @@ impl Default for QueryLimits {
             max_rescore_window: 10_000,
             version_created: es_codec::index_metadata::INDEX_VERSION_CURRENT,
             allow_expensive_queries: true,
+            rewrite_to_filter_by_filter: true,
             allow_unmapped_fields: true,
         }
     }

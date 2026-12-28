@@ -740,7 +740,7 @@ fn date_histogram(cx: &Cx, spec: &AggSpec, d: &DateHistogramSpec, r: &Resolved, 
     // adaptIntoFiltersOrNull: a field aligned with the search index (here:
     // indexed, no script, no missing value), not of nanosecond resolution
     let indexed = cx.types.mapped(&spec.field).is_some_and(|m| m.indexed);
-    if indexed && !nanos && average >= DOCS_PER_RANGE_TO_USE_FILTERS {
+    if indexed && !nanos && average >= DOCS_PER_RANGE_TO_USE_FILTERS && super::rewrite_to_filter_by_filter(cx.types) {
         return Err(refused("a [date_histogram] aggregation adapted to filters".into()));
     }
     // NumericRangeAggregator.getLeafCollector: per leaf collector, whether
