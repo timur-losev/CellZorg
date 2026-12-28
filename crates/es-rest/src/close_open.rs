@@ -148,10 +148,12 @@ pub fn open_index(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
     // every concrete index is waited for, open already or not; the copies
     // of the indices opened now are initializing when first looked at
     let reachable = reachable(&project, wait_for, &names);
-    crate::synonyms::check_shards_can_start(node, &names)?;
     let started = Instant::now();
-    let opened = node.indices_service()?.open_indices(&names)?;
+    let indices = node.indices_service()?;
+    let opened = indices.open_indices(&names)?;
     let acknowledged = acknowledged(ack_timeout, opened, started.elapsed());
+    // a primary whose recovery failed never becomes active
+    let reachable = reachable && names.iter().all(|n| indices.get(n).is_none_or(|s| !s.has_unassigned_primary()));
     let met = acknowledged && shards_acknowledged(wait_for == Some(0), reachable, opened, ack_timeout);
     Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged},"shards_acknowledged":{met}}}"#)))
 }

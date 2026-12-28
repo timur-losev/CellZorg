@@ -1228,8 +1228,10 @@ fn write_items(
     // concurrently in Elasticsearch: one wait covers them all.
     let checks: Vec<(Option<EsException>, Option<String>)> = groups
         .iter()
-        .map(|(svc, _, _)| match index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
+        .map(|(svc, shard, _)| match index_blocked_exception(BlockLevel::Write, svc.name(), &svc.blocks()) {
             Some(e) => (Some(e), None),
+            // retryBecauseUnavailable: the primary has no active copy
+            None if !svc.primary_active(*shard) => (None, Some("primary shard is not active".to_string())),
             None => (None, active_shard_count_failure(wait.count, 1 + svc.number_of_replicas())),
         })
         .collect();
@@ -1929,6 +1931,15 @@ pub(crate) fn shard_get_with_source(
     // IndexRouting.getShard: a time_series index's ExtractFromSource takes
     // the routing hash the id carries
     let shard_id = svc.id_shard(id, routing)?;
+    if !svc.primary_active(shard_id) {
+        // TransportSingleShardAction: no copy of the shard to send the get
+        // to (GetRequest.toString)
+        return Err(EsException::new(
+            "no_shard_available_action_exception",
+            format!("No shard available for [get [{}][{id}]: routing [{}]]", svc.name(), routing.unwrap_or("null")),
+            503,
+        ));
+    }
     if refresh && !realtime {
         svc.refresh_shard(shard_id)?;
     }

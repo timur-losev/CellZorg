@@ -40,7 +40,7 @@ use es_codec::index_metadata::{IndexMetadata, SettingValue};
 use es_codec::smile::SmileValue;
 use es_index::blocks::{BlockLevel, ClusterBlock};
 use es_index::errors::EsException;
-use es_index::indices::UnassignedReplica;
+use es_index::indices::{UnassignedPrimary, UnassignedReplica};
 use es_index::templates::java_hash_ordered;
 use serde_json::Value;
 
@@ -573,6 +573,8 @@ pub(crate) struct IndexRouting {
     /// the in-sync allocation id of each shard's primary
     pub(crate) primaries: Vec<String>,
     pub(crate) replicas: Vec<UnassignedReplica>,
+    /// by shard: the primary's UnassignedInfo when it is not started
+    unassigned_primaries: Vec<Option<UnassignedPrimary>>,
 }
 
 impl IndexRouting {
@@ -597,11 +599,54 @@ impl IndexRouting {
         )
     }
 
+    /// ShardRouting.toXContent of an unassigned primary
+    fn unassigned_primary(&self, shard: usize, p: &UnassignedPrimary) -> String {
+        let source = if p.existing_store {
+            r#"{"type":"EXISTING_STORE","bootstrap_new_history_uuid":false}"#
+        } else {
+            r#"{"type":"EMPTY_STORE"}"#
+        };
+        // UnassignedInfo.toXContent
+        let mut info = format!(
+            r#""reason":{},"at":{}"#,
+            string(p.reason),
+            string(&crate::aggs::format_date_millis(p.at_millis))
+        );
+        if p.failed_attempts > 0 {
+            info.push_str(&format!(r#","failed_attempts":{},"failed_nodes":[{}]"#, p.failed_attempts, string(&self.node_id)));
+        }
+        info.push_str(r#","delayed":false"#);
+        if p.failed_attempts > 0 {
+            info.push_str(&format!(r#","last_node":{}"#, string(&self.node_id)));
+        }
+        if let Some(details) = &p.details {
+            info.push_str(&format!(r#","details":{}"#, string(details)));
+        }
+        info.push_str(&format!(r#","allocation_status":{}"#, string(p.allocation_status)));
+        format!(
+            r#"{{"state":"UNASSIGNED","primary":true,"node":null,"relocating_node":null,"shard":{shard},"index":{},"recovery_source":{source},"recovery_priority":{},"unassigned_info":{{{info}}},"relocation_failure_info":{{"failed_attempts":0}}}}"#,
+            string(&self.name),
+            string(p.priority),
+        )
+    }
+
+    /// The primary of `shard`: started here, or unassigned.
+    fn primary(&self, shard: usize) -> String {
+        match self.unassigned_primaries.get(shard).and_then(Option::as_ref) {
+            Some(p) => self.unassigned_primary(shard, p),
+            None => self.started(shard),
+        }
+    }
+
+    pub(crate) fn primary_started(&self, shard: usize) -> bool {
+        self.unassigned_primaries.get(shard).is_none_or(Option::is_none)
+    }
+
     /// ClusterState.indexRoutingTableXContent
     fn table_xcontent(&self) -> String {
         let shards: Vec<String> = (0..self.primaries.len())
             .map(|s| {
-                let mut copies = vec![self.started(s)];
+                let mut copies = vec![self.primary(s)];
                 copies.extend(self.replicas.iter().map(|r| self.unassigned(s, r)));
                 format!(r#""{s}":[{}]"#, copies.join(","))
             })
@@ -610,11 +655,16 @@ impl IndexRouting {
     }
 
     fn unassigned_xcontent(&self) -> Vec<String> {
-        (0..self.primaries.len()).flat_map(|s| self.replicas.iter().map(move |r| self.unassigned(s, r))).collect()
+        (0..self.primaries.len())
+            .flat_map(|s| {
+                let primary = (!self.primary_started(s)).then(|| self.primary(s));
+                primary.into_iter().chain(self.replicas.iter().map(move |r| self.unassigned(s, r)))
+            })
+            .collect()
     }
 
     fn assigned_xcontent(&self) -> Vec<String> {
-        (0..self.primaries.len()).map(|s| self.started(s)).collect()
+        (0..self.primaries.len()).filter(|&s| self.primary_started(s)).map(|s| self.started(s)).collect()
     }
 }
 
@@ -630,7 +680,9 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
     names.dedup();
     let mut out = Vec::new();
     for name in names {
+        let mut unassigned_primaries = Vec::new();
         let (in_sync, replicas): (Value, Vec<UnassignedReplica>) = if let Some(index) = svc.get(&name) {
+            unassigned_primaries = index.unassigned_primaries();
             let md = index.metadata();
             let in_sync = serde_json::to_value(
                 md.in_sync_allocations
@@ -670,7 +722,7 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
                     .to_string()
             })
             .collect();
-        out.push(IndexRouting { name, node_id: node.local.id.clone(), primaries, replicas });
+        out.push(IndexRouting { name, node_id: node.local.id.clone(), primaries, replicas, unassigned_primaries });
     }
     Ok(out)
 }

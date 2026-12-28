@@ -148,8 +148,26 @@ impl IndexShard {
         settings: EngineSettings,
         merge_after_recovery: bool,
     ) -> Result<IndexShard, BoxErr> {
+        Self::create_with_term(shard_path, index_uuid, node_id, allocation_id, 1, mapping, settings, merge_after_recovery, "UNASSIGNED_NEW_PRIMARY")
+    }
+
+    /// A new, empty primary under `primary_term` (an empty-store primary
+    /// allocated after its earlier attempts failed or were not allowed),
+    /// `priority` its routing's RecoveryPriority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with_term(
+        shard_path: &Path,
+        index_uuid: &str,
+        node_id: &str,
+        allocation_id: &str,
+        primary_term: i64,
+        mapping: Arc<Mapping>,
+        settings: EngineSettings,
+        merge_after_recovery: bool,
+        priority: &'static str,
+    ) -> Result<IndexShard, BoxErr> {
         // the primary of a new index (IndexRoutingTable.initializeAsNew)
-        let mut recovery = RecoveryState::start(RecoverySourceType::EmptyStore, "UNASSIGNED_NEW_PRIMARY");
+        let mut recovery = RecoveryState::start(RecoverySourceType::EmptyStore, priority);
         std::fs::create_dir_all(shard_path)?;
         persist_shard_state(shard_path, index_uuid, allocation_id)?;
         // prepareForIndexRecovery; an empty store has no file details
@@ -158,11 +176,11 @@ impl IndexShard {
         // the empty store and translog and opens the engine on them
         recovery.set_stage(Stage::VerifyIndex);
         recovery.set_stage(Stage::Translog);
-        let engine = Engine::create(shard_path, 1, mapping, settings)?;
+        let engine = Engine::create(shard_path, primary_term, mapping, settings)?;
         let replayed = engine.translog_recovery();
         recovery.set_translog(replayed.total_operations, replayed.recovered_operations);
         // RetentionLeases.EMPTY, persisted by the empty-store recovery
-        let empty = RetentionLeases { primary_term: 1, version: 0, leases: Vec::new() };
+        let empty = RetentionLeases { primary_term, version: 0, leases: Vec::new() };
         state_format::write_and_cleanup(RETENTION_LEASES_PREFIX, shard_path, &empty.to_bytes())?;
         let mut shard = Self::with_engine(engine, shard_path, node_id, allocation_id, empty.clone(), empty, recovery);
         shard.finish_recovery(merge_after_recovery)?;

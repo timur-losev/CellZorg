@@ -133,10 +133,12 @@ mod migrate;
 mod rollover;
 mod time_series_range;
 mod update_settings;
+mod unassigned;
 pub use index_blocks::{AddBlockResult, VERIFIED_READ_ONLY};
 pub use resize::ResizeRequest;
 pub use rollover::{RolloverOutcome, RolloverRequest};
 pub use update_settings::SettingsUpdate;
+pub use unassigned::{enable_allows_primary, MAX_RETRIES};
 use crate::shard::{now_millis, ClosedShard, IndexShard, SHARD_INACTIVE_TIME};
 use crate::recovery_state::SnapshotSource;
 use crate::shard_metrics::ShardMetrics;
@@ -462,6 +464,32 @@ pub struct IndexService {
     timers: Mutex<Timers>,
     /// why each replica copy is unassigned, by copy (every shard alike)
     unassigned: Mutex<Vec<UnassignedReplica>>,
+    /// by shard id: why the primary has no started copy here (its cell
+    /// is empty), None for a started primary (and every copy of a closed
+    /// index)
+    primaries: Mutex<Vec<Option<UnassignedPrimary>>>,
+}
+
+/// The UnassignedInfo of a primary without a started copy: the enable
+/// decider has not let it be allocated, or it failed to start as often as
+/// MaxRetryAllocationDecider allows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnassignedPrimary {
+    /// UnassignedInfo.Reason
+    pub reason: &'static str,
+    /// unassignedTimeMillis
+    pub at_millis: i64,
+    /// UnassignedInfo.failedAllocations
+    pub failed_attempts: u32,
+    /// UnassignedInfo.message of the last failure
+    pub details: Option<String>,
+    /// UnassignedInfo.AllocationStatus
+    pub allocation_status: &'static str,
+    /// ShardRouting.RecoveryPriority
+    pub priority: &'static str,
+    /// the recovery source: EXISTING_STORE (the copy has a store here),
+    /// else EMPTY_STORE
+    pub existing_store: bool,
 }
 
 /// The UnassignedInfo and RecoveryPriority of an unassigned replica copy.
@@ -617,6 +645,7 @@ impl IndexService {
         // state (creation, close and open replace it)
         let recovered = UnassignedReplica::now("CLUSTER_RECOVERED", "UNASSIGNED_UNEXPECTED");
         let unassigned = Mutex::new(vec![recovered; metadata.number_of_replicas() as usize]);
+        let primaries = Mutex::new(vec![None; metadata.number_of_shards() as usize]);
         let store_interval = crate::settings::store_stats_refresh_interval(&|k| metadata.setting(k).map(str::to_string))
             .map_err(|e| e.reason)?;
         let store_sizes =
@@ -652,7 +681,29 @@ impl IndexService {
                 next_global_checkpoint_sync: now + GLOBAL_CHECKPOINT_SYNC_INTERVAL,
             }),
             unassigned,
+            primaries,
         })
+    }
+
+    /// Why each primary has no started copy, by shard id (None: started).
+    pub fn unassigned_primaries(&self) -> Vec<Option<UnassignedPrimary>> {
+        self.primaries.lock().unwrap().clone()
+    }
+
+    /// Whether the primary of shard `id` is active (a closed index's
+    /// copies are).
+    pub fn primary_active(&self, id: u32) -> bool {
+        self.primaries.lock().unwrap().get(id as usize).is_none_or(Option::is_none)
+    }
+
+    /// Whether some primary of the index has no started copy.
+    pub fn has_unassigned_primary(&self) -> bool {
+        self.primaries.lock().unwrap().iter().any(Option::is_some)
+    }
+
+    /// The number of active primaries.
+    pub fn active_primaries(&self) -> u32 {
+        self.primaries.lock().unwrap().iter().filter(|p| p.is_none()).count() as u32
     }
 
     /// The unassigned replica copies of each shard (UnassignedInfo and
@@ -833,6 +884,10 @@ impl IndexService {
         if guard.is_none() {
             if self.is_closed() {
                 return Err(EsException::index_closed(&self.name, &self.uuid));
+            }
+            if !self.primary_active(id) {
+                // the shard has no active copy to send the request to
+                return Err(no_shard_available());
             }
             return Err(EsException::index_not_found(&self.name));
         }
@@ -1061,9 +1116,13 @@ impl IndexService {
         Ok(())
     }
 
-    /// The refresh API: every shard (TransportShardRefreshAction per shard).
+    /// The refresh API: every shard (TransportShardRefreshAction per shard);
+    /// a shard without an active primary is neither refreshed nor failed.
     pub fn refresh(&self) -> Result<(), EsException> {
         for id in 0..self.number_of_shards() {
+            if !self.primary_active(id) {
+                continue;
+            }
             let mut shard = self.shard(id)?;
             shard.refresh().map_err(|e| self.engine_error(id, e))?;
             // a replication action: updateCheckPoints
@@ -1233,6 +1292,9 @@ impl IndexService {
     /// The flush API on every shard (wait_if_ongoing=true).
     pub fn flush(&self, force: bool) -> Result<(), EsException> {
         for id in 0..self.number_of_shards() {
+            if !self.primary_active(id) {
+                continue;
+            }
             let mut shard = self.shard(id)?;
             shard.flush(force).map_err(|e| self.engine_error(id, e))?;
             // TransportShardFlushAction, a replication action:
@@ -1564,8 +1626,13 @@ fn servable(idx: &LoadedIndex, env: &NodeEnvironment) -> Result<(IndexMetadata, 
         return Err(format!("{} primary terms for {shards} shards", meta.primary_terms.len()));
     }
     // every shard's in-sync copy must be here: this node is the only one
+    // (an open index's shard without one never started: it recovers an
+    // empty store once allocated)
     for shard in 0..shards {
         if meta.in_sync_allocations.get(&(shard as i32)).and_then(|ids| ids.first()).is_none() {
+            if meta.state == IndexState::Open {
+                continue;
+            }
             return Err(format!("no in-sync copy of shard {shard}"));
         }
         if !env.index_path(&idx.uuid).join(shard.to_string()).is_dir() {
@@ -1657,11 +1724,19 @@ impl IndicesService {
         for idx in loaded {
             match servable(&idx, &env) {
                 Ok((mut meta, mapping)) => {
-                    // the restarted primaries: new primary terms, metadata version + 1
-                    for term in &mut meta.primary_terms {
-                        *term += 1;
+                    // the restarted primaries: new primary terms, metadata
+                    // version + 1 (a primary that never started keeps its
+                    // term until it is allocated)
+                    let mut restarted = false;
+                    for (shard, term) in meta.primary_terms.iter_mut().enumerate() {
+                        if meta.in_sync_allocations.get(&(shard as i32)).is_some_and(|ids| !ids.is_empty()) {
+                            *term += 1;
+                            restarted = true;
+                        }
                     }
-                    meta.version += 1;
+                    if restarted {
+                        meta.version += 1;
+                    }
                     candidates.push((meta, mapping, idx));
                 }
                 Err(reason) => {
@@ -1775,6 +1850,10 @@ impl IndicesService {
                 failures.push((svc.name().to_string(), e));
             }
         }
+        // the reroute after recovery: the primaries that never started
+        if let Err(e) = self.reroute_unassigned(false) {
+            failures.push((String::new(), e));
+        }
         failures
     }
 
@@ -1794,7 +1873,7 @@ impl IndicesService {
     /// that fails to start is not modelled here.
     fn shards_failed_to_start(name: &str, e: EsException) -> EsException {
         EsException::not_supported(format!(
-            "an index whose shards fail to start is not supported yet: the search analyzers of [{name}] fail to load: {}",
+            "a restored or resized index whose shards fail to start is not supported yet: the search analyzers of [{name}] fail to load: {}",
             e.reason
         ))
     }
@@ -1836,8 +1915,11 @@ impl IndicesService {
             *self.cluster_settings.write().unwrap() = update.settings.clone();
             crate::breaker::service().apply(&update.settings);
             // TransportClusterUpdateSettingsAction reroutes after an update
-            // that changed the state, acknowledged or not
+            // that changed the state, acknowledged or not: primaries the
+            // enable decider kept unassigned may be allocated now
             gateway.balance.submit();
+            drop(gateway);
+            self.reroute_unassigned(false)?;
         }
         Ok(update)
     }
@@ -2496,6 +2578,14 @@ impl IndicesService {
         // the creation's reroute adapts the replicas before it assigns
         // the primaries
         adapt_auto_expand_replicas(&mut meta, &self.local_node());
+        // EnableAllocationDecider: the new primaries (an empty store each)
+        // may stay unassigned; the index is then published as created
+        // (version 1), its primaries without a term
+        let allocate = self.new_primaries_allowed(&meta);
+        if !allocate {
+            meta.version = 1;
+            meta.primary_terms = vec![0; number_of_shards as usize];
+        }
         // resolveAndValidateAliases: the request's aliases, then the
         // templates' (validated against the index with its mapping)
         for (alias, alias_meta) in &req.aliases {
@@ -2566,14 +2656,6 @@ impl IndicesService {
             }
         }
         validate_project(&self.alias_holders(&first_state), &streams_after)?;
-        // EnableAllocationDecider: under `none` the new primaries (an empty
-        // store each) stay unassigned, which this node does not model
-        if self.cluster_settings().allocation_enable() == Allocation::None {
-            return Err(EsException::not_supported(format!(
-                "creating index [{}] while [{ALLOCATION_ENABLE}] is [none] is not supported yet: its primaries would stay unassigned",
-                req.name
-            )));
-        }
         let path = self.env.index_path(&uuid);
         let publish_failed = |e: BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
         // createDataStream puts the data stream with its first backing
@@ -2622,6 +2704,13 @@ impl IndicesService {
         }
         let created = (|| -> Result<IndexService, BoxErr> {
             state_format::write_and_cleanup(INDEX_STATE_PREFIX, &path, &meta.to_state_bytes())?;
+            if !allocate {
+                let cells = (0..number_of_shards).map(|_| ShardCell::empty()).collect();
+                let svc = IndexService::build(meta.clone(), path.clone(), mapping.clone(), cells, Vec::new())?;
+                svc.initialize_routing("INDEX_CREATED", "UNASSIGNED_EXPECTED");
+                svc.mark_new_primaries_unassigned();
+                return Ok(svc);
+            }
             let mut shards = Vec::with_capacity(number_of_shards as usize);
             let mut allocation_ids = Vec::with_capacity(number_of_shards as usize);
             for shard in 0..number_of_shards {
@@ -2663,11 +2752,12 @@ impl IndicesService {
                 self.indices.write().unwrap().insert(req.name.clone(), svc.clone());
                 drop(gateway);
                 // the shards' recovery loads the search analyzers' resources;
-                // a shard that cannot is a failed shard in Elasticsearch,
-                // which this node does not model: the index goes again
-                if let Err(e) = self.run_shard_start_hook(&svc) {
-                    let _ = self.delete_index(&req.name);
-                    return Err(Self::shards_failed_to_start(&req.name, e));
+                // a shard that cannot fails, and stays unassigned once its
+                // retries are spent
+                if allocate {
+                    if let Err(e) = self.run_shard_start_hook(&svc) {
+                        self.fail_started_primaries(&svc, &e, false)?;
+                    }
                 }
                 Ok(svc)
             }
@@ -3241,6 +3331,11 @@ impl IndicesService {
         let mut targets: Vec<Arc<IndexService>> = Vec::new();
         for name in names {
             if let Some(svc) = self.get(name) {
+                if svc.has_unassigned_primary() {
+                    return Err(EsException::not_supported(format!(
+                        "closing index [{name}], some of whose primaries are unassigned, is not supported yet"
+                    )));
+                }
                 if !svc.is_closed() && !targets.iter().any(|t| t.name() == name) {
                     targets.push(svc);
                 }
@@ -3358,7 +3453,11 @@ impl IndicesService {
         drop(gateway);
         for target in &targets {
             if let Some(svc) = self.get(target.name()) {
-                self.run_shard_start_hook(&svc).map_err(|e| Self::shards_failed_to_start(target.name(), e))?;
+                // a recovery that fails leaves the primaries unassigned
+                // (their stores kept) once the retries are spent
+                if let Err(e) = self.run_shard_start_hook(&svc) {
+                    self.fail_started_primaries(&svc, &e, true)?;
+                }
             }
         }
         Ok(true)
@@ -3616,9 +3715,16 @@ fn open_copies(
     priority: &'static str,
 ) -> Result<IndexService, BoxErr> {
     let uuid = meta.uuid().to_string();
-    let mut allocation_ids = Vec::with_capacity(meta.number_of_shards() as usize);
-    for shard in 0..meta.number_of_shards() as i32 {
-        let id = meta.in_sync_allocations.get(&shard).and_then(|ids| ids.first()).cloned();
+    let in_sync: Vec<Option<String>> = (0..meta.number_of_shards() as i32)
+        .map(|shard| meta.in_sync_allocations.get(&shard).and_then(|ids| ids.first()).cloned())
+        .collect();
+    if meta.state == IndexState::Open && in_sync.iter().any(Option::is_none) {
+        // initializeAsRecovery: a primary that never started recovers an
+        // empty store, once the reroute after recovery allocates it
+        return open_copies_with_new_primaries(node_id, meta, path, mapping, priority, in_sync);
+    }
+    let mut allocation_ids = Vec::with_capacity(in_sync.len());
+    for (shard, id) in in_sync.into_iter().enumerate() {
         allocation_ids.push(id.ok_or_else(|| format!("no in-sync copy of shard {shard}"))?);
     }
     if meta.state == IndexState::Close {
@@ -3652,6 +3758,53 @@ fn open_copies(
         )?);
     }
     IndexService::new(meta, path, mapping, shards)
+}
+
+/// NoShardAvailableActionException without a message: the failure of a
+/// shard that has no active copy (a 503).
+pub fn no_shard_available() -> EsException {
+    let mut e = EsException::new("no_shard_available_action_exception", "", 503);
+    e.null_reason = true;
+    e
+}
+
+/// open_copies for an open index some of whose primaries never started:
+/// the started ones open, the others stay unassigned (empty cells).
+fn open_copies_with_new_primaries(
+    node_id: &str,
+    meta: IndexMetadata,
+    path: PathBuf,
+    mapping: Arc<Mapping>,
+    priority: &'static str,
+    in_sync: Vec<Option<String>>,
+) -> Result<IndexService, BoxErr> {
+    let uuid = meta.uuid().to_string();
+    let merge_after_recovery = merges_after_recovery(&meta);
+    let engine_settings = index_engine_settings(&meta, &mapping).map_err(|e| format!("index [{}]: {}", meta.name, e.reason))?;
+    let mut cells = Vec::with_capacity(in_sync.len());
+    let mut unassigned = Vec::new();
+    for (shard, allocation_id) in in_sync.iter().enumerate() {
+        match allocation_id {
+            Some(allocation_id) => cells.push(ShardCell::new(IndexShard::open(
+                &path.join(shard.to_string()),
+                &uuid,
+                node_id,
+                allocation_id,
+                meta.primary_terms[shard],
+                mapping.clone(),
+                engine_settings.clone(),
+                merge_after_recovery,
+                priority,
+            )?)),
+            None => {
+                cells.push(ShardCell::empty());
+                unassigned.push(shard as u32);
+            }
+        }
+    }
+    let svc = IndexService::build(meta, path, mapping, cells, Vec::new())?;
+    svc.mark_recovered_primaries_unassigned(&unassigned);
+    Ok(svc)
 }
 
 fn publish_failed(e: BoxErr) -> EsException {
@@ -4652,7 +4805,8 @@ mod tests {
         v["two"]["settings"]["index.number_of_shards"] = "2".into();
         let mut meta = IndexMetadata::from_gateway_document(&v, &mappings).unwrap();
         meta.primary_terms.push(1);
-        meta.in_sync_allocations.insert(1, Vec::new());
+        // shard 1's in-sync copy is not on this node
+        meta.in_sync_allocations.insert(1, vec!["elsewhere".into()]);
         doc.smile = meta.to_gateway_smile();
         let foreign = doc.smile.clone();
         cluster_state::StateWriter::open(&data.join("_state")).unwrap().write_full_state(&docs, &commit).unwrap();
@@ -4915,6 +5069,66 @@ mod tests {
         assert_eq!(svc.get("b1").unwrap().metadata().setting(VERIFIED_READ_ONLY), Some("true"));
         let removed = svc.remove_index_block(&names, &INDEX_WRITE_BLOCK, "index.blocks.write").unwrap();
         assert_eq!(removed[0].1.as_ref().unwrap().error_type, "index_closed_exception");
+        drop(svc);
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn primaries_the_enable_decider_refuses_stay_unassigned() {
+        let data = std::env::temp_dir().join(format!("cz-red-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let svc = IndicesService::open(&data).unwrap();
+        let req = CreateIndexRequest {
+            name: "r1".into(),
+            provided_name: None,
+            settings: BTreeMap::from([
+                ("number_of_shards".into(), SettingRaw::Str("2".into())),
+                ("number_of_replicas".into(), SettingRaw::Str("0".into())),
+                ("routing.allocation.enable".into(), SettingRaw::Str("none".into())),
+            ]),
+            mapping: None,
+            aliases: Vec::new(),
+            wait_for_active_shards: None,
+            ack_timeout: None,
+            system: false,
+            data_stream: None,
+            data_stream_generation: None,
+            failure_index: false,
+            initialize_failure_store: false,
+        };
+        let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
+        // created unassigned: no primary term, no in-sync copy, red
+        let meta = idx.metadata();
+        assert_eq!(meta.primary_terms, vec![0, 0]);
+        assert!(meta.in_sync_allocations.values().all(|ids| ids.is_empty()));
+        assert_eq!(idx.health(), "red");
+        assert!(idx.has_unassigned_primary() && !idx.primary_active(0) && !idx.primary_active(1));
+        assert_eq!(idx.shard(0).err().map(|e| e.status), Some(503));
+        let unassigned = idx.unassigned_primaries();
+        let first = unassigned[0].as_ref().unwrap();
+        assert_eq!((first.reason, first.failed_attempts, first.existing_store), ("INDEX_CREATED", 0, false));
+        drop(idx);
+        drop(svc);
+
+        // a restart keeps them unassigned, recovered from the cluster state
+        let svc = IndicesService::open(&data).unwrap();
+        let idx = svc.get("r1").unwrap();
+        assert_eq!(idx.unassigned_primaries()[1].as_ref().unwrap().reason, "CLUSTER_RECOVERED");
+        // no allocation attempt yet: yellow, then refused by the deciders
+        assert_eq!(idx.health(), "yellow");
+        svc.reroute_unassigned(false).unwrap();
+        assert_eq!(idx.health(), "red");
+        drop(idx);
+        // removing the index setting allocates them, with an empty store
+        let settings = BTreeMap::from([("index.routing.allocation.enable".to_string(), SettingRaw::Null)]);
+        svc.update_settings(&["r1".to_string()], &SettingsUpdate { settings, ..Default::default() }).unwrap();
+        let idx = svc.get("r1").unwrap();
+        assert_eq!(idx.health(), "green");
+        assert_eq!(idx.metadata().primary_terms, vec![1, 1]);
+        assert!(idx.metadata().in_sync_allocations.values().all(|ids| ids.len() == 1));
+        assert_eq!(idx.shard(1).unwrap().engine.max_seq_no(), -1);
+        drop(idx);
+        svc.delete_index("r1").unwrap();
         drop(svc);
         std::fs::remove_dir_all(&data).unwrap();
     }

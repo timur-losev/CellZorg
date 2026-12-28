@@ -902,6 +902,18 @@ fn action_enable_cluster_routing_allocation() -> Definition {
     )
 }
 
+/// ACTION_ENABLE_INDEX_ROUTING_ALLOCATION
+fn action_enable_index_routing_allocation() -> Definition {
+    Definition::new(
+        SHARDS_AVAILABILITY,
+        "enable_index_allocations",
+        "Elasticsearch isn't allowed to allocate some shards from these indices because allocation for those shards has been \
+         disabled at the index level.",
+        "Check that the [index.routing.allocation.enable] index settings are set to [all].",
+        "https://ela.st/fix-index-allocation",
+    )
+}
+
 /// StatefulShardsAvailabilityHealthIndicatorService.ACTION_ENABLE_TIERS_LOOKUP
 fn action_enable_tier(tier: &str) -> Option<Definition> {
     // DataTier.ALL_DATA_TIERS
@@ -916,6 +928,47 @@ fn action_enable_tier(tier: &str) -> Option<Definition> {
         format!("Add nodes with the [{tier}] role to the cluster."),
         "https://ela.st/enable-tier",
     ))
+}
+
+/// ACTION_INCREASE_TIER_CAPACITY_LOOKUP
+fn action_increase_tier_capacity(tier: &str) -> Option<Definition> {
+    // DataTier.ALL_DATA_TIERS
+    if !["data_content", "data_hot", "data_warm", "data_cold", "data_frozen"].contains(&tier) {
+        return None;
+    }
+    Some(Definition::new(
+        SHARDS_AVAILABILITY,
+        format!("increase_tier_capacity_for_allocations:tier:{tier}"),
+        format!(
+            "Elasticsearch isn't allowed to allocate some shards from these indices to any of the nodes in the desired data tier \
+             because there are not enough nodes in the [{tier}] tier to allocate each shard copy on a different node."
+        ),
+        "Increase the number of nodes in this tier or decrease the number of replica shards in the affected indices.",
+        "https://ela.st/tier-capacity",
+    ))
+}
+
+/// ACTION_INCREASE_NODE_CAPACITY
+fn action_increase_node_capacity() -> Definition {
+    Definition::new(
+        SHARDS_AVAILABILITY,
+        "increase_node_capacity_for_allocations",
+        "Elasticsearch isn't allowed to allocate some shards from these indices because there are not enough nodes in the \
+         cluster to allocate each shard copy on a different node.",
+        "Increase the number of nodes in the cluster or decrease the number of replica shards in the affected indices.",
+        "https://ela.st/tier-capacity",
+    )
+}
+
+/// The index requires or includes a `data` node attribute
+/// (INDEX_ROUTING_REQUIRE_GROUP_SETTING, INDEX_ROUTING_INCLUDE_GROUP_SETTING):
+/// checkDataTierShouldMigrate's migrate-tiers diagnoses, which are not
+/// ported, then apply; the generic one stands for them.
+fn has_data_attribute_filter(svc: &IndicesService, index: &str) -> bool {
+    svc.get(index).is_some_and(|i| {
+        i.setting_text("index.routing.allocation.require.data").is_some()
+            || i.setting_text("index.routing.allocation.include.data").is_some()
+    })
 }
 
 /// UnassignedInfo.Reason.isExpectedTransient
@@ -974,17 +1027,25 @@ fn has_decider_result(node: &[(&'static str, &'static str)], decider: &str, ty: 
 /// checkNodeRoleRelatedIssues.
 fn diagnose_allocation_results(
     svc: &IndicesService,
+    roles: &[&str],
     index: &str,
     nodes: &[Vec<(&'static str, &'static str)>],
 ) -> Vec<Definition> {
     let mut defs = Vec::new();
-    // checkIsAllocationDisabled (index.routing.allocation.enable cannot be
-    // set here: it is always ALL, and ACTION_ENABLE_INDEX_ROUTING_ALLOCATION
-    // never applies)
-    if nodes.iter().all(|n| has_decider_result(n, "enable", "NO"))
-        && svc.cluster_settings().allocation_enable() != es_index::cluster_settings::Allocation::All
-    {
-        defs.push(action_enable_cluster_routing_allocation());
+    // checkIsAllocationDisabled: the index setting (ALL by default), then
+    // the cluster setting
+    if nodes.iter().all(|n| has_decider_result(n, "enable", "NO")) {
+        let index_level = svc
+            .get(index)
+            .and_then(|i| i.setting_text(es_index::settings::INDEX_ROUTING_ALLOCATION_ENABLE))
+            .and_then(|t| es_index::cluster_settings::parse_allocation(&t).ok())
+            .unwrap_or(es_index::cluster_settings::Allocation::All);
+        if index_level != es_index::cluster_settings::Allocation::All {
+            defs.push(action_enable_index_routing_allocation());
+        }
+        if svc.cluster_settings().allocation_enable() != es_index::cluster_settings::Allocation::All {
+            defs.push(action_enable_cluster_routing_allocation());
+        }
     }
     // checkNodeRoleRelatedIssues: the tier preference, parsed as
     // DataTier.parseTierList
@@ -993,14 +1054,35 @@ fn diagnose_allocation_results(
         .and_then(|i| i.setting_text("index.routing.allocation.include._tier_preference"))
         .unwrap_or_default();
     if !preference.trim().is_empty() {
-        let data_tier_yes = nodes.iter().filter(|n| has_decider_result(n, "data_tier", "YES")).count();
-        if data_tier_yes == 0 {
-            for tier in preference.split(',') {
+        let tiers: Vec<&str> = preference.split(',').map(str::trim).collect();
+        // the default distribution's data_tier decider (x-pack, not ported:
+        // DIVERGENCES D-0058) says YES on a node with the generic data role
+        // or a role of a preferred tier, as observed (D-0061)
+        let data_tier_yes = nodes.iter().any(|n| has_decider_result(n, "data_tier", "YES"))
+            || roles.contains(&"data")
+            || tiers.iter().any(|t| roles.contains(t));
+        if !data_tier_yes {
+            for tier in &tiers {
                 defs.extend(action_enable_tier(tier));
             }
+        } else {
+            // the tier this index would most prefer to live on
+            let preferred = tiers.iter().copied().find(|t| roles.contains(t));
+            // checkNodesWithRoleAtShardLimit: no shards limit can be set
+            // here, so ShardsLimitAllocationDecider never says NO;
+            // checkDataTierShouldMigrate needs every node's filter decider
+            // to say NO and a `data` attribute filter
+            if nodes.iter().all(|n| has_decider_result(n, "filter", "NO")) && has_data_attribute_filter(svc, index) {
+                defs.push(action_check_allocation_explain_api());
+            }
+            // checkNotEnoughNodesWithRole
+            if nodes.iter().all(|n| has_decider_result(n, "same_shard", "NO")) {
+                match preferred {
+                    Some(tier) => defs.extend(action_increase_tier_capacity(tier)),
+                    None => defs.push(action_increase_node_capacity()),
+                }
+            }
         }
-        // else: the data tier decider, which this node does not have
-        // (DIVERGENCES D-0058), said YES somewhere
     }
     if defs.is_empty() {
         defs.push(action_check_allocation_explain_api());
@@ -1017,15 +1099,49 @@ fn shards_availability(node: &Node, svc: &IndicesService, verbose: bool, size: u
     let now = es_index::shard::now_millis();
     for (i, index) in routing.indices().enumerate() {
         for shard in 0..index.shards {
-            // the started primary
-            primaries.started += 1;
+            let primary = index.unassigned_primaries.get(shard as usize).and_then(Option::as_ref);
+            // an inactive primary whose health is only yellow makes its
+            // copies provisionally inactive
+            let primary_yellow = primary.is_some_and(|p| !p.inactive_health_red());
+            match primary {
+                None => primaries.started += 1,
+                Some(p) => {
+                    // isProvisionallyInactive
+                    let provisional = primary_yellow
+                        || (p.failed_attempts == 0
+                            && p.allocation_status != "deciders_no"
+                            && is_expected_transient(p.reason)
+                            && REPLICA_INACTIVE_BUFFER_MILLIS > 0
+                            && now - p.at_millis <= REPLICA_INACTIVE_BUFFER_MILLIS);
+                    if provisional {
+                        primaries.indices_with_provisionally_unavailable_shards.insert(index.name.to_string());
+                        primaries.unassigned_provisional += 1;
+                    } else {
+                        primaries.indices_with_unavailable_shards.insert(index.name.to_string());
+                        primaries.unassigned += 1;
+                    }
+                    if verbose && primaries.unassigned + primaries.unassigned_provisional <= size {
+                        // diagnoseUnassignedShardRouting: NO_ATTEMPT (never
+                        // delayed here) or DECIDERS_NO
+                        let defs = match routing.primary_no_decisions(i, shard)? {
+                            Some(nodes) => diagnose_allocation_results(svc, &node.local.roles, index.name, &nodes),
+                            None => Vec::new(),
+                        };
+                        let defs = if defs.is_empty() { vec![action_check_allocation_explain_api()] } else { defs };
+                        for d in defs {
+                            primaries.add_definition(d, index.name);
+                        }
+                    }
+                }
+            }
             for (copy, u) in index.unassigned.iter().enumerate() {
-                // isProvisionallyInactive: the primary is active; no
-                // allocation failed, and the last allocation status is
-                // NO_ATTEMPT
-                let provisional = is_expected_transient(u.reason)
-                    && REPLICA_INACTIVE_BUFFER_MILLIS > 0
-                    && now - u.at_millis <= REPLICA_INACTIVE_BUFFER_MILLIS;
+                // isProvisionallyInactive: the primary is inactive but only
+                // yellow; or no allocation failed, and the last allocation
+                // status is NO_ATTEMPT
+                let provisional = primary_yellow
+                    || (is_expected_transient(u.reason)
+                        && REPLICA_INACTIVE_BUFFER_MILLIS > 0
+                        && now - u.at_millis <= REPLICA_INACTIVE_BUFFER_MILLIS);
                 if provisional {
                     replicas.indices_with_provisionally_unavailable_shards.insert(index.name.to_string());
                     replicas.unassigned_provisional += 1;
@@ -1037,7 +1153,7 @@ fn shards_availability(node: &Node, svc: &IndicesService, verbose: bool, size: u
                     // diagnoseUnassignedShardRouting: NO_ATTEMPT, not
                     // delayed: explainAllocationsAndDiagnoseDeciders
                     let defs = match routing.replica_no_decisions(i, shard, copy)? {
-                        Some(nodes) => diagnose_allocation_results(svc, index.name, &nodes),
+                        Some(nodes) => diagnose_allocation_results(svc, &node.local.roles, index.name, &nodes),
                         None => Vec::new(),
                     };
                     let defs = if defs.is_empty() { vec![action_check_allocation_explain_api()] } else { defs };

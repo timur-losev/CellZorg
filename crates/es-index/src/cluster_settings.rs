@@ -213,7 +213,7 @@ pub enum Allocation {
 }
 
 /// Setting.enumSetting's parser: Enum.valueOf over the upper-cased text.
-fn parse_allocation(value: &str) -> Result<Allocation, EsException> {
+pub fn parse_allocation(value: &str) -> Result<Allocation, EsException> {
     match value.to_uppercase().as_str() {
         "ALL" => Ok(Allocation::All),
         "PRIMARIES" => Ok(Allocation::Primaries),

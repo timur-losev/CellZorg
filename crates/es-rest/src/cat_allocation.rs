@@ -119,11 +119,12 @@ pub(crate) fn allocation_figures(indices: &IndicesService) -> Result<AllocationF
     let store_flags = CommonStatsFlags::from_flags(&[Flag::Store]);
     let mut figures = AllocationFigures { shards: 0, unassigned: 0, store_bytes: 0 };
     for svc in indices.all() {
-        // each shard's primary, and its unassigned replica copies, alike
-        // for every shard
+        // each shard's primary (here unless it is unassigned), and its
+        // unassigned replica copies, alike for every shard
         let primaries = svc.number_of_shards() as i32;
-        figures.shards += primaries;
-        figures.unassigned += primaries * svc.unassigned_replicas().len() as i32;
+        let active = svc.active_primaries() as i32;
+        figures.shards += active;
+        figures.unassigned += primaries - active + primaries * svc.unassigned_replicas().len() as i32;
         for (_, stats) in svc.shard_stats(&store_flags)? {
             figures.store_bytes += stats.common_stats.store.as_ref().map_or(0, |s| s.size_in_bytes);
         }

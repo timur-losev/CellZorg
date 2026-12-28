@@ -367,9 +367,9 @@ pub fn cat_indices(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
                     "statistics of index [{name}], served read-only from its directory, are not supported yet"
                 )));
             };
-            // ClusterIndexHealth on a single node: the primaries are
-            // assigned, the replicas are not
-            let health = if svc.number_of_replicas() == 0 { "green" } else { "yellow" };
+            // ClusterIndexHealth on a single node: the replicas are never
+            // assigned, the primaries unless they are unassigned
+            let health = svc.health();
             if health_filter.is_some_and(|f| f != health) {
                 continue;
             }

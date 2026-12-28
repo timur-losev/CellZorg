@@ -94,15 +94,38 @@ struct IndexShards {
     name: String,
     shards: u32,
     replicas: u32,
+    /// the shards whose primary is not active (unassigned)
+    unassigned_primaries: Vec<u32>,
+    /// those whose inactive primary health is red
+    red_primaries: Vec<u32>,
 }
 
 impl IndexShards {
     fn status(&self) -> Status {
-        if self.replicas == 0 {
-            Status::Green
-        } else {
+        (0..self.shards).map(|s| self.shard_status(s)).max().unwrap_or(Status::Green)
+    }
+
+    fn primary_active(&self, shard: u32) -> bool {
+        !self.unassigned_primaries.contains(&shard)
+    }
+
+    /// ClusterShardHealth.getStatus of one shard
+    fn shard_status(&self, shard: u32) -> Status {
+        if self.red_primaries.contains(&shard) {
+            Status::Red
+        } else if !self.primary_active(shard) || self.replicas != 0 {
             Status::Yellow
+        } else {
+            Status::Green
         }
+    }
+
+    fn active_primaries(&self) -> u64 {
+        (self.shards as u64).saturating_sub(self.unassigned_primaries.len() as u64)
+    }
+
+    fn unassigned(&self) -> u64 {
+        self.shards as u64 * self.replicas as u64 + self.unassigned_primaries.len() as u64
     }
 }
 
@@ -112,6 +135,7 @@ struct StateHealth {
     active_primary_shards: u64,
     active_shards: u64,
     unassigned_shards: u64,
+    unassigned_primary_shards: u64,
     active_shards_percent: f64,
     indices: Vec<IndexShards>,
 }
@@ -119,10 +143,11 @@ struct StateHealth {
 impl StateHealth {
     fn compute(indices: Vec<IndexShards>) -> StateHealth {
         let mut status = Status::Green;
-        let (mut primaries, mut unassigned, mut total) = (0u64, 0u64, 0u64);
+        let (mut primaries, mut unassigned, mut unassigned_primaries, mut total) = (0u64, 0u64, 0u64, 0u64);
         for i in &indices {
-            primaries += i.shards as u64;
-            unassigned += i.shards as u64 * i.replicas as u64;
+            primaries += i.active_primaries();
+            unassigned += i.unassigned();
+            unassigned_primaries += i.unassigned_primaries.len() as u64;
             total += i.shards as u64 * (1 + i.replicas as u64);
             status = status.max(i.status());
         }
@@ -133,6 +158,7 @@ impl StateHealth {
             active_primary_shards: primaries,
             active_shards: primaries,
             unassigned_shards: unassigned,
+            unassigned_primary_shards: unassigned_primaries,
             active_shards_percent,
             indices,
         }
@@ -230,11 +256,23 @@ fn all_indices(node: &Node) -> Vec<IndexShards> {
     let mut out: Vec<IndexShards> = Vec::new();
     if let Some(indices) = &node.indices {
         for svc in indices.all() {
-            out.push(IndexShards { name: svc.name().to_string(), shards: svc.number_of_shards(), replicas: svc.number_of_replicas() });
+            let primaries = svc.unassigned_primaries();
+            let unassigned = |red: bool| -> Vec<u32> {
+                (0..primaries.len() as u32)
+                    .filter(|&s| primaries[s as usize].as_ref().is_some_and(|p| !red || p.inactive_health_red()))
+                    .collect()
+            };
+            out.push(IndexShards {
+                name: svc.name().to_string(),
+                shards: svc.number_of_shards(),
+                replicas: svc.number_of_replicas(),
+                unassigned_primaries: unassigned(false),
+                red_primaries: unassigned(true),
+            });
         }
     }
     for (name, e) in &node.statics {
-        out.push(IndexShards { name: name.clone(), shards: e.number_of_shards, replicas: e.replicas });
+        out.push(IndexShards { name: name.clone(), shards: e.number_of_shards, replicas: e.replicas, unassigned_primaries: Vec::new(), red_primaries: Vec::new() });
     }
     out
 }
@@ -401,7 +439,7 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
         concat!(
             r#"{{"cluster_name":{},"status":"{}","timed_out":{},"number_of_nodes":1,"number_of_data_nodes":1,"#,
             r#""active_primary_shards":{},"active_shards":{},"relocating_shards":0,"initializing_shards":0,"#,
-            r#""unassigned_shards":{},"unassigned_primary_shards":0,"delayed_unassigned_shards":0,"#,
+            r#""unassigned_shards":{},"unassigned_primary_shards":{},"delayed_unassigned_shards":0,"#,
             r#""number_of_pending_tasks":0,"number_of_in_flight_fetch":0,"#
         ),
         string(&node.settings.cluster_name),
@@ -410,6 +448,7 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
         health.active_primary_shards,
         health.active_shards,
         health.unassigned_shards,
+        health.unassigned_primary_shards,
     );
     if human {
         s.push_str(r#""task_max_waiting_in_queue":"0s","#);
@@ -442,15 +481,16 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
                 concat!(
                     r#"{}:{{"status":"{}","number_of_shards":{},"number_of_replicas":{},"active_primary_shards":{},"#,
                     r#""active_shards":{},"relocating_shards":0,"initializing_shards":0,"unassigned_shards":{},"#,
-                    r#""unassigned_primary_shards":0"#
+                    r#""unassigned_primary_shards":{}"#
                 ),
                 string(&i.name),
                 i.status().name(),
                 i.shards,
                 i.replicas,
-                i.shards,
-                i.shards,
-                i.shards as u64 * i.replicas as u64,
+                i.active_primaries(),
+                i.active_primaries(),
+                i.unassigned(),
+                i.unassigned_primaries.len(),
             ));
             if r.level == Level::Shards {
                 s.push_str(r#","shards":{"#);
@@ -460,12 +500,15 @@ fn render(node: &Node, req: &RestRequest, r: &HealthRequest, health: &StateHealt
                     }
                     s.push_str(&format!(
                         concat!(
-                            r#""{}":{{"status":"{}","primary_active":true,"active_shards":1,"relocating_shards":0,"#,
-                            r#""initializing_shards":0,"unassigned_shards":{},"unassigned_primary_shards":0}}"#
+                            r#""{}":{{"status":"{}","primary_active":{},"active_shards":{},"relocating_shards":0,"#,
+                            r#""initializing_shards":0,"unassigned_shards":{},"unassigned_primary_shards":{}}}"#
                         ),
                         shard,
-                        i.status().name(),
-                        i.replicas
+                        i.shard_status(shard).name(),
+                        i.primary_active(shard),
+                        u32::from(i.primary_active(shard)),
+                        i.replicas + u32::from(!i.primary_active(shard)),
+                        u32::from(!i.primary_active(shard)),
                     ));
                 }
                 s.push('}');

@@ -79,6 +79,12 @@ pub fn shard_stores(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     for routing in crate::cluster_state::routing_entries(node, &project, Some(&names))? {
         let mut shards = Vec::new();
         for (shard, allocation_id) in routing.primaries.iter().enumerate() {
+            if !routing.primary_started(shard) {
+                return Err(EsException::not_supported(format!(
+                    "the shard stores of [{}][{shard}], whose primary is unassigned, are not supported yet",
+                    routing.name
+                )));
+            }
             // ClusterShardHealth: the primary started here, its replicas
             // unassigned
             let health = if routing.replicas.is_empty() { Health::Green } else { Health::Yellow };

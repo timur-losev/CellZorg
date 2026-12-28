@@ -75,7 +75,13 @@ pub fn search_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
                 targets[t].0
             )));
         };
-        shards.push(format!("[{}]", routing.started(shard as usize)));
+        // a shard group holds the active copies: none for an unassigned
+        // primary
+        if routing.primary_started(shard as usize) {
+            shards.push(format!("[{}]", routing.started(shard as usize)));
+        } else {
+            shards.push("[]".to_string());
+        }
     }
     let nodes = if groups.is_empty() { String::new() } else { node.local.to_xcontent() };
     // indicesAndFilters, a HashMap filled in the concrete indices' order

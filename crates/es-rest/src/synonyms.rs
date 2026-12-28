@@ -809,26 +809,6 @@ pub fn reload_search_analyzers(node: &Node, req: &RestRequest) -> Result<Respons
     Ok(Response::json(200, outcome.json(node.indices_service()?.node_id())))
 }
 
-/// Whether reopening indices loads the synonyms sets of their search
-/// analyzers: the failure of the first that would not (its shards would
-/// fail to start, which this node does not model).
-pub fn check_shards_can_start(node: &Node, names: &[String]) -> Result<(), EsException> {
-    for name in names {
-        let Some(Resolved::Managed(svc)) = node.resolve(name) else { continue };
-        if !svc.is_closed() {
-            continue;
-        }
-        let analysis = es_index::settings::index_analyzers(&svc.metadata().settings, name)?;
-        if let Some(e) = analysis.reload(None, false, &IndexSynonymSets(node)).failure {
-            return Err(EsException::not_supported(format!(
-                "an index whose shards fail to start is not supported yet: the search analyzers of [{name}] fail to load: {}",
-                es_index::settings::analysis_exception(e).reason
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// UpdateSynonymsResultStatus
 #[derive(Clone, Copy, PartialEq)]
 enum Status {

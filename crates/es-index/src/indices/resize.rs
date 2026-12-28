@@ -103,6 +103,12 @@ impl IndicesService {
             // the stats the shard count decider asks for
             return Err(EsException::index_closed(source.name(), source.uuid()));
         }
+        if source.has_unassigned_primary() {
+            return Err(EsException::not_supported(format!(
+                "resizing index [{}], some of whose primaries are unassigned, is not supported yet",
+                source.name()
+            )));
+        }
         let source_meta = source.metadata();
         // ExtractFromSource.checkIndexSplitAllowed
         if req.ty == ResizeType::Split && source.routing().is_extract_from_source() {

@@ -80,7 +80,9 @@ fn kind(key: &str) -> Option<Kind> {
         | crate::time_series::INDEX_TIME_SERIES_TEMPORALITY_FIELD
         | crate::time_series::INDEX_MAPPING_SYNTHETIC_ID
         | crate::time_series::INDEX_ROUTING_PARTITION_SIZE => Some(Kind::Final),
-        crate::settings::INDEX_AUTO_EXPAND_REPLICAS | crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => Some(Kind::Dynamic),
+        crate::settings::INDEX_AUTO_EXPAND_REPLICAS
+        | crate::settings::INDEX_ROUTING_REBALANCE_ENABLE
+        | crate::settings::INDEX_ROUTING_ALLOCATION_ENABLE => Some(Kind::Dynamic),
         k if crate::allocation_filters::is_filter_setting(k) => Some(Kind::Dynamic),
         k if crate::settings::is_search_limit(k) => Some(Kind::Dynamic),
         k if crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k) => Some(Kind::Dynamic),
@@ -223,6 +225,7 @@ fn validate_value(key: &str, raw: &SettingRaw) -> Result<(), EsException> {
         k if crate::settings::METADATA_SETTINGS.contains(&k) => crate::settings::parse_metadata_setting(k, &text),
         crate::settings::INDEX_AUTO_EXPAND_REPLICAS => crate::settings::parse_auto_expand_replicas(&text).map(|_| ()),
         crate::settings::INDEX_ROUTING_REBALANCE_ENABLE => crate::settings::parse_rebalance_enable(&text),
+        crate::settings::INDEX_ROUTING_ALLOCATION_ENABLE => crate::cluster_settings::parse_allocation(&text).map(|_| ()),
         k if crate::settings::is_search_limit(k) => crate::settings::parse_search_limit(k, &text).map(|_| ()),
         k if crate::settings::MAPPING_LIMIT_SETTINGS.contains(&k) => crate::settings::parse_mapping_limit(k, &text),
         k if crate::settings::MAPPING_PARAM_SETTINGS.contains(&k) => crate::settings::parse_mapping_param(k, &text),
@@ -583,6 +586,14 @@ impl IndicesService {
             }
         }
         if reopened.is_empty() {
+            drop(gateway);
+            // the batch's reroute: primaries the enable decider kept
+            // unassigned may be allocated now
+            for (i, svc) in services.iter().enumerate() {
+                if changed[i] && svc.has_unassigned_primary() {
+                    self.allocate_unassigned(svc, false)?;
+                }
+            }
             return Ok(true);
         }
         // the reroute assigns the unassigned shards again
@@ -592,7 +603,11 @@ impl IndicesService {
         drop(gateway);
         for target in &targets {
             if let Some(svc) = self.get(target.name()) {
-                self.run_shard_start_hook(&svc).map_err(|e| Self::shards_failed_to_start(target.name(), e))?;
+                // a recovery that fails leaves the primaries unassigned
+                // (their stores kept) once the retries are spent
+                if let Err(e) = self.run_shard_start_hook(&svc) {
+                    self.fail_started_primaries(&svc, &e, true)?;
+                }
             }
         }
         Ok(true)

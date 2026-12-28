@@ -402,6 +402,10 @@ pub const INDEX_AUTO_EXPAND_REPLICAS: &str = "index.auto_expand_replicas";
 /// (dynamic). Rebalancing moves started shards between nodes; a single
 /// node never rebalances, whatever the value.
 pub const INDEX_ROUTING_REBALANCE_ENABLE: &str = "index.routing.rebalance.enable";
+/// EnableAllocationDecider.INDEX_ROUTING_ALLOCATION_ENABLE_SETTING
+/// (dynamic): when set, it overrides `cluster.routing.allocation.enable`
+/// for the index's shards.
+pub const INDEX_ROUTING_ALLOCATION_ENABLE: &str = "index.routing.allocation.enable";
 /// IndexMetadata.INDEX_HIDDEN_SETTING: a boolean, false by default,
 /// Dynamic. A hidden index is left out of wildcard expressions unless they
 /// expand hidden indices (system indices are always hidden).
@@ -1488,7 +1492,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 88] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 89] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1509,6 +1513,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 88] = [
     crate::index_sort::SORT_SETTINGS[3],
     INDEX_AUTO_EXPAND_REPLICAS,
     INDEX_ROUTING_REBALANCE_ENABLE,
+    INDEX_ROUTING_ALLOCATION_ENABLE,
     INDEX_MODE,
     INDEX_ROUTING_PATH,
     INDEX_DIMENSIONS,
@@ -1765,6 +1770,7 @@ fn accepted_setting(key: &str) -> bool {
     crate::index_sort::SORT_SETTINGS.contains(&key)
         || key == INDEX_AUTO_EXPAND_REPLICAS
         || key == INDEX_ROUTING_REBALANCE_ENABLE
+        || key == INDEX_ROUTING_ALLOCATION_ENABLE
         || key == INDEX_MODE
         || key == INDEX_ROUTING_PATH
         || key == INDEX_DIMENSIONS
@@ -1989,6 +1995,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_ROUTING_REBALANCE_ENABLE => {
                     let text = raw.as_text().expect("not null");
                     parse_rebalance_enable(&text)?;
+                    out.allocation_settings.push((key.clone(), text));
+                }
+                INDEX_ROUTING_ALLOCATION_ENABLE => {
+                    let text = raw.as_text().expect("not null");
+                    crate::cluster_settings::parse_allocation(&text)?;
                     out.allocation_settings.push((key.clone(), text));
                 }
                 INDEX_MODE => {

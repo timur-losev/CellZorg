@@ -231,6 +231,9 @@ pub fn create_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         Some(-1) => svc.number_of_replicas() == 0,
         Some(_) => false,
     };
+    // a primary the enable decider keeps unassigned, or whose recovery
+    // failed, never becomes active
+    let reachable = reachable && !svc.has_unassigned_primary();
     let shards = acknowledged && crate::ack::shards_acknowledged(wait_for == Some(0), reachable, true, ack_timeout);
     Ok(Response::json(
         200,
@@ -335,7 +338,7 @@ pub fn refresh_or_flush(node: &Node, req: &RestRequest, flush: bool) -> Result<R
                     svc.refresh()?;
                 }
                 total += svc.number_of_shards() * (1 + svc.number_of_replicas());
-                successful += svc.number_of_shards();
+                successful += svc.active_primaries();
             }
             // read-only copies: nothing buffered to refresh or commit
             Resolved::Static(entry) => {

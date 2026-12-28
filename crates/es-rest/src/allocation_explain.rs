@@ -77,7 +77,7 @@ use es_data::json::parse_prefix;
 use es_index::byte_size::format_1_decimals;
 use es_index::cluster_settings::Allocation;
 use es_index::errors::EsException;
-use es_index::indices::{IndicesService, UnassignedReplica};
+use es_index::indices::{IndicesService, UnassignedPrimary, UnassignedReplica};
 use es_index::stats::{CommonStatsFlags, Flag, XContentBuilder};
 
 use crate::action::Node;
@@ -394,6 +394,10 @@ pub(crate) struct IndexRouting {
     pub(crate) primaries: Vec<String>,
     /// the unassigned replica copies of every shard
     pub(crate) unassigned: Vec<UnassignedReplica>,
+    /// by shard: the primary's UnassignedInfo when it has not started
+    pub(crate) unassigned_primaries: Vec<Option<UnassignedPrimary>>,
+    /// index.routing.allocation.enable, if set
+    allocation_enable: Option<Allocation>,
     /// index.routing.rebalance.enable, if set
     rebalance_enable: Option<String>,
     /// why the index's allocation filters refuse this node, if they do
@@ -401,6 +405,12 @@ pub(crate) struct IndexRouting {
 }
 
 impl IndexRouting {
+    /// The UnassignedInfo of the primary of `shard`, when it has not
+    /// started.
+    pub(crate) fn unassigned_primary(&self, shard: u32) -> Option<&UnassignedPrimary> {
+        self.unassigned_primaries.get(shard as usize).and_then(Option::as_ref)
+    }
+
     /// FilterAllocationDecider.shouldFilter for this node (no cluster
     /// filter can be set here)
     pub(crate) fn filter_decision(&self) -> Option<Single> {
@@ -411,13 +421,16 @@ impl IndexRouting {
     }
 }
 
-/// A ShardRouting of the routing table: a started primary or an
-/// unassigned replica copy.
+/// A ShardRouting of the routing table: a primary (started, or
+/// unassigned) or an unassigned replica copy.
 pub(crate) struct Copy<'a> {
     pub(crate) index: &'a IndexRouting,
     pub(crate) shard: u32,
-    /// the unassigned replica copy's info; None for the started primary
+    /// the unassigned replica copy's info; None for the primary
     pub(crate) unassigned: Option<&'a UnassignedReplica>,
+    /// the unassigned primary's info; None for a started primary and a
+    /// replica
+    pub(crate) primary_info: Option<&'a UnassignedPrimary>,
 }
 
 impl Copy<'_> {
@@ -439,6 +452,14 @@ pub(crate) fn started_summary(index: &IndexRouting, shard: u32, node_id: &str) -
         index.name, index.primaries[shard as usize]
     )
 }
+
+/// ReferenceDocs.ALLOCATION_EXPLAIN_MAX_RETRY as a 9.6 release renders it
+const MAX_RETRY_DOCS: &str =
+    "https://www.elastic.co/docs/troubleshoot/elasticsearch/diagnose-unassigned-shards?version=9.6#maximum-retries-exceeded";
+
+/// ThrottlingAllocationDecider: cluster.routing.allocation.node_initial_primaries_recoveries
+/// (its default; it cannot be set here)
+const INITIAL_PRIMARIES_RECOVERIES: i32 = 4;
 
 /// ClusterInfo's figures as InternalClusterInfoService gathers them.
 pub(crate) struct ClusterInfo {
@@ -525,19 +546,27 @@ impl Routing<'_> {
     /// AllocationDeciders.canAllocate(shard, node) for an unassigned replica
     /// copy on this node, in debug mode.
     pub(crate) fn can_allocate(&self, copy: &Copy) -> Multi {
+        if copy.primary_info.is_some() {
+            return self.can_allocate_primary(copy);
+        }
         let y = self.include_yes;
         let index = copy.index;
+        let primary_active = index.unassigned_primary(copy.shard).is_none();
         let mut m = Multi::default();
         // MaxRetryAllocationDecider: no copy here has failed allocating
         m.add(y, yes("max_retry", "shard has no previous failures"));
         // ResizeAllocationDecider: a replica recovers from its primary
         // (Decision.ALWAYS)
-        // ReplicaAfterPrimaryActiveAllocationDecider: the primary is started
+        // ReplicaAfterPrimaryActiveAllocationDecider
+        if !primary_active {
+            m.add(y, no("replica_after_primary_active", "primary shard for this replica is not yet active"));
+            return self.replica_of_inactive_primary(copy, m);
+        }
         m.add(y, yes("replica_after_primary_active", "primary shard for this replica is already active"));
         // RebalanceOnlyWhenActive, ClusterRebalance, ConcurrentRebalance:
         // rebalancing deciders (Decision.ALWAYS)
-        // EnableAllocationDecider (the index setting cannot be set here)
-        m.add(y, self.enable_can_allocate(copy.primary()));
+        // EnableAllocationDecider
+        m.add(y, self.enable_can_allocate(index, copy.primary(), false));
         // IndexVersionAllocationDecider, NodeVersionAllocationDecider: the
         // primary is on this node, as new as itself
         let index_version = crate::index_versions::to_release_version(crate::local_node::MAX_INDEX_VERSION);
@@ -606,20 +635,105 @@ impl Routing<'_> {
         m
     }
 
-    /// EnableAllocationDecider.canAllocate for a shard that is not new
-    /// (every copy here: a started primary, or a replica of one); the
-    /// index setting cannot be set here.
-    pub(crate) fn enable_can_allocate(&self, primary: bool) -> Option<Single> {
+    /// The deciders after ReplicaAfterPrimaryActiveAllocationDecider for a
+    /// replica whose primary is not active.
+    fn replica_of_inactive_primary(&self, copy: &Copy, mut m: Multi) -> Multi {
+        let y = self.include_yes;
+        m.add(y, self.enable_can_allocate(copy.index, false, false));
+        // IndexVersionAllocationDecider, NodeVersionAllocationDecider
+        m.add(y, yes("index_version", "no active primary shard yet"));
+        m.add(y, yes("node_version", "no active primary shard yet"));
+        m.add(y, yes("snapshot_in_progress", "the shard is not being snapshotted"));
+        m.add(y, yes("restore_in_progress", "ignored as shard is not being recovered from a snapshot"));
+        m.add(y, yes("node_shutdown", "no nodes are shutting down"));
+        m.add(y, yes("write_load", "Decider is disabled"));
+        m.add(y, yes("node_replacement", "there are no ongoing node replacements"));
+        m.add(y, copy.index.filter_decision());
+        // SameShardAllocationDecider: no copy of the shard is on this node
+        m.add(y, yes("same_shard", "this node does not hold a copy of this shard"));
+        m.add(y, self.disk_can_allocate(copy));
+        // ThrottlingAllocationDecider: no active primary to recover from
+        m.add(y, no("throttling", "primary shard for this replica is not yet active"));
+        m.add(y, shards_limit());
+        m.add(y, awareness());
+        m.add(y, yes("index_balance", "Decider is disabled."));
+        m
+    }
+
+    /// AllocationDeciders.canAllocate(shard, node) for an unassigned
+    /// primary of an empty store on this node.
+    fn can_allocate_primary(&self, copy: &Copy) -> Multi {
+        let y = self.include_yes;
+        let info = copy.primary_info.expect("an unassigned primary");
+        let mut m = Multi::default();
+        // MaxRetryAllocationDecider
+        let failed = info.failed_attempts;
+        let max = es_index::indices::MAX_RETRIES;
+        if failed == 0 {
+            m.add(y, yes("max_retry", "shard has no previous failures"));
+        } else if failed >= max {
+            m.add(
+                y,
+                no(
+                    "max_retry",
+                    format!(
+                        "shard has exceeded the maximum number of retries [{max}] on failed allocation attempts - manually call                          [POST /_cluster/reroute?retry_failed] to retry, and for more information, see [{MAX_RETRY_DOCS}] [{}]",
+                        unassigned_info_string(info, self.node_id())
+                    ),
+                ),
+            );
+        } else {
+            m.add(y, yes("max_retry", format!("shard has failed allocating [{failed}] times but [{max}] retries are allowed")));
+        }
+        // ReplicaAfterPrimaryActiveAllocationDecider
+        m.add(y, yes("replica_after_primary_active", "shard is primary and can be allocated"));
+        // EnableAllocationDecider: an inactive primary of an empty store
+        m.add(y, self.enable_can_allocate(copy.index, true, !info.existing_store));
+        // IndexVersionAllocationDecider, NodeVersionAllocationDecider: no
+        // copy assigned yet
+        m.add(y, yes("index_version", "no existing allocation, assuming compatible"));
+        m.add(y, yes("node_version", "the primary shard is new or already existed on the node"));
+        m.add(y, yes("snapshot_in_progress", "the shard is not being snapshotted"));
+        m.add(y, yes("restore_in_progress", "ignored as shard is not being recovered from a snapshot"));
+        m.add(y, yes("node_shutdown", "no nodes are shutting down"));
+        m.add(y, yes("write_load", "Decider is disabled"));
+        m.add(y, yes("node_replacement", "there are no ongoing node replacements"));
+        m.add(y, copy.index.filter_decision());
+        m.add(y, yes("same_shard", "this node does not hold a copy of this shard"));
+        m.add(y, self.disk_can_allocate(copy));
+        // ThrottlingAllocationDecider: no primary initializes here
+        m.add(y, yes("throttling", format!("below primary recovery limit of [{INITIAL_PRIMARIES_RECOVERIES}]")));
+        m.add(y, shards_limit());
+        m.add(y, awareness());
+        m.add(y, yes("index_balance", "Decider is disabled."));
+        m
+    }
+
+    /// EnableAllocationDecider.canAllocate: the index setting when the
+    /// index has it, else the cluster setting; `new_primary`: an inactive
+    /// primary that does not recover an existing store.
+    pub(crate) fn enable_can_allocate(&self, index: &IndexRouting, primary: bool, new_primary: bool) -> Option<Single> {
         if self.ignore_disable {
             return yes(
                 "enable",
                 "explicitly ignoring any disabling of allocation due to manual allocation commands via the reroute API",
             );
         }
-        let setting = |v: &str| format!("cluster setting [cluster.routing.allocation.enable={v}]");
-        match self.enable {
+        let (enable, used_index_setting) = match index.allocation_enable {
+            Some(enable) => (enable, true),
+            None => (self.enable, false),
+        };
+        let setting = |v: &str| {
+            if used_index_setting {
+                format!("index setting [index.routing.allocation.enable={v}]")
+            } else {
+                format!("cluster setting [cluster.routing.allocation.enable={v}]")
+            }
+        };
+        match enable {
             Allocation::All => yes("enable", "all allocations are allowed"),
             Allocation::None => no("enable", format!("no allocations are allowed due to {}", setting("none"))),
+            Allocation::NewPrimaries if primary && new_primary => yes("enable", "new primary allocations are allowed"),
             Allocation::NewPrimaries => {
                 no("enable", format!("non-new primary allocations are forbidden due to {}", setting("new_primaries")))
             }
@@ -711,6 +825,27 @@ impl Routing<'_> {
         let used_percentage = 100.0 - usage.free_disk_as_percentage();
         let used = format_1_decimals(used_percentage, "%");
         let (low, high) = (&self.watermarks.low, &self.watermarks.high);
+        // skipLowThresholdChecks: an inactive primary of an empty store
+        let new_primary = copy.primary_info.is_some_and(|p| !p.existing_store);
+        if free < low.free_bytes_threshold(total) && new_primary {
+            if free > high.free_bytes_threshold(total) {
+                return yes(
+                    NAME,
+                    "the node is above the low watermark, but less than the high watermark, and this primary shard has never \
+                     been allocated before",
+                );
+            }
+            return no(
+                NAME,
+                format!(
+                    "the node is above the high watermark cluster setting [{}], having less than the minimum required [{}] free \
+                     space, actual free: [{}], actual used: [{used}]",
+                    high.describe(total),
+                    bytes(high.free_bytes_threshold(total)),
+                    bytes(free)
+                ),
+            );
+        }
         if free < low.free_bytes_threshold(total) {
             // a replica never skips the low watermark
             return no(
@@ -799,14 +934,17 @@ impl Routing<'_> {
     /// canBeAllocatedToAtLeastOneNode's early NO (no store fetch begins
     /// while no node can take the copy), its nodes unranked.
     fn explain_unassigned(&self, copy: &Copy) -> Result<ShardDecision, EsException> {
-        let balanced = copy.unassigned.is_some_and(|u| u.reason == "INDEX_CREATED");
+        let reason = copy.unassigned.map(|u| u.reason).or(copy.primary_info.map(|p| p.reason));
+        let balanced = reason == Some("INDEX_CREATED");
         // canAllocateReplicaWhenThereIsRetentionLease: canAllocate for
         // every decider here (no node replacement target)
         let decision = self.can_allocate(copy);
         let made = if decision.ty().node_ordinal() > Type::No.node_ordinal() { decision.ty() } else { Type::No };
         if made.assignment_allowed() {
-            // SameShardAllocationDecider forbids the node holding the primary
-            return Err(EsException::internal("a replica copy may not be allocated next to its primary"));
+            // SameShardAllocationDecider forbids the node holding the
+            // primary; a primary the deciders allow is allocated by the
+            // reroute that follows any change
+            return Err(EsException::internal(format!("unassigned shard {} could be allocated", copy.shard_id())));
         }
         let node_decision = AllocationDecision::from_type(decision.ty());
         let (can_allocate, explanation) = match made {
@@ -900,6 +1038,10 @@ pub(crate) fn routing_indices(svc: &IndicesService) -> Result<Vec<IndexRouting>,
             replicas: index.number_of_replicas(),
             primaries,
             unassigned: index.unassigned_replicas(),
+            unassigned_primaries: index.unassigned_primaries(),
+            allocation_enable: index
+                .setting_text(es_index::settings::INDEX_ROUTING_ALLOCATION_ENABLE)
+                .and_then(|t| es_index::cluster_settings::parse_allocation(&t).ok()),
             rebalance_enable: index.setting_text(es_index::settings::INDEX_ROUTING_REBALANCE_ENABLE),
             filter_refusal: svc.allocation_filter_refusal(&md.settings),
         });
@@ -950,12 +1092,21 @@ pub(crate) fn cluster_info(svc: &IndicesService, node_id: &str) -> Result<Cluste
 /// TransportClusterAllocationExplainAction.findShardToExplain
 fn find_shard<'a>(r: &ExplainRequest, a: &'a Routing, node: &LocalNode) -> Result<Copy<'a>, EsException> {
     if r.use_any_unassigned_shard() {
-        // the first unassigned primary, else the first unassigned replica;
-        // every primary is assigned here
+        // the first unassigned primary, else the first unassigned replica
+        for index in &a.indices {
+            for shard in 0..index.primaries.len() as u32 {
+                if let Some(p) = index.unassigned_primary(shard) {
+                    if p.existing_store {
+                        return Err(existing_store_refusal(index, shard));
+                    }
+                    return Ok(Copy { index, shard, unassigned: None, primary_info: Some(p) });
+                }
+            }
+        }
         for index in &a.indices {
             for shard in 0..index.primaries.len() as u32 {
                 if let Some(u) = index.unassigned.first() {
-                    return Ok(Copy { index, shard, unassigned: Some(u) });
+                    return Ok(Copy { index, shard, unassigned: Some(u), primary_info: None });
                 }
             }
         }
@@ -995,10 +1146,20 @@ fn find_shard<'a>(r: &ExplainRequest, a: &'a Routing, node: &LocalNode) -> Resul
         }
     };
     if r.primary == Some(true) {
+        if let Some(p) = index.unassigned_primary(shard) {
+            if r.current_node.is_some() {
+                return Err(EsException::not_supported(format!(
+                    "explaining unassigned primary [{name}][{shard}] on a current node is not supported yet"
+                )));
+            }
+            if p.existing_store {
+                return Err(existing_store_refusal(index, shard));
+            }
+        }
         if let Some(current) = &r.current_node {
             resolve(current)?;
         }
-        return Ok(Copy { index, shard, unassigned: None });
+        return Ok(Copy { index, shard, unassigned: None, primary_info: index.unassigned_primary(shard) });
     }
     if let Some(current) = &r.current_node {
         // no replica copy is assigned to a node
@@ -1007,12 +1168,39 @@ fn find_shard<'a>(r: &ExplainRequest, a: &'a Routing, node: &LocalNode) -> Resul
     }
     // the first unassigned replica copy
     match index.unassigned.first() {
-        Some(u) => Ok(Copy { index, shard, unassigned: Some(u) }),
+        Some(u) => Ok(Copy { index, shard, unassigned: Some(u), primary_info: None }),
         None => Err(EsException::illegal_argument(format!(
             "unable to find any shards to explain [{}] in the routing table",
             request_string(r)
         ))),
     }
+}
+
+/// An unassigned primary with a store here is decided by the gateway
+/// allocator (PrimaryShardAllocator), whose explanation is not ported.
+fn existing_store_refusal(index: &IndexRouting, shard: u32) -> EsException {
+    EsException::not_supported(format!(
+        "explaining the allocation of unassigned primary [{}][{shard}], which has a store on this node, is not supported yet",
+        index.name
+    ))
+}
+
+/// UnassignedInfo.toString of an unassigned primary (its failed and last
+/// node: this one)
+fn unassigned_info_string(p: &UnassignedPrimary, node_id: &str) -> String {
+    let mut s = format!("[reason={}], at[{}]", p.reason, crate::aggs::format_date_millis(p.at_millis));
+    if p.failed_attempts > 0 {
+        s.push_str(&format!(", failed_attempts[{}], failed_nodes[[{node_id}]]", p.failed_attempts));
+    }
+    s.push_str(", delayed=false");
+    if p.failed_attempts > 0 {
+        s.push_str(&format!(", last_node[{node_id}]"));
+    }
+    if let Some(details) = &p.details {
+        s.push_str(&format!(", details[{details}]"));
+    }
+    s.push_str(&format!(", allocation_status[{}]", p.allocation_status));
+    format!("unassigned_info[{s}]")
 }
 
 /// ClusterAllocationExplainRequest.toString
@@ -1126,9 +1314,9 @@ pub fn allocation_explain(node: &Node, req: &RestRequest) -> Result<Response, Es
         ignore_disable: false,
     };
     let copy = find_shard(&r, &a, local)?;
-    let decision = match copy.unassigned {
-        Some(_) => a.explain_unassigned(&copy)?,
-        None => a.explain_started(&copy),
+    let decision = match (copy.unassigned, copy.primary_info) {
+        (None, None) => a.explain_started(&copy),
+        _ => a.explain_unassigned(&copy)?,
     };
 
     // ClusterAllocationExplanation.toXContentChunked
@@ -1140,8 +1328,22 @@ pub fn allocation_explain(node: &Node, req: &RestRequest) -> Result<Response, Es
     b.field_str("index", &copy.index.name);
     b.field_i64("shard", copy.shard as i64);
     b.field_bool("primary", copy.primary());
-    b.field_str("current_state", if copy.primary() { "started" } else { "unassigned" });
-    if let Some(u) = copy.unassigned {
+    let started = copy.unassigned.is_none() && copy.primary_info.is_none();
+    b.field_str("current_state", if started { "started" } else { "unassigned" });
+    if let Some(p) = copy.primary_info {
+        b.start_object(Some("unassigned_info"));
+        b.field_str("reason", p.reason);
+        b.field_str("at", &crate::aggs::format_date_millis(p.at_millis));
+        if p.failed_attempts > 0 {
+            b.field_i64("failed_allocation_attempts", p.failed_attempts as i64);
+        }
+        if let Some(details) = &p.details {
+            b.field_str("details", details);
+        }
+        // AllocationDecision.fromAllocationStatus
+        b.field_str("last_allocation_status", if p.allocation_status == "deciders_no" { "no" } else { p.allocation_status });
+        b.end_object();
+    } else if let Some(u) = copy.unassigned {
         b.start_object(Some("unassigned_info"));
         b.field_str("reason", u.reason);
         // UnassignedInfo.DATE_TIME_FORMATTER
@@ -1235,10 +1437,12 @@ pub(crate) struct HealthRouting<'a>(Routing<'a>);
 /// An index of the routing table, as the health report reads it.
 pub(crate) struct HealthIndex<'a> {
     pub name: &'a str,
-    /// the number of shards (each has its primary started here)
+    /// the number of shards
     pub shards: u32,
     /// the unassigned replica copies of every shard
     pub unassigned: &'a [UnassignedReplica],
+    /// by shard: the primary's UnassignedInfo when it has not started
+    pub unassigned_primaries: &'a [Option<UnassignedPrimary>],
 }
 
 impl<'a> HealthRouting<'a> {
@@ -1261,6 +1465,24 @@ impl<'a> HealthRouting<'a> {
             name: &i.name,
             shards: i.primaries.len() as u32,
             unassigned: &i.unassigned,
+            unassigned_primaries: &i.unassigned_primaries,
+        })
+    }
+
+    /// An unassigned primary (of the `index`-th index's `shard`) as
+    /// explainAllocationsAndDiagnoseDeciders reads its allocate decision.
+    pub(crate) fn primary_no_decisions(
+        &self,
+        index: usize,
+        shard: u32,
+    ) -> Result<Option<Vec<Vec<(&'static str, &'static str)>>>, EsException> {
+        let index = &self.0.indices[index];
+        let c = Copy { index, shard, unassigned: None, primary_info: index.unassigned_primary(shard) };
+        Ok(match self.0.explain_unassigned(&c)? {
+            ShardDecision::Allocate { can_allocate: AllocationDecision::No, nodes, .. } => Some(
+                nodes.iter().map(|(_, _, m)| m.0.iter().map(|d| (d.label, d.ty.name())).collect()).collect(),
+            ),
+            _ => None,
         })
     }
 
@@ -1275,7 +1497,7 @@ impl<'a> HealthRouting<'a> {
         copy: usize,
     ) -> Result<Option<Vec<Vec<(&'static str, &'static str)>>>, EsException> {
         let index = &self.0.indices[index];
-        let c = Copy { index, shard, unassigned: Some(&index.unassigned[copy]) };
+        let c = Copy { index, shard, unassigned: Some(&index.unassigned[copy]), primary_info: None };
         Ok(match self.0.explain_unassigned(&c)? {
             ShardDecision::Allocate { can_allocate: AllocationDecision::No, nodes, .. } => Some(
                 nodes.iter().map(|(_, _, m)| m.0.iter().map(|d| (d.label, d.ty.name())).collect()).collect(),

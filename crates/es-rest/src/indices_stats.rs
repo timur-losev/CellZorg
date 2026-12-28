@@ -196,9 +196,9 @@ pub fn indices_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcep
         if shards.is_empty() {
             continue;
         }
-        // ClusterIndexHealth on a single node: the primaries are
-        // assigned, the replicas are not
-        let health = if svc.number_of_replicas() == 0 { "green" } else { "yellow" };
+        // ClusterIndexHealth on a single node: the replicas are never
+        // assigned, the primaries unless they are unassigned
+        let health = svc.health();
         let state = if svc.is_closed() { "close" } else { "open" };
         entries.push(IndexEntry { name: name.clone(), uuid: svc.uuid().to_string(), health, state, shards });
     }

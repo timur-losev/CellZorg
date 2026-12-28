@@ -135,6 +135,15 @@ fn table_with_header(req: &RestRequest) -> Table {
     table
 }
 
+/// The UnassignedInfo and recovery source of an unassigned copy.
+struct Unassigned {
+    reason: &'static str,
+    at_millis: i64,
+    details: Option<String>,
+    /// RecoverySource.Type, lower-cased
+    source: &'static str,
+}
+
 /// ShardRoutingState
 fn state(name: &'static str) -> Value {
     let ordinal = match name {
@@ -173,16 +182,22 @@ pub fn cat_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
                 )));
             };
             let stats: Vec<(u32, ShardStats)> = svc.shard_stats(&CommonStatsFlags::all())?;
-            let unassigned = svc.unassigned_replicas();
+            let unassigned: Vec<Unassigned> = svc
+                .unassigned_replicas()
+                .into_iter()
+                .map(|r| Unassigned { reason: r.reason, at_millis: r.at_millis, details: None, source: "peer" })
+                .collect();
+            let primaries = svc.unassigned_primaries();
             // IndexRoutingTable: each shard's copies, the primary (started
-            // on this node) first, then the replicas no node holds
+            // on this node unless it is unassigned) first, then the
+            // replicas no node holds
             for shard in 0..svc.number_of_shards() {
                 let primary = stats.iter().find(|(s, st)| *s == shard && st.shard_routing.primary).map(|(_, st)| st);
-                let row = |table: &mut Table, copy: Option<&ShardStats>, replica: Option<&es_index::indices::UnassignedReplica>| {
+                let row = |table: &mut Table, copy: Option<&ShardStats>, is_primary: bool, replica: Option<&Unassigned>| {
                     table.start_row();
                     table.add_cell(name.as_str());
                     table.add_cell(shard as i32);
-                    table.add_cell(if replica.is_none() { "p" } else { "r" });
+                    table.add_cell(if is_primary { "p" } else { "r" });
                     table.add_cell(state(if replica.is_none() { "STARTED" } else { "UNASSIGNED" }));
                     let common = copy.map(|c| &c.common_stats);
                     table.add_cell(long(common.and_then(|c| c.docs.as_ref()).map(|d| d.count)));
@@ -209,10 +224,11 @@ pub fn cat_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
                             table.add_cell(crate::aggs::format_date_millis(r.at_millis));
                             let now = es_index::shard::now_millis();
                             table.add_cell(Value::millis((now - r.at_millis).max(0)));
-                            // no details for a replica unassigned at creation
-                            table.add_cell(Value::Null);
-                            // PeerRecoverySource
-                            table.add_cell("peer");
+                            // UnassignedInfo.details (none for a copy
+                            // unassigned at creation)
+                            table.add_cell(Value::opt_str(r.details.as_deref()));
+                            // RecoverySource.Type, lower-cased
+                            table.add_cell(r.source);
                         }
                         None => {
                             // a started primary: no unassigned info, no
@@ -239,9 +255,15 @@ pub fn cat_shards(node: &Node, req: &RestRequest) -> Result<Response, EsExceptio
                     }
                     table.end_row();
                 };
-                row(&mut table, primary, None);
+                let unassigned_primary = primaries[shard as usize].as_ref().map(|p| Unassigned {
+                    reason: p.reason,
+                    at_millis: p.at_millis,
+                    details: p.details.clone(),
+                    source: if p.existing_store { "existing_store" } else { "empty_store" },
+                });
+                row(&mut table, primary, true, unassigned_primary.as_ref());
                 for r in &unassigned {
-                    row(&mut table, None, Some(r));
+                    row(&mut table, None, false, Some(r));
                 }
             }
         }

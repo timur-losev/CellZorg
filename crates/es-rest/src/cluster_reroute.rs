@@ -475,11 +475,8 @@ impl Allocation<'_> {
     /// (RoutingNode.getByShardId)
     fn started<'r>(&'r self, index: &str, shard: i32) -> Option<Copy<'r>> {
         let routing = self.index(index)?;
-        (shard >= 0 && (shard as usize) < routing.primaries.len()).then(|| Copy {
-            index: routing,
-            shard: shard as u32,
-            unassigned: None,
-        })
+        let started = shard >= 0 && (shard as usize) < routing.primaries.len() && routing.unassigned_primary(shard as u32).is_none();
+        started.then(|| Copy { index: routing, shard: shard as u32, unassigned: None, primary_info: None })
     }
 
     fn execute(&self, command: &Command) -> Result<Outcome, EsException> {
@@ -552,6 +549,14 @@ impl Allocation<'_> {
                     Ok(r) => r,
                     Err(e) => return self.rejected_by(name, e),
                 };
+                if routing.unassigned_primary(*shard as u32).is_some() {
+                    return self.rejected(
+                        name,
+                        format!(
+                            "trying to allocate a replica shard [{index}][{shard}], while corresponding primary shard is still unassigned"
+                        ),
+                    );
+                }
                 // the primary is started here; its unassigned replicas
                 let Some(unassigned) = routing.unassigned.first() else {
                     return self.rejected(
@@ -561,7 +566,7 @@ impl Allocation<'_> {
                         ),
                     );
                 };
-                let copy = Copy { index: routing, shard: *shard as u32, unassigned: Some(unassigned) };
+                let copy = Copy { index: routing, shard: *shard as u32, unassigned: Some(unassigned), primary_info: None };
                 let decision = self.routing.can_allocate(&copy);
                 if decision.ty() != Type::No {
                     return Err(EsException::internal("a replica copy may not be allocated next to its primary"));
@@ -580,10 +585,15 @@ impl Allocation<'_> {
                 if let Err(e) = self.resolve_node(node) {
                     return self.rejected_by(name, e);
                 }
-                if let Err(e) = self.shard_table(index, *shard) {
-                    return self.rejected_by(name, e);
+                let routing = match self.shard_table(index, *shard) {
+                    Ok(r) => r,
+                    Err(e) => return self.rejected_by(name, e),
+                };
+                if routing.unassigned_primary(*shard as u32).is_some() {
+                    return Err(EsException::not_supported(format!(
+                        "the [{name}] command on unassigned primary [{index}][{shard}] is not supported yet"
+                    )));
                 }
-                // no primary is unassigned here
                 self.rejected(name, format!("primary [{index}][{shard}] is already assigned"))
             }
         }
@@ -602,7 +612,7 @@ impl Allocation<'_> {
         // (Decision.ALWAYS)
         m.add(y, yes("replica_after_primary_active", "shard is primary and can be allocated"));
         // the rebalancing deciders: Decision.ALWAYS
-        m.add(y, r.enable_can_allocate(true));
+        m.add(y, r.enable_can_allocate(copy.index, true, false));
         // a relocating primary: the target's versions against the source's,
         // the same node
         let index_version = crate::index_versions::to_release_version(crate::local_node::MAX_INDEX_VERSION);
@@ -745,9 +755,6 @@ pub fn cluster_reroute(node: &Node, req: &RestRequest) -> Result<Response, EsExc
         explain: r.explain,
     };
     verify_stale_primaries(&allocation, &r.commands)?;
-    // retry_failed: RoutingNodes.resetFailedCounter; no allocation has
-    // failed here
-    let _ = r.retry_failed;
     let mut explanations = Vec::new();
     let mut changed = false;
     for command in &r.commands {
@@ -776,6 +783,9 @@ pub fn cluster_reroute(node: &Node, req: &RestRequest) -> Result<Response, EsExc
     // this is a dry run
     if !r.dry_run {
         svc.publish_reroute()?;
+        // retry_failed: RoutingNodes.resetFailedCounter, then the
+        // unassigned primaries the deciders allow are allocated
+        svc.reroute_unassigned(r.retry_failed)?;
     }
 
     // ClusterRerouteResponse.toXContentChunked with ?metric=none

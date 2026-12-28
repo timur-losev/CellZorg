@@ -380,10 +380,11 @@ fn shard_failure_objects(node: &str, failures: &[(u32, String, EsException)]) ->
     failures
         .iter()
         .map(|(shard, index, e)| {
+            // a shard without an active copy fails without a target node
+            let node = if e.error_type == "no_shard_available_action_exception" { "null".to_string() } else { string(node) };
             format!(
-                r#"{{"shard":{shard},"index":{},"node":{},"reason":{{{}}}}}"#,
+                r#"{{"shard":{shard},"index":{},"node":{node},"reason":{{{}}}}}"#,
                 string(index),
-                string(node),
                 crate::rest::exception_fields(e, false)
             )
         })
@@ -537,6 +538,15 @@ impl Target<'_> {
                 let ids: BTreeSet<u32> = values.iter().flat_map(|v| routing.search_shards(v)).collect();
                 Ok(ids.into_iter().collect())
             }
+        }
+    }
+
+    /// The shard has an active copy (a managed index's primary may be
+    /// unassigned).
+    fn shard_available(&self, shard: u32) -> bool {
+        match &self.source {
+            Resolved::Managed(svc) => svc.primary_active(shard),
+            Resolved::Static(_) => true,
         }
     }
 
@@ -2526,10 +2536,39 @@ impl Node {
             fetch_fields.get_or_insert_with(Vec::new).insert(0, embeddings);
         }
 
+        // a shard without an active copy (its primary unassigned) has no
+        // target in its shard iterator: the search fails it with
+        // NoShardAvailableActionException before any phase runs
+        let mut unavailable: Vec<(usize, u32, String, EsException)> = Vec::new();
+        if !continuing && pit_run.is_none() {
+            let gone: Vec<bool> = shards.iter().map(|&(shard, t)| !targets[t].shard_available(shard)).collect();
+            if gone.contains(&true) {
+                for (i, &(shard, t)) in shards.iter().enumerate() {
+                    if gone[i] {
+                        unavailable.push((slots[i], shard, targets[t].name.clone(), es_index::indices::no_shard_available()));
+                    }
+                }
+                if unavailable.len() == shards.len() {
+                    let failures = unavailable.into_iter().map(|(_, shard, index, e)| (shard, index, e)).collect();
+                    return Err(all_shards_failed("query", &self.local.id, failures));
+                }
+                if !matches!(phase, ScrollPhase::None) {
+                    return Err(EsException::not_supported(format!(
+                        "a scroll over {} shards without an active copy is not supported yet",
+                        unavailable.len()
+                    )));
+                }
+                let mut kept = gone.iter();
+                slots.retain(|_| !*kept.next().expect("one per shard"));
+                let mut kept = gone.iter();
+                shards.retain(|_| !*kept.next().expect("one per shard"));
+            }
+        }
+
         // shouldPreFilterSearchShards (a knn section makes the search
         // DFS_QUERY_THEN_FETCH, which never pre-filters), then the
         // can_match phase: the shards that cannot match are left out
-        let total_shards = shards.len();
+        let total_shards = shards.len() + unavailable.len();
         let body_json = request.body_json();
         let source_query = request.source_query(body_json.as_ref());
         let primary_field_sort = request.primary_field_sort();
@@ -2633,7 +2672,7 @@ impl Node {
         }
         // a shard whose query cannot be built (SearchService.parseSource)
         // fails its query phase; the others go on
-        let mut early_failures: Vec<(usize, u32, String, EsException)> = Vec::new();
+        let mut early_failures: Vec<(usize, u32, String, EsException)> = unavailable;
         for (i, &(shard, t)) in shards.iter().enumerate() {
             if let Some(Err(e)) = &translated[t] {
                 early_failures.push((slots[i], shard, targets[t].name.clone(), shard_exception_of(e.clone(), &targets[t])));

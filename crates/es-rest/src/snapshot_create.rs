@@ -544,6 +544,12 @@ fn create_snapshot(node: &Node, request: &CreateSnapshotRequest) -> Result<Snaps
         let svc = indices_service.get(name).ok_or_else(|| {
             EsException::not_supported(format!("snapshots of index [{name}], which this node serves read-only, are not supported yet"))
         })?;
+        if svc.has_unassigned_primary() {
+            // a partial snapshot (or its failure) over the missing shards
+            return Err(EsException::not_supported(format!(
+                "snapshots of index [{name}], some of whose primaries are unassigned, are not supported yet"
+            )));
+        }
         services.push(svc);
     }
     let mut updated: Vec<(RepositoryIndex, Vec<String>)> = Vec::new();
