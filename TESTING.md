@@ -518,6 +518,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | 91dbabe: more_like_this of documents in percolator queries | 2542 of 2600 (97.8%): no change; no regressions |
 | 2026-12-28 | f2cb466: automaton queries printed as their classes print them | 2542 of 2600 (97.8%): no change; no regressions |
 | 2026-12-28 | 24a9a84: aggregation profiles for terms, histogram, the metrics, cardinality and the single-bucket aggregations | 2542 of 2600 (97.8%): no change; no regressions (the profile tests are in the aggregations module's suite: 593 to 608 of 641) |
+| 2026-12-28 | 9cd1ae8: date_histogram and auto_date_histogram profiles | 2542 of 2600 (97.8%): no change; no regressions (in the aggregations module's suite 608 to 611 of 641) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
