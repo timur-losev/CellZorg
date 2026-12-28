@@ -166,6 +166,17 @@ pub fn node_request_cache() -> Arc<es_index::request_cache::IndicesRequestCache>
     Arc::new(es_index::request_cache::IndicesRequestCache::new(heap))
 }
 
+/// The transport layer's addresses (BoundTransportAddress and
+/// TransportInfo).
+#[derive(Debug, Clone)]
+pub struct TransportAddresses {
+    pub bound: Vec<String>,
+    pub publish: String,
+    pub publish_address: String,
+    pub host_name: String,
+    pub host_address: String,
+}
+
 /// The node settings this node reads (`-E` on the command line).
 #[derive(Debug, Clone)]
 pub struct NodeSettings {
@@ -200,6 +211,13 @@ pub struct NodeSettings {
     pub data_path: Option<std::path::PathBuf>,
     /// the addresses the HTTP server bound from the settings, once bound
     pub http_addresses: Option<crate::network::HttpAddresses>,
+    /// transport.port, transport.host and the rest of the transport's
+    /// network settings (TransportSettings)
+    pub transport: crate::network::TransportNetworkSettings,
+    /// the addresses the transport layer bound, once bound: its bound
+    /// addresses, its publish address as TransportInfo writes it, and the
+    /// node's transport address
+    pub transport_addresses: Option<TransportAddresses>,
     /// cluster.routing.allocation.disk.watermark.{low,high,flood_stage}
     /// (DiskThresholdSettings; dynamic cluster settings in Elasticsearch)
     pub disk_watermarks: crate::disk_watermarks::DiskWatermarks,
@@ -240,6 +258,7 @@ impl NodeSettings {
         let mut reindex_remote_blocklist = Vec::new();
         let mut processors = None;
         let mut http = crate::network::HttpNetworkSettings::default();
+        let mut transport = crate::network::TransportNetworkSettings::default();
         let mut data_path = None;
         let (mut regex_enabled, mut regex_limit_factor) = (None, None);
         for p in pairs {
@@ -284,6 +303,7 @@ impl NodeSettings {
                 "script.painless.regex.limit-factor" => regex_limit_factor = Some(v.to_string()),
                 "node.processors" => processors = Some(crate::thread_pool::parse_node_processors(v)?),
                 _ if http.accept(k, v)? => {}
+                _ if transport.accept(k, v)? => {}
                 // a list setting: more than one data path (deprecated since
                 // 7.13) is not served here
                 "path.data" => {
@@ -325,6 +345,8 @@ impl NodeSettings {
             http,
             data_path,
             http_addresses: None,
+            transport,
+            transport_addresses: None,
         })
     }
 }

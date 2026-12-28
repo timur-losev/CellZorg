@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0
+//   server/src/main/java/org/elasticsearch/transport/ (the package)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+//
+// The binary transport protocol nodes and remote clusters speak: the
+// transport versions they negotiate, the message framing, the handshakes.
+
+pub mod exception;
+pub mod framing;
+pub mod handshake;
+pub mod server;
+pub mod version;
+mod version_data;
+
+/// Build.current().version(): the release this node speaks for.
+pub const RELEASE_VERSION: &str = "9.6.0";

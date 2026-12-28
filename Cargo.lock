@@ -255,11 +255,20 @@ dependencies = [
  "es-codec",
  "es-data",
  "es-index",
+ "es-transport",
  "libc",
  "libyaml-safer",
  "painless",
  "regex",
  "serde_json",
+]
+
+[[package]]
+name = "es-transport"
+version = "0.0.1"
+dependencies = [
+ "es-codec",
+ "es-index",
 ]
 
 [[package]]

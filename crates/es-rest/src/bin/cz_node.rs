@@ -103,6 +103,29 @@ fn main() {
     if let Some(d) = &data_path {
         args = vec!["--data".to_string(), d.display().to_string()];
     }
+    // the transport layer, bound before the HTTP server as TransportService
+    // starts first (TcpTransport.bindServer), then serving its connections
+    match es_rest::network::bind_transport(&settings.transport, &settings.http) {
+        Ok(bound) => {
+            eprintln!("  {}", bound.description());
+            settings.transport_addresses = Some(es_rest::action::TransportAddresses {
+                bound: bound.bound.clone(),
+                publish: bound.publish.clone(),
+                publish_address: bound.publish_address.clone(),
+                host_name: bound.host_name.clone(),
+                host_address: bound.host_address.clone(),
+            });
+            let ctx = es_transport::server::ServerContext { node_name: settings.node_name.clone() };
+            if let Err(e) = es_transport::server::start(bound.listeners, ctx) {
+                eprintln!("fatal exception while starting the node: {e}");
+                std::process::exit(1);
+            }
+        }
+        Err(e) => {
+            eprintln!("fatal exception while starting the node: {e}");
+            std::process::exit(1);
+        }
+    }
     // the HTTP server: the test form's one socket, or bound from the
     // settings (AbstractHttpServerTransport.bindServer)
     let listeners = match &listen {

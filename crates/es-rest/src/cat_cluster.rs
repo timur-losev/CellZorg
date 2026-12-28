@@ -33,7 +33,6 @@ use crate::action::Node;
 use crate::cat::{build_response, cat_request, Table, Value};
 use crate::http::Response;
 use crate::indices_options::split_string_by_comma;
-use crate::local_node::TRANSPORT_PORT;
 use crate::rest::RestRequest;
 
 /// RestUtils.consumeDeprecatedLocalParameter: validated, no effect (and a
@@ -124,7 +123,7 @@ pub fn nodeattrs(node: &Node, req: &RestRequest) -> Result<Response, EsException
             table.add_cell(pid);
             table.add_cell(local.host_name.as_str());
             table.add_cell(local.host_address.as_str());
-            table.add_cell(i32::from(TRANSPORT_PORT));
+            table.add_cell(crate::cat::Value::opt_int(crate::local_node::transport_port(&local.transport_address)));
             table.add_cell(name.as_str());
             table.add_cell(value.as_str());
             table.end_row();

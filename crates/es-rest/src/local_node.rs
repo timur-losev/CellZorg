@@ -13,9 +13,9 @@
 // its persistent id, a new ephemeral id each start, its addresses, roles
 // and attributes.
 //
-// The node publishes the host it serves HTTP on. It has no transport layer
-// yet: its transport address is that host at the first port of the default
-// transport.port range (9300), where nothing listens (DIVERGENCES D-0034).
+// Its transport address is the transport layer's publish address. A node
+// built in process without a transport layer (the tests) takes the host
+// it serves HTTP on at the first port of the default transport.port range.
 
 use std::collections::BTreeMap;
 
@@ -38,7 +38,8 @@ pub const DEFAULT_ROLES: [&str; 11] = [
     "transform",
 ];
 
-/// The first port of TransportSettings.PORT's default range "9300-9399"
+/// The first port of TransportSettings.PORT's default range "9300-9399":
+/// the transport port of a node built without a transport layer
 pub const TRANSPORT_PORT: u16 = 9300;
 /// IndexVersions.MINIMUM_COMPATIBLE of 9.6.0
 pub const MIN_INDEX_VERSION: i32 = 8_000_099;
@@ -63,6 +64,9 @@ pub struct LocalNode {
     pub host_address: String,
     /// TransportAddress.toString
     pub transport_address: String,
+    /// the transport layer's bound addresses and TransportInfo's
+    /// publish_address; None for a node without a transport layer
+    pub transport_info: Option<(Vec<String>, String)>,
     /// NetworkAddress.format of the HTTP publish address
     pub http_address: String,
     /// TransportAddress.toString of each bound HTTP socket
@@ -99,8 +103,37 @@ pub fn format_address(host: &str, port: u16) -> String {
     }
 }
 
+/// The transport layer's publish address, else the HTTP host at the
+/// default transport port.
+fn transport_address(settings: &crate::action::NodeSettings, http_host: &str) -> String {
+    match &settings.transport_addresses {
+        Some(t) => t.publish_address.clone(),
+        None => format_address(http_host, TRANSPORT_PORT),
+    }
+}
+
+fn transport_info(settings: &crate::action::NodeSettings) -> Option<(Vec<String>, String)> {
+    settings.transport_addresses.as_ref().map(|t| (t.bound.clone(), t.publish.clone()))
+}
+
+/// The port of a `host:port` transport address.
+pub fn transport_port(address: &str) -> Option<i32> {
+    address.rsplit_once(':').and_then(|(_, p)| p.parse::<i32>().ok())
+}
+
 impl LocalNode {
+    /// DiscoveryNode of the local node: its host name and host address are
+    /// those of its transport address, when it has a transport layer.
     pub fn new(id: String, settings: &crate::action::NodeSettings) -> LocalNode {
+        let mut node = Self::from_http(id, settings);
+        if let Some(t) = &settings.transport_addresses {
+            node.host_name = t.host_name.clone();
+            node.host_address = t.host_address.clone();
+        }
+        node
+    }
+
+    fn from_http(id: String, settings: &crate::action::NodeSettings) -> LocalNode {
         if let Some(a) = &settings.http_addresses {
             return LocalNode {
                 id,
@@ -109,7 +142,8 @@ impl LocalNode {
                 ephemeral_id: es_index::uuids::random_base64_uuid(),
                 host_name: a.host_name.clone(),
                 host_address: a.host_address.clone(),
-                transport_address: a.transport_address.clone(),
+                transport_address: transport_address(settings, &a.host_address),
+                transport_info: transport_info(settings),
                 http_address: a.publish_address.clone(),
                 http_bound: a.bound.clone(),
                 http_publish: a.publish.clone(),
@@ -130,7 +164,8 @@ impl LocalNode {
             external_id: settings.external_id.clone().unwrap_or_else(|| settings.node_name.clone()),
             ephemeral_id: es_index::uuids::random_base64_uuid(),
             host_name: host.clone(),
-            transport_address: format_address(&host_address, TRANSPORT_PORT),
+            transport_address: transport_address(settings, &host_address),
+            transport_info: transport_info(settings),
             http_address: format_address(&host_address, port.unwrap_or(9200)),
             http_bound: vec![format_address(&host_address, port.unwrap_or(9200))],
             http_publish: format_address(&host_address, port.unwrap_or(9200)),

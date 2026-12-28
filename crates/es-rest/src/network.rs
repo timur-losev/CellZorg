@@ -12,6 +12,14 @@
 //   server/src/main/java/org/elasticsearch/http/HttpInfo.java,
 //   server/src/main/java/org/elasticsearch/http/AbstractHttpServerTransport.java
 //     (bindServer, bindAddress, resolvePublishPort)
+//   server/src/main/java/org/elasticsearch/transport/TransportSettings.java,
+//   server/src/main/java/org/elasticsearch/transport/TransportInfo.java,
+//   server/src/main/java/org/elasticsearch/transport/TcpTransport.java
+//     (bindServer, bindToPort, createBoundTransportAddress,
+//     resolvePublishPort, ProfileSettings)
+//
+// Where the transport layer listens follows the same rules with the
+// `transport.*` settings, its default port range 9300-9399.
 //
 // Where the HTTP server listens and the address it publishes: the host
 // settings (`http.bind_host` and `http.publish_host`, falling back to
@@ -131,6 +139,58 @@ impl HttpNetworkSettings {
 
     pub fn ports(&self) -> &str {
         self.port.as_deref().unwrap_or(DEFAULT_HTTP_PORT)
+    }
+}
+
+/// TransportSettings.PORT's default
+pub const DEFAULT_TRANSPORT_PORT: &str = "9300-9399";
+
+/// The transport settings of the default profile (TransportSettings and
+/// TcpTransport.ProfileSettings): `transport.bind_host` and
+/// `transport.publish_host`, falling back to `transport.host`, then to the
+/// network settings; `transport.port` and `transport.publish_port`.
+#[derive(Debug, Clone)]
+pub struct TransportNetworkSettings {
+    pub host: Option<String>,
+    pub bind_host: Option<String>,
+    pub publish_host: Option<String>,
+    /// `transport.port`, a PortsRange
+    pub port: Option<String>,
+    /// `transport.publish_port` (-1: the bound port)
+    pub publish_port: i32,
+}
+
+impl Default for TransportNetworkSettings {
+    fn default() -> Self {
+        TransportNetworkSettings { host: None, bind_host: None, publish_host: None, port: None, publish_port: -1 }
+    }
+}
+
+/// The transport setting keys this module reads.
+pub const TRANSPORT_KEYS: &[&str] =
+    &["transport.host", "transport.bind_host", "transport.publish_host", "transport.port", "transport.publish_port"];
+
+impl TransportNetworkSettings {
+    /// Takes the setting if it is one of [`TRANSPORT_KEYS`]; false otherwise.
+    pub fn accept(&mut self, key: &str, value: &str) -> Result<bool, String> {
+        let slot = match key {
+            "transport.host" => &mut self.host,
+            "transport.bind_host" => &mut self.bind_host,
+            "transport.publish_host" => &mut self.publish_host,
+            "transport.port" => &mut self.port,
+            "transport.publish_port" => {
+                self.publish_port = es_index::settings::parse_int_setting(value, -1, i32::MAX as i64, key)
+                    .map_err(|e| e.reason)? as i32;
+                return Ok(true);
+            }
+            _ => return Ok(false),
+        };
+        *slot = Some(value.to_string());
+        Ok(true)
+    }
+
+    pub fn ports(&self) -> &str {
+        self.port.as_deref().unwrap_or(DEFAULT_TRANSPORT_PORT)
     }
 }
 
@@ -418,8 +478,7 @@ pub struct BoundHttp {
 }
 
 /// The node's BoundTransportAddress for HTTP and the publish host the
-/// node describes itself with (the transport layer, not ported, would
-/// publish the same host).
+/// node describes itself with.
 #[derive(Debug, Clone)]
 pub struct HttpAddresses {
     /// TransportAddress.toString of each bound socket
@@ -433,8 +492,6 @@ pub struct HttpAddresses {
     pub host_name: String,
     /// InetAddress.getHostAddress of the publish address
     pub host_address: String,
-    /// the publish host at the transport port
-    pub transport_address: String,
 }
 
 impl HttpAddresses {
@@ -454,10 +511,123 @@ pub fn bind_server(settings: &HttpNetworkSettings) -> Result<BoundHttp, String> 
     let addresses = resolve_bind_host_addresses(&bind_hosts)
         .map_err(|e| format!("Failed to resolve host [{}]: {e}", java_array(&bind_hosts)))?;
     let range = settings.ports();
+    let (listeners, bound, bound_ports) = bind_all(&addresses, range)?;
+    let publish_hosts = settings.publish_hosts();
+    let publish_ip = resolve_publish_host_addresses(&publish_hosts).map_err(|e| format!("Failed to resolve publish address: {e}"))?;
+    let publish_port = resolve_publish_port(settings.publish_port, &bound_ports, &publish_ip)?;
+    let address = format_with_port(&publish_ip, publish_port);
+    // HttpInfo and BoundTransportAddress: a publish address from a host
+    // name is written `name/address`
+    let host_string = publish_ip.host_string();
+    let publish = if es_data::inet::for_string(&host_string).is_ok() { address.clone() } else { format!("{host_string}/{address}") };
+    let addresses = HttpAddresses {
+        bound,
+        publish,
+        publish_address: address,
+        host_name: host_string,
+        host_address: publish_ip.host_address(),
+    };
+    Ok(BoundHttp { listeners, addresses })
+}
+
+/// The transport's sockets and the addresses they give the node.
+pub struct BoundTransport {
+    pub listeners: Vec<TcpListener>,
+    /// TransportAddress.toString of each bound socket
+    pub bound: Vec<String>,
+    /// TransportInfo's publish_address: `host/ip:port` when the publish
+    /// address came from a host name
+    pub publish: String,
+    /// TransportAddress.toString of the publish address: the node's
+    /// transport address
+    pub publish_address: String,
+    /// InetSocketAddress.getHostString of the publish address
+    pub host_name: String,
+    /// InetAddress.getHostAddress of the publish address
+    pub host_address: String,
+}
+
+impl BoundTransport {
+    /// BoundTransportAddress.toString, as the server logs it
+    pub fn description(&self) -> String {
+        let bound: Vec<String> = self.bound.iter().map(|b| format!("{{{b}}}")).collect();
+        format!("publish_address {{{}}}, bound_addresses {}", self.publish_address, bound.join(", "))
+    }
+}
+
+/// TcpTransport.bindServer and createBoundTransportAddress for the default
+/// profile: every bind address on the first port of the range it can
+/// bind, then the publish address. The network settings are those the
+/// HTTP settings took.
+pub fn bind_transport(settings: &TransportNetworkSettings, network: &HttpNetworkSettings) -> Result<BoundTransport, String> {
+    let pick = |own: &Option<String>| {
+        let first = as_list(own.as_deref());
+        if first.is_empty() { as_list(settings.host.as_deref()) } else { first }
+    };
+    let mut bind_hosts = pick(&settings.bind_host);
+    if bind_hosts.is_empty() {
+        bind_hosts = HttpNetworkSettings::host_list(&None, &None, &network.network_bind_host, &network.network_host);
+    }
+    let addresses = resolve_bind_host_addresses(&bind_hosts)
+        .map_err(|e| format!("Failed to resolve host {}: {e}", java_array(&bind_hosts)))?;
+    let range = settings.ports();
+    let (listeners, bound, bound_ports) = bind_all(&addresses, range)?;
+    let mut publish_hosts = pick(&settings.publish_host);
+    if publish_hosts.is_empty() {
+        publish_hosts = HttpNetworkSettings::host_list(&None, &None, &network.network_publish_host, &network.network_host);
+    }
+    let publish_ip = resolve_publish_host_addresses(&publish_hosts).map_err(|e| format!("Failed to resolve publish address: {e}"))?;
+    let publish_port = resolve_transport_publish_port(settings.publish_port, &bound_ports, &publish_ip)?;
+    let address = format_with_port(&publish_ip, publish_port);
+    let host_string = publish_ip.host_string();
+    let publish = if es_data::inet::for_string(&host_string).is_ok() { address.clone() } else { format!("{host_string}/{address}") };
+    Ok(BoundTransport {
+        listeners,
+        bound,
+        publish,
+        publish_address: address,
+        host_name: host_string,
+        host_address: publish_ip.host_address(),
+    })
+}
+
+/// TcpTransport.resolvePublishPort for the default profile
+fn resolve_transport_publish_port(setting: i32, bound: &[(InetAddress, u16)], publish: &InetAddress) -> Result<u16, String> {
+    if setting >= 0 {
+        return u16::try_from(setting).map_err(|_| format!("port out of range:{setting}"));
+    }
+    for (address, port) in bound {
+        if address.is_any_local() || address == publish {
+            return Ok(*port);
+        }
+    }
+    let mut ports: Vec<u16> = bound.iter().map(|(_, p)| *p).collect();
+    ports.sort_unstable();
+    ports.dedup();
+    if ports.len() == 1 {
+        return Ok(ports[0]);
+    }
+    // the bound addresses as InetSocketAddress.toString writes them
+    let addresses: Vec<String> = bound
+        .iter()
+        .map(|(a, p)| if a.is_ipv6() { format!("/[{}]:{p}", a.host_address()) } else { format!("/{}:{p}", a.host_address()) })
+        .collect();
+    Err(format!(
+        "Failed to auto-resolve publish port, multiple bound addresses [{}] with distinct ports and none of them matched the publish address ({}). Please specify a unique port by setting transport.port or transport.publish_port",
+        addresses.join(", "),
+        publish.to_java_string()
+    ))
+}
+
+/// The bind loop of bindServer (HTTP) and bindToPort (transport): each
+/// address on the first port of the range it can bind. The sockets, their
+/// TransportAddress strings and their addresses and ports.
+#[allow(clippy::type_complexity)]
+fn bind_all(addresses: &[InetAddress], range: &str) -> Result<(Vec<TcpListener>, Vec<String>, Vec<(InetAddress, u16)>), String> {
     let mut listeners = Vec::new();
     let mut bound = Vec::new();
     let mut bound_ports = Vec::new();
-    for address in &addresses {
+    for address in addresses {
         let mut last: Option<std::io::Error> = None;
         let mut got: Option<TcpListener> = None;
         let ok = iterate_ports(range, |port| {
@@ -489,23 +659,7 @@ pub fn bind_server(settings: &HttpNetworkSettings) -> Result<BoundHttp, String> 
         bound_ports.push((address.clone(), local.port()));
         listeners.push(listener);
     }
-    let publish_hosts = settings.publish_hosts();
-    let publish_ip = resolve_publish_host_addresses(&publish_hosts).map_err(|e| format!("Failed to resolve publish address: {e}"))?;
-    let publish_port = resolve_publish_port(settings.publish_port, &bound_ports, &publish_ip)?;
-    let address = format_with_port(&publish_ip, publish_port);
-    // HttpInfo and BoundTransportAddress: a publish address from a host
-    // name is written `name/address`
-    let host_string = publish_ip.host_string();
-    let publish = if es_data::inet::for_string(&host_string).is_ok() { address.clone() } else { format!("{host_string}/{address}") };
-    let addresses = HttpAddresses {
-        bound,
-        publish,
-        publish_address: address,
-        host_name: host_string,
-        host_address: publish_ip.host_address(),
-        transport_address: format_with_port(&publish_ip, crate::local_node::TRANSPORT_PORT),
-    };
-    Ok(BoundHttp { listeners, addresses })
+    Ok((listeners, bound, bound_ports))
 }
 
 /// Arrays.toString of the host strings

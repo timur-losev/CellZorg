@@ -33,9 +33,9 @@
 // - aggregations: the aggregations it serves and their value types.
 // - thread_pool: the pools as Elasticsearch sizes them for the node's
 //   processors (crate::thread_pool; DIVERGENCES D-0069).
-// There is no jvm or transport section and no total_indexing_buffer: the
-// node has no JVM, no transport layer and no indexing buffer controller yet
-// (DIVERGENCES D-0034).
+// - transport: the transport layer's addresses (crate::network).
+// There is no jvm section and no total_indexing_buffer: the node has no
+// JVM and no indexing buffer controller yet (DIVERGENCES D-0034).
 
 use es_index::errors::EsException;
 
@@ -453,6 +453,16 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
             members.push(format!("{}:{{{}}}", string(p.name), m.join(",")));
         }
         f.push(format!(r#""thread_pool":{{{}}}"#, members.join(",")));
+    }
+    if wants("transport") {
+        // TransportInfo: no profile but the default one
+        if let Some((bound, publish)) = &local.transport_info {
+            f.push(format!(
+                r#""transport":{{"bound_address":[{}],"publish_address":{},"profiles":{{}}}}"#,
+                bound.iter().map(|b| string(b)).collect::<Vec<_>>().join(","),
+                string(publish)
+            ));
+        }
     }
     if wants("http") {
         let mut members = vec![

@@ -18,6 +18,7 @@ cr-roaring = { path = "../cr-roaring" }
 es-codec = { path = "../es-codec" }
 es-data = { path = "../es-data" }
 es-index = { path = "../es-index" }
+es-transport = { path = "../es-transport" }
 painless = { path = "../painless" }
 # the user agent processor's regex files (resources/user-agent)
 libyaml-safer = "0.3.0"

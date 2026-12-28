@@ -1,0 +1,15 @@
+[package]
+name = "es-transport"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The binary transport protocol: versions, framing, handshakes"
+publish = false
+
+[dependencies]
+es-codec = { path = "../es-codec" }
+es-index = { path = "../es-index" }
+
+[lints]
+workspace = true
