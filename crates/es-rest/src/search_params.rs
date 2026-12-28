@@ -140,6 +140,12 @@ pub struct SearchParams {
     /// each hit names its shard and node (as an explained hit does): what a
     /// search a remote cluster's coordinator sent answers with (internal)
     pub shard_targets: bool,
+    /// ccs_minimize_roundtrips (true unless the URL says false): how a
+    /// cross-cluster search queries its remote clusters
+    pub ccs_minimize_roundtrips: bool,
+    /// SearchRequest.maxConcurrentShardRequests, when the URL sets it (a
+    /// cross-cluster search passes it on)
+    pub max_concurrent_shard_requests: Option<i32>,
 }
 
 impl SearchParams {
@@ -316,6 +322,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
         // which every limit allows
         let n = req.param_as_int("max_concurrent_shard_requests")?.unwrap_or(DEFAULT_MAX_CONCURRENT_SHARD_REQUESTS);
         max_concurrent_shard_requests(n)?;
+        p.max_concurrent_shard_requests = Some(n);
     }
     if req.has_param("allow_partial_search_results") {
         p.allow_partial_search_results = req.param_as_opt_bool("allow_partial_search_results")?;
@@ -463,7 +470,7 @@ pub fn read_search_params(req: &RestRequest) -> Result<SearchParams, EsException
     p.named_queries_score = req.param_as_bool("include_named_queries_score", false)?;
     // SearchParamsParser.parseCcsMinimizeRoundtrips: decides how remote
     // clusters are queried; a local-only search is the same either way.
-    req.param_as_bool("ccs_minimize_roundtrips", true)?;
+    p.ccs_minimize_roundtrips = req.param_as_bool("ccs_minimize_roundtrips", true)?;
     p.force_synthetic_source = req.param_as_bool("force_synthetic_source", false)?;
     // the remaining response parameter, consumed by rendering
     p.typed_keys = req.param("typed_keys");

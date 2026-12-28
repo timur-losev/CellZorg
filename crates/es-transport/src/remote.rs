@@ -509,39 +509,59 @@ impl RemoteCluster {
         for attempt in 1..=MAX_CONNECT_ATTEMPTS_PER_RUN {
             let resolved = resolve_address(configured)?;
             let remaining = self.max_connections().saturating_sub(self.size());
-            for _ in 0..remaining {
-                let attributes =
-                    if server_name.is_empty() { Vec::new() } else { vec![("server_name".to_string(), server_name.to_string())] };
-                let node = address_node(
-                    &self.identity,
-                    format!("{alias}#{}", resolved.describe()),
-                    resolved.clone(),
-                    resolved.host_string.clone(),
-                    resolved.socket_addr().ip().to_string(),
-                    attributes,
-                );
-                let result = self.connect_to_node(&node, PROXY_CHANNELS_PER_CONNECTION, |c| {
-                    let response =
-                        transport_handshake(c, self.config.connect_timeout, None, self.identity.version_id, &self.identity.build_hash)?;
-                    let mut name = self.remote_cluster_name.lock().unwrap();
-                    match name.as_deref() {
-                        None => {
-                            *name = Some(response.cluster_name);
-                            Ok(())
-                        }
-                        Some(n) if n == response.cluster_name => Ok(()),
-                        Some(_) => Err(format!(
-                            "[{}][{}] handshake failed. unexpected remote cluster name {}",
-                            node.name,
-                            node.address.describe(),
-                            response.cluster_name
-                        )),
-                    }
-                });
-                if let Err(e) = result {
-                    if !errors.contains(&e) {
-                        errors.push(e);
-                    }
+            let attributes =
+                if server_name.is_empty() { Vec::new() } else { vec![("server_name".to_string(), server_name.to_string())] };
+            let nodes: Vec<DiscoveryNode> = (0..remaining)
+                .map(|_| {
+                    address_node(
+                        &self.identity,
+                        format!("{alias}#{}", resolved.describe()),
+                        resolved.clone(),
+                        resolved.host_string.clone(),
+                        resolved.socket_addr().ip().to_string(),
+                        attributes.clone(),
+                    )
+                })
+                .collect();
+            // the connections of an attempt open at once, each reporting
+            // to the attempt's composite listener
+            let results: Vec<Result<(), String>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = nodes
+                    .iter()
+                    .map(|node| {
+                        scope.spawn(move || {
+                            self.connect_to_node(node, PROXY_CHANNELS_PER_CONNECTION, |c| {
+                                let response = transport_handshake(
+                                    c,
+                                    self.config.connect_timeout,
+                                    None,
+                                    self.identity.version_id,
+                                    &self.identity.build_hash,
+                                )?;
+                                let mut name = self.remote_cluster_name.lock().unwrap();
+                                match name.as_deref() {
+                                    None => {
+                                        *name = Some(response.cluster_name);
+                                        Ok(())
+                                    }
+                                    Some(n) if n == response.cluster_name => Ok(()),
+                                    Some(_) => Err(format!(
+                                        "[{}][{}] handshake failed. unexpected remote cluster name {}",
+                                        node.name,
+                                        node.address.describe(),
+                                        response.cluster_name
+                                    )),
+                                }
+                            })
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("a connection attempt panicked".to_string()))).collect()
+            });
+            // deduplicated by their text
+            for e in results.into_iter().filter_map(Result::err) {
+                if !errors.contains(&e) {
+                    errors.push(e);
                 }
             }
             if !self.should_open_more() {
@@ -551,7 +571,7 @@ impl RemoteCluster {
                 return Err(format!(
                     "Unable to open any proxy connections to cluster [{alias}] at address [{}], configuredAddress=[{configured}], configuredServerName=[{}]{}",
                     resolved.describe(),
-                    if server_name.is_empty() { "null" } else { server_name },
+                    server_name,
                     errors.iter().map(|e| format!("; suppressed: {e}")).collect::<String>()
                 ));
             }

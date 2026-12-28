@@ -191,6 +191,8 @@ pub struct ReadException {
     pub class: String,
     pub message: Option<String>,
     pub cause: Option<Box<ReadException>>,
+    /// the whole exception, when the fields of all its classes are known
+    pub full: Option<Box<FullException>>,
 }
 
 impl ReadException {
@@ -261,12 +263,12 @@ pub fn read_exception(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Opti
     if code == 0 {
         let id = input.read_vint()?;
         let class = crate::exception_ids::ES_EXCEPTIONS
-            .binary_search_by_key(&id, |(i, _, _)| *i)
+            .binary_search_by_key(&id, |r| r.0)
             .map(|i| crate::exception_ids::ES_EXCEPTIONS[i].1.to_string())
             .unwrap_or_else(|_| format!("ElasticsearchException[{id}]"));
         let message = input.read_optional_string()?;
         let cause = read_exception(input)?.map(Box::new);
-        return Ok(Some(ReadException { class, message, cause }));
+        return Ok(Some(ReadException { class, message, cause, full: None }));
     }
     let Some((class, message_and_cause)) = jdk_class(code) else {
         return Err(es_codec::stream::StreamError(format!("no such exception for id: {code}")));
@@ -288,7 +290,7 @@ pub fn read_exception(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Opti
         // their messages from fields
         _ => (None, None),
     };
-    Ok(Some(ReadException { class: class.to_string(), message, cause }))
+    Ok(Some(ReadException { class: class.to_string(), message, cause, full: None }))
 }
 
 /// StreamOutput.writeMap of string lists (writeMapOfLists)
@@ -302,8 +304,9 @@ fn write_map_of_lists(out: &mut StreamOut, map: &[(String, Vec<String>)]) {
 
 /// ElasticsearchException.getExceptionName of a class: its simple name in
 /// underscore case (an underscore before each upper-case letter but the
-/// first).
+/// first), less an `Elasticsearch` prefix.
 pub fn exception_name(simple_name: &str) -> String {
+    let simple_name = simple_name.strip_prefix("Elasticsearch").filter(|r| !r.is_empty()).unwrap_or(simple_name);
     let mut out = String::with_capacity(simple_name.len() + 8);
     for (i, c) in simple_name.chars().enumerate() {
         if c.is_ascii_uppercase() {
@@ -335,12 +338,12 @@ pub fn from_es_exception(e: &es_index::errors::EsException) -> WireException {
             return WireException { kind: Kind::Jdk(jdk), message, cause };
         }
     }
-    let class = crate::exception_ids::ES_EXCEPTIONS.iter().find(|(_, name, _)| exception_name(name) == e.error_type);
+    let class = crate::exception_ids::ES_EXCEPTIONS.iter().find(|r| exception_name(r.1) == e.error_type);
     let status = es_index::errors::status_name(e.status).to_string();
     let (id, fields) = match class {
-        Some((id, _, true)) => (*id, ClassFields::None),
-        Some((145, _, _)) => (145, ClassFields::Status(status)),
-        Some((40, _, _)) => {
+        Some((id, _, "", ..)) => (*id, ClassFields::None),
+        Some((145, ..)) => (145, ClassFields::Status(status)),
+        Some((40, ..)) => {
             let (line, column) = e.parse_location.map(|(l, c)| (l as i32, c as i32)).unwrap_or((-1, -1));
             (40, ClassFields::Parsing(line, column))
         }
@@ -348,6 +351,261 @@ pub fn from_es_exception(e: &es_index::errors::EsException) -> WireException {
     };
     let metadata = e.metadata.iter().map(|(k, v)| (format!("es.{k}"), v.clone())).collect();
     WireException { kind: Kind::Es(EsKind::Named { id, headers: Vec::new(), metadata, fields }), message, cause }
+}
+
+/// An exception read in full (ElasticsearchException.readException): what
+/// renders it - its class, message, cause, body headers, metadata and
+/// suppressed exceptions - and the fields of its class that do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullException {
+    /// the class's simple name
+    pub class: String,
+    /// an Elasticsearch exception (written with its id), not a JDK one
+    pub is_elasticsearch: bool,
+    pub message: Option<String>,
+    pub cause: Option<Box<FullException>>,
+    pub suppressed: Vec<FullException>,
+    pub headers: Vec<(String, Vec<String>)>,
+    /// with their `es.` prefixes
+    pub metadata: Vec<(String, Vec<String>)>,
+    /// ElasticsearchStatusException's and NotSerializableExceptionWrapper's
+    /// RestStatus name
+    pub status: Option<String>,
+    /// NotSerializableExceptionWrapper: the name it renders as
+    pub wrapped_name: Option<String>,
+    /// ParsingException: line and column
+    pub parse_location: Option<(i32, i32)>,
+    /// SearchPhaseExecutionException: the phase and the shard failures
+    pub phase: Option<String>,
+    pub shard_failures: Vec<crate::search::ReadShardFailure>,
+    /// SearchException: the shard it failed on
+    pub shard_target: Option<crate::search::ShardTarget>,
+}
+
+/// The generated table's row of an Elasticsearch exception class:
+/// (writer, status, wrapper).
+fn class_row(class: &str) -> Option<(&'static str, &'static str, bool)> {
+    crate::exception_ids::ES_EXCEPTIONS.iter().find(|r| r.1 == class).map(|r| (r.2, r.3, r.4))
+}
+
+impl FullException {
+    /// ElasticsearchException.getExceptionName
+    pub fn type_name(&self) -> String {
+        match &self.wrapped_name {
+            Some(name) => name.clone(),
+            None => exception_name(&self.class),
+        }
+    }
+
+    /// An ElasticsearchWrapperException, which ExceptionsHelper.unwrapCause
+    /// looks through
+    pub fn is_wrapper(&self) -> bool {
+        self.is_elasticsearch && class_row(&self.class).is_some_and(|r| r.2)
+    }
+
+    /// ExceptionsHelper.unwrapCause: the first exception of the chain that
+    /// is not a wrapper with a cause
+    pub fn unwrap_cause(&self) -> &FullException {
+        let mut e = self;
+        let mut levels = 0;
+        while e.is_wrapper() && levels <= 10 {
+            match e.cause.as_deref() {
+                Some(c) => e = c,
+                None => break,
+            }
+            levels += 1;
+        }
+        e
+    }
+
+    /// ExceptionsHelper.status: the exception's RestStatus code
+    pub fn rest_status(&self) -> u16 {
+        if !self.is_elasticsearch {
+            return match self.class.as_str() {
+                "IllegalArgumentException" => 400,
+                "EsRejectedExecutionException" => 429,
+                _ => 500,
+            };
+        }
+        if let Some(status) = self.status.as_deref().and_then(es_index::errors::status_of_name) {
+            return status;
+        }
+        if self.class == "SearchPhaseExecutionException" || self.class == "ReduceSearchPhaseException" {
+            // SearchPhaseExecutionException.status
+            if self.shard_failures.is_empty() {
+                return self.cause.as_deref().map_or(503, FullException::rest_status);
+            }
+            let status_of = |f: &crate::search::ReadShardFailure| es_index::errors::status_of_name(&f.status).unwrap_or(500);
+            let mut status = None;
+            for f in &self.shard_failures {
+                let s = status_of(f);
+                if (502..=504).contains(&s) {
+                    return s;
+                } else if s >= 500 {
+                    status = Some(s);
+                }
+            }
+            return status.unwrap_or_else(|| status_of(&self.shard_failures[0]));
+        }
+        match class_row(&self.class) {
+            Some((_, status, _)) if !status.is_empty() && status != "?" => es_index::errors::status_of_name(status).unwrap_or(500),
+            // ElasticsearchException.status: the unwrapped cause's
+            _ => {
+                let actual = self.unwrap_cause();
+                if std::ptr::eq(actual, self) {
+                    500
+                } else {
+                    actual.rest_status()
+                }
+            }
+        }
+    }
+}
+
+fn unsupported_fields(class: &str) -> es_codec::stream::StreamError {
+    es_codec::stream::StreamError(format!("reading the fields of a [{class}] over the transport protocol is not supported yet"))
+}
+
+fn read_map_of_lists(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Vec<(String, Vec<String>)>> {
+    let n = input.read_count()?;
+    let mut map = Vec::with_capacity(n);
+    for _ in 0..n {
+        let k = input.read_string()?;
+        map.push((k, input.read_string_collection()?));
+    }
+    Ok(map)
+}
+
+/// readStackTrace: the frames, dropped, then the suppressed exceptions.
+fn read_stack_trace(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Vec<FullException>> {
+    let frames = input.read_count()?;
+    for _ in 0..frames {
+        input.read_string()?;
+        input.read_optional_string()?;
+        input.read_string()?;
+        input.read_vint()?;
+    }
+    let n = input.read_count()?;
+    let mut suppressed = Vec::new();
+    for _ in 0..n {
+        if let Some(e) = read_full_exception(input)? {
+            suppressed.push(e);
+        }
+    }
+    Ok(suppressed)
+}
+
+/// StreamInput.readOptionalException, read in full: a JDK exception by its
+/// code, an Elasticsearch one by its id, with the fields of the classes
+/// whose own fields are known (a failure for the others).
+pub fn read_full_exception(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Option<FullException>> {
+    if !input.read_bool()? {
+        return Ok(None);
+    }
+    let code = input.read_vint()?;
+    let mut e = FullException {
+        class: String::new(),
+        is_elasticsearch: code == 0,
+        message: None,
+        cause: None,
+        suppressed: Vec::new(),
+        headers: Vec::new(),
+        metadata: Vec::new(),
+        status: None,
+        wrapped_name: None,
+        parse_location: None,
+        phase: None,
+        shard_failures: Vec::new(),
+        shard_target: None,
+    };
+    if code != 0 {
+        let Some((class, _)) = jdk_class(code) else {
+            return Err(es_codec::stream::StreamError(format!("no such exception for id: {code}")));
+        };
+        e.class = class.to_string();
+        match code {
+            6 | 7 | 9 | 14 | 15 | 17 => {
+                e.message = input.read_optional_string()?;
+                e.cause = read_full_exception(input)?.map(Box::new);
+            }
+            1 => {
+                e.message = input.read_optional_string()?;
+                input.read_optional_string()?;
+                e.cause = read_full_exception(input)?.map(Box::new);
+            }
+            4 | 5 | 8 | 10 | 11 | 12 | 16 => e.message = input.read_optional_string()?,
+            18 => {
+                input.read_bool()?;
+                e.message = input.read_optional_string()?;
+            }
+            _ => return Err(unsupported_fields(class)),
+        }
+        e.suppressed = read_stack_trace(input)?;
+        return Ok(Some(e));
+    }
+    let id = input.read_vint()?;
+    let Ok(at) = crate::exception_ids::ES_EXCEPTIONS.binary_search_by_key(&id, |r| r.0) else {
+        return Err(es_codec::stream::StreamError(format!("unknown exception for id: {id}")));
+    };
+    let (_, class, writer, _, _) = crate::exception_ids::ES_EXCEPTIONS[at];
+    e.class = class.to_string();
+    // ElasticsearchException(StreamInput)
+    e.message = input.read_optional_string()?;
+    e.cause = read_full_exception(input)?.map(Box::new);
+    e.suppressed = read_stack_trace(input)?;
+    e.headers = read_map_of_lists(input)?;
+    e.metadata = read_map_of_lists(input)?;
+    match writer {
+        "" | "ConnectTransportException" | "ActionTransportException" => {}
+        "ElasticsearchStatusException" => e.status = Some(input.read_string()?),
+        "ParsingException" => {
+            let line = input.read_int()?;
+            e.parse_location = Some((line, input.read_int()?));
+        }
+        "NotSerializableExceptionWrapper" => {
+            e.wrapped_name = Some(input.read_string()?);
+            e.status = Some(input.read_string()?);
+        }
+        "SearchException" => {
+            if input.read_bool()? {
+                e.shard_target = Some(crate::search::ShardTarget::read(input).map_err(stream_error)?);
+            }
+        }
+        "SearchPhaseExecutionException" => {
+            e.phase = input.read_optional_string()?;
+            let n = input.read_count()?;
+            for _ in 0..n {
+                e.shard_failures.push(crate::search::ReadShardFailure::read(input).map_err(stream_error)?);
+            }
+        }
+        "CircuitBreakingException" => {
+            input.read_long()?;
+            input.read_long()?;
+            input.read_enum(2)?;
+        }
+        "IllegalIndexShardStateException" => {
+            input.read_byte()?;
+        }
+        "ScriptException" => {
+            input.read_string_collection()?;
+            input.read_string()?;
+            input.read_string()?;
+            if input.read_bool()? {
+                input.read_int()?;
+                input.read_int()?;
+                input.read_int()?;
+            }
+        }
+        _ => return Err(unsupported_fields(class)),
+    }
+    Ok(Some(e))
+}
+
+fn stream_error(e: crate::search::WireError) -> es_codec::stream::StreamError {
+    match e {
+        crate::search::WireError::Stream(s) => s,
+        other => es_codec::stream::StreamError(other.to_string()),
+    }
 }
 
 fn write_optional(e: Option<&WireException>, out: &mut StreamOut) {
@@ -384,6 +642,39 @@ mod tests {
         // the outer exception's frames, suppressed, headers and metadata
         want.extend_from_slice(&[0, 0, 0, 0]);
         assert_eq!(out.into_bytes(), want);
+    }
+
+    #[test]
+    fn an_elasticsearch_error_response_reads_in_full() {
+        // the error response of an Elasticsearch 9.6.0 node to a remote
+        // search of a missing index, stack traces and all
+        let bytes = include_bytes!("../testdata/index_not_found_error.bin");
+        let mut input = StreamIn::new(bytes);
+        let e = read_full_exception(&mut input).unwrap().unwrap();
+        assert_eq!(input.remaining(), 0);
+        assert_eq!(e.class, "RemoteTransportException");
+        let cause = e.cause.as_deref().unwrap();
+        assert_eq!((cause.class.as_str(), cause.type_name().as_str()), ("IndexNotFoundException", "index_not_found_exception"));
+        assert_eq!(cause.message.as_deref(), Some("no such index [zz-nosuch]"));
+        let keys: Vec<&str> = cause.metadata.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"es.index") && keys.contains(&"es.resource.type"), "{keys:?}");
+    }
+
+    #[test]
+    fn written_exceptions_read_back_in_full() {
+        let mut inner = es_index::errors::EsException::new("status_exception", "boom", 409);
+        inner.metadata.push(("index".into(), vec!["x".into()]));
+        let e = WireException::remote_transport("n1", "127.0.0.1:9300", "x:y", from_es_exception(&inner));
+        let mut out = StreamOut::new();
+        e.write(&mut out);
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        let r = read_full_exception(&mut input).unwrap().unwrap();
+        assert_eq!(input.remaining(), 0);
+        let cause = r.cause.unwrap();
+        assert_eq!(cause.type_name(), "status_exception");
+        assert_eq!(cause.status.as_deref(), Some("CONFLICT"));
+        assert_eq!(cause.metadata, vec![("es.index".to_string(), vec!["x".to_string()])]);
     }
 
     #[test]

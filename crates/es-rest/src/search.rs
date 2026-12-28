@@ -2085,6 +2085,14 @@ impl Node {
         let index = req.param("index");
         let params = if is_search { read_search_params(req)? } else { read_count_params(req)? };
         req.finish_prepare()?;
+        if is_search {
+            // RemoteClusterService.groupIndices: a cross-cluster search
+            match crate::ccs::group_indices(self, index.as_deref())? {
+                Some(crate::ccs::Target::Clusters { local, remotes }) => return crate::ccs::search(self, req, local, remotes, params, started),
+                Some(crate::ccs::Target::Local(local)) => return self.run_search_or_count(req, is_search, local, params, started),
+                None => {}
+            }
+        }
         self.run_search_or_count(req, is_search, index, params, started)
     }
 

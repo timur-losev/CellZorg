@@ -81,7 +81,9 @@ fn not_supported(what: &str) -> EsException {
 
 /// The search of a request, run as this node runs a REST search, and its
 /// response in the wire form.
-fn run(node: &Node, request: &SearchRequest) -> Result<search::SearchResponse, EsException> {
+/// The search a SearchRequest asks for, run on this node, as SearchResponse
+/// holds its response.
+pub(crate) fn run(node: &Node, request: &SearchRequest) -> Result<search::SearchResponse, EsException> {
     if request.scroll.is_some() {
         return Err(not_supported("a scroll search"));
     }
@@ -134,8 +136,34 @@ fn run(node: &Node, request: &SearchRequest) -> Result<search::SearchResponse, E
         ignore_throttled: o.ignore_throttled,
         ignore_aliases: o.ignore_aliases,
     });
-    let response = node.run_search_or_count(&req, true, index, params, Instant::now())?;
-    response_of(node, &response.body, request.local_cluster_alias.as_deref())
+    let alias = request.local_cluster_alias.as_deref();
+    let response = node.run_search_or_count(&req, true, index, params, Instant::now()).map_err(|mut e| {
+        qualify(&mut e, alias);
+        e
+    })?;
+    response_of(node, &response.body, alias)
+}
+
+/// A shard's QueryShardException names the index of its
+/// SearchExecutionContext, getFullyQualifiedIndex: the coordinator's alias
+/// for this cluster before its name.
+fn qualify(e: &mut EsException, alias: Option<&str>) {
+    let Some(alias) = alias.filter(|a| !a.is_empty()) else { return };
+    if e.error_type == "query_shard_exception" {
+        for (k, values) in e.metadata.iter_mut() {
+            if k == "index" {
+                for v in values.iter_mut() {
+                    *v = format!("{alias}:{v}");
+                }
+            }
+        }
+    }
+    if let Some(c) = e.caused_by.as_deref_mut() {
+        qualify(c, Some(alias));
+    }
+    for x in e.root_causes.iter_mut().chain(e.suppressed.iter_mut()) {
+        qualify(x, Some(alias));
+    }
 }
 
 /// A generic value as JSON (XContentBuilder.value of the Java object;
@@ -572,7 +600,8 @@ fn exception_of(v: &Value) -> EsException {
 /// A shard failure as `_shards.failures` printed it.
 fn shard_failure_of(node: &Node, v: &Value, alias: Option<&str>) -> Result<search::ShardFailure, EsException> {
     let Value::Object(m) = v else { return Err(internal(format!("a shard failure of {v}"))) };
-    let cause = exception_of(m.get("reason").unwrap_or(&Value::Null));
+    let mut cause = exception_of(m.get("reason").unwrap_or(&Value::Null));
+    qualify(&mut cause, alias);
     let index = m.get("index").and_then(Value::as_str);
     let shard = m.get("shard").and_then(Value::as_i64);
     let target = match (index, shard) {
@@ -639,6 +668,7 @@ fn response_of(node: &Node, body: &str, alias: Option<&str>) -> Result<search::S
         successful_shards: count("successful"),
         skipped_shards: count("skipped"),
         shard_failures,
+        read_failures: Vec::new(),
         clusters: search::Clusters::default(),
         scroll_id: None,
         took_millis: get("took")?.and_then(|v| v.as_i64()).unwrap_or(0),

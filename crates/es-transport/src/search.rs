@@ -1414,6 +1414,27 @@ impl ShardFailure {
     }
 }
 
+/// A ShardSearchFailure as read: the shard, the reason, the RestStatus
+/// name and the cause read in full.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadShardFailure {
+    pub shard: Option<ShardTarget>,
+    pub reason: String,
+    pub status: String,
+    pub cause: Option<crate::exception::FullException>,
+}
+
+impl ReadShardFailure {
+    /// ShardSearchFailure.readShardSearchFailure
+    pub fn read(input: &mut StreamIn<'_>) -> Result<ReadShardFailure> {
+        let shard = if input.read_bool()? { Some(ShardTarget::read(input)?) } else { None };
+        let reason = input.read_string()?;
+        let status = input.read_string()?;
+        let cause = crate::exception::read_full_exception(input)?;
+        Ok(ReadShardFailure { shard, reason, status, cause })
+    }
+}
+
 /// One cluster of a response's Clusters (SearchResponse.Cluster), without
 /// failures.
 #[derive(Debug, Clone, PartialEq)]
@@ -1514,8 +1535,8 @@ fn directory_metrics_version() -> TransportVersion {
 }
 
 /// A SearchResponse without aggregations, suggestions or profile results.
-/// Shard failures are written; a response read with any fails as not
-/// supported (reading them needs every exception class's fields).
+/// The shard failures written are the node's own exceptions; those read
+/// are the exceptions as read (read_failures).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchResponse {
     pub hits: SearchHits,
@@ -1526,6 +1547,8 @@ pub struct SearchResponse {
     pub successful_shards: i32,
     pub skipped_shards: i32,
     pub shard_failures: Vec<ShardFailure>,
+    /// the shard failures of a response read
+    pub read_failures: Vec<ReadShardFailure>,
     pub clusters: Clusters,
     pub scroll_id: Option<String>,
     pub took_millis: i64,
@@ -1548,9 +1571,8 @@ impl SearchResponse {
         let num_reduce_phases = input.read_vint()?;
         let total_shards = input.read_vint()?;
         let successful_shards = input.read_vint()?;
-        if input.read_vint()? != 0 {
-            return not_supported("the shard failures of a search response");
-        }
+        let n = input.read_count()?;
+        let read_failures = (0..n).map(|_| ReadShardFailure::read(input)).collect::<Result<Vec<_>>>()?;
         let clusters = Clusters::read(input, version)?;
         let scroll_id = input.read_optional_string()?;
         let took_millis = input.read_vlong()?;
@@ -1570,6 +1592,7 @@ impl SearchResponse {
             successful_shards,
             skipped_shards,
             shard_failures: Vec::new(),
+            read_failures,
             clusters,
             scroll_id,
             took_millis,

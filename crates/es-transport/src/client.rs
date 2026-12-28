@@ -135,6 +135,10 @@ impl Connection {
             let stream = TcpStream::connect_timeout(&address, connect_timeout).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::TimedOut {
                     connect_error(node, format_args!("connect_timeout[{}]", time_string(connect_timeout)))
+                } else if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                    // Netty's AnnotatedConnectException (the address added
+                    // to the JDK's ConnectException), as its cause
+                    connect_error(node, format_args!("connect_exception; nested: Connection refused: /{address}; nested: Connection refused"))
                 } else {
                     connect_error(node, format_args!("connect_exception; nested: {e}"))
                 }
@@ -353,7 +357,11 @@ fn read_loop(stream: TcpStream, shared: &Shared) {
             Err(RequestError::Transport("compressed transport messages are not supported yet".into()))
         } else if header.is_error() {
             match crate::exception::read_exception(&mut StreamIn::new(body)) {
-                Ok(Some(e)) => Err(RequestError::Remote(e)),
+                Ok(Some(mut e)) => {
+                    // the classes whose fields are not read keep it partial
+                    e.full = crate::exception::read_full_exception(&mut StreamIn::new(body)).ok().flatten().map(Box::new);
+                    Err(RequestError::Remote(e))
+                }
                 Ok(None) => Err(RequestError::Transport("an error response without an exception".into())),
                 Err(e) => Err(RequestError::Transport(format!("Failed to deserialize exception response from stream; nested: {}", e.0))),
             }
