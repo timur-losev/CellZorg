@@ -1425,6 +1425,10 @@ pub struct ColumnarDefaults {
     pub columnar_id_by_default: bool,
     /// index.mapping.non_indexed_field.max_value_length (bytes)
     pub non_indexed_max_value_length: i64,
+    /// IndexMode.isSearchOptimizedColumnar (vectordb_columnar): relevance
+    /// and vector search are its main access patterns, so dense_vector
+    /// fields stay indexed by default
+    pub search_optimized: bool,
 }
 
 /// The doc_values sub-parameters a field gives (DocValuesParameter's
@@ -3985,12 +3989,24 @@ fn check_nested_prefixes(o: &ObjectMapping) -> Result<(), MappingError> {
 /// The mapper a field definition (`{"type": ..., ...}`) gives at `full`;
 /// dynamic mapping builds its mappers from such definitions.
 pub fn mapper_from_definition(full: &str, def: &Value, analysis: &Arc<IndexAnalyzers>) -> Result<Mapper, MappingError> {
+    mapper_from_definition_in_mode(full, def, analysis, None, false)
+}
+
+/// mapper_from_definition with the builder defaults of the index's mode:
+/// a strictly columnar mode's (`columnar`), a vectordb one's (`vectordb`).
+pub fn mapper_from_definition_in_mode(
+    full: &str,
+    def: &Value,
+    analysis: &Arc<IndexAnalyzers>,
+    columnar: Option<ColumnarDefaults>,
+    vectordb: bool,
+) -> Result<Mapper, MappingError> {
     let Value::Object(obj) = def else {
         return err(format!("Failed to parse mapping: Expected map for property [fields] on field [{full}]"));
     };
     let leaf = full.rsplit('.').next().unwrap_or(full);
     let ty = property_type(leaf, obj)?;
-    let mut pending = Pending { analysis: analysis.clone(), ..Pending::default() };
+    let mut pending = Pending { analysis: analysis.clone(), columnar, vectordb, ..Pending::default() };
     let mapper = parse_mapper(full, leaf, leaf, &ty, obj, &mut pending)?;
     let mapper = pending.finish(mapper)?;
     Ok(mapper.expect("an unsupported type is a pending failure"))
@@ -4103,7 +4119,7 @@ const SUPPORTED_LEAF_TYPES: &[&str] = &[
 /// The field types a strictly columnar index maps here: those whose
 /// columns are written as Elasticsearch writes them.
 const COLUMNAR_LEAF_TYPES: &[&str] =
-    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened"];
+    &["keyword", "long", "integer", "short", "byte", "double", "float", "half_float", "date", "date_nanos", "boolean", "ip", "text", "match_only_text", "flattened", "dense_vector"];
 
 /// A field of type `ty` in a strictly columnar index: the other types'
 /// columns (payloads, failure columns) are not written here yet.
@@ -6296,6 +6312,7 @@ mod tests {
         index_disabled_by_default: true,
         columnar_id_by_default: true,
         non_indexed_max_value_length: 1 << 20,
+        search_optimized: false,
     };
 
     fn columnar(v: Value) -> Result<Mapping, MappingError> {

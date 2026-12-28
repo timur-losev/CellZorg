@@ -682,7 +682,7 @@ mod tests {
             seq.dv_numbers.push(d, &[max_doc as i64 - d as i64]);
             expected.push([t, c, b, max_doc as i64 - d as i64]);
         }
-        let format = TsdbFormat { variant: TsdbVariant::Es95, numeric_block_shift: 9, large_binary_block: true, prefix_partitions: true };
+        let format = TsdbFormat { variant: TsdbVariant::Es95, numeric_block_shift: 9, large_binary_block: true, prefix_partitions: true, random_access: false };
         let mut w = TsdbDvOutputs::new(&id, suffix, max_doc, format, 0);
         let gauge = FieldContext { data_type: Some(DataType::Double), metric_role: Some(MetricRole::Gauge), ..FieldContext::default() };
         let counter = FieldContext { data_type: Some(DataType::Long), metric_role: Some(MetricRole::Counter), ..FieldContext::default() };

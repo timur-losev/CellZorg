@@ -143,12 +143,28 @@ pub struct TsdbFormat {
     pub large_binary_block: bool,
     /// writePrefixPartitions: the primary sort field's prefix partitions
     pub prefix_partitions: bool,
+    /// forRandomAccessColumn: binary blocks of at most
+    /// BINARY_DV_RANDOM_ACCESS_BLOCK_COUNT documents
+    pub random_access: bool,
 }
 
 impl TsdbFormat {
     /// ES819Version3TSDBDocValuesFormat with the given numeric block shift
     pub fn es819(numeric_block_shift: u32, large_binary_block: bool) -> Self {
-        TsdbFormat { variant: TsdbVariant::Es819, numeric_block_shift, large_binary_block, prefix_partitions: false }
+        TsdbFormat {
+            variant: TsdbVariant::Es819,
+            numeric_block_shift,
+            large_binary_block,
+            prefix_partitions: false,
+            random_access: false,
+        }
+    }
+
+    /// ES819Version3TSDBDocValuesFormat.forRandomAccessColumn: the default
+    /// numeric blocks, binary blocks bounded for reads at random, no
+    /// prefix partitions
+    pub fn random_access_column() -> Self {
+        TsdbFormat { random_access: true, ..TsdbFormat::es819(NUMERIC_BLOCK_SHIFT, false) }
     }
 }
 
@@ -161,6 +177,7 @@ pub struct TsdbDvOutputs {
     variant: TsdbVariant,
     encoder: TsdbDocValuesEncoder,
     large_binary_block: bool,
+    random_access: bool,
     prefix_partitions: bool,
     /// AbstractTSDBDocValuesProducer.primarySortFieldNumber: the field of the
     /// first, ascending index-sort key, else -1
@@ -189,6 +206,7 @@ impl TsdbDvOutputs {
             variant,
             encoder: TsdbDocValuesEncoder::new(1 << numeric_block_shift),
             large_binary_block: format.large_binary_block,
+            random_access: format.random_access,
             prefix_partitions: format.prefix_partitions,
             primary_sort_field,
             numeric_pipeline: None,
@@ -261,7 +279,11 @@ impl TsdbDvOutputs {
         self.meta.write_u8(tsdb_binary::COMPRESSED_ZSTD_LEVEL_1);
         let start = self.data.len();
         self.meta.write_le_i64(start as i64); // dataOffset
-        let mut blocks = CompressedBinaryBlockWriter::new(self.large_binary_block, start, DIRECT_MONOTONIC_BLOCK_SHIFT);
+        let mut blocks = CompressedBinaryBlockWriter::new(
+            tsdb_binary::block_thresholds(self.large_binary_block, self.random_access),
+            start,
+            DIRECT_MONOTONIC_BLOCK_SHIFT,
+        );
         let (mut min_length, mut max_length) = (i32::MAX, 0i32);
         for (_, v) in values {
             blocks.add_doc(&mut self.data, v);

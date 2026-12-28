@@ -5,7 +5,10 @@
 // Sources:
 //   server/src/main/java/org/elasticsearch/index/codec/Elasticsearch96Codec.java
 //   server/src/main/java/org/elasticsearch/index/codec/PerFieldFormatSupplier.java (incl. useBloomFilter;
-//     a completion field's postings go to Completion104)
+//     a completion field's postings go to Completion104; VECTORDB_COLUMNAR's random-access `_id`
+//     format and resolveStringColumnOptions)
+//   server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819Version3TSDBDocValuesFormat.java
+//     (forRandomAccessColumn)
 //   server/src/main/java/org/elasticsearch/index/codec/tsdb/TSDBDocValuesFormatSelector.java
 //   server/src/main/java/org/elasticsearch/index/codec/CodecService.java (default, best_compression)
 //   server/src/main/java/org/elasticsearch/index/codec/bloomfilter/ES87BloomFilterPostingsFormat.java
@@ -102,6 +105,12 @@ pub struct CodecOptions {
     /// ES87BloomFilter (a mapping with _data_stream_timestamp enabled
     /// outside time_series: the mapping at the time of the write decides)
     pub plain_id_postings: bool,
+    /// IndexMode.VECTORDB_COLUMNAR (PerFieldFormatSupplier): `_id` goes to
+    /// a second ES8193TSDB instance made for reads at random
+    /// (ES819Version3TSDBDocValuesFormat.forRandomAccessColumn), and string
+    /// columns are written in the mode's smaller chunks
+    /// (resolveStringColumnOptions)
+    pub vectordb_columnar: bool,
 }
 
 impl CodecOptions {
@@ -220,6 +229,41 @@ fn push_group(
     files.push((format!("{seg}_{suffix}.tmd"), g.tmd));
 }
 
+/// The doc-values format instances PerFieldFormatSupplier routes fields
+/// to; two of them may share a format name, each then with a suffix of
+/// its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DvInstance {
+    BloomId,
+    Columnar,
+    Tsdb,
+    RandomAccessId,
+    Lucene90,
+}
+
+/// PerFieldFormatSupplier.VECTORDB_MAX_VALUES_PER_CHUNK
+const VECTORDB_MAX_VALUES_PER_CHUNK: usize = 128;
+
+/// PerFieldFormatSupplier.resolveStringColumnOptions in the
+/// vectordb_columnar mode: the plain and escape chunks bounded by the
+/// mode's (VECTORDB_PLAIN_CHUNKS, VECTORDB_ESCAPE_CHUNKS, each bound only
+/// ever shrinking) and the compressed ordinal blocks by
+/// VECTORDB_COMPRESSED_ORDINAL_BLOCK_SIZE: top-k reads decompress fewer
+/// values.
+fn vectordb_string_options(
+    options: crate::columnar_string::StringColumnOptions,
+) -> crate::columnar_string::StringColumnOptions {
+    use crate::columnar_substrate::ChunkBounds;
+    let smaller = |field: ChunkBounds, mode: ChunkBounds| {
+        ChunkBounds::new(field.target_bytes.min(mode.target_bytes), field.max_values.min(mode.max_values))
+    };
+    let mut sizes = options.sizes;
+    sizes.plain_chunks = smaller(sizes.plain_chunks, ChunkBounds::new(128 * 1024, VECTORDB_MAX_VALUES_PER_CHUNK));
+    sizes.escape_chunks = smaller(sizes.escape_chunks, ChunkBounds::new(32 * 1024, VECTORDB_MAX_VALUES_PER_CHUNK));
+    sizes.compressed_ordinal_block_size = sizes.compressed_ordinal_block_size.min(512);
+    crate::columnar_string::StringColumnOptions { sizes, ..options }
+}
+
 /// All files of one Elasticsearch96 segment named `seg` (e.g. "_0").
 /// `compound` mirrors index.use_compound_file (default true: flushed
 /// segments are packed into .cfs/.cfe). `options`: the formats the index's
@@ -317,6 +361,7 @@ fn write_segment(
     diagnostics: Vec<(String, String)>,
 ) -> Vec<(String, Vec<u8>)> {
     let tsdb_doc_values = options.tsdb_doc_values;
+    let vectordb_columnar = options.vectordb_columnar;
     let stored_mode = options.stored_fields_mode();
     let max_doc = seg_data.max_doc;
     // the fields the postings format receives: at a flush those with terms,
@@ -435,22 +480,37 @@ fn write_segment(
     let tsdb_field =
         |f: &FieldData| !synthetic_id(f) && !columnar_field(f) && tsdb_doc_values.is_some() && uses_tsdb_doc_values(&f.name);
     let lucene90_field = |f: &FieldData| !synthetic_id(f) && !columnar_field(f) && !tsdb_field(f);
+    // the vectordb_columnar `_id` column: an ES8193TSDB instance of its own
+    let random_access_id = |f: &FieldData| options.vectordb_columnar && f.name == ID_FIELD && tsdb_field(f);
+    let tsdb_main_field = |f: &FieldData| tsdb_field(f) && !random_access_id(f);
+    // the format instance a field goes to and that format's name
+    let dv_instance = |f: &FieldData| -> (DvInstance, &'static str) {
+        match tsdb_doc_values {
+            _ if synthetic_id(f) => (DvInstance::BloomId, crate::es94_bloom_dv::FORMAT_NAME),
+            _ if columnar_field(f) => (DvInstance::Columnar, crate::columnar_format::FORMAT_NAME),
+            _ if random_access_id(f) => (DvInstance::RandomAccessId, tsdb_dv_writer::FORMAT_NAME),
+            Some(t) if tsdb_field(f) => (DvInstance::Tsdb, t.variant.format_name()),
+            _ => (DvInstance::Lucene90, "Lucene90"),
+        }
+    };
     let dv_fields: Vec<&FieldData> =
         seg_data.flush_order.iter().map(|n| by_number[n]).filter(|f| f.dv_kind != DocValuesKind::None).collect();
-    // the formats' file prefixes in the order the flush (or merge) first
-    // meets one of their fields, which creates the format's consumer
-    let mut dv_formats: Vec<String> = Vec::new();
+    // PerFieldDocValuesFormat: a format instance's consumer is created when
+    // the flush (or merge) first meets one of its fields, and takes the
+    // next suffix of its format's name
+    let mut dv_instances: Vec<(DvInstance, String)> = Vec::new();
     for f in &dv_fields {
-        let prefix = match tsdb_doc_values {
-            _ if synthetic_id(f) => format!("{}_0", crate::es94_bloom_dv::FORMAT_NAME),
-            _ if columnar_field(f) => format!("{}_0", crate::columnar_format::FORMAT_NAME),
-            Some(t) if tsdb_field(f) => format!("{}_0", t.variant.format_name()),
-            _ => DV_SUFFIX.to_string(),
-        };
-        if !dv_formats.contains(&prefix) {
-            dv_formats.push(prefix);
+        let (instance, name) = dv_instance(f);
+        if !dv_instances.iter().any(|(i, _)| *i == instance) {
+            let suffix = dv_instances.iter().filter(|(_, p)| p.rsplit_once('_').is_some_and(|(n, _)| n == name)).count();
+            dv_instances.push((instance, format!("{name}_{suffix}")));
         }
     }
+    let dv_prefix = |instance: DvInstance| -> String {
+        dv_instances.iter().find(|(i, _)| *i == instance).map_or_else(|| "unused".to_string(), |(_, p)| p.clone())
+    };
+    // the formats' file prefixes in creation order
+    let dv_formats: Vec<String> = dv_instances.iter().map(|(_, p)| p.clone()).collect();
     if dv_fields.iter().any(|f| lucene90_field(f)) {
         let mut dv = dv_writer::DvOutputs::new(seg_id, DV_SUFFIX);
         for f in dv_fields.iter().filter(|f| lucene90_field(f)) {
@@ -461,11 +521,18 @@ fn write_segment(
         files.push((format!("{seg}_{DV_SUFFIX}.dvd"), dvd));
         files.push((format!("{seg}_{DV_SUFFIX}.dvs"), dvs));
     }
-    if let Some(format) = tsdb_doc_values.filter(|_| dv_fields.iter().any(|f| tsdb_field(f))) {
+    let tsdb_instances = [
+        (DvInstance::Tsdb, tsdb_doc_values, &tsdb_main_field as &dyn Fn(&FieldData) -> bool),
+        (DvInstance::RandomAccessId, Some(tsdb_dv_writer::TsdbFormat::random_access_column()), &random_access_id),
+    ];
+    for (instance, format, routed) in tsdb_instances {
+        let Some(format) = format.filter(|_| dv_fields.iter().any(|f| routed(f))) else {
+            continue;
+        };
         let primary_sort = primary_sort_field_number(seg_data);
-        let suffix = format!("{}_0", format.variant.format_name());
+        let suffix = dv_prefix(instance);
         let mut dv = tsdb_dv_writer::TsdbDvOutputs::new(seg_id, &suffix, max_doc, format, primary_sort);
-        for f in dv_fields.iter().filter(|f| tsdb_field(f)) {
+        for f in dv_fields.iter().filter(|f| routed(f)) {
             dv.add_field(f, field_context(&f.name));
         }
         let (dvm, dvd, dvs) = dv.finish();
@@ -506,6 +573,7 @@ fn write_segment(
                     true => StringColumnOptions::DEFAULT.with_policies(DictionaryPolicy::NONE, SummaryPolicy::NONE),
                     false => StringColumnOptions::DEFAULT.with_single_valued(context.columnar_string == Some(true)),
                 };
+                let options = if vectordb_columnar { vectordb_string_options(options) } else { options };
                 crate::columnar_format::StringField { number: f.number, options, docs }
             })
             .collect();
@@ -690,14 +758,11 @@ fn write_segment(
                 attrs.extend(crate::synthetic_id::FIELD_TYPE_ATTRIBUTES.iter().map(|(k, v)| (k.to_string(), v.to_string())));
             }
             if f.dv_kind != DocValuesKind::None {
-                let format = match tsdb_doc_values {
-                    _ if synthetic_id(f) => crate::es94_bloom_dv::FORMAT_NAME,
-                    _ if columnar_field(f) => crate::columnar_format::FORMAT_NAME,
-                    Some(t) if tsdb_field(f) => t.variant.format_name(),
-                    _ => "Lucene90",
-                };
+                let (instance, format) = dv_instance(f);
+                let prefix = dv_prefix(instance);
+                let suffix = prefix.rsplit_once('_').map_or("0", |(_, s)| s);
                 attrs.push(("PerFieldDocValuesFormat.format".into(), format.into()));
-                attrs.push(("PerFieldDocValuesFormat.suffix".into(), "0".into()));
+                attrs.push(("PerFieldDocValuesFormat.suffix".into(), suffix.into()));
             }
             if in_postings(f) && !synthetic_id(f) {
                 let format = if f.name == ID_FIELD && !options.plain_id_postings {
@@ -1161,5 +1226,44 @@ mod tests {
             ["_0_0.tim", "_0_ES812Postings_0.tim", "_0_ES87BloomFilter_0.bfi", "_0_ES87BloomFilter_0.bfm", "bloom attribute"]
         );
         assert_eq!(names(true), ["_0_ES812Postings_0.tim"]);
+    }
+
+    /// PerFieldFormatSupplier in the vectordb_columnar mode: `_id` goes to
+    /// a random-access ES8193TSDB instance, which takes the name's next
+    /// suffix after the instance of the field the flush met first.
+    #[test]
+    fn vectordb_columnar_ids_take_a_tsdb_instance_of_their_own() {
+        let mut chain = IndexingChain::new();
+        for i in 0..3u8 {
+            let mut n = DocField::new("n");
+            n.doc_value = Some(DocValue::SortedNumeric(i as i64));
+            let mut id = DocField::new(ID_FIELD);
+            id.invert = Some((IndexOptions::Docs, true, InvertValue::Term(vec![b'a' + i])));
+            id.doc_value = Some(DocValue::Binary(vec![b'a' + i]));
+            chain.add_document(&[n, id], &|_, _, _| 1).unwrap();
+        }
+        let segment = chain.finish();
+        let files = |vectordb_columnar: bool| {
+            let options = CodecOptions {
+                tsdb_doc_values: Some(tsdb_dv_writer::TsdbFormat::es819(tsdb_dv_writer::NUMERIC_BLOCK_SHIFT, false)),
+                vectordb_columnar,
+                ..Default::default()
+            };
+            write_es96_segment(&segment, "_0", &[5u8; ID_LENGTH], false, options, &|_| Default::default())
+        };
+        let dvm = |files: &[(String, Vec<u8>)]| -> Vec<String> {
+            files.iter().map(|(n, _)| n.clone()).filter(|n| n.ends_with(".dvm")).collect()
+        };
+        let suffix_one: &[u8] = b"\x1ePerFieldDocValuesFormat.suffix\x011";
+        let has_suffix_one = |files: &[(String, Vec<u8>)]| {
+            let fnm = &files.iter().find(|(n, _)| n == "_0.fnm").unwrap().1;
+            fnm.windows(suffix_one.len()).any(|w| w == suffix_one)
+        };
+        let vectordb = files(true);
+        assert_eq!(dvm(&vectordb), ["_0_ES8193TSDB_0.dvm", "_0_ES8193TSDB_1.dvm"]);
+        assert!(has_suffix_one(&vectordb));
+        let plain = files(false);
+        assert_eq!(dvm(&plain), ["_0_ES8193TSDB_0.dvm"]);
+        assert!(!has_suffix_one(&plain));
     }
 }

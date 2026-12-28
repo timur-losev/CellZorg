@@ -3331,6 +3331,7 @@ mod tests {
                 synthetic_id: None,
                 es812_postings: false,
                 plain_id_postings: false,
+                vectordb_columnar: false,
             },
             ..EngineSettings::default()
         };

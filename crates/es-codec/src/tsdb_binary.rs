@@ -60,6 +60,21 @@ const BLOCK_COUNT_THRESHOLD: usize = 1024;
 const LARGE_BLOCK_BYTES_THRESHOLD: usize = 512 * 1024;
 /// ES819Version3TSDBDocValuesFormat.BINARY_DV_BLOCK_COUNT_THRESHOLD_DEFAULT
 const LARGE_BLOCK_COUNT_THRESHOLD: usize = 8096;
+/// ES819Version3TSDBDocValuesFormat.BINARY_DV_RANDOM_ACCESS_BLOCK_COUNT:
+/// the documents a block holds in a column read at random
+/// (forRandomAccessColumn, with the default byte threshold)
+const RANDOM_ACCESS_BLOCK_COUNT_THRESHOLD: usize = 128;
+
+/// The bytes and documents that close a block: the large binary blocks
+/// (index.use_time_series_doc_values_format_large_binary_block_size), a
+/// random-access column's, else the ES819 defaults.
+pub fn block_thresholds(large_block: bool, random_access: bool) -> (usize, usize) {
+    match (random_access, large_block) {
+        (true, _) => (BLOCK_BYTES_THRESHOLD, RANDOM_ACCESS_BLOCK_COUNT_THRESHOLD),
+        (false, true) => (LARGE_BLOCK_BYTES_THRESHOLD, LARGE_BLOCK_COUNT_THRESHOLD),
+        (false, false) => (BLOCK_BYTES_THRESHOLD, BLOCK_COUNT_THRESHOLD),
+    }
+}
 
 /// CompressedBinaryBlockWriter: the blocks of one field's values.
 pub struct CompressedBinaryBlockWriter {
@@ -80,12 +95,8 @@ pub struct CompressedBinaryBlockWriter {
 }
 
 impl CompressedBinaryBlockWriter {
-    pub fn new(large_block: bool, addresses_start: u64, direct_monotonic_block_shift: u32) -> Self {
-        let (bytes_threshold, count_threshold) = if large_block {
-            (LARGE_BLOCK_BYTES_THRESHOLD, LARGE_BLOCK_COUNT_THRESHOLD)
-        } else {
-            (BLOCK_BYTES_THRESHOLD, BLOCK_COUNT_THRESHOLD)
-        };
+    pub fn new(thresholds: (usize, usize), addresses_start: u64, direct_monotonic_block_shift: u32) -> Self {
+        let (bytes_threshold, count_threshold) = thresholds;
         CompressedBinaryBlockWriter {
             bytes_threshold,
             count_threshold,
@@ -447,7 +458,7 @@ mod tests {
     #[test]
     fn oversized_values_take_a_block_of_their_own() {
         let mut data = Output::new();
-        let mut w = CompressedBinaryBlockWriter::new(false, 0, 16);
+        let mut w = CompressedBinaryBlockWriter::new(block_thresholds(false, false), 0, 16);
         w.add_doc(&mut data, b"ab");
         w.add_doc(&mut data, &vec![7u8; BLOCK_BYTES_THRESHOLD]);
         w.add_doc(&mut data, b"c");
@@ -460,12 +471,25 @@ mod tests {
     #[test]
     fn blocks_close_at_the_doc_count() {
         let mut data = Output::new();
-        let mut w = CompressedBinaryBlockWriter::new(false, 0, 16);
+        let mut w = CompressedBinaryBlockWriter::new(block_thresholds(false, false), 0, 16);
         for i in 0..BLOCK_COUNT_THRESHOLD + 5 {
             w.add_doc(&mut data, format!("v{i}").as_bytes());
         }
         w.flush_data(&mut data);
         let docs: Vec<i64> = w.blocks.iter().map(|b| b.0).collect();
         assert_eq!(docs, vec![BLOCK_COUNT_THRESHOLD as i64, 5]);
+    }
+
+    /// forRandomAccessColumn: blocks of at most 128 documents
+    #[test]
+    fn random_access_blocks_hold_fewer_docs() {
+        let mut data = Output::new();
+        let mut w = CompressedBinaryBlockWriter::new(block_thresholds(true, true), 0, 16);
+        for i in 0..300 {
+            w.add_doc(&mut data, format!("v{i}").as_bytes());
+        }
+        w.flush_data(&mut data);
+        let docs: Vec<i64> = w.blocks.iter().map(|b| b.0).collect();
+        assert_eq!(docs, vec![128, 128, 44]);
     }
 }

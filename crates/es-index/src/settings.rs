@@ -33,7 +33,7 @@
 //     (index.routing.rebalance.enable)
 //   server/src/main/java/org/elasticsearch/index/IndexMode.java (the index.mode values, LOOKUP's
 //     validateWithOtherSettings and IndexModeSettingsProvider; isColumnar, isStrictColumnar,
-//     getDefaultCodec, defaultSourceMode)
+//     isSearchOptimizedColumnar, getDefaultCodec, defaultSourceMode; VECTORDB_COLUMNAR)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (LOGSDB_ROUTE_ON_SORT_FIELDS,
 //     USE_ES_812_POSTINGS_FORMAT, USE_TIME_SERIES_DOC_VALUES_FORMAT_SETTING, useDocValuesSkipperForHostname)
 //   server/src/main/java/org/elasticsearch/index/mapper/TextFieldMapper.java (the norms default),
@@ -704,6 +704,7 @@ pub fn codec_options(get: &dyn Fn(&str) -> Option<String>) -> Result<es_codec::e
         es812_postings: es812_postings(get)?,
         // the mapping decides it at each write (engine::codec_options_for)
         plain_id_postings: false,
+        vectordb_columnar: settings_index_mode(get) == IndexMode::VectordbColumnar,
     })
 }
 
@@ -939,6 +940,7 @@ pub fn columnar_defaults(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<
             Some(t) => parse_non_indexed_max_value_length(&t)?,
             None => NON_INDEXED_FIELD_MAX_VALUE_LENGTH_DEFAULT,
         },
+        search_optimized: mode == IndexMode::VectordbColumnar,
     }))
 }
 
@@ -1042,7 +1044,7 @@ pub fn tsdb_doc_values(
     };
     let large_binary_block = flag(INDEX_USE_TIME_SERIES_DOC_VALUES_FORMAT_LARGE_BINARY_BLOCK_SIZE, true)?;
     let variant = if tsdb && flag(INDEX_TIME_SERIES_ES95_CODEC_ENABLED, true)? { TsdbVariant::Es95 } else { TsdbVariant::Es819 };
-    Ok(Some(TsdbFormat { variant, numeric_block_shift, large_binary_block, prefix_partitions: tsdb }))
+    Ok(Some(TsdbFormat { variant, numeric_block_shift, large_binary_block, prefix_partitions: tsdb, random_access: false }))
 }
 
 /// MapperService.INDEX_MAPPING_TOTAL_FIELDS_LIMIT_SETTING (Property.Dynamic):
@@ -1887,9 +1889,7 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 "index with [lookup] mode must have [index.number_of_shards] set to 1 or unset; provided {shards}"
             )));
         }
-        if mode != IndexMode::VectordbColumnar {
-            crate::time_series::validate_mode_settings(mode, settings, partition)?;
-        }
+        crate::time_series::validate_mode_settings(mode, settings, partition)?;
         Ok(mode)
     };
     let mut failures = Vec::new();
@@ -2175,16 +2175,9 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
     // standard and lookup behave alike here (IndexModeSettingsProvider
     // gives a lookup index the one shard it may have); time_series and
     // logsdb change the mapping, the codec, the sort and the source, the
-    // strictly columnar modes their mappers too; vectordb_columnar is not
-    // taken yet
+    // strictly columnar modes their mappers too
     if let Some(text) = &out.mode {
-        let mode = parse_index_mode(text)?;
-        if mode == IndexMode::VectordbColumnar {
-            return Err(EsException::not_supported(format!(
-                "index setting [{INDEX_MODE}] set to [{}] is not supported yet",
-                mode.name()
-            )));
-        }
+        parse_index_mode(text)?;
     }
     // the IndexSettings the index service is made with: IndexSettings.MODE
     // first, whose validator (the standard mode's included) reads the
@@ -2455,15 +2448,17 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
         // the strictly columnar modes: synthetic source keeping nothing,
-        // their own mapping settings; vectordb_columnar is not taken yet
+        // their own mapping settings
         let ok = validate_create_settings(&flat(&[("mode", "columnar"), ("mapping.doc_values.on_failure", "ignore")])).unwrap();
         assert_eq!((ok.source.mode, ok.source.keep), (SourceMode::Synthetic, SourceKeepMode::None));
         let e = validate_create_settings(&flat(&[("mode", "columnar"), ("mapping.synthetic_source_keep", "arrays")])).unwrap_err();
         assert_eq!(e.reason, "[index.mapping.synthetic_source_keep] is not allowed in index using [columnar] index mode");
         let e = validate_create_settings(&flat(&[("mode", "columnar"), ("routing_path", "foo")])).unwrap_err();
         assert_eq!(e.reason, "[index.routing_path] requires [index.mode=time_series]");
-        let e = validate_create_settings(&flat(&[("mode", "vectordb_columnar")])).unwrap_err();
-        assert_eq!(e.error_type, "feature_not_supported");
+        let ok = validate_create_settings(&flat(&[("mode", "vectordb_columnar")])).unwrap();
+        assert_eq!(ok.source.mode, SourceMode::Synthetic);
+        let e = validate_create_settings(&flat(&[("mode", "vectordb_columnar"), ("routing_path", "foo")])).unwrap_err();
+        assert_eq!(e.reason, "[index.routing_path] requires [index.mode=time_series]");
         // the standard mode's validator, with or without index.mode
         for pairs in [&[("routing_path", "foo")][..], &[("routing_path", "foo"), ("mode", "standard")][..]] {
             let e = validate_create_settings(&flat(pairs)).unwrap_err();

@@ -6,7 +6,7 @@
 //   server/src/main/java/org/elasticsearch/index/IndexMode.java (TIME_SERIES: validateWithOtherSettings,
 //     validateMapping, validateTemporalityField, validateAlias, getDefaultMapping, createDefaultMapping,
 //     validateSourceFieldMapper, defaultSourceMode; STANDARD.validateRoutingPathSettings; tsdbMode;
-//     LOGSDB.validateWithOtherSettings, validateSourceFieldMapper)
+//     LOGSDB.validateWithOtherSettings, validateSourceFieldMapper; VECTORDB_COLUMNAR.validateWithOtherSettings)
 //   server/src/main/java/org/elasticsearch/index/IndexSettings.java (TIME_SERIES_START_TIME,
 //     TIME_SERIES_END_TIME and its validator, SYNTHETIC_ID's validator, isValidCodecForSyntheticId,
 //     TIME_SERIES_TEMPORALITY_FIELD; the end time's update consumer)
@@ -227,8 +227,9 @@ pub fn validate_mode_settings(mode: IndexMode, settings: &BTreeMap<String, Setti
             Some(text) => crate::settings::parse_bool_setting(&text)?,
             None => false,
         };
-        // COLUMNAR validates as STANDARD, LOGSDB_COLUMNAR as LOGSDB
-        let checked = matches!(mode, IndexMode::Standard | IndexMode::Columnar)
+        // COLUMNAR and VECTORDB_COLUMNAR validate as STANDARD,
+        // LOGSDB_COLUMNAR as LOGSDB (VECTORDB_DOCUMENT checks nothing)
+        let checked = matches!(mode, IndexMode::Standard | IndexMode::Columnar | IndexMode::VectordbColumnar)
             || (matches!(mode, IndexMode::Logsdb | IndexMode::LogsdbColumnar) && !route_on_sort_fields);
         // settingRequiresTimeSeries
         if checked && !paths.is_empty() {

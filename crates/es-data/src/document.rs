@@ -111,7 +111,7 @@
 //   _ignored_source in doc values and the columnar_stored source: IgnoredSourceFieldMapper.java (ignoredSourceFormat,
 //     DOC_VALUES_IGNORED_SOURCE.writeIgnoredFields), MultiValuedBinaryDocValuesField.java (addIgnoredSourceValues),
 //     SourceFieldMapper.java (postParse, encodeColumnarSource, isRedundantInColumnarStoredSource),
-//     ColumnarSourceWriter.java (write)
+//     ColumnarSourceWriter.java (write, blobSourceFilter)
 //   server/src/main/java/org/elasticsearch/index/mapper/vectors/SparseVectorFieldMapper.java (parse: FeatureField per
 //     feature, the duplicate keeping its largest weight, _field_names)
 //
@@ -1965,14 +1965,16 @@ fn add_ignored_source_fields(fields: &mut Vec<DocField>, mapping: &Mapping, entr
 
 /// SourceFieldMapper.postParse of a COLUMNAR_STORED source: the document's
 /// source rebuilt from its own fields by the synthetic loader
-/// (ColumnarSourceWriter.write; the mapping's source filter is empty, as
-/// includes, excludes and synthetic vector fields are refused here), kept
+/// (ColumnarSourceWriter.write, under blobSourceFilter: the mapping's
+/// source filter, empty as includes and excludes are refused here, and
+/// the synthetic vector fields, patched back when fetched), kept
 /// in the XContentDataHelper encoding of a JSON builder as the one
 /// _ignored_source entry `_source` of the root; the per-field fallback
 /// copies the whole source subsumes are dropped first.
 fn columnar_stored_post_parse(fields: &mut Vec<DocField>, nested: &[Vec<DocField>], mapping: &Mapping) -> Result<(), DocError> {
     let loader = crate::synthetic::SyntheticSource::rebuilding(mapping)
-        .map_err(|reason| DocError::new("feature_not_supported", reason))?;
+        .map_err(|reason| DocError::new("feature_not_supported", reason))?
+        .without(&mapping.synthetic_vector_field_list());
     // the nested documents of the block: their descendants by path
     // (ColumnarSourceWriter's document tree)
     let view = crate::synthetic::DocView::from_block(fields, nested);
@@ -2893,18 +2895,14 @@ fn parse_unmapped(
                 if let Some(Mapper::Leaf(FieldMapping { kind: LeafKind::FloatingPoint { ty: FloatType::Float, .. }, .. })) =
                     ctx.dynamic.get(&full).as_deref()
                 {
-                    if ctx.mapping.mode.vectordb {
-                        // the vectordb modes' builder defaults are not modelled
-                        return Err(DocError::new(
-                            "feature_not_supported",
-                            format!(
-                                "dynamic mapping of the float array [{full}] as [dense_vector] in a vectordb index mode is not supported yet; map the field explicitly"
-                            ),
-                        ));
-                    }
+                    // the builder's defaults are the index mode's: bfloat16
+                    // elements in a vectordb mode, unindexed in a strictly
+                    // columnar one that is not search-optimized
                     let def = serde_json::json!({ "type": "dense_vector", "dims": values });
-                    let mapper = crate::mapping::mapper_from_definition(&full, &def, &ctx.mapping.analysis)
-                        .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
+                    let mode = &ctx.mapping.mode;
+                    let mapper =
+                        crate::mapping::mapper_from_definition_in_mode(&full, &def, &ctx.mapping.analysis, mode.columnar, mode.vectordb)
+                            .unwrap_or_else(|e| panic!("dynamic mapper definition {def} is invalid: {}", e.reason));
                     ctx.dynamic.add_update(&full, mapper);
                 }
             }
@@ -6848,6 +6846,7 @@ mod tests {
             index_disabled_by_default: true,
             columnar_id_by_default: true,
             non_indexed_max_value_length: 8,
+            search_optimized: false,
         };
         let mut m = Mapping::parse_in(&v, &crate::analysis::IndexAnalyzers::none(), Some(defaults)).unwrap();
         m.mode.columnar = Some(defaults);

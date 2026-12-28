@@ -536,8 +536,12 @@ pub(super) fn parse(
     let mut similarity: Option<Option<VectorSimilarity>> = None;
     let mut index_options: Option<Option<IndexOptions>> = None;
     let mut meta = None;
-    // Builder: bfloat16 elements by default in a vectordb index mode
+    // Builder: bfloat16 elements by default in a vectordb index mode;
+    // indexed by default unless the index leaves fields out of the index
+    // by default (index.mapping.index_disabled_by_default) and is not
+    // search-optimized
     let default_element = if pending.vectordb { ElementType::Bfloat16 } else { ElementType::Float };
+    let default_index = !pending.columnar.is_some_and(|c| c.index_disabled_by_default && !c.search_optimized);
     for (k, v) in obj {
         if builder_param(k, v, full, name, false, &mut multi_fields, &mut source_keep, &mut copy_to, pending)? {
             continue;
@@ -571,7 +575,7 @@ pub(super) fn parse(
             "index" => index = Some(bool_param(v, k)?),
             "similarity" => {
                 similarity = Some(if v.is_null() {
-                    default_similarity(element.unwrap_or(default_element), index.unwrap_or(true))
+                    default_similarity(element.unwrap_or(default_element), index.unwrap_or(default_index))
                 } else {
                     VectorSimilarity::from_name(&restricted(v, k, &SIMILARITIES)?)
                 });
@@ -587,7 +591,7 @@ pub(super) fn parse(
         }
     }
     let element = element.unwrap_or(default_element);
-    let index = index.unwrap_or(true);
+    let index = index.unwrap_or(default_index);
     let similarity_default = default_similarity(element, index);
     let options_default = default_index_options(element, index, dims);
     let similarity_value = similarity.unwrap_or(similarity_default);
