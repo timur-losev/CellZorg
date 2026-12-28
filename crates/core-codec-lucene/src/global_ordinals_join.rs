@@ -93,12 +93,56 @@ pub fn create_join_query(
     min: i32,
     max: i32,
 ) -> Result<Query, BoxErr> {
+    create_join_query_shaped(reader, join_field, from, to, sim, score_mode, min, max).map(|(q, _)| q)
+}
+
+/// The query JoinUtil.createJoinQuery returns, as its class and
+/// Query.toString tell it apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinShape {
+    /// MatchNoDocsQuery("JoinUtil.createJoinQuery with no segments")
+    NoSegments,
+    /// MatchNoDocsQuery("JoinUtil.createJoinQuery: no join values")
+    NoJoinValues,
+    /// GlobalOrdinalsQuery: ScoreMode.None without min or max
+    Constant,
+    /// GlobalOrdinalsWithScoreQuery
+    Scored,
+}
+
+impl JoinShape {
+    /// MatchNoDocsQuery's reason, for the shapes that match nothing
+    pub fn no_match_reason(self) -> Option<&'static str> {
+        match self {
+            JoinShape::NoSegments => Some("JoinUtil.createJoinQuery with no segments"),
+            JoinShape::NoJoinValues => Some("JoinUtil.createJoinQuery: no join values"),
+            JoinShape::Constant | JoinShape::Scored => None,
+        }
+    }
+}
+
+/// create_join_query, with the shape of the query it returns
+#[allow(clippy::too_many_arguments)]
+pub fn create_join_query_shaped(
+    reader: &mut IndexReader,
+    join_field: &str,
+    from: &Query,
+    to: &Query,
+    sim: Similarity,
+    score_mode: ScoreMode,
+    min: i32,
+    max: i32,
+) -> Result<(Query, JoinShape), BoxErr> {
     if reader.leaves.is_empty() {
-        return Ok(Query::MatchNone);
+        return Ok((Query::MatchNone, JoinShape::NoSegments));
     }
     if reader.leaves.len() == 1 && reader.leaves[0].seg.ordinal_dv_by_doc(join_field)?.is_none() {
-        return Ok(Query::MatchNone);
+        return Ok((Query::MatchNone, JoinShape::NoJoinValues));
     }
+    let shape = match score_mode == ScoreMode::None && min <= 1 && max == i32::MAX {
+        true => JoinShape::Constant,
+        false => JoinShape::Scored,
+    };
     // ScoreMode.None without min or max: GlobalOrdinalsCollector and
     // GlobalOrdinalsQuery, a constant score; else
     // GlobalOrdinalsWithScoreCollector (NoScore scores 1)
@@ -128,7 +172,7 @@ pub fn create_join_query(
             by_segment.insert(leaf.seg.seg_name.clone(), docs);
         }
     }
-    Ok(Query::DocScores(Arc::new(by_segment)))
+    Ok((Query::DocScores(Arc::new(by_segment)), shape))
 }
 
 #[cfg(test)]

@@ -443,12 +443,14 @@ pub(crate) fn render_profile(
 /// Query.toString and the class of the queries of a profiled shard
 /// query: the knn hits a knn query rewrites to (DocAndScoreQuery, with
 /// its first document by its index-wide number, that document's score
-/// and the best one), the knn section's hits (KnnScoreDocQuery), and the
-/// index's queries otherwise.
+/// and the best one), the knn section's hits (KnnScoreDocQuery), the
+/// hits of the joins run ahead of the rewrite (JoinUtil's queries), and
+/// the index's queries otherwise.
 pub(crate) struct ProfileText<'a> {
     pub inner: &'a dyn QueryText,
     doc_bases: HashMap<String, i32>,
     doc_scores: DocScoresAs,
+    joins: Vec<crate::join_query::JoinedQuery>,
 }
 
 /// What the hits of a query's DocScores queries are.
@@ -465,7 +467,20 @@ pub(crate) enum DocScoresAs {
 impl<'a> ProfileText<'a> {
     pub(crate) fn new(inner: &'a dyn QueryText, reader: &IndexReader, doc_scores: DocScoresAs) -> Self {
         let doc_bases = reader.leaves.iter().map(|l| (l.seg.seg_name.clone(), l.doc_base)).collect();
-        ProfileText { inner, doc_bases, doc_scores }
+        ProfileText { inner, doc_bases, doc_scores, joins: Vec::new() }
+    }
+
+    /// the joins whose hits the profiled queries hold
+    pub(crate) fn with_joins(mut self, joins: Vec<crate::join_query::JoinedQuery>) -> Self {
+        self.joins = joins;
+        self
+    }
+
+    fn joined(&self, q: &Query) -> Option<&crate::join_query::JoinedQuery> {
+        match q {
+            Query::DocScores(docs) => self.joins.iter().find(|j| std::sync::Arc::ptr_eq(&j.docs, docs)),
+            _ => None,
+        }
     }
 
     fn doc_and_score(&self, by_segment: &std::collections::BTreeMap<String, Vec<(i32, f32)>>) -> Option<String> {
@@ -485,6 +500,9 @@ impl<'a> ProfileText<'a> {
 
 impl QueryText for ProfileText<'_> {
     fn text(&self, q: &Query, field: &str) -> Option<String> {
+        if let Some(j) = self.joined(q) {
+            return Some(j.text(|from| core_codec_lucene::weight_explain::query_string(from, "", self)));
+        }
         match q {
             // KnnScoreDocQuery.toString
             Query::DocScores(_) if self.doc_scores == DocScoresAs::KnnSection => Some("ScoreAndDocQuery".to_string()),
@@ -501,6 +519,9 @@ impl QueryText for ProfileText<'_> {
     }
 
     fn class_name(&self, q: &Query) -> Option<&'static str> {
+        if let Some(j) = self.joined(q) {
+            return Some(j.class_name());
+        }
         match q {
             Query::DocScores(by_segment) => match self.doc_scores {
                 DocScoresAs::KnnSection => Some("KnnScoreDocQuery"),
@@ -512,6 +533,12 @@ impl QueryText for ProfileText<'_> {
             },
             _ => self.inner.class_name(q),
         }
+    }
+
+    /// GlobalOrdinalsQuery.createWeight (and GlobalOrdinalsWithScoreQuery's):
+    /// the to query's own weight, without scores
+    fn weighted_query(&self, q: &Query) -> Option<&Query> {
+        self.joined(q).map(|j| &j.to)
     }
 }
 
@@ -655,6 +682,19 @@ impl NodeCx<'_> {
         let mut children = Vec::new();
         for c in weight_tree::weight_children(node, boost, scores) {
             children.push(self.node(reader, &c.query, c.boost, c.scores, extra)?);
+        }
+        // a weight built straight from another query's: the queries that
+        // one asks the searcher for, weighted without scores
+        if let Some(own) = self.text.weighted_query(node) {
+            let asked = weight_tree::weight_children(own, 1.0, false);
+            if !asked.is_empty() {
+                let weighted = Weighted::new(reader, own.clone(), self.sim).map_err(self.fail)?;
+                let mode = QueryMode { scores: false, ..self.mode };
+                let cx = NodeCx { weighted: &weighted, mode, score_reads: None, ..*self };
+                for c in asked {
+                    children.push(cx.node(reader, &c.query, c.boost, c.scores, extra)?);
+                }
+            }
         }
         Ok(ProfileResult {
             ty: ty.to_string(),

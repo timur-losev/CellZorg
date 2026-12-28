@@ -4362,8 +4362,21 @@ fn profile_query_phase(
         (false, true) => DocScoresAs::KnnQuery,
         (false, false) => DocScoresAs::Other,
     };
+    // the joins run ahead of the profiled rewrite, timed with it
+    let started = Instant::now();
+    let mut joins = Vec::new();
+    let joined = crate::join_query::rewrite_joins(reader, query, &mut joins).map_err(search_failure(query))?;
+    let join_time = crate::profile::elapsed_nanos(started);
+    // a join left under another query becomes hits the profiler refuses
+    // to name, but takes for a knn query's where the search holds one
+    if doc_scores == DocScoresAs::KnnQuery && format!("{joined:?}").contains("LateParsingQuery") {
+        return Err(EsException::not_supported(
+            "profiling a search with a knn query and a has_child or has_parent query under this query is not supported yet",
+        ));
+    }
+    let query = &joined;
     let es_text = crate::explain::EsQueryText::new(&t.kinds);
-    let text = ProfileText::new(&es_text, reader, doc_scores);
+    let text = ProfileText::new(&es_text, reader, doc_scores).with_joins(joins);
     // QueryPhase: the top docs need scores when sorted by them (a single
     // _score sort is none) or with track_scores; none are collected
     // without hits to return
@@ -4383,14 +4396,10 @@ fn profile_query_phase(
         true => aggs.score_reads.as_deref(),
         false => None,
     };
-    // a join rewrites to the documents it joins, which the profiler
-    // cannot tell from other precomputed hits
-    if crate::join_query::holds_join(query) {
-        return Err(EsException::not_supported("profiling a search with a has_child or has_parent query is not supported yet"));
-    }
     let fail = search_failure(query);
     let (mut roots, rewrite_time) =
         crate::profile::profile_query(reader, query, mode, score_reads, &text, ES_DEFAULT_SIMILARITY, &[], &fail)?;
+    let rewrite_time = rewrite_time + join_time;
     let (before, after): (Vec<_>, Vec<_>) = agg_weights.iter().cloned().partition(|w| w.before);
     let first = crate::profile::filter_roots(reader, &before, &text, ES_DEFAULT_SIMILARITY, &fail)?;
     roots.splice(0..0, first);

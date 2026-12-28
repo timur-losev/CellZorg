@@ -12,6 +12,10 @@
 //   query/ParentChildInnerHitContextBuilder.java (doBuild, and
 //     JoinFieldInnerHitSubContext.topDocs, which search.rs ports as
 //     render_join_inner_hits)
+// and, for the profiled names of the joins, apache/lucene 10.5.2
+// lucene/join/src/java/org/apache/lucene/search/join/
+// {GlobalOrdinalsQuery,GlobalOrdinalsWithScoreQuery}.java (toString;
+// Apache-2.0, notice in THIRD_PARTY_LICENSES.md)
 //
 // The joining queries of parent-join. A child document holds its parent's
 // id in `<join>#<parent type>`, a parent document its own id there:
@@ -19,8 +23,10 @@
 // field, has_parent the matching parents to their children, and
 // parent_id finds the children of one parent by it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use core_codec_lucene::global_ordinals_join::JoinShape;
 use core_codec_lucene::reader::{BoxErr, IndexReader};
 use core_codec_lucene::search::{CustomQuery, Query, ReaderRewrite, ScoreMode};
 use serde_json::Value;
@@ -380,17 +386,113 @@ pub(crate) fn parse_has_parent(body: &Value, types: &FieldTypes, cx: &mut Cx) ->
     named(cx, NAME, o.query_name, Query::boosted(q, o.boost))
 }
 
-/// Whether a query holds a has_child or has_parent query (before the
-/// rewrite that joins it).
-pub(crate) fn holds_join(q: &Query) -> bool {
-    match q {
-        Query::Custom(CustomQuery(c)) => c.as_any().is::<LateParsingQuery>(),
-        Query::Bool { must, should, must_not, filter, .. } => must.iter().chain(should).chain(must_not).chain(filter).any(holds_join),
-        Query::ConstantScore(q) | Query::Boost { query: q, .. } => holds_join(q),
-        Query::DisMax { disjuncts, .. } => disjuncts.iter().any(holds_join),
-        Query::ToParentBlockJoin { child, .. } => holds_join(child),
-        _ => false,
+/// A join a profiled search ran ahead of the searcher's rewrite: the hits
+/// it rewrote to, and what JoinUtil's query would print.
+#[derive(Debug, Clone)]
+pub(crate) struct JoinedQuery {
+    pub docs: Arc<BTreeMap<String, Vec<(i32, f32)>>>,
+    pub shape: JoinShape,
+    pub join_field: String,
+    pub min: i32,
+    pub max: i32,
+    /// the from query as JoinUtil rewrote it (IndexSearcher.rewrite)
+    pub from: Query,
+    /// the to query as JoinUtil rewrote it
+    pub to: Query,
+}
+
+impl JoinedQuery {
+    /// the class of JoinUtil's query
+    pub(crate) fn class_name(&self) -> &'static str {
+        match self.shape {
+            JoinShape::Constant => "GlobalOrdinalsQuery",
+            JoinShape::Scored => "GlobalOrdinalsWithScoreQuery",
+            JoinShape::NoSegments | JoinShape::NoJoinValues => "MatchNoDocsQuery",
+        }
     }
+
+    /// GlobalOrdinalsQuery.toString and GlobalOrdinalsWithScoreQuery.toString
+    /// (whose from query `from_text` prints)
+    pub(crate) fn text(&self, from_text: impl FnOnce(&Query) -> String) -> String {
+        match self.shape {
+            JoinShape::Constant => format!("GlobalOrdinalsQuery{{joinField={}}}", self.join_field),
+            JoinShape::Scored => format!(
+                "GlobalOrdinalsQuery{{joinField={},min={},max={},fromQuery={}}}",
+                self.join_field,
+                self.min,
+                self.max,
+                from_text(&self.from)
+            ),
+            JoinShape::NoSegments | JoinShape::NoJoinValues => {
+                format!("MatchNoDocsQuery(\"{}\")", self.shape.no_match_reason().unwrap_or_default())
+            }
+        }
+    }
+}
+
+/// The joins of a query a profile names, run before the profiled rewrite:
+/// LateParsingQuery.rewrite builds JoinUtil's query under the searcher's
+/// rewrite, which the profiler times, but JoinUtil's query has a class
+/// and a text of its own, which the hits it is here do not tell. A join
+/// inside another's from query runs first, as JoinUtil's rewrite of the
+/// from query runs it. Joins under queries other than the boolean,
+/// constant-score, boost, dis-max, block-join and function-score ones
+/// stay as they are, and profiling refuses the hits they become.
+pub(crate) fn rewrite_joins(reader: &mut IndexReader, q: &Query, joins: &mut Vec<JoinedQuery>) -> Result<Query, BoxErr> {
+    fn all(reader: &mut IndexReader, qs: &[Query], joins: &mut Vec<JoinedQuery>) -> Result<Vec<Query>, BoxErr> {
+        qs.iter().map(|q| rewrite_joins(reader, q, joins)).collect()
+    }
+    Ok(match q {
+        Query::Custom(CustomQuery(c)) => match c.as_any().downcast_ref::<LateParsingQuery>() {
+            Some(l) => {
+                let inner = rewrite_joins(reader, &l.inner, joins)?;
+                let (joined, shape) = core_codec_lucene::global_ordinals_join::create_join_query_shaped(
+                    reader,
+                    &l.join_field,
+                    &inner,
+                    &l.to,
+                    crate::search::ES_DEFAULT_SIMILARITY,
+                    l.score_mode,
+                    l.min_children,
+                    l.max_children,
+                )?;
+                if let Query::DocScores(docs) = &joined {
+                    let from = core_codec_lucene::search::searcher_rewrite(reader, &inner)?;
+                    let to = core_codec_lucene::search::searcher_rewrite(reader, &l.to)?;
+                    joins.push(JoinedQuery {
+                        docs: docs.clone(),
+                        shape,
+                        join_field: l.join_field.clone(),
+                        min: l.min_children,
+                        max: l.max_children,
+                        from,
+                        to,
+                    });
+                }
+                joined
+            }
+            None => q.clone(),
+        },
+        Query::Bool { must, should, must_not, filter, minimum_should_match } => Query::Bool {
+            must: all(reader, must, joins)?,
+            should: all(reader, should, joins)?,
+            must_not: all(reader, must_not, joins)?,
+            filter: all(reader, filter, joins)?,
+            minimum_should_match: *minimum_should_match,
+        },
+        Query::ConstantScore(inner) => Query::ConstantScore(Box::new(rewrite_joins(reader, inner, joins)?)),
+        Query::Boost { query, boost } => Query::Boost { query: Box::new(rewrite_joins(reader, query, joins)?), boost: *boost },
+        Query::DisMax { disjuncts, tie_breaker } => Query::DisMax { disjuncts: all(reader, disjuncts, joins)?, tie_breaker: *tie_breaker },
+        Query::ToParentBlockJoin { child, parents, score_mode } => Query::ToParentBlockJoin {
+            child: Box::new(rewrite_joins(reader, child, joins)?),
+            parents: parents.clone(),
+            score_mode: *score_mode,
+        },
+        Query::FunctionScore { query, function } => {
+            Query::FunctionScore { query: Box::new(rewrite_joins(reader, query, joins)?), function: function.clone() }
+        }
+        _ => q.clone(),
+    })
 }
 
 fn late_parsing(to: Query, inner: Query, min_children: i32, max_children: i32, join_field: String, score_mode: ScoreMode) -> Query {
@@ -418,6 +520,27 @@ mod tests {
             Err(e) => (e.kind.to_string(), e.reason),
             Ok(_) => panic!("refused"),
         }
+    }
+
+    #[test]
+    fn joins_print_as_their_lucene_queries() {
+        use core_codec_lucene::global_ordinals_join::JoinShape;
+        use core_codec_lucene::search::Query;
+        let mut j = super::JoinedQuery {
+            docs: Default::default(),
+            shape: JoinShape::Constant,
+            join_field: "j#q".into(),
+            min: 1,
+            max: i32::MAX,
+            from: Query::MatchAll,
+            to: Query::MatchAll,
+        };
+        assert_eq!((j.class_name(), j.text(|_| unreachable!())), ("GlobalOrdinalsQuery", "GlobalOrdinalsQuery{joinField=j#q}".to_string()));
+        j.shape = JoinShape::Scored;
+        assert_eq!(j.class_name(), "GlobalOrdinalsWithScoreQuery");
+        assert_eq!(j.text(|_| "+t:x #j:a".to_string()), "GlobalOrdinalsQuery{joinField=j#q,min=1,max=2147483647,fromQuery=+t:x #j:a}");
+        j.shape = JoinShape::NoJoinValues;
+        assert_eq!(j.text(|_| unreachable!()), "MatchNoDocsQuery(\"JoinUtil.createJoinQuery: no join values\")");
     }
 
     #[test]

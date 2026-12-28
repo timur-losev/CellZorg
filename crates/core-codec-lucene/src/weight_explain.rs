@@ -62,6 +62,14 @@ pub trait QueryText {
     fn class_name(&self, _q: &Query) -> Option<&'static str> {
         None
     }
+
+    /// The query whose own Weight `q`'s Weight creates, where the caller
+    /// built `q` as one that does (a query-time join's to query): the
+    /// queries that Weight asks the searcher to weight are weighted
+    /// under `q`'s. None by default.
+    fn weighted_query(&self, _q: &Query) -> Option<&Query> {
+        None
+    }
 }
 
 /// Renders every query from the Query alone.
