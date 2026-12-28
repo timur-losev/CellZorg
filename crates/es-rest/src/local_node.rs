@@ -122,7 +122,7 @@ fn transport_info(settings: &crate::action::NodeSettings) -> Option<(Vec<String>
 
 /// What the transport layer serves about the node: its DiscoveryNode (for
 /// TransportService's handshake), cluster name, version and build hash.
-pub fn transport_context(node: &crate::action::Node) -> es_transport::server::ServerContext {
+pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_transport::server::ServerContext {
     let local = &node.local;
     let address = match local.host_address.parse::<std::net::IpAddr>() {
         Ok(std::net::IpAddr::V4(v4)) => v4.octets().to_vec(),
@@ -148,13 +148,63 @@ pub fn transport_context(node: &crate::action::Node) -> es_transport::server::Se
         max_index_version: MAX_INDEX_VERSION,
         external_id: local.external_id.clone(),
     };
+    let state_node = node.clone();
+    let state_local = discovery.clone();
     es_transport::server::ServerContext {
+        nodes_state: std::sync::Arc::new(move || nodes_state(&state_node, &state_local)),
         node_name: local.name.clone(),
         local_node: discovery,
         cluster_name: node.settings.cluster_name.clone(),
         version_id: VERSION_ID,
         build_hash: crate::root::BUILD_HASH.to_string(),
     }
+}
+
+/// The cluster state of the node's nodes (for a remote cluster connection
+/// that sniffs them): its version and UUIDs and coordination metadata as
+/// stored, this node as the master and only node.
+fn nodes_state(
+    node: &crate::action::Node,
+    local: &es_transport::discovery::DiscoveryNode,
+) -> Result<es_transport::cluster_state::NodesState, String> {
+    let svc = node.indices_service().map_err(|e| e.reason.clone())?;
+    let view = svc.state_view();
+    let global = view.global.as_ref();
+    let get = |k: &str| global.and_then(|g| g.get(k));
+    let cluster_uuid = get("cluster_uuid").and_then(es_codec::smile::SmileValue::as_str).unwrap_or("_na_").to_string();
+    let coordination = get("cluster_coordination").map(es_codec::smile::SmileValue::to_json).unwrap_or_default();
+    let ids = |k: &str| -> Vec<String> {
+        coordination.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    };
+    let exclusions = coordination
+        .get("voting_config_exclusions")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|e| {
+                    let s = |k: &str| e.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+                    (s("node_id"), s("node_name"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(es_transport::cluster_state::NodesState {
+        cluster_name: node.settings.cluster_name.clone(),
+        version: view.version,
+        state_uuid: view.state_uuid.clone(),
+        cluster_uuid,
+        coordination: es_transport::cluster_state::Coordination {
+            term: coordination.get("term").and_then(|v| v.as_i64()).unwrap_or(0),
+            last_committed_config: ids("last_committed_config"),
+            last_accepted_config: ids("last_accepted_config"),
+            voting_config_exclusions: exclusions,
+        },
+        master_node_id: Some(local.id.clone()),
+        nodes: vec![local.clone()],
+        node_transport_versions: vec![(local.id.clone(), es_transport::version::TransportVersion::current().id())],
+        // the node's features: none (DIVERGENCES D-0034)
+        node_features: vec![(local.id.clone(), Vec::new())],
+    })
 }
 
 /// The port of a `host:port` transport address.

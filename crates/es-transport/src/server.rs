@@ -19,8 +19,9 @@
 //     (their toString, which handshake refusals name)
 //
 // The server side of the transport layer: each accepted connection reads
-// messages and answers them in order. The node registers one transport
-// action, TransportService's handshake; any other request is answered with
+// messages and answers them in order. The node registers two transport
+// actions, TransportService's handshake and the cluster state a remote
+// cluster connection sniffs nodes with; any other request is answered with
 // the error a node gives for an action it has no handler for.
 //
 // JVM artifact: Netty's event loops and the channel pipeline - replaced by
@@ -41,7 +42,7 @@ use crate::handshake;
 use crate::stats::{self, COUNTERS};
 
 /// What the server needs to know about its node.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerContext {
     pub node_name: String,
     /// the local node, as the TransportService handshake describes it
@@ -50,6 +51,9 @@ pub struct ServerContext {
     /// Version.CURRENT's id and Build.current().hash()
     pub version_id: i32,
     pub build_hash: String,
+    /// the cluster state's nodes and the rest a nodes-only state holds,
+    /// at the moment of a request
+    pub nodes_state: Arc<dyn Fn() -> Result<crate::cluster_state::NodesState, String> + Send + Sync>,
 }
 
 /// TransportService.HANDSHAKE_ACTION_NAME
@@ -57,7 +61,7 @@ pub const TRANSPORT_HANDSHAKE_ACTION_NAME: &str = "internal:transport/handshake"
 
 /// The actions with a request handler (RequestHandlers).
 fn registered(action: &str) -> Option<&'static str> {
-    [TRANSPORT_HANDSHAKE_ACTION_NAME].into_iter().find(|a| *a == action)
+    [TRANSPORT_HANDSHAKE_ACTION_NAME, crate::cluster_state::ACTION_NAME].into_iter().find(|a| *a == action)
 }
 
 /// TransportService's handshake handler: a HandshakeRequest (only the
@@ -76,6 +80,15 @@ fn handle_transport_handshake(body: &[u8], request_id: i64, ctx: &ServerContext)
     ctx.local_node.write_to(&mut out);
     out.write_string(&ctx.cluster_name);
     Ok(out.into_bytes())
+}
+
+/// TransportRemoteClusterStateAction: the state of the nodes.
+fn handle_cluster_state(body: &[u8], header: &Header, ctx: &ServerContext) -> Result<Vec<u8>, WireException> {
+    let mut input = StreamIn::new(body);
+    let request = crate::cluster_state::RemoteClusterStateRequest::read(&mut input, header.version).map_err(io_exception)?;
+    verify_request_read_fully(&input, header.request_id, crate::cluster_state::ACTION_NAME)?;
+    let state = (ctx.nodes_state)().map_err(WireException::illegal_state)?;
+    crate::cluster_state::respond(&request, &state, header.version)
 }
 
 /// A request that cannot be read: its stream's failure.
@@ -311,7 +324,11 @@ fn handle_request(header: &Header, body: &[u8], channel: &Channel, ctx: &ServerC
                     return None;
                 }
                 stats::add_request_stats(name, (header.network_message_size + framing::BYTES_REQUIRED_FOR_MESSAGE_SIZE) as i32);
-                let response = respond(handle_transport_handshake(body, header.request_id, ctx), header, action, channel, ctx);
+                let result = match name {
+                    TRANSPORT_HANDSHAKE_ACTION_NAME => handle_transport_handshake(body, header.request_id, ctx),
+                    _ => handle_cluster_state(body, header, ctx),
+                };
+                let response = respond(result, header, action, channel, ctx);
                 stats::add_response_stats(name, response.len() as i32);
                 return Some(response);
             }
@@ -377,6 +394,7 @@ mod tests {
             cluster_name: "c".into(),
             version_id: 9_06_00_99,
             build_hash: "h".into(),
+            nodes_state: Arc::new(|| Err("no state".to_string())),
         }
     }
 
