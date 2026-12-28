@@ -130,6 +130,7 @@ use crate::settings::{
 mod index_blocks;
 mod resize;
 mod migrate;
+mod past_time_series;
 mod rollover;
 mod time_series_range;
 mod update_settings;
@@ -1566,6 +1567,11 @@ pub struct CreateIndexRequest {
     /// rolloverDataStream) rather than a new data stream's first index
     pub data_stream_generation: Option<u64>,
     /// with `data_stream` and `data_stream_generation`, the new index is a
+    /// past backing index of a time_series data stream
+    /// (MetadataCreateDataStreamService.createPastBackingIndex): it joins
+    /// the data stream first in its indices (DataStream.unsafeAddBackingIndex)
+    pub past_backing_index: bool,
+    /// with `data_stream` and `data_stream_generation`, the new index is a
     /// failure store index (CreateIndexClusterStateUpdateRequest
     /// .isFailureIndex): the template's settings pass
     /// filterUserDefinedSettings, its mappings are the failure store's,
@@ -2674,6 +2680,8 @@ impl IndicesService {
                         .ok_or_else(|| EsException::internal(format!("data stream [{ds}] is gone")))?;
                     if req.failure_index {
                         crate::data_streams::rolled_over_failure_store(&current, (&req.name, &uuid), generation)
+                    } else if req.past_backing_index {
+                        crate::data_streams::with_past_backing_index(&current, (&req.name, &uuid), generation)
                     } else {
                         let mode = crate::data_streams::template_index_mode(template, templates)?;
                         crate::data_streams::rolled_over_data_stream(&current, (&req.name, &uuid), generation, mode)
@@ -4439,6 +4447,7 @@ mod tests {
             data_stream_generation: None,
             failure_index: false,
             initialize_failure_store: false,
+            past_backing_index: false,
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         let e = svc.create_index(&req, &no_filters, &same_name).unwrap_err();
@@ -4511,6 +4520,7 @@ mod tests {
             data_stream_generation: None,
             failure_index: false,
             initialize_failure_store: false,
+            past_backing_index: false,
         };
         let t2 = svc.create_index(&req, &no_filters, &same_name).unwrap();
         assert_eq!(t2.metadata().setting(RETAINS_UNMAPPED_FIELDS), Some("true"));
@@ -4790,6 +4800,7 @@ mod tests {
             data_stream_generation: None,
             failure_index: false,
             initialize_failure_store: false,
+            past_backing_index: false,
         };
         let uuid = svc.create_index(&req, &no_filters, &same_name).unwrap().uuid().to_string();
         drop(svc);
@@ -5095,6 +5106,7 @@ mod tests {
             data_stream_generation: None,
             failure_index: false,
             initialize_failure_store: false,
+            past_backing_index: false,
         };
         let idx = svc.create_index(&req, &no_filters, &same_name).unwrap();
         // created unassigned: no primary term, no in-sync copy, red

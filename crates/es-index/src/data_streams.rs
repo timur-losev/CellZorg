@@ -440,6 +440,31 @@ pub(crate) fn rolled_over_data_stream(ds: &SmileValue, write_index: (&str, &str)
     SmileValue::Object(out)
 }
 
+/// DataStream.unsafeAddBackingIndex: the data stream with `index` first in
+/// its backing indices and the given generation, every other member as it
+/// was.
+pub(crate) fn with_past_backing_index(ds: &SmileValue, index: (&str, &str), generation: u64) -> SmileValue {
+    let SmileValue::Object(fields) = ds else { return ds.clone() };
+    let fields = fields
+        .iter()
+        .map(|(k, v)| match k.as_str() {
+            "indices" => {
+                let mut list = vec![SmileValue::Object(vec![
+                    ("index_name".into(), SmileValue::String(index.0.to_string())),
+                    ("index_uuid".into(), SmileValue::String(index.1.to_string())),
+                ])];
+                if let SmileValue::Array(existing) = v {
+                    list.extend(existing.iter().cloned());
+                }
+                (k.clone(), SmileValue::Array(list))
+            }
+            "generation" => (k.clone(), SmileValue::Long(generation as i64)),
+            _ => (k.clone(), v.clone()),
+        })
+        .collect();
+    SmileValue::Object(fields)
+}
+
 /// The data stream with its backing indices marked rollover_on_write
 /// (DataStreamIndices.setRolloverOnWrite), every other member as it was.
 pub(crate) fn with_rollover_on_write(ds: &SmileValue) -> SmileValue {
@@ -1036,6 +1061,21 @@ mod tests {
         let rolled = rolled_over_data_stream(&marked, (".ds-d-2", "u"), 2, None);
         assert_eq!(rolled.get("rollover_on_write"), Some(&SmileValue::Bool(false)));
         assert_eq!(rolled.get("generation"), Some(&SmileValue::Long(2)));
+    }
+
+    #[test]
+    fn a_past_backing_index_comes_first() {
+        let entry = |n: &str| SmileValue::Object(vec![("index_name".into(), SmileValue::String(n.into())), ("index_uuid".into(), SmileValue::String("u".into()))]);
+        let ds = SmileValue::Object(vec![
+            ("name".into(), SmileValue::String("d".into())),
+            ("indices".into(), SmileValue::Array(vec![entry(".ds-d-1")])),
+            ("generation".into(), SmileValue::Long(1)),
+            ("rollover_on_write".into(), SmileValue::Bool(true)),
+        ]);
+        let past = with_past_backing_index(&ds, (".ds-d-2", "u"), 2);
+        assert_eq!(past.get("indices"), Some(&SmileValue::Array(vec![entry(".ds-d-2"), entry(".ds-d-1")])));
+        assert_eq!(past.get("generation"), Some(&SmileValue::Long(2)));
+        assert_eq!(past.get("rollover_on_write"), Some(&SmileValue::Bool(true)));
     }
 
     #[test]

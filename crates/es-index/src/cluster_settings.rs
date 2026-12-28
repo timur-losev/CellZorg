@@ -124,6 +124,18 @@ pub const DEFAULT_REPOSITORY: &str = "repositories.default_repository";
 /// missing index may create it (es-index auto_create).
 pub const AUTO_CREATE_INDEX: &str = "action.auto_create_index";
 
+/// TransportBulkAction.PAST_TSDB_INDEX_CREATION_ENABLED_SETTING (boolean,
+/// false by default, Dynamic, NodeScope): whether a bulk request creates the
+/// backing indices a time_series data stream lacks for documents older than
+/// its oldest one (TransportPastTimeSeriesIndexCreationAction).
+pub const PAST_TSDB_INDEX_CREATION_ENABLED: &str = "data_stream.past_tsdb_index_creation_enabled";
+
+/// TransportPastTimeSeriesIndexCreationAction.PAST_TSDB_INDEX_INTERVAL (time,
+/// 1d by default, between 1h and 7d, Dynamic, NodeScope): the time range of
+/// a past backing index.
+pub const PAST_TSDB_INDEX_INTERVAL: &str = "data_streams.past_tsdb_index_interval";
+const PAST_TSDB_INDEX_INTERVAL_DEFAULT_MS: i64 = 86_400_000;
+
 /// ReindexSettings.REINDEX_PIT_KEEP_ALIVE_SETTING (time, at least 1ms,
 /// default 15m, Dynamic, NodeScope): the keep alive of the point in time a
 /// reindex reads.
@@ -169,7 +181,7 @@ pub const ALLOWED_INLINE_METRIC_SCRIPTS: &str = "search.aggs.allowed_inline_metr
 pub const ALLOWED_STORED_METRIC_SCRIPTS: &str = "search.aggs.allowed_stored_metric_scripts";
 
 /// The dynamic cluster settings this node honours.
-const MODELLED: [&str; 25] = [
+const MODELLED: [&str; 27] = [
     MAX_SYNONYM_RULES,
     MAX_VOTING_CONFIG_EXCLUSIONS,
     DESTRUCTIVE_REQUIRES_NAME,
@@ -195,6 +207,8 @@ const MODELLED: [&str; 25] = [
     ALLOWED_INLINE_METRIC_SCRIPTS,
     ALLOWED_STORED_METRIC_SCRIPTS,
     AUTO_CREATE_INDEX,
+    PAST_TSDB_INDEX_CREATION_ENABLED,
+    PAST_TSDB_INDEX_INTERVAL,
 ];
 
 /// Static node settings this node knows (Node.NODE_NAME_SETTING,
@@ -254,6 +268,23 @@ fn parse_reindex_pit_keep_alive(text: &str) -> Result<i64, EsException> {
     Ok(millis)
 }
 
+/// Setting.timeSetting's minMaxTimeValueParser for
+/// data_streams.past_tsdb_index_interval: the value in milliseconds,
+/// between 1h and 7d.
+fn parse_past_tsdb_index_interval(text: &str) -> Result<i64, EsException> {
+    let millis = parse_time_value(text, PAST_TSDB_INDEX_INTERVAL)?;
+    let bound = |op: &str, rep: &str| {
+        EsException::illegal_argument(format!("failed to parse value [{text}] for setting [{PAST_TSDB_INDEX_INTERVAL}], must be {op} [{rep}]"))
+    };
+    if millis < 3_600_000 {
+        return Err(bound(">=", "1h"));
+    }
+    if millis > 7 * 86_400_000 {
+        return Err(bound("<=", "7d"));
+    }
+    Ok(millis)
+}
+
 /// Setting.get over a modelled setting's text (Setting.validateWithoutDependencies).
 pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
     match key {
@@ -264,7 +295,8 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         | DEFAULT_ALLOW_PARTIAL_SEARCH_RESULTS
         | ALLOW_EXPENSIVE_QUERIES
         | REWRITE_TO_FILTER_BY_FILTER
-        | ONLY_ALLOWED_METRIC_SCRIPTS => {
+        | ONLY_ALLOWED_METRIC_SCRIPTS
+        | PAST_TSDB_INDEX_CREATION_ENABLED => {
             parse_bool_setting(text).map(|_| ())
         }
         ALLOCATION_ENABLE => parse_allocation(text).map(|_| ()),
@@ -279,6 +311,7 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
         }),
         DEFAULT_KEEPALIVE | MAX_KEEPALIVE => parse_positive_time(text, key).map(|_| ()),
         REINDEX_PIT_KEEP_ALIVE => parse_reindex_pit_keep_alive(text).map(|_| ()),
+        PAST_TSDB_INDEX_INTERVAL => parse_past_tsdb_index_interval(text).map(|_| ()),
         MAX_OPEN_SCROLL_CONTEXT | MAX_BUCKETS => parse_int_setting(text, 0, i32::MAX as i64, key).map(|_| ()),
         crate::ingest::MAX_PIPELINES => parse_int_setting(text, 1, i32::MAX as i64, key).map(|_| ()),
         // Setting.byteSizeSetting: ByteSizeValue.parseBytesSizeValue
@@ -366,14 +399,26 @@ impl ClusterSettings {
         self.get(ALLOCATION_ENABLE).and_then(|t| parse_allocation(&t).ok()).unwrap_or(Allocation::All)
     }
 
-    /// action.destructive_requires_name when the metadata sets it (the
-    /// node setting applies otherwise: ClusterSettings.applySettings puts
-    /// the metadata settings over the node's).
     /// action.auto_create_index as the cluster settings set it, if they do
     pub fn auto_create_index(&self) -> Option<crate::auto_create::AutoCreate> {
         self.get(AUTO_CREATE_INDEX).and_then(|t| crate::auto_create::AutoCreate::parse(&t).ok())
     }
 
+    /// data_stream.past_tsdb_index_creation_enabled
+    pub fn past_tsdb_index_creation_enabled(&self) -> bool {
+        self.get(PAST_TSDB_INDEX_CREATION_ENABLED).and_then(|t| parse_bool_setting(&t).ok()).unwrap_or(false)
+    }
+
+    /// data_streams.past_tsdb_index_interval in milliseconds
+    pub fn past_tsdb_index_interval_ms(&self) -> i64 {
+        self.get(PAST_TSDB_INDEX_INTERVAL)
+            .and_then(|t| parse_past_tsdb_index_interval(&t).ok())
+            .unwrap_or(PAST_TSDB_INDEX_INTERVAL_DEFAULT_MS)
+    }
+
+    /// action.destructive_requires_name when the metadata sets it (the
+    /// node setting applies otherwise: ClusterSettings.applySettings puts
+    /// the metadata settings over the node's).
     pub fn destructive_requires_name(&self) -> Option<bool> {
         self.get(DESTRUCTIVE_REQUIRES_NAME).and_then(|t| parse_bool_setting(&t).ok())
     }

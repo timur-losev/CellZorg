@@ -21,7 +21,8 @@
 //   cluster/metadata/DataStream.java (getEffectiveLifecycleForIndex, getFailuresLifecycle,
 //     isMinimumLifecycleApplicable, isIndexManagedByDataStreamLifecycle, lifecycleManagedBy,
 //     getGenerationLifecycleDate, getIndicesOlderThan, isIndexOlderThan),
-//   index/IndexSettings.java (LIFECYCLE_ORIGINATION_DATE)
+//   index/IndexSettings.java (LIFECYCLE_ORIGINATION_DATE),
+//   dlm/TimeSeriesEligibleWriteWindowLocator.java (getEligibleWriteWindowStart)
 //
 // The data stream lifecycle API: GET, PUT and DELETE
 // /_data_stream/{name}/_lifecycle, and GET /{index}/_lifecycle/explain.
@@ -188,6 +189,42 @@ fn lifecycle_for_index(ds: &Value, failure: bool, minimum: bool) -> Option<(Map<
 
 fn lifecycle_enabled(l: &Map<String, Value>) -> bool {
     l.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// TimeSeriesEligibleWriteWindowLocator.getEligibleWriteWindowStart for the
+/// data stream `name` at `request_start`: -1 (the window has no start) for
+/// a data stream not in the time_series mode, a system one, or one without
+/// an enabled data lifecycle; else the request's start less the first
+/// downsampling round's after, else less frozen_after, else less the
+/// effective retention (-1 without one). No ILM policy applies on this
+/// node.
+pub(crate) fn eligible_write_window_start(node: &Node, name: &str, request_start: i64) -> Result<i64, EsException> {
+    let streams = stored_data_streams(node)?;
+    let Some(ds) = streams.get(name) else { return Ok(-1) };
+    let tsdb = ds.get("index_mode").and_then(Value::as_str) == Some("time_series");
+    if !tsdb || ds.get("system").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(-1);
+    }
+    let Some(lifecycle) = ds.get("lifecycle").and_then(Value::as_object).filter(|l| lifecycle_enabled(l)) else {
+        return Ok(-1);
+    };
+    let time = |v: Option<&Value>, key: &str| -> Result<Option<es_index::rollover::TimeValue>, EsException> {
+        v.and_then(Value::as_str).map(|t| es_index::rollover::TimeValue::parse(t, key)).transpose()
+    };
+    // the first read-only configuration the lifecycle reaches: the rounds
+    // are sorted by their after
+    let window = match lifecycle.get("downsampling").and_then(Value::as_array) {
+        Some(rounds) => time(rounds.first().and_then(|r| r.get("after")), "after")?,
+        None => match time(lifecycle.get("frozen_after"), "frozen_after")? {
+            Some(frozen_after) => Some(frozen_after),
+            None => {
+                let own = time(lifecycle.get("data_retention"), "data_retention")?;
+                let global = node.indices_service()?.cluster_settings().global_retention(false);
+                es_index::lifecycle_template::effective_retention(true, own.as_ref(), global.as_ref(), internal_data_stream(name, ds), false).0
+            }
+        },
+    };
+    Ok(window.map_or(-1, |w| request_start - w.millis()))
 }
 
 /// RestExplainDataStreamLifecycleAction: GET /{index}/_lifecycle/explain

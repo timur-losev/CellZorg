@@ -10,7 +10,9 @@
 //   server/src/main/java/org/elasticsearch/action/delete/DeleteRequest.java (validate), DeleteResponse.java (status)
 //   server/src/main/java/org/elasticsearch/rest/action/document/RestBulkAction.java
 //   server/src/main/java/org/elasticsearch/action/bulk/TransportBulkAction.java
-//     (populateMissingTargets, createMissingIndicesAndIndexData, createIndices)
+//     (populateMissingTargets, createMissingIndicesAndIndexData, createIndices,
+//     maybeQueueTimeSeriesCreateIndexOperation, isEligibleForPastIndexCreation,
+//     createPastTimeSeriesIndices, failRequestsWhenPrerequisiteActionFailed)
 //   server/src/main/java/org/elasticsearch/action/admin/indices/create/AutoCreateAction.java
 //     (the data stream template check, resolveTemplate)
 //   server/src/main/java/org/elasticsearch/action/support/AutoCreateIndex.java
@@ -717,6 +719,84 @@ fn lazy_rollovers(node: &Node, items: &[WriteItem], ingest_failed: &[bool]) -> (
     (failures, failure_store_failures)
 }
 
+/// The failures of a request's past time series backing indices: by data
+/// stream, the timestamps whose creation failed, with the failure.
+type PastIndexFailures = Vec<(String, Vec<(i64, EsException)>)>;
+
+/// TransportBulkAction's past time series indices, with
+/// data_stream.past_tsdb_index_creation_enabled: each create item into a
+/// time_series data stream that is not a system one (by its name as
+/// requested; deletes without external versioning and failure store items
+/// take no part) whose timestamp no backing index covers, that is not after
+/// the request's start nor before the data stream's eligible write window,
+/// queues its timestamp; each data stream then creates the backing indices
+/// its timestamps need (TransportPastTimeSeriesIndexCreationAction). An
+/// item whose timestamp cannot be read is left to fail on its own. The
+/// items are weighed against the cluster state as the request found it
+/// (`before`, read when the setting is enabled): a data stream the request
+/// auto-creates gets no past index.
+fn past_time_series_indices(
+    node: &Node,
+    before: Option<Project>,
+    items: &[WriteItem],
+    ingest_failed: &[bool],
+    request_start: i64,
+) -> PastIndexFailures {
+    let (Some(indices), Some(project)) = (node.indices.as_ref(), before) else { return Vec::new() };
+    let settings = indices.cluster_settings();
+    let mut queued: Vec<(String, Vec<i64>)> = Vec::new();
+    // the eligible write window's start per data stream, located once
+    let mut window_starts: Vec<(String, i64)> = Vec::new();
+    for (item, _) in items.iter().zip(ingest_failed).filter(|(_, failed)| !**failed) {
+        let external = matches!(item.version_type, VersionType::External | VersionType::ExternalGte);
+        if (item.delete && !external) || item.write_to_failure_store || !item.create {
+            continue;
+        }
+        let Some(ds) = project.data_streams.get(&item.index) else { continue };
+        if ds.system || ds.index_mode.as_deref() != Some("time_series") {
+            continue;
+        }
+        let Ok(timestamp) = crate::ts_routing::time_series_timestamp(&item.source) else { continue };
+        if crate::resolver::select_time_series_write_index(&project, ds, timestamp).is_some() || timestamp > request_start {
+            continue;
+        }
+        let window_start = match window_starts.iter().find(|(n, _)| *n == ds.name) {
+            Some((_, start)) => *start,
+            None => {
+                let start = crate::data_stream_lifecycle::eligible_write_window_start(node, &ds.name, request_start).unwrap_or(-1);
+                window_starts.push((ds.name.clone(), start));
+                start
+            }
+        };
+        if timestamp < window_start {
+            continue;
+        }
+        match queued.iter_mut().find(|(n, _)| *n == ds.name) {
+            Some((_, timestamps)) => timestamps.push(timestamp),
+            None => queued.push((ds.name.clone(), vec![timestamp])),
+        }
+    }
+    let mut failures = Vec::new();
+    for (name, timestamps) in queued {
+        let window_start = window_starts.iter().find(|(n, _)| *n == name).map_or(-1, |(_, s)| *s);
+        let created = indices.create_past_time_series_indices(
+            &name,
+            &timestamps,
+            request_start,
+            window_start,
+            settings.past_tsdb_index_interval_ms(),
+            &crate::aliases::validate_alias_filter,
+            &crate::resolver::resolve_date_math,
+        );
+        // a rejected timestamp is not a failure: the item's own timestamp
+        // error follows (and may go to the failure store)
+        if let Err(e) = created {
+            failures.push((name, timestamps.into_iter().map(|t| (t, e.clone())).collect()));
+        }
+    }
+    failures
+}
+
 /// TransportBulkAction.prohibitAppendWritesInBackingIndices: an index or
 /// create item that names a data stream's backing index itself may only
 /// overwrite a document it read (if_seq_no and if_primary_term), unless the
@@ -946,8 +1026,18 @@ fn write_items(
     for (item, failed) in items.iter().zip(&ingest_failed) {
         targets.push(if *failed { item.index.clone() } else { crate::resolver::resolve_date_math_at(&item.index, now)? });
     }
+    // TransportBulkAction.populateMissingTargets reads the cluster state
+    // before any prerequisite action: the past time series indices are
+    // weighed against it
+    let request_start = es_index::shard::now_millis();
+    let before = node
+        .indices
+        .as_ref()
+        .filter(|i| i.cluster_settings().past_tsdb_index_creation_enabled())
+        .and_then(|_| Project::from_node(node).ok());
     let creation_failures = auto_create_missing(node, &items, &targets, &ingest_failed);
     let (rollover_failures, failure_store_rollover_failures) = lazy_rollovers(node, &items, &ingest_failed);
+    let past_index_failures = past_time_series_indices(node, before, &items, &ingest_failed, request_start);
     // the cluster state the items resolve against, once created indices
     // are in it (read when an item needs aliases or data streams)
     let mut project: Option<Option<Project>> = None;
@@ -1001,9 +1091,23 @@ fn write_items(
             // TransportBulkAction.failRequestsWhenPrerequisiteActionFailed:
             // the lazy rollover of the data stream the item names failed
             if !creation_failures.iter().any(|(n, _)| n == &item.index) {
-                let rollover_failures = if item.write_to_failure_store { &failure_store_rollover_failures } else { &rollover_failures };
-                if let Some((_, e)) = rollover_failures.iter().find(|(n, _)| n == &item.index) {
-                    return Err(e.clone());
+                // an index request's past time series index first (the
+                // failure of its own timestamp, if that one failed)
+                let index_request = !item.delete && item.update.is_none() && !item.write_to_failure_store;
+                match past_index_failures.iter().find(|(n, _)| index_request && n == &item.index) {
+                    Some((_, failed)) => {
+                        let timestamp = crate::ts_routing::time_series_timestamp(&item.source).ok();
+                        if let Some((_, e)) = failed.iter().find(|(t, _)| Some(*t) == timestamp) {
+                            return Err(e.clone());
+                        }
+                    }
+                    None => {
+                        let rollover_failures =
+                            if item.write_to_failure_store { &failure_store_rollover_failures } else { &rollover_failures };
+                        if let Some((_, e)) = rollover_failures.iter().find(|(n, _)| n == &item.index) {
+                            return Err(e.clone());
+                        }
+                    }
                 }
             }
             // BulkOperation.addFailureIfRequiresAliasAndAliasIsMissing

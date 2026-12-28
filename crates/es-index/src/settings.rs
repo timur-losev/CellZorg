@@ -1308,6 +1308,16 @@ pub fn parse_index_priority(text: &str) -> Result<i64, EsException> {
     parse_int_setting(text, 0, i32::MAX as i64, INDEX_PRIORITY)
 }
 
+/// IndexSettings.LIFECYCLE_ORIGINATION_DATE_SETTING: Setting.longSetting
+/// (-1, min -1), Dynamic. The date the data stream lifecycle counts an
+/// index's age from (a past time series backing index carries its end).
+pub const INDEX_LIFECYCLE_ORIGINATION_DATE: &str = "index.lifecycle.origination_date";
+
+/// The value check of index.lifecycle.origination_date.
+pub fn parse_lifecycle_origination_date(text: &str) -> Result<i64, EsException> {
+    parse_int_setting(text, -1, i64::MAX, INDEX_LIFECYCLE_ORIGINATION_DATE)
+}
+
 /// Setting.timeSetting's parser for index.search.idle.after: the value in
 /// milliseconds, at least 0.
 pub fn parse_search_idle_after(text: &str) -> Result<TimeMillis, EsException> {
@@ -1492,7 +1502,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 89] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 90] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1577,6 +1587,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 89] = [
     INDEX_REQUESTS_CACHE_ENABLE,
     INDEX_SEARCH_IDLE_AFTER,
     INDEX_PRIORITY,
+    INDEX_LIFECYCLE_ORIGINATION_DATE,
     crate::ingest::DEFAULT_PIPELINE_SETTING,
     crate::ingest::FINAL_PIPELINE_SETTING,
     crate::time_series_provider::INDEX_LOOK_AHEAD_TIME,
@@ -1798,6 +1809,7 @@ fn accepted_setting(key: &str) -> bool {
         || key == INDEX_REQUESTS_CACHE_ENABLE
         || key == INDEX_SEARCH_IDLE_AFTER
         || key == INDEX_PRIORITY
+        || key == INDEX_LIFECYCLE_ORIGINATION_DATE
         || key == crate::time_series_provider::INDEX_LOOK_AHEAD_TIME
         || key == crate::time_series_provider::INDEX_LOOK_BACK_TIME
         || key == crate::time_series_provider::INDEX_MAPPING_COMBINE_DYNAMIC_UPDATES
@@ -2122,6 +2134,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                 INDEX_PRIORITY => {
                     let text = raw.as_text().expect("not null");
                     parse_index_priority(&text)?;
+                    out.limit_settings.push((key.clone(), text));
+                }
+                INDEX_LIFECYCLE_ORIGINATION_DATE => {
+                    let text = raw.as_text().expect("not null");
+                    parse_lifecycle_origination_date(&text)?;
                     out.limit_settings.push((key.clone(), text));
                 }
                 // DataStreamsPlugin.LOOK_AHEAD_TIME, LOOK_BACK_TIME
