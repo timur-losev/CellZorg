@@ -690,6 +690,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Blocked (2026-12-28): the plugin and Lucene's analysis-icu module are built on the ICU4J library (normalization, folding, collation keys, transliteration, rule-based segmentation and their data), which is not mirrored under sources/ (only the plugin and Lucene module sources are). ICU's own license (Unicode-3.0) is on the allowed list; the work needs the maintainer to mirror icu4j at the version the 9.6.0 distribution bundles. Until then its components stay unregistered and fail as unknown names, as Elasticsearch without the plugin does."
   - name: plugins-analysis-kuromoji
     es_path: plugins/analysis-kuromoji
     files: 17
@@ -698,6 +699,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Escalated (2026-12-28), waiting on a maintainer decision: the code is portable (Lucene's kuromoji module is Apache-2.0, and its lattice is already ported as core-analysis-lucene morph.rs for nori), but its dictionary resources (ja/dict/*.dat) are compiled from mecab-ipadic-2.7.0-20070801, whose license (Lucene NOTICE.txt: NAIST disclaimer plus the ICOT Free Software conditions) is not on the AGENTS allowed list. It permits free distribution, modified or not, provided its NO WARRANTY section always appears on or is attached to the program; that reads as a warranty disclaimer an AGPL-3.0 work may carry (section 7a), but compatibility is the maintainer's call, as for the stempel plugin's Egothor license. With approval: port JapaneseTokenizer (search and extended modes, n-best), the filters, the iteration-mark char filter and the completion analyzer, with the dictionary copied as nori's is."
   - name: plugins-analysis-nori
     es_path: plugins/analysis-nori
     files: 9
