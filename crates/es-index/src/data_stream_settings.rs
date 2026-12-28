@@ -109,7 +109,7 @@ impl IndicesService {
     /// this is a dry run. Applying the settings to the backing indices is
     /// the caller's (TransportUpdateDataStreamSettingsAction's) part.
     pub fn update_data_stream_settings(&self, name: &str, overrides: &TemplateSettings, dry_run: bool) -> Result<UpdatedDataStreamSettings, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let templates = gateway.templates();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         let Some(info) = streams.streams.iter().find(|s| s.name == name) else {

@@ -277,7 +277,7 @@ impl IndicesService {
         let as_template = Template { settings: Some(settings.clone()), aliases: Some(req.aliases.clone()), ..Default::default() };
         validate(&req.name, &as_template, &req.patterns)?;
         let mapping_bytes = req.mappings.as_ref().map(|m| serde_json::to_vec(m).expect("JSON serializes"));
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         validate_template(Some(&settings), mapping_bytes.as_deref())?;
         if let Some(m) = &req.mappings {
             es_data::mapping::dynamic_template::warn_duplicate_dynamic_templates(m, &format!("template [{}]", req.name));
@@ -339,7 +339,7 @@ impl IndicesService {
     /// pattern matches (Regex.simpleMatch); none is an error unless the
     /// pattern is `*`.
     pub fn delete_legacy_templates(&self, pattern: &str) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let stored = gateway.legacy_templates();
         let (removed, kept): (Vec<_>, Vec<_>) = stored.into_iter().partition(|(k, _)| glob_match(pattern, k));
         if removed.is_empty() {

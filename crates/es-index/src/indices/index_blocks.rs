@@ -70,7 +70,7 @@ impl IndicesService {
         setting: &str,
         mark_verified: bool,
     ) -> Result<Vec<AddBlockResult>, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let services: Vec<Arc<IndexService>> =
             names.iter().map(|n| self.get(n).ok_or_else(|| EsException::index_not_found(n))).collect::<Result<_, _>>()?;
         let write_level = block.contains(BlockLevel::Write);
@@ -183,7 +183,7 @@ impl IndicesService {
         block: &'static ClusterBlock,
         setting: &str,
     ) -> Result<Vec<(String, Option<EsException>)>, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let services: Vec<Arc<IndexService>> =
             names.iter().map(|n| self.get(n).ok_or_else(|| EsException::index_not_found(n))).collect::<Result<_, _>>()?;
         let mut results: Vec<(String, Option<EsException>)> = Vec::new();

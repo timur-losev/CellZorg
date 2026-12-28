@@ -86,7 +86,7 @@ impl IndicesService {
         validate_filter: &FilterValidator,
         resolve_date_math: &dyn Fn(&str) -> Result<String, EsException>,
     ) -> Result<RolloverOutcome, EsException> {
-        let gateway = self.gateway.lock().unwrap();
+        let gateway = self.gateway.task();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         if let Some(ds) = streams.streams.iter().find(|s| s.name == req.target).cloned() {
             return self.rollover_data_stream(gateway, req, &ds, &streams, validate_filter, resolve_date_math, false);
@@ -230,7 +230,7 @@ impl IndicesService {
     /// new one the shard size forecast, all in one publication.
     fn rollover_data_stream(
         &self,
-        gateway: std::sync::MutexGuard<'_, GatewayState>,
+        gateway: crate::master_service::MasterGuard<'_>,
         req: &RolloverRequest,
         ds: &crate::gateway::DataStreamInfo,
         streams: &DataStreams,
@@ -382,7 +382,7 @@ impl IndicesService {
     /// without indices is "_none_".
     fn rollover_failure_store(
         &self,
-        gateway: std::sync::MutexGuard<'_, GatewayState>,
+        gateway: crate::master_service::MasterGuard<'_>,
         req: &RolloverRequest,
         ds: &crate::gateway::DataStreamInfo,
         streams: &DataStreams,
@@ -528,7 +528,7 @@ impl IndicesService {
     /// MetadataDataStreamsService.setRolloverOnWrite(true) for the data
     /// stream's failure store: nothing is published when it is marked
     /// already.
-    fn set_failure_rollover_on_write(&self, mut gateway: std::sync::MutexGuard<'_, GatewayState>, name: &str) -> Result<(), EsException> {
+    fn set_failure_rollover_on_write(&self, mut gateway: crate::master_service::MasterGuard<'_>, name: &str) -> Result<(), EsException> {
         let custom = gateway.project().and_then(|p| p.get(crate::data_streams::DATA_STREAM_CUSTOM)).cloned();
         let Some(ds) = custom.as_ref().and_then(|c| c.get(crate::data_streams::DATA_STREAM_CUSTOM)).and_then(|d| d.get(name)) else {
             return Err(EsException::new("resource_not_found_exception", format!("data stream [{name}] not found"), 404));
@@ -551,7 +551,7 @@ impl IndicesService {
     /// MetadataDataStreamsService.setRolloverOnWrite(true) for the data
     /// stream's backing indices: nothing is published when it is marked
     /// already.
-    fn set_rollover_on_write(&self, mut gateway: std::sync::MutexGuard<'_, GatewayState>, name: &str) -> Result<(), EsException> {
+    fn set_rollover_on_write(&self, mut gateway: crate::master_service::MasterGuard<'_>, name: &str) -> Result<(), EsException> {
         let custom = gateway.project().and_then(|p| p.get(crate::data_streams::DATA_STREAM_CUSTOM)).cloned();
         let Some(ds) = custom.as_ref().and_then(|c| c.get(crate::data_streams::DATA_STREAM_CUSTOM)).and_then(|d| d.get(name)) else {
             return Err(EsException::new("resource_not_found_exception", format!("data stream [{name}] not found"), 404));

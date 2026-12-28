@@ -535,7 +535,7 @@ impl IndicesService {
         dry_run: bool,
         external_ids: &[&str],
     ) -> Result<bool, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let initial = current(&gateway)?;
         let updated = update_desired_nodes(initial.as_ref(), history_id, version, nodes)?;
         if dry_run {
@@ -552,14 +552,14 @@ impl IndicesService {
     /// The delete executor: the custom removed, a new state published even
     /// when there was none.
     pub fn delete_desired_nodes(&self) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         store_and_publish(self, &mut gateway, None)
     }
 
     /// The node joining (NodeJoinExecutor): its pending desired node, if
     /// any, becomes actualized.
     pub fn actualize_desired_node(&self, external_id: &str) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let Some(latest) = current(&gateway)? else { return Ok(()) };
         let (updated, changed) = latest.update_status_if_needed(&[external_id]);
         if changed {

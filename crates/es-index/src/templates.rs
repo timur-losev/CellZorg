@@ -756,7 +756,7 @@ impl IndicesService {
         validate_filter: &FilterValidator,
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
     ) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let existing = gateway.component_templates().into_iter().find(|(k, _)| k == name).map(|(_, v)| v);
         if let Some(stored) = &existing {
             if create {
@@ -799,7 +799,7 @@ impl IndicesService {
     /// pattern (Regex.simpleMatch, given as `simple_match`), or several
     /// exact names that must all exist.
     pub fn delete_component_templates(&self, names: &[String], simple_match: &dyn Fn(&str, &str) -> bool) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         validate_can_be_removed(&gateway, names, simple_match)?;
         let stored: Vec<String> = gateway.component_templates().into_iter().map(|(k, _)| k).collect();
         // templateNames: a HashSet

@@ -396,6 +396,12 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
     if r.metrics.contains("script") {
         crate::cluster_info::render_script(b);
     }
+    if r.metrics.contains("discovery") {
+        // Coordinator.stats: the master's update queue and applier
+        if let Ok(indices) = node.indices_service() {
+            indices.discovery_xcontent(b);
+        }
+    }
     if r.metrics.contains("ingest") {
         crate::cluster_info::render_ingest(b, &crate::cluster_info::pipeline_ids(node));
     }

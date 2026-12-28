@@ -138,7 +138,7 @@ impl IndicesService {
     /// the primaries stay unassigned (ALLOCATION_FAILED). A copy of an
     /// empty store never joins the in-sync set.
     pub(super) fn fail_started_primaries(&self, svc: &IndexService, e: &EsException, existing_store: bool) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut failed = Vec::new();
         for (id, cell) in svc.shards.iter().enumerate() {
             let mut guard = cell.shard.lock().unwrap();
@@ -236,7 +236,7 @@ impl IndicesService {
         // the shards load their search analyzers' resources before they
         // recover (without the cluster state lock: the hook searches)
         let hook = self.run_shard_start_hook(svc);
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut meta = svc.metadata();
         if let Err(e) = hook {
             for _ in 0..MAX_RETRIES {

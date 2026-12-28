@@ -83,7 +83,7 @@ impl IndicesService {
     /// TransportResizeAction.masterOperation through the creation of the
     /// target and the recovery of its shards from the source's.
     pub fn resize_index(&self, req: &ResizeRequest, validate_filter: &FilterValidator) -> Result<Arc<IndexService>, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         let source = match self.get(&req.source) {
             Some(s) => s,

@@ -228,7 +228,7 @@ impl IndicesService {
                 continue;
             }
             let (start, end) = past_index_range(previous, next, ts, interval_ms);
-            let gateway = self.gateway.lock().unwrap();
+            let gateway = self.gateway.task();
             let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
             let generation = self.validate_past_data_stream(name, &streams)?.generation + 1;
             let index = crate::data_streams::default_backing_index_name(name, generation, start);

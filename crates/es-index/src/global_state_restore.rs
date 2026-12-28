@@ -202,7 +202,7 @@ impl IndicesService {
     /// replaced; then the state is published.
     pub fn restore_global_state(&self, state: &GlobalStateToRestore) -> Result<(), EsException> {
         let publish_failed = |e: crate::engine::BoxErr| EsException::internal(format!("failed to publish the cluster state: {e}"));
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut settings = self.cluster_settings();
         settings.persistent = state.persistent_settings.clone();
         settings.validate_update()?;

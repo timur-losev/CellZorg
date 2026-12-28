@@ -804,7 +804,7 @@ impl crate::indices::IndicesService {
     /// lifecycle the failures global retention overrides warns, unless
     /// every data stream named is internal.
     pub fn set_data_stream_options(&self, names: &[String], failure_store: Option<&crate::data_stream_options::FailureStore>) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let before = gateway.project().and_then(|p| p.get(DATA_STREAM_CUSTOM)).cloned();
         let mut custom = before.clone();
         let mut only_internal = true;
@@ -842,7 +842,7 @@ impl crate::indices::IndicesService {
     /// the global retention overrides warns, unless every data stream named
     /// is internal.
     pub fn set_data_stream_lifecycle(&self, names: &[String], lifecycle: Option<&LifecycleTemplate>) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let before = gateway.project().and_then(|p| p.get(DATA_STREAM_CUSTOM)).cloned();
         let mut custom = before.clone();
         let mut only_internal = true;
@@ -904,7 +904,7 @@ impl crate::indices::IndicesService {
         validate_filter: &crate::indices::FilterValidator,
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
     ) -> Result<(), EsException> {
-        let gateway = self.gateway.lock().unwrap();
+        let gateway = self.gateway.task();
         self.create_data_stream_locked(gateway, name, false, validate_filter, resolve_alias_name)
     }
 
@@ -923,7 +923,7 @@ impl crate::indices::IndicesService {
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
         check: &crate::indices::AutoCreateCheck,
     ) -> Result<AutoCreated, EsException> {
-        let gateway = self.gateway.lock().unwrap();
+        let gateway = self.gateway.task();
         // resolveTemplate: findV2Template(request.index(), false), which
         // resolves the name's date math itself
         let templates = gateway.templates();
@@ -945,7 +945,7 @@ impl crate::indices::IndicesService {
     /// (its composed data stream options); None when no template matches
     /// or the one that does is not a data stream template.
     pub fn template_failure_store(&self, index: &str) -> Result<Option<bool>, EsException> {
-        let gateway = self.gateway.lock().unwrap();
+        let gateway = self.gateway.task();
         let templates = gateway.templates();
         let Some(winner) = find_v2_template(&templates, &templates.index, index, false)? else {
             return Ok(None);
@@ -969,7 +969,7 @@ impl crate::indices::IndicesService {
     /// second publication, to the same data stream.
     fn create_data_stream_locked(
         &self,
-        gateway: std::sync::MutexGuard<'_, crate::gateway::GatewayState>,
+        gateway: crate::master_service::MasterGuard<'_>,
         name: &str,
         initialize_failure_store: bool,
         validate_filter: &crate::indices::FilterValidator,
@@ -1002,7 +1002,7 @@ impl crate::indices::IndicesService {
                     failure_index: true,
                     ..Default::default()
                 };
-                self.create_index_locked(self.gateway.lock().unwrap(), &req, validate_filter, resolve_alias_name, None, None).map(|_| ())
+                self.create_index_locked(self.gateway.task(), &req, validate_filter, resolve_alias_name, None, None).map(|_| ())
             }
             Ok(_) => Ok(()),
             // createBackingIndex: rethrown so that a bulk request does not

@@ -1599,7 +1599,7 @@ pub struct IndicesService {
     indices: RwLock<BTreeMap<String, Arc<IndexService>>>,
     /// the persisted cluster state; its lock serialises creation and
     /// deletion (the master's cluster-state update thread)
-    pub(crate) gateway: Mutex<GatewayState>,
+    pub(crate) gateway: crate::master_service::MasterQueue,
     /// the metadata's cluster settings (the persistent ones are the
     /// gateway's too); written under the gateway lock
     pub(crate) cluster_settings: RwLock<ClusterSettings>,
@@ -1804,7 +1804,7 @@ impl IndicesService {
             env,
             foreign,
             indices: RwLock::new(map),
-            gateway: Mutex::new(gateway),
+            gateway: crate::master_service::MasterQueue::new(gateway),
             cluster_settings: RwLock::new(cluster_settings),
             old_shards_stats: Mutex::new(OldShardsStats::default()),
             stopped: AtomicBool::new(false),
@@ -1899,7 +1899,7 @@ impl IndicesService {
         transient: &BTreeMap<String, crate::settings::SettingRaw>,
         persistent: &BTreeMap<String, crate::settings::SettingRaw>,
     ) -> Result<ClusterSettingsUpdate, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let current = self.cluster_settings();
         let update = crate::cluster_settings::update(&current, transient, persistent)?;
         // the update consumers' validators that read the cluster state
@@ -1945,8 +1945,13 @@ impl IndicesService {
     /// AllocationService.reroute after the reroute API's commands: the
     /// routing is rebuilt and published, the next cluster state version,
     /// even when no shard moves (none can here).
+    /// The discovery statistics of the master's update queue (DiscoveryStats).
+    pub fn discovery_xcontent(&self, b: &mut crate::stats::XContentBuilder) {
+        self.gateway.discovery_xcontent(b);
+    }
+
     pub fn publish_reroute(&self) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         gateway.publish_routing(&self.owned_metadata(None, &[])).map_err(publish_failed)
     }
 
@@ -2183,7 +2188,7 @@ impl IndicesService {
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
         auto_create: Option<&AutoCreateCheck>,
     ) -> Result<Arc<IndexService>, EsException> {
-        let gateway = self.gateway.lock().unwrap();
+        let gateway = self.gateway.task();
         self.create_index_locked(gateway, req, validate_filter, resolve_alias_name, auto_create, None)
     }
 
@@ -2230,7 +2235,7 @@ impl IndicesService {
 
     pub(crate) fn create_index_locked(
         &self,
-        mut gateway: std::sync::MutexGuard<'_, GatewayState>,
+        mut gateway: crate::master_service::MasterGuard<'_>,
         req: &CreateIndexRequest,
         validate_filter: &FilterValidator,
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
@@ -2801,7 +2806,7 @@ impl IndicesService {
     /// for each, or fails before removing any. A name no longer in the
     /// state (deleted by a concurrent request after resolution) is skipped.
     pub fn delete_indices(&self, names: &[String]) -> Result<bool, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let targets = self.deletion_targets(&gateway, names)?;
         if targets.is_empty() {
             return Ok(false);
@@ -2835,7 +2840,7 @@ impl IndicesService {
     /// (MetadataDeleteIndexService.deleteIndices).
     pub fn modify_data_stream(&self, actions: &[crate::data_streams::DataStreamAction]) -> Result<(), EsException> {
         use crate::data_streams::{stored_index_names, DataStreamActionType, DATA_STREAM_CUSTOM};
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let before = gateway.project().and_then(|p| p.get(DATA_STREAM_CUSTOM)).cloned();
         let mut custom = before.clone();
         // the indices whose metadata the actions change, with the merged
@@ -3021,7 +3026,7 @@ impl IndicesService {
     /// is refused explicitly: rewriting the alias (DataStreamAlias
     /// .removeDataStream) is not modelled.
     pub fn delete_data_streams(&self, names: &[String]) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         let mut backing: Vec<String> = Vec::new();
         for name in names {
@@ -3146,7 +3151,7 @@ impl IndicesService {
     /// metadata. A request that changes nothing publishes nothing (whether
     /// a cluster state was published).
     pub fn update_aliases(&self, actions: &[AliasAction], validate_filter: &FilterValidator) -> Result<bool, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         for action in actions {
             if let AliasAction::Add { alias, .. } = action {
                 check_not_system_name(alias)?;
@@ -3242,7 +3247,7 @@ impl IndicesService {
     /// An update that leaves the mapping source unchanged (another
     /// operation added the same fields first) publishes nothing.
     fn update_mapping(&self, svc: &IndexService, update: &DynamicUpdate) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         // the index may have been deleted, or deleted and created again
         match self.get(svc.name()) {
             Some(current) if std::ptr::eq(current.as_ref(), svc) => {}
@@ -3269,7 +3274,7 @@ impl IndicesService {
     /// update leaves unchanged is not touched (whether a cluster state was
     /// published).
     pub fn put_mapping(&self, names: &[String], body: &Value) -> Result<bool, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut services = Vec::new();
         for name in names {
             let svc = self.get(name).ok_or_else(|| EsException::index_not_found(name))?;
@@ -3337,7 +3342,7 @@ impl IndicesService {
     /// force-flushed under the block; here the shards stay locked from their
     /// flush until they close, which keeps writes out as the block does.
     pub fn close_indices(&self, names: &[String]) -> Result<Vec<(String, String)>, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         // addIndexClosedBlocks: the indices not closed yet
         let mut targets: Vec<Arc<IndexService>> = Vec::new();
         for name in names {
@@ -3421,7 +3426,7 @@ impl IndicesService {
     /// + 1) and the reroute that assigns their copies (`reassign`). Indices
     /// already open are left alone (whether a cluster state was published).
     pub fn open_indices(&self, names: &[String]) -> Result<bool, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut targets: Vec<Arc<IndexService>> = Vec::new();
         for name in names {
             if let Some(svc) = self.get(name) {
@@ -3494,7 +3499,7 @@ impl IndicesService {
         targets: Vec<(IndexMetadata, SnapshotSource)>,
         restore_files: &mut dyn FnMut(&str, u32, &Path) -> Result<Vec<(String, i64)>, BoxErr>,
     ) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         let mut prepared = Vec::with_capacity(targets.len());
         let mut new_shards = 0i64;

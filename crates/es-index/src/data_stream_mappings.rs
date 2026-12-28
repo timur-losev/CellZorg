@@ -62,7 +62,7 @@ impl IndicesService {
     /// this is a dry run. Returns the effective mappings of the data stream
     /// so updated.
     pub fn update_data_stream_mappings(&self, name: &str, overrides: &[u8], dry_run: bool) -> Result<Value, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let templates = gateway.templates();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         let effective = self.effective_mappings(&templates, &streams, name, overrides)?;

@@ -502,7 +502,7 @@ impl IndicesService {
         limits: &PipelineLimits,
         now_millis: i64,
     ) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut pipelines = gateway.ingest_pipelines().unwrap_or_default();
         let existing = pipelines.iter().find(|p| p.id == id).cloned();
         if let Some(required) = if_version {
@@ -568,7 +568,7 @@ impl IndicesService {
     /// none is no error for a match-all pattern, and nothing at all is
     /// deleted (nor any error raised) without IngestMetadata.
     pub fn delete_pipelines(&self, id: &str) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let Some(pipelines) = gateway.ingest_pipelines() else {
             return Ok(());
         };

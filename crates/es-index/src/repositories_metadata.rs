@@ -274,7 +274,7 @@ impl IndicesService {
         check_existing: &dyn Fn(&RepositoryMetadata) -> Result<(), EsException>,
         check_new: &dyn Fn() -> Result<(), EsException>,
     ) -> Result<Registered, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let repos = current(&gateway)?;
         let mut updated = Vec::with_capacity(repos.len() + 1);
         let mut found = false;
@@ -316,7 +316,7 @@ impl IndicesService {
     /// matches is removed (`matches` is Regex.simpleMatch); the names
     /// removed. Nothing matching a `*` pattern is no error.
     pub fn unregister_repositories(&self, pattern: &str, matches: &dyn Fn(&str) -> bool) -> Result<Vec<String>, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let repos = current(&gateway)?;
         let (deleted, kept): (Vec<_>, Vec<_>) = repos.into_iter().partition(|r| matches(&r.name));
         // ensureRepositoryNotDefault, over Metadata.settings() (no
@@ -361,7 +361,7 @@ impl IndicesService {
     /// the generation read from a repository whose generation was unknown
     /// becomes both its generation and its pending generation.
     pub fn initialize_repository_generation(&self, name: &str, generation: i64) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut repos = current(&gateway)?;
         let Some(r) = repos.iter_mut().find(|r| r.name == name) else {
             return Err(crate::errors::repository_missing(name));
@@ -379,7 +379,7 @@ impl IndicesService {
     /// safe one is the generation the write starts from. Returns the
     /// generation to write.
     pub fn set_pending_repository_generation(&self, name: &str, expected_gen: i64) -> Result<i64, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut repos = current(&gateway)?;
         let Some(meta) = repos.iter_mut().find(|r| r.name == name) else {
             return Err(crate::errors::repository_missing(name));
@@ -408,7 +408,7 @@ impl IndicesService {
     /// written generation becomes the safe and pending one, with the
     /// repository data's uuid.
     pub fn set_safe_repository_generation(&self, name: &str, expected_gen: i64, new_gen: i64, uuid: &str) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut repos = current(&gateway)?;
         let Some(meta) = repos.iter_mut().find(|r| r.name == name) else {
             return Err(crate::errors::repository_missing(name));
@@ -442,7 +442,7 @@ impl IndicesService {
         if uuid == MISSING_UUID {
             return Ok(());
         }
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut repos = current(&gateway)?;
         let Some(r) = repos.iter_mut().find(|r| r.name == name) else { return Ok(()) };
         if r.uuid == uuid {

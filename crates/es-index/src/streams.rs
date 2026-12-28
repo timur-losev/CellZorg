@@ -143,7 +143,7 @@ impl IndicesService {
     /// when the stream is in that state already; a stream is not enabled
     /// while an index of its name, or a child name, exists.
     pub fn toggle_stream(&self, stream: StreamType, enable: bool) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let current = gateway.streams_metadata();
         if current.is_enabled(stream) == enable {
             return Ok(());

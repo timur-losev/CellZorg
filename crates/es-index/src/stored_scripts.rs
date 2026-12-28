@@ -134,7 +134,7 @@ impl IndicesService {
     /// ScriptService.putStoredScript's cluster state update task:
     /// ScriptMetadata.putStoredScript, then the publication
     pub fn put_stored_script(&self, id: &str, source: StoredScriptSource) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut scripts = gateway.stored_scripts().unwrap_or_default();
         match scripts.iter_mut().find(|(i, _)| i == id) {
             Some(slot) => slot.1 = source,
@@ -148,7 +148,7 @@ impl IndicesService {
     /// ScriptService.deleteStoredScript's cluster state update task:
     /// ScriptMetadata.Builder.deleteScript, then the publication
     pub fn delete_stored_script(&self, id: &str) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let mut scripts = gateway.stored_scripts().unwrap_or_default();
         let Some(at) = scripts.iter().position(|(i, _)| i == id) else {
             return Err(EsException::new(

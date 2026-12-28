@@ -328,7 +328,7 @@ impl IndicesService {
     /// one cluster state when any index's settings change, none otherwise
     /// (whether one was published).
     pub fn update_settings(&self, names: &[String], req: &SettingsUpdate) -> Result<bool, EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let normalized = normalize_prefix(&req.settings);
 
         // indexScopedSettings.validate(non-wildcard keys, no values, internal

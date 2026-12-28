@@ -269,6 +269,9 @@ pub struct GatewayState {
     pub(crate) desired_nodes: Option<Option<crate::desired_nodes::DesiredNodes>>,
     /// the desired balance computations this node ran (desired_balance)
     pub(crate) balance: crate::desired_balance::Computations,
+    /// the timings of the publications of the task holding the state
+    /// (master_service.rs), until the task ends
+    publication: Option<crate::master_service::Publication>,
 }
 
 impl GatewayState {
@@ -297,6 +300,7 @@ impl GatewayState {
                 index_template_order: JavaHashSet::new(),
                 desired_nodes: None,
                 balance: Default::default(),
+                publication: None,
             };
             return Ok((gw, Vec::new()));
         };
@@ -402,6 +406,7 @@ impl GatewayState {
             index_template_order: JavaHashSet::new(),
             desired_nodes: None,
             balance: Default::default(),
+            publication: None,
         };
         gw.component_order = crate::templates::load_template_order(gw.project_mut()?, crate::templates::COMPONENT_TEMPLATE_CUSTOM);
         gw.index_template_order = crate::templates::load_template_order(gw.project_mut()?, crate::templates::INDEX_TEMPLATE_CUSTOM);
@@ -668,7 +673,45 @@ impl GatewayState {
         self.publish_state(owned, &[], false)
     }
 
+    /// The publications of the task that held the state, now it ends.
+    pub(crate) fn take_publication(&mut self) -> Option<crate::master_service::Publication> {
+        self.publication.take()
+    }
+
     fn publish_state(&mut self, owned: &[IndexMetadata], deleted: &[(String, String)], metadata_changed: bool) -> Result<(), BoxErr> {
+        // ClusterStatePublicationEvent: the context built (the documents),
+        // then committed (written)
+        let start = std::time::Instant::now();
+        let result = self.write_state(owned, deleted, metadata_changed);
+        let end = std::time::Instant::now();
+        let (context_construction, commit) = match &result {
+            Ok(written) => (written.saturating_duration_since(start), end.saturating_duration_since(*written)),
+            Err(_) => (end.saturating_duration_since(start), std::time::Duration::ZERO),
+        };
+        let p = self.publication.get_or_insert(crate::master_service::Publication {
+            start,
+            context_construction: std::time::Duration::ZERO,
+            commit: std::time::Duration::ZERO,
+            end,
+            metadata_changed: false,
+            failed: false,
+        });
+        p.context_construction += context_construction;
+        p.commit += commit;
+        p.end = end;
+        p.metadata_changed |= metadata_changed;
+        p.failed |= result.is_err();
+        result.map(|_| ())
+    }
+
+    /// The state written: returns when its documents were built (the
+    /// commit began).
+    fn write_state(
+        &mut self,
+        owned: &[IndexMetadata],
+        deleted: &[(String, String)],
+        metadata_changed: bool,
+    ) -> Result<std::time::Instant, BoxErr> {
         // the reroute that follows a state whose routing table changes (or
         // the reroute API's, which publishes the routing alone)
         self.balance.on_publish(owned, self.foreign.len(), !metadata_changed);
@@ -709,8 +752,9 @@ impl GatewayState {
             cluster_uuid: self.cluster_uuid.clone(),
             cluster_uuid_committed: true,
         };
+        let written = std::time::Instant::now();
         self.writer.write_full_state(&docs, &commit)?;
-        Ok(())
+        Ok(written)
     }
 
     /// Metadata.oldestIndexVersionAllProjects over every index of the state

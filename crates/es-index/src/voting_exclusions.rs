@@ -43,7 +43,7 @@ impl IndicesService {
     /// maximum checked, then a new state published.
     pub fn add_voting_config_exclusions(&self, targets: &ExclusionTargets, node_name: &str) -> Result<(), EsException> {
         let max = self.cluster_settings().max_voting_config_exclusions();
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let existing = gateway.voting_config_exclusions();
         let node_id = self.node_id();
         // resolveVotingConfigExclusions, into a set
@@ -106,7 +106,7 @@ impl IndicesService {
     /// one could be) would wait for it to leave; otherwise the exclusions
     /// are cleared in a new state.
     pub fn clear_voting_config_exclusions(&self, wait_for_removal: bool) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         if wait_for_removal && gateway.voting_config_exclusions().iter().any(|(id, _)| id == self.node_id()) {
             return Err(EsException::not_supported(
                 "waiting for this node, which a voting config exclusion names, to leave the cluster is not supported yet; set ?wait_for_removal=false",

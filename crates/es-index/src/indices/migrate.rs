@@ -37,7 +37,7 @@ impl IndicesService {
     /// `alias_name` replaced by a data stream of its indices, in one
     /// cluster state update.
     pub fn migrate_to_data_stream(&self, alias_name: &str) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let does_not_exist = || EsException::illegal_argument(format!("alias [{alias_name}] does not exist"));
         // the indices lookup: an alias of this name over the indices
         let mut holders: Vec<Arc<IndexService>> = self.all().into_iter().filter(|s| s.metadata().aliases.contains_key(alias_name)).collect();

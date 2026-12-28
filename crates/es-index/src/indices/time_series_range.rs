@@ -26,7 +26,7 @@ impl IndicesService {
     /// replicated gets the later end time, all in one cluster state. A data
     /// stream that cannot be updated is reported and left as it is.
     pub fn update_time_series_ranges(&self, now_ms: i64) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let streams = gateway.data_streams().map_err(|e| EsException::internal(e.to_string()))?;
         let mut services = Vec::new();
         let mut changed = Vec::new();

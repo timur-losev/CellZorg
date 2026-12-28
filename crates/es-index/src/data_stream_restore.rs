@@ -242,7 +242,7 @@ impl crate::indices::IndicesService {
         if streams.is_empty() && aliases.is_empty() {
             return Ok(());
         }
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let before = gateway.project().and_then(|p| p.get(DATA_STREAM_CUSTOM)).cloned();
         let mut custom = before.clone();
         for ds in streams {

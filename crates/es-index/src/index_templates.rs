@@ -1491,7 +1491,7 @@ impl IndicesService {
         validate_filter: &FilterValidator,
         resolve_alias_name: &dyn Fn(&str) -> Result<String, EsException>,
     ) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let templates = gateway.templates();
         validate_v2_request(&templates, name, &template, raw_settings)?;
         let streams = self.template_checks_inputs(&gateway)?;
@@ -1518,7 +1518,7 @@ impl IndicesService {
     /// pattern (Regex.simpleMatch), or several exact names that must all
     /// exist.
     pub fn delete_index_templates(&self, names: &[String]) -> Result<(), EsException> {
-        let mut gateway = self.gateway.lock().unwrap();
+        let mut gateway = self.gateway.task();
         let templates = gateway.templates();
         let mut template_names = JavaHashSet::new();
         if names.len() > 1 {
