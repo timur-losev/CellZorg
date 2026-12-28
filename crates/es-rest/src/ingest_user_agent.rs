@@ -3,6 +3,7 @@
 //   modules/user-agent/src/main/java/org/elasticsearch/useragent/UserAgentParserImpl.java
 //   modules/user-agent/src/main/java/org/elasticsearch/useragent/DeviceTypeParser.java
 //   modules/user-agent/src/main/java/org/elasticsearch/useragent/UserAgentParserRegistryImpl.java
+//   modules/user-agent/src/main/java/org/elasticsearch/useragent/UserAgentPlugin.java
 //   modules/ingest-common/src/main/java/org/elasticsearch/ingest/common/UserAgentProcessor.java
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
@@ -16,10 +17,13 @@
 // (the parse is a pure function of it); each document is parsed afresh
 // here, with the same details.
 //
-// Not yet: parsers from regex files in the config directory (this node
-// has none); a regex_file other than the default is refused as not
-// supported.
+// The registry: the default parser, and one per `*.yml` file directly in
+// the config directory's `user-agent` and `ingest-user-agent` directories
+// (named by its file name, the latter's winning), read once when the node
+// starts; a file that does not parse stops the start.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use cr_java_regex::{Pattern, CASE_INSENSITIVE};
@@ -256,6 +260,16 @@ struct UserAgentParser {
     device_types: DeviceTypeParser,
 }
 
+impl std::fmt::Debug for UserAgentParser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserAgentParser")
+            .field("ua_patterns", &self.ua_patterns.len())
+            .field("os_patterns", &self.os_patterns.len())
+            .field("device_patterns", &self.device_patterns.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl UserAgentParser {
     /// UserAgentParserImpl(name, regexStream, deviceTypeRegexStream, cache)
     fn new(regexes: &str, device_type_regexes: &str) -> Result<UserAgentParser, String> {
@@ -420,6 +434,65 @@ impl DeviceTypeParser {
     }
 }
 
+/// The parsers of the config directory's regex files, by file name
+static CUSTOM_PARSERS: OnceLock<HashMap<String, UserAgentParser>> = OnceLock::new();
+
+/// UserAgentPlugin.createRegistry: the parsers of the regex files in the
+/// config directory's `user-agent` and `ingest-user-agent` directories,
+/// read when the node starts (a node without a config directory has none).
+pub fn install_registry() -> Result<(), String> {
+    let mut parsers = HashMap::new();
+    if let Some(env) = es_data::environment::installed() {
+        for dir in ["user-agent", "ingest-user-agent"] {
+            read_regex_files(&env.config_dir().join(dir), &mut parsers)?;
+        }
+    }
+    let _ = CUSTOM_PARSERS.set(parsers);
+    Ok(())
+}
+
+/// UserAgentParserRegistryImpl.readAndAppendUserAgentParsers: the regular
+/// files (links are not followed) directly in `dir` whose name matches the
+/// glob `**.yml` (case-insensitively on Windows, as its file system's path
+/// matcher does). A directory that cannot be listed or a file that cannot
+/// be read ends the directory's files, as the IOException Elasticsearch
+/// logs does; a file that does not parse fails.
+fn read_regex_files(dir: &Path, parsers: &mut HashMap<String, UserAgentParser>) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        eprintln!("Error reading custom user agent regex files, falling back to builtin regex files");
+        return Ok(());
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { break };
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        let yml = if cfg!(windows) { name.to_lowercase().ends_with(".yml") } else { name.ends_with(".yml") };
+        if !yml || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(entry.path()) else {
+            eprintln!("Error reading custom user agent regex files, falling back to builtin regex files");
+            break;
+        };
+        let parsed = std::str::from_utf8(&bytes)
+            .map_err(|e| e.to_string())
+            .and_then(|text| UserAgentParser::new(text, DEVICE_TYPE_REGEXES))
+            .map_err(|e| format!("error parsing regular expression file [{}]: {e}", entry.path().display()))?;
+        parsers.insert(name, parsed);
+    }
+    Ok(())
+}
+
+/// UserAgentParserRegistry.getParser
+fn parser(name: &str) -> Result<Option<&'static UserAgentParser>, EsException> {
+    if name == DEFAULT_PARSER_NAME {
+        return default_parser().map(Some);
+    }
+    Ok(CUSTOM_PARSERS.get().and_then(|parsers| parsers.get(name)))
+}
+
 /// The registry's default parser, built from the bundled regex files on
 /// first use (Elasticsearch builds it at node startup).
 fn default_parser() -> Result<&'static UserAgentParser, EsException> {
@@ -448,6 +521,7 @@ const PROPERTIES: [(&str, Property); 5] =
 #[derive(Debug)]
 pub(crate) struct UserAgentProcessor {
     field: String,
+    parser: &'static UserAgentParser,
     target_field: String,
     properties: Vec<Property>,
     extract_device_type: bool,
@@ -462,12 +536,14 @@ pub(crate) fn create_user_agent(tag: Option<&str>, config: &mut ConfigMap) -> Re
     let property_names = read_optional_list(TYPE, tag, config, "properties")?;
     let extract_device_type = read_boolean(Some(TYPE), tag, config, "extract_device_type", false)?;
     let ignore_missing = read_boolean(Some(TYPE), tag, config, "ignore_missing", false)?;
-    if regex_file != DEFAULT_PARSER_NAME {
-        return Err(EsException::not_supported(format!(
-            "user agent regex files from the config directory are not supported yet: [{regex_file}]"
-        )));
-    }
-    default_parser()?;
+    let Some(parser) = parser(&regex_file)? else {
+        return Err(configuration_exception(
+            Some(TYPE),
+            tag,
+            Some("regex_file"),
+            &format!("regex file [{regex_file}] doesn't exist (has to exist at node startup)"),
+        ));
+    };
     let properties = match property_names {
         None => PROPERTIES.iter().map(|(_, p)| *p).collect(),
         Some(items) => {
@@ -491,7 +567,7 @@ pub(crate) fn create_user_agent(tag: Option<&str>, config: &mut ConfigMap) -> Re
             properties
         }
     };
-    Ok(Kind::UserAgent(Box::new(UserAgentProcessor { field, target_field, properties, extract_device_type, ignore_missing })))
+    Ok(Kind::UserAgent(Box::new(UserAgentProcessor { field, parser, target_field, properties, extract_device_type, ignore_missing })))
 }
 
 impl UserAgentProcessor {
@@ -506,7 +582,7 @@ impl UserAgentProcessor {
             }
             return Err(EsException::illegal_argument(format!("field [{}] is null, cannot parse user-agent.", self.field)));
         };
-        let details = default_parser()?.parse(&user_agent, self.extract_device_type)?;
+        let details = self.parser.parse(&user_agent, self.extract_device_type)?;
         let mut ua_details: Vec<(String, es_data::json::Node)> = Vec::new();
         let obj = |entries: Vec<(&str, String)>| node(JVal::Obj(entries.into_iter().map(|(k, v)| (k.to_string(), string_node(&v))).collect()));
         for property in &self.properties {
@@ -576,6 +652,26 @@ mod tests {
         assert_eq!((os.name.as_str(), os.version.as_deref()), ("Mac OS X", Some("10.9.2")));
         assert_eq!(details.os_full.as_deref(), Some("Mac OS X 10.9.2"));
         assert_eq!(details.device_type.as_deref(), Some("Desktop"));
+    }
+
+    #[test]
+    fn regex_files_of_a_directory() {
+        let dir = std::env::temp_dir().join(format!("cz-uap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub.yml")).unwrap();
+        std::fs::write(dir.join("test.yml"), "user_agent_parsers:\n  - regex: '.*'\n    family_replacement: 'Test'\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "not a regex file").unwrap();
+        std::fs::write(dir.join("sub.yml").join("inner.yml"), "not read").unwrap();
+        let mut parsers = HashMap::new();
+        read_regex_files(&dir, &mut parsers).unwrap();
+        assert_eq!(parsers.keys().collect::<Vec<_>>(), [&"test.yml".to_string()]);
+        let details = parsers["test.yml"].parse(CHROME_MAC, false).unwrap();
+        assert_eq!((details.name.as_deref(), details.version, details.os.is_none()), (Some("Test"), None, true));
+        std::fs::write(dir.join("bad.yml"), "something: else\n").unwrap();
+        let err = read_regex_files(&dir, &mut HashMap::new()).unwrap_err();
+        assert!(err.contains("not a valid regular expression file"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        read_regex_files(&dir, &mut parsers).unwrap();
     }
 
     #[test]

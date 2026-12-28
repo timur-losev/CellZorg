@@ -60,6 +60,11 @@ fn main() {
         }
         (None, None) => {}
     }
+    // the plugins' start: the user agent parsers of the config directory
+    if let Err(e) = es_rest::ingest_user_agent::install_registry() {
+        eprintln!("fatal exception while starting the node: {e}");
+        std::process::exit(1);
+    }
     es_rest::action::install_breakers();
     es_rest::analysis_scripts::install();
     es_rest::index_time_scripts::install();
