@@ -2355,6 +2355,8 @@ impl IndicesService {
             let given = |k: &str| settings.limit_settings.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
             crate::translog_settings::validate_soft_deletes(&given)?;
             crate::translog_settings::validate_translog_retention(&|k| given(k).is_some())?;
+            // and validateStoreTypeSetting
+            crate::store_type::validate_store_type_setting(given(crate::store_type::INDEX_STORE_TYPE).as_deref());
         }
         // buildAndValidateTemporaryIndexMetadata: validateDotIndex with
         // index.hidden as the templates leave it
@@ -2389,9 +2391,10 @@ impl IndicesService {
                 )));
             }
         }
-        // createIndexWithTemporaryService: the index service builds the
-        // index's analyzers (AnalysisRegistry.build) before the mapping
-        // is merged
+        // createIndexWithTemporaryService: IndexModule.newIndexService
+        // resolves the directory factory, then builds the index's analyzers
+        // (AnalysisRegistry.build) before the mapping is merged
+        settings.check_directory_factory()?;
         let analysis_settings = settings.analysis_settings_map();
         let analysis = crate::settings::index_analyzers(&analysis_settings, &req.name)?;
         let mode = ModeContext::of(&settings);
@@ -4188,6 +4191,8 @@ pub(crate) fn build_mapping(meta: &IndexMetadata) -> Result<Mapping, (EsExceptio
         Some(bytes) => serde_json::from_slice(bytes).map_err(|e| (EsException::internal(e.to_string()), "mapping"))?,
         None => serde_json::json!({}),
     };
+    // newIndexService: the directory factory first
+    crate::store_type::check_directory_factory(meta.setting(crate::store_type::INDEX_STORE_TYPE)).map_err(|e| (e, "settings"))?;
     let analysis = crate::settings::index_analyzers(&meta.settings, &meta.name)
         .map_err(|e| (e, "analysis"))?;
     let columnar = crate::settings::columnar_defaults(&|k| meta.setting(k).map(str::to_string))

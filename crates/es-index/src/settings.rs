@@ -1427,9 +1427,17 @@ impl CreateIndexSettings {
         map
     }
 
-    /// The analyzers an index of these settings is built with.
+    /// The analyzers an index of these settings is built with
+    /// (IndexModule.newIndexService: after the directory factory).
     pub fn analyzers(&self, index: &str) -> Result<std::sync::Arc<es_data::analysis::IndexAnalyzers>, EsException> {
+        self.check_directory_factory()?;
         index_analyzers(&self.analysis_settings_map(), index)
+    }
+
+    /// IndexModule.getDirectoryFactory over these settings' store type
+    pub fn check_directory_factory(&self) -> Result<(), EsException> {
+        let store_type = self.limit_settings.iter().find(|(n, _)| n == crate::store_type::INDEX_STORE_TYPE);
+        crate::store_type::check_directory_factory(store_type.map(|(_, v)| v.as_str()))
     }
 }
 
@@ -1502,7 +1510,7 @@ pub const SOURCE_SETTINGS: [&str; 3] =
 
 /// The index settings this node takes at index creation (others fail as
 /// feature_not_supported, D-0004).
-pub const SUPPORTED_INDEX_SETTINGS: [&str; 90] = [
+pub const SUPPORTED_INDEX_SETTINGS: [&str; 91] = [
     INDEX_DISABLE_SEQUENCE_NUMBERS,
     INDEX_SEQ_NO_INDEX_OPTIONS,
     INDEX_NUMBER_OF_SHARDS,
@@ -1581,6 +1589,7 @@ pub const SUPPORTED_INDEX_SETTINGS: [&str; 90] = [
     crate::merge_scheduler::MERGE_SCHEDULER_SETTINGS[1],
     crate::merge_scheduler::MERGE_SCHEDULER_SETTINGS[2],
     INDEX_STORE_STATS_REFRESH_INTERVAL,
+    crate::store_type::INDEX_STORE_TYPE,
     INDEX_QUERY_STRING_LENIENT,
     INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS,
     INDEX_HIGHLIGHT_WEIGHT_MATCHES,
@@ -1803,6 +1812,7 @@ fn accepted_setting(key: &str) -> bool {
         || is_translog_setting(key)
         || crate::merge_scheduler::is_merge_scheduler_setting(key)
         || key == INDEX_STORE_STATS_REFRESH_INTERVAL
+        || key == crate::store_type::INDEX_STORE_TYPE
         || key == INDEX_QUERY_STRING_LENIENT
         || key == INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS
         || key == INDEX_HIGHLIGHT_WEIGHT_MATCHES
@@ -2117,6 +2127,11 @@ pub fn validate_create_settings(settings: &BTreeMap<String, SettingRaw>) -> Resu
                     let text = raw.as_text().expect("not null");
                     parse_time_value(&text, INDEX_STORE_STATS_REFRESH_INTERVAL)?;
                     out.limit_settings.push((key.clone(), text));
+                }
+                // Setting.simpleString: any text (getDirectoryFactory
+                // checks it when the index service is built)
+                crate::store_type::INDEX_STORE_TYPE => {
+                    out.limit_settings.push((key.clone(), raw.as_text().expect("not null")));
                 }
                 INDEX_QUERY_STRING_LENIENT
                 | INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS

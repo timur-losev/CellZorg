@@ -116,6 +116,8 @@ fn kind(key: &str) -> Option<Kind> {
         crate::settings::INDEX_CODEC => Some(Kind::Static),
         // Store.INDEX_STORE_STATS_REFRESH_INTERVAL_SETTING: IndexScope only
         crate::settings::INDEX_STORE_STATS_REFRESH_INTERVAL => Some(Kind::Static),
+        // IndexModule.INDEX_STORE_TYPE_SETTING: IndexScope and NodeScope
+        crate::store_type::INDEX_STORE_TYPE => Some(Kind::Static),
         // IndexSettings.QUERY_STRING_LENIENT_SETTING: IndexScope only
         crate::settings::INDEX_QUERY_STRING_LENIENT => Some(Kind::Static),
         crate::settings::INDEX_QUERY_PARSE_ALLOW_UNMAPPED_FIELDS => Some(Kind::Static),
@@ -513,14 +515,14 @@ impl IndicesService {
             }
         }
 
-        // validateTranslogRetentionSettings (and validateStoreTypeSetting,
-        // which index.store.type this node refuses before) over the
-        // updated settings of every index, when the request names a
-        // retention setting
+        // validateTranslogRetentionSettings and validateStoreTypeSetting
+        // over the updated settings of every index, when the request names
+        // a retention setting
         let retention = [crate::translog_settings::INDEX_TRANSLOG_RETENTION_AGE, crate::translog_settings::INDEX_TRANSLOG_RETENTION_SIZE];
         if retention.iter().any(|k| normalized.contains_key(*k)) {
             for m in &metas {
                 crate::translog_settings::validate_translog_retention(&|k| m.settings.contains_key(k))?;
+                crate::store_type::validate_store_type_setting(text_of(m.settings.get(crate::store_type::INDEX_STORE_TYPE)).as_deref());
             }
         }
 

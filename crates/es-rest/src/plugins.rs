@@ -74,6 +74,13 @@ pub const COMPILED_IN: &[CompiledIn] = &[
         extended_plugins: &[],
         install: es_data::mapping::size::install,
     },
+    CompiledIn {
+        name: "store-smb",
+        description: "The Store SMB plugin adds support for SMB stores.",
+        classname: "org.elasticsearch.plugin.store.smb.SMBStorePlugin",
+        extended_plugins: &[],
+        install: es_index::store_type::install_smb,
+    },
 ];
 
 /// PluginsService.officialPlugins: plugins.txt of the server jar

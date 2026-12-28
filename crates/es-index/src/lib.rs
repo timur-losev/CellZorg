@@ -62,6 +62,7 @@ pub mod shard_segments;
 pub mod shard_stats;
 pub mod simulate_templates;
 pub mod stats;
+pub mod store_type;
 pub mod stored_scripts;
 pub mod streams;
 pub mod templates;

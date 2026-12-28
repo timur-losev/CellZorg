@@ -812,6 +812,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Slice 1 (2026-12-28): the plugin compiled into the node, loaded from <path.home>/plugins/store-smb (cz-node plugin install store-smb); it registers the smb_mmap_fs, smb_simple_fs and smb_nio_fs store types (es-index store_type.rs). index.store.type is accepted at creation, in templates and on closed indices as IndexModule.getDirectoryFactory accepts it: empty, a built-in type or an installed plugin's type; any other fails with Unknown store type [...]; simplefs gives validateStoreTypeSetting's deprecation warning. Every store type opens the shard with the node's one directory (the factories differ only in how the JVM reads and writes the same files, and SMB's 8 KiB write chunks). The snapshot type (searchable snapshots, x-pack) is refused: DIVERGENCES D-0132. Suite store_smb 2 of 2."
   - name: xpack-analytics
     es_path: x-pack/plugin/analytics
     files: 161
