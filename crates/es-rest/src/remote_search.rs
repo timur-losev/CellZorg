@@ -465,7 +465,7 @@ fn score_of(v: &Value) -> Result<f32, EsException> {
 }
 
 /// A JSON value as the generic value a DocumentField holds.
-fn json_generic(v: &Value) -> Generic {
+pub(crate) fn json_generic(v: &Value) -> Generic {
     match v {
         Value::Null => Generic::Null,
         Value::Bool(b) => Generic::Bool(*b),

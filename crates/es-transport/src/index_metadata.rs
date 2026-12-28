@@ -302,7 +302,7 @@ fn write_compressed(source: &[u8], out: &mut StreamOut) {
 }
 
 /// CompressedXContent.readCompressedString, uncompressed.
-fn read_compressed(input: &mut StreamIn<'_>) -> Result<Vec<u8>> {
+pub(crate) fn read_compressed(input: &mut StreamIn<'_>) -> Result<Vec<u8>> {
     let _sha256 = input.read_string()?;
     let bytes = input.read_byte_array()?;
     if bytes.starts_with(es_codec::cluster_state::DEFLATE_HEADER) {
@@ -341,7 +341,7 @@ fn routing_required(source: &[u8]) -> Result<bool> {
 }
 
 /// AliasMetadata.writeTo
-fn write_alias(name: &str, alias: &AliasMetadata, out: &mut StreamOut) {
+pub(crate) fn write_alias(name: &str, alias: &AliasMetadata, out: &mut StreamOut) {
     out.write_string(name);
     match &alias.filter {
         Some(filter) => {
@@ -357,7 +357,7 @@ fn write_alias(name: &str, alias: &AliasMetadata, out: &mut StreamOut) {
 }
 
 /// new AliasMetadata(StreamInput)
-fn read_alias(input: &mut StreamIn<'_>) -> Result<(String, AliasMetadata)> {
+pub(crate) fn read_alias(input: &mut StreamIn<'_>) -> Result<(String, AliasMetadata)> {
     let name = input.read_string()?;
     let filter = if input.read_bool()? { Some(read_compressed(input)?) } else { None };
     let index_routing = input.read_optional_string()?;

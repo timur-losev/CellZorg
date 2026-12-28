@@ -168,13 +168,12 @@ pub fn transport_context(node: &std::sync::Arc<crate::action::Node>) -> es_trans
 
 /// The cluster state a transport request asks for: its version, UUIDs and
 /// coordination metadata as stored, this node as the master and only
-/// node, and the parts of its indices the request names.
+/// node, and the metadata, routing table and blocks the request asks for.
 fn served_state(
     node: &crate::action::Node,
     local: &es_transport::discovery::DiscoveryNode,
     request: &es_transport::cluster_state::RemoteClusterStateRequest,
 ) -> Result<es_transport::cluster_state::ServedState, es_index::errors::EsException> {
-    let parts = crate::cluster_state::transport_parts(node, request)?;
     let svc = node.indices_service()?;
     let view = svc.state_view();
     let global = view.global.as_ref();
@@ -196,23 +195,25 @@ fn served_state(
                 .collect()
         })
         .unwrap_or_default();
+    let coordination = es_transport::cluster_state::Coordination {
+        term: coordination.get("term").and_then(|v| v.as_i64()).unwrap_or(0),
+        last_committed_config: ids("last_committed_config"),
+        last_accepted_config: ids("last_accepted_config"),
+        voting_config_exclusions: exclusions,
+    };
+    let parts = crate::cluster_state::transport_parts(node, request, &cluster_uuid, coordination)?;
     Ok(es_transport::cluster_state::ServedState {
         cluster_name: node.settings.cluster_name.clone(),
         version: view.version,
         state_uuid: view.state_uuid.clone(),
-        cluster_uuid,
-        coordination: es_transport::cluster_state::Coordination {
-            term: coordination.get("term").and_then(|v| v.as_i64()).unwrap_or(0),
-            last_committed_config: ids("last_committed_config"),
-            last_accepted_config: ids("last_accepted_config"),
-            voting_config_exclusions: exclusions,
-        },
+        metadata: parts.metadata,
         master_node_id: Some(local.id.clone()),
         nodes: vec![local.clone()],
         node_transport_versions: vec![(local.id.clone(), es_transport::version::TransportVersion::current().id())],
         // the node's features: none (DIVERGENCES D-0034)
         node_features: vec![(local.id.clone(), Vec::new())],
-        parts,
+        routing: parts.routing,
+        blocks: parts.blocks,
     })
 }
 

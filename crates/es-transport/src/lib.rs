@@ -16,6 +16,7 @@ mod exception_ids;
 pub mod framing;
 pub mod handshake;
 pub mod index_metadata;
+pub mod metadata;
 pub mod remote;
 pub mod remote_cluster_stats;
 pub mod routing_table;

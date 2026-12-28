@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources (server/src/main/java/org/elasticsearch/):
+//   cluster/metadata/Metadata.java (readFrom, writeTo, readClusterCustoms)
+//   cluster/metadata/ProjectMetadata.java (readFrom, writeTo, readProjectCustoms)
+//   cluster/metadata/ProjectId.java (readFrom, writeTo)
+//   cluster/coordination/CoordinationMetadata.java (writeTo,
+//     VotingConfiguration, VotingConfigExclusion)
+//   cluster/metadata/DiffableStringMap.java (readFrom, writeTo)
+//   cluster/metadata/IndexTemplateMetadata.java (readFrom, writeTo)
+//   cluster/metadata/IndexGraveyard.java (IndexGraveyard and Tombstone:
+//     StreamInput constructors, writeTo, TYPE)
+//   cluster/metadata/RepositoriesMetadata.java, RepositoryMetadata.java
+//   script/ScriptMetadata.java, script/StoredScriptSource.java
+//   ingest/IngestMetadata.java, ingest/PipelineConfiguration.java
+//   common/io/stream/VersionedNamedWriteable.java (writeVersionedWriteables)
+//
+// The cluster state's metadata as the transport protocol carries it on a
+// multi-project stream: the cluster-wide part, then the default project
+// with its mappings (once each, by SHA-256), indices, legacy templates and
+// customs. The customs are named writeables; those this node models are
+// below, any other is refused when read (Elasticsearch refuses a name its
+// registry does not hold) and cannot be written.
+//
+// Maps Elasticsearch keeps as HashMaps or ImmutableOpenMaps (the customs,
+// the templates, the scripts, the pipelines) iterate in a per-JVM hash
+// order there; here they are written in the order the model holds them.
+
+use std::collections::BTreeMap;
+
+use es_codec::index_metadata::{mapping_sha256, AliasMetadata, IndexMetadata, SettingValue};
+use es_codec::stream::{Generic, Result, StreamError, StreamIn, StreamOut};
+
+use crate::index_metadata::{read_index_metadata, read_mapping, read_settings, write_index_metadata, write_mapping, write_settings};
+use crate::routing_table::Index;
+use crate::version::TransportVersion;
+
+fn err<T>(message: impl Into<String>) -> Result<T> {
+    Err(StreamError(message.into()))
+}
+
+/// ProjectId.DEFAULT
+pub const DEFAULT_PROJECT: &str = "default";
+
+/// CoordinationMetadata
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Coordination {
+    pub term: i64,
+    pub last_committed_config: Vec<String>,
+    pub last_accepted_config: Vec<String>,
+    /// (node id, node name)
+    pub voting_config_exclusions: Vec<(String, String)>,
+}
+
+impl Coordination {
+    /// CoordinationMetadata(StreamInput)
+    pub fn read(input: &mut StreamIn<'_>) -> Result<Coordination> {
+        let term = input.read_long()?;
+        let last_committed_config = input.read_string_collection()?;
+        let last_accepted_config = input.read_string_collection()?;
+        let n = input.read_count()?;
+        let mut voting_config_exclusions = Vec::with_capacity(n);
+        for _ in 0..n {
+            voting_config_exclusions.push((input.read_string()?, input.read_string()?));
+        }
+        Ok(Coordination { term, last_committed_config, last_accepted_config, voting_config_exclusions })
+    }
+
+    /// CoordinationMetadata.writeTo
+    pub fn write(&self, out: &mut StreamOut) {
+        out.write_long(self.term);
+        out.write_string_collection(&self.last_committed_config);
+        out.write_string_collection(&self.last_accepted_config);
+        out.write_vint(self.voting_config_exclusions.len() as i32);
+        for (id, name) in &self.voting_config_exclusions {
+            out.write_string(id);
+            out.write_string(name);
+        }
+    }
+}
+
+/// IndexGraveyard.Tombstone: a deleted index and when it was deleted
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tombstone {
+    pub index: Index,
+    pub delete_date_millis: i64,
+}
+
+/// IndexTemplateMetadata: a legacy index template
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegacyTemplate {
+    pub name: String,
+    pub order: i32,
+    pub patterns: Vec<String>,
+    /// flat settings; a null value is kept
+    pub settings: BTreeMap<String, Option<SettingValue>>,
+    /// (type, uncompressed mapping source `{"<type>": {...}}`)
+    pub mappings: Vec<(String, Vec<u8>)>,
+    pub aliases: Vec<(String, AliasMetadata)>,
+    pub version: Option<i32>,
+}
+
+/// RepositoryMetadata
+#[derive(Debug, Clone, PartialEq)]
+pub struct Repository {
+    pub name: String,
+    pub uuid: String,
+    pub repo_type: String,
+    /// flat settings; a null value is kept
+    pub settings: BTreeMap<String, Option<SettingValue>>,
+    pub generation: i64,
+    pub pending_generation: i64,
+}
+
+/// A stored script (its id and StoredScriptSource)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredScript {
+    pub id: String,
+    pub lang: String,
+    pub source: String,
+    /// the options: a HashMap<String, String>
+    pub options: Vec<(String, String)>,
+}
+
+/// PipelineConfiguration: the pipeline's id and its config, the
+/// LinkedHashMap its parser builds (written as a generic value)
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pipeline {
+    pub id: String,
+    pub config: Generic,
+}
+
+/// The project customs this node models (Metadata.ProjectCustom)
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProjectCustom {
+    /// IndexGraveyard ("index-graveyard")
+    IndexGraveyard(Vec<Tombstone>),
+    /// IngestMetadata ("ingest")
+    Ingest(Vec<Pipeline>),
+    /// ScriptMetadata ("stored_scripts")
+    StoredScripts(Vec<StoredScript>),
+    /// RepositoriesMetadata ("repositories")
+    Repositories(Vec<Repository>),
+}
+
+impl ProjectCustom {
+    /// getWriteableName
+    pub fn name(&self) -> &'static str {
+        match self {
+            ProjectCustom::IndexGraveyard(_) => "index-graveyard",
+            ProjectCustom::Ingest(_) => "ingest",
+            ProjectCustom::StoredScripts(_) => "stored_scripts",
+            ProjectCustom::Repositories(_) => "repositories",
+        }
+    }
+
+    /// The custom's writeTo (its name written before it)
+    fn write(&self, out: &mut StreamOut) {
+        match self {
+            ProjectCustom::IndexGraveyard(tombstones) => {
+                out.write_vint(tombstones.len() as i32);
+                for t in tombstones {
+                    t.index.write(out);
+                    out.write_long(t.delete_date_millis);
+                }
+            }
+            ProjectCustom::Ingest(pipelines) => {
+                out.write_vint(pipelines.len() as i32);
+                for p in pipelines {
+                    out.write_string(&p.id);
+                    out.write_generic(&p.config);
+                }
+            }
+            ProjectCustom::StoredScripts(scripts) => {
+                out.write_vint(scripts.len() as i32);
+                for s in scripts {
+                    out.write_string(&s.id);
+                    out.write_string(&s.lang);
+                    out.write_string(&s.source);
+                    out.write_generic(&Generic::Map {
+                        linked: false,
+                        entries: s.options.iter().map(|(k, v)| (Generic::String(k.clone()), Generic::String(v.clone()))).collect(),
+                    });
+                }
+            }
+            ProjectCustom::Repositories(repositories) => {
+                out.write_vint(repositories.len() as i32);
+                for r in repositories {
+                    out.write_string(&r.name);
+                    out.write_string(&r.uuid);
+                    out.write_string(&r.repo_type);
+                    write_nullable_settings(&r.settings, out);
+                    out.write_long(r.generation);
+                    out.write_long(r.pending_generation);
+                }
+            }
+        }
+    }
+
+    /// readNamedWriteable(Metadata.ProjectCustom.class, name)
+    fn read(name: &str, input: &mut StreamIn<'_>) -> Result<ProjectCustom> {
+        Ok(match name {
+            "index-graveyard" => {
+                let n = input.read_count()?;
+                let mut tombstones = Vec::with_capacity(n);
+                for _ in 0..n {
+                    tombstones.push(Tombstone { index: Index::read(input)?, delete_date_millis: input.read_long()? });
+                }
+                ProjectCustom::IndexGraveyard(tombstones)
+            }
+            "ingest" => {
+                let n = input.read_count()?;
+                let mut pipelines = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let id = input.read_string()?;
+                    let config = input.read_generic()?;
+                    if !matches!(config, Generic::Map { .. }) {
+                        return err(format!("the config of pipeline [{id}] is not a map"));
+                    }
+                    pipelines.push(Pipeline { id, config });
+                }
+                ProjectCustom::Ingest(pipelines)
+            }
+            "stored_scripts" => {
+                let n = input.read_count()?;
+                let mut scripts = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let id = input.read_string()?;
+                    let lang = input.read_string()?;
+                    let source = input.read_string()?;
+                    let options = match input.read_generic()? {
+                        Generic::Map { entries, .. } => entries
+                            .into_iter()
+                            .map(|(k, v)| match (k, v) {
+                                (Generic::String(k), Generic::String(v)) => Ok((k, v)),
+                                _ => err(format!("the options of script [{id}] are not strings")),
+                            })
+                            .collect::<Result<Vec<_>>>()?,
+                        Generic::Null => Vec::new(),
+                        _ => return err(format!("the options of script [{id}] are not a map")),
+                    };
+                    scripts.push(StoredScript { id, lang, source, options });
+                }
+                ProjectCustom::StoredScripts(scripts)
+            }
+            "repositories" => {
+                let n = input.read_count()?;
+                let mut repositories = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let name = input.read_string()?;
+                    let uuid = input.read_string()?;
+                    let repo_type = input.read_string()?;
+                    let settings = read_nullable_settings(input)?;
+                    repositories.push(Repository {
+                        name,
+                        uuid,
+                        repo_type,
+                        settings,
+                        generation: input.read_long()?,
+                        pending_generation: input.read_long()?,
+                    });
+                }
+                ProjectCustom::Repositories(repositories)
+            }
+            other => return err(format!("the project custom [{other}] is not supported yet")),
+        })
+    }
+}
+
+/// ProjectMetadata: the default project's part of the metadata
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Project {
+    pub indices: Vec<IndexMetadata>,
+    pub templates: Vec<LegacyTemplate>,
+    pub customs: Vec<ProjectCustom>,
+}
+
+/// Metadata
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Metadata {
+    pub version: i64,
+    pub cluster_uuid: String,
+    pub cluster_uuid_committed: bool,
+    pub coordination: Coordination,
+    pub transient_settings: BTreeMap<String, SettingValue>,
+    pub persistent_settings: BTreeMap<String, SettingValue>,
+    /// the hashes of consistent settings (a HashMap)
+    pub hashes_of_consistent_settings: Vec<(String, String)>,
+    pub project: Project,
+}
+
+fn multi_project() -> TransportVersion {
+    TransportVersion::from_name("multi_project")
+}
+
+fn project_reserved_state_move_to_registry() -> TransportVersion {
+    TransportVersion::from_name("project_reserved_state_move_to_registry")
+}
+
+fn project_metadata_settings() -> TransportVersion {
+    TransportVersion::from_name("project_metadata_settings")
+}
+
+fn cluster_state_projects_settings() -> TransportVersion {
+    TransportVersion::from_name("cluster_state_projects_settings")
+}
+
+/// Settings.writeTo of settings that may hold nulls
+fn write_nullable_settings(settings: &BTreeMap<String, Option<SettingValue>>, out: &mut StreamOut) {
+    out.write_vint(settings.len() as i32);
+    for (key, value) in settings {
+        out.write_string(key);
+        match value {
+            None => out.write_generic(&Generic::Null),
+            Some(SettingValue::Str(s)) => out.write_generic(&Generic::String(s.clone())),
+            Some(SettingValue::List(l)) => out.write_generic(&Generic::List(l.iter().map(|s| Generic::String(s.clone())).collect())),
+        }
+    }
+}
+
+/// Settings.readSettingsFromStream, nulls kept
+fn read_nullable_settings(input: &mut StreamIn<'_>) -> Result<BTreeMap<String, Option<SettingValue>>> {
+    let n = input.read_count()?;
+    let mut settings = BTreeMap::new();
+    for _ in 0..n {
+        let key = input.read_string()?;
+        let value = match input.read_generic()? {
+            Generic::Null => None,
+            Generic::List(items) => Some(SettingValue::List(
+                items.into_iter().map(|g| match g {
+                    Generic::String(s) => Ok(s),
+                    other => err(format!("a list setting holding [{other:?}]")),
+                })
+                .collect::<Result<_>>()?,
+            )),
+            Generic::String(s) => Some(SettingValue::Str(s)),
+            Generic::Int(i) => Some(SettingValue::Str(i.to_string())),
+            Generic::Long(l) => Some(SettingValue::Str(l.to_string())),
+            Generic::Bool(b) => Some(SettingValue::Str(b.to_string())),
+            other => return err(format!("a setting value of the generic type of [{other:?}] is not supported yet")),
+        };
+        settings.insert(key, value);
+    }
+    Ok(settings)
+}
+
+impl LegacyTemplate {
+    /// IndexTemplateMetadata.writeTo
+    fn write(&self, out: &mut StreamOut) {
+        out.write_string(&self.name);
+        out.write_int(self.order);
+        out.write_string_collection(&self.patterns);
+        write_nullable_settings(&self.settings, out);
+        out.write_vint(self.mappings.len() as i32);
+        for (ty, source) in &self.mappings {
+            out.write_string(ty);
+            // CompressedXContent.writeTo
+            out.write_string(&mapping_sha256(source));
+            out.write_byte_array(&es_codec::index_metadata::compress(source));
+        }
+        out.write_vint(self.aliases.len() as i32);
+        for (name, alias) in &self.aliases {
+            crate::index_metadata::write_alias(name, alias, out);
+        }
+        out.write_optional_vint(self.version);
+    }
+
+    /// IndexTemplateMetadata.readFrom
+    fn read(input: &mut StreamIn<'_>) -> Result<LegacyTemplate> {
+        let name = input.read_string()?;
+        let order = input.read_int()?;
+        let patterns = input.read_string_collection()?;
+        let settings = read_nullable_settings(input)?;
+        let n = input.read_count()?;
+        let mut mappings = Vec::with_capacity(n);
+        for _ in 0..n {
+            let ty = input.read_string()?;
+            mappings.push((ty, crate::index_metadata::read_compressed(input)?));
+        }
+        let n = input.read_count()?;
+        let mut aliases = Vec::with_capacity(n);
+        for _ in 0..n {
+            aliases.push(crate::index_metadata::read_alias(input)?);
+        }
+        let version = input.read_optional_vint()?;
+        Ok(LegacyTemplate { name, order, patterns, settings, mappings, aliases, version })
+    }
+}
+
+impl Metadata {
+    /// Metadata.writeTo on a multi-project stream
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
+        if !version.supports(multi_project()) {
+            return err(format!("writing the metadata for transport version [{version}] is not supported yet"));
+        }
+        out.write_long(self.version);
+        out.write_string(&self.cluster_uuid);
+        out.write_bool(self.cluster_uuid_committed);
+        self.coordination.write(out);
+        write_settings(&self.transient_settings, out);
+        write_settings(&self.persistent_settings, out);
+        out.write_generic(&Generic::Map {
+            linked: false,
+            entries: self
+                .hashes_of_consistent_settings
+                .iter()
+                .map(|(k, v)| (Generic::String(k.clone()), Generic::String(v.clone())))
+                .collect(),
+        });
+        // the cluster customs, the reserved state
+        out.write_vint(0);
+        out.write_vint(0);
+        // the projects: the default one
+        out.write_vint(1);
+        out.write_string(DEFAULT_PROJECT);
+        // ProjectMetadata.writeTo
+        let p = &self.project;
+        out.write_string(DEFAULT_PROJECT);
+        let mut mappings = BTreeMap::new();
+        for md in &p.indices {
+            if let Some(source) = &md.mapping {
+                mappings.insert(mapping_sha256(source), source.as_slice());
+            }
+        }
+        out.write_vint(mappings.len() as i32);
+        for source in mappings.values() {
+            write_mapping(source, out)?;
+        }
+        out.write_vint(p.indices.len() as i32);
+        for md in &p.indices {
+            write_index_metadata(md, out, version, true)?;
+        }
+        out.write_vint(p.templates.len() as i32);
+        for t in &p.templates {
+            t.write(out);
+        }
+        // VersionedNamedWriteable.writeVersionedWriteables: every custom
+        // here is readable from the minimum compatible version on
+        out.write_vint(p.customs.len() as i32);
+        for c in &p.customs {
+            out.write_string(c.name());
+            c.write(out);
+        }
+        if !version.supports(project_reserved_state_move_to_registry()) {
+            out.write_vint(0);
+        }
+        if version.supports(project_metadata_settings()) && !version.supports(cluster_state_projects_settings()) {
+            out.write_vint(0);
+        }
+        Ok(())
+    }
+
+    /// Metadata.readFrom on a multi-project stream: one project, the
+    /// default, and no cluster customs or reserved state.
+    pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Metadata> {
+        if !version.supports(multi_project()) {
+            return err(format!("reading the metadata of transport version [{version}] is not supported yet"));
+        }
+        let md_version = input.read_long()?;
+        let cluster_uuid = input.read_string()?;
+        let cluster_uuid_committed = input.read_bool()?;
+        let coordination = Coordination::read(input)?;
+        let transient_settings = read_settings(input, "transient settings")?;
+        let persistent_settings = read_settings(input, "persistent settings")?;
+        let hashes_of_consistent_settings = match input.read_generic()? {
+            Generic::Map { entries, .. } => entries
+                .into_iter()
+                .map(|(k, v)| match (k, v) {
+                    (Generic::String(k), Generic::String(v)) => Ok((k, v)),
+                    _ => err("a hash of consistent settings that is not a string"),
+                })
+                .collect::<Result<Vec<_>>>()?,
+            _ => return err("the hashes of consistent settings are not a map"),
+        };
+        let n = input.read_vint()?;
+        if n != 0 {
+            let name = input.read_string()?;
+            return err(format!("the cluster custom [{name}] is not supported yet"));
+        }
+        if input.read_vint()? != 0 {
+            return err("reserved cluster state is not supported yet");
+        }
+        let projects = input.read_vint()?;
+        let mut project = None;
+        for _ in 0..projects.max(0) {
+            let key = input.read_string()?;
+            let id = input.read_string()?;
+            if key != DEFAULT_PROJECT || id != DEFAULT_PROJECT || project.is_some() {
+                return err(format!("the project [{id}] is not supported yet"));
+            }
+            let mut mappings = BTreeMap::new();
+            for _ in 0..input.read_count()? {
+                let source = read_mapping(input)?;
+                mappings.insert(mapping_sha256(&source), source);
+            }
+            let mut p = Project::default();
+            for _ in 0..input.read_count()? {
+                let lookup = (!mappings.is_empty()).then_some(&mappings);
+                p.indices.push(read_index_metadata(input, version, lookup)?);
+            }
+            for _ in 0..input.read_count()? {
+                p.templates.push(LegacyTemplate::read(input)?);
+            }
+            for _ in 0..input.read_count()? {
+                let name = input.read_string()?;
+                p.customs.push(ProjectCustom::read(&name, input)?);
+            }
+            if !version.supports(project_reserved_state_move_to_registry()) && input.read_vint()? != 0 {
+                return err("reserved project state is not supported yet");
+            }
+            if version.supports(project_metadata_settings()) && !version.supports(cluster_state_projects_settings()) && input.read_vint()? != 0 {
+                return err("project settings are not supported yet");
+            }
+            project = Some(p);
+        }
+        Ok(Metadata {
+            version: md_version,
+            cluster_uuid,
+            cluster_uuid_committed,
+            coordination,
+            transient_settings,
+            persistent_settings,
+            hashes_of_consistent_settings,
+            project: project.unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Metadata {
+        let mut template_settings = BTreeMap::new();
+        template_settings.insert("index.number_of_shards".to_string(), Some(SettingValue::Str("1".into())));
+        template_settings.insert("index.unset".to_string(), None);
+        let mut repo_settings = BTreeMap::new();
+        repo_settings.insert("location".to_string(), Some(SettingValue::Str("/r".into())));
+        let mut persistent = BTreeMap::new();
+        persistent.insert("cluster.routing.allocation.enable".to_string(), SettingValue::Str("all".into()));
+        persistent.insert("search.remote.c.seeds".to_string(), SettingValue::List(vec!["a:1".into(), "b:2".into()]));
+        Metadata {
+            version: 7,
+            cluster_uuid: "cu".into(),
+            cluster_uuid_committed: true,
+            coordination: Coordination { term: 3, last_committed_config: vec!["n".into()], last_accepted_config: vec!["n".into()], voting_config_exclusions: vec![("x".into(), "y".into())] },
+            transient_settings: BTreeMap::new(),
+            persistent_settings: persistent,
+            hashes_of_consistent_settings: vec![("k".into(), "h".into())],
+            project: Project {
+                indices: vec![],
+                templates: vec![LegacyTemplate {
+                    name: "t".into(),
+                    order: 2,
+                    patterns: vec!["t-*".into()],
+                    settings: template_settings,
+                    mappings: vec![("_doc".into(), br#"{"_doc":{"properties":{"f":{"type":"keyword"}}}}"#.to_vec())],
+                    aliases: vec![],
+                    version: Some(5),
+                }],
+                customs: vec![
+                    ProjectCustom::IndexGraveyard(vec![Tombstone { index: Index { name: "gone".into(), uuid: "u1".into() }, delete_date_millis: 42 }]),
+                    ProjectCustom::Ingest(vec![Pipeline {
+                        id: "p".into(),
+                        config: Generic::Map {
+                            linked: true,
+                            entries: vec![
+                                (Generic::String("processors".into()), Generic::List(vec![])),
+                                (Generic::String("version".into()), Generic::Int(3)),
+                            ],
+                        },
+                    }]),
+                    ProjectCustom::StoredScripts(vec![StoredScript {
+                        id: "s".into(),
+                        lang: "painless".into(),
+                        source: "1".into(),
+                        options: vec![("content_type".into(), "application/json".into())],
+                    }]),
+                    ProjectCustom::Repositories(vec![Repository {
+                        name: "r".into(),
+                        uuid: "ru".into(),
+                        repo_type: "fs".into(),
+                        settings: repo_settings,
+                        generation: 4,
+                        pending_generation: 4,
+                    }]),
+                ],
+            },
+        }
+    }
+
+    #[test]
+    fn the_metadata_round_trips() {
+        let version = TransportVersion::current();
+        let md = sample();
+        let mut out = StreamOut::new();
+        md.write(&mut out, version).unwrap();
+        let bytes = out.into_bytes();
+        let mut input = StreamIn::new(&bytes);
+        assert_eq!(Metadata::read(&mut input, version).unwrap(), md);
+        assert_eq!(input.remaining(), 0);
+    }
+
+    #[test]
+    fn an_unknown_custom_is_refused() {
+        let version = TransportVersion::current();
+        let mut md = sample();
+        md.project.customs.clear();
+        let mut out = StreamOut::new();
+        md.write(&mut out, version).unwrap();
+        let mut bytes = out.into_bytes();
+        // the customs count (0, the last byte before the trailing fields)
+        // becomes one custom named [x]
+        let at = bytes.len() - if version.supports(project_reserved_state_move_to_registry()) { 1 } else { 2 };
+        assert_eq!(bytes[at], 0);
+        bytes.splice(at..at + 1, [1u8, 1, b'x']);
+        let e = Metadata::read(&mut StreamIn::new(&bytes), version).unwrap_err();
+        assert_eq!(e.0, "the project custom [x] is not supported yet");
+    }
+}

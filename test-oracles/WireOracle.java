@@ -8,7 +8,8 @@
 //       read a ClusterStateResponse body (ClusterStateResponse(StreamInput)
 //       at the current transport version, with the named writeables of
 //       ClusterModule and IndicesModule) and print the state as the
-//       cluster state API renders it (JSON, every metric)
+//       cluster state API renders it (JSON, every metric), then the
+//       cluster settings and the hashes of consistent settings
 //
 // Usage: java -cp "<es>/lib/*;test-oracles" WireOracle state in.bin
 
@@ -47,6 +48,11 @@ public class WireOracle {
                 }
                 ToXContent.Params params = new ToXContent.MapParams(Map.of("metric", "_all"));
                 System.out.println(Strings.toString(ChunkedToXContent.wrapAsToXContent(response.getState()), params, true, false));
+                // what the API context leaves out of the metadata
+                var metadata = response.getState().metadata();
+                System.out.println("persistent settings: " + metadata.persistentSettings());
+                System.out.println("transient settings: " + metadata.transientSettings());
+                System.out.println("hashes of consistent settings: " + metadata.hashesOfConsistentSettings());
             }
             default -> throw new IllegalArgumentException("unknown command [" + args[0] + "]");
         }

@@ -41,12 +41,11 @@
 
 use es_codec::stream::{StreamIn, StreamOut};
 
-use es_codec::index_metadata::IndexMetadata;
-
 use crate::blocks::ClusterBlocks;
 use crate::discovery::DiscoveryNode;
 use crate::exception::WireException;
-use crate::index_metadata::{write_index_metadata, write_mapping};
+pub use crate::metadata::Coordination;
+use crate::metadata::{Metadata, Project, ProjectCustom, DEFAULT_PROJECT};
 use crate::routing_table::{write_routing_table, IndexRoutingTable};
 use crate::search::IndicesOptions;
 use crate::version::TransportVersion;
@@ -157,24 +156,17 @@ impl RemoteClusterStateRequest {
     }
 }
 
-/// The coordination metadata (CoordinationMetadata).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Coordination {
-    pub term: i64,
-    pub last_committed_config: Vec<String>,
-    pub last_accepted_config: Vec<String>,
-    /// (node id, node name)
-    pub voting_config_exclusions: Vec<(String, String)>,
-}
-
-/// What a nodes-only cluster state response needs from the node.
+/// What a cluster state response holds, shaped by the node as
+/// TransportClusterStateAction.buildResponse shapes it for the request.
 #[derive(Debug, Clone)]
 pub struct ServedState {
     pub cluster_name: String,
     pub version: i64,
     pub state_uuid: String,
-    pub cluster_uuid: String,
-    pub coordination: Coordination,
+    /// the metadata: the whole of it, that of the requested indices, or
+    /// (metadata not asked for) the cluster UUID, the coordination metadata
+    /// and an empty default project
+    pub metadata: Metadata,
     pub master_node_id: Option<String>,
     pub nodes: Vec<DiscoveryNode>,
     /// each node's transport version (its system index mapping versions:
@@ -182,24 +174,22 @@ pub struct ServedState {
     pub node_transport_versions: Vec<(String, i32)>,
     /// each node's features
     pub node_features: Vec<(String, Vec<String>)>,
-    /// what the request asks of the indices, when it asks for metadata,
-    /// the routing table or the blocks
-    pub parts: Option<IndicesParts>,
+    /// the default project's routing table (empty unless asked for)
+    pub routing: Vec<IndexRoutingTable>,
+    /// the blocks (empty unless asked for)
+    pub blocks: ClusterBlocks,
 }
 
-/// The parts of the state a request names indices for (or, for the
-/// routing table and the blocks, asks of every index).
-#[derive(Debug, Clone, Default)]
-pub struct IndicesParts {
-    /// Metadata.version
-    pub metadata_version: i64,
-    /// the metadata of the requested indices (none unless the request names
-    /// indices and asks for metadata)
-    pub indices: Vec<IndexMetadata>,
-    /// the routing of the requested indices, or of all
-    pub routing: Vec<IndexRoutingTable>,
-    /// every block of the cluster
-    pub blocks: ClusterBlocks,
+/// The metadata of a response that does not ask for it: the cluster UUID,
+/// the coordination metadata, and the default project with no index and
+/// an empty index graveyard (ProjectMetadata.builder(id)).
+pub fn bare_metadata(cluster_uuid: &str, coordination: Coordination) -> Metadata {
+    Metadata {
+        cluster_uuid: cluster_uuid.to_string(),
+        coordination,
+        project: Project { customs: vec![ProjectCustom::IndexGraveyard(Vec::new())], ..Default::default() },
+        ..Default::default()
+    }
 }
 
 /// The nodes of a ClusterStateResponse to a sniff request, and what
@@ -210,21 +200,6 @@ pub struct SniffedState {
     pub cluster_uuid: String,
     pub master_node_id: Option<String>,
     pub nodes: Vec<DiscoveryNode>,
-}
-
-fn unexpected(what: &str, n: i64) -> es_codec::stream::StreamError {
-    es_codec::stream::StreamError(format!(
-        "a nodes-only cluster state with {n} {what} is not supported yet"
-    ))
-}
-
-/// Requires a count of zero: what a nodes-only state does not hold.
-fn expect_none(input: &mut StreamIn<'_>, what: &str) -> es_codec::stream::Result<()> {
-    let n = input.read_vint()?;
-    if n != 0 {
-        return Err(unexpected(what, n as i64));
-    }
-    Ok(())
 }
 
 fn read_string_list(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Vec<String>> {
@@ -238,33 +213,32 @@ fn read_string_list(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Vec<St
 
 /// ClusterStateResponse(StreamInput) of a peer that supports the
 /// multi-project wire form (every peer a remote cluster connection reads
-/// a state from: the CCS minimum is past it), over what a nodes-only
-/// state holds.
+/// a state from: the CCS minimum is past it).
 pub fn read_sniff_response(body: &[u8], version: TransportVersion) -> es_codec::stream::Result<SniffedState> {
     let state = read_state_response(body, version)?;
     Ok(SniffedState {
         cluster_name: state.cluster_name,
-        cluster_uuid: state.cluster_uuid,
+        cluster_uuid: state.metadata.cluster_uuid,
         master_node_id: state.master_node_id,
         nodes: state.nodes,
     })
 }
 
-/// A ClusterStateResponse read back: what identifies the cluster, its
-/// nodes, and the parts of its indices it holds.
+/// A ClusterStateResponse read back
 #[derive(Debug, Clone)]
 pub struct ReadState {
     pub cluster_name: String,
     pub version: i64,
     pub state_uuid: String,
-    pub cluster_uuid: String,
+    pub metadata: Metadata,
     pub master_node_id: Option<String>,
     pub nodes: Vec<DiscoveryNode>,
-    pub parts: IndicesParts,
+    pub routing: Vec<IndexRoutingTable>,
+    pub blocks: ClusterBlocks,
 }
 
-/// ClusterStateResponse(StreamInput) of a state without customs, cluster
-/// settings, templates or reserved state: what this node can read.
+/// ClusterStateResponse(StreamInput) of a state whose parts this node
+/// models (Metadata::read says which).
 pub fn read_state_response(body: &[u8], version: TransportVersion) -> es_codec::stream::Result<ReadState> {
     if !version.supports(TransportVersion::from_name("multi_project")) {
         return Err(es_codec::stream::StreamError(format!(
@@ -281,60 +255,13 @@ pub fn read_state_response(body: &[u8], version: TransportVersion) -> es_codec::
     input.read_string()?;
     let state_version = input.read_long()?;
     let state_uuid = input.read_string()?;
-    let mut parts = IndicesParts::default();
-    // Metadata.readFrom
-    parts.metadata_version = input.read_long()?;
-    let cluster_uuid = input.read_string()?;
-    input.read_bool()?;
-    input.read_long()?;
-    read_string_list(input)?;
-    read_string_list(input)?;
-    let exclusions = input.read_vint()?;
-    for _ in 0..exclusions.max(0) {
-        input.read_string()?;
-        input.read_string()?;
-    }
-    expect_none(input, "transient settings")?;
-    expect_none(input, "persistent settings")?;
-    // the hashes of consistent settings: a generic map
-    let kind = input.read_byte()?;
-    if kind != 10 {
-        return Err(es_codec::stream::StreamError(format!("can't read hashes of consistent settings of type [{kind}]")));
-    }
-    expect_none(input, "hashes of consistent settings")?;
-    expect_none(input, "cluster customs")?;
-    expect_none(input, "reserved states")?;
-    let projects = input.read_vint()?;
-    for _ in 0..projects.max(0) {
-        input.read_string()?;
-        // ProjectMetadata.readFrom: the mappings by SHA-256, the indices
-        input.read_string()?;
-        let mut mappings = std::collections::BTreeMap::new();
-        for _ in 0..input.read_count()? {
-            let source = crate::index_metadata::read_mapping(input)?;
-            mappings.insert(es_codec::index_metadata::mapping_sha256(&source), source);
-        }
-        for _ in 0..input.read_count()? {
-            let lookup = (!mappings.is_empty()).then_some(&mappings);
-            parts.indices.push(crate::index_metadata::read_index_metadata(input, version, lookup)?);
-        }
-        expect_none(input, "templates")?;
-        let customs = input.read_vint()?;
-        for _ in 0..customs.max(0) {
-            let name = input.read_string()?;
-            if name != "index-graveyard" {
-                return Err(es_codec::stream::StreamError(format!(
-                    "a cluster state with the project custom [{name}] is not supported yet"
-                )));
-            }
-            expect_none(input, "index tombstones")?;
-        }
-    }
+    let metadata = Metadata::read(input, version)?;
     // GlobalRoutingTable: each project's routing table
+    let mut routing = Vec::new();
     let tables = input.read_vint()?;
     for _ in 0..tables.max(0) {
         input.read_string()?;
-        parts.routing.extend(crate::routing_table::read_routing_table(input, version)?);
+        routing.extend(crate::routing_table::read_routing_table(input, version)?);
     }
     // DiscoveryNodes.readFrom
     let master_node_id = input.read_optional_string()?;
@@ -366,8 +293,12 @@ pub fn read_state_response(body: &[u8], version: TransportVersion) -> es_codec::
         input.read_string()?;
         input.read_vint()?;
     }
-    parts.blocks = ClusterBlocks::read(input, version)?;
-    expect_none(input, "state customs")?;
+    let blocks = ClusterBlocks::read(input, version)?;
+    let customs = input.read_vint()?;
+    if customs != 0 {
+        let name = input.read_string()?;
+        return Err(es_codec::stream::StreamError(format!("the cluster state custom [{name}] is not supported yet")));
+    }
     // waitForTimedOut
     input.read_bool()?;
     if input.remaining() > 0 {
@@ -376,36 +307,17 @@ pub fn read_state_response(body: &[u8], version: TransportVersion) -> es_codec::
             input.remaining()
         )));
     }
-    Ok(ReadState { cluster_name, version: state_version, state_uuid, cluster_uuid, master_node_id, nodes, parts })
+    Ok(ReadState { cluster_name, version: state_version, state_uuid, metadata, master_node_id, nodes, routing, blocks })
 }
 
-/// TransportClusterStateAction.buildResponse, written as
-/// ClusterStateResponse.writeTo writes it: the nodes, the routing table,
-/// the blocks, and the metadata of the indices a request names. The
-/// customs and the metadata of the whole cluster are refused (DIVERGENCES
-/// D-0135).
+/// ClusterStateResponse.writeTo of the state the node shaped for the
+/// request. The state's customs are refused (DIVERGENCES D-0135).
 pub fn respond(request: &RemoteClusterStateRequest, state: &ServedState, version: TransportVersion) -> Result<Vec<u8>, WireException> {
-    let mut refused = Vec::new();
-    if request.metadata && request.indices.is_empty() {
-        refused.push("metadata");
-    }
     if request.customs {
-        refused.push("customs");
+        return Err(WireException::illegal_argument(
+            "the cluster state's [customs] over the transport protocol is not supported yet",
+        ));
     }
-    if !refused.is_empty() {
-        return Err(WireException::illegal_argument(format!(
-            "the cluster state's [{}] over the transport protocol is not supported yet",
-            refused.join(", ")
-        )));
-    }
-    let empty = IndicesParts::default();
-    let parts = match &state.parts {
-        Some(p) => p,
-        None if request.metadata || request.routing_table || request.blocks => {
-            return Err(WireException::illegal_state("the cluster state's parts were not read"));
-        }
-        None => &empty,
-    };
     if request.wait_for_metadata_version.is_some() {
         return Err(WireException::illegal_argument(
             "waiting for a metadata version over the transport protocol is not supported yet",
@@ -416,6 +328,7 @@ pub fn respond(request: &RemoteClusterStateRequest, state: &ServedState, version
             "a cluster state for transport version [{version}] is not supported yet"
         )));
     }
+    let to_wire = |e: es_codec::stream::StreamError| WireException::illegal_state(e.0);
     let mut out = StreamOut::new();
     // ClusterStateResponse: the cluster name, the optional state
     out.write_string(&state.cluster_name);
@@ -424,16 +337,11 @@ pub fn respond(request: &RemoteClusterStateRequest, state: &ServedState, version
     out.write_string(&state.cluster_name);
     out.write_long(state.version);
     out.write_string(&state.state_uuid);
-    let to_wire = |e: es_codec::stream::StreamError| WireException::illegal_state(e.0);
-    write_metadata(&mut out, state, if request.metadata { Some(parts) } else { None }, version).map_err(to_wire)?;
+    state.metadata.write(&mut out, version).map_err(to_wire)?;
     // GlobalRoutingTable: the default project's routing table
     out.write_vint(1);
     out.write_string(DEFAULT_PROJECT);
-    if request.routing_table {
-        write_routing_table(&parts.routing, &mut out, version).map_err(to_wire)?;
-    } else {
-        out.write_vint(0);
-    }
+    write_routing_table(&state.routing, &mut out, version).map_err(to_wire)?;
     if request.nodes {
         // DiscoveryNodes.writeTo
         out.write_optional_string(state.master_node_id.as_deref());
@@ -457,81 +365,12 @@ pub fn respond(request: &RemoteClusterStateRequest, state: &ServedState, version
         out.write_vint(0);
         write_features(&mut out, &[]);
     }
-    if request.blocks {
-        parts.blocks.write(&mut out, version).map_err(to_wire)?;
-    } else {
-        // ClusterBlocks: no global block, no project blocks
-        out.write_vint(0);
-        out.write_vint(0);
-    }
+    state.blocks.write(&mut out, version).map_err(to_wire)?;
     // the state's customs
     out.write_vint(0);
     // waitForTimedOut
     out.write_bool(false);
     Ok(out.into_bytes())
-}
-
-/// ProjectId.DEFAULT
-const DEFAULT_PROJECT: &str = "default";
-
-/// Metadata.writeTo of Metadata.builder() with the cluster UUID and the
-/// coordination metadata, and the default project: empty, or with the
-/// metadata version and the requested indices.
-fn write_metadata(
-    out: &mut StreamOut,
-    state: &ServedState,
-    indices: Option<&IndicesParts>,
-    version: TransportVersion,
-) -> es_codec::stream::Result<()> {
-    out.write_long(indices.map_or(0, |p| p.metadata_version));
-    out.write_string(&state.cluster_uuid);
-    out.write_bool(false);
-    let c = &state.coordination;
-    out.write_long(c.term);
-    out.write_string_collection(&c.last_committed_config);
-    out.write_string_collection(&c.last_accepted_config);
-    out.write_vint(c.voting_config_exclusions.len() as i32);
-    for (id, name) in &c.voting_config_exclusions {
-        out.write_string(id);
-        out.write_string(name);
-    }
-    // the transient and persistent settings
-    out.write_vint(0);
-    out.write_vint(0);
-    // the hashes of consistent settings: an empty generic map
-    out.write_byte(10);
-    out.write_vint(0);
-    // the cluster customs, the reserved state
-    out.write_vint(0);
-    out.write_vint(0);
-    // the projects: the default one
-    out.write_vint(1);
-    out.write_string(DEFAULT_PROJECT);
-    // ProjectMetadata.writeTo: id, mappings, indices, templates, customs
-    out.write_string(DEFAULT_PROJECT);
-    let indices: &[IndexMetadata] = indices.map_or(&[], |p| &p.indices);
-    // the mappings once each, by SHA-256 (a HashMap in Elasticsearch, by
-    // hash here), then the indices referring to them
-    let mut mappings = std::collections::BTreeMap::new();
-    for md in indices {
-        if let Some(source) = &md.mapping {
-            mappings.insert(es_codec::index_metadata::mapping_sha256(source), source.as_slice());
-        }
-    }
-    out.write_vint(mappings.len() as i32);
-    for source in mappings.values() {
-        write_mapping(source, out)?;
-    }
-    out.write_vint(indices.len() as i32);
-    for md in indices {
-        write_index_metadata(md, out, version, true)?;
-    }
-    out.write_vint(0);
-    // the index graveyard every project has, without tombstones
-    out.write_vint(1);
-    out.write_string("index-graveyard");
-    out.write_vint(0);
-    Ok(())
 }
 
 /// ClusterFeatures.writeCanonicalSets: each distinct feature set once,
@@ -600,13 +439,16 @@ mod tests {
             cluster_name: "c".into(),
             version: 3,
             state_uuid: "u".into(),
-            cluster_uuid: "cu".into(),
-            coordination: Coordination { term: 1, last_committed_config: vec!["id1".into()], last_accepted_config: vec!["id1".into()], voting_config_exclusions: vec![] },
+            metadata: bare_metadata(
+                "cu",
+                Coordination { term: 1, last_committed_config: vec!["id1".into()], last_accepted_config: vec!["id1".into()], voting_config_exclusions: vec![] },
+            ),
             master_node_id: Some("id1".into()),
             nodes: vec![node.clone()],
             node_transport_versions: vec![("id1".into(), 9_610_006)],
             node_features: vec![("id1".into(), vec!["f".into()])],
-            parts: None,
+            routing: vec![],
+            blocks: ClusterBlocks::default(),
         };
         let r = RemoteClusterStateRequest::read(&mut StreamIn::new(&sniff_request()), TransportVersion::current()).unwrap();
         let body = respond(&r, &state, TransportVersion::current()).unwrap();
@@ -625,44 +467,45 @@ mod tests {
         let bytes = include_bytes!("../testdata/indices_state_response.bin");
         let version = TransportVersion::current();
         let state = read_state_response(bytes, version).unwrap();
-        assert_eq!((state.cluster_name.as_str(), state.version, state.parts.metadata_version), ("yaml", 264306, 262285));
-        let parts = &state.parts;
-        let names: Vec<&str> = parts.indices.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!((state.cluster_name.as_str(), state.version, state.metadata.version), ("yaml", 264306, 262285));
+        assert_eq!(state.metadata.project.customs, [ProjectCustom::IndexGraveyard(Vec::new())]);
+        let indices = &state.metadata.project.indices;
+        let names: Vec<&str> = indices.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["zz-t4r-000001", "zz-t4c", "zz-t4b"]);
-        let rolled = &parts.indices[0].rollover_infos["zz-t4r-w"];
+        let rolled = &indices[0].rollover_infos["zz-t4r-w"];
         assert_eq!(rolled.time, 1798499541567);
         let conditions: Vec<String> = rolled.met_conditions.iter().map(|(n, v)| format!("{n}={v:?}")).collect();
         assert_eq!(
             conditions,
             ["max_age=Text(\"0ms\")", "min_docs=Long(0)", "min_size=Text(\"0\")", "min_age=Text(\"0d\")", "max_docs=Long(0)", "max_size=Text(\"0\")"]
         );
-        assert_eq!(parts.indices[1].state, es_codec::index_metadata::IndexState::Close);
-        let b = &parts.indices[2];
+        assert_eq!(indices[1].state, es_codec::index_metadata::IndexState::Close);
+        let b = &indices[2];
         assert_eq!(b.mapping.as_deref(), Some(&br#"{"_doc":{"_routing":{"required":true},"properties":{"f":{"type":"keyword"}}}}"#[..]));
         let alias = &b.aliases["zz-t4b-a"];
         assert_eq!(alias.filter.as_deref(), Some(&br#"{"term":{"f":"x"}}"#[..]));
         assert_eq!((alias.index_routing.as_deref(), alias.search_routing.as_deref(), alias.write_index), (Some("1"), Some("1,2"), Some(true)));
-        let replica = &parts.routing[2].shards[1][1];
+        let replica = &state.routing[2].shards[1][1];
         assert_eq!(replica.state, crate::routing_table::ShardState::Unassigned);
         assert_eq!(replica.recovery_priority, Some("UNASSIGNED_EXPECTED"));
         assert_eq!(replica.unassigned_info.as_ref().map(|i| (i.reason, i.at_millis)), Some(("INDEX_CREATED", 1798499540869)));
-        let blocks = &parts.blocks.projects[0].1.indices;
+        let blocks = &state.blocks.projects[0].1.indices;
         assert_eq!(blocks.iter().map(|(n, b)| (n.as_str(), b[0].id)).collect::<Vec<_>>(), [("zz-t4c", 4), ("zz-t4b", 5)]);
 
         // written again, each part is the bytes Elasticsearch wrote (the
         // index with a mapping aside: its compressed bytes are this node's
         // deflate encoder's, D-0005, and it travels as a hash here anyway)
         let contains = |part: &[u8]| bytes.windows(part.len()).any(|w| w == part);
-        for md in &parts.indices {
+        for md in indices {
             let mut out = StreamOut::new();
             crate::index_metadata::write_index_metadata(md, &mut out, version, true).unwrap();
             assert!(contains(&out.into_bytes()), "the metadata of [{}] as Elasticsearch wrote it", md.name);
         }
         let mut out = StreamOut::new();
-        write_routing_table(&parts.routing, &mut out, version).unwrap();
+        write_routing_table(&state.routing, &mut out, version).unwrap();
         assert!(contains(&out.into_bytes()), "the routing table as Elasticsearch wrote it");
         let mut out = StreamOut::new();
-        parts.blocks.write(&mut out, version).unwrap();
+        state.blocks.write(&mut out, version).unwrap();
         assert!(contains(&out.into_bytes()), "the blocks as Elasticsearch wrote them");
 
         // and the whole response, written by this node, reads back the same
@@ -680,40 +523,38 @@ mod tests {
             cluster_name: state.cluster_name.clone(),
             version: state.version,
             state_uuid: state.state_uuid.clone(),
-            cluster_uuid: state.cluster_uuid.clone(),
-            coordination: Coordination::default(),
+            metadata: state.metadata.clone(),
             master_node_id: None,
             nodes: vec![],
             node_transport_versions: vec![],
             node_features: vec![],
-            parts: Some(state.parts.clone()),
+            routing: state.routing.clone(),
+            blocks: state.blocks.clone(),
         };
         let ours = respond(&request, &served, version).unwrap();
         let back = read_state_response(&ours, version).unwrap();
-        assert_eq!(back.parts.indices, state.parts.indices);
-        assert_eq!(back.parts.routing, state.parts.routing);
-        assert_eq!(back.parts.blocks, state.parts.blocks);
-        assert_eq!(back.parts.metadata_version, state.parts.metadata_version);
+        assert_eq!(back.metadata, state.metadata);
+        assert_eq!(back.routing, state.routing);
+        assert_eq!(back.blocks, state.blocks);
     }
 
     #[test]
-    fn other_parts_are_refused() {
+    fn the_customs_are_refused() {
         let mut r = RemoteClusterStateRequest::read(&mut StreamIn::new(&sniff_request()), TransportVersion::current()).unwrap();
-        r.metadata = true;
-        r.customs = false;
+        r.customs = true;
         let state = ServedState {
             cluster_name: "c".into(),
             version: 1,
             state_uuid: "u".into(),
-            cluster_uuid: "cu".into(),
-            coordination: Coordination::default(),
+            metadata: bare_metadata("cu", Coordination::default()),
             master_node_id: None,
             nodes: vec![],
             node_transport_versions: vec![],
             node_features: vec![],
-            parts: None,
+            routing: vec![],
+            blocks: ClusterBlocks::default(),
         };
         let e = respond(&r, &state, TransportVersion::current()).unwrap_err();
-        assert_eq!(e.message.as_deref(), Some("the cluster state's [metadata] over the transport protocol is not supported yet"));
+        assert_eq!(e.message.as_deref(), Some("the cluster state's [customs] over the transport protocol is not supported yet"));
     }
 }

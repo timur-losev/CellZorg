@@ -727,15 +727,25 @@ pub(crate) fn routing_entries(node: &Node, project: &Project, filtered: Option<&
     Ok(out)
 }
 
-/// buildResponse's parts for a transport request
-/// (es_transport::cluster_state::respond writes them): the metadata of the
-/// indices it names, the routing table of those or of all, every block.
+/// The parts of the cluster state a transport request asks for, shaped
+/// as TransportClusterStateAction.buildResponse shapes them: the metadata
+/// (the whole of it less the customs outside the API context, or the
+/// version and the requested indices, or with metadata not asked for the
+/// cluster UUID and coordination metadata only), the routing table of the
+/// requested indices or of all, and every block.
 pub(crate) fn transport_parts(
     node: &Node,
     request: &es_transport::cluster_state::RemoteClusterStateRequest,
-) -> Result<Option<es_transport::cluster_state::IndicesParts>, EsException> {
+    cluster_uuid: &str,
+    coordination: es_transport::cluster_state::Coordination,
+) -> Result<TransportParts, EsException> {
+    let mut parts = TransportParts {
+        metadata: es_transport::cluster_state::bare_metadata(cluster_uuid, coordination),
+        routing: Vec::new(),
+        blocks: Default::default(),
+    };
     if !(request.metadata || request.routing_table || request.blocks) {
-        return Ok(None);
+        return Ok(parts);
     }
     let o = &request.indices_options;
     if o.resolve_views || o.resolve_datasets || o.resolve_cross_project {
@@ -764,12 +774,17 @@ pub(crate) fn transport_parts(
     } else {
         Some(concrete_index_names(&project, options, true, &request.indices)?)
     };
-    let mut parts = es_transport::cluster_state::IndicesParts {
-        metadata_version: view.global.as_ref().and_then(|g| g.get("version")).and_then(SmileValue::as_i64).unwrap_or(0),
-        ..Default::default()
-    };
     if request.metadata {
-        for name in filtered.as_deref().unwrap_or_default() {
+        let md = &mut parts.metadata;
+        md.version = view.global.as_ref().and_then(|g| g.get("version")).and_then(SmileValue::as_i64).unwrap_or(0);
+        let names: Vec<String> = match &filtered {
+            Some(names) => names.clone(),
+            None => {
+                whole_metadata(node, &view, md)?;
+                project.indices.keys().cloned().collect()
+            }
+        };
+        for name in &names {
             let Some(meta) = project.indices.get(name) else { continue };
             if meta.data_stream.is_some() {
                 return Err(EsException::not_supported(format!(
@@ -777,7 +792,7 @@ pub(crate) fn transport_parts(
                 )));
             }
             match svc.get(name) {
-                Some(index) => parts.indices.push(index.metadata()),
+                Some(index) => md.project.indices.push(index.metadata()),
                 None => {
                     return Err(EsException::not_supported(format!(
                         "the metadata of [{name}], an index this node does not serve, over the transport protocol is not supported yet"
@@ -809,7 +824,133 @@ pub(crate) fn transport_parts(
             ));
         }
     }
-    Ok(Some(parts))
+    Ok(parts)
+}
+
+/// What transport_parts gives the state response
+pub(crate) struct TransportParts {
+    pub metadata: es_transport::metadata::Metadata,
+    pub routing: Vec<es_transport::routing_table::IndexRoutingTable>,
+    pub blocks: es_transport::blocks::ClusterBlocks,
+}
+
+/// The cluster-wide part of the whole metadata and the default project's
+/// legacy templates and customs (its indices are added by the caller).
+/// A custom this node does not model on the wire yet is refused by name.
+fn whole_metadata(
+    node: &Node,
+    view: &es_index::indices::StateView,
+    md: &mut es_transport::metadata::Metadata,
+) -> Result<(), EsException> {
+    use es_transport::metadata::{LegacyTemplate, Pipeline, ProjectCustom, Repository, StoredScript, Tombstone};
+    let svc = node.indices_service()?;
+    let global = view.global.as_ref();
+    let get = |k: &str| global.and_then(|g| g.get(k));
+    md.cluster_uuid_committed = matches!(get("cluster_uuid_committed"), Some(SmileValue::Bool(true)));
+    let settings = svc.cluster_settings();
+    md.persistent_settings = settings.persistent;
+    md.transient_settings = settings.transient;
+    if let Some(Value::Object(hashes)) = get("hashes_of_consistent_settings").map(SmileValue::to_json) {
+        for (k, v) in hashes {
+            let Value::String(v) = v else {
+                return Err(EsException::internal(format!("the hash of the consistent setting [{k}] is not a string")));
+            };
+            md.hashes_of_consistent_settings.push((k, v));
+        }
+    }
+    let mut refused = Vec::new();
+    if let Some(SmileValue::Object(fields)) = global {
+        for (k, v) in fields {
+            let known = ["version", "cluster_uuid", "cluster_uuid_committed", "cluster_coordination", "projects", "settings", "hashes_of_consistent_settings"];
+            let empty = matches!(v, SmileValue::Object(o) if o.is_empty());
+            if !known.contains(&k.as_str()) && !(k == "reserved_state" && empty) {
+                refused.push(k.clone());
+            }
+        }
+    }
+    for (name, t) in svc.legacy_templates() {
+        let t = t.map_err(|u| u.into_legacy_template_exception(&name))?;
+        let mappings = match &t.mappings {
+            Some(Value::Object(m)) if m.len() == 1 => {
+                let ty = m.keys().next().expect("one key").clone();
+                vec![(ty, serde_json::to_vec(t.mappings.as_ref().expect("a mapping")).expect("JSON serializes"))]
+            }
+            Some(_) => return Err(EsException::internal(format!("the mapping of the legacy template [{name}] has no single type"))),
+            None => Vec::new(),
+        };
+        md.project.templates.push(LegacyTemplate {
+            name,
+            order: t.order,
+            patterns: t.patterns,
+            settings: t.settings,
+            mappings,
+            aliases: t.aliases,
+            version: t.version,
+        });
+    }
+    // ProjectMetadata.Builder holds an index graveyard from the start
+    let mut graveyard = Vec::new();
+    for (name, v) in &view.project {
+        match name.as_str() {
+            "templates" => {}
+            "index-graveyard" => {
+                let json = v.to_json();
+                for t in json.get("tombstones").and_then(Value::as_array).into_iter().flatten() {
+                    let index = t.get("index");
+                    let s = |k: &str| index.and_then(|i| i.get(k)).and_then(Value::as_str).map(str::to_string);
+                    match (s("index_name"), s("index_uuid"), t.get("delete_date_in_millis").and_then(Value::as_i64)) {
+                        (Some(name), Some(uuid), Some(at)) => graveyard.push(Tombstone {
+                            index: es_transport::routing_table::Index { name, uuid },
+                            delete_date_millis: at,
+                        }),
+                        _ => return Err(EsException::internal(format!("an index tombstone that does not parse: {t}"))),
+                    }
+                }
+            }
+            "ingest" => {
+                let pipelines = svc.ingest_pipelines().unwrap_or_default();
+                md.project.customs.push(ProjectCustom::Ingest(
+                    pipelines
+                        .into_iter()
+                        .map(|p| Pipeline { id: p.id, config: crate::remote_search::json_generic(&Value::Object(p.config)) })
+                        .collect(),
+                ));
+            }
+            "stored_scripts" => {
+                md.project.customs.push(ProjectCustom::StoredScripts(
+                    svc.stored_scripts()
+                        .into_iter()
+                        .map(|(id, s)| StoredScript { id, lang: s.lang, source: s.source, options: s.options })
+                        .collect(),
+                ));
+            }
+            "repositories" => {
+                md.project.customs.push(ProjectCustom::Repositories(
+                    svc.repositories()?
+                        .into_iter()
+                        .map(|r| Repository {
+                            name: r.name,
+                            uuid: r.uuid,
+                            repo_type: r.repo_type,
+                            settings: r.settings,
+                            generation: r.generation,
+                            pending_generation: r.pending_generation,
+                        })
+                        .collect(),
+                ));
+            }
+            other => refused.push(other.to_string()),
+        }
+    }
+    md.project.customs.retain(|c| !matches!(c, ProjectCustom::IndexGraveyard(_)));
+    md.project.customs.insert(0, ProjectCustom::IndexGraveyard(graveyard));
+    if !refused.is_empty() {
+        return Err(EsException::not_supported(format!(
+            "the metadata customs [{}] over the transport protocol are not supported yet",
+            refused.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 impl IndexRouting {
