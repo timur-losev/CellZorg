@@ -30,6 +30,12 @@
 // empty default project (with its index graveyard), an empty routing table
 // for that project, no blocks and no customs.
 //
+// The other side, a remote cluster connection's sniff (SniffConnectionStrategy
+// sends RemoteClusterStateRequest(SNIFF_REQUEST_TIMEOUT).clear().nodes(true)
+// and reads the nodes of the ClusterStateResponse), reads such a response
+// back: what a nodes-only state can hold and nothing else, since reading
+// the other parts would need their readers.
+//
 // Golden bytes: the response of an Elasticsearch 9.6.0 node to the same
 // request, decoded field by field.
 
@@ -73,7 +79,48 @@ fn read_enum_set(input: &mut StreamIn<'_>, values: usize) -> es_codec::stream::R
     Ok(())
 }
 
+/// StreamOutput.writeTimeValue: the duration and the TimeUnit ordinal
+/// (SECONDS 3, MINUTES 4).
+fn write_time_value(out: &mut StreamOut, duration: i64, unit: u8) {
+    out.write_zlong(duration);
+    out.write_byte(unit);
+}
+
 impl RemoteClusterStateRequest {
+    /// What SniffConnectionStrategy sends: a 30 second master node timeout,
+    /// clear() then nodes(true), IndicesOptions.lenientExpandOpen() and the
+    /// one minute DEFAULT_WAIT_FOR_NODE_TIMEOUT.
+    pub fn write_sniff_request(out: &mut StreamOut, version: TransportVersion) {
+        // TransportRequest: no parent task
+        out.write_string("");
+        // MasterNodeRequest: SNIFF_REQUEST_TIMEOUT, then the master term
+        write_time_value(out, 30, 3);
+        out.write_vlong(0);
+        // MasterNodeReadRequest: local
+        out.write_bool(false);
+        for part in [false, true, false, false, false] {
+            out.write_bool(part);
+        }
+        // no indices
+        out.write_vint(0);
+        // IndicesOptions.writeIndicesOptions of lenientExpandOpen:
+        // ALLOW_UNAVAILABLE_CONCRETE_TARGETS, ALLOW_EMPTY_WILDCARD_EXPRESSIONS,
+        // ALLOW_SELECTORS; the OPEN wildcard state; no cross-project
+        // resolution
+        out.write_vint(3);
+        for ordinal in [0, 2, 7] {
+            out.write_vint(ordinal);
+        }
+        out.write_vint(1);
+        out.write_vint(0);
+        if version.supports(TransportVersion::from_name("indices_options_resolution_mode")) {
+            out.write_bool(false);
+        }
+        write_time_value(out, 1, 4);
+        // no metadata version to wait for
+        out.write_bool(false);
+    }
+
     /// RemoteClusterStateRequest(StreamInput)
     pub fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> es_codec::stream::Result<RemoteClusterStateRequest> {
         // TransportRequest: the parent task
@@ -134,6 +181,151 @@ pub struct NodesState {
     pub node_transport_versions: Vec<(String, i32)>,
     /// each node's features
     pub node_features: Vec<(String, Vec<String>)>,
+}
+
+/// The nodes of a ClusterStateResponse to a sniff request, and what
+/// identifies the cluster.
+#[derive(Debug, Clone)]
+pub struct SniffedState {
+    pub cluster_name: String,
+    pub cluster_uuid: String,
+    pub master_node_id: Option<String>,
+    pub nodes: Vec<DiscoveryNode>,
+}
+
+fn unexpected(what: &str, n: i64) -> es_codec::stream::StreamError {
+    es_codec::stream::StreamError(format!(
+        "a nodes-only cluster state with {n} {what} is not supported yet"
+    ))
+}
+
+/// Requires a count of zero: what a nodes-only state does not hold.
+fn expect_none(input: &mut StreamIn<'_>, what: &str) -> es_codec::stream::Result<()> {
+    let n = input.read_vint()?;
+    if n != 0 {
+        return Err(unexpected(what, n as i64));
+    }
+    Ok(())
+}
+
+fn read_string_list(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Vec<String>> {
+    let n = input.read_vint()?;
+    let mut out = Vec::new();
+    for _ in 0..n.max(0) {
+        out.push(input.read_string()?);
+    }
+    Ok(out)
+}
+
+/// ClusterStateResponse(StreamInput) of a peer that supports the
+/// multi-project wire form (every peer a remote cluster connection reads
+/// a state from: the CCS minimum is past it), over what a nodes-only
+/// state holds.
+pub fn read_sniff_response(body: &[u8], version: TransportVersion) -> es_codec::stream::Result<SniffedState> {
+    if !version.supports(TransportVersion::from_name("multi_project")) {
+        return Err(es_codec::stream::StreamError(format!(
+            "reading the cluster state of transport version [{version}] is not supported yet"
+        )));
+    }
+    let mut input = StreamIn::new(body);
+    let input = &mut input;
+    let cluster_name = input.read_string()?;
+    if !input.read_bool()? {
+        return Err(es_codec::stream::StreamError("the cluster state response holds no state".into()));
+    }
+    // ClusterState.readFrom
+    input.read_string()?;
+    input.read_long()?;
+    input.read_string()?;
+    // Metadata.readFrom
+    input.read_long()?;
+    let cluster_uuid = input.read_string()?;
+    input.read_bool()?;
+    input.read_long()?;
+    read_string_list(input)?;
+    read_string_list(input)?;
+    let exclusions = input.read_vint()?;
+    for _ in 0..exclusions.max(0) {
+        input.read_string()?;
+        input.read_string()?;
+    }
+    expect_none(input, "transient settings")?;
+    expect_none(input, "persistent settings")?;
+    // the hashes of consistent settings: a generic map
+    let kind = input.read_byte()?;
+    if kind != 10 {
+        return Err(es_codec::stream::StreamError(format!("can't read hashes of consistent settings of type [{kind}]")));
+    }
+    expect_none(input, "hashes of consistent settings")?;
+    expect_none(input, "cluster customs")?;
+    expect_none(input, "reserved states")?;
+    let projects = input.read_vint()?;
+    for _ in 0..projects.max(0) {
+        input.read_string()?;
+        // ProjectMetadata.readFrom
+        input.read_string()?;
+        expect_none(input, "mappings")?;
+        expect_none(input, "indices")?;
+        expect_none(input, "templates")?;
+        let customs = input.read_vint()?;
+        for _ in 0..customs.max(0) {
+            let name = input.read_string()?;
+            if name != "index-graveyard" {
+                return Err(es_codec::stream::StreamError(format!(
+                    "a nodes-only cluster state with the project custom [{name}] is not supported yet"
+                )));
+            }
+            expect_none(input, "index tombstones")?;
+        }
+    }
+    // GlobalRoutingTable: each project's routing table, empty
+    let tables = input.read_vint()?;
+    for _ in 0..tables.max(0) {
+        input.read_string()?;
+        expect_none(input, "routed indices")?;
+    }
+    // DiscoveryNodes.readFrom
+    let master_node_id = input.read_optional_string()?;
+    input.read_vlong()?;
+    let n = input.read_vint()?;
+    let mut nodes = Vec::new();
+    for _ in 0..n.max(0) {
+        nodes.push(DiscoveryNode::read(input)?);
+    }
+    // each node's CompatibilityVersions
+    let n = input.read_vint()?;
+    for _ in 0..n.max(0) {
+        input.read_string()?;
+        input.read_vint()?;
+        let mappings = input.read_vint()?;
+        for _ in 0..mappings.max(0) {
+            input.read_string()?;
+            input.read_vint()?;
+            input.read_int()?;
+        }
+    }
+    // ClusterFeatures.readCanonicalSets
+    let sets = input.read_vint()?;
+    for _ in 0..sets.max(0) {
+        read_string_list(input)?;
+    }
+    let n = input.read_vint()?;
+    for _ in 0..n.max(0) {
+        input.read_string()?;
+        input.read_vint()?;
+    }
+    expect_none(input, "global blocks")?;
+    expect_none(input, "project blocks")?;
+    expect_none(input, "state customs")?;
+    // waitForTimedOut
+    input.read_bool()?;
+    if input.remaining() > 0 {
+        return Err(es_codec::stream::StreamError(format!(
+            "the cluster state response has {} bytes left after its end",
+            input.remaining()
+        )));
+    }
+    Ok(SniffedState { cluster_name, cluster_uuid, master_node_id, nodes })
 }
 
 /// TransportClusterStateAction.buildResponse for a request of the nodes
@@ -282,24 +474,9 @@ fn write_features(out: &mut StreamOut, features: &[(String, Vec<String>)]) {
 mod tests {
     use super::*;
 
-    /// The request a sniffing connection sends (clear(), then nodes(true)).
     fn sniff_request() -> Vec<u8> {
         let mut out = StreamOut::new();
-        out.write_string("");
-        out.write_zlong(30);
-        out.write_byte(3);
-        out.write_vlong(0);
-        out.write_bool(false);
-        for b in [false, true, false, false, false] {
-            out.write_bool(b);
-        }
-        out.write_vint(0);
-        out.write_vint(0);
-        out.write_vint(0);
-        out.write_bool(false);
-        out.write_zlong(1);
-        out.write_byte(4);
-        out.write_bool(false);
+        RemoteClusterStateRequest::write_sniff_request(&mut out, TransportVersion::current());
         out.into_bytes()
     }
 
@@ -310,6 +487,42 @@ mod tests {
         let r = RemoteClusterStateRequest::read(&mut input, TransportVersion::current()).unwrap();
         assert!(r.nodes && !r.metadata && !r.routing_table && !r.blocks && !r.customs);
         assert_eq!(input.remaining(), 0);
+    }
+
+    #[test]
+    fn a_response_reads_back() {
+        let node = DiscoveryNode {
+            name: "n".into(),
+            id: "id1".into(),
+            ephemeral_id: "e".into(),
+            host_name: "h".into(),
+            host_address: "127.0.0.1".into(),
+            address: crate::discovery::TransportAddress::of(&"127.0.0.1:9300".parse().unwrap()),
+            attributes: vec![],
+            roles: vec!["master".into()],
+            version: 9_06_00_99,
+            min_index_version: 1,
+            min_read_only_index_version: 1,
+            max_index_version: 1,
+            external_id: "n".into(),
+        };
+        let state = NodesState {
+            cluster_name: "c".into(),
+            version: 3,
+            state_uuid: "u".into(),
+            cluster_uuid: "cu".into(),
+            coordination: Coordination { term: 1, last_committed_config: vec!["id1".into()], last_accepted_config: vec!["id1".into()], voting_config_exclusions: vec![] },
+            master_node_id: Some("id1".into()),
+            nodes: vec![node.clone()],
+            node_transport_versions: vec![("id1".into(), 9_610_006)],
+            node_features: vec![("id1".into(), vec!["f".into()])],
+        };
+        let r = RemoteClusterStateRequest::read(&mut StreamIn::new(&sniff_request()), TransportVersion::current()).unwrap();
+        let body = respond(&r, &state, TransportVersion::current()).unwrap();
+        let read = read_sniff_response(&body, TransportVersion::current()).unwrap();
+        assert_eq!((read.cluster_name.as_str(), read.cluster_uuid.as_str()), ("c", "cu"));
+        assert_eq!(read.master_node_id.as_deref(), Some("id1"));
+        assert_eq!(read.nodes, vec![node]);
     }
 
     #[test]

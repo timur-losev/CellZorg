@@ -43,6 +43,7 @@ pub mod desired_balance;
 pub mod desired_nodes;
 pub mod modify_data_stream;
 pub mod reload_secure_settings;
+pub mod remote_clusters;
 pub mod remote_info;
 pub mod disk_usage;
 pub mod voting_exclusions;

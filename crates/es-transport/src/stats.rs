@@ -82,6 +82,8 @@ pub fn outbound_handling_time() -> &'static HandlingTimeTracker {
 
 pub(crate) struct Counters {
     pub server_open: AtomicI64,
+    /// TcpTransport.outboundConnectionCount: every connection opened
+    pub outbound_connections: AtomicI64,
     pub rx_count: AtomicI64,
     pub rx_size: AtomicI64,
     pub tx_count: AtomicI64,
@@ -90,6 +92,7 @@ pub(crate) struct Counters {
 
 pub(crate) static COUNTERS: Counters = Counters {
     server_open: AtomicI64::new(0),
+    outbound_connections: AtomicI64::new(0),
     rx_count: AtomicI64::new(0),
     rx_size: AtomicI64::new(0),
     tx_count: AtomicI64::new(0),
@@ -168,8 +171,7 @@ pub fn stats() -> TransportStats {
     let c = &COUNTERS;
     TransportStats {
         server_open: c.server_open.load(Ordering::Relaxed),
-        // the node opens no connection yet
-        total_outbound_connections: 0,
+        total_outbound_connections: c.outbound_connections.load(Ordering::Relaxed),
         rx_count: c.rx_count.load(Ordering::Relaxed),
         rx_size: c.rx_size.load(Ordering::Relaxed),
         tx_count: c.tx_count.load(Ordering::Relaxed),

@@ -85,6 +85,8 @@ pub struct Node {
     /// this node, for the queries that run actions on it
     /// (`node_client::install`)
     pub this: crate::node_client::NodeSelf,
+    /// the node's connections to remote clusters (RemoteClusterService)
+    pub remote_clusters: Arc<es_transport::remote::RemoteClusters>,
 }
 
 /// The node's request cache: 1% of the heap a node of this machine would
@@ -237,6 +239,8 @@ pub struct NodeSettings {
     pub reindex_remote_blocklist: Vec<String>,
     /// node.processors, when given
     pub processors: Option<f64>,
+    /// the cluster.remote.* node settings (RemoteClusterSettings), as given
+    pub remote_clusters: BTreeMap<String, es_codec::index_metadata::SettingValue>,
 }
 
 impl NodeSettings {
@@ -257,6 +261,7 @@ impl NodeSettings {
         let mut reindex_remote_whitelist = Vec::new();
         let mut reindex_remote_blocklist = Vec::new();
         let mut processors = None;
+        let mut remote_clusters = BTreeMap::new();
         let mut http = crate::network::HttpNetworkSettings::default();
         let mut transport = crate::network::TransportNetworkSettings::default();
         let mut data_path = None;
@@ -302,6 +307,9 @@ impl NodeSettings {
                 "script.painless.regex.enabled" => regex_enabled = Some(v.to_string()),
                 "script.painless.regex.limit-factor" => regex_limit_factor = Some(v.to_string()),
                 "node.processors" => processors = Some(crate::thread_pool::parse_node_processors(v)?),
+                _ if crate::remote_clusters::is_node_setting(k) => {
+                    remote_clusters.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(v.to_string()));
+                }
                 _ if http.accept(k, v)? => {}
                 _ if transport.accept(k, v)? => {}
                 // a list setting: more than one data path (deprecated since
@@ -318,6 +326,7 @@ impl NodeSettings {
             }
         }
         disk_watermarks.validate()?;
+        crate::remote_clusters::validate_node_settings(&remote_clusters)?;
         painless::regex::configure(regex_enabled.as_deref(), regex_limit_factor.as_deref())?;
         // Setting.get at IndexingPressure's construction: a value that does
         // not parse fails the node's start
@@ -342,6 +351,7 @@ impl NodeSettings {
             reindex_remote_whitelist,
             reindex_remote_blocklist,
             processors,
+            remote_clusters,
             http,
             data_path,
             http_addresses: None,
@@ -431,7 +441,7 @@ impl Node {
                 },
             );
         }
-        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), thread_pools: node_thread_pools(), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache(), this: Default::default() })
+        Ok(Node { indices: Some(indices), statics, settings, tasks: Arc::new(crate::tasks::TaskManager::new(&local.id)), thread_pools: node_thread_pools(), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: node_request_cache(), this: Default::default(), remote_clusters: crate::remote_clusters::service() })
     }
 
     pub fn resolve(&self, name: &str) -> Option<Resolved<'_>> {

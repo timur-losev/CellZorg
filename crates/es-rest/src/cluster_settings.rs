@@ -133,6 +133,10 @@ pub fn put_cluster_settings(node: &Node, req: &RestRequest) -> Result<Response, 
     let indices = node.indices_service()?;
     let started = std::time::Instant::now();
     let update = indices.update_cluster_settings(&transient, &persistent)?;
+    // ClusterSettingsLinkedProjectConfigService's update consumer
+    if update.changed {
+        crate::remote_clusters::settings_changed(node, transient.keys().chain(persistent.keys()).cloned());
+    }
     let acknowledged = crate::ack::acknowledged(ack_timeout, update.changed, started.elapsed());
     let f = format(flat_settings, settings_filter)?;
     Ok(Response::json(

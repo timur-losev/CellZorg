@@ -133,7 +133,7 @@ fn accept(listener: TcpListener, ctx: Arc<ServerContext>) {
 
 /// InetSocketAddress.toString of a socket's address: `/`, the address
 /// (IPv6 in brackets, in full form), `:` and the port.
-fn socket_string(a: &SocketAddr) -> String {
+pub(crate) fn socket_string(a: &SocketAddr) -> String {
     match a {
         SocketAddr::V4(v4) => format!("/{}:{}", v4.ip(), v4.port()),
         SocketAddr::V6(v6) => {
@@ -146,7 +146,7 @@ fn socket_string(a: &SocketAddr) -> String {
 
 /// NetworkAddress.format of a socket's address (the RemoteTransportException
 /// message): the shortest form, IPv6 in brackets.
-fn network_address(a: &SocketAddr) -> String {
+pub(crate) fn network_address(a: &SocketAddr) -> String {
     match a {
         SocketAddr::V4(v4) => format!("{}:{}", v4.ip(), v4.port()),
         SocketAddr::V6(v6) => format!("[{}]:{}", v6.ip(), v6.port()),
@@ -187,7 +187,7 @@ impl Drop for Accepted {
 
 /// OutboundHandler.internalSend: the bytes written, counted with the time
 /// they took once they are.
-fn send(writer: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn send(writer: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
     let start = Instant::now();
     writer.write_all(bytes)?;
     COUNTERS.tx_count.fetch_add(1, Ordering::Relaxed);
@@ -247,7 +247,7 @@ fn handle_connection(stream: TcpStream, ctx: &ServerContext) -> std::io::Result<
 
 /// Reads exactly `buf.len()` bytes; None at the end of the stream before
 /// the first of them, an error when it ends among them.
-fn read_fully(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<Option<()>> {
+pub(crate) fn read_fully(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<Option<()>> {
     let mut at = 0;
     while at < buf.len() {
         match reader.read(&mut buf[at..]) {

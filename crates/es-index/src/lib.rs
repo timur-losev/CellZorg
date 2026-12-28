@@ -53,6 +53,7 @@ pub mod rollover;
 pub mod sample_index;
 pub mod routing;
 pub mod setting_defaults;
+pub mod remote_cluster_settings;
 pub mod settings;
 pub mod shard;
 pub mod shard_metrics;

@@ -9,6 +9,8 @@
 //   transport/ActionTransportException.java (buildMessage)
 //   transport/ActionNotFoundTransportException.java
 //   transport/RemoteTransportException.java
+//   ElasticsearchException.java (readException: the JDK codes and what
+//     each reads; ElasticsearchException(StreamInput): message, cause)
 //
 // The wire form of an exception: a boolean (present), then either one of
 // the JDK exceptions with a fixed code (6 IllegalArgumentException, 14
@@ -20,7 +22,7 @@
 // JVM artifact: the stack trace elements. They name frames of the Java
 // implementation; the node writes an empty trace (DIVERGENCES D-0135).
 
-use es_codec::stream::StreamOut;
+use es_codec::stream::{StreamIn, StreamOut};
 
 /// A JDK exception's code in writeException.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +133,116 @@ impl WireException {
     }
 }
 
+/// An exception as read from the wire, as far as its chain of classes and
+/// messages: each one's message comes before its cause, so the chain can
+/// be read without the fields of each class that follow it (which a
+/// reader would need to know every class to read).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadException {
+    /// the class's simple name (its id or code when unknown)
+    pub class: String,
+    pub message: Option<String>,
+    pub cause: Option<Box<ReadException>>,
+}
+
+impl ReadException {
+    /// "class: message", as Throwable.toString
+    fn describe_one(&self) -> String {
+        match &self.message {
+            Some(m) => format!("{}: {m}", self.class),
+            None => self.class.clone(),
+        }
+    }
+
+    /// Throwable.toString of this exception, each cause after it.
+    pub fn describe(&self) -> String {
+        let mut text = self.describe_one();
+        let mut cause = self.cause.as_deref();
+        while let Some(c) = cause {
+            text.push_str("; nested: ");
+            text.push_str(&c.describe_one());
+            cause = c.cause.as_deref();
+        }
+        text
+    }
+
+    /// The innermost exception (ExceptionsHelper.unwrapCause does it for
+    /// the wrapping ones; a remote error's root is what the peer threw).
+    pub fn root(&self) -> &ReadException {
+        let mut e = self;
+        while let Some(c) = e.cause.as_deref() {
+            e = c;
+        }
+        e
+    }
+}
+
+/// The class of each JDK exception code ElasticsearchException.readException
+/// knows, and whether its message and cause follow the code directly.
+fn jdk_class(code: i32) -> Option<(&'static str, bool)> {
+    Some(match code {
+        1 => ("CorruptIndexException", false),
+        2 => ("IndexFormatTooNewException", false),
+        3 => ("IndexFormatTooOldException", false),
+        4 => ("NullPointerException", false),
+        5 => ("NumberFormatException", false),
+        6 => ("IllegalArgumentException", true),
+        7 => ("AlreadyClosedException", true),
+        8 => ("EOFException", false),
+        9 => ("SecurityException", true),
+        10 => ("StringIndexOutOfBoundsException", false),
+        11 => ("ArrayIndexOutOfBoundsException", false),
+        12 => ("FileNotFoundException", false),
+        13 => ("FileSystemException", false),
+        14 => ("IllegalStateException", true),
+        15 => ("LockObtainFailedException", true),
+        16 => ("InterruptedException", false),
+        17 => ("IOException", true),
+        18 => ("EsRejectedExecutionException", false),
+        _ => return None,
+    })
+}
+
+/// StreamInput.readOptionalException (ElasticsearchException.readException),
+/// as far as the chain of classes and messages.
+pub fn read_exception(input: &mut StreamIn<'_>) -> es_codec::stream::Result<Option<ReadException>> {
+    if !input.read_bool()? {
+        return Ok(None);
+    }
+    let code = input.read_vint()?;
+    if code == 0 {
+        let id = input.read_vint()?;
+        let class = crate::exception_ids::ES_EXCEPTIONS
+            .binary_search_by_key(&id, |(i, _)| *i)
+            .map(|i| crate::exception_ids::ES_EXCEPTIONS[i].1.to_string())
+            .unwrap_or_else(|_| format!("ElasticsearchException[{id}]"));
+        let message = input.read_optional_string()?;
+        let cause = read_exception(input)?.map(Box::new);
+        return Ok(Some(ReadException { class, message, cause }));
+    }
+    let Some((class, message_and_cause)) = jdk_class(code) else {
+        return Err(es_codec::stream::StreamError(format!("no such exception for id: {code}")));
+    };
+    let (message, cause) = match code {
+        _ if message_and_cause => (input.read_optional_string()?, read_exception(input)?.map(Box::new)),
+        // CorruptIndexException: its message, the resource, then the cause
+        1 => {
+            let message = input.read_optional_string()?;
+            input.read_optional_string()?;
+            (message, read_exception(input)?.map(Box::new))
+        }
+        4 | 5 | 8 | 10 | 11 | 12 | 16 => (input.read_optional_string()?, None),
+        18 => {
+            input.read_bool()?;
+            (input.read_optional_string()?, None)
+        }
+        // the index format exceptions and FileSystemException compose
+        // their messages from fields
+        _ => (None, None),
+    };
+    Ok(Some(ReadException { class: class.to_string(), message, cause }))
+}
+
 fn write_optional(e: Option<&WireException>, out: &mut StreamOut) {
     match e {
         Some(e) => e.write(out),
@@ -165,5 +277,17 @@ mod tests {
         // the outer exception's frames, suppressed, headers and metadata
         want.extend_from_slice(&[0, 0, 0, 0]);
         assert_eq!(out.into_bytes(), want);
+    }
+
+    #[test]
+    fn the_chain_reads_back() {
+        let e = WireException::remote_transport("n1", "127.0.0.1:9300", "x:y", WireException::illegal_state("bad"));
+        let mut out = StreamOut::new();
+        e.write(&mut out);
+        let bytes = out.into_bytes();
+        let r = read_exception(&mut StreamIn::new(&bytes)).unwrap().unwrap();
+        assert_eq!(r.class, "RemoteTransportException");
+        assert_eq!(r.root().class, "IllegalStateException");
+        assert_eq!(r.describe(), "RemoteTransportException: [n1][127.0.0.1:9300][x:y]; nested: IllegalStateException: bad");
     }
 }

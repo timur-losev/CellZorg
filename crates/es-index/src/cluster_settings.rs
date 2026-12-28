@@ -340,13 +340,21 @@ pub(crate) fn validate_value(key: &str, text: &str) -> Result<(), EsException> {
 }
 
 pub fn is_modelled(key: &str) -> bool {
-    MODELLED.contains(&key) || crate::breaker::DYNAMIC_SETTINGS.contains(&key)
+    MODELLED.contains(&key)
+        || crate::breaker::DYNAMIC_SETTINGS.contains(&key)
+        || crate::remote_cluster_settings::affix(key).is_some()
 }
 
 /// A static setting this node knows: updating it is refused as
 /// Elasticsearch refuses it.
 fn is_known_static(key: &str) -> bool {
     STATIC_NODE_SETTINGS.contains(&key)
+        || [
+            crate::remote_cluster_settings::INITIAL_CONNECT_TIMEOUT,
+            crate::remote_cluster_settings::NODE_ATTRIBUTE,
+            crate::remote_cluster_settings::CONNECTIONS_PER_CLUSTER,
+        ]
+        .contains(&key)
         || crate::breaker::TYPE_SETTINGS.contains(&key)
         || (key.starts_with(NODE_ATTR_PREFIX) && key.len() > NODE_ATTR_PREFIX.len())
 }
@@ -512,6 +520,14 @@ impl ClusterSettings {
     /// A list setting's value (Settings.getAsList: a string is split at its
     /// commas as String.split does, which drops trailing empty parts, and
     /// the parts are trimmed), empty when unset.
+    /// Metadata.settings(): the persistent settings, the transient ones
+    /// over them.
+    pub fn merged(&self) -> FlatSettings {
+        let mut m = self.persistent.clone();
+        m.extend(self.transient.iter().map(|(k, v)| (k.clone(), v.clone())));
+        m
+    }
+
     fn string_list(&self, key: &str) -> Vec<String> {
         match self.transient.get(key).or_else(|| self.persistent.get(key)) {
             Some(SettingValue::List(l)) => l.clone(),
@@ -590,6 +606,7 @@ impl ClusterSettings {
     /// settings' validators.
     pub(crate) fn validate_update(&self) -> Result<(), EsException> {
         self.validate_retention()?;
+        crate::remote_cluster_settings::validate_group(&self.merged())?;
         if self.default_keep_alive_ms() > self.max_keep_alive_ms() {
             let render = |key: &str| {
                 let text = self.keep_alive_text(key);
@@ -652,7 +669,11 @@ fn update_scope(
             return Err(EsException::not_supported(format!("the {scope} cluster setting [{key}] is not supported yet")));
         } else {
             let value = to_value(raw).expect("a modelled setting's null is a valid delete");
-            validate_value(key, &text_of(&value))?;
+            if crate::remote_cluster_settings::affix(key).is_some() {
+                crate::remote_cluster_settings::validate_value(key, &value)?;
+            } else {
+                validate_value(key, &text_of(&value))?;
+            }
             changed |= target.get(key) != Some(&value);
             builder.insert(key.clone(), value.clone());
             updates.insert(key.clone(), value);

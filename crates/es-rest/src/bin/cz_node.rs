@@ -258,12 +258,19 @@ fn main() {
         }
         // no data path: a node id of its own for this run
         let local = es_rest::local_node::LocalNode::new(es_index::uuids::random_base64_uuid(), &settings);
-        Node { indices: None, statics: indices, settings, tasks: std::sync::Arc::new(es_rest::tasks::TaskManager::new(&local.id)), thread_pools: es_rest::action::node_thread_pools(), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: es_rest::action::node_request_cache(), this: Default::default() }
+        Node { indices: None, statics: indices, settings, tasks: std::sync::Arc::new(es_rest::tasks::TaskManager::new(&local.id)), thread_pools: es_rest::action::node_thread_pools(), local, search_usage: Default::default(), scrolls: Default::default(), pits: Default::default(), request_cache: es_rest::action::node_request_cache(), this: Default::default(), remote_clusters: es_rest::remote_clusters::service() }
     };
     let node = Arc::new(node);
     if let Err(e) = es_transport::server::start(transport_listeners, es_rest::local_node::transport_context(&node)) {
         eprintln!("fatal exception while starting the node: {e}");
         std::process::exit(1);
+    }
+    // TransportService.doStart: the remote clusters of the settings
+    // connect, waited for up to cluster.remote.initial_connect_timeout
+    // (in the background here: the HTTP server is already bound)
+    {
+        let node = node.clone();
+        std::thread::spawn(move || es_rest::remote_clusters::initialize(&node));
     }
     // the shards' recovery: search analyzers load their synonyms sets
     es_rest::synonyms::install(&node);
