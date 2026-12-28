@@ -3315,7 +3315,7 @@ fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::complet
             .map_err(|e| failed_to_parse(&node.end_location(), DocError::iae(e)))?;
         let analyzed = analyzer.analyze(&input);
         let Some(mappings) = mappings else {
-            let term = core_analysis_lucene::concatenate_graph::concatenate(
+            let terms = core_analysis_lucene::concatenate_graph::concatenate_all(
                 &analyzed,
                 c.preserve_separators,
                 c.preserve_position_increments,
@@ -3323,17 +3323,19 @@ fn parse_completion(ctx: &mut Ctx, f: &FieldMapping, c: &crate::mapping::complet
             .map_err(|e| DocError::new("feature_not_supported", e))?;
             let payload =
                 core_codec_lucene::completion::suggest_payload(&input, metadata[0].weight, core_codec_lucene::completion::SUGGEST_FIELD_TYPE);
-            // ConcatenateGraphFilter: the one token, offsets (0, the input's
+            // ConcatenateGraphFilter: a token per string (the first at the
+            // next position, the others stacked), offsets (0, the input's
             // end offset); end() leaves no position increment
-            let tokens = term
-                .map(|term| InvertToken {
+            let tokens = terms
+                .into_iter()
+                .enumerate()
+                .map(|(i, term)| InvertToken {
                     term,
-                    position_increment: 1,
+                    position_increment: if i == 0 { 1 } else { 0 },
                     start_offset: 0,
                     end_offset: analyzed.final_offset,
-                    payload: Some(payload),
+                    payload: Some(payload.clone()),
                 })
-                .into_iter()
                 .collect();
             let mut field = DocField::new(name);
             field.invert = Some((

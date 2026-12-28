@@ -219,11 +219,59 @@ impl ReaderRewrite for MultiPhrasePrefixQuery {
     fn as_any(&self) -> &dyn Any {
         self
     }
+
+    /// toString(field): the positions' terms in quotes, several at a
+    /// position in parentheses, the last position's marked as prefixes,
+    /// then `~slop` when there is one.
+    fn query_string(&self, field: &str) -> Option<String> {
+        let mut buffer = String::new();
+        if self.field != field {
+            buffer.push_str(&self.field);
+            buffer.push(':');
+        }
+        buffer.push('"');
+        let count = self.term_arrays.len();
+        for (i, terms) in self.term_arrays.iter().enumerate() {
+            let has_next = i + 1 < count;
+            let text = |t: &Vec<u8>| String::from_utf8_lossy(t).into_owned();
+            if terms.len() > 1 {
+                buffer.push('(');
+                for (j, t) in terms.iter().enumerate() {
+                    buffer.push_str(&text(t));
+                    if j + 1 < terms.len() {
+                        buffer.push_str(if has_next { " " } else { "* " });
+                    }
+                }
+                buffer.push_str(if has_next { ") " } else { "*)" });
+            } else if let Some(t) = terms.first() {
+                buffer.push_str(&text(t));
+                buffer.push_str(if has_next { " " } else { "*" });
+            }
+        }
+        buffer.push('"');
+        if self.slop != 0 {
+            buffer.push_str(&format!("~{}", self.slop));
+        }
+        Some(buffer)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prints_as_elasticsearch_prints_it() {
+        let t = |s: &str| s.as_bytes().to_vec();
+        let print = |arrays: Vec<Vec<Vec<u8>>>, slop: i32, field: &str| {
+            let positions = (0..arrays.len() as i32).collect();
+            let Query::Custom(c) = MultiPhrasePrefixQuery::query("field", arrays, positions, slop, 50) else { unreachable!() };
+            c.0.query_string(field).unwrap()
+        };
+        assert_eq!(print(vec![vec![t("foo")]], 0, ""), r#"field:"foo*""#);
+        assert_eq!(print(vec![vec![t("one"), t("two")], vec![t("bar")]], 0, ""), r#"field:"(one two) bar*""#);
+        assert_eq!(print(vec![vec![t("foo")], vec![t("one"), t("two")]], 2, "field"), r#""foo (one* two*)"~2"#);
+    }
     use core_codec_lucene::index_writer::{IndexWriter, WriterConfig};
     use core_codec_lucene::indexing_chain::{DocField, IndexOptions, InvertState, InvertToken, InvertValue};
     use core_codec_lucene::lucene104_codec::Lucene104Codec;

@@ -5,7 +5,8 @@
 // Sources:
 //   lucene/core/src/java/org/apache/lucene/util/automaton/{Automaton,Transition,
 //   Automata,Operations,StateSet,IntSet,FrozenIntSet,CaseFolding,
-//   TooComplexToDeterminizeException,CompiledAutomaton}.java
+//   TooComplexToDeterminizeException,CompiledAutomaton,FiniteStringsIterator,
+//   LimitedFiniteStringsIterator}.java
 //   lucene/core/src/java/org/apache/lucene/search/{PrefixQuery,WildcardQuery,
 //     TermRangeQuery}.java (toAutomaton)
 //
@@ -1483,6 +1484,159 @@ fn totalize(a: &Automaton) -> Automaton {
     }
     result.finish_state();
     result
+}
+
+/// Operations.topoSortStates: the states reachable from 0 in topological
+/// order (the order of a depth-first search's finishing, reversed); a
+/// cycle fails.
+pub fn topo_sort_states(a: &Automaton) -> Result<Vec<i32>, AutomatonError> {
+    let n = a.num_states();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let mut on_stack = vec![false; n];
+    let mut visited = vec![false; n];
+    let mut stack = vec![0i32];
+    let mut states = Vec::with_capacity(n);
+    while let Some(&state) = stack.last() {
+        let mut pushed = false;
+        for t in a.transitions(state) {
+            if !visited[t.dest as usize] {
+                visited[t.dest as usize] = true;
+                stack.push(t.dest);
+                on_stack[state as usize] = true;
+                pushed = true;
+                break;
+            } else if on_stack[t.dest as usize] {
+                return Err(AutomatonError::IllegalArgument("Input automaton has a cycle.".into()));
+            }
+        }
+        if !pushed {
+            on_stack[state as usize] = false;
+            stack.pop();
+            states.push(state);
+        }
+    }
+    states.reverse();
+    Ok(states)
+}
+
+/// LimitedFiniteStringsIterator(a, limit) over FiniteStringsIterator(a):
+/// the strings an acyclic automaton accepts, depth first along each
+/// state's transitions in their sorted order (labels ascending within a
+/// transition), the empty string first when the initial state accepts; at
+/// most `limit` of them (-1: no limit). A cycle met fails.
+pub struct FiniteStrings<'a> {
+    a: &'a Automaton,
+    /// per depth: the state, its transition index, the next label
+    nodes: Vec<(i32, usize, i32)>,
+    string: Vec<i32>,
+    path_states: Vec<bool>,
+    emit_empty_string: bool,
+    limit: usize,
+    count: usize,
+}
+
+impl<'a> FiniteStrings<'a> {
+    pub fn new(a: &'a Automaton, limit: i32) -> Result<FiniteStrings<'a>, AutomatonError> {
+        if limit != -1 && limit <= 0 {
+            return Err(AutomatonError::IllegalArgument(format!(
+                "limit must be -1 (which means no limit), or > 0; got: {limit}"
+            )));
+        }
+        let mut it = FiniteStrings {
+            a,
+            nodes: Vec::new(),
+            string: Vec::new(),
+            path_states: vec![false; a.num_states()],
+            emit_empty_string: a.num_states() > 0 && a.is_accept(0),
+            limit: if limit > 0 { limit as usize } else { usize::MAX },
+            count: 0,
+        };
+        if a.num_states() > 0 && a.num_transitions(0) > 0 {
+            it.path_states[0] = true;
+            it.push_node(0);
+        }
+        Ok(it)
+    }
+
+    /// PathNode.resetState: the state's first transition's first label
+    fn push_node(&mut self, state: i32) {
+        let first = self.a.transitions(state).next().expect("a state with transitions");
+        self.nodes.push((state, 0, first.min));
+        self.string.push(0);
+    }
+
+    /// PathNode.nextLabel: the label and destination of the node's next
+    /// transition label, None when its transitions are exhausted
+    fn next_label(&mut self, depth: usize) -> Option<(i32, i32)> {
+        let (state, mut index, mut label) = self.nodes[depth];
+        let count = self.a.num_transitions(state);
+        loop {
+            if index >= count {
+                return None;
+            }
+            let t = self.a.transitions(state).nth(index).expect("the transition");
+            if label <= t.max {
+                self.nodes[depth] = (state, index, label + 1);
+                return Some((label, t.dest));
+            }
+            index += 1;
+            if index < count {
+                label = self.a.transitions(state).nth(index).expect("the transition").min;
+            }
+            self.nodes[depth] = (state, index, label);
+        }
+    }
+
+    /// The next string, None when they are all given (or the limit met).
+    pub fn next(&mut self) -> Result<Option<Vec<i32>>, AutomatonError> {
+        if self.count >= self.limit {
+            return Ok(None);
+        }
+        let found = self.next_unlimited()?;
+        if found.is_some() {
+            self.count += 1;
+        }
+        Ok(found)
+    }
+
+    /// The strings given so far (LimitedFiniteStringsIterator.size)
+    pub fn size(&self) -> usize {
+        self.count
+    }
+
+    fn next_unlimited(&mut self) -> Result<Option<Vec<i32>>, AutomatonError> {
+        if self.emit_empty_string {
+            self.emit_empty_string = false;
+            return Ok(Some(Vec::new()));
+        }
+        while let Some(depth) = self.nodes.len().checked_sub(1) {
+            match self.next_label(depth) {
+                Some((label, to)) => {
+                    self.string[depth] = label;
+                    if self.a.num_transitions(to) != 0 {
+                        if self.path_states[to as usize] {
+                            return Err(AutomatonError::IllegalArgument("automaton has cycles".into()));
+                        }
+                        self.path_states[to as usize] = true;
+                        self.push_node(to);
+                    } else if self.a.is_accept(to) {
+                        return Ok(Some(self.string.clone()));
+                    }
+                }
+                None => {
+                    let (state, ..) = self.nodes.pop().expect("a node");
+                    self.path_states[state as usize] = false;
+                    self.string.pop();
+                    if self.a.is_accept(state) {
+                        return Ok(Some(self.string.clone()));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 // ---------------- query automata ----------------
