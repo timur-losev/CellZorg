@@ -646,6 +646,9 @@ fn parse_do(body: &YNode) -> R<DoSection> {
     for (k, v) in entries {
         let name = k.key_text();
         match v {
+            // VALUE_NULL is not a value token (Token.isValue): no branch
+            // of DoSection.parse takes it, so the field is passed over
+            YNode::Scalar { .. } if matches!(v.to_value(), Value::Null) => {}
             YNode::Scalar { text, .. } => {
                 if name == "catch" {
                     d.catch = Some(text.clone());
@@ -780,4 +783,22 @@ fn scalar_param(d: &mut DoSection, name: &str, text: &str, node: &YNode) -> R<()
         },
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_null_field_of_a_do_section_is_passed_over() {
+        let docs = parse_documents("do:\n  warnings:\n  search:\n    index: test\n").unwrap();
+        let YNode::Map { entries, .. } = &docs[0] else { panic!("a map") };
+        let d = parse_do(&entries[0].1).unwrap();
+        assert_eq!(d.api, "search");
+        assert!(d.warnings.is_empty());
+        let docs = parse_documents("do:\n  warnings: x\n  search: {}\n").unwrap();
+        let YNode::Map { entries, .. } = &docs[0] else { panic!("a map") };
+        let Err(e) = parse_do(&entries[0].1) else { panic!("an error") };
+        assert!(e.contains("unsupported field [warnings]"), "{e}");
+    }
 }
