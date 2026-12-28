@@ -1433,7 +1433,7 @@ fn from_json(v: &JVal, ordered: bool) -> Result<PValue, EsException> {
             // the JSON parser's BigInteger
             Err(_) => match cr_java_math::BigInteger::parse(raw, 10) {
                 Ok(big) => painless::math::value(big),
-                Err(e) => return Err(EsException::internal(format!("an unreadable source number [{raw}]: {}", e.message()))),
+                Err(e) => return Err(EsException::internal(format!("an unreadable source number [{raw}]: {}", e.message().unwrap_or("null")))),
             },
         },
         JVal::Num { raw, .. } => PValue::Double(raw.parse::<f64>().unwrap_or(0.0)),
@@ -1523,8 +1523,10 @@ fn write_value(v: &PValue, out: &mut String) -> Result<(), String> {
         // non-finite numbers are written as strings
         PValue::Float(_) | PValue::Double(_) | PValue::Char(_) => out.push_str(&crate::json::string(&v.to_java_string())),
         PValue::Str(s) => out.push_str(&crate::json::string(s)),
-        // XContentBuilder's BigInteger: its digits, as a number
+        // XContentBuilder's BigInteger and BigDecimal: numbers, the
+        // digits and Jackson's toString form
         PValue::Obj(painless::time::Obj::BigInteger(v)) => out.push_str(&v.to_string()),
+        PValue::Obj(painless::time::Obj::BigDecimal(v)) => out.push_str(&v.to_java_string()),
         // XContentElasticsearchExtension's writers
         PValue::Obj(o) => out.push_str(&crate::json::string(&crate::search::java_time_value(o).map_err(|e| e.reason)?)),
         PValue::List(items) | PValue::PrimArray(_, items) | PValue::RefArray(_, items) => {

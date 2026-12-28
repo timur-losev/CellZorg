@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Method: clean-room; spec: specs/jdk-math/biginteger.md
+// Method: clean-room; spec: specs/jdk-math/biginteger.md, specs/jdk-math/bigdecimal.md, specs/jdk-math/mathcontext-roundingmode.md
 // No Elastic source code consulted. No JDK source code consulted.
 
 //! Arbitrary-precision numbers as the JDK's `java.math` classes behave
@@ -11,10 +11,14 @@
 //! distribution); the randomized golden files there are this crate's test
 //! oracle.
 
+pub mod bigdec;
 pub mod bigint;
+pub mod context;
 mod digit;
 
+pub use bigdec::BigDecimal;
 pub use bigint::BigInteger;
+pub use context::{MathContext, RoundingMode};
 
 /// An exception a `java.math` operation throws: its class and its
 /// `getMessage()` text.
@@ -24,6 +28,12 @@ pub enum Exception {
     Arithmetic(String),
     /// java.lang.NumberFormatException
     NumberFormat(String),
+    /// java.lang.NumberFormatException with a null message
+    NumberFormatNull,
+    /// java.lang.IllegalArgumentException
+    IllegalArgument(String),
+    /// java.lang.OutOfMemoryError (a string too long to build)
+    OutOfMemory(String),
 }
 
 impl Exception {
@@ -31,17 +41,25 @@ impl Exception {
         Exception::Arithmetic(message.to_string())
     }
 
+    pub(crate) fn number_format(message: &str) -> Exception {
+        Exception::NumberFormat(message.to_string())
+    }
+
     /// The exception's class, as `getClass().getName()` gives it
     pub fn class_name(&self) -> &'static str {
         match self {
             Exception::Arithmetic(_) => "java.lang.ArithmeticException",
-            Exception::NumberFormat(_) => "java.lang.NumberFormatException",
+            Exception::NumberFormat(_) | Exception::NumberFormatNull => "java.lang.NumberFormatException",
+            Exception::IllegalArgument(_) => "java.lang.IllegalArgumentException",
+            Exception::OutOfMemory(_) => "java.lang.OutOfMemoryError",
         }
     }
 
-    pub fn message(&self) -> &str {
+    /// getMessage(), which may be null
+    pub fn message(&self) -> Option<&str> {
         match self {
-            Exception::Arithmetic(m) | Exception::NumberFormat(m) => m,
+            Exception::Arithmetic(m) | Exception::NumberFormat(m) | Exception::IllegalArgument(m) | Exception::OutOfMemory(m) => Some(m),
+            Exception::NumberFormatNull => None,
         }
     }
 }

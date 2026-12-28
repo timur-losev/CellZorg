@@ -253,7 +253,7 @@ fn golden_random_cases() {
         };
         let actual = match actual {
             Ok(v) => v,
-            Err(e) => format!("EX {}: {}", e.class_name(), e.message()),
+            Err(e) => format!("EX {}: {}", e.class_name(), e.message().unwrap_or("null")),
         };
         assert_eq!(actual, expected, "{line}");
         checked += 1;

@@ -95,8 +95,11 @@ pub enum Obj {
     Zone(TimeZone, Option<Rc<str>>),
     /// a grok or dissect NamedGroupExtractor (crate::extractor)
     Extractor(crate::extractor::Extractor),
-    /// a java.math.BigInteger (crate::math)
+    /// the java.math values (crate::math)
     BigInteger(Rc<cr_java_math::BigInteger>),
+    BigDecimal(Rc<cr_java_math::BigDecimal>),
+    MathContext(cr_java_math::MathContext),
+    RoundingMode(cr_java_math::RoundingMode),
 }
 
 /// Object.equals: a ZonedDateTime's by value, a StringBuilder's and an
@@ -127,8 +130,13 @@ impl PartialEq for Obj {
             // ZoneRegion.equals: the ids; ZoneOffset.equals: the offsets
             (Obj::Zone(a, x), Obj::Zone(b, y)) => x == y && (x.is_some() || a == b),
             (Obj::Extractor(a), Obj::Extractor(b)) => a == b,
-            // BigInteger.equals: by value
+            // BigInteger.equals and MathContext.equals: by value;
+            // BigDecimal.equals: the value and the scale; a RoundingMode
+            // equals itself alone
             (Obj::BigInteger(a), Obj::BigInteger(b)) => a == b,
+            (Obj::BigDecimal(a), Obj::BigDecimal(b)) => a == b,
+            (Obj::MathContext(a), Obj::MathContext(b)) => a == b,
+            (Obj::RoundingMode(a), Obj::RoundingMode(b)) => a == b,
             _ => false,
         }
     }
@@ -521,6 +529,9 @@ pub fn class_name(o: &Obj) -> &'static str {
         Obj::Zone(_, Some(_)) => ZONE_REGION,
         Obj::Extractor(_) => crate::extractor::NAMED_GROUP_EXTRACTOR,
         Obj::BigInteger(_) => crate::math::BIG_INTEGER,
+        Obj::BigDecimal(_) => crate::math::BIG_DECIMAL,
+        Obj::MathContext(_) => crate::math::MATH_CONTEXT,
+        Obj::RoundingMode(_) => crate::math::ROUNDING_MODE,
     }
 }
 
@@ -547,7 +558,9 @@ pub fn to_java_string(o: &Obj) -> String {
         Obj::PatternPredicate(p) => format!("{}@{:x}", crate::regex::PREDICATE_LAMBDA, p.id() as u32),
         Obj::Zone(zone, id) => zone_id_string(zone, id),
         Obj::Extractor(e) => format!("{}@{:x}", e.0.binary_name(), std::sync::Arc::as_ptr(&e.0) as *const () as usize as u32),
-        Obj::BigInteger(v) => v.to_string(),
+        Obj::BigInteger(_) | Obj::BigDecimal(_) | Obj::MathContext(_) | Obj::RoundingMode(_) => {
+            crate::math::to_java_string(o).expect("a java.math object")
+        }
         Obj::Const(crate::dense_vector::EMPTY_CLASS, _) => crate::dense_vector::empty_string(),
         Obj::Const(CHRONO_FIELD, n) => display(&CHRONO_FIELDS, n).to_string(),
         Obj::Const(CHRONO_UNIT, n) => display(&CHRONO_UNITS, n).to_string(),
@@ -707,6 +720,9 @@ pub fn call(o: &Obj, name: &str, args: &[Value]) -> Result<Value, Cause> {
         },
         Obj::Extractor(e) => crate::extractor::call(&e.0, name, args),
         Obj::BigInteger(v) => crate::math::call(v, name, args),
+        Obj::BigDecimal(v) => crate::math::decimal_call(v, name, args),
+        Obj::MathContext(c) => crate::math::context_call(c, name, args),
+        Obj::RoundingMode(m) => crate::math::mode_call(*m, name, args),
         Obj::Zone(zone, id) => match (name, args.len()) {
             ("getId" | "toString", 0) => Ok(Value::str(&zone_id_string(zone, id))),
             (n, a) => Err(not_supported(format!("the method [{ZONE_ID}, {n}/{a}]"))),

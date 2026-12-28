@@ -486,8 +486,8 @@ pub fn construct(class: &str, args: &[Value]) -> Result<Value, Cause> {
     if class == crate::net::IP_ADDRESS {
         return crate::net::construct(args);
     }
-    if class == crate::math::BIG_INTEGER {
-        return crate::math::construct(args);
+    if crate::math::complete_class(class) {
+        return crate::math::construct(class, args);
     }
     if let Some(thrown) = crate::exceptions::construct(class, args) {
         return Ok(thrown);

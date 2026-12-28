@@ -5233,9 +5233,18 @@ pub(crate) fn java_time_value(o: &painless::time::Obj) -> Result<String, EsExcep
             e.0.binary_name()
         ))),
         Obj::Zone(..) => Err(EsException::not_supported("writing a [java.time.ZoneId] here is not supported yet")),
-        // XContentBuilder writes a BigInteger as a number, which this
-        // string-valued writer cannot give
-        Obj::BigInteger(_) => Err(EsException::not_supported("writing a [java.math.BigInteger] here is not supported yet")),
+        // XContentBuilder writes a BigInteger or a BigDecimal as a number,
+        // which this string-valued writer cannot give
+        Obj::BigInteger(_) | Obj::BigDecimal(_) => Err(EsException::not_supported(format!(
+            "writing a [{}] here is not supported yet",
+            painless::time::class_name(o)
+        ))),
+        // an Enum: its toString
+        Obj::RoundingMode(m) => Ok(m.name().to_string()),
+        Obj::MathContext(_) => Err(EsException::illegal_argument(format!(
+            "cannot write xcontent for unknown value of type class {}",
+            painless::time::class_name(o)
+        ))),
     }
 }
 

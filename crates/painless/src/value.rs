@@ -636,6 +636,9 @@ impl Value {
             Value::Obj(crate::time::Obj::GeoBox(b)) => b.java_hash_code(),
             Value::Obj(crate::time::Obj::ByteBuffer(b)) => b.java_hash_code(),
             Value::Obj(crate::time::Obj::BigInteger(v)) => v.hash_code(),
+            Value::Obj(crate::time::Obj::BigDecimal(v)) => v.hash_code(),
+            Value::Obj(crate::time::Obj::MathContext(c)) => c.hash_code(),
+            Value::Obj(crate::time::Obj::RoundingMode(m)) => crate::math::mode_hash(*m),
             // Instant.hashCode
             Value::Obj(crate::time::Obj::Instant(seconds, nanos)) => {
                 ((*seconds ^ ((*seconds as u64) >> 32) as i64) as i32).wrapping_add(51i32.wrapping_mul(*nanos as i32))
