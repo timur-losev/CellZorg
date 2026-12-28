@@ -541,7 +541,14 @@ pub(crate) fn profile_query(
     let rewrite_time = elapsed_nanos(start);
     let weighted = Weighted::new(reader, rewritten.clone(), sim).map_err(fail)?;
     let mut extra: Vec<(usize, Query)> = Vec::new();
-    let cx = NodeCx { weighted: &weighted, text, sim, mode, debug, fail };
+    // the leaves a counted search's scorers step through: those the
+    // aggregations collect, and those whose count is not known up front
+    let collected: Vec<bool> = reader
+        .leaves
+        .iter_mut()
+        .map(|leaf| mode.agg_collect || !crate::aggs::profile::counts_up_front(leaf, &rewritten, text))
+        .collect();
+    let cx = NodeCx { weighted: &weighted, text, sim, mode, debug, fail, collected: &collected };
     let root = cx.node(reader, &rewritten, 1.0, mode.scores, &mut extra)?;
     let mut roots = vec![root];
     // the leaves' scorers are built one leaf after another, each leaf's
@@ -560,6 +567,8 @@ struct NodeCx<'a> {
     mode: QueryMode,
     debug: &'a [(String, String)],
     fail: &'a dyn Fn(BoxErr) -> EsException,
+    /// per leaf: a counted search collects it all the same
+    collected: &'a [bool],
 }
 
 /// The class a profiled query node is named by.
@@ -602,7 +611,7 @@ impl NodeCx<'_> {
                 let start = Instant::now();
                 self.weighted.leaf_matches(seg, node, boost).map_err(self.fail)?;
                 b.add("count_weight", elapsed_nanos(start), 1);
-                if !self.mode.agg_collect {
+                if !self.collected.get(li).copied().unwrap_or(false) {
                     continue;
                 }
             }

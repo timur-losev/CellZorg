@@ -15,7 +15,8 @@
 //     NonCollectingAggregator}.java
 //   aggregations/bucket/{BucketsAggregator,DeferableBucketAggregator}.java
 //   aggregations/bucket/terms/{TermsAggregatorFactory,TermsAggregator,
-//     SignificantTermsAggregatorFactory,GlobalOrdinalsStringTermsAggregator,
+//     SignificantTermsAggregatorFactory,SignificantTextAggregatorFactory,
+//     SignificanceLookup,GlobalOrdinalsStringTermsAggregator,
 //     MapStringTermsAggregator,NumericTermsAggregator,
 //     StringTermsAggregatorFromFilters,LongKeyedBucketOrds}.java
 //   aggregations/bucket/filter/{FilterByFilterAggregator,FiltersAggregator,
@@ -439,7 +440,7 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-fn active() -> bool {
+pub(super) fn active() -> bool {
     STATE.with(|s| s.borrow().as_ref().is_some_and(|st| st.suspended == 0))
 }
 
@@ -531,7 +532,8 @@ fn filter_weights(node: &Node, segments: usize, out: &mut Vec<FilterWeight>) {
     }
     // the leaves it built collectors for: every leaf, or (fewer
     // collectors than leaves, a deferred aggregator) those it collected
-    let leaves = if node.leaves >= segments as i64 { vec![true; segments] } else { node.docs_in.clone() };
+    // (a weight its factory created: every leaf the shard's searcher has)
+    let leaves = if node.weights_first || node.leaves >= segments as i64 { vec![true; segments] } else { node.docs_in.clone() };
     for (query, usage) in &node.weights {
         let usage = match usage {
             FilterUse::Sequential(_) => FilterUse::Sequential(leaf_collectors(node, &leaves)),
@@ -619,7 +621,8 @@ pub(crate) fn refusal(specs: &[AggSpec]) -> Option<String> {
             | AggKind::RareTerms(_)
             | AggKind::VariableWidthHistogram(_)
             | AggKind::AdjacencyMatrix(_)
-            | AggKind::Diversified(_) => None,
+            | AggKind::Diversified(_)
+            | AggKind::SignificantText(_) => None,
             other => Some(other.name()),
         };
         if let Some(what) = refused {
@@ -955,7 +958,33 @@ fn describe(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent) -> Result<Des
                 missing: s.missing.clone(),
                 ..TermsOpts::default()
             };
-            terms(cx, spec, r, parent, false, &[], &opts, true)?
+            superset_weight(spec, terms(cx, spec, r, parent, false, &[], &opts, true)?)?
+        }
+        // SignificantTextAggregatorFactory: unmapped, an anonymous
+        // NonCollectingAggregator; else a MapStringTermsAggregator over the
+        // (profiling) SignificantTextCollectorSource, breadth first
+        AggKind::SignificantText(_) if matches!(r.source, Source::Unmapped) => Desc::non_collecting("NonCollectingAggregator"),
+        AggKind::SignificantText(_) => {
+            // MapStringTermsAggregator.collectDebugInfo's order: its
+            // buckets, then the collector source's counters
+            let counters = [
+                "total_buckets",
+                "extract_ns",
+                "extract_count",
+                "collect_analyzed_ns",
+                "collect_analyzed_count",
+                "values_fetched",
+                "chars_fetched",
+            ];
+            let mut d = Desc {
+                mode: Mode::Buckets { dense: None },
+                sub_card: Card::Many,
+                counters: counters.into_iter().map(|k| (k, 0)).collect(),
+                ..Desc::of("MapStringTermsAggregator")
+            };
+            d.debug.push(("collection_strategy".into(), D::Str(format!("analyze {} from _source", spec.field))));
+            d.debug.push(("result_strategy".into(), D::Str("significant_terms".into())));
+            superset_weight(spec, deferring(spec, d))?
         }
         other => return Err(refused(format!("a [{}] aggregation", other.name()))),
     })
@@ -1584,6 +1613,13 @@ fn adapt_level(
                 adapted.push(Adapted { query, union, constant });
             }
             out.push((spec as *const AggSpec, adapted));
+        } else if let Some(filter) = super::significant::superset_filter(r) {
+            // SignificanceLookup: IndexSearcher.count of the background
+            // filter, as the aggregator is built
+            let query = rewrite(reader, &Query::ConstantScore(Box::new(filter.clone())))?;
+            let constant = constant_counts(reader, &query, &text)?;
+            let unused = "a superset filter is not united".to_string();
+            out.push((spec as *const AggSpec, vec![Adapted { query, union: Err(unused), constant }]));
         } else if matches!(spec.kind, AggKind::AdjacencyMatrix(_)) {
             // AdjacencyMatrixAggregatorFactory: each filter's weight over
             // its rewritten query as built, never united nor counted
@@ -1672,6 +1708,13 @@ fn constant_counts(reader: &mut IndexReader, q: &Query, text: &dyn QueryText) ->
         }
     }
     Ok(Ok(out))
+}
+
+/// Whether a counted search's query has its count on a leaf up front
+/// (Weight.count is not -1), so the hit count collector does not collect
+/// it; a query whose count is not modeled is taken as counted.
+pub(crate) fn counts_up_front(leaf: &mut core_codec_lucene::reader::Leaf, q: &Query, text: &dyn QueryText) -> bool {
+    !matches!(constant_count(leaf, q, text), Ok(Ok(false)))
 }
 
 fn constant_count(leaf: &mut core_codec_lucene::reader::Leaf, q: &Query, text: &dyn QueryText) -> Result<Result<bool, String>, DslError> {
@@ -1865,6 +1908,22 @@ fn filters(cx: &Cx, spec: &AggSpec, other: bool, parent: Parent) -> Result<Desc,
         weights,
         ..Desc::of("FiltersAggregator.Compatible")
     })
+}
+
+/// SignificanceLookup's count of the superset's documents through the
+/// background filter (alias, nested or the request's): a weight of the
+/// shard's searcher, counted on each leaf (collected where its count is
+/// not known up front), created before the main query's.
+fn superset_weight(spec: &AggSpec, mut d: Desc) -> Result<Desc, DslError> {
+    let adapted = STATE.with(|s| {
+        s.borrow().as_ref().and_then(|st| st.adapted.iter().find(|(p, _)| std::ptr::eq(*p, spec)).map(|(_, a)| a.clone()))
+    });
+    if let Some(a) = adapted.and_then(|a| a.into_iter().next()) {
+        let counted = a.constant.map_err(refused)?;
+        d.weights.push((a.query, FilterUse::Count(counted.into_iter().map(Some).collect())));
+        d.weights_first = true;
+    }
+    Ok(d)
 }
 
 /// AdjacencyMatrixAggregator: on each leaf a sequential access view of

@@ -568,6 +568,9 @@ pub(super) struct Built {
 struct Prepared {
     mode: Mode,
     superset_size: i64,
+    /// the filter the superset size counted the matches of (none: the
+    /// shard's maxDoc)
+    superset_filter: Option<Query>,
     /// the background frequency of each value the field holds on the shard,
     /// by the value as its format prints it (what the term query reads)
     freq: Arc<HashMap<String, i64>>,
@@ -719,7 +722,13 @@ fn prepare_one(
     };
     let texts = field_values(reader, spec, s, r, types)?;
     let freq = frequencies(reader, &spec.field, texts, types, filter.as_ref())?;
-    Ok(Some(Prepared { mode, superset_size, freq: Arc::new(freq) }))
+    Ok(Some(Prepared { mode, superset_size, superset_filter: filter.clone(), freq: Arc::new(freq) }))
+}
+
+/// The filter SignificanceLookup counted the superset's documents with on
+/// the shard's searcher (the profile's tree of its weight)
+pub(super) fn superset_filter(r: &Resolved) -> Option<&Query> {
+    r.sig.as_ref()?.prepared.as_ref()?.superset_filter.as_ref()
 }
 
 /// SignificanceLookup: the background filter inside the alias, nested and
@@ -758,7 +767,7 @@ fn prepare_text(reader: &mut IndexReader, spec: &AggSpec, r: &Resolved, types: &
     }
     let texts = terms.into_iter().map(|t| KeyFormat::Raw.format(&t)).collect::<Result<Vec<_>, _>>()?;
     let freq = frequencies(reader, &spec.field, texts, types, filter.as_ref())?;
-    Ok(Some(Prepared { mode: Mode::Map, superset_size, freq: Arc::new(freq) }))
+    Ok(Some(Prepared { mode: Mode::Map, superset_size, superset_filter: filter.clone(), freq: Arc::new(freq) }))
 }
 
 fn floating(name: &str) -> DslError {
@@ -1215,6 +1224,12 @@ pub(super) fn collect_text(
         None => None,
     };
     let mut spotter = t.filter_duplicate_text.then(dedup::Spotter::new);
+    // the profile: ProfilingSignificantTextCollectorSource's counters (its
+    // timers only under a profiler)
+    let profiling = super::profile::active();
+    let started = || profiling.then(std::time::Instant::now);
+    let since = |at: Option<std::time::Instant>| at.map_or(0, crate::profile::elapsed_nanos);
+    let (mut extract_ns, mut extract_count, mut analyzed_ns, mut analyzed_count, mut values, mut chars) = (0i64, 0i64, 0i64, 0i64, 0i64, 0i64);
     let mut order: Vec<(Vec<u8>, u64)> = Vec::new();
     let mut index: HashMap<Vec<u8>, usize> = HashMap::new();
     for (leaf, docs) in reader.leaves.iter().zip(matching) {
@@ -1225,6 +1240,9 @@ pub(super) fn collect_text(
         let sources = stored_sources(&leaf.seg)?;
         for &d in docs {
             let mut in_doc: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
+            // each source field's values are extracted from the document's
+            // source, an empty one where it has none
+            extract_count += paths.len() as i64;
             if let Some(bytes) = sources.get(d as usize).and_then(Option::as_ref) {
                 if !crate::source_filter::detected_as_json(bytes) {
                     return Err(unsupported(format!("[{TEXT_NAME}] over a _source that is not JSON is not supported yet")));
@@ -1232,8 +1250,14 @@ pub(super) fn collect_text(
                 let node = es_data::json::parse(bytes).map_err(|e| internal(e.message.into()))?;
                 let source = crate::update::from_node(&node, false);
                 for path in &paths {
-                    for v in crate::fetch_fields::extract_raw_values(path, &source) {
+                    let at = started();
+                    let raw = crate::fetch_fields::extract_raw_values(path, &source);
+                    extract_ns += since(at);
+                    for v in raw {
                         let text = crate::fetch_fields::java_to_string(&v);
+                        values += 1;
+                        // String.length: UTF-16 code units
+                        chars += text.encode_utf16().count() as i64;
                         let mut terms: Vec<String> = analyzer.analyze(&text).tokens.into_iter().map(|t| t.term).collect();
                         if let Some(sp) = spotter.as_mut() {
                             terms = dedup::deduplicate(terms, sp);
@@ -1246,11 +1270,14 @@ pub(super) fn collect_text(
                             if !in_doc.insert(bytes.clone()) {
                                 continue;
                             }
+                            let timed = started();
                             let at = *index.entry(bytes.clone()).or_insert_with(|| {
                                 order.push((bytes, 0));
                                 order.len() - 1
                             });
                             order[at].1 += doc_counts.of(d);
+                            analyzed_ns += since(timed);
+                            analyzed_count += 1;
                         }
                     }
                 }
@@ -1260,6 +1287,19 @@ pub(super) fn collect_text(
             }
         }
     }
+    for (key, n) in [
+        ("extract_ns", extract_ns),
+        ("extract_count", extract_count),
+        ("collect_analyzed_ns", analyzed_ns),
+        ("collect_analyzed_count", analyzed_count),
+        ("values_fetched", values),
+        ("chars_fetched", chars),
+    ] {
+        super::profile::counter(key, n);
+    }
+    // MapStringTermsAggregator's buckets: a term per bucket, a (doc, term)
+    // pair each time the collector source accepted one
+    super::profile::buckets_collected(order.len(), analyzed_count as usize);
     let leaves = matching.len();
     let entries = order.into_iter().map(|(t, c)| (SigKey::Bytes(t), c, vec![Vec::new(); leaves])).collect();
     finish(reader, spec, s, r, types, prepared, subset_size, Keys::Bytes(KeyFormat::Raw), entries, None)
