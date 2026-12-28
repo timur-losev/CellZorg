@@ -188,6 +188,7 @@ pub mod search_params;
 pub(crate) mod search_template;
 pub mod search_usage;
 pub mod cluster_stats;
+pub mod settings_file;
 pub mod settings_xcontent;
 mod search_shards;
 pub mod node_client;

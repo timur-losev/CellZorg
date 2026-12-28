@@ -33,15 +33,39 @@ fn main() {
         eprintln!("usage: cz-node <listen-addr> --data <path.data> [-E key=value ...]\n       cz-node <listen-addr> <index>=<shard-index-dir> ... [-E key=value ...]");
         std::process::exit(2);
     }
+    // The config directory (ES_PATH_CONF, as the launch scripts pass it,
+    // else <home>/config) and its elasticsearch.yml, under the -E settings
+    // (InternalSettingsPreparer.prepareEnvironment)
+    let config = std::env::var_os("ES_PATH_CONF").filter(|c| !c.is_empty()).map(PathBuf::from);
+    let input: Option<Vec<(String, String)>> =
+        settings.iter().map(|p| p.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect();
+    if let Some(input) = input {
+        let home = input.iter().rev().find(|(k, _)| k == "path.home").map(|(_, v)| PathBuf::from(v));
+        let config_dir = match (&config, &home) {
+            (Some(config), _) => Some(config.clone()),
+            (None, Some(home)) => Some(es_data::environment::absolute_normalized(home).join("config")),
+            (None, None) => None,
+        };
+        // Environment's constructor throws an IllegalStateException, which
+        // Command.main answers with ExitCodes.CODE_ERROR
+        if config.is_some() && home.is_none() {
+            eprintln!("java.lang.IllegalStateException: path.home is not configured");
+            std::process::exit(70);
+        }
+        let getenv = |name: &str| std::env::var(name).ok();
+        let prepared = es_rest::settings_file::prepare(config_dir.as_deref(), &input, &getenv).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(70); // ExitCodes.CODE_ERROR
+        });
+        settings = es_rest::settings_file::to_pairs(&prepared);
+    }
     let mut settings = NodeSettings::parse(&settings).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(78); // ExitCodes.CONFIG
     });
     settings.http_address = args[0].clone();
-    // Environment: the home and the config directory (ES_PATH_CONF, as the
-    // launch scripts pass it, else <home>/config), with the data and
+    // Environment: the home and the config directory, with the data and
     // repository paths the server also reads files from
-    let config = std::env::var_os("ES_PATH_CONF").filter(|c| !c.is_empty()).map(PathBuf::from);
     match (&settings.home, config) {
         (Some(home), config) => {
             let data: Vec<PathBuf> = match args.get(1).map(String::as_str) {
@@ -52,8 +76,6 @@ fn main() {
             eprintln!("  path.home [{}], config [{}]", env.home().display(), env.config_dir().display());
             es_data::environment::install(env);
         }
-        // Environment's constructor throws an IllegalStateException, which
-        // Command.main answers with ExitCodes.CODE_ERROR
         (None, Some(_)) => {
             eprintln!("java.lang.IllegalStateException: path.home is not configured");
             std::process::exit(70);
