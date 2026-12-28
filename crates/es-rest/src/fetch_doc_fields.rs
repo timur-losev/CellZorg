@@ -311,6 +311,9 @@ pub(crate) struct DocFieldsPlan {
     /// source field) and how
     stored: Vec<(String, String, Display)>,
     doc_values: Vec<(String, DocValue)>,
+    /// the `_size` metadata field (mapper-size) is asked for: a metadata
+    /// field of the hit (SearchHit.metaFields), not one of its fields
+    pub(crate) size: bool,
 }
 
 /// FieldTypeLookup.getMatchingFieldNames: every field for `*`, the fields
@@ -338,6 +341,10 @@ fn matching_field_names<'m>(mapping: &'m Mapping, pattern: &str) -> Vec<(String,
             all.push((m.to_string(), None));
         }
     }
+    // the installed plugins' metadata mappers (mapper-size)
+    if mapping.is_metadata_mapper(es_data::mapping::size::NAME) {
+        all.push((es_data::mapping::size::NAME.to_string(), None));
+    }
     if is_match_all_pattern(pattern) {
         all.sort_by(|a, b| a.0.cmp(&b.0));
         return all;
@@ -356,10 +363,15 @@ fn matching_field_names<'m>(mapping: &'m Mapping, pattern: &str) -> Vec<(String,
 }
 
 impl DocFieldsPlan {
+    /// A plan that reads nothing yet.
+    pub(crate) fn empty() -> DocFieldsPlan {
+        DocFieldsPlan { stored: Vec::new(), doc_values: Vec::new(), size: false }
+    }
+
     /// The stored fields the plan reads (StoredFieldsPhase's
     /// StoredFieldsSpec).
     pub(crate) fn stored_field_names(&self) -> impl Iterator<Item = &str> {
-        self.stored.iter().map(|(_, field, _)| field.as_str())
+        self.stored.iter().map(|(_, field, _)| field.as_str()).chain(self.size.then_some(es_data::mapping::size::NAME))
     }
 
     /// FetchDocValuesPhase runs: doc values fields are asked for.
@@ -377,7 +389,7 @@ impl DocFieldsPlan {
         doc_values: &[FieldAndFormat],
         types: &crate::dsl::FieldMap,
     ) -> Result<Option<DocFieldsPlan>, EsException> {
-        let mut plan = DocFieldsPlan { stored: Vec::new(), doc_values: Vec::new() };
+        let mut plan = DocFieldsPlan { stored: Vec::new(), doc_values: Vec::new(), size: false };
         if let Some(names) = stored.filter(|s| s.fetch_fields).and_then(|s| s.field_names.as_ref()) {
             for pattern in names {
                 // _id and _source are fetched anyway (the pattern itself)
@@ -385,6 +397,11 @@ impl DocFieldsPlan {
                     continue;
                 }
                 for (name, fm) in matching_field_names(mapping, pattern) {
+                    // SizeFieldType: stored, shown as a metadata field
+                    if name == es_data::mapping::size::NAME && fm.is_none() {
+                        plan.size = true;
+                        continue;
+                    }
                     // a stored sparse_vector keeps term vectors, no stored
                     // field (FeatureField is never stored)
                     let Some(fm) = fm.filter(|f| f.store && !matches!(f.kind, LeafKind::SparseVector(_))) else { continue };
@@ -407,13 +424,13 @@ impl DocFieldsPlan {
             };
             plan.doc_values.push((f.field.clone(), fetcher));
         }
-        Ok((!plan.stored.is_empty() || !plan.doc_values.is_empty()).then_some(plan))
+        Ok((!plan.stored.is_empty() || !plan.doc_values.is_empty() || plan.size).then_some(plan))
     }
 
     /// The doc values the fields option's DocValueFetchers read (no
     /// format: DocValueFormat.RAW), named by field.
     pub(crate) fn for_fields(mapping: &Mapping, index: &str, fields: &[String]) -> Result<Option<DocFieldsPlan>, EsException> {
-        let mut plan = DocFieldsPlan { stored: Vec::new(), doc_values: Vec::new() };
+        let mut plan = DocFieldsPlan { stored: Vec::new(), doc_values: Vec::new(), size: false };
         for f in fields {
             plan.doc_values.push((f.clone(), doc_value_fetcher(mapping, index, f, None)?));
         }
@@ -727,6 +744,15 @@ fn doc_value_fetcher(mapping: &Mapping, index: &str, name: &str, format: Option<
             es_data::document::TS_ROUTING_HASH_FIELD => return Ok(DocValue::RoutingHash(name.to_string())),
             _ => {}
         }
+    }
+    // SizeFieldType (mapper-size): an integer's sorted numeric doc values
+    if name == es_data::mapping::size::NAME && mapping.is_metadata_mapper(name) {
+        return match format {
+            Some(_) => Err(EsException::not_supported(format!(
+                "the [format] option of [docvalue_fields] on the field [{name}] is not supported yet"
+            ))),
+            None => Ok(DocValue::Long(name.to_string(), None)),
+        };
     }
     if crate::get_field_mapping::METADATA_FIELDS.contains(&name) {
         return match name {
@@ -1213,7 +1239,11 @@ pub(crate) fn get_fields(
         if name == "_ignored" {
             continue;
         }
-        if crate::get_field_mapping::METADATA_FIELDS.contains(&name) {
+        // SizeFieldMapper's field type (mapper-size): an integer
+        if name == es_data::mapping::size::NAME && mapping.is_metadata_mapper(name) {
+            meta.insert(name);
+            out.meta.push(DocumentField { name: name.to_string(), values: values_of(name, &Display::Integer)?, ignored: Vec::new() });
+        } else if crate::get_field_mapping::METADATA_FIELDS.contains(&name) {
             // _routing, the one stored metadata field visited here
             meta.insert(name);
             out.meta.push(DocumentField { name: name.to_string(), values: values_of(name, &Display::Text)?, ignored: Vec::new() });

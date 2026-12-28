@@ -155,6 +155,7 @@ pub mod path_trie;
 mod painless_execute;
 mod phrase_suggest;
 pub mod pit;
+pub mod plugins;
 pub mod put_mapping;
 pub mod put_settings;
 pub mod range_query;

@@ -1472,6 +1472,15 @@ fn build_mapped(
             "_ignored" => Resolved { name: meta.to_string(), type_name: "_ignored".into(), kind: Kind::Keyword, doc_values: true, stored: true },
             other => return Err(EsException::not_supported(format!("sorting on the metadata field [{other}] is not supported yet"))),
         }
+    } else if f.field == es_data::mapping::size::NAME && mapping.is_metadata_mapper(&f.field) {
+        // SizeFieldType (mapper-size): an integer with doc values
+        Resolved {
+            name: f.field.clone(),
+            type_name: "integer".into(),
+            kind: Kind::Number(es_data::mapping::NumberType::Integer),
+            doc_values: true,
+            stored: true,
+        }
     } else {
         // FieldSortBuilder.nested: validateMissingNestedPath for a mapped
         // field (no sort here takes a nested context), outside a nested

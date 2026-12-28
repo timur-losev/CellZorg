@@ -1087,7 +1087,11 @@ fn nodes_section(b: &mut XContentBuilder, node: &Node, answers: bool) {
     b.field_name("fs");
     crate::nodes_stats::render_cluster_fs_total(b, node.indices.as_ref().map(|i| i.data_path()), answers);
 
+    // ClusterStatsNodes.plugins: the nodes' plugin infos (one node here)
     b.start_array("plugins");
+    for p in crate::plugins::loaded() {
+        b.value_raw(&p.to_json());
+    }
     b.end_array();
     b.start_object(Some("network_types"));
     b.start_object(Some("transport_types"));

@@ -147,16 +147,29 @@ fn plugins_table(_: &RestRequest) -> Table {
     table
 }
 
-/// RestPluginsAction: GET /_cat/plugins. A row per plugin of each node;
-/// this node loads none. `include_bootstrap` is read and has no effect,
-/// as in Elasticsearch.
-pub fn plugins(_node: &Node, req: &RestRequest) -> Result<Response, EsException> {
+/// RestPluginsAction: GET /_cat/plugins. A row per plugin of each node,
+/// in name order (PluginsAndModules.getPluginInfos). `include_bootstrap`
+/// is read and has no effect, as in Elasticsearch.
+pub fn plugins(node: &Node, req: &RestRequest) -> Result<Response, EsException> {
     cat_request(req, plugins_table, |req| {
         let _include_bootstrap = req.param_as_bool("include_bootstrap", false)?;
         let _master_timeout = req.param_as_time("master_timeout")?;
         consume_deprecated_local(req)?;
         req.finish_prepare()?;
-        build_response(&plugins_table(req), req)
+        let local = &node.local;
+        let mut table = plugins_table(req);
+        let mut plugins: Vec<&crate::plugins::LoadedPlugin> = crate::plugins::loaded().iter().collect();
+        plugins.sort_by(|a, b| a.descriptor.name.cmp(&b.descriptor.name));
+        for p in plugins {
+            table.start_row();
+            table.add_cell(local.id.as_str());
+            table.add_cell(local.name.as_str());
+            table.add_cell(p.descriptor.name.as_str());
+            table.add_cell(p.descriptor.version.as_str());
+            table.add_cell(p.descriptor.description.as_str());
+            table.end_row();
+        }
+        build_response(&table, req)
     })
 }
 

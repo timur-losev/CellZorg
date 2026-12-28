@@ -794,6 +794,7 @@ components:
     strategy: direct-port-agpl
     source: elasticsearch
     priority: medium
+    notes: "Slice 1 (2026-12-28): the plugin compiled into the node and loaded as Elasticsearch loads plugins: <path.home>/plugins/mapper-size/plugin-descriptor.properties (written by cz-node plugin install mapper-size; PluginsUtils and PluginDescriptor checks in es-rest plugins.rs, the Properties format in cr-java-util), listed in _nodes plugins, _cat/plugins and _cluster/stats. The _size metadata field (es-data mapping/size.rs): enabled parsed, merged and rendered as SizeFieldMapper does; the source length indexed as an integer with points, doc values and a stored value; queries, aggregations, sorts and field_caps see an integer field type; get and search stored_fields show it as a metadata field, and so does the fields option naming it, docvalue_fields read its doc values. Suite mapper_size 1 of 1. A descriptor naming the plugin class under another plugin name, a stable plugin and a native controller are refused explicitly (DIVERGENCES D-0131). Not yet: a format for _size in docvalue_fields or fields (refused explicitly)."
   - name: plugins-repository-hdfs
     es_path: plugins/repository-hdfs
     files: 16

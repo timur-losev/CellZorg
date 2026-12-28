@@ -116,6 +116,7 @@ pub mod rank_feature;
 pub mod join;
 pub mod percolator;
 pub mod scaled_float;
+pub mod size;
 pub mod sparse_vector;
 pub mod token_count;
 
@@ -1510,6 +1511,10 @@ pub struct MetadataMappers {
     pub data_stream_timestamp: Option<bool>,
     /// ProvidedIdFieldMapper `mode`, when `_id` gives it
     pub id_mode: Option<IdMode>,
+    /// SizeFieldMapper (the mapper-size plugin), when `_size` is given:
+    /// its `enabled`, None when not given (a merge takes the given mapper
+    /// whole: an empty `_size` resets it to the default)
+    pub size: Option<Option<bool>>,
 }
 
 /// ProvidedIdFieldMapper.Mode: `_id` as a stored field with terms
@@ -1540,6 +1545,11 @@ impl MetadataMappers {
     /// MappingLookup.isDataStreamTimestampFieldEnabled: false unless set
     pub fn data_stream_timestamp_enabled(&self) -> bool {
         self.data_stream_timestamp == Some(true)
+    }
+
+    /// SizeFieldMapper.enabled(): false unless set
+    pub fn size_enabled(&self) -> bool {
+        self.size == Some(Some(true))
     }
 }
 
@@ -1991,14 +2001,14 @@ fn source_keep_mode(v: &Value) -> Result<SourceKeepMode, MappingError> {
 
 /// MetadataFieldMapper.Builder.parseMetadataField: a parameter the mapper
 /// does not have.
-fn unknown_metadata_param(name: &str, field: &str) -> MappingError {
+pub(crate) fn unknown_metadata_param(name: &str, field: &str) -> MappingError {
     mpe(format!("unknown parameter [{name}] on metadata field [{field}]"))
 }
 
 /// A metadata field's boolean parameter: Parameter.boolParam's parser
 /// (XContentMapValues.nodeBooleanValue), which parseMetadataField calls
 /// without the field mappers' null check.
-fn metadata_bool(v: &Value) -> Result<bool, MappingError> {
+pub(crate) fn metadata_bool(v: &Value) -> Result<bool, MappingError> {
     if v.is_null() {
         return Err(failed("null_pointer_exception", "Cannot invoke \"Object.toString()\" because \"node\" is null"));
     }
@@ -2122,6 +2132,12 @@ pub const METADATA_FIELDS: &[&str] = &[
     "_nested_path", "_ignored_source", "_tsid", "_ts_routing_hash", "_data_stream_timestamp", "_tier", "_feature",
     "_index_mode",
 ];
+
+/// MapperRegistry's metadata mappers: the distribution's, and those of the
+/// node's installed plugins (mapper-size's `_size`).
+pub fn is_registered_metadata_field(name: &str) -> bool {
+    METADATA_FIELDS.contains(&name) || (name == size::NAME && size::installed())
+}
 
 /// IndexMode.HOST_NAME
 pub const HOST_NAME_FIELD: &str = "host.name";
@@ -2798,7 +2814,7 @@ impl Mapping {
         let mut rest: Vec<(&String, &Value)> = Vec::new();
         let mut meta = None;
         for (k, val) in remaining {
-            if METADATA_FIELDS.contains(&k.as_str()) {
+            if is_registered_metadata_field(k) {
                 let Some(params) = val.as_object() else {
                     return Err(iae(format!("[{k}] config must be an object")));
                 };
@@ -2807,6 +2823,7 @@ impl Mapping {
                         (m.metadata.routing_required, m.metadata.routing_doc_values) = parse_routing_params(params)?;
                     }
                     "_source" => m.metadata.source = Some(parse_source_params(params, &mut pending)?),
+                    size::NAME => m.metadata.size = Some(size::parse_params(params)?),
                     "_data_stream_timestamp" => {
                         let mut enabled = None;
                         for (name, v) in params {
@@ -3508,7 +3525,7 @@ impl Mapping {
     /// are field mappers of its MappingLookup too (_tsid and
     /// _ts_routing_hash those of a time_series index only).
     pub fn is_metadata_mapper(&self, name: &str) -> bool {
-        METADATA_FIELDS.contains(&name) && (self.time_series.is_some() || !matches!(name, "_tsid" | "_ts_routing_hash"))
+        is_registered_metadata_field(name) && (self.time_series.is_some() || !matches!(name, "_tsid" | "_ts_routing_hash"))
     }
 
     /// The names FieldTypeLookup maps to another field's type, with that

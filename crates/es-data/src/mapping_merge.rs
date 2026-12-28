@@ -950,6 +950,11 @@ fn merge_metadata(
         }
         existing.data_stream_timestamp = Some(enabled);
     }
+    // SizeFieldMapper: an updateable parameter, the given mapper's value
+    // (its default when the mapper does not set it)
+    if incoming.size.is_some() {
+        existing.size = incoming.size;
+    }
     if let Some(to) = incoming.id_mode {
         let from = existing.id_mode.unwrap_or(default_id_mode);
         if from != to {

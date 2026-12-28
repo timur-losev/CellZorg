@@ -1463,6 +1463,12 @@ pub fn parse_request_document(
     let mut primary_term = DocField::new("_primary_term");
     primary_term.doc_value = Some(DocValue::Numeric(seq.primary_term));
     ctx.fields.push(primary_term);
+    // SizeFieldMapper.postParse (mapper-size): the length of the source as
+    // given, NumberType.INTEGER.addFields with points, doc values and a
+    // stored value
+    if ctx.mapping.metadata.size_enabled() {
+        ctx.fields.extend(size_fields(source.len()));
+    }
     // SourceFieldMapper.postParse; a document that updates the mapping is
     // parsed again once the update is applied, and only then indexed
     if ctx.mapping.source.mode == SourceMode::ColumnarStored && ctx.dynamic.created.is_empty() {
@@ -2126,6 +2132,18 @@ fn in_nested_doc(
     Ok(())
 }
 
+/// SizeFieldMapper.postParse's fields: an IntPoint, sorted numeric doc
+/// values and a stored int (sourceToParse.source().originalBytes().length()).
+fn size_fields(len: usize) -> [DocField; 2] {
+    let value = len as i32;
+    let mut field = DocField::new(crate::mapping::size::NAME);
+    field.point = Some(((value as u32) ^ 0x8000_0000).to_be_bytes().to_vec());
+    field.doc_value = Some(DocValue::SortedNumeric(i64::from(value)));
+    let mut stored = DocField::new(crate::mapping::size::NAME);
+    stored.stored = Some(StoredW::Int(value));
+    [field, stored]
+}
+
 /// SequenceIDFields' _seq_no field: a SingleValueLongField (a point and
 /// numeric doc values) for POINTS_AND_DOC_VALUES,
 /// NumericDocValuesField.indexedField (doc values with a range skip index)
@@ -2446,6 +2464,9 @@ pub const RECOVERY_SOURCE: &str = "_recovery_source";
 /// _ts_routing_hash mappers are not among them; under those names a
 /// document's values are ordinary fields).
 fn root_metadata_mapper(name: &str) -> Option<&'static str> {
+    if name == crate::mapping::size::NAME && crate::mapping::size::installed() {
+        return Some(crate::mapping::size::NAME);
+    }
     crate::mapping::METADATA_FIELDS.iter().copied().find(|m| *m == name && !matches!(*m, "_tsid" | "_ts_routing_hash"))
 }
 

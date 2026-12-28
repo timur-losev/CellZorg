@@ -381,7 +381,11 @@ fn field_types(mapping: &Mapping) -> Vec<FieldType<'_>> {
     }
     let time_series = mapping.time_series.is_some();
     let mut out = Vec::new();
-    let metadata = METADATA.iter().chain(if time_series { TIME_SERIES_METADATA } else { &[] });
+    // the installed plugins' metadata field types: mapper-size's
+    // SizeFieldType, an integer with points and doc values
+    let plugins: &[(&str, &str, bool, bool)] =
+        if es_data::mapping::size::installed() { &[(es_data::mapping::size::NAME, "integer", true, true)] } else { &[] };
+    let metadata = METADATA.iter().chain(if time_series { TIME_SERIES_METADATA } else { &[] }).chain(plugins);
     for &(name, ty, searchable, aggregatable) in metadata {
         // RoutingFieldType with doc values builds field data
         // (isAggregatable)

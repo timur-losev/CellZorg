@@ -16,6 +16,9 @@
 // writable (index, bulk, get, refresh, flush, delete), the others are served
 // read-only. The name=dir
 // form serves read-only _search/_count from each directory's latest commit.
+//
+// cz-node plugin list|install <name>...|remove <name>... -Epath.home=<home>
+// manages the plugins of <home>/plugins (the node loads them at start).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -25,6 +28,10 @@ use es_rest::action::{IndexEntry, Node, NodeSettings};
 use es_rest::http::{serve, serve_listeners};
 
 fn main() {
+    // the plugin command (the distribution's elasticsearch-plugin)
+    if std::env::args().nth(1).as_deref() == Some("plugin") {
+        std::process::exit(plugin_command(std::env::args().skip(2).collect()));
+    }
     let mut args = Vec::new();
     let mut settings = Vec::new();
     let mut it = std::env::args().skip(1);
@@ -140,6 +147,21 @@ fn main() {
         eprintln!("fatal exception while starting the node: {e}");
         std::process::exit(1);
     }
+    // PluginsLoader.loadPluginsBundles: <home>/plugins
+    if let Some(home) = &settings.home {
+        match es_rest::plugins::load(&home.join("plugins"), &es_rest::nodes_info::module_names()) {
+            Ok(plugins) => {
+                for p in &plugins {
+                    eprintln!("  loaded plugin [{}]", p.descriptor.name);
+                }
+                es_rest::plugins::activate(plugins);
+            }
+            Err(e) => {
+                eprintln!("fatal exception while starting the node: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     es_rest::action::install_breakers();
     es_rest::analysis_scripts::install();
     es_rest::index_time_scripts::install();
@@ -200,5 +222,107 @@ fn main() {
             serve(&addr, handler).expect("serve");
         }
         (None, None) => unreachable!("a listen address or bound sockets"),
+    }
+}
+
+/// `cz-node plugin <list|install|remove> [name ...] -Epath.home=<home>`:
+/// the plugins of <home>/plugins. The plugins are compiled into the node;
+/// installing one writes its descriptor, which the node reads at start.
+fn plugin_command(args: Vec<String>) -> i32 {
+    let mut home: Option<PathBuf> = std::env::var_os("ES_HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let mut words = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let setting = match a.strip_prefix("-E") {
+            Some("") => it.next(),
+            Some(kv) => Some(kv.to_string()),
+            None => {
+                words.push(a);
+                continue;
+            }
+        };
+        match setting.as_deref().and_then(|kv| kv.split_once('=')) {
+            Some(("path.home", v)) => home = Some(PathBuf::from(v)),
+            _ => {
+                eprintln!("ERROR: only -Epath.home=<home> is accepted by the plugin command");
+                return 64; // ExitCodes.USAGE
+            }
+        }
+    }
+    let Some(home) = home else {
+        eprintln!("ERROR: the plugin command needs the node's home: -Epath.home=<home> (or ES_HOME)");
+        return 64;
+    };
+    let dir = es_data::environment::absolute_normalized(&home).join("plugins");
+    let (command, names) = match words.split_first() {
+        Some((c, rest)) => (c.as_str(), rest),
+        None => ("", &[][..]),
+    };
+    let known = || es_rest::plugins::COMPILED_IN.iter().map(|p| p.name).collect::<Vec<_>>().join(", ");
+    match command {
+        "list" => {
+            let mut found: Vec<String> = std::fs::read_dir(&dir)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .filter(|n| !n.starts_with('.'))
+                        .collect()
+                })
+                .unwrap_or_default();
+            found.sort();
+            for name in found {
+                println!("{name}");
+            }
+            0
+        }
+        "install" if !names.is_empty() => {
+            for name in names {
+                let Some(p) = es_rest::plugins::COMPILED_IN.iter().find(|p| p.name == name.as_str()) else {
+                    eprintln!("ERROR: Unknown plugin {name}; the plugins of this node are: {}", known());
+                    return 64;
+                };
+                let target = dir.join(name);
+                if target.exists() {
+                    eprintln!(
+                        "ERROR: plugin directory [{}] already exists; if you need to update the plugin, uninstall it first using command 'remove {name}'",
+                        target.display()
+                    );
+                    return 74; // ExitCodes.IO_ERROR
+                }
+                println!("-> Installing {name}");
+                let written = std::fs::create_dir_all(&target).and_then(|()| {
+                    std::fs::write(target.join(es_rest::plugins::INTERNAL_DESCRIPTOR_FILENAME), es_rest::plugins::descriptor_text(p))
+                });
+                if let Err(e) = written {
+                    eprintln!("ERROR: {e}");
+                    return 74;
+                }
+                println!("-> Installed {name}");
+            }
+            0
+        }
+        "remove" if !names.is_empty() => {
+            for name in names {
+                let target = dir.join(name);
+                if !target.exists() {
+                    eprintln!("ERROR: plugin [{name}] not found; run 'elasticsearch-plugin list' to get list of installed plugins");
+                    return 65; // ExitCodes.DATA_ERROR
+                }
+                println!("-> removing [{name}]...");
+                // the marker a failed removal leaves (checkForFailedPluginRemovals)
+                let removing = dir.join(format!(".removing-{name}"));
+                if let Err(e) = std::fs::rename(&target, &removing).and_then(|()| std::fs::remove_dir_all(&removing)) {
+                    eprintln!("ERROR: {e}");
+                    return 74;
+                }
+            }
+            0
+        }
+        _ => {
+            eprintln!("usage: cz-node plugin list|install <name>...|remove <name>... -Epath.home=<home>");
+            eprintln!("the plugins of this node: {}", known());
+            64
+        }
     }
 }

@@ -457,6 +457,10 @@ impl FieldFetcher {
             if matches!(pattern, "_routing" | "_ignored_source") {
                 continue;
             }
+            // ... and so does mapper-size's stored _size
+            if pattern == es_data::mapping::size::NAME && mapping.is_metadata_mapper(pattern) {
+                continue;
+            }
             if f.include_unmapped == Some(true) {
                 unmapped_patterns.push(f.field.clone());
             }

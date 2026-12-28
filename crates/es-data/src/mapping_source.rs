@@ -77,6 +77,11 @@ pub fn mapping_source(m: &Mapping) -> Value {
     if !routing.is_empty() {
         body.insert("_routing".into(), Value::Object(routing));
     }
+    // SizeFieldMapper (mapper-size): an explicit `enabled`
+    // (MetadataFieldMapper.toXContent: hasNonDefaultParameters)
+    if let Some(Some(enabled)) = m.metadata.size {
+        body.insert(crate::mapping::size::NAME.into(), serde_json::json!({"enabled": enabled}));
+    }
     // SourceFieldMapper: an explicit `enabled`, then the includes and
     // excludes when there are any (`mode` is a no-op, never written); the
     // default mapper writes nothing

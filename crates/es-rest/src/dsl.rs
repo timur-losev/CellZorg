@@ -1100,6 +1100,12 @@ pub fn kinds_from_mapping_with(mapping: &Value, analysis: &IndexAnalyzers) -> Fi
     if let Some(props) = root.get("properties").and_then(Value::as_object) {
         flatten_props("", props, analysis, &mut out);
     }
+    // SizeFieldType (the mapper-size plugin's metadata mapper, whether
+    // enabled or not): an integer with points and doc values
+    if es_data::mapping::size::installed() {
+        let size = serde_json::json!({ es_data::mapping::size::NAME: {"type": "integer"} });
+        flatten_props("", size.as_object().expect("an object"), analysis, &mut out);
+    }
     out
 }
 

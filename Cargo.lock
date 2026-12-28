@@ -91,6 +91,10 @@ name = "cr-java-regex"
 version = "0.0.1"
 
 [[package]]
+name = "cr-java-util"
+version = "0.0.1"
+
+[[package]]
 name = "cr-roaring"
 version = "0.0.1"
 
@@ -175,6 +179,7 @@ dependencies = [
  "cr-java-math",
  "cr-java-net",
  "cr-java-regex",
+ "cr-java-util",
  "cr-roaring",
  "es-codec",
  "es-data",

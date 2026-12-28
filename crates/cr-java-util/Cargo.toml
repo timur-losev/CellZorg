@@ -1,0 +1,11 @@
+[package]
+name = "cr-java-util"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The JDK's java.util formats a Java server reads, such as Properties files (clean-room, from black-box specs)"
+publish = false
+
+[lints]
+workspace = true

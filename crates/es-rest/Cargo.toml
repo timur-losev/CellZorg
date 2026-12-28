@@ -12,6 +12,7 @@ core-codec-lucene = { path = "../core-codec-lucene" }
 cr-break-iterator = { path = "../cr-break-iterator" }
 cr-java-math = { path = "../cr-java-math" }
 cr-java-net = { path = "../cr-java-net" }
+cr-java-util = { path = "../cr-java-util" }
 cr-java-regex = { path = "../cr-java-regex" }
 cr-roaring = { path = "../cr-roaring" }
 es-codec = { path = "../es-codec" }

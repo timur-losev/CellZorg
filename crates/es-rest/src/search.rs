@@ -729,6 +729,7 @@ impl Target<'_> {
         };
         let mapping = svc.mapping();
         let patterns: Option<Vec<String>> = fields.map(|f| f.iter().map(|f| f.field.clone()).collect());
+        let size_named = fields.and_then(|f| f.iter().find(|f| f.field == es_data::mapping::size::NAME));
         // a source the synthetic loader rebuilds (MappingLookup.newSourceLoader
         // or a forced one: SearchExecutionContext.newSourceLoader) under the
         // filter of the vector fields left out
@@ -763,7 +764,20 @@ impl Target<'_> {
             }
             false => None,
         };
-        let doc_fields = DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default(), kinds)?;
+        let mut doc_fields =
+            DocFieldsPlan::create(&mapping, &self.name, stored_fields, docvalue_fields.unwrap_or_default(), kinds)?;
+        // FetchFieldsPhase: a stored metadata field named in the fields
+        // option goes to the metadata fetcher: mapper-size's _size (its
+        // DocValueFetcher)
+        if let (Some(f), true) = (size_named, mapping.is_metadata_mapper(es_data::mapping::size::NAME)) {
+            if f.format.is_some() {
+                return Err(EsException::not_supported(format!(
+                    "the [format] option of [fields] on the field [{}] is not supported yet",
+                    f.field
+                )));
+            }
+            doc_fields.get_or_insert_with(DocFieldsPlan::empty).size = true;
+        }
         let synthetic_id = mapping.time_series.as_ref().is_some_and(|t| t.synthetic_id);
         // FetchSourcePhase.process on an index whose mapping disables the
         // source: no source, and a filter asked for fails the hit
@@ -5472,6 +5486,8 @@ fn fetch_hit(
         ords[local].first().map(|&o| String::from_utf8_lossy(&terms[o as usize]).into_owned())
     });
     let mut loaded: Option<Loaded> = None;
+    // the `_size` stored value, when asked for (mapper-size)
+    let mut size: Option<i32> = None;
     // the fields, the highlighters and the inner hits read the source
     let reads_source =
         fields.is_some() || highlight.as_ref().is_some_and(|(h, ..)| h.needs_source()) || !inner.plans.is_empty();
@@ -5491,6 +5507,10 @@ fn fetch_hit(
                     crate::field_usage::stored_fields(&["_routing"]);
                 }
                 routing = Some(s.clone())
+            }
+            (Some(es_data::mapping::size::NAME), StoredValue::Int(v)) if plan.doc_fields.as_ref().is_some_and(|d| d.size) => {
+                crate::field_usage::stored_fields(&[es_data::mapping::size::NAME]);
+                size = Some(*v)
             }
             (Some("_source"), StoredValue::Binary(b)) if plan.synthetic.is_none() && plan.source_enabled => {
                 if takes_source {
@@ -5530,12 +5550,22 @@ fn fetch_hit(
     }
     one.push_str(&version_and_seq_no(plan, fetch, local, inner.seq_no_render));
     one.push_str(&format!(r#","_score":{score}"#));
+    // SearchHit.metaFields: a HashMap, _ignored as its values, the others
+    // as their first value
+    let mut meta: Vec<(&str, String)> = Vec::new();
     if !ignored.is_empty() {
         let names: Vec<String> = ignored.iter().map(|s| string(s)).collect();
-        one.push_str(&format!(r#","_ignored":[{}]"#, names.join(",")));
+        meta.push(("_ignored", format!("[{}]", names.join(","))));
     }
-    if let Some(r) = routing {
-        one.push_str(&format!(r#","_routing":{}"#, string(&r)));
+    if let Some(r) = &routing {
+        meta.push(("_routing", string(r)));
+    }
+    if let Some(v) = size {
+        meta.push((es_data::mapping::size::NAME, v.to_string()));
+    }
+    let names: Vec<&str> = meta.iter().map(|(n, _)| *n).collect();
+    for i in core_codec_lucene::java_hash::hash_map_order(&names) {
+        one.push_str(&format!(r#",{}:{}"#, string(meta[i].0), meta[i].1));
     }
     if let Some(src) = source {
         one.push_str(r#","_source":"#);

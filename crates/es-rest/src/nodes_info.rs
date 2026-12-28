@@ -27,7 +27,7 @@
 // - process: this process's id; memory is never locked;
 // - http: the address it serves and Elasticsearch's default maximum
 //   content length, which the HTTP layer enforces;
-// - plugins: none; modules: those of the default distribution whose
+// - plugins: those the node loaded (crate::plugins); modules: those of the default distribution whose
 //   features this node serves, in part, with their descriptors (the
 //   modules' build files); ingest: the processors it runs;
 // - aggregations: the aggregations it serves and their value types.
@@ -57,6 +57,11 @@ struct Module {
 
 /// The java.version of the modules' descriptors.
 const MODULE_JAVA_VERSION: &str = "21";
+
+/// The names of the node's modules (the plugins may extend them).
+pub fn module_names() -> Vec<&'static str> {
+    MODULES.iter().map(|m| m.name).collect()
+}
 
 /// The modules of the default distribution whose features this node
 /// serves, in part (FEATURE_MATRIX), by name.
@@ -461,7 +466,8 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
         f.push(format!(r#""http":{{{}}}"#, members.join(",")));
     }
     if wants("plugins") {
-        f.push(r#""plugins":[]"#.to_string());
+        let plugins: Vec<String> = crate::plugins::loaded().iter().map(crate::plugins::LoadedPlugin::to_json).collect();
+        f.push(format!(r#""plugins":[{}]"#, plugins.join(",")));
         // PluginsAndModules.getModuleInfos: sorted by name
         let modules: Vec<String> = MODULES
             .iter()
