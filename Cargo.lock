@@ -80,6 +80,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cr-java-net"
+version = "0.0.1"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "cr-java-regex"
 version = "0.0.1"
 
@@ -166,6 +173,7 @@ dependencies = [
  "core-codec-lucene",
  "cr-break-iterator",
  "cr-java-math",
+ "cr-java-net",
  "cr-java-regex",
  "cr-roaring",
  "es-codec",

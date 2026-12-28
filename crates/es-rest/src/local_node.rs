@@ -63,8 +63,12 @@ pub struct LocalNode {
     pub host_address: String,
     /// TransportAddress.toString
     pub transport_address: String,
-    /// the HTTP address the node serves (bound and published)
+    /// NetworkAddress.format of the HTTP publish address
     pub http_address: String,
+    /// TransportAddress.toString of each bound HTTP socket
+    pub http_bound: Vec<String>,
+    /// HttpInfo's publish_address
+    pub http_publish: String,
     /// node.attr.* settings, without the prefix
     pub attributes: BTreeMap<String, String>,
     pub roles: Vec<&'static str>,
@@ -97,6 +101,24 @@ pub fn format_address(host: &str, port: u16) -> String {
 
 impl LocalNode {
     pub fn new(id: String, settings: &crate::action::NodeSettings) -> LocalNode {
+        if let Some(a) = &settings.http_addresses {
+            return LocalNode {
+                id,
+                name: settings.node_name.clone(),
+                external_id: settings.external_id.clone().unwrap_or_else(|| settings.node_name.clone()),
+                ephemeral_id: es_index::uuids::random_base64_uuid(),
+                host_name: a.host_name.clone(),
+                host_address: a.host_address.clone(),
+                transport_address: a.transport_address.clone(),
+                http_address: a.publish_address.clone(),
+                http_bound: a.bound.clone(),
+                http_publish: a.publish.clone(),
+                attributes: settings.attributes.clone(),
+                roles: DEFAULT_ROLES.to_vec(),
+                start_millis: es_index::shard::now_millis(),
+            };
+        }
+        // the test form's listen address, bound and published as given
         let (host, port) = split_host_port(&settings.http_address);
         let host_address = match host.as_str() {
             "localhost" => "127.0.0.1".to_string(),
@@ -110,6 +132,8 @@ impl LocalNode {
             host_name: host.clone(),
             transport_address: format_address(&host_address, TRANSPORT_PORT),
             http_address: format_address(&host_address, port.unwrap_or(9200)),
+            http_bound: vec![format_address(&host_address, port.unwrap_or(9200))],
+            http_publish: format_address(&host_address, port.unwrap_or(9200)),
             host_address,
             attributes: settings.attributes.clone(),
             roles: DEFAULT_ROLES.to_vec(),

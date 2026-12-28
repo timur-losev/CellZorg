@@ -189,8 +189,17 @@ pub struct NodeSettings {
     /// every setting the node was started with, as given (the node
     /// settings the nodes info API shows), path.data included
     pub given: crate::settings_xcontent::Settings,
-    /// the HTTP address the node serves (its first argument)
+    /// the HTTP address the node serves when its command line names one
+    /// (the test form `cz-node <listen-addr> ...`); otherwise the http.*
+    /// and network.* settings place it (crate::network)
     pub http_address: String,
+    /// http.port, http.host, network.host and the rest of HttpTransportSettings
+    /// and NetworkService's host settings
+    pub http: crate::network::HttpNetworkSettings,
+    /// path.data (Environment.PATH_DATA_SETTING), when given: one path
+    pub data_path: Option<std::path::PathBuf>,
+    /// the addresses the HTTP server bound from the settings, once bound
+    pub http_addresses: Option<crate::network::HttpAddresses>,
     /// cluster.routing.allocation.disk.watermark.{low,high,flood_stage}
     /// (DiskThresholdSettings; dynamic cluster settings in Elasticsearch)
     pub disk_watermarks: crate::disk_watermarks::DiskWatermarks,
@@ -230,6 +239,8 @@ impl NodeSettings {
         let mut reindex_remote_whitelist = Vec::new();
         let mut reindex_remote_blocklist = Vec::new();
         let mut processors = None;
+        let mut http = crate::network::HttpNetworkSettings::default();
+        let mut data_path = None;
         let (mut regex_enabled, mut regex_limit_factor) = (None, None);
         for p in pairs {
             let (k, v) = p.split_once('=').ok_or_else(|| format!("setting [{p}] must be in the form key=value"))?;
@@ -272,6 +283,17 @@ impl NodeSettings {
                 "script.painless.regex.enabled" => regex_enabled = Some(v.to_string()),
                 "script.painless.regex.limit-factor" => regex_limit_factor = Some(v.to_string()),
                 "node.processors" => processors = Some(crate::thread_pool::parse_node_processors(v)?),
+                _ if http.accept(k, v)? => {}
+                // a list setting: more than one data path (deprecated since
+                // 7.13) is not served here
+                "path.data" => {
+                    let paths: Vec<&str> = v.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+                    match paths.as_slice() {
+                        [one] => data_path = Some(std::path::PathBuf::from(one)),
+                        [] => {}
+                        _ => return Err(format!("setting [path.data] with more than one path [{v}] is not supported yet")),
+                    }
+                }
                 _ => return Err(format!("setting [{k}] is not supported yet")),
             }
         }
@@ -300,6 +322,9 @@ impl NodeSettings {
             reindex_remote_whitelist,
             reindex_remote_blocklist,
             processors,
+            http,
+            data_path,
+            http_addresses: None,
         })
     }
 }

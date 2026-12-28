@@ -66,7 +66,25 @@ pub type Handler = Arc<dyn Fn(Request) -> Response + Send + Sync>;
 pub const CONNECTION_STACK_SIZE: usize = 64 << 20;
 
 pub fn serve(addr: &str, handler: Handler) -> std::io::Result<()> {
-    let listener = TcpListener::bind(addr)?;
+    accept(TcpListener::bind(addr)?, handler);
+    Ok(())
+}
+
+/// Serve on sockets already bound (the HTTP server's bound addresses):
+/// one accepting thread for each, the last on the calling thread.
+pub fn serve_listeners(mut listeners: Vec<TcpListener>, handler: Handler) -> std::io::Result<()> {
+    let Some(last) = listeners.pop() else {
+        return Ok(());
+    };
+    for listener in listeners {
+        let h = handler.clone();
+        std::thread::Builder::new().name("http_server_worker".into()).spawn(move || accept(listener, h))?;
+    }
+    accept(last, handler);
+    Ok(())
+}
+
+fn accept(listener: TcpListener, handler: Handler) {
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(s) => s,
@@ -82,7 +100,6 @@ pub fn serve(addr: &str, handler: Handler) -> std::io::Result<()> {
         // no thread for it: the connection is dropped, closing it
         drop(spawned);
     }
-    Ok(())
 }
 
 fn reason_phrase(status: u16) -> &'static str {

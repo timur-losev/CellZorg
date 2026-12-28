@@ -1,0 +1,14 @@
+[package]
+name = "cr-java-net"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Internet addresses, name resolution and network interfaces as the JDK's java.net classes present them (clean-room, from black-box specs)"
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

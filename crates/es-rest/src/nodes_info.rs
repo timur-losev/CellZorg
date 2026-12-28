@@ -451,8 +451,8 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
     }
     if wants("http") {
         let mut members = vec![
-            format!(r#""bound_address":[{}]"#, string(&local.http_address)),
-            format!(r#""publish_address":{}"#, string(&local.http_address)),
+            format!(r#""bound_address":[{}]"#, local.http_bound.iter().map(|b| string(b)).collect::<Vec<_>>().join(",")),
+            format!(r#""publish_address":{}"#, string(&local.http_publish)),
         ];
         if human {
             members.push(r#""max_content_length":"100mb""#.to_string());

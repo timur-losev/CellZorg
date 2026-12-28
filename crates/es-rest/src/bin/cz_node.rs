@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Method: original.
 //
-// Usage: cz-node <listen-addr> --data <path.data> [-E key=value ...]
+// Usage: cz-node [--data <path.data>] [-E key=value ...]
+//        cz-node <listen-addr> --data <path.data> [-E key=value ...]
 //        cz-node <listen-addr> <index-name>=<shard-index-dir> ... [-E key=value ...]
 // -E sets a node setting (node.name, cluster.name), as on Elasticsearch's
 // command line; both `-E key=value` and `-Ekey=value` are accepted.
+// Without a listen address the node starts as Elasticsearch does: the
+// http.* and network.* settings place the HTTP server (by default the
+// loopback addresses, on the first free port of 9200-9300), and the data
+// path is --data, else path.data, else <path.home>/data. A listen address
+// (the test form) binds that one socket instead.
 // With --data the node locks the data path and leads its persisted cluster
 // state (bootstrapping one on an empty path): the indices it can serve are
 // writable (index, bulk, get, refresh, flush, delete), the others are served
@@ -16,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use es_rest::action::{IndexEntry, Node, NodeSettings};
-use es_rest::http::serve;
+use es_rest::http::{serve, serve_listeners};
 
 fn main() {
     let mut args = Vec::new();
@@ -29,9 +35,17 @@ fn main() {
             None => args.push(a),
         }
     }
-    if args.len() < 2 {
-        eprintln!("usage: cz-node <listen-addr> --data <path.data> [-E key=value ...]\n       cz-node <listen-addr> <index>=<shard-index-dir> ... [-E key=value ...]");
+    // the test form names its listen address first
+    let listen = match args.first() {
+        Some(a) if a != "--data" => Some(args.remove(0)),
+        _ => None,
+    };
+    let usage = || {
+        eprintln!("usage: cz-node [--data <path.data>] [-E key=value ...]\n       cz-node <listen-addr> --data <path.data> [-E key=value ...]\n       cz-node <listen-addr> <index>=<shard-index-dir> ... [-E key=value ...]");
         std::process::exit(2);
+    };
+    if (listen.is_some() && args.is_empty()) || (args.first().map(String::as_str) == Some("--data") && args.len() != 2) {
+        usage();
     }
     // The config directory (ES_PATH_CONF, as the launch scripts pass it,
     // else <home>/config) and its elasticsearch.yml, under the -E settings
@@ -63,14 +77,52 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(78); // ExitCodes.CONFIG
     });
-    settings.http_address = args[0].clone();
+    // the data path: --data, else path.data, else <home>/data
+    // (Environment.PATH_DATA_SETTING's default), resolved as Environment
+    // resolves it
+    let data_path: Option<PathBuf> = match args.first().map(String::as_str) {
+        Some("--data") => args.get(1).map(PathBuf::from),
+        Some(_) => None,
+        None => settings
+            .data_path
+            .clone()
+            .or_else(|| settings.home.as_ref().map(|h| h.join("data")))
+            .map(|d| es_data::environment::absolute_normalized(&d)),
+    };
+    if args.is_empty() && data_path.is_none() {
+        eprintln!("java.lang.IllegalStateException: path.home is not configured");
+        std::process::exit(70);
+    }
+    if let Some(d) = &data_path {
+        args = vec!["--data".to_string(), d.display().to_string()];
+    }
+    // the HTTP server: the test form's one socket, or bound from the
+    // settings (AbstractHttpServerTransport.bindServer)
+    let listeners = match &listen {
+        Some(addr) => {
+            settings.http_address = addr.clone();
+            None
+        }
+        None => match es_rest::network::bind_server(&settings.http) {
+            Ok(bound) => {
+                eprintln!("  {}", bound.addresses.description());
+                settings.http_address = bound.addresses.publish_address.clone();
+                settings.http_addresses = Some(bound.addresses);
+                Some(bound.listeners)
+            }
+            Err(e) => {
+                eprintln!("fatal exception while starting the node: {e}");
+                std::process::exit(1);
+            }
+        },
+    };
     es_rest::thread_pool::install_node_processors(settings.processors);
     // Environment: the home and the config directory, with the data and
     // repository paths the server also reads files from
     match (&settings.home, config) {
         (Some(home), config) => {
-            let data: Vec<PathBuf> = match args.get(1).map(String::as_str) {
-                Some("--data") => args.get(2).map(PathBuf::from).into_iter().collect(),
+            let data: Vec<PathBuf> = match args.first().map(String::as_str) {
+                Some("--data") => args.get(1).map(PathBuf::from).into_iter().collect(),
                 _ => Vec::new(),
             };
             let env = es_data::environment::Environment::new(home, config.as_deref(), &data, &settings.repo_dirs);
@@ -94,8 +146,8 @@ fn main() {
     es_rest::percolator::install();
     es_index::indexing_pressure::install(settings.indexing_pressure);
     eprintln!("  node.name [{}], cluster.name [{}]", settings.node_name, settings.cluster_name);
-    let node = if args[1] == "--data" {
-        let data = args.get(2).expect("--data <path.data>");
+    let node = if args[0] == "--data" {
+        let data = args.get(1).expect("--data <path.data>");
         let node = Node::from_data_path(std::path::Path::new(data), settings).expect("read cluster state");
         if let Some(indices) = &node.indices {
             eprintln!("  node id {}", indices.node_id());
@@ -110,7 +162,7 @@ fn main() {
         node
     } else {
         let mut indices = BTreeMap::new();
-        for spec in &args[1..] {
+        for spec in &args {
             let (name, dir) = spec.split_once('=').expect("index spec must be name=dir");
             indices.insert(
                 name.to_string(),
@@ -140,6 +192,13 @@ fn main() {
     es_rest::synonyms::install(&node);
     // the node client its queries fetch documents with
     es_rest::node_client::install(&node);
-    eprintln!("cz-node listening on {}", args[0]);
-    serve(&args[0], Arc::new(move |req| node.handle(req))).expect("serve");
+    let handler: es_rest::http::Handler = Arc::new(move |req| node.handle(req));
+    match (listeners, listen) {
+        (Some(listeners), _) => serve_listeners(listeners, handler).expect("serve"),
+        (None, Some(addr)) => {
+            eprintln!("cz-node listening on {addr}");
+            serve(&addr, handler).expect("serve");
+        }
+        (None, None) => unreachable!("a listen address or bound sockets"),
+    }
 }

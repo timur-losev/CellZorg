@@ -193,6 +193,7 @@ pub mod settings_xcontent;
 mod search_shards;
 pub mod node_client;
 pub mod more_like_this;
+pub mod network;
 pub mod rank_eval;
 pub(crate) mod reindex_management;
 pub mod reindex;
