@@ -642,6 +642,21 @@ continuous indexing+search load and an acknowledged-writes ledger:
    (MASTER_SPEC §6, non-negotiable).
 6. Upgrade path dress rehearsal per release.
 
+## 7a. L6 — ecosystem
+
+The official clients' own suites are not run yet. A first smoke test,
+`test-oracles/python_client_smoke.py`, drives the official Python client
+(elasticsearch-py 9.x, installed in a scratch virtual environment, never
+vendored) through the calls an application makes first: info and ping, index
+creation, index and get, the bulk and scan helpers, a search with terms, avg
+and date_histogram aggregations, count, a point in time paged with
+search_after, update (partial and scripted) and delete, update_by_query and
+delete_by_query, aliases, mappings and settings, reindex, msearch and mget,
+cluster health, cat indices, nodes info and stats, cluster state, an index
+template with an ingest pipeline, and the client's NotFoundError and
+BadRequestError classes. Each call's result is checked. On 2026-12-28, with
+client 9.6.2 against a node built from d4721a8: 18 of 18 passed.
+
 ## 8. Coverage accounting & dashboard
 
 - The runner maps every test to matrix components (by API/path ownership) and
