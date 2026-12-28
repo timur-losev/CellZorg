@@ -9,12 +9,16 @@ description = "Elasticsearch-compatible mappings and document parsing into Lucen
 [dependencies]
 core-analysis-lucene = { path = "../core-analysis-lucene" }
 core-codec-lucene = { path = "../core-codec-lucene" }
+cr-java-io = { path = "../cr-java-io" }
 cr-java-net = { path = "../cr-java-net" }
 cr-java-regex = { path = "../cr-java-regex" }
 es-codec = { path = "../es-codec" }
 serde_json = { version = "1", features = ["preserve_order"] }
 # the IANA tz database (public domain data), compiled to TZif
 jiff-tzdb = "=1.0.0"
+# the keystore: its salts, IVs and bootstrap seeds, and its codec footer
+getrandom = "0.3"
+crc32fast = "1"
 
 [[bin]]
 name = "es-index-build"

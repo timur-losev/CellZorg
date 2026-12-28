@@ -29,6 +29,7 @@ pub mod java_text;
 pub mod java_uri;
 pub mod java_time;
 pub mod json;
+pub mod keystore;
 pub mod range;
 pub mod mapping;
 pub mod mapping_merge;

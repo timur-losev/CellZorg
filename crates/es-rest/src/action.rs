@@ -1169,6 +1169,14 @@ impl Node {
                 bind(r, &[("nodeId", node_id)]);
                 ("nodes.hot_threads", Box::new(crate::hot_threads::hot_threads))
             }
+            // RestReloadSecureSettingsAction
+            ("POST", ["_nodes", "reload_secure_settings"]) if route.api == "nodes.reload_secure_settings" => {
+                ("nodes.reload_secure_settings", Box::new(|r| crate::reload_secure_settings::reload_secure_settings(self, r)))
+            }
+            ("POST", ["_nodes", node_id, "reload_secure_settings"]) if route.api == "nodes.reload_secure_settings" => {
+                bind(r, &[("nodeId", node_id)]);
+                ("nodes.reload_secure_settings", Box::new(|r| crate::reload_secure_settings::reload_secure_settings(self, r)))
+            }
             // RestNodesInfoAction (`/_nodes/{nodeId}` takes metrics too)
             ("GET", ["_nodes"]) if route.api == "nodes.info" => {
                 ("nodes.info", Box::new(|r| crate::nodes_info::nodes_info(self, r)))

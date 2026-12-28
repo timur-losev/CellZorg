@@ -142,6 +142,37 @@ fn main() {
         }
         (None, None) => {}
     }
+    // the keystore of the config directory (BootstrapUtil.loadSecureSettings):
+    // created when there is none, else decrypted - with the password read
+    // from standard input when it has one - and upgraded; its secure
+    // settings validated as the node's settings are
+    if let Some(env) = es_data::environment::installed() {
+        let password = || {
+            eprint!("{}", es_data::keystore::PROMPT);
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).map_err(|e| {
+                es_data::keystore::KeystoreException {
+                    error_type: "i_o_exception".into(),
+                    reason: Some(e.to_string()),
+                    cause: None,
+                }
+            })?;
+            Ok(line.trim_end_matches(['\r', '\n']).to_string())
+        };
+        match es_data::keystore::KeyStore::bootstrap(env.config_dir(), password) {
+            Ok(ks) => {
+                // the settings this node does not serve fail its start (D-0134)
+                if let Some(k) = es_data::keystore::unsupported_secure_settings(&ks).first() {
+                    eprintln!("fatal exception while starting the node: {}", es_data::keystore::unsupported_message(k));
+                    std::process::exit(1);
+                }
+            }
+            Err(e) => {
+                eprintln!("fatal exception while starting the node: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // the plugins' start: the user agent parsers of the config directory
     if let Err(e) = es_rest::ingest_user_agent::install_registry() {
         eprintln!("fatal exception while starting the node: {e}");
