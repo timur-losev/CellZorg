@@ -32,7 +32,10 @@
 //   aggregations/bucket/histogram/{HistogramAggregatorFactory,
 //     AbstractHistogramAggregator,DateHistogramAggregatorFactory,
 //     DateHistogramAggregator,LongBounds}.java
-//   aggregations/bucket/range/RangeAggregator.java
+//   aggregations/bucket/range/{RangeAggregator,AbstractRangeAggregatorFactory,
+//     GeoDistanceRangeAggregatorFactory}.java, aggregations/support/
+//     {MissingValues,values/ScriptDoubleValues}.java and
+//     index/fielddata/SortedNumericDoubleValues.java (unwrapSingleton)
 //   aggregations/bucket/{DeferableBucketAggregator,
 //     BestBucketsDeferringCollector}.java
 //   aggregations/support/CoreValuesSourceType.java (prepareDateRounding)
@@ -514,7 +517,9 @@ pub(crate) fn refusal(specs: &[AggSpec]) -> Option<String> {
             | AggKind::ReverseNested(_)
             | AggKind::Sampler(_)
             | AggKind::Filter(_)
-            | AggKind::Filters(_) => None,
+            | AggKind::Filters(_)
+            | AggKind::Range(_)
+            | AggKind::GeoDistance(_) => None,
             other => Some(other.name()),
         };
         if let Some(what) = refused {
@@ -762,6 +767,8 @@ fn describe(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent) -> Result<Des
             Desc { ty: "FilterAggregationBuilder.FilterAggregator".into(), debug, ..inner }
         }
         AggKind::Filters(f) => filters(cx, spec, f.other.is_some(), parent)?,
+        AggKind::Range(_) => range(cx, spec, r, parent, false)?,
+        AggKind::GeoDistance(_) => range(cx, spec, r, parent, true)?,
         AggKind::AutoDateHistogram(_) => auto_date_histogram(spec, r)?,
         AggKind::Terms { order, opts, .. } => terms(cx, spec, r, parent, order.has_paths(), &order.sorted_on(), opts, false)?,
         AggKind::SignificantTerms(s) => {
@@ -860,6 +867,79 @@ fn date_histogram(cx: &Cx, spec: &AggSpec, d: &DateHistogramSpec, r: &Resolved, 
         sub_card: parent.card.multiply(ranges),
         fixed_buckets: Some(ranges as i64),
         ..Desc::of("DateHistogramAggregator.FromDateRange")
+    })
+}
+
+/// RangeAggregatorFactory (range, date_range) and
+/// GeoDistanceRangeAggregatorFactory: an unmapped field without a missing
+/// value builds a RangeAggregator.Unmapped; else RangeAggregator.build
+/// adapts the ranges of a field aligned with the search index into
+/// filters at 5000 documents per range (adaptIntoFiltersOrNull, refused
+/// here), or builds RangeAggregator.Overlap when a range starts before the
+/// previous one ends, else NoOverlap (buildWithoutAttemptedToAdaptToFilters,
+/// geo_distance's only choice). Each counts its leaf collectors over
+/// single valued values (unwrapSingleton) and multi valued ones.
+fn range(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent, geo: bool) -> Result<Desc, DslError> {
+    let what = if geo { "geo_distance" } else { "range" };
+    // range and date_range keep their own missing value
+    let missing = spec.missing.is_some() || matches!(&spec.kind, AggKind::Range(x) if x.missing.is_some());
+    if !has_values(spec, r) && !missing {
+        return Ok(Desc::non_collecting("RangeAggregator.Unmapped"));
+    }
+    let built = r.ranges.as_ref().ok_or_else(|| refused(format!("a [{what}] aggregation without its ranges")))?;
+    let n = built.ranges.len();
+    // the index's documents per range (nested and deleted ones included)
+    let max_doc: i64 = cx.reader.leaves.iter().map(|l| l.seg.max_doc as i64).sum();
+    let average = max_doc as f64 / n as f64;
+    if !geo {
+        // adaptIntoFiltersOrNull: a field aligned with the search index
+        // (indexed, no script, no missing value), not of nanosecond
+        // resolution, the rewrite allowed, and over whole numbers every
+        // bound a double holds exactly
+        let aligned = cx.types.mapped(&spec.field).is_some_and(|m| m.indexed)
+            && spec.script.is_none()
+            && !missing
+            && r.runtime.is_none();
+        let (whole, nanos) = match r.source {
+            Source::Long { nanos, .. } => (true, nanos),
+            _ => (false, false),
+        };
+        let accurate = |b: f64| b.is_infinite() || b.abs() <= MAX_ACCURATE_BOUND as f64;
+        let bounds = !whole || built.ranges.iter().all(|x| accurate(x.from) && accurate(x.to));
+        if aligned && average >= DOCS_PER_RANGE_TO_USE_FILTERS && !nanos && super::rewrite_to_filter_by_filter(cx.types) && bounds {
+            return Err(refused(format!("a [{}] aggregation adapted to filters", spec.kind.name())));
+        }
+    }
+    // NumericRangeAggregator.getLeafCollector, per leaf collector: a
+    // script's values are never single valued; a field's are on a leaf
+    // whose doc values hold at most one value per document (a leaf without
+    // the field reads an empty, single valued set; a missing value keeps
+    // the values' kind)
+    let per = parent.leaves / (cx.reader.leaves.len() as i64).max(1);
+    let (mut singletons, mut non_singletons) = (0, 0);
+    for leaf in &cx.reader.leaves {
+        let single = spec.script.is_none()
+            && match r.source {
+                Source::Unmapped => true,
+                _ => leaf.seg.numeric_dv_by_doc(&spec.field).map_err(super::internal)?.is_none_or(|v| v.iter().all(|d| d.len() <= 1)),
+            };
+        if single {
+            singletons += per;
+        } else {
+            non_singletons += per;
+        }
+    }
+    let ty = if built.has_overlap() { "RangeAggregator.Overlap" } else { "RangeAggregator.NoOverlap" };
+    Ok(Desc {
+        debug: vec![
+            ("ranges".to_string(), D::Int(n as i64)),
+            ("average_docs_per_range".to_string(), D::Double(average)),
+            ("singletons".to_string(), D::Int(singletons)),
+            ("non-singletons".to_string(), D::Int(non_singletons)),
+        ],
+        sub_card: parent.card.multiply(n),
+        fixed_buckets: Some(n as i64),
+        ..Desc::of(ty)
     })
 }
 

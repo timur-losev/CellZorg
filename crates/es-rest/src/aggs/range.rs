@@ -234,8 +234,8 @@ fn parse_bound(format: RangeFormat, text: &str, types: &FieldTypes) -> Result<f6
 #[derive(Debug, Clone)]
 pub struct Built {
     pub key: Option<String>,
-    from: f64,
-    to: f64,
+    pub(super) from: f64,
+    pub(super) to: f64,
     pub original_from: f64,
     pub original_to: f64,
 }
@@ -257,6 +257,24 @@ pub(super) fn sort_ranges(ranges: &mut [Built]) {
 pub(super) struct BuiltRanges {
     pub format: RangeFormat,
     pub ranges: Vec<Built>,
+}
+
+impl BuiltRanges {
+    /// RangeAggregator.hasOverlap: a range starting before the previous
+    /// one (in sorted order) ends
+    pub(super) fn has_overlap(&self) -> bool {
+        let Some(first) = self.ranges.first() else {
+            return false;
+        };
+        let mut last_end = first.to;
+        for r in &self.ranges[1..] {
+            if r.from < last_end {
+                return true;
+            }
+            last_end = r.to;
+        }
+        false
+    }
 }
 
 /// NumberFieldType.reduceToStoredPrecision of the field's type
@@ -513,6 +531,20 @@ pub(super) fn reduce_ranges(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sorted_ranges_overlap_when_one_starts_before_the_previous_ends() {
+        let ranges = |bounds: &[(f64, f64)]| BuiltRanges {
+            format: RangeFormat::Boolean,
+            ranges: bounds.iter().map(|&(from, to)| Built::exact(None, from, to)).collect(),
+        };
+        let inf = f64::INFINITY;
+        assert!(!ranges(&[(-inf, 3.0), (3.0, 6.0), (6.0, inf)]).has_overlap());
+        assert!(ranges(&[(-inf, 5.0), (3.0, inf)]).has_overlap());
+        // a gap is no overlap
+        assert!(!ranges(&[(0.0, 1.0), (2.0, 3.0)]).has_overlap());
+        assert!(!ranges(&[]).has_overlap());
+    }
 
     fn obj(s: &str) -> Map<String, Value> {
         match serde_json::from_str(s).unwrap() {
