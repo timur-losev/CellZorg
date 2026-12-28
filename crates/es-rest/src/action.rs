@@ -460,6 +460,7 @@ const SERVED_APIS: &[&str] = &[
     "indices.resolve_cluster",
     "cluster.remote_info",
     "indices.disk_usage",
+    "indices.field_usage_stats",
     "delete_by_query",
     "update_by_query",
     "reindex",
@@ -1680,6 +1681,10 @@ impl Node {
                 ("cat.component_templates", Box::new(|r| crate::cat_actions::component_templates(self, r)))
             }
             ("GET", ["_segments"]) => ("indices.segments", Box::new(|r| crate::indices_segments::indices_segments(self, r))),
+            ("GET", [index, "_field_usage_stats"]) => {
+                bind(r, &[("index", index)]);
+                ("indices.field_usage_stats", Box::new(|r| crate::field_usage::field_usage_stats(self, r)))
+            }
             ("GET", [index, "_segments"]) => {
                 bind(r, &[("index", index)]);
                 ("indices.segments", Box::new(|r| crate::indices_segments::indices_segments(self, r)))

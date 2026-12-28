@@ -56,6 +56,7 @@ pub mod profile;
 pub mod dsl;
 pub mod fetch_doc_fields;
 pub mod fetch_fields;
+pub mod field_usage;
 pub(crate) mod flattened_query;
 pub(crate) mod function_score;
 pub(crate) mod lang_expression;

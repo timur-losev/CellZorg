@@ -1037,6 +1037,23 @@ impl SegmentHandle {
         Ok(entries.remove(&info.number).map(|e| (e, dvd)))
     }
 
+    /// Whether a field's numeric doc values hold at most one value a
+    /// document (DocValues.unwrapSingleton finds a NumericDocValues):
+    /// NUMERIC, or SORTED_NUMERIC without addresses. None when the
+    /// segment has no numeric doc values of the field, or keeps them in a
+    /// format other than Lucene90.
+    pub fn numeric_dv_singleton(&self, name: &str) -> Result<Option<bool>, BoxErr> {
+        let Some(info) = self.field(name) else { return Ok(None) };
+        if info.attributes.get("PerFieldDocValuesFormat.format").map(String::as_str) != Some("Lucene90") {
+            return Ok(None);
+        }
+        Ok(match self.dv_entry(name)? {
+            Some((doc_values::DvEntry::Numeric(_), _)) => Some(true),
+            Some((doc_values::DvEntry::SortedNumeric(sn), _)) => Some(sn.addresses.is_none()),
+            _ => None,
+        })
+    }
+
     /// Numeric doc values per doc (NUMERIC or SORTED_NUMERIC), dense by docID.
     pub fn numeric_dv_by_doc(&self, name: &str) -> Result<Option<Vec<Vec<i64>>>, BoxErr> {
         if let Some(resolved) = self.resolved_dv(name)? {

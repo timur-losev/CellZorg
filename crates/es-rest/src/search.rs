@@ -713,6 +713,7 @@ impl Target<'_> {
                     version: false,
                     seq_no: false,
                     seq_no_disabled: false,
+                    nested_paths: Vec::new(),
                 });
             }
         };
@@ -773,6 +774,7 @@ impl Target<'_> {
             version: false,
             seq_no: false,
             seq_no_disabled: mapping.seq_no_disabled,
+            nested_paths: mapping.nested_paths(),
         })
     }
 
@@ -2696,6 +2698,10 @@ impl Node {
             }
         }
 
+        // field usage: a session for each shard's searcher (the DFS
+        // phase's, then the query phase's, then the fetch phase's)
+        let _field_usage = crate::field_usage::track(shards.iter().map(|&(shard, t)| targets[t].metrics(shard)).collect());
+
         // the DFS phase of the knn searches: each shard's best k, the best
         // k of them all (mergeKnnResults), kept per shard
         let knn_count = shards.first().map_or(0, |&(_, t)| tr(t).knn.len());
@@ -2750,6 +2756,7 @@ impl Node {
             let mut per_shard: Vec<Vec<(i32, f32)>> = Vec::with_capacity(shards.len());
             for (s, &(_, t)) in shards.iter().enumerate() {
                 let (plan, k, _) = &tr(t).knn[i];
+                crate::field_usage::enter(s);
                 let search_started = Instant::now();
                 let (top, scored) = crate::knn::dfs_top_k(plan, &mut readers[s], *k as usize)?;
                 if tr(t).profile {
@@ -2826,7 +2833,16 @@ impl Node {
             }
             let translated = tr(t);
             let kinds = &translated.kinds;
+            crate::field_usage::enter(s);
             let (mut query, mut named) = translated.shard_queries(&mut reader, &knn_hits, s, (slots[s], num_shards))?;
+            // the coordinator's can_match round asked the shard first, on
+            // a searcher of its own; a fetch phase on a searcher of its own
+            // rewrites the query again
+            if pre_filter {
+                let primary = translated.sort.as_ref().and_then(|s| s.fields.first()).and_then(|f| f.field_name());
+                crate::field_usage::can_match(s, &reader, &query, primary, kinds);
+            }
+            crate::field_usage::query_rewrite(s, &reader, &query, kinds, num_shards > 1);
             // RandomScoreFunctionBuilder.doToFunction: random_score
             // functions are salted with the shard that builds them
             if crate::function_score::has_random_score(&query) || named.iter().any(|(_, q)| crate::function_score::has_random_score(q)) {
@@ -2845,6 +2861,33 @@ impl Node {
             // QueryPhase.execute, with its rescore and suggest phases: the
             // shard result the request cache keeps
             let execute = |reader: &mut IndexReader| -> Result<QueryPhaseResult, EsException> {
+                // the searcher's reads: the query's weight (scored when the
+                // hits, min_score, the aggregations or the rescorers read
+                // scores), the post filter's, the sort's comparators and
+                // the aggregations' values
+                let hits_wanted = is_search && from + size > 0 && !translated.suggest_only;
+                let by_score = translated.sort.as_ref().is_none_or(|s| s.score_index().is_some()) || translated.track_scores;
+                let needs_scores = (hits_wanted && by_score)
+                    || translated.limits.min_score.is_some()
+                    || crate::aggs::needs_scores(specs)
+                    || !translated.rescore.is_empty();
+                if !translated.suggest_only {
+                    // a collector that only counts hits asks Weight.count
+                    let count_only = !hits_wanted
+                        && specs.is_empty()
+                        && post_filter.is_none()
+                        && translated.limits.min_score.is_none()
+                        && up_to != TRACK_TOTAL_HITS_DISABLED;
+                    crate::field_usage::query(reader, query, needs_scores, count_only, kinds);
+                    if let Some(f) = &post_filter {
+                        crate::field_usage::query(reader, f, false, false, kinds);
+                    }
+                    if let Some(sort) = translated.sort.as_ref().filter(|_| hits_wanted) {
+                        let fields: Vec<&str> = sort.fields.iter().filter_map(|f| f.field_name()).collect();
+                        crate::field_usage::sort(reader, &fields, kinds);
+                    }
+                    crate::field_usage::aggs(reader, specs, kinds);
+                }
                 let (mut hits, mut sorted, mut max_score) = (Vec::new(), Vec::new(), None);
                 let mut groups = Vec::new();
                 // QueryPhaseCollectorManager: at least each rescore window
@@ -3272,6 +3315,7 @@ impl Node {
         let shards: Vec<(u32, usize)> = (0..shards.len()).filter(answered).map(|s| shards[s]).collect();
         let slots: Vec<usize> = (0..slots.len()).filter(answered).map(|s| slots[s]).collect();
         let metrics: Vec<Option<std::sync::Arc<ShardMetrics>>> = (0..metrics.len()).filter(answered).map(|s| metrics[s].clone()).collect();
+        crate::field_usage::retain(|s| answered(&s));
         // SearchResponse.isTimedOut: any shard's query phase timed out
         let timed_out = results.iter().any(|r| r.timed_out);
         // SearchService.executeQueryPhase: the only shard of a search
@@ -3282,6 +3326,9 @@ impl Node {
             ScrollPhase::Round(round) => round.query_and_fetch,
             _ => total_shards == 1 && shards.len() == 1 && knn_count == 0,
         };
+        if !fetch_with_query {
+            crate::field_usage::next_searchers();
+        }
         let record_fetch = |s: usize, took: std::time::Duration, failed: bool| {
             if let Some(m) = &metrics[s] {
                 m.pre_fetch(&groups);
@@ -3573,6 +3620,7 @@ impl Node {
                     seq_no_render,
                     field_data: metrics[i].as_ref().map(|m| &m.field_data),
                 };
+                crate::field_usage::enter(i);
                 fetch_hit(&mut result.reader, &mut stored, i, doc, w.score, extra, index, plan, highlight, (&inner, &mut inner_state))
             });
             if profiling {
@@ -4029,6 +4077,10 @@ impl Node {
         let (query, _) = translated.shard_queries(&mut reader, &[], 0, (0, 1))?;
         // random_score functions salted with the shard that builds them
         let query = crate::function_score::salt_for_shard(&query, svc.name(), shard as i32);
+        // field usage: the explanation's scored weight on the searcher
+        let _field_usage = crate::field_usage::track(vec![target.metrics(shard)]);
+        crate::field_usage::enter(0);
+        crate::field_usage::query(&mut reader, &query, true, false, &translated.kinds);
         // Engine.Get from the searcher: the live document with the id
         // (PerThreadIDVersionAndSeqNoLookup: the last of a segment's, a
         // nested block's root following its nested documents)
@@ -4162,6 +4214,9 @@ struct FetchPlan {
     /// SeqNoPrimaryTermPhase.UNASSIGNED_PROCESSOR: the index's sequence
     /// numbers are disabled, every hit's are unassigned
     seq_no_disabled: bool,
+    /// the mapping's nested object paths (NestedDocuments: each one's
+    /// _nested_path term filter scored on a leaf hits are fetched from)
+    nested_paths: Vec<String>,
 }
 
 impl FetchPlan {
@@ -4841,6 +4896,20 @@ fn load_leaf(
     field_data: Option<&es_index::fielddata::FieldDataCache>,
 ) -> Result<LeafFetch, EsException> {
     let (source_phase, loader, fields) = (&plan.source_phase, &plan.loader, plan.fields.as_ref());
+    // field usage: NestedDocuments' child filters, a _nested_path term
+    // query of each nested path, scored on the leaf
+    if !plan.nested_paths.is_empty() {
+        use core_codec_lucene::reader_calls::{has_terms, ReaderCall};
+        let seg = &mut reader.leaves[leaf_idx].seg;
+        if has_terms(seg, "_nested_path") {
+            let mut calls = vec![ReaderCall::Terms("_nested_path".into())];
+            let terms = seg.field_data("_nested_path").map_err(internal)?;
+            if plan.nested_paths.iter().any(|p| terms.is_some_and(|d| d.terms.contains_key(p.as_bytes()))) {
+                calls.push(ReaderCall::Postings { field: "_nested_path".into(), flags: 0 });
+            }
+            crate::field_usage::calls(&calls);
+        }
+    }
     // the nested documents a vector of a nested object is read from
     let nested = match plan.loader.has_nested() {
         true => es_data::vector_value::NestedDocs::load(&mut reader.leaves[leaf_idx].seg).map_err(internal)?,
@@ -5340,12 +5409,27 @@ fn fetch_hit(
     // the fields, the highlighters and the inner hits read the source
     let reads_source =
         fields.is_some() || highlight.as_ref().is_some_and(|(h, ..)| h.needs_source()) || !inner.plans.is_empty();
+    // the stored fields the fetch visitor takes (FieldUsageStoredFieldVisitor)
+    let takes_source = !matches!(source_phase, SourcePhase::Skip) || reads_source;
     for sf in doc {
         let name = seg_fields.iter().find(|f| f.number == sf.field_number).map(|f| f.name.as_str());
         match (name, &sf.value) {
-            (Some("_id"), StoredValue::Binary(b)) => id = es_codec::uid::decode_id(b),
-            (Some("_routing"), StoredValue::Str(s)) => routing = Some(s.clone()),
+            (Some("_id"), StoredValue::Binary(b)) => {
+                if !plan.no_metadata || !plan.script_fields.is_empty() {
+                    crate::field_usage::stored_fields(&["_id"]);
+                }
+                id = es_codec::uid::decode_id(b)
+            }
+            (Some("_routing"), StoredValue::Str(s)) => {
+                if !plan.no_metadata {
+                    crate::field_usage::stored_fields(&["_routing"]);
+                }
+                routing = Some(s.clone())
+            }
             (Some("_source"), StoredValue::Binary(b)) if plan.synthetic.is_none() && plan.source_enabled => {
+                if takes_source {
+                    crate::field_usage::stored_fields(&["_source"]);
+                }
                 loaded = source_phase.load(b, loader, &vectors, reads_source)?
             }
             _ => {}

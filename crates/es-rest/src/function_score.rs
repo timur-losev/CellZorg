@@ -569,6 +569,18 @@ enum LeafValues<'a> {
 }
 
 impl FunctionScore {
+    /// The fields whose values the functions read (field_value_factor
+    /// and the decay functions).
+    pub(crate) fn value_fields(&self) -> Vec<&str> {
+        self.functions
+            .iter()
+            .filter_map(|f| match &f.function {
+                Function::FieldValueFactor { field, .. } | Function::Decay { field, .. } => Some(field.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// One function's score of a document (LeafScoreFunction.score), its
     /// weight multiplied in.
     fn score(&self, f: &Scored, values: &LeafValues, doc: i32, sub_score: f32) -> Result<f64, BoxErr> {

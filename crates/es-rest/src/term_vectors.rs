@@ -678,6 +678,10 @@ struct Vector {
 /// TermVectorsService.getTermVectors on the shard, as the response's JSON.
 fn shard_term_vectors(svc: &IndexService, shard: u32, request: &TvRequest) -> Result<String, EsException> {
     let start = Instant::now();
+    // field usage: the searchers the get and the statistics take are the
+    // shard's wrapped (tracked) ones
+    let _field_usage = crate::field_usage::track(vec![svc.shard_metrics(shard).ok()]);
+    crate::field_usage::enter(0);
     let found = shard_vectors(svc, shard, request)?;
     let ShardVectors { r, mut reader, vectors, exists, version } = found;
     let index = svc.name().to_string();
@@ -685,6 +689,18 @@ fn shard_term_vectors(svc: &IndexService, shard: u32, request: &TvRequest) -> Re
     let mut b = format!(r#"{{"_index":{}"#, string(&index));
     if r.doc.is_none() {
         b.push_str(&format!(r#","_id":{}"#, string(&id)));
+    }
+    if let (Some(vectors), true) = (&vectors, exists) {
+        // TermVectorsWriter: each field's top-level terms, their sum of
+        // term frequencies (field statistics) and each term's total
+        // frequency (term statistics)
+        use core_codec_lucene::reader_calls::{has_terms, ReaderCall};
+        for field in vectors.keys().filter(|f| reader.leaves.iter().any(|l| has_terms(&l.seg, f))) {
+            crate::field_usage::calls(&[ReaderCall::Terms(field.clone())]);
+            if r.flags.field_statistics || r.flags.term_statistics {
+                crate::field_usage::calls(&[ReaderCall::TermFrequencies(field.clone())]);
+            }
+        }
     }
     let body = match (&vectors, exists) {
         (Some(vectors), true) => Some(write_fields(&mut reader, vectors, &r)?),
@@ -751,6 +767,14 @@ fn shard_vectors(svc: &IndexService, shard: u32, request: &TvRequest) -> Result<
         Some(generate_from_doc(&mapping, &r, doc)?)
     } else if let Some(f) = &found {
         let stored = stored_term_vectors(&mut reader, f)?;
+        // the get's id lookup, then the document's term vectors of each field
+        {
+            use core_codec_lucene::reader_calls::ReaderCall;
+            crate::field_usage::calls(&[ReaderCall::Terms("_id".into()), ReaderCall::Postings { field: "_id".into(), flags: 0 }]);
+        }
+        for field in stored.iter().flat_map(|s| s.keys()) {
+            crate::field_usage::term_vectors(field);
+        }
         let mut selected = r.selected_fields.clone();
         // generate term vectors for the fields whose analyzer is overridden
         if selected.is_none() && r.per_field_analyzer.is_some() {

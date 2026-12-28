@@ -26,6 +26,7 @@ pub mod voting_exclusions;
 pub mod engine;
 pub mod errors;
 pub mod fielddata;
+pub mod field_usage;
 pub mod gateway;
 pub mod global_state_restore;
 pub use es_data::glob;

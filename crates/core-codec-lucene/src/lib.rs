@@ -75,6 +75,7 @@ pub mod positions;
 pub mod postings;
 pub mod postings_writer;
 pub mod reader;
+pub mod reader_calls;
 pub mod regexp;
 pub mod rewrite;
 pub mod search;

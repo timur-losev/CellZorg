@@ -266,6 +266,31 @@ enum DocValue {
     Runtime { compiled: std::sync::Arc<crate::runtime_fields::Compiled>, shown: Box<DocValue> },
 }
 
+impl DocValue {
+    /// The field whose doc values the column reads (none for field data,
+    /// flattened keys, the index name, vectors and runtime fields).
+    fn read_field(&self) -> Option<&str> {
+        match self {
+            DocValue::Terms { field, .. }
+            | DocValue::Long(field, _)
+            | DocValue::Floating(field, ..)
+            | DocValue::Scaled(field, ..)
+            | DocValue::Boolean(field)
+            | DocValue::Date { field, .. }
+            | DocValue::Binary(field)
+            | DocValue::Tsid(field)
+            | DocValue::RoutingHash(field)
+            | DocValue::Range { field, .. }
+            | DocValue::Columnar { field, .. } => Some(field),
+            DocValue::TextFieldData { .. }
+            | DocValue::Index(_)
+            | DocValue::Flattened { .. }
+            | DocValue::Vector { .. }
+            | DocValue::Runtime { .. } => None,
+        }
+    }
+}
+
 /// One leaf's doc values of a field, by document.
 pub(crate) enum LeafColumn {
     Numeric(Option<Vec<Vec<i64>>>),
@@ -403,6 +428,25 @@ impl DocFieldsPlan {
         field_data: Option<&es_index::fielddata::FieldDataCache>,
     ) -> Result<Vec<LeafColumn>, EsException> {
         let internal = |e: core_codec_lucene::reader::BoxErr| EsException::internal(e.to_string());
+        // field usage: the getter each column is read with
+        let mut calls = Vec::new();
+        for (_, dv) in &self.doc_values {
+            match dv {
+                DocValue::Vector { field, .. } if core_codec_lucene::reader_calls::has_vectors(seg, field) => {
+                    calls.push(core_codec_lucene::reader_calls::ReaderCall::VectorValues(field.clone()))
+                }
+                dv => {
+                    if let Some(f) = dv.read_field() {
+                        let integral = matches!(
+                            dv,
+                            DocValue::Long(..) | DocValue::Scaled(..) | DocValue::Boolean(_) | DocValue::Date { .. }
+                        );
+                        crate::field_usage::typed_field_data_calls(seg, f, integral, &mut calls);
+                    }
+                }
+            }
+        }
+        crate::field_usage::calls(&calls);
         self.doc_values
             .iter()
             .map(|(_, dv)| {

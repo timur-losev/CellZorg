@@ -1922,7 +1922,11 @@ pub(crate) fn shard_get_with_source(
     } else {
         shard.engine.get_from_searcher_with_source(id, source)
     };
+    let searched = shard.engine.doc_count(es_index::engine::Scope::Internal) > 0;
     drop(shard);
+    if let Ok(found) = &found {
+        crate::field_usage::shard_get(svc.shard_metrics(shard_id).ok(), searched, found.as_ref(), stored_fields);
+    }
     let mut found = found.map_err(|e| EsException::from_engine(e, svc.name(), svc.uuid(), shard_id));
     // Engine.getFromSearcher: no sequence number is loaded where they are
     // disabled

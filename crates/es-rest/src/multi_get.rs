@@ -394,6 +394,8 @@ pub fn multi_get(node: &Node, req: &RestRequest) -> Result<Response, EsException
     if let Some(msg) = unsupported {
         return Err(EsException::not_supported(msg));
     }
+    // the shard requests' searchers: one session a shard
+    let _field_usage = crate::field_usage::gets();
     let docs: Vec<String> = items
         .iter()
         .map(|item| {

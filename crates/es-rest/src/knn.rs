@@ -1618,6 +1618,10 @@ fn leaf_scorer<'a>(
 /// hnsw field; then the similarity threshold. `top_level`: the query is
 /// the whole of what the shard searches (the bulk scoring path).
 fn shard_matches(plan: &FieldPlan, reader: &mut IndexReader, top_level: bool) -> Result<Vec<LeafHit>, EsException> {
+    // the vector values (or the nearest-vector search) of the field
+    if reader.leaves.iter().any(|l| core_codec_lucene::reader_calls::has_vectors(&l.seg, &plan.field)) {
+        crate::field_usage::knn_vectors(&plan.field);
+    }
     if let Some(final_k) = plan.rescore_k {
         return rescored_matches(plan, reader, final_k);
     }

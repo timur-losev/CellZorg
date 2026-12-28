@@ -231,6 +231,8 @@ pub struct ShardMetrics {
     /// The shard's request cache counters (the node's cache holds the
     /// entries)
     pub request_cache: Arc<crate::request_cache::ShardRequestCache>,
+    /// IndexShard.fieldUsageTracker
+    pub field_usage: crate::field_usage::ShardFieldUsageTracker,
     started: Mutex<Option<ShardStart>>,
 }
 
@@ -270,6 +272,7 @@ impl Default for ShardMetrics {
             merges: MergeCounters::default(),
             field_data: Default::default(),
             request_cache: Default::default(),
+            field_usage: Default::default(),
             started: Mutex::new(None),
         }
     }

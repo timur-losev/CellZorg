@@ -116,6 +116,8 @@ pub fn rest_action(api: &str) -> Option<(&'static str, bool)> {
         "cat.recovery" | "indices.recovery" => Some(("indices:monitor/recovery", true)),
         "cat.indices" | "indices.get_settings" => Some(("indices:monitor/settings/get", true)),
         "indices.stats" => Some(("indices:monitor/stats", true)),
+        // FieldUsageStatsRequest.createTask: a CancellableTask
+        "indices.field_usage_stats" => Some(("indices:monitor/field_usage_stats", true)),
         _ => None,
     }
 }

@@ -1125,6 +1125,31 @@ impl HighlightPlan {
         if content.is_empty() {
             return Ok(None);
         }
+        // the offset strategy's reads: the field's postings with offsets,
+        // or its term vectors (getOptimizedOffsetSource: postings with
+        // term vectors only for the multi-term parts of a query)
+        let optimized = match (&term_components, offset_source) {
+            (Some(list), Some(OffsetSource::PostingsWithTermVectors)) => match list[0].1 {
+                uh::OffsetSource::PostingsWithTermVectors => offset_source,
+                _ => Some(OffsetSource::Postings),
+            },
+            (None, Some(OffsetSource::PostingsWithTermVectors)) => Some(OffsetSource::Postings),
+            _ => offset_source,
+        };
+        match optimized {
+            Some(OffsetSource::Postings) | Some(OffsetSource::PostingsWithTermVectors) => {
+                use core_codec_lucene::reader_calls::{ReaderCall, OFFSETS};
+                crate::field_usage::calls(&[
+                    ReaderCall::Terms(field.name.clone()),
+                    ReaderCall::Postings { field: field.name.clone(), flags: OFFSETS },
+                ]);
+                if optimized == Some(OffsetSource::PostingsWithTermVectors) {
+                    crate::field_usage::term_vectors(&field.name);
+                }
+            }
+            Some(OffsetSource::TermVectors) => crate::field_usage::term_vectors(&field.name),
+            _ => {}
+        }
         let mut bi = self.break_iterator(field)?;
         bi.set_text(&content);
         // Integer.MAX_VALUE - 1 passages for whole values

@@ -139,6 +139,8 @@ fn supported_capabilities(api: &str) -> &'static [&'static str] {
         "indices.close" => &["wait-for-active-shards-index-setting-removed"],
         // RestClusterUpdateSettingsAction
         "cluster.put_settings" => &["repositories.default_repository_setting"],
+        // RestFieldUsageStatsAction
+        "indices.field_usage_stats" => &["doc_values_skipper"],
         // RestPutComponentTemplateAction
         "cluster.put_component_template" => &[
             "component_template_tracking_info",
