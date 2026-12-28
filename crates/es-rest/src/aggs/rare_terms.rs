@@ -12,6 +12,8 @@
 //   search/aggregations/bucket/terms/StringRareTermsAggregator.java,
 //     LongRareTermsAggregator.java (buildAggregations: the rare buckets
 //     kept, the frequent terms' hashes in the filter)
+//   search/aggregations/bucket/BestBucketsDeferringCollector.java
+//     (rewriteBuckets: the leaves kept for the replay, in the profile)
 //   search/aggregations/bucket/terms/InternalRareTerms.java,
 //     InternalMappedRareTerms.java, StringRareTerms.java,
 //     LongRareTerms.java, UnmappedRareTerms.java (reduce, rendering, the
@@ -354,14 +356,21 @@ fn split<K: Ord + Clone>(
 ) -> Result<(Vec<Bucket<K>>, HashSet<u64>), DslError> {
     let mut buckets = Vec::new();
     let mut frequent = HashSet::new();
+    // the profile: BestBucketsDeferringCollector.rewriteBuckets keeps the
+    // leaves holding documents of the buckets kept
+    let mut recorded = vec![false; reader.leaves.len()];
     for (key, count, docs) in order {
         if count <= max {
+            for (r, d) in recorded.iter_mut().zip(&docs) {
+                *r |= !d.is_empty();
+            }
             let subs = collect_level(reader, &docs, &spec.subs, &r.subs, types, super::Top::default())?;
             buckets.push(Bucket { key, count, subs });
         } else {
             frequent.insert(hash(&key));
         }
     }
+    super::profile::recorded_leaves(recorded.into_iter());
     // AbstractRareTermsAggregator.ORDER: count ascending, then key ascending
     buckets.sort_by(|a, b| a.count.cmp(&b.count).then_with(|| a.key.cmp(&b.key)));
     Ok((buckets, frequent))

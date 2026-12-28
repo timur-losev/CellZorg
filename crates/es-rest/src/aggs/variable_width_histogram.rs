@@ -463,6 +463,8 @@ pub(super) fn collect(
     for (slot, &p) in c.position.iter().enumerate() {
         slot_of[p] = slot;
     }
+    // the profile: the deferring collector replays the leaves it recorded
+    super::profile::recorded_leaves(c.entries.iter().map(|l| !l.is_empty()));
     let mut docs: Vec<Vec<Vec<i32>>> = vec![vec![Vec::new(); leaves]; c.counts.len()];
     if !spec.subs.is_empty() {
         for (i, leaf) in c.entries.iter().enumerate() {

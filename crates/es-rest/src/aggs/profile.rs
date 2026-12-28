@@ -38,6 +38,16 @@
 //     index/fielddata/SortedNumericDoubleValues.java (unwrapSingleton)
 //   aggregations/bucket/{DeferableBucketAggregator,
 //     BestBucketsDeferringCollector}.java
+//   aggregations/bucket/geogrid/{GeoHashGridAggregatorFactory,
+//     GeoTileGridAggregatorFactory}.java
+//   aggregations/bucket/prefix/{IpPrefixAggregatorFactory,
+//     IpPrefixAggregator}.java
+//   aggregations/bucket/range/{BinaryRangeAggregatorFactory,
+//     BinaryRangeAggregator}.java
+//   aggregations/bucket/terms/{RareTermsAggregatorFactory,
+//     AbstractRareTermsAggregator,StringRareTermsAggregator}.java
+//   aggregations/bucket/histogram/{VariableWidthHistogramAggregatorFactory,
+//     VariableWidthHistogramAggregator}.java
 //   aggregations/support/CoreValuesSourceType.java (prepareDateRounding)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java
 // (maybeUseArray, fixedRoundingPoints), common/LocalTimeOffset.java
@@ -45,7 +55,8 @@
 // FunctionScoreQuery.java and index/query/DateRangeIncludingNowQuery.java
 // (visit), and modules/aggregations/src/main/java/org/elasticsearch/
 // aggregations/bucket/histogram/{AutoDateHistogramAggregatorFactory,
-// AutoDateHistogramAggregator}.java.
+// AutoDateHistogramAggregator}.java and aggregations/bucket/adjacency/
+// {AdjacencyMatrixAggregatorFactory,AdjacencyMatrixAggregator}.java.
 //   aggregations/metrics/{CardinalityAggregatorFactory,CardinalityAggregator,
 //     GlobalOrdCardinalityAggregator,HyperLogLogPlusPlus,
 //     MinAggregatorFactory,MaxAggregatorFactory,SumAggregatorFactory,
@@ -340,6 +351,9 @@ struct Node {
     deferred: Vec<String>,
     /// the leaves a terms aggregator collected values of (recorded_leaves)
     recorded: Option<Vec<bool>>,
+    /// an adjacency matrix aggregator's leaf collectors: the leaf and the
+    /// documents collected (FilterUse::Sequential)
+    sequences: Vec<(usize, Vec<i32>)>,
     children: Vec<Node>,
 }
 
@@ -469,7 +483,11 @@ fn defer_leaves(node: &mut Node, segments: usize) {
             scale(c, recorded, segments);
         }
     }
-    let recorded = node.recorded.as_ref().unwrap_or(&node.docs_in).iter().filter(|&&d| d).count() as i64;
+    // an aggregator collecting nothing records nothing
+    let recorded = match node.mode {
+        Mode::NoCollect => 0,
+        _ => node.recorded.as_ref().unwrap_or(&node.docs_in).iter().filter(|&&d| d).count() as i64,
+    };
     for c in node.children.iter_mut().filter(|c| node.deferred.contains(&c.name)) {
         scale(c, recorded, segments as i64);
     }
@@ -501,7 +519,16 @@ fn filter_weights(node: &Node, segments: usize, out: &mut Vec<FilterWeight>) {
     // collectors than leaves, a deferred aggregator) those it collected
     let leaves = if node.leaves >= segments as i64 { vec![true; segments] } else { node.docs_in.clone() };
     for (query, usage) in &node.weights {
-        out.push(FilterWeight { query: query.clone(), usage: usage.clone(), leaves: leaves.clone() });
+        let (usage, before) = match usage {
+            // AdjacencyMatrixAggregatorFactory created its weights as it
+            // was built, before the main query's
+            FilterUse::Sequential(_) => {
+                let built = node.sequences.iter().filter(|(li, _)| leaves[*li]).cloned().collect();
+                (FilterUse::Sequential(built), true)
+            }
+            other => (other.clone(), false),
+        };
+        out.push(FilterWeight { query: query.clone(), usage, leaves: leaves.clone(), before });
     }
 }
 
@@ -553,7 +580,13 @@ pub(crate) fn refusal(specs: &[AggSpec]) -> Option<String> {
             | AggKind::Filter(_)
             | AggKind::Filters(_)
             | AggKind::Range(_)
-            | AggKind::GeoDistance(_) => None,
+            | AggKind::GeoDistance(_)
+            | AggKind::GeoGrid(_)
+            | AggKind::IpPrefix(_)
+            | AggKind::IpRange(_)
+            | AggKind::RareTerms(_)
+            | AggKind::VariableWidthHistogram(_)
+            | AggKind::AdjacencyMatrix(_) => None,
             other => Some(other.name()),
         };
         if let Some(what) = refused {
@@ -671,6 +704,7 @@ fn describe_level(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved], parent: Par
             docs_in: vec![false; cx.reader.leaves.len()],
             deferred: d.deferred,
             recorded: None,
+            sequences: Vec::new(),
             children,
         });
     }
@@ -806,6 +840,52 @@ fn describe(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent) -> Result<Des
         }
         AggKind::Filters(f) => filters(cx, spec, f.other.is_some(), parent)?,
         AggKind::Range(_) => range(cx, spec, r, parent, false)?,
+        // GeoHashGridAggregatorFactory and GeoTileGridAggregatorFactory:
+        // unmapped, an anonymous NonCollectingAggregator; else the grid's
+        // aggregator, whose sub-aggregators collect every document of
+        // every cell (built for the top cells)
+        AggKind::GeoGrid(_) if !has_values(spec, r) => Desc::non_collecting("NonCollectingAggregator"),
+        AggKind::GeoGrid(g) => Desc {
+            sub_card: Card::Many,
+            sub_collect: SubCollect::EveryPair,
+            ..Desc::of(if g.tile { "GeoTileGridAggregator" } else { "GeoHashGridAggregator" })
+        },
+        AggKind::AdjacencyMatrix(_) => adjacency_matrix(spec)?,
+        // IpPrefixAggregatorFactory.createUnmapped
+        AggKind::IpPrefix(p) if !has_values(spec, r) && p.missing.is_none() => Desc::non_collecting("IpPrefixAggregator.Unmapped"),
+        AggKind::IpPrefix(_) => Desc { sub_card: Card::Many, ..Desc::of("IpPrefixAggregator") },
+        // BinaryRangeAggregatorFactory: unmapped, a BinaryRangeAggregator
+        // without values (cardinality NONE), which collects nothing; either
+        // builds every range's bucket
+        AggKind::IpRange(ip) => {
+            let n = r.ip_ranges.as_ref().map_or(0, Vec::len);
+            let mapped = has_values(spec, r) || ip.missing.is_some();
+            Desc {
+                mode: if mapped { Mode::Plain } else { Mode::NoCollect },
+                sub_card: if mapped { parent.card.multiply(n) } else { Card::None },
+                fixed_buckets: Some(n as i64),
+                ..Desc::of("BinaryRangeAggregator")
+            }
+        }
+        // RareTermsAggregatorFactory: unmapped, an anonymous
+        // NonCollectingAggregator; else by the values source, deferring
+        // every sub-aggregation (AbstractRareTermsAggregator.shouldDefer)
+        AggKind::RareTerms(rs) if !has_values(spec, r) && rs.missing.is_none() => Desc::non_collecting("NonCollectingAggregator"),
+        AggKind::RareTerms(_) => {
+            // the numeric values sources (dates, booleans) count longs; the
+            // others (keyword, ip, unmapped with a missing value) bytes
+            let ty = match r.source {
+                Source::Long { .. } => "LongRareTermsAggregator",
+                _ => "StringRareTermsAggregator",
+            };
+            deferring(spec, Desc { sub_card: Card::Many, ..Desc::of(ty) })
+        }
+        // VariableWidthHistogramAggregatorFactory: unmapped, the aggregator
+        // over the unmapped config's empty values source, which collects
+        // every document and records none; it defers every sub-aggregation
+        AggKind::VariableWidthHistogram(_) => {
+            deferring(spec, Desc { sub_card: Card::Many, ..Desc::of("VariableWidthHistogramAggregator") })
+        }
         AggKind::GeoDistance(_) => range(cx, spec, r, parent, true)?,
         AggKind::AutoDateHistogram(_) => auto_date_histogram(spec, r)?,
         AggKind::Terms { order, opts, .. } => terms(cx, spec, r, parent, order.has_paths(), &order.sorted_on(), opts, false)?,
@@ -906,6 +986,19 @@ fn date_histogram(cx: &Cx, spec: &AggSpec, d: &DateHistogramSpec, r: &Resolved, 
         fixed_buckets: Some(ranges as i64),
         ..Desc::of("DateHistogramAggregator.FromDateRange")
     })
+}
+
+/// DeferableBucketAggregator.doPreCollection of an aggregator deferring
+/// every sub-aggregation to a BestBucketsDeferringCollector: their names
+/// in its debug (collectDebugInfo), their leaf collectors built where it
+/// recorded documents (defer_leaves).
+fn deferring(spec: &AggSpec, mut d: Desc) -> Desc {
+    if !spec.subs.is_empty() {
+        let names: Vec<String> = spec.subs.iter().map(|s| s.name.clone()).collect();
+        d.debug.push(("deferred_aggregators".into(), D::Strs(names.clone())));
+        d.deferred = names;
+    }
+    d
 }
 
 /// RangeAggregatorFactory (range, date_range) and
@@ -1432,6 +1525,16 @@ fn adapt_level(
                 adapted.push(Adapted { query, union, constant });
             }
             out.push((spec as *const AggSpec, adapted));
+        } else if matches!(spec.kind, AggKind::AdjacencyMatrix(_)) {
+            // AdjacencyMatrixAggregatorFactory: each filter's weight over
+            // its rewritten query as built, never united nor counted
+            let mut adapted = Vec::with_capacity(r.queries.len());
+            for q in &r.queries {
+                let query = rewrite(reader, q)?;
+                let unused = "adjacency_matrix filters are not united".to_string();
+                adapted.push(Adapted { query, union: Err(unused.clone()), constant: Err(unused) });
+            }
+            out.push((spec as *const AggSpec, adapted));
         }
         adapt_level(reader, &spec.subs, &r.subs, types, extra, out)?;
     }
@@ -1705,6 +1808,22 @@ fn filters(cx: &Cx, spec: &AggSpec, other: bool, parent: Parent) -> Result<Desc,
     })
 }
 
+/// AdjacencyMatrixAggregator: on each leaf a sequential access view of
+/// every filter's scorer (Lucene.asSequentialAccessBits), asked about each
+/// document collected; it builds the buckets holding documents.
+fn adjacency_matrix(spec: &AggSpec) -> Result<Desc, DslError> {
+    let adapted = STATE
+        .with(|s| {
+            s.borrow().as_ref().and_then(|st| st.adapted.iter().find(|(p, _)| std::ptr::eq(*p, spec)).map(|(_, a)| a.clone()))
+        })
+        .ok_or_else(|| super::internal("an adjacency_matrix aggregation without its filters".into()))?;
+    Ok(Desc {
+        sub_card: Card::Many,
+        weights: adapted.into_iter().map(|a| (a.query, FilterUse::Sequential(Vec::new()))).collect(),
+        ..Desc::of("AdjacencyMatrixAggregator")
+    })
+}
+
 /// CardinalityAggregatorFactory's supplier and the aggregator's leaf
 /// collectors
 fn cardinality(
@@ -1850,6 +1969,13 @@ pub(super) fn enter(cx_reader: &IndexReader, spec: &AggSpec, matching: &[Vec<i32
         let docs: i64 = matching.iter().map(|l| l.len() as i64).sum();
         for (seen, leaf) in node.docs_in.iter_mut().zip(matching) {
             *seen |= !leaf.is_empty();
+        }
+        if node.weights.iter().any(|(_, u)| matches!(u, FilterUse::Sequential(_))) {
+            // a leaf collector on each leaf, documents or not (those of the
+            // leaves it built none on are dropped in filter_weights)
+            for (li, leaf) in matching.iter().enumerate() {
+                node.sequences.push((li, leaf.clone()));
+            }
         }
         match node.mode {
             Mode::NoCollect | Mode::FromFilters => {}
@@ -2083,6 +2209,7 @@ mod tests {
             docs_in: vec![false; 3],
             deferred: Vec::new(),
             recorded: None,
+            sequences: Vec::new(),
             children,
         }
     }

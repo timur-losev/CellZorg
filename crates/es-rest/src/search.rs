@@ -4279,7 +4279,10 @@ fn profile_query_phase(
     let fail = search_failure(query);
     let (mut roots, rewrite_time) =
         crate::profile::profile_query(reader, query, mode, &text, ES_DEFAULT_SIMILARITY, &[], &fail)?;
-    roots.extend(crate::profile::filter_roots(reader, agg_weights, &text, ES_DEFAULT_SIMILARITY, &fail)?);
+    let (before, after): (Vec<_>, Vec<_>) = agg_weights.iter().cloned().partition(|w| w.before);
+    let first = crate::profile::filter_roots(reader, &before, &text, ES_DEFAULT_SIMILARITY, &fail)?;
+    roots.splice(0..0, first);
+    roots.extend(crate::profile::filter_roots(reader, &after, &text, ES_DEFAULT_SIMILARITY, &fail)?);
     // RescorePhase: each rescorer that ran, timed; its query weighted
     // under the main query's profiler, tagged with its position
     let mut rescore = Vec::new();

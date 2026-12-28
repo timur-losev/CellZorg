@@ -12,6 +12,7 @@
 //   search/profile/aggregation/AggregationProfileShardResult.java
 //   search/fetch/FetchProfiler.java (FetchPhaseTiming, FetchSubPhaseTiming)
 //   search/fetch/FetchPhase.java (getProcessors), search/SearchModule.java
+//   common/lucene/Lucene.java (asSequentialAccessBits)
 //     (registerFetchSubPhases), search/fetch/subphase/*Phase.java
 //     (getProcessor), index/fieldvisitor/StoredFieldLoader.java
 //     (fieldsToLoad)
@@ -685,17 +686,23 @@ pub(crate) enum FilterUse {
     /// a FiltersAggregator.Compatible advancing a random access scorer to
     /// the documents it collects
     RandomAccess,
+    /// an AdjacencyMatrixAggregator's sequential access bits
+    /// (Lucene.asSequentialAccessBits) on each of its leaf collectors: the
+    /// leaf and the documents it was asked about, in order
+    Sequential(Vec<(usize, Vec<i32>)>),
 }
 
 /// A weight an aggregation created on the shard's searcher: under a
 /// profiler ContextIndexSearcher.createWeight adds its query to the query
-/// profile, a tree of its own after the main query's; `leaves` the leaves
-/// it was used on.
+/// profile, a tree of its own after the main query's (`before` it when
+/// the aggregation's factory created it, as it was built); `leaves` the
+/// leaves it was used on.
 #[derive(Debug, Clone)]
 pub(crate) struct FilterWeight {
     pub query: Query,
     pub usage: FilterUse,
     pub leaves: Vec<bool>,
+    pub before: bool,
 }
 
 /// The query profile's trees of the weights the aggregations created, in
@@ -736,7 +743,36 @@ fn filter_node(
     let start = Instant::now();
     Weighted::new(reader, node.clone(), sim).map_err(fail)?;
     b.add("create_weight", elapsed_nanos(start), 1);
+    if let FilterUse::Sequential(collectors) = &w.usage {
+        // each leaf collector's bits: its scorer built (Lucene's supplier,
+        // then the scorer), advanced to a document asked about when it
+        // stands before it
+        let mut matches: Vec<Option<Option<Vec<i32>>>> = vec![None; reader.leaves.len()];
+        for (li, docs) in collectors {
+            let seg = &mut reader.leaves[*li].seg;
+            let start = Instant::now();
+            let leaf = match &matches[*li] {
+                Some(m) => m.clone(),
+                None => {
+                    let m = if weighted.has_scorer(seg, node, 1.0).map_err(fail)? {
+                        Some(weighted.leaf_matches(seg, node, 1.0).map_err(fail)?.into_keys().collect())
+                    } else {
+                        None
+                    };
+                    matches[*li] = Some(m.clone());
+                    m
+                }
+            };
+            b.add("build_scorer", elapsed_nanos(start), if leaf.is_some() { 2 } else { 1 });
+            if let Some(leaf) = &leaf {
+                b.add("advance", 0, sequential_advances(leaf, docs));
+            }
+        }
+    }
     for (li, leaf) in reader.leaves.iter_mut().enumerate() {
+        if matches!(w.usage, FilterUse::Sequential(_)) {
+            break;
+        }
         if !w.leaves.get(li).copied().unwrap_or(false) {
             continue;
         }
@@ -776,6 +812,23 @@ fn filter_node(
         time: b.node_time(),
         children,
     })
+}
+
+/// The advances of Lucene.asSequentialAccessBits asked about `asked` in
+/// order: the iterator moves to the first match at or after a document
+/// when it stands before it.
+fn sequential_advances(matches: &[i32], asked: &[i32]) -> i64 {
+    let mut at = -1i64;
+    let mut advances = 0;
+    for &d in asked {
+        let d = d as i64;
+        if at < d {
+            advances += 1;
+            let i = matches.partition_point(|&m| (m as i64) < d);
+            at = matches.get(i).map_or(i64::MAX, |&m| m as i64);
+        }
+    }
+    advances
 }
 
 /// The collectors of the query phase (QueryPhaseCollectorManager under
@@ -950,6 +1003,18 @@ pub(crate) struct ShardQueryProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequential_bits_advance_only_when_the_iterator_stands_before_the_document() {
+        // matches 0 and 3, asked about 0..=3: advances to 0, then (at 1) to 3
+        assert_eq!(sequential_advances(&[0, 3], &[0, 1, 2, 3]), 2);
+        // a match at 2: to 2, then (at 3) past the last match
+        assert_eq!(sequential_advances(&[2], &[0, 1, 2, 3]), 2);
+        // past the last match, no more advances
+        assert_eq!(sequential_advances(&[], &[0, 1, 2]), 1);
+        assert_eq!(sequential_advances(&[1, 2, 3], &[0, 1, 2, 3]), 3);
+        assert_eq!(sequential_advances(&[5], &[]), 0);
+    }
 
     #[test]
     fn breakdowns_list_each_type_with_its_count() {
