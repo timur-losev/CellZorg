@@ -272,5 +272,46 @@ Copyright 2009 Google Inc.
 Licensed under the Apache License, Version 2.0:
 https://www.apache.org/licenses/LICENSE-2.0
 
+## HdrHistogram (via Elasticsearch)
+
+`crates/core-codec-lucene/src/hdr_histogram.rs` is derived from HdrHistogram
+2.1.9 (org.hdrhistogram:HdrHistogram:2.1.9, the version Elasticsearch 9.6.0
+bundles), `DoubleHistogram.java`, `AbstractHistogram.java` and
+`Histogram.java`, whose headers dedicate them to the public domain:
+
+Written by Gil Tene of Azul Systems, and released to the public domain,
+as explained at http://creativecommons.org/publicdomain/zero/1.0/
+
+## Apache HttpComponents Client (via Elasticsearch)
+
+`crates/es-rest/src/public_suffix.rs` is derived from httpclient 4.5.14
+(org.apache.httpcomponents:httpclient:4.5.14, the version Elasticsearch 9.6.0
+bundles), `org/apache/http/conn/util/PublicSuffixMatcher.java`,
+`PublicSuffixListParser.java`, `PublicSuffixMatcherLoader.java`,
+`PublicSuffixList.java`, `DomainType.java` and `DnsUtils.java`:
+
+Apache HttpClient
+Copyright 1999-2022 The Apache Software Foundation
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+Licensed under the Apache License, Version 2.0:
+https://www.apache.org/licenses/LICENSE-2.0
+
+## Public Suffix List (via Elasticsearch)
+
+`crates/es-rest/resources/public-suffix/public-suffix-list.txt` is copied
+unchanged from `mozilla/public-suffix-list.txt` inside the httpclient 4.5.14
+jar (sha256 c8bc7e1c51a6d4ce72f40d2ebbabf1c4b68bfe76e732104b04381b493478e9d6,
+the checksum Elasticsearch's dependency verification records). It is the
+Mozilla Public Suffix List (https://publicsuffix.org/), which its header
+places under the Mozilla Public License, version 2.0:
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+The file is distributed in its original, unmodified form, as MPL-2.0
+requires of a Covered Software file; it is read by the program as data.
+
 (Planned, per FEATURE_MATRIX.yaml: notices for OpenSearch-derived crates will
 be added here when those ports begin — Apache-2.0, © OpenSearch Contributors.)

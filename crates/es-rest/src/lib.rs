@@ -116,6 +116,8 @@ pub(crate) mod ingest_otel;
 pub(crate) mod streams;
 pub mod ingest_user_agent;
 pub(crate) mod ingest_parse;
+pub(crate) mod ingest_registered_domain;
+pub(crate) mod public_suffix;
 pub(crate) mod ingest_pipeline;
 pub(crate) mod ingest_processors;
 pub(crate) mod mustache;

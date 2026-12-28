@@ -29,14 +29,18 @@
 // collectors do (leaf by leaf, doc by doc, a doc's values in their sorted
 // order), the shard result compresses it, and the reduction adds each
 // shard's centroids, in shard order, to a fresh digest of the same kind.
-// The `hdr` method (HdrHistogram's DoubleHistogram, a library outside the
-// Elasticsearch sources), `script` and `value_type` are explicit errors,
-// and so is `missing` on a date_nanos field. A `format` prints each value
+// The `hdr` method records the values in HdrHistogram's DoubleHistogram
+// (core_codec_lucene::hdr_histogram) as AbstractHDRPercentilesAggregator
+// does, refusing negative values, and reduces the shards' histograms into an
+// empty one shaped as the first (AbstractInternalHDRPercentiles). `script`
+// and `value_type` are explicit errors, and so is `missing` on a date_nanos
+// field. A `format` prints each value
 // (aggs::resolve_format). The `search.aggs.tdigest_execution_hint` cluster
 // setting is not registered, so the default hint is always `default`.
 
 use serde_json::{Map, Value};
 
+use core_codec_lucene::hdr_histogram::{DoubleHistogram, HdrError};
 use core_codec_lucene::reader::IndexReader;
 use core_codec_lucene::tdigest::TDigest;
 use es_data::java_fmt::java_parse_double;
@@ -44,7 +48,7 @@ use es_data::java_fmt::java_parse_double;
 use super::histogram::{bool_value, double_value, setter_failure, string_value, type_failure};
 use super::{date_value_string, decode_floating, field_failure, internal, nanos_to_millis, unsupported, AggSpec, Format, Resolved, ShardAgg, Source};
 use super::reduced::{Prop, Reduced, ValueError};
-use crate::dsl::DslError;
+use crate::dsl::{DslError, NumberType};
 use crate::json::{java_double, string};
 
 pub const PERCENTILES: &str = "percentiles";
@@ -53,6 +57,8 @@ pub const MAD: &str = "median_absolute_deviation";
 
 /// PercentilesAggregationBuilder.DEFAULT_PERCENTS
 const DEFAULT_PERCENTS: [f64; 7] = [1.0, 5.0, 25.0, 50.0, 75.0, 95.0, 99.0];
+/// PercentilesConfig.Hdr.DEFAULT_NUMBER_SIG_FIGS
+const DEFAULT_NUMBER_SIG_FIGS: i32 = 3;
 /// PercentilesConfig.TDigest.DEFAULT_COMPRESSION
 const DEFAULT_COMPRESSION: f64 = 100.0;
 /// MedianAbsoluteDeviationAggregationBuilder's compression default
@@ -80,6 +86,9 @@ pub struct PercentilesSpec {
     pub keyed: bool,
     pub compression: f64,
     pub hint: Hint,
+    /// the hdr method's number of significant value digits, when it is the
+    /// method
+    pub hdr: Option<i32>,
     /// the value of the docs without one
     pub missing: Option<Value>,
 }
@@ -158,6 +167,49 @@ fn parse_tdigest(fields: &Map<String, Value>) -> Result<(f64, Option<Hint>), Dsl
     Ok((compression, hint))
 }
 
+/// PercentilesMethod.HDR_PARSER: the number of significant value digits.
+fn parse_hdr(fields: &Map<String, Value>) -> Result<i32, DslError> {
+    const TY: &str = "hdr";
+    const DIGITS: &str = "number_of_significant_value_digits";
+    let mut digits = DEFAULT_NUMBER_SIG_FIGS;
+    for (k, v) in fields {
+        match k.as_str() {
+            DIGITS => {
+                let d = int_value(TY, k, v)?;
+                if !(0..=5).contains(&d) {
+                    return Err(setter_failure(TY, k, "[numberOfSignificantValueDigits] must be between 0 and 5"));
+                }
+                digits = d;
+            }
+            _ => return Err(parse_failure(crate::aliases::unknown_field(TY, k, &[DIGITS]))),
+        }
+    }
+    Ok(digits)
+}
+
+/// declareInt: XContentParser.intValue with coercion, a long out of an
+/// int's range refused as Jackson refuses it.
+fn int_value(ty: &str, field: &str, v: &Value) -> Result<i32, DslError> {
+    let long = super::histogram::long_value(ty, field, v)?;
+    i32::try_from(long).map_err(|_| match v {
+        Value::Number(n) => {
+            let m = format!("Numeric value ({n}) out of range of int (-2147483648 - 2147483647)");
+            field_failure(ty, field, vec![("x_content_parse_exception", m.clone()), ("input_coercion_exception", m)])
+        }
+        _ => unsupported(format!("[{ty}] [{field}] given as a string beyond an int is not supported yet")),
+    })
+}
+
+/// A histogram's exception, as the class it throws.
+fn hdr_failure(e: HdrError) -> DslError {
+    let kind = match e {
+        HdrError::IndexOutOfBounds(_) => "array_index_out_of_bounds_exception",
+        HdrError::IllegalArgument(_) => "illegal_argument_exception",
+        HdrError::IllegalState(_) => "illegal_state_exception",
+    };
+    DslError { kind, reason: e.message().to_string(), to_query_cause: None, caused_by: Vec::new(), exception: None }
+}
+
 /// declareDoubleArray: an array of numbers (or numeric strings), or one value.
 fn double_array(ty: &str, field: &str, v: &Value) -> Result<Vec<f64>, DslError> {
     let items: Vec<&Value> = match v {
@@ -196,7 +248,7 @@ pub fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<(Percentile
     let kind = if ty == PERCENTILES { Kind::Percentiles } else { Kind::Ranks };
     let keys_field = if kind == Kind::Percentiles { "percents" } else { "values" };
     let (mut field, mut keys, mut keyed) = (None, None, true);
-    let (mut tdigest, mut hdr) = (None, false);
+    let (mut tdigest, mut hdr) = (None, None);
     let mut missing = None;
     // the constructor runs as soon as its three arguments have arrived
     let mut args = 0;
@@ -224,10 +276,10 @@ pub fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<(Percentile
                 args += 1;
             }
             "hdr" | "HDR" => {
-                if !v.is_object() {
+                let Value::Object(m) = v else {
                     return Err(type_failure(ty, k, v));
-                }
-                hdr = true;
+                };
+                hdr = Some(parse_hdr(m).map_err(|e| nested(ty, k, e))?);
                 args += 1;
             }
             _ => {
@@ -239,12 +291,12 @@ pub fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<(Percentile
             }
         }
         if args == 3 && built.is_none() {
-            built = Some(construct(name, ty, kind, keys.clone(), tdigest, hdr).map_err(|e| build_failure(ty, e))?);
+            built = Some(construct(name, kind, keys.clone(), tdigest, hdr).map_err(|e| build_failure(ty, e))?);
         }
     }
     let spec = match built {
         Some(spec) => spec,
-        None => construct(name, ty, kind, keys, tdigest, hdr).map_err(|e| build_failure(ty, e))?,
+        None => construct(name, kind, keys, tdigest, hdr).map_err(|e| build_failure(ty, e))?,
     };
     let Some(field) = field else {
         return Err(iae("Required one of fields [field, script], but none were specified.".into()));
@@ -256,17 +308,13 @@ pub fn parse(name: &str, ty: &str, b: &Map<String, Value>) -> Result<(Percentile
 /// percentiles, the percents' range and uniqueness, the keys sorted.
 fn construct(
     name: &str,
-    ty: &str,
     kind: Kind,
     keys: Option<Vec<f64>>,
     tdigest: Option<(f64, Option<Hint>)>,
-    hdr: bool,
+    hdr: Option<i32>,
 ) -> Result<PercentilesSpec, DslError> {
-    if tdigest.is_some() && hdr {
+    if tdigest.is_some() && hdr.is_some() {
         return Err(iae("Only one percentiles method should be declared.".into()));
-    }
-    if hdr {
-        return Err(unsupported(format!("the [hdr] method of [{ty}] is not supported yet")));
     }
     let keys_field = if kind == Kind::Percentiles { "percents" } else { "values" };
     let keys = match (kind, keys) {
@@ -281,7 +329,7 @@ fn construct(
     let mut keys = keys;
     keys.sort_by(|a, b| a.total_cmp(b));
     let (compression, hint) = tdigest.unwrap_or((DEFAULT_COMPRESSION, None));
-    Ok(PercentilesSpec { kind, keys, keyed: true, compression, hint: hint.unwrap_or(Hint::Default), missing: None })
+    Ok(PercentilesSpec { kind, keys, keyed: true, compression, hint: hint.unwrap_or(Hint::Default), hdr, missing: None })
 }
 
 /// PercentilesAggregationBuilder.validatePercentiles
@@ -343,7 +391,7 @@ fn parse_mad(name: &str, b: &Map<String, Value>) -> Result<(PercentilesSpec, Str
     let Some(field) = field else {
         return Err(iae("Required one of fields [field, script], but none were specified.".into()));
     };
-    Ok((PercentilesSpec { kind: Kind::Mad, keys: Vec::new(), keyed: true, compression, hint, missing }, field))
+    Ok((PercentilesSpec { kind: Kind::Mad, keys: Vec::new(), keyed: true, compression, hint, hdr: None, missing }, field))
 }
 
 /// The aggregator on one shard: its digest fed every value of the
@@ -355,7 +403,11 @@ pub fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpec, p: &
     let (format, nanos, floating) = match r.source {
         Source::Range(..) => unreachable!("only the histograms resolve a range source"),
         Source::Unmapped if p.missing.is_none() => {
-            return Ok(ShardAgg::Digest { format: r.format.unwrap_or(Format::Raw), digest: None })
+            let format = r.format.unwrap_or(Format::Raw);
+            if p.hdr.is_some() {
+                return Ok(ShardAgg::Hdr { format, histogram: None });
+            }
+            return Ok(ShardAgg::Digest { format, digest: None })
         }
         Source::Unmapped => (r.format.unwrap_or(Format::Raw), false, None),
         Source::Long { format, nanos } => (r.format.unwrap_or(format), nanos, None),
@@ -369,39 +421,30 @@ pub fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpec, p: &
         Some(v) => Some(super::missing::number(v, format)?.double),
         None => None,
     };
-    let mut digest: Option<TDigest> = None;
-    for (leaf, docs) in reader.leaves.iter().zip(matching) {
-        let values = match r.source {
-            Source::Unmapped => None,
-            _ => leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)?,
-        };
-        let Some(values) = values else {
-            if let Some(x) = missing {
-                for _ in docs {
-                    digest.get_or_insert_with(|| p.new_digest()).add(x, 1).map_err(iae)?;
+    if let Some(digits) = p.hdr {
+        // AbstractHDRPercentilesAggregator: a histogram per bucket, made
+        // to auto-resize; a negative value fails the shard
+        let mut histogram: Option<DoubleHistogram> = None;
+        for_each_value(reader, matching, spec, r, missing, floating, nanos, &mut |x| {
+            if x < 0.0 {
+                return Err(iae("Negative values are not supported by HDR aggregation".into()));
+            }
+            let state = match &mut histogram {
+                Some(h) => h,
+                None => {
+                    let mut h = DoubleHistogram::new(digits).map_err(hdr_failure)?;
+                    h.set_auto_resize(true);
+                    histogram.insert(h)
                 }
-            }
-            continue;
-        };
-        for d in docs {
-            let doc_values = &values[*d as usize];
-            if doc_values.is_empty() {
-                if let Some(x) = missing {
-                    digest.get_or_insert_with(|| p.new_digest()).add(x, 1).map_err(iae)?;
-                }
-                continue;
-            }
-            let state = digest.get_or_insert_with(|| p.new_digest());
-            for &v in doc_values {
-                let x = match floating {
-                    Some(t) => decode_floating(t, v),
-                    None if nanos => nanos_to_millis(v)? as f64,
-                    None => v as f64,
-                };
-                state.add(x, 1).map_err(iae)?;
-            }
-        }
+            };
+            state.record_value(x).map_err(hdr_failure)
+        })?;
+        return Ok(ShardAgg::Hdr { format, histogram: histogram.map(Box::new) });
     }
+    let mut digest: Option<TDigest> = None;
+    for_each_value(reader, matching, spec, r, missing, floating, nanos, &mut |x| {
+        digest.get_or_insert_with(|| p.new_digest()).add(x, 1).map_err(iae)
+    })?;
     if p.kind != Kind::Mad {
         // the shard result's constructor compresses its state
         if let Some(d) = &mut digest {
@@ -413,6 +456,54 @@ pub fn collect(reader: &IndexReader, matching: &[Vec<i32>], spec: &AggSpec, p: &
         mad_of(d)?;
     }
     Ok(ShardAgg::Digest { format, digest: digest.map(Box::new) })
+}
+
+/// The values the matching docs feed an aggregator, leaf by leaf, doc by
+/// doc, a doc's values in their sorted order; a doc without a value reads
+/// the missing value.
+#[allow(clippy::too_many_arguments)]
+fn for_each_value(
+    reader: &IndexReader,
+    matching: &[Vec<i32>],
+    spec: &AggSpec,
+    r: &Resolved,
+    missing: Option<f64>,
+    floating: Option<NumberType>,
+    nanos: bool,
+    record: &mut dyn FnMut(f64) -> Result<(), DslError>,
+) -> Result<(), DslError> {
+    for (leaf, docs) in reader.leaves.iter().zip(matching) {
+        let values = match r.source {
+            Source::Unmapped => None,
+            _ => leaf.seg.numeric_dv_by_doc(&spec.field).map_err(internal)?,
+        };
+        let Some(values) = values else {
+            if let Some(x) = missing {
+                for _ in docs {
+                    record(x)?;
+                }
+            }
+            continue;
+        };
+        for d in docs {
+            let doc_values = &values[*d as usize];
+            if doc_values.is_empty() {
+                if let Some(x) = missing {
+                    record(x)?;
+                }
+                continue;
+            }
+            for &v in doc_values {
+                let x = match floating {
+                    Some(t) => decode_floating(t, v),
+                    None if nanos => nanos_to_millis(v)? as f64,
+                    None => v as f64,
+                };
+                record(x)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// InternalMedianAbsoluteDeviation.computeMedianAbsoluteDeviation: the
@@ -442,6 +533,9 @@ fn fresh_like(d: &TDigest) -> TDigest {
 /// The reductions and their rendering: the shards' digests added, in
 /// order, to a fresh digest of the first one's kind, compressed.
 pub(super) fn reduce(name: &str, p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
+    if p.hdr.is_some() {
+        return reduce_hdr(name, p, aggs);
+    }
     let mut merged: Option<TDigest> = None;
     let mut format = Format::Raw;
     for a in aggs {
@@ -475,6 +569,116 @@ pub(super) fn reduce(name: &str, p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Res
         d.compress().map_err(iae)?;
     }
     let size = merged.as_ref().map_or(0, TDigest::size);
+    let mut values = Vec::with_capacity(p.keys.len());
+    for &key in &p.keys {
+        values.push(match (&mut merged, size) {
+            (Some(d), 1..) => Some(match p.kind {
+                Kind::Percentiles => d.quantile(key / 100.0).map_err(iae)?,
+                // InternalTDigestPercentileRanks.percentileRank: the cdf
+                // clamped to [0, 1], as a percentage
+                _ => d.cdf(key).map_err(iae)?.clamp(0.0, 1.0) * 100.0,
+            }),
+            _ => None,
+        });
+    }
+    let (ty, class) = if p.kind == Kind::Percentiles {
+        ("tdigest_percentiles", "InternalTDigestPercentiles")
+    } else {
+        ("tdigest_percentile_ranks", "InternalTDigestPercentileRanks")
+    };
+    render(name, p, format, &values, ty, class, value_of(name, p, merged))
+}
+
+/// The reduction of the hdr method (AbstractInternalHDRPercentiles'
+/// reducer): an empty histogram shaped as the first shard's, made to
+/// auto-resize, then each shard's histogram added to it, in shard order (to
+/// the one with more significant digits, which is the merged one, all
+/// shards using the request's digits).
+fn reduce_hdr(name: &str, p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Result<Reduced, DslError> {
+    let mut merged: Option<DoubleHistogram> = None;
+    let mut format = Format::Raw;
+    for a in aggs {
+        let ShardAgg::Hdr { format: f, histogram } = a else {
+            unreachable!("an hdr percentiles aggregation's shard results are histograms")
+        };
+        if !matches!(f, Format::Raw) {
+            format = *f;
+        }
+        if let Some(state) = histogram {
+            let target = match &mut merged {
+                Some(m) => m,
+                None => {
+                    let mut m = DoubleHistogram::with_shape_of(state).map_err(hdr_failure)?;
+                    m.set_auto_resize(true);
+                    merged.insert(m)
+                }
+            };
+            target.set_auto_resize(true);
+            target.add(state).map_err(hdr_failure)?;
+        }
+    }
+    let merged = merged.filter(|m| m.total_count() > 0);
+    let mut values = Vec::with_capacity(p.keys.len());
+    let mut render_fails = false;
+    for &key in &p.keys {
+        values.push(match &merged {
+            // doXContentBody computes each value: a key the histogram
+            // refuses (a negative rank value) throws while the response
+            // is encoded
+            Some(m) => match hdr_value(m, p.kind, key) {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    render_fails = true;
+                    None
+                }
+            },
+            None => None,
+        });
+    }
+    let (ty, class) = if p.kind == Kind::Percentiles {
+        ("hdr_percentiles", "InternalHDRPercentiles")
+    } else {
+        ("hdr_percentile_ranks", "InternalHDRPercentileRanks")
+    };
+    let (shared_name, keys, kind) = (name.to_string(), p.keys.clone(), p.kind);
+    let value_of: super::reduced::ValueOf = std::sync::Arc::new(move |asked: &str| {
+        let key = if keys.len() == 1 && asked == shared_name {
+            keys[0]
+        } else {
+            java_parse_double(asked).map_err(|_| ValueError::NumberFormat)?
+        };
+        match &merged {
+            None => Ok(f64::NAN),
+            Some(m) => hdr_value(m, kind, key).map_err(ValueError::Other),
+        }
+    });
+    if render_fails {
+        let leaf = Reduced::leaf(name, ty, class, super::reduced::RENDER_FAILS.to_string(), Prop::Multi(value_of));
+        return Ok(leaf);
+    }
+    render(name, p, format, &values, ty, class, value_of)
+}
+
+/// InternalHDRPercentiles.percentile and InternalHDRPercentileRanks.
+/// percentileRank (clamped to [0, 100]) of a histogram with values.
+fn hdr_value(m: &DoubleHistogram, kind: Kind, key: f64) -> Result<f64, DslError> {
+    Ok(match kind {
+        Kind::Percentiles => m.value_at_percentile(key).map_err(hdr_failure)?,
+        _ => m.percentile_at_or_below_value(key).map_err(hdr_failure)?.clamp(0.0, 100.0),
+    })
+}
+
+/// doXContentBody of both methods: each key's value (null without
+/// values), with its text in a format other than RAW.
+fn render(
+    name: &str,
+    p: &PercentilesSpec,
+    format: Format,
+    values: &[Option<f64>],
+    ty: &'static str,
+    class: &'static str,
+    value_of: super::reduced::ValueOf,
+) -> Result<Reduced, DslError> {
     let as_string = |x: f64| -> Result<Option<String>, DslError> {
         Ok(match format {
             Format::Raw => None,
@@ -490,16 +694,7 @@ pub(super) fn reduce(name: &str, p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Res
         })
     };
     let mut parts = Vec::with_capacity(p.keys.len());
-    for &key in &p.keys {
-        let value = match (&mut merged, size) {
-            (Some(d), 1..) => Some(match p.kind {
-                Kind::Percentiles => d.quantile(key / 100.0).map_err(iae)?,
-                // InternalTDigestPercentileRanks.percentileRank: the cdf
-                // clamped to [0, 1], as a percentage
-                _ => d.cdf(key).map_err(iae)?.clamp(0.0, 1.0) * 100.0,
-            }),
-            _ => None,
-        };
+    for (&key, &value) in p.keys.iter().zip(values) {
         let shown = value.map_or("null".to_string(), crate::sort::json_double);
         let text = match value {
             Some(v) => as_string(v)?,
@@ -519,12 +714,7 @@ pub(super) fn reduce(name: &str, p: &PercentilesSpec, aggs: &[&ShardAgg]) -> Res
         });
     }
     let body = if p.keyed { format!(r#"{{"values":{{{}}}}}"#, parts.join(",")) } else { format!(r#"{{"values":[{}]}}"#, parts.join(",")) };
-    let (ty, class) = if p.kind == Kind::Percentiles {
-        ("tdigest_percentiles", "InternalTDigestPercentiles")
-    } else {
-        ("tdigest_percentile_ranks", "InternalTDigestPercentileRanks")
-    };
-    Ok(Reduced::leaf(name, ty, class, body, Prop::Multi(value_of(name, p, merged))))
+    Ok(Reduced::leaf(name, ty, class, body, Prop::Multi(value_of)))
 }
 
 /// AbstractInternalTDigestPercentiles.value(String): the only key's value

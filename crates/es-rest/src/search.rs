@@ -3937,7 +3937,13 @@ impl Node {
             None
         } else {
             let shard_aggs: Vec<Vec<ShardAgg>> = results.into_iter().map(|r| r.aggs.expect("collected")).collect();
-            Some(crate::aggs::reduce(specs, &agg_tree.pipes, &shard_aggs, typed_keys).map_err(dsl_exception)?)
+            match crate::aggs::reduce(specs, &agg_tree.pipes, &shard_aggs, typed_keys) {
+                Ok(json) => Some(json),
+                // the response's encoding throws: the HTTP layer closes
+                // the connection without a reply
+                Err(e) if e.kind == crate::aggs::reduced::RENDER_FAILED => return Ok(Response::close_without_reply()),
+                Err(e) => return Err(dsl_exception(e)),
+            }
         };
         // QueryPhaseResultConsumer: the partial reduces of an opening
         // search's shard results, plus the final one (a scroll round

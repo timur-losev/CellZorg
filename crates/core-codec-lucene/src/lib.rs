@@ -30,6 +30,7 @@ pub mod fst;
 pub mod geo_encoding;
 pub mod global_ordinals_join;
 pub mod half_float;
+pub mod hdr_histogram;
 pub mod impacts;
 pub mod index_sort;
 pub mod index_writer;

@@ -1356,6 +1356,7 @@ fn read_processor_map(processor_type: &str, fields: &[(String, JNode)]) -> Resul
         "user_agent" => crate::ingest_user_agent::create_user_agent,
         "fingerprint" => crate::ingest_fingerprint::create_fingerprint,
         "network_direction" => crate::ingest_network::create_network_direction,
+        "registered_domain" => crate::ingest_registered_domain::create_registered_domain,
         "grok" => crate::grok::create_grok,
         "normalize_for_stream" => crate::ingest_otel::create_normalize_for_stream,
         _ if ES_PROCESSOR_TYPES.contains(&processor_type) => {
@@ -1472,7 +1473,7 @@ mod tests {
         assert_eq!(e.reason, "No processor type exists with name [foo]");
         assert_eq!(e.suppressed.len(), 1);
         assert_eq!(e.suppressed[0].reason, "processor config cannot be [null]");
-        let e = validate(r#"{"processors":[{"registered_domain":{}}]}"#).unwrap_err();
+        let e = validate(r#"{"processors":[{"enrich":{}}]}"#).unwrap_err();
         assert_eq!(e.error_type, "feature_not_supported");
         let e = validate(r#"{"processors":[{"set":{"tag":"t"}}]}"#).unwrap_err();
         assert_eq!(e.reason, "[field] required property is missing");

@@ -116,7 +116,7 @@ mod ip_range;
 mod pipeline;
 pub(crate) mod profile;
 mod range;
-mod reduced;
+pub(crate) mod reduced;
 mod sampler;
 mod dedup;
 mod significant;
@@ -1411,6 +1411,9 @@ pub enum ShardAgg {
     /// InternalMedianAbsoluteDeviation: the shard's digest (none when no
     /// value reached it) and the field's format
     Digest { format: Format, digest: Option<Box<core_codec_lucene::tdigest::TDigest>> },
+    /// InternalHDRPercentiles and InternalHDRPercentileRanks: the shard's
+    /// histogram (none when no value reached it) and the field's format
+    Hdr { format: Format, histogram: Option<Box<core_codec_lucene::hdr_histogram::DoubleHistogram>> },
     /// InternalSignificantTerms (aggs/significant.rs)
     Significant(Box<significant::ShardSig>),
     /// InternalTopHits (aggs/top_hits.rs)
@@ -1488,6 +1491,7 @@ impl ShardAgg {
             | ShardAgg::Cardinality(_)
             | ShardAgg::RoaringBitmap(_)
             | ShardAgg::Digest { .. }
+            | ShardAgg::Hdr { .. }
             | ShardAgg::TopHits(_) => Vec::new(),
         }
     }
@@ -3541,6 +3545,15 @@ pub fn reduce(
         agg.render(typed_keys, &mut out);
     }
     out.push('}');
+    if out.contains(reduced::RENDER_FAILS) {
+        return Err(DslError {
+            kind: reduced::RENDER_FAILED,
+            reason: "an aggregation failed while its response was encoded".into(),
+            to_query_cause: None,
+            caused_by: Vec::new(),
+            exception: None,
+        });
+    }
     Ok(out)
 }
 

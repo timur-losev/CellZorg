@@ -31,6 +31,15 @@ use crate::dsl::DslError;
 /// (Aggregation.TYPED_KEYS_DELIMITER)
 const TYPED_KEYS_DELIMITER: &str = "#";
 
+/// A leaf body standing for a doXContentBody that throws: the response
+/// cannot be encoded, and Elasticsearch's HTTP layer closes the connection
+/// without a reply (reduce turns it into RENDER_FAILED).
+pub(crate) const RENDER_FAILS: &str = "\u{0}render fails\u{0}";
+
+/// The kind of the error reduce returns for a response that cannot be
+/// encoded.
+pub(crate) const RENDER_FAILED: &str = "response_encoding_failed";
+
 /// A failure of NumericMetricsAggregation.MultiValue.value(String): a
 /// NumberFormatException (a percentile's name that does not parse) or
 /// another exception.

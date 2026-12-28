@@ -10,6 +10,7 @@
 // them. The behaviour is that of the JDK bundled with the server
 // (specs/jdk-net/README.md pins it).
 
+pub mod idn;
 mod interfaces;
 mod literal;
 
