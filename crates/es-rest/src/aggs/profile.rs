@@ -28,7 +28,8 @@
 //   aggregations/bucket/global/GlobalAggregator.java
 //   aggregations/bucket/missing/MissingAggregator.java
 //   aggregations/bucket/nested/{NestedAggregator,ReverseNestedAggregator}.java
-//   aggregations/bucket/sampler/SamplerAggregator.java
+//   aggregations/bucket/sampler/{SamplerAggregator,
+//     DiversifiedAggregatorFactory}.java
 //   aggregations/bucket/histogram/{HistogramAggregatorFactory,
 //     AbstractHistogramAggregator,DateHistogramAggregatorFactory,
 //     DateHistogramAggregator,LongBounds}.java
@@ -586,7 +587,8 @@ pub(crate) fn refusal(specs: &[AggSpec]) -> Option<String> {
             | AggKind::IpRange(_)
             | AggKind::RareTerms(_)
             | AggKind::VariableWidthHistogram(_)
-            | AggKind::AdjacencyMatrix(_) => None,
+            | AggKind::AdjacencyMatrix(_)
+            | AggKind::Diversified(_) => None,
             other => Some(other.name()),
         };
         if let Some(what) = refused {
@@ -673,7 +675,9 @@ fn describe_level(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved], parent: Par
         let sub_leaves = match &d.mode {
             // FilterByFilterAggregator.collectSubs: a sub collector per filter
             Mode::FromFilters => segments * d.filters.len().max(1) as i64,
-            _ if matches!(spec.kind, AggKind::Sampler(_)) => parent.leaves * 2,
+            // a sampler's BestDocsDeferringCollector builds its own as it
+            // replays (a non-collecting one builds them once)
+            _ if matches!(spec.kind, AggKind::Sampler(_) | AggKind::Diversified(_)) && !d.non_collecting => parent.leaves * 2,
             _ => parent.leaves,
         };
         let sub_parent = Parent {
@@ -812,6 +816,27 @@ fn describe(cx: &Cx, spec: &AggSpec, r: &Resolved, parent: Parent) -> Result<Des
         AggKind::Sampler(_) => {
             // SamplerAggregator.shouldDefer: every sub-aggregation
             let mut d = Desc { sub_card: Card::Many, ..Desc::of("SamplerAggregator") };
+            if !spec.subs.is_empty() {
+                d.debug.push(("deferred_aggregators".into(), D::Strs(spec.subs.iter().map(|s| s.name.clone()).collect())));
+            }
+            d
+        }
+        // DiversifiedAggregatorFactory: unmapped, an anonymous
+        // NonCollectingAggregator; else a sampler by the values source and
+        // the execution hint (a keyword's global ordinals by default),
+        // deferring every sub-aggregation as SamplerAggregator does
+        AggKind::Diversified(_) if spec.script.is_some() || spec.missing.is_some() => {
+            return Err(refused("a [diversified_sampler] aggregation of a script or with a missing value".into()));
+        }
+        AggKind::Diversified(_) if matches!(r.source, Source::Unmapped) => Desc::non_collecting("NonCollectingAggregator"),
+        AggKind::Diversified(ds) => {
+            let ty = match (&r.source, ds.execution_hint.as_deref()) {
+                (Source::Long { .. } | Source::Double(_), _) => "DiversifiedNumericSamplerAggregator",
+                (_, Some("map")) => "DiversifiedMapSamplerAggregator",
+                (_, Some("bytes_hash")) => "DiversifiedBytesHashSamplerAggregator",
+                _ => "DiversifiedOrdinalsSamplerAggregator",
+            };
+            let mut d = Desc { sub_card: Card::Many, ..Desc::of(ty) };
             if !spec.subs.is_empty() {
                 d.debug.push(("deferred_aggregators".into(), D::Strs(spec.subs.iter().map(|s| s.name.clone()).collect())));
             }
