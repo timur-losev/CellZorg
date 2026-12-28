@@ -197,6 +197,10 @@ pub struct NodeSettings {
     /// path.repo (Environment.repoDirs): the roots of shared file system
     /// repositories, absolute and normalized
     pub repo_dirs: Vec<std::path::PathBuf>,
+    /// path.home (Environment.PATH_HOME_SETTING), absolute and normalized:
+    /// the node's home, whose `config` directory (unless the launcher's
+    /// ES_PATH_CONF names another) holds the files analysis settings read
+    pub home: Option<std::path::PathBuf>,
     /// the indexing_pressure.memory.* limits (IndexingPressure), against
     /// the heap the breakers also share out
     pub indexing_pressure: es_index::indexing_pressure::Limits,
@@ -219,6 +223,7 @@ impl NodeSettings {
         let mut given = crate::settings_xcontent::Settings::new();
         let mut disk_watermarks = crate::disk_watermarks::DiskWatermarks::default();
         let mut repo_dirs = Vec::new();
+        let mut home = None;
         let mut indexing_pressure: Vec<(&str, &str)> = Vec::new();
         let mut reindex_remote_whitelist = Vec::new();
         let mut reindex_remote_blocklist = Vec::new();
@@ -246,6 +251,12 @@ impl NodeSettings {
                     repo_dirs = crate::repositories::repo_dirs(v);
                     let list = repo_dirs.iter().map(|d| d.display().to_string()).collect();
                     given.insert(k.to_string(), es_codec::index_metadata::SettingValue::List(list));
+                }
+                // Environment: the final settings hold the home as resolved
+                "path.home" => {
+                    let dir = es_data::environment::absolute_normalized(std::path::Path::new(v));
+                    given.insert(k.to_string(), es_codec::index_metadata::SettingValue::Str(dir.display().to_string()));
+                    home = Some(dir);
                 }
                 crate::disk_watermarks::LOW_KEY | crate::disk_watermarks::HIGH_KEY | crate::disk_watermarks::FLOOD_STAGE_KEY => {
                     disk_watermarks.set(k, v)?
@@ -280,6 +291,7 @@ impl NodeSettings {
             http_address: "127.0.0.1:9200".into(),
             disk_watermarks,
             repo_dirs,
+            home,
             indexing_pressure,
             reindex_remote_whitelist,
             reindex_remote_blocklist,

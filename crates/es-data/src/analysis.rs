@@ -434,6 +434,26 @@ fn sub_settings(s: &ComponentSettings, prefix: &str) -> ComponentSettings {
     s.iter().filter_map(|(k, v)| k.strip_prefix(&start).map(|k| (k.to_string(), v.clone()))).collect()
 }
 
+/// Analysis.getWordList's file: `<key>_path`, when set, read from the
+/// node's config directory (comments removed).
+fn word_list_file(s: &ComponentSettings, key: &str) -> Result<Option<Vec<String>>, AnalysisError> {
+    let setting = format!("{key}_path");
+    match get(s, &setting) {
+        Some(path) => crate::environment::word_list(&setting, &path, true).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Analysis.getWordList: `<key>_path` (a file of the config directory)
+/// first, else the `<key>` list, else none.
+fn get_word_list(s: &ComponentSettings, key: &str) -> Result<Option<Vec<String>>, AnalysisError> {
+    match word_list_file(s, key)? {
+        Some(words) => Ok(Some(words)),
+        None if s.contains_key(key) => Ok(Some(get_as_list(s, key))),
+        None => Ok(None),
+    }
+}
+
 fn get_as_list(s: &ComponentSettings, key: &str) -> Vec<String> {
     match s.get(key) {
         None => Vec::new(),
@@ -646,14 +666,11 @@ fn char_filter_factory(kind: &str, name: &str, s: &ComponentSettings) -> Result<
         }
         // MappingCharFilterFactory
         "mapping" => {
-            if s.contains_key("mappings_path") {
-                return Err(AnalysisError::NotSupported("[mappings_path] is not supported yet".into()));
-            }
-            if !s.contains_key("mappings") {
+            let Some(rules) = get_word_list(s, "mappings")? else {
                 return Err(AnalysisError::iae("mapping requires either `mappings` or `mappings_path` to be configured"));
-            }
+            };
             let mut builder = NormalizeCharMapBuilder::default();
-            for rule in get_as_list(s, "mappings") {
+            for rule in rules {
                 let (lhs, rhs) = parse_mapping_rule(&rule)?;
                 builder.add(&lhs, &rhs).map_err(AnalysisError::IllegalArgument)?;
             }
@@ -949,8 +966,8 @@ fn parse_stop_words(s: &ComponentSettings, default: &[&str], ignore_case: bool) 
         }
         return Ok(set);
     }
-    if s.contains_key("stopwords_path") {
-        return Err(AnalysisError::NotSupported("[stopwords_path] is not supported yet".into()));
+    if let Some(words) = word_list_file(s, "stopwords")? {
+        return resolve_named_words(&words, ignore_case);
     }
     // the default set as it is: Lucene's sets (WordlistLoader's, and
     // ENGLISH_STOP_WORDS_SET) are case-sensitive
@@ -974,10 +991,23 @@ fn parse_words(s: &ComponentSettings, key: &str, ignore_case: bool) -> Result<Op
         }
         return Ok(Some(set));
     }
-    if s.contains_key(&format!("{key}_path")) {
-        return Err(AnalysisError::NotSupported(format!("[{key}_path] is not supported yet")));
+    match word_list_file(s, key)? {
+        Some(words) => resolve_named_words(&words, ignore_case).map(Some),
+        None => Ok(None),
     }
-    Ok(None)
+}
+
+/// Analysis.resolveNamedWords with the named stop word sets: each
+/// `_<language>_` entry stands for that set.
+fn resolve_named_words(words: &[String], ignore_case: bool) -> Result<CharArraySet, AnalysisError> {
+    let mut set = CharArraySet::new([], ignore_case);
+    for word in words {
+        match named_stop_words(word)? {
+            Some(named) => named.iter().for_each(|w| set.add(w)),
+            None => set.add(word),
+        }
+    }
+    Ok(set)
 }
 
 /// The settings of WordDelimiterTokenFilterFactory and (`graph`)
@@ -987,13 +1017,9 @@ fn parse_words(s: &ComponentSettings, key: &str, ignore_case: bool) -> Result<Op
 /// `ignore_keywords` and `adjust_offsets`.
 fn word_delimiter_config(s: &ComponentSettings, graph: bool) -> Result<WordDelimiterConfig, AnalysisError> {
     use core_analysis_lucene::word_delimiter as wd;
-    if s.contains_key("type_table_path") {
-        return Err(AnalysisError::NotSupported("[type_table_path] is not supported yet".into()));
-    }
-    let char_type_table = if s.contains_key("type_table") {
-        parse_word_delimiter_types(&get_as_list(s, "type_table"))?
-    } else {
-        wd::default_char_type_table()
+    let char_type_table = match get_word_list(s, "type_table")? {
+        Some(values) => parse_word_delimiter_types(&values)?,
+        None => wd::default_char_type_table(),
     };
     let mut options = vec![
         (wd::GENERATE_WORD_PARTS, "generate_word_parts", true),
@@ -1015,14 +1041,13 @@ fn word_delimiter_config(s: &ComponentSettings, graph: bool) -> Result<WordDelim
             flags |= flag;
         }
     }
-    if s.contains_key("protected_words_path") {
-        return Err(AnalysisError::NotSupported("[protected_words_path] is not supported yet".into()));
-    }
-    let protected_words = if s.contains_key("protected_words") {
-        let ignore_case = get_as_boolean(s, "protected_words_case", false)?;
-        Some(CharArraySet::new(get_as_list(s, "protected_words").iter().map(String::as_str), ignore_case))
-    } else {
-        None
+    // Analysis.getWordSet
+    let protected_words = match get_word_list(s, "protected_words")? {
+        Some(words) => {
+            let ignore_case = get_as_boolean(s, "protected_words_case", false)?;
+            Some(CharArraySet::new(words.iter().map(String::as_str), ignore_case))
+        }
+        None => None,
     };
     let adjust_internal_offsets = graph && get_as_boolean(s, "adjust_offsets", true)?;
     Ok(WordDelimiterConfig { flags, char_type_table, protected_words, adjust_internal_offsets })
@@ -1381,16 +1406,13 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
                 only_longest_match: get_as_boolean(s, "only_longest_match", false)?,
                 only_longest_match_ignore_subwords: true,
             };
-            if s.contains_key("word_list_path") {
-                return Err(AnalysisError::NotSupported("[word_list_path] is not supported yet".into()));
-            }
-            if !s.contains_key("word_list") {
+            let Some(word_list) = get_word_list(s, "word_list")? else {
                 return Err(AnalysisError::iae(format!(
                     "word_list must be provided for [{name}], either as a path to a file, or directly"
                 )));
-            }
+            };
             let ignore_case = get_as_boolean(s, "word_list_case", false)?;
-            let words = CharArraySet::new(get_as_list(s, "word_list").iter().map(String::as_str), ignore_case);
+            let words = CharArraySet::new(word_list.iter().map(String::as_str), ignore_case);
             let create = config
                 .check()
                 .map(|()| vec![TokenFilter::DictionaryCompound { dictionary: Arc::new(words), config }])
@@ -1404,15 +1426,12 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
         // StemmerOverrideTokenFilterFactory: `rules` (Analysis.getWordList),
         // each "key, key => stem"
         "stemmer_override" => {
-            if s.contains_key("rules_path") {
-                return Err(AnalysisError::NotSupported("[rules_path] is not supported yet".into()));
-            }
-            if get(s, "rules").is_none() && !s.contains_key("rules") {
+            let Some(rules) = get_word_list(s, "rules")? else {
                 return Err(AnalysisError::iae(
                     "stemmer override filter requires either `rules` or `rules_path` to be configured",
                 ));
-            }
-            let map = stemmer_override_rules(&get_as_list(s, "rules"))?;
+            };
+            let map = stemmer_override_rules(&rules)?;
             TokenFilterFactory::plain(name, vec![TokenFilter::StemmerOverride(Arc::new(map))], false)
         }
         // StemmerTokenFilterFactory: the language is checked when the
@@ -1467,17 +1486,15 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
                 }
                 return Err(AnalysisError::NotSupported("[keywords_pattern] is not supported yet".into()));
             }
-            if s.contains_key("keywords_path") {
-                return Err(AnalysisError::NotSupported("[keywords_path] is not supported yet".into()));
-            }
-            // Analysis.getWordSet: the list, as a set of keywords_case
-            if !s.contains_key("keywords") {
+            // Analysis.getWordSet: the file or the list, as a set of
+            // keywords_case
+            let Some(list) = get_word_list(s, "keywords")? else {
                 return Err(AnalysisError::iae(
                     "keyword filter requires either `keywords`, `keywords_path`, or `keywords_pattern` to be configured",
                 ));
-            }
+            };
             let words_case = get_as_boolean(s, "keywords_case", false)?;
-            let words = CharArraySet::new(get_as_list(s, "keywords").iter().map(String::as_str), words_case);
+            let words = CharArraySet::new(list.iter().map(String::as_str), words_case);
             let keywords = CharArraySet::new(words.iter(), ignore_case);
             let updateable = get_as_boolean(s, "updateable", false)?;
             let mut f = TokenFilterFactory::plain(name, vec![TokenFilter::KeywordMarker { keywords: Arc::new(keywords) }], false);
@@ -1574,10 +1591,10 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
             let articles = match get(s, "articles") {
                 Some(v) if v == "_none_" => CharArraySet::new([], articles_case),
                 Some(_) => CharArraySet::new(get_as_list(s, "articles").iter().map(String::as_str), articles_case),
-                None if s.contains_key("articles_path") => {
-                    return Err(AnalysisError::NotSupported("[articles_path] is not supported yet".into()))
-                }
-                None => return Err(AnalysisError::iae("elision filter requires [articles] or [articles_path] setting")),
+                None => match word_list_file(s, "articles")? {
+                    Some(words) => CharArraySet::new(words.iter().map(String::as_str), articles_case),
+                    None => return Err(AnalysisError::iae("elision filter requires [articles] or [articles_path] setting")),
+                },
             };
             TokenFilterFactory::plain(name, vec![TokenFilter::Elision { articles: Arc::new(articles) }], true)
         }
@@ -1624,11 +1641,9 @@ fn filter_factory_in(kind: &str, name: &str, s: &ComponentSettings, limits: Limi
                     "enable_position_increments is not supported anymore. Please fix your analysis chain",
                 ));
             }
-            if path {
-                return Err(AnalysisError::NotSupported("[keep_words_path] is not supported yet".into()));
-            }
+            let keep_words = get_word_list(s, "keep_words")?.unwrap_or_default();
             let ignore_case = get_as_boolean(s, "keep_words_case", false)?;
-            let words = CharArraySet::new(get_as_list(s, "keep_words").iter().map(String::as_str), ignore_case);
+            let words = CharArraySet::new(keep_words.iter().map(String::as_str), ignore_case);
             TokenFilterFactory::plain(name, vec![TokenFilter::KeepWords { words: Arc::new(words) }], false)
         }
         // KeepTypesFilterFactory
@@ -1741,6 +1756,11 @@ fn pre_configured_filter(name: &str) -> Option<Result<TokenFilterFactory, Analys
         "keyword_repeat" => Ok(no_synonyms(name, Ok(vec![TokenFilter::KeywordRepeat]))),
         "delimited_payload" => {
             let filter = DelimitedPayloadFilter { delimiter: core_analysis_lucene::payloads::DEFAULT_DELIMITER, encoding: PayloadEncoding::Float };
+            Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Extension(Extension(Arc::new(filter)))], false))
+        }
+        // PreConfiguredTokenFilter.singleton("type_as_payload", false, ...)
+        "type_as_payload" => {
+            let filter = crate::analysis_filters::TypeAsPayloadFilter;
             Ok(TokenFilterFactory::plain(name, vec![TokenFilter::Extension(Extension(Arc::new(filter)))], false))
         }
         "common_grams" => Ok(no_synonyms(
@@ -2241,8 +2261,18 @@ impl SynonymFactory {
                     }
                 }
             }
+            // Analysis.getReaderFromFile, named by the setting's value
+            // (a file that does not decode fails the synonyms' build)
             SynonymsSource::LocalFile => {
-                Err(AnalysisError::NotSupported("[synonyms_path] is not supported yet".into()))
+                let path = get(&self.settings, "synonyms_path").map(|p| p.into_owned()).unwrap_or_default();
+                match crate::environment::file_text("synonyms", &path)? {
+                    Ok(text) => Ok((text, path)),
+                    Err(malformed) => Err(AnalysisError::Wrapped {
+                        kind: "illegal_argument_exception",
+                        reason: format!("failed to build synonyms from [{path}]"),
+                        cause: Some(Box::new(malformed.exception())),
+                    }),
+                }
             }
         }
     }

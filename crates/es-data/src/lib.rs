@@ -14,6 +14,7 @@ pub mod date_formatters;
 pub mod digest;
 pub mod dissect;
 pub mod document;
+pub mod environment;
 pub mod field_array;
 pub mod geo;
 pub mod geo_polygon_decomposer;

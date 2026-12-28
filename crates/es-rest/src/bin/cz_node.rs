@@ -38,6 +38,28 @@ fn main() {
         std::process::exit(78); // ExitCodes.CONFIG
     });
     settings.http_address = args[0].clone();
+    // Environment: the home and the config directory (ES_PATH_CONF, as the
+    // launch scripts pass it, else <home>/config), with the data and
+    // repository paths the server also reads files from
+    let config = std::env::var_os("ES_PATH_CONF").filter(|c| !c.is_empty()).map(PathBuf::from);
+    match (&settings.home, config) {
+        (Some(home), config) => {
+            let data: Vec<PathBuf> = match args.get(1).map(String::as_str) {
+                Some("--data") => args.get(2).map(PathBuf::from).into_iter().collect(),
+                _ => Vec::new(),
+            };
+            let env = es_data::environment::Environment::new(home, config.as_deref(), &data, &settings.repo_dirs);
+            eprintln!("  path.home [{}], config [{}]", env.home().display(), env.config_dir().display());
+            es_data::environment::install(env);
+        }
+        // Environment's constructor throws an IllegalStateException, which
+        // Command.main answers with ExitCodes.CODE_ERROR
+        (None, Some(_)) => {
+            eprintln!("java.lang.IllegalStateException: path.home is not configured");
+            std::process::exit(70);
+        }
+        (None, None) => {}
+    }
     es_rest::action::install_breakers();
     es_rest::analysis_scripts::install();
     es_rest::index_time_scripts::install();

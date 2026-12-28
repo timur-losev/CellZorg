@@ -3,6 +3,8 @@
 //   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/{UniqueTokenFilter,
 //     XLowerCaseTokenizer,CharGroupTokenizerFactory,StemmerTokenFilterFactory,
 //     MultiplexerTokenFilterFactory,DelimitedPayloadTokenFilterFactory}.java
+//   modules/analysis-common/src/main/java/org/elasticsearch/analysis/common/CommonAnalysisPlugin.java
+//     (the pre-configured type_as_payload filter)
 // Origin license: AGPL-3.0-only (elected from triple license)
 // Method: direct-port
 //
@@ -52,6 +54,25 @@ pub fn take_failure() -> Option<AnalysisError> {
 
 pub(crate) fn failed() -> bool {
     FAILURE.with(|f| f.borrow().is_some())
+}
+
+/// The pre-configured `type_as_payload` filter: Lucene's
+/// TypeAsPayloadTokenFilter, which adds a PayloadAttribute.
+#[derive(Debug)]
+pub struct TypeAsPayloadFilter;
+
+impl StreamFilter for TypeAsPayloadFilter {
+    fn apply(&self, input: Analyzed) -> Analyzed {
+        core_analysis_lucene::payloads::type_as_payload_filter(input)
+    }
+
+    fn sharing_key(&self) -> String {
+        "type_as_payload".to_string()
+    }
+
+    fn adds_payload_attribute(&self) -> bool {
+        true
+    }
 }
 
 /// The encoder of a delimited_payload filter's payloads.

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Derived from: apache/lucene releases/lucene/10.5.2
 //   lucene/analysis/common/src/java/org/apache/lucene/analysis/payloads/
-//     {DelimitedPayloadTokenFilter,IntegerEncoder,IdentityEncoder,PayloadHelper}.java
+//     {DelimitedPayloadTokenFilter,TypeAsPayloadTokenFilter,IntegerEncoder,
+//     IdentityEncoder,PayloadHelper}.java
 //   lucene/core/src/java/org/apache/lucene/util/ArrayUtil.java (parseInt)
 // Origin license: Apache-2.0 (notice preserved in THIRD_PARTY_LICENSES.md)
 // Method: direct-port
@@ -43,6 +44,15 @@ fn set_payload<E>(t: &mut Token, delimiter: u16, encode: &mut impl FnMut(&[u16])
         None => t.payload = None,
     }
     Ok(())
+}
+
+/// TypeAsPayloadTokenFilter: each token's type, in UTF-8, as its payload
+/// (every token has a type here, none empty).
+pub fn type_as_payload_filter(mut input: Analyzed) -> Analyzed {
+    for t in &mut input.tokens {
+        t.payload = Some(t.token_type.as_str().as_bytes().to_vec());
+    }
+    input
 }
 
 /// PayloadHelper.encodeFloat: the float's bits, big-endian.
