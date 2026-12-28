@@ -9,7 +9,8 @@
 //   lucene/core/src/java/org/apache/lucene/util/Constants.java (HAS_FAST_VECTOR_FMA,
 //     HAS_FAST_SCALAR_FMA)
 //   lucene/core/src/java/org/apache/lucene/util/VectorUtil.java (dotProductScore,
-//     scaleMaxInnerProductScore, normalizeToUnitInterval, normalizeDistanceToUnitInterval)
+//     scaleMaxInnerProductScore, normalizeToUnitInterval, normalizeDistanceToUnitInterval,
+//     xorBitCount)
 //   lucene/core/src/java/org/apache/lucene/index/VectorSimilarityFunction.java (compare)
 //
 // VectorUtil.dotProduct over floats as Lucene computes it on the JVM
@@ -169,6 +170,16 @@ pub fn cosine_bytes(a: &[i8], b: &[i8]) -> f32 {
     let norm1 = dot_product_bytes(a, a);
     let norm2 = dot_product_bytes(b, b);
     (sum as f64 / (norm1 as f64 * norm2 as f64).sqrt()) as f32
+}
+
+/// VectorUtil.xorBitCount: the bits set in a XOR b, over vectors of the
+/// same length. JVM artifact: the int or long strides it reads with give
+/// the same count.
+pub fn xor_bit_count(a: &[i8], b: &[i8]) -> Result<i32, String> {
+    if a.len() != b.len() {
+        return Err(format!("vector dimensions differ: {}!={}", a.len(), b.len()));
+    }
+    Ok(a.iter().zip(b).map(|(&x, &y)| (x ^ y).count_ones() as i32).sum())
 }
 
 /// VectorUtil.normalizeToUnitInterval

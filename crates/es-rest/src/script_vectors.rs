@@ -4,12 +4,18 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/:
 //   script/field/vectors/{DenseVector,KnnDenseVector,BinaryDenseVector,
-//     ByteKnnDenseVector,ByteBinaryDenseVector}.java
+//     ByteKnnDenseVector,ByteBinaryDenseVector,BitKnnDenseVector,
+//     BitBinaryDenseVector}.java
 //   script/field/vectors/{DenseVectorDocValuesField,
 //     KnnDenseVectorDocValuesField,BinaryDenseVectorDocValuesField,
-//     BFloat16BinaryDenseVectorDocValuesField}.java
+//     BFloat16BinaryDenseVectorDocValuesField,
+//     BitKnnDenseVectorDocValuesField,
+//     BitBinaryDenseVectorDocValuesField}.java
 //   index/mapper/vectors/{DenseVectorScriptDocValues,VectorEncoderDecoder,
 //     VectorDVLeafFieldData,DenormalizedCosineFloatVectorValues}.java
+// and libs/simdvec/src/main/java/org/elasticsearch/simdvec/
+//   {ESVectorUtil,internal/vectorization/DefaultESVectorUtilSupport}.java
+//     (ipByteBit, ipFloatBit, andBitCount)
 
 //! A dense_vector field as scripts read it: doc[field] (its
 //! DenseVectorScriptDocValues), field(field) (a DenseVectorDocValuesField)
@@ -43,20 +49,23 @@ pub(crate) enum Kind {
     BFloat16Binary,
     ByteKnn,
     ByteBinary,
+    /// a bit vector: its dims / 8 bytes (BitKnnDenseVector,
+    /// BitBinaryDenseVector)
+    BitKnn,
+    BitBinary,
 }
 
 impl Kind {
-    /// None: a bit vector (BitKnnDenseVector, BitBinaryDenseVector), not
-    /// served to scripts yet
-    pub(crate) fn of(element: ElementType, indexed: bool) -> Option<Kind> {
-        Some(match (element, indexed) {
+    pub(crate) fn of(element: ElementType, indexed: bool) -> Kind {
+        match (element, indexed) {
             (ElementType::Float | ElementType::Bfloat16, true) => Kind::Knn,
             (ElementType::Float, false) => Kind::Binary,
             (ElementType::Bfloat16, false) => Kind::BFloat16Binary,
             (ElementType::Byte, true) => Kind::ByteKnn,
             (ElementType::Byte, false) => Kind::ByteBinary,
-            (ElementType::Bit, _) => return None,
-        })
+            (ElementType::Bit, true) => Kind::BitKnn,
+            (ElementType::Bit, false) => Kind::BitBinary,
+        }
     }
 
     pub(crate) fn field_class(self) -> &'static str {
@@ -66,6 +75,8 @@ impl Kind {
             Kind::BFloat16Binary => "org.elasticsearch.script.field.vectors.BFloat16BinaryDenseVectorDocValuesField",
             Kind::ByteKnn => "org.elasticsearch.script.field.vectors.ByteKnnDenseVectorDocValuesField",
             Kind::ByteBinary => "org.elasticsearch.script.field.vectors.ByteBinaryDenseVectorDocValuesField",
+            Kind::BitKnn => "org.elasticsearch.script.field.vectors.BitKnnDenseVectorDocValuesField",
+            Kind::BitBinary => "org.elasticsearch.script.field.vectors.BitBinaryDenseVectorDocValuesField",
         }
     }
 
@@ -75,11 +86,17 @@ impl Kind {
             Kind::Binary | Kind::BFloat16Binary => "org.elasticsearch.script.field.vectors.BinaryDenseVector",
             Kind::ByteKnn => "org.elasticsearch.script.field.vectors.ByteKnnDenseVector",
             Kind::ByteBinary => "org.elasticsearch.script.field.vectors.ByteBinaryDenseVector",
+            Kind::BitKnn => "org.elasticsearch.script.field.vectors.BitKnnDenseVector",
+            Kind::BitBinary => "org.elasticsearch.script.field.vectors.BitBinaryDenseVector",
         }
     }
 
     fn bytes(self) -> bool {
-        matches!(self, Kind::ByteKnn | Kind::ByteBinary)
+        matches!(self, Kind::ByteKnn | Kind::ByteBinary | Kind::BitKnn | Kind::BitBinary)
+    }
+
+    fn bits(self) -> bool {
+        matches!(self, Kind::BitKnn | Kind::BitBinary)
     }
 }
 
@@ -99,8 +116,10 @@ impl ScriptVector {
     /// when the document has none), an indexed byte field's values, or a
     /// binary doc value with the magnitude after the values
     /// (VectorEncoderDecoder: a little-endian float after float and
-    /// bfloat16 values, a big-endian one after byte values).
+    /// bfloat16 values, a big-endian one after byte and bit values). A
+    /// bit vector of `dims` dimensions keeps dims / 8 bytes.
     pub(crate) fn decode(kind: Kind, dims: usize, raw: &[u8], cosine_magnitude: Option<f32>) -> ScriptVector {
+        let dims = if kind.bits() { dims / 8 } else { dims };
         let le_floats = |n: usize| -> Vec<f32> {
             raw[..(n * 4).min(raw.len())].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
         };
@@ -128,7 +147,14 @@ impl ScriptVector {
                 let magnitude = byte_magnitude(&bytes);
                 (Vec::new(), bytes, magnitude)
             }
-            Kind::ByteBinary => {
+            // BitKnnDenseVector.getMagnitude: DenseVector.getBitMagnitude,
+            // the square root of the bits set
+            Kind::BitKnn => {
+                let bytes = bytes();
+                let magnitude = (bytes.iter().map(|&b| b.count_ones()).sum::<u32>() as f64).sqrt() as f32;
+                (Vec::new(), bytes, magnitude)
+            }
+            Kind::ByteBinary | Kind::BitBinary => {
                 let magnitude = match raw.get(dims..dims + 4) {
                     Some(m) => f32::from_be_bytes([m[0], m[1], m[2], m[3]]),
                     None => 0.0,
@@ -143,8 +169,11 @@ impl ScriptVector {
         self.kind
     }
 
+    /// getDims (a bit vector's: eight a byte)
     fn dims(&self) -> usize {
-        if self.kind.bytes() {
+        if self.kind.bits() {
+            self.bytes.len() * 8
+        } else if self.kind.bytes() {
             self.bytes.len()
         } else {
             self.floats.len()
@@ -283,6 +312,18 @@ pub(crate) fn identity_string(class: &str, handle: u64) -> String {
 /// length is checked against getDims
 fn function(v: &ScriptVector, name: &str, q: &PValue) -> Result<f64, Cause> {
     let q = query(q)?;
+    if v.kind.bits() {
+        // BitKnnDenseVector and BitBinaryDenseVector.checkDimensions: the
+        // query's elements against the vector's bytes, both counted in bits
+        if q.len() != v.bytes.len() {
+            return Err(illegal(format!(
+                "The query vector has a different number of dimensions [{}] than the document vectors [{}].",
+                q.len() * 8,
+                v.bytes.len() * 8
+            )));
+        }
+        return bit_vector_function(v, name, &q);
+    }
     if q.len() != v.dims() {
         return Err(illegal(format!(
             "The query vector has a different number of dimensions [{}] than the document vectors [{}].",
@@ -361,6 +402,77 @@ fn byte_vector_function(v: &ScriptVector, name: &str, q: &Query) -> Result<f64, 
     })
 }
 
+/// BitKnnDenseVector and BitBinaryDenseVector: l1Norm is the hamming
+/// distance and l2Norm its square root; dotProduct counts the bits a byte
+/// query shares (ipByteBit for a query of a byte a dimension), or sums a
+/// float query's values where the bits are set; cosineSimilarity and a
+/// List's dotProduct are refused. The float overloads of l1Norm and l2Norm
+/// are the byte vectors'.
+fn bit_vector_function(v: &ScriptVector, name: &str, q: &Query) -> Result<f64, Cause> {
+    let d = &v.bytes;
+    let hamming = |q: &Query| -> Result<i32, Cause> {
+        match q {
+            Query::Bytes(q) => core_codec_lucene::vector_util::xor_bit_count(q, d).map_err(illegal),
+            Query::List(_, q) => Ok(bit_hamming_list(q, d)),
+            Query::Floats(_) => unreachable!("the float overloads are refused first"),
+        }
+    };
+    Ok(match (name, q) {
+        ("cosineSimilarity", _) => return Err(unsupported("cosineSimilarity is not supported for bit vectors.")),
+        ("dotProduct", Query::List(..)) => return Err(unsupported("dotProduct is not supported for bit vectors.")),
+        ("dotProduct", Query::Bytes(q)) => bit_byte_dot_product(q, d).map_err(illegal)? as f64,
+        ("dotProduct", Query::Floats(q)) => ip_float_bit(q, d).map_err(illegal)? as f64,
+        ("l1Norm", Query::Floats(_)) => return Err(unsupported("use [int l1Norm(byte[] queryVector)] instead")),
+        ("l2Norm", Query::Floats(_)) => return Err(unsupported("use [double l2Norm(byte[] queryVector)] instead")),
+        ("l1Norm", q) => hamming(q)? as f64,
+        ("l2Norm", q) => (hamming(q)? as f64).sqrt(),
+        _ => unreachable!("the four vector functions"),
+    })
+}
+
+/// ByteKnnDenseVector.hamming(List): each intValue XOR the byte, its low
+/// eight bits counted
+pub(crate) fn bit_hamming_list(q: &[i32], d: &[i8]) -> i32 {
+    q.iter().zip(d).map(|(&a, &b)| ((a ^ b as i32) & 0xFF).count_ones() as i32).sum()
+}
+
+/// BitKnnDenseVector.dotProduct(byte[]): a query of the vector's length is
+/// a bit vector (andBitCount), any other a byte a dimension (ipByteBit)
+pub(crate) fn bit_byte_dot_product(q: &[i8], d: &[i8]) -> Result<i32, String> {
+    if q.len() == d.len() {
+        return Ok(q.iter().zip(d).map(|(&a, &b)| (a & b).count_ones() as i32).sum());
+    }
+    if q.len() != d.len() * 8 {
+        return Err(format!("vector dimensions incompatible: {}!= 8 x {}", q.len(), d.len()));
+    }
+    // DefaultESVectorUtilSupport.ipByteBitImpl: the query's bytes where the
+    // bit is set, most significant bit first
+    let mut acc = 0i32;
+    for (i, &mask) in d.iter().enumerate() {
+        for j in 0..8 {
+            acc = acc.wrapping_add(q[i * 8 + j] as i32 * ((mask as i32 >> (7 - j)) & 1));
+        }
+    }
+    Ok(acc)
+}
+
+/// ESVectorUtil.ipFloatBit: the query's floats where the bit is set, most
+/// significant bit first, in the four fused multiply-add accumulators of
+/// DefaultESVectorUtilSupport.ipFloatBitImpl
+pub(crate) fn ip_float_bit(q: &[f32], d: &[i8]) -> Result<f32, String> {
+    if q.len() != d.len() * 8 {
+        return Err(format!("vector dimensions incompatible: {}!= 8 x {}", q.len(), d.len()));
+    }
+    let mut acc = [0f32; 4];
+    for (i, &mask) in d.iter().enumerate() {
+        for j in 0..8 {
+            let bit = ((mask as i32 >> (7 - j)) & 1) as f32;
+            acc[j % 4] = q[i * 8 + j].mul_add(bit, acc[j % 4]);
+        }
+    }
+    Ok(acc[0] + acc[1] + acc[2] + acc[3])
+}
+
 fn int_sum_squares(q: &[i8]) -> i32 {
     q.iter().map(|&b| b as i32 * b as i32).sum()
 }
@@ -421,6 +533,39 @@ mod tests {
         assert_eq!(c.reason.as_deref().unwrap_or(""), "The query vector has a different number of dimensions [1] than the document vectors [3].");
         let Some(Err(c)) = vector_call(&v, "l1Norm", &[PValue::str("x")]) else { panic!("a bad query") };
         assert_eq!(c.reason.as_deref().unwrap_or(""), "Cannot use vector [x] with class [java.lang.String] as query vector");
+    }
+
+    #[test]
+    fn bit_vectors_count_bits() {
+        // 146_dense_vector_bit_basic's documents 2 and 3, 40 dimensions
+        let doc2: Vec<u8> = [-1i8, 115, -3, 4, -128].iter().map(|&b| b as u8).collect();
+        let doc3: Vec<i8> = vec![2, 18, -5, 0, -124];
+        let v = ScriptVector::decode(Kind::BitKnn, 40, &doc2, None);
+        assert_eq!(v.dims(), 40);
+        assert_eq!(v.magnitude, (22f64).sqrt() as f32);
+        let query = PValue::list([0, 111, -13, 14, -124].iter().map(|&x| PValue::Int(x)).collect());
+        assert!(matches!(vector_call(&v, "l1Norm", &[query.clone()]), Some(Ok(PValue::Double(x))) if x == 17.0));
+        assert!(matches!(vector_call(&v, "l2Norm", &[query.clone()]), Some(Ok(PValue::Double(x))) if x == (17f64).sqrt()));
+        let Some(Err(c)) = vector_call(&v, "dotProduct", &[query]) else { panic!("refused") };
+        assert_eq!(c.reason.as_deref().unwrap_or(""), "dotProduct is not supported for bit vectors.");
+        let Some(Err(c)) = vector_call(&v, "l1Norm", &[floats(&[1.0])]) else { panic!("a dimension mismatch") };
+        assert_eq!(c.reason.as_deref().unwrap_or(""), "The query vector has a different number of dimensions [8] than the document vectors [40].");
+        // a binary doc value keeps the magnitude after the bytes
+        let mut raw = doc2.clone();
+        raw.extend(4.5f32.to_be_bytes());
+        assert_eq!(ScriptVector::decode(Kind::BitBinary, 40, &raw, None).magnitude, 4.5);
+        let bytes: Vec<i8> =
+            vec![12, -34, 56, -78, 90, 12, 34, -56, 78, -90, 23, -45, 67, -89, 12, 34, 56, 78, 90, -12, 34, -56, 78, -90, 23, -45, 67, -89, 12, -34, 56, -78, 90, -12, 34, -56, 78, 90, 23, -45];
+        assert_eq!(bit_byte_dot_product(&bytes, &doc3), Ok(415));
+        assert_eq!(bit_byte_dot_product(&doc3, &doc3), Ok(12));
+        assert_eq!(bit_byte_dot_product(&[1, 2], &doc3), Err("vector dimensions incompatible: 2!= 8 x 5".to_string()));
+        let q: Vec<f32> = vec![
+            0.23, 1.45, 3.67, 4.89, -0.56, 2.34, 3.21, 1.78, -2.45, 0.98, -0.12, 3.45, 4.56, 2.78, 1.23, 0.67, 3.89, 4.12, -2.34, 1.56,
+            0.78, 3.21, 4.12, 2.45, -1.67, 0.34, -3.45, 4.56, -2.78, 1.23, -0.67, 3.89, -4.34, 2.12, -1.56, 0.78, -3.21, 4.45, 2.12, 1.67,
+        ];
+        let doc2: Vec<i8> = doc2.iter().map(|&b| b as i8).collect();
+        assert!((ip_float_bit(&q, &doc2).unwrap() - 33.78).abs() < 0.01);
+        assert_eq!(bit_hamming_list(&[0, 111, -13, 14, -124], &doc3), 11);
     }
 
     #[test]

@@ -18,7 +18,7 @@
 //   script/ScoreScriptUtils.java (saturation, sigmoid, the random scores
 //     and the decay functions, class bindings made once per call site)
 //   script/VectorScoreScriptUtils.java (l1norm, l2norm, cosineSimilarity,
-//     dotProduct, hamming over float and byte vectors)
+//     dotProduct, hamming over float, byte and bit vectors)
 //   script/field/vectors/{DenseVector,KnnDenseVector,ByteKnnDenseVector}.java
 //   index/fielddata/ScriptDocValues.java (Longs, Doubles, Booleans,
 //     Strings, Dates)
@@ -88,11 +88,11 @@
 //
 // Served: inline Painless scripts; doc values of numeric, boolean and
 // keyword fields (and the size of a date field's), through doc and the
-// field API; the vector functions over float, bfloat16 and byte vectors;
-// saturation, sigmoid, randomScore and the numeric, geo and date decay
-// functions; _termStats. Refused (not ignored): stored scripts, other
-// languages, bit vectors, randomScore outside a search's query (a
-// rescorer's), params._source and params._fields.
+// field API; the vector functions over float, bfloat16, byte and bit
+// vectors; saturation, sigmoid, randomScore and the numeric, geo and date
+// decay functions; _termStats. Refused (not ignored): stored scripts,
+// other languages, randomScore outside a search's query (a rescorer's),
+// params._source and params._fields.
 //
 // JVM artifacts not carried over: a script instance per leaf over doc
 // values advanced document by document; here each leaf reads a field's
@@ -1732,6 +1732,11 @@ fn illegal(message: impl Into<String>) -> Cause {
 
 fn not_supported(message: impl Into<String>) -> Cause {
     Cause::new("unsupported_operation_exception", format!("{} is not supported yet", message.into()))
+}
+
+/// An UnsupportedOperationException of the vectors' own
+fn unsupported_operation(message: impl Into<String>) -> Cause {
+    Cause::new("unsupported_operation_exception", message)
 }
 
 fn read_failure(e: impl std::fmt::Display) -> Cause {
@@ -3658,8 +3663,8 @@ impl Leaf<'_> {
             return Err(not_supported(format!("[{name}] over field [{field}] of type [{}]", f.type_name)));
         };
         let element = dv.element;
-        if element == ElementType::Bit {
-            return Err(not_supported(format!("[{name}] over bit vectors")));
+        if element == ElementType::Bit && name == "dotProduct" {
+            return self.bit_dot_product(query, &field, dv);
         }
         let float_field = matches!(element, ElementType::Float | ElementType::Bfloat16);
         if name == "hamming" && float_field {
@@ -3670,10 +3675,12 @@ impl Leaf<'_> {
         let query = match query {
             PValue::List(items) => {
                 let values: Vec<f32> = items.borrow().iter().map(|v| v.as_f32().unwrap_or(0.0)).collect();
-                if values.len() != dims {
+                // Element.checkDimensions (BitElement: eight dimensions a
+                // query element)
+                let query_dims = if element == ElementType::Bit { values.len() * 8 } else { values.len() };
+                if query_dims != dims {
                     return Err(illegal(format!(
-                        "The query vector has a different number of dimensions [{}] than the document vectors [{dims}].",
-                        values.len()
+                        "The query vector has a different number of dimensions [{query_dims}] than the document vectors [{dims}]."
                     )));
                 }
                 if float_field {
@@ -3710,6 +3717,17 @@ impl Leaf<'_> {
         let Some(vector) = vector else {
             return Err(illegal("A document doesn't have a value for a vector field!"));
         };
+        if element == ElementType::Bit {
+            // BitKnnDenseVector and BitBinaryDenseVector: l1Norm is the
+            // hamming distance, l2Norm its square root
+            let (DocVector::Bytes(v), query) = (vector, query) else { unreachable!("bit fields read bytes") };
+            let q = match query {
+                QueryVector::Bytes(q) if name != "cosineSimilarity" => q,
+                _ => return Err(unsupported_operation("cosineSimilarity is not supported for bit vectors.")),
+            };
+            let hamming = core_codec_lucene::vector_util::xor_bit_count(&q, &v).map_err(illegal)? as f64;
+            return Ok(PValue::Double(if name == "l2norm" { hamming.sqrt() } else { hamming }));
+        }
         Ok(PValue::Double(match (vector, query) {
             (DocVector::Floats(v), QueryVector::Floats(q)) => float_function(name, &v, &q),
             (DocVector::Bytes(v), QueryVector::Bytes(q)) => byte_function(name, &v, &q),
@@ -3718,13 +3736,64 @@ impl Leaf<'_> {
         }))
     }
 
+    /// VectorScoreScriptUtils.BitDotProduct: a List is a float query once a
+    /// value is not a byte, else a byte one; a byte query of a byte a
+    /// dimension or of the vector's bytes, a float query of a float a
+    /// dimension.
+    fn bit_dot_product(&self, query: &PValue, field: &str, dv: &DenseVectorInfo) -> Result<PValue, Cause> {
+        let dims = dv.dims.unwrap_or(0) as usize;
+        let byte_dims = |length: usize| -> Result<(), Cause> {
+            if dims != length * 8 && dims != length {
+                return Err(illegal(format!(
+                    "The query vector has an incorrect number of dimensions. Must be [{}] for bitwise operations, or [{dims}] for byte wise operations: provided [{length}].",
+                    dims / 8
+                )));
+            }
+            Ok(())
+        };
+        let query = match query {
+            PValue::List(items) => {
+                let values: Vec<f32> = items.borrow().iter().map(|v| v.as_f32().unwrap_or(0.0)).collect();
+                if values.iter().any(|&v| v % 1.0 != 0.0 || v < i8::MIN as f32 || v > i8::MAX as f32) {
+                    if dims != values.len() {
+                        return Err(illegal(format!(
+                            "The query vector has an incorrect number of dimensions. Must be [{dims}] for float wise operations: provided [{}].",
+                            values.len()
+                        )));
+                    }
+                    QueryVector::Floats(values)
+                } else {
+                    byte_dims(values.len())?;
+                    QueryVector::Bytes(values.iter().map(|&v| v as i8).collect())
+                }
+            }
+            PValue::Str(s) => match parse_hex(s) {
+                Some(bytes) => {
+                    byte_dims(bytes.len())?;
+                    QueryVector::Bytes(bytes)
+                }
+                None => return Err(illegal(format!("{s} is not a valid hexadecimal string"))),
+            },
+            other => return Err(illegal(format!("Unsupported input object for bit vectors: {}", java_class_name(other)))),
+        };
+        let Some(DocVector::Bytes(v)) = self.doc_vector(field, dv)? else {
+            return Err(illegal("A document doesn't have a value for a vector field!"));
+        };
+        let score = match query {
+            QueryVector::Bytes(q) => crate::script_vectors::bit_byte_dot_product(&q, &v).map_err(illegal)? as f64,
+            QueryVector::Floats(q) => crate::script_vectors::ip_float_bit(&q, &v).map_err(illegal)? as f64,
+        };
+        Ok(PValue::Double(score))
+    }
+
     /// The field's vector of the current document (its vector values, or
-    /// its binary doc values when not indexed), read per leaf.
+    /// its binary doc values when not indexed), read per leaf; a bit
+    /// vector's dims / 8 bytes.
     fn doc_vector(&self, field: &str, dv: &DenseVectorInfo) -> Result<Option<DocVector>, Cause> {
         let column = self.raw_vectors(field, dv)?;
         let doc = self.doc.get() as usize;
         let Some(Some(bytes)) = column.get(doc) else { return Ok(None) };
-        let dims = dv.dims.unwrap_or(0) as usize;
+        let dims = es_data::vector_value::vector_length(dv.element, dv.dims.unwrap_or(0) as usize);
         Ok(Some(match dv.element {
             ElementType::Byte | ElementType::Bit => DocVector::Bytes(bytes[..dims.min(bytes.len())].iter().map(|&b| b as i8).collect()),
             // an unindexed bfloat16 field keeps two bytes a value
@@ -3764,15 +3833,12 @@ impl Leaf<'_> {
     }
 
     /// The index of a dense_vector field among those doc[] and field()
-    /// read (its vectors read on first use); a bit vector field is not
-    /// served to scripts yet
+    /// read (its vectors read on first use)
     fn vector_column(&self, field: &str, dv: &DenseVectorInfo) -> Result<usize, Cause> {
         if let Some(i) = self.script_vectors.borrow().iter().position(|c| c.field == field) {
             return Ok(i);
         }
-        let Some(kind) = crate::script_vectors::Kind::of(dv.element, dv.indexed) else {
-            return Err(not_supported(format!("reading the bit vectors of dense_vector field [{field}] in scripts")));
-        };
+        let kind = crate::script_vectors::Kind::of(dv.element, dv.indexed);
         let raw = self.raw_vectors(field, dv)?;
         // DenormalizedCosineFloatVectorValues.magnitude: the document's
         // magnitude doc value, else 1 (the vectors vectors_by_doc read are
