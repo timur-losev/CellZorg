@@ -3139,7 +3139,9 @@ impl Node {
             }
             let profile = match translated.profile {
                 true => {
-                    let agg_profile = agg_profile.unwrap_or_default();
+                    let mut agg_profile = agg_profile.unwrap_or_default();
+                    // a non-collecting aggregator needs no scores
+                    agg_profile.scores = agg_profile.collects && crate::aggs::needs_scores(&specs);
                     let mut p = profile_query_phase(
                         &mut reader,
                         query,
@@ -3149,7 +3151,7 @@ impl Node {
                         &rescored,
                         knn_count > 0,
                         collect_nanos,
-                        &agg_profile.weights,
+                        &agg_profile,
                     )?;
                     p.aggregations = agg_profile.results;
                     Some(p)
@@ -4246,8 +4248,9 @@ fn profile_query_phase(
     rescored: &[Vec<i32>],
     knn_section: bool,
     collect_nanos: i64,
-    agg_weights: &[crate::profile::FilterWeight],
+    aggs: &crate::aggs::profile::AggProfile,
 ) -> Result<crate::profile::ShardQueryProfile, EsException> {
+    let agg_weights = &aggs.weights;
     use crate::profile::{DocScoresAs, ProfileText, QueryMode};
     let doc_scores = match (knn_section, t.knn_in_query > 0) {
         (true, true) => {
@@ -4267,9 +4270,12 @@ fn profile_query_phase(
     let field_sort = t.sort.as_ref().filter(|s| !(s.fields.len() == 1 && s.fields[0].ty == sort::SortType::Score));
     let size_zero = size == 0 || !is_search;
     let by_score = field_sort.is_none_or(|s| s.score_index().is_some()) || t.track_scores;
+    // the aggregations' collector: scores when one of them needs them
+    // (ScoreMode.COMPLETE), and a counted search's leaves collected
     let mode = QueryMode {
-        scores: (!size_zero && by_score) || t.limits.min_score.is_some(),
+        scores: (!size_zero && by_score) || t.limits.min_score.is_some() || aggs.scores,
         count_only: size_zero && t.limits.none(),
+        agg_collect: aggs.collects,
     };
     // a join rewrites to the documents it joins, which the profiler
     // cannot tell from other precomputed hits
@@ -4295,7 +4301,7 @@ fn profile_query_phase(
             crate::rescore::Kind::Query => {
                 let debug = vec![("rescorer".to_string(), i.to_string())];
                 let fail = search_failure(&r.query);
-                let scored = QueryMode { scores: true, count_only: false };
+                let scored = QueryMode { scores: true, count_only: false, agg_collect: false };
                 let (trees, _) =
                     crate::profile::profile_query(reader, &r.query, scored, &text, ES_DEFAULT_SIMILARITY, &debug, &fail)?;
                 roots.extend(trees);

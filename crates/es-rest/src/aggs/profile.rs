@@ -352,9 +352,13 @@ struct Node {
     deferred: Vec<String>,
     /// the leaves a terms aggregator collected values of (recorded_leaves)
     recorded: Option<Vec<bool>>,
-    /// an adjacency matrix aggregator's leaf collectors: the leaf and the
-    /// documents collected (FilterUse::Sequential)
+    /// the leaf collectors of an aggregator advancing its filters'
+    /// iterators: the leaf and the documents collected
+    /// (FilterUse::Sequential)
     sequences: Vec<(usize, Vec<i32>)>,
+    /// its factory created its weights as it was built, before the main
+    /// query's (AdjacencyMatrixAggregatorFactory)
+    weights_first: bool,
     children: Vec<Node>,
 }
 
@@ -462,7 +466,10 @@ impl Session {
         for root in &st.roots {
             filter_weights(root, st.segments, &mut weights);
         }
-        AggProfile { results: st.roots.iter().map(Node::result).collect(), weights }
+        // a global aggregator collects in a search of its own, a
+        // non-collecting or filter-by-filter one through no leaf collector
+        let collects = st.roots.iter().any(|n| !n.never_built && !matches!(n.mode, Mode::NoCollect | Mode::FromFilters));
+        AggProfile { results: st.roots.iter().map(Node::result).collect(), weights, collects, scores: false }
     }
 }
 
@@ -501,6 +508,12 @@ pub(crate) struct AggProfile {
     /// the weights its aggregators created (the query profile's trees
     /// after the main query's)
     pub weights: Vec<FilterWeight>,
+    /// a top-level aggregator collects the main query's matches (its leaf
+    /// collector is not NO_OP_COLLECTOR, so the searcher builds the
+    /// query's scorers for it)
+    pub collects: bool,
+    /// one of them needs the matches' scores (set by the search)
+    pub scores: bool,
 }
 
 /// The weights of an aggregator and of its sub-aggregators, as they were
@@ -520,17 +533,35 @@ fn filter_weights(node: &Node, segments: usize, out: &mut Vec<FilterWeight>) {
     // collectors than leaves, a deferred aggregator) those it collected
     let leaves = if node.leaves >= segments as i64 { vec![true; segments] } else { node.docs_in.clone() };
     for (query, usage) in &node.weights {
-        let (usage, before) = match usage {
-            // AdjacencyMatrixAggregatorFactory created its weights as it
-            // was built, before the main query's
-            FilterUse::Sequential(_) => {
-                let built = node.sequences.iter().filter(|(li, _)| leaves[*li]).cloned().collect();
-                (FilterUse::Sequential(built), true)
-            }
-            other => (other.clone(), false),
+        let usage = match usage {
+            FilterUse::Sequential(_) => FilterUse::Sequential(leaf_collectors(node, &leaves)),
+            other => other.clone(),
         };
-        out.push(FilterWeight { query: query.clone(), usage, leaves: leaves.clone(), before });
+        out.push(FilterWeight { query: query.clone(), usage, leaves: leaves.clone(), before: node.weights_first });
     }
+}
+
+/// The leaf collectors of an aggregator advancing its filters' iterators,
+/// each with the documents it collected in order: one per evaluation and
+/// leaf where it built as many (under a filter-by-filter parent), else one
+/// per leaf collecting every owning bucket's documents.
+fn leaf_collectors(node: &Node, leaves: &[bool]) -> Vec<(usize, Vec<i32>)> {
+    let kept = node.sequences.iter().filter(|(li, _)| leaves[*li]);
+    if node.leaves >= node.sequences.len() as i64 {
+        return kept.cloned().collect();
+    }
+    let mut merged: Vec<(usize, Vec<i32>)> = Vec::new();
+    for (li, docs) in kept {
+        match merged.iter_mut().find(|(l, _)| l == li) {
+            Some((_, all)) => all.extend(docs),
+            None => merged.push((*li, docs.clone())),
+        }
+    }
+    for (_, docs) in &mut merged {
+        docs.sort_unstable();
+    }
+    merged.sort_by_key(|(li, _)| *li);
+    merged
 }
 
 impl Drop for Session {
@@ -709,6 +740,7 @@ fn describe_level(cx: &Cx, specs: &[AggSpec], resolved: &[Resolved], parent: Par
             deferred: d.deferred,
             recorded: None,
             sequences: Vec::new(),
+            weights_first: d.weights_first,
             children,
         });
     }
@@ -727,6 +759,7 @@ struct Desc {
     filters: Vec<Vec<u8>>,
     fixed_buckets: Option<i64>,
     weights: Vec<(Query, FilterUse)>,
+    weights_first: bool,
     deferred: Vec<String>,
 }
 
@@ -743,6 +776,7 @@ impl Desc {
             filters: Vec::new(),
             fixed_buckets: None,
             weights: Vec::new(),
+            weights_first: false,
             deferred: Vec::new(),
         }
     }
@@ -1823,7 +1857,7 @@ fn filters(cx: &Cx, spec: &AggSpec, other: bool, parent: Parent) -> Result<Desc,
             ]
         })
         .collect();
-    let weights = if none { Vec::new() } else { adapted.iter().map(|a| (a.query.clone(), FilterUse::RandomAccess)).collect() };
+    let weights = if none { Vec::new() } else { adapted.iter().map(|a| (a.query.clone(), FilterUse::Sequential(Vec::new()))).collect() };
     Ok(Desc {
         debug: vec![("filters".to_string(), D::Maps(filters_debug))],
         mode: if none { Mode::NoCollect } else { Mode::Plain },
@@ -1845,6 +1879,7 @@ fn adjacency_matrix(spec: &AggSpec) -> Result<Desc, DslError> {
     Ok(Desc {
         sub_card: Card::Many,
         weights: adapted.into_iter().map(|a| (a.query, FilterUse::Sequential(Vec::new()))).collect(),
+        weights_first: true,
         ..Desc::of("AdjacencyMatrixAggregator")
     })
 }
@@ -2235,8 +2270,22 @@ mod tests {
             deferred: Vec::new(),
             recorded: None,
             sequences: Vec::new(),
+            weights_first: false,
             children,
         }
+    }
+
+    #[test]
+    fn filters_iterators_are_advanced_by_leaf_collector() {
+        // under a multi-bucket parent: one leaf collector per leaf, for
+        // every owning bucket's documents
+        let mut n = node("f", 2, Vec::new());
+        n.sequences = vec![(0, vec![1, 3]), (1, vec![0]), (0, vec![2])];
+        assert_eq!(leaf_collectors(&n, &[true, true]), vec![(0, vec![1, 2, 3]), (1, vec![0])]);
+        assert_eq!(leaf_collectors(&n, &[false, true]), vec![(1, vec![0])]);
+        // under a filter-by-filter parent: one per filter and leaf
+        n.leaves = 3;
+        assert_eq!(leaf_collectors(&n, &[true, true]), n.sequences);
     }
 
     #[test]

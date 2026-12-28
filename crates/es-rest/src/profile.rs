@@ -519,6 +519,9 @@ pub(crate) struct QueryMode {
     pub scores: bool,
     /// the hits are counted with Weight.count, not collected
     pub count_only: bool,
+    /// the aggregations collect the matches (a counted search's scorers
+    /// are built and stepped through for them all the same)
+    pub agg_collect: bool,
 }
 
 /// QueryProfiler's trees for one query the searcher weights: the
@@ -599,11 +602,16 @@ impl NodeCx<'_> {
                 let start = Instant::now();
                 self.weighted.leaf_matches(seg, node, boost).map_err(self.fail)?;
                 b.add("count_weight", elapsed_nanos(start), 1);
-                continue;
+                if !self.mode.agg_collect {
+                    continue;
+                }
             }
+            // a counted leaf the aggregations collect: ProfileWeight times
+            // the scorer supplier and the scorer it supplies
+            let builds = if self.mode.count_only { 2 } else { 1 };
             let start = Instant::now();
             let has = self.weighted.has_scorer(seg, node, boost).map_err(self.fail)?;
-            b.add("build_scorer", elapsed_nanos(start), 1);
+            b.add("build_scorer", elapsed_nanos(start), if has { builds } else { 1 });
             if !has {
                 continue;
             }
@@ -683,12 +691,11 @@ pub(crate) enum FilterUse {
     /// a FilterByFilterAggregator collecting the matches for its
     /// sub-aggregators with the weight's bulk scorer
     Collect,
-    /// a FiltersAggregator.Compatible advancing a random access scorer to
-    /// the documents it collects
-    RandomAccess,
-    /// an AdjacencyMatrixAggregator's sequential access bits
-    /// (Lucene.asSequentialAccessBits) on each of its leaf collectors: the
-    /// leaf and the documents it was asked about, in order
+    /// a FiltersAggregator.Compatible's random access scorers, or an
+    /// AdjacencyMatrixAggregator's sequential access bits
+    /// (Lucene.asSequentialAccessBits), on each of its leaf collectors,
+    /// advanced to each document collected that they stand before: the
+    /// leaf and the documents, in order
     Sequential(Vec<(usize, Vec<i32>)>),
 }
 
@@ -709,8 +716,8 @@ pub(crate) struct FilterWeight {
 /// the order they were created. ProfileWeight times a scorer supplier and
 /// the scorer it supplies as builds of a scorer (one when the leaf has
 /// none); the default bulk scorer steps through the matches with next_doc,
-/// a random access scorer is advanced (counted here as next_doc steps
-/// through the leaf's matches would be: DIVERGENCES D-0077).
+/// a random access scorer is advanced to each document collected it
+/// stands before.
 pub(crate) fn filter_roots(
     reader: &mut IndexReader,
     weights: &[FilterWeight],
@@ -797,8 +804,7 @@ fn filter_node(
         }
         let start = Instant::now();
         let matches = weighted.leaf_matches(seg, node, 1.0).map_err(fail)?;
-        let step = if w.usage == FilterUse::RandomAccess { "advance" } else { "next_doc" };
-        b.add(step, elapsed_nanos(start), matches.len() as i64 + 1);
+        b.add("next_doc", elapsed_nanos(start), matches.len() as i64 + 1);
     }
     let mut children = Vec::new();
     for c in weight_tree::weight_children(node, 1.0, false) {
@@ -946,7 +952,7 @@ pub(crate) fn dfs_knn_profile(
     fail: &dyn Fn(BoxErr) -> EsException,
 ) -> Result<QueryProfile, EsException> {
     let start = Instant::now();
-    let mode = QueryMode { scores: true, count_only: false };
+    let mode = QueryMode { scores: true, count_only: false, agg_collect: false };
     let (query, _) = profile_query(reader, rewritten, mode, text, sim, &[], fail)?;
     let collect = elapsed_nanos(start);
     Ok(QueryProfile {
