@@ -543,6 +543,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-28 | 8d0bb37: the node's elasticsearch.yml | 2561 of 2600 (98.5%): no change; no regressions |
 | 2026-12-28 | d3ea1f8: completion inputs analyzed into a token graph, match_phrase_prefix in validate_query explanations | 2561 of 2600 (98.5%): no change; no regressions (in module suites: analysis-common `search.suggest/30_synonyms` and `indices/validate_query/10_synonyms` 2 new passes, 158 of 161) |
 | 2026-12-28 | 15ca518: the node.processors setting (cz started with `-Enode.processors=2`, as the reference node); b666039: the test runner passes over a null field of a do section | 2562 of 2600 (98.5%): `cat.nodes/10_basic` available_processors 1 new pass; no regressions (in module suites: analysis-common `search.query/50_queries_with_synonyms` 3 new passes, 161 of 164) |
+| 2026-12-28 | 480561e: the percolator and user-agent modules in nodes info; acc81d4: java.math.BigInteger in Painless (cr-java-math), source integers beyond a long passed to scripts as BigInteger values | 2562 of 2600 (98.5%): no change; no regressions (in module suites: user-agent 1 new pass, 1 of 1; ingest-common 270_set_processor BigInteger 1 new pass, 185 of 193) |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
