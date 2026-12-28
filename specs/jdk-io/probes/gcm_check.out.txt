@@ -1,0 +1,26 @@
+cryptography 49.0.0
+MATCH key=128 bits pt=0 bytes aad=32 bytes -> 679a677ce620cc650a836077b3e6e300
+MATCH key=128 bits pt=1 bytes aad=32 bytes -> 8904144d5bead55ad64c8ddfccf46f8252
+MATCH key=128 bits pt=3 bytes aad=32 bytes -> e81ba425a892fedc4cb017fbdd31beb919423b
+MATCH key=128 bits pt=16 bytes aad=32 bytes -> 8978c5b581f28706a219c38351f7aee82b7ff0cbbd5c606a80bb487e8f24996f
+MATCH key=128 bits pt=17 bytes aad=32 bytes -> 8978c5b581f28706a219c38351f7aee89668edcfe3fee8277f0b719a2c2dda2132
+MATCH key=128 bits pt=64 bytes aad=32 bytes -> dd11a296f482e862c130abfa328dcec7e0644004319eddd542c9790d1355cda5f24cb96c936e645ca920d712a3f0a35eec9f7c361257f40192cd3ef5008fee9db2143777e91b0571dab70c769cd8a1a3
+MATCH key=128 bits pt=24 bytes aad=32 bytes -> 8979c7b585f3eac20369c9895ff9a4e2800c302da4144f5b85d5c186b3955560670bed1c65c68f75
+MATCH key=128 bits pt=24 bytes aad=none -> 8979c7b585f3eac20369c9895ff9a4e2800c302da4144f5b7d98de283ed6bd45944910b8f79dcf58
+MATCH key=128 bits pt=24 bytes aad=0 bytes -> 8979c7b585f3eac20369c9895ff9a4e2800c302da4144f5b7d98de283ed6bd45944910b8f79dcf58
+MATCH key=128 bits pt=24 bytes aad=16 bytes -> 8979c7b585f3eac20369c9895ff9a4e2800c302da4144f5b46da07edb33fd6c6ea3df199f557215f
+MATCH key=256 bits pt=0 bytes aad=32 bytes -> ccec295eee4043b970618aa38382ded0
+MATCH key=256 bits pt=1 bytes aad=32 bytes -> 8a7ff767f5facd99d7f45756d9598ee7c9
+MATCH key=256 bits pt=3 bytes aad=32 bytes -> ebc1c35fdcd9642ede454888ad61642ba35f2f
+MATCH key=256 bits pt=16 bytes aad=32 bytes -> 8aa2a225ae7f491c4e0257d6771087303aad161d5a6daec400dfb2d613f7bfd0
+MATCH key=256 bits pt=17 bytes aad=32 bytes -> 8aa2a225ae7f491c4e0257d6771087301d8b3f7bea08ff85618013b5cb8a6d3a5f
+MATCH key=256 bits pt=64 bytes aad=32 bytes -> decbc506db0f26782d2b3faf146ae71f6b4fb871b56c07043dff6b07dbfb458bc535e12aa0ae304242344f4612d748007925dc38c0e1a8b251fd06529e82d83a6dd6775264634ae54376bc49bae05ce3
+MATCH key=256 bits pt=24 bytes aad=32 bytes -> 8aa3a025aa7e24d8ef725ddc791e8d3a0b27c85820e6958acd618f5143c8b4bd68232ccaf16f0c06
+MATCH key=256 bits pt=24 bytes aad=none -> 8aa3a025aa7e24d8ef725ddc791e8d3a0b27c85820e6958a13645ec4eb7f5d791099d40d806f9fb5
+MATCH key=256 bits pt=24 bytes aad=0 bytes -> 8aa3a025aa7e24d8ef725ddc791e8d3a0b27c85820e6958a13645ec4eb7f5d791099d40d806f9fb5
+MATCH key=256 bits pt=24 bytes aad=16 bytes -> 8aa3a025aa7e24d8ef725ddc791e8d3a0b27c85820e6958a1f85a05f32ea87d73aa4711e35d6d57b
+MATCH PBKDF2 10000 iterations -> c52638da97f754748a85b80fd882dd3f2b26ebf516b5f931ee17c8bae1b11987
+MATCH key=256 bits pt=24 bytes aad=32 bytes -> 50392700ee927c6c67cf35f5672955a6b3ff01973beb7897cad58474986bcfe1ae37e8d2f36a2798
+MATCH PBKDF2 210000 iterations -> fb6559c86910a362c290af1a916fc8b721dad3f1d84b421f91c5069fa3ad41b3
+MATCH key=256 bits pt=24 bytes aad=32 bytes -> e56688af34e83d2b3f2e6eda6c3a72bb15d08c8fad7324c73cdce7f146c5aeed07e0487bf8df94be
+-- 24 values checked; matching: 24

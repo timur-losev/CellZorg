@@ -1,0 +1,78 @@
+## provider
+provider	SunJCE
+## one-shot vectors: output is ciphertext (same length as plaintext) followed by the 16-byte tag
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	(empty)	679a677ce620cc650a836077b3e6e300	(pt 0 bytes, out 16 bytes)
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	00	8904144d5bead55ad64c8ddfccf46f8252	(pt 1 bytes, out 17 bytes)
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	616263	e81ba425a892fedc4cb017fbdd31beb919423b	(pt 3 bytes, out 19 bytes)
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	000102030405060708090a0b0c0d0e0f	8978c5b581f28706a219c38351f7aee82b7ff0cbbd5c606a80bb487e8f24996f	(pt 16 bytes, out 32 bytes)
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	000102030405060708090a0b0c0d0e0f10	8978c5b581f28706a219c38351f7aee89668edcfe3fee8277f0b719a2c2dda2132	(pt 17 bytes, out 33 bytes)
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f672e2054686520717569636b2062726f776e20666f78	dd11a296f482e862c130abfa328dcec7e0644004319eddd542c9790d1355cda5f24cb96c936e645ca920d712a3f0a35eec9f7c361257f40192cd3ef5008fee9db2143777e91b0571dab70c769cd8a1a3	(pt 64 bytes, out 80 bytes)
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	0000000300046bc3a97900010203040506070809fffffffe	8979c7b585f3eac20369c9895ff9a4e2800c302da4144f5b85d5c186b3955560670bed1c65c68f75	(pt 24 bytes, out 40 bytes)
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888	-	0000000300046bc3a97900010203040506070809fffffffe	8979c7b585f3eac20369c9895ff9a4e2800c302da4144f5b7d98de283ed6bd45944910b8f79dcf58	(pt 24 bytes, out 40 bytes)
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888		0000000300046bc3a97900010203040506070809fffffffe	8979c7b585f3eac20369c9895ff9a4e2800c302da4144f5b7d98de283ed6bd45944910b8f79dcf58	(pt 24 bytes, out 40 bytes)
+GCM	000102030405060708090a0b0c0d0e0f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90	0000000300046bc3a97900010203040506070809fffffffe	8979c7b585f3eac20369c9895ff9a4e2800c302da4144f5b46da07edb33fd6c6ea3df199f557215f	(pt 24 bytes, out 40 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	(empty)	ccec295eee4043b970618aa38382ded0	(pt 0 bytes, out 16 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	00	8a7ff767f5facd99d7f45756d9598ee7c9	(pt 1 bytes, out 17 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	616263	ebc1c35fdcd9642ede454888ad61642ba35f2f	(pt 3 bytes, out 19 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	000102030405060708090a0b0c0d0e0f	8aa2a225ae7f491c4e0257d6771087303aad161d5a6daec400dfb2d613f7bfd0	(pt 16 bytes, out 32 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	000102030405060708090a0b0c0d0e0f10	8aa2a225ae7f491c4e0257d6771087301d8b3f7bea08ff85618013b5cb8a6d3a5f	(pt 17 bytes, out 33 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	54686520717569636b2062726f776e20666f78206a756d7073206f76657220746865206c617a7920646f672e2054686520717569636b2062726f776e20666f78	decbc506db0f26782d2b3faf146ae71f6b4fb871b56c07043dff6b07dbfb458bc535e12aa0ae304242344f4612d748007925dc38c0e1a8b251fd06529e82d83a6dd6775264634ae54376bc49bae05ce3	(pt 64 bytes, out 80 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	0000000300046bc3a97900010203040506070809fffffffe	8aa3a025aa7e24d8ef725ddc791e8d3a0b27c85820e6958acd618f5143c8b4bd68232ccaf16f0c06	(pt 24 bytes, out 40 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888	-	0000000300046bc3a97900010203040506070809fffffffe	8aa3a025aa7e24d8ef725ddc791e8d3a0b27c85820e6958a13645ec4eb7f5d791099d40d806f9fb5	(pt 24 bytes, out 40 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888		0000000300046bc3a97900010203040506070809fffffffe	8aa3a025aa7e24d8ef725ddc791e8d3a0b27c85820e6958a13645ec4eb7f5d791099d40d806f9fb5	(pt 24 bytes, out 40 bytes)
+GCM	000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90	0000000300046bc3a97900010203040506070809fffffffe	8aa3a025aa7e24d8ef725ddc791e8d3a0b27c85820e6958a1f85a05f32ea87d73aa4711e35d6d57b	(pt 24 bytes, out 40 bytes)
+## the sequence plaintext used below (writeInt(3); writeUTF("k\u00E9y"); write(00..09); writeInt(-2))
+SEQ	0000000300046bc3a97900010203040506070809fffffffe
+## CipherOutputStream(ByteArrayOutputStream) under a DataOutputStream equals one-shot doFinal
+key 128 bits	streamed=8979c7b585f3eac20369c9895ff9a4e2800c302da4144f5b85d5c186b3955560670bed1c65c68f75	equal to doFinal: true	(bytes in sink after flush() but before close(): 16)
+key 256 bits	streamed=8aa3a025aa7e24d8ef725ddc791e8d3a0b27c85820e6958acd618f5143c8b4bd68232ccaf16f0c06	equal to doFinal: true	(bytes in sink after flush() but before close(): 16)
+100004-byte payload written in 777-byte pieces	streamed 100020 bytes, equal to doFinal: true
+## decryption through DataInputStream(CipherInputStream(ByteArrayInputStream(bytes), cipher))
+correct key 256	readInt=3 readUTF="k\u00E9y" readFully=00010203040506070809 readInt=-2 read()=-1 | close() ok
+correct key 128	readInt=3 readUTF="k\u00E9y" readFully=00010203040506070809 readInt=-2 read()=-1 | close() ok
+wrong key (one bit)	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+wrong key (128-bit key on 256 data)	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+last tag byte flipped	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+first tag byte flipped	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+first ciphertext byte flipped	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+wrong aad	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+aad not supplied	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+wrong iv	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+last byte removed	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+trailing 00 appended	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+trailing 16 bytes appended	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+tag appended twice	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+input of 0 bytes (prefix of the ciphertext)	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Input data too short to contain an expected tag length of 16bytes" / cause javax.crypto.AEADBadTagException: "Input data too short to contain an expected tag length of 16bytes" | then read()=-1 | close() ok
+input of 1 bytes (prefix of the ciphertext)	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Input data too short to contain an expected tag length of 16bytes" / cause javax.crypto.AEADBadTagException: "Input data too short to contain an expected tag length of 16bytes" | then read()=-1 | close() ok
+input of 15 bytes (prefix of the ciphertext)	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Input data too short to contain an expected tag length of 16bytes" / cause javax.crypto.AEADBadTagException: "Input data too short to contain an expected tag length of 16bytes" | then read()=-1 | close() ok
+input of 16 bytes (prefix of the ciphertext)	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+input of 17 bytes (prefix of the ciphertext)	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+valid encryption of empty plaintext (16 bytes), correct key	THROWS at readInt#1: EX java.io.EOFException: null | then read()=-1 | close() ok
+valid encryption of empty plaintext (16 bytes), wrong key	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+valid encryption of 00000007 only, correct key	readInt=7 THROWS at readUTF: EX java.io.EOFException: null | then read()=-1 | close() ok
+## a large ciphertext with a wrong key: which read throws
+100024-byte plaintext, wrong key	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+100024-byte plaintext, last byte flipped	THROWS at readInt#1: EX java.io.IOException: "javax.crypto.AEADBadTagException: Tag mismatch" / cause javax.crypto.AEADBadTagException: "Tag mismatch" | then read()=-1 | close() ok
+100024-byte plaintext, correct key	readInt=3 readUTF="k\u00E9y" readFully=00010203040506070809 readInt=-2 read()=0 | close() ok
+## the same failures through one-shot Cipher.doFinal, for comparison
+wrong key	doFinal EX javax.crypto.AEADBadTagException: "Tag mismatch"
+last tag byte flipped	doFinal EX javax.crypto.AEADBadTagException: "Tag mismatch"
+trailing 00 appended	doFinal EX javax.crypto.AEADBadTagException: "Tag mismatch"
+input of 0 bytes	doFinal EX javax.crypto.AEADBadTagException: "Input data too short to contain an expected tag length of 16bytes"
+input of 15 bytes	doFinal EX javax.crypto.AEADBadTagException: "Input data too short to contain an expected tag length of 16bytes"
+input of 16 bytes	doFinal EX javax.crypto.AEADBadTagException: "Tag mismatch"
+## init and AAD errors
+key of 1 bytes	EX java.security.InvalidKeyException: "Invalid key length (1)."
+key of 15 bytes	EX java.security.InvalidKeyException: "Invalid key length (15)."
+key of 20 bytes	EX java.security.InvalidKeyException: "Invalid key length (20)."
+key of 24 bytes	ok
+key of 33 bytes	EX java.security.InvalidKeyException: "Invalid key length (33)."
+SecretKeySpec(empty)	EX java.lang.IllegalArgumentException: "Empty key"
+updateAAD after update(20 bytes)	EX java.lang.IllegalStateException: "Update has been called; no more AAD data"
+encrypt again after doFinal without init	EX java.lang.IllegalStateException: "Must use either different key or  iv for GCM encryption"
+re-init same key and iv for encryption	EX java.security.InvalidAlgorithmParameterException: "Cannot reuse iv for GCM encryption"
+## end to end: PBKDF2WithHmacSHA512 key, then AES-GCM with the salt as AAD
+PBKDF2("keystore-p@ss w0rd!", salt=a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00, 10000, 256)	key=c52638da97f754748a85b80fd882dd3f2b26ebf516b5f931ee17c8bae1b11987
+GCM	c52638da97f754748a85b80fd882dd3f2b26ebf516b5f931ee17c8bae1b11987	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	0000000300046bc3a97900010203040506070809fffffffe	50392700ee927c6c67cf35f5672955a6b3ff01973beb7897cad58474986bcfe1ae37e8d2f36a2798	(pt 24 bytes, out 40 bytes)
+PBKDF2("keystore-p@ss w0rd!", salt=a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00, 210000, 256)	key=fb6559c86910a362c290af1a916fc8b721dad3f1d84b421f91c5069fa3ad41b3
+GCM	fb6559c86910a362c290af1a916fc8b721dad3f1d84b421f91c5069fa3ad41b3	cafebabefacedbaddecaf888	a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00	0000000300046bc3a97900010203040506070809fffffffe	e56688af34e83d2b3f2e6eda6c3a72bb15d08c8fad7324c73cdce7f146c5aeed07e0487bf8df94be	(pt 24 bytes, out 40 bytes)

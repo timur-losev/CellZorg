@@ -1,0 +1,131 @@
+""	units=(empty)	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=
+""	units=(empty)	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=
+""	units=(empty)	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=
+""	units=(empty)	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=
+""	units=(empty)	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=
+""	units=(empty)	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=
+""	units=(empty)	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=
+""	units=(empty)	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"\u00E9"	units=00e9	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c3a9
+"\u00E9"	units=00e9	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c3a9
+"\u00E9"	units=00e9	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c3a9
+"\u00E9"	units=00e9	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c3a9
+"\u00E9"	units=00e9	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c3a9
+"\u00E9"	units=00e9	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c3a9
+"\u00E9"	units=00e9	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c3a9
+"\u00E9"	units=00e9	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c3a9
+"p\u00E9"	units=007000e9	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=70c3a9
+"p\u00E9"	units=007000e9	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=70c3a9
+"p\u00E9"	units=007000e9	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=70c3a9
+"p\u00E9"	units=007000e9	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=70c3a9
+"p\u00E9"	units=007000e9	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=70c3a9
+"p\u00E9"	units=007000e9	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=70c3a9
+"p\u00E9"	units=007000e9	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=70c3a9
+"p\u00E9"	units=007000e9	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=70c3a9
+"\u043F\u0430\u0440\u043E\u043B\u044C"	units=043f04300440043e043b044c	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=d0bfd0b0d180d0bed0bbd18c
+"\u043F\u0430\u0440\u043E\u043B\u044C"	units=043f04300440043e043b044c	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=d0bfd0b0d180d0bed0bbd18c
+"\u043F\u0430\u0440\u043E\u043B\u044C"	units=043f04300440043e043b044c	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=d0bfd0b0d180d0bed0bbd18c
+"\u043F\u0430\u0440\u043E\u043B\u044C"	units=043f04300440043e043b044c	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=d0bfd0b0d180d0bed0bbd18c
+"\u043F\u0430\u0440\u043E\u043B\u044C"	units=043f04300440043e043b044c	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=d0bfd0b0d180d0bed0bbd18c
+"\u043F\u0430\u0440\u043E\u043B\u044C"	units=043f04300440043e043b044c	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=d0bfd0b0d180d0bed0bbd18c
+"\u043F\u0430\u0440\u043E\u043B\u044C"	units=043f04300440043e043b044c	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=d0bfd0b0d180d0bed0bbd18c
+"\u043F\u0430\u0440\u043E\u043B\u044C"	units=043f04300440043e043b044c	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=d0bfd0b0d180d0bed0bbd18c
+"\uD83D\uDE00"	units=d83dde00	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD)	utf8-bytes=f09f9880
+"\uD83D\uDE00"	units=d83dde00	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD)	utf8-bytes=f09f9880
+"\uD83D\uDE00"	units=d83dde00	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD)	utf8-bytes=f09f9880
+"\uD83D\uDE00"	units=d83dde00	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD)	utf8-bytes=f09f9880
+"\uD83D\uDE00"	units=d83dde00	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD)	utf8-bytes=f09f9880
+"\uD83D\uDE00"	units=d83dde00	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD)	utf8-bytes=f09f9880
+"\uD83D\uDE00"	units=d83dde00	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD)	utf8-bytes=f09f9880
+"\uD83D\uDE00"	units=d83dde00	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD)	utf8-bytes=f09f9880
+"a\uD800b"	units=0061d8000062	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uD800b"	units=0061d8000062	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uD800b"	units=0061d8000062	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uD800b"	units=0061d8000062	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uD800b"	units=0061d8000062	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uD800b"	units=0061d8000062	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uD800b"	units=0061d8000062	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uD800b"	units=0061d8000062	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uDC00b"	units=0061dc000062	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uDC00b"	units=0061dc000062	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uDC00b"	units=0061dc000062	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uDC00b"	units=0061dc000062	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uDC00b"	units=0061dc000062	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uDC00b"	units=0061dc000062	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uDC00b"	units=0061dc000062	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"a\uDC00b"	units=0061dc000062	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=613f62
+"\uD800"	units=d800	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=3f
+"\uD800"	units=d800	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=3f
+"\uD800"	units=d800	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=3f
+"\uD800"	units=d800	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=3f
+"\uD800"	units=d800	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=3f
+"\uD800"	units=d800	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=3f
+"\uD800"	units=d800	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?')	utf8-bytes=3f
+"\uD800"	units=d800	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?')	utf8-bytes=3f
+"\u0100"	units=0100	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c480
+"\u0100"	units=0100	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c480
+"\u0100"	units=0100	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c480
+"\u0100"	units=0100	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c480
+"\u0100"	units=0100	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c480
+"\u0100"	units=0100	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c480
+"\u0100"	units=0100	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c480
+"\u0100"	units=0100	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=c480
+"\u0000"	units=0000	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=00
+"\u0000"	units=0000	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=00
+"\u0000"	units=0000	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=00
+"\u0000"	units=0000	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=00
+"\u0000"	units=0000	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=00
+"\u0000"	units=0000	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=00
+"\u0000"	units=0000	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=00
+"\u0000"	units=0000	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=00
+"a\u0000"	units=00610000	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6100
+"a\u0000"	units=00610000	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6100
+"a\u0000"	units=00610000	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6100
+"a\u0000"	units=00610000	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6100
+"a\u0000"	units=00610000	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6100
+"a\u0000"	units=00610000	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6100
+"a\u0000"	units=00610000	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6100
+"a\u0000"	units=00610000	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6100
+"\u20AC"	units=20ac	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=e282ac
+"\u20AC"	units=20ac	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=e282ac
+"\u20AC"	units=20ac	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=e282ac
+"\u20AC"	units=20ac	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=e282ac
+"\u20AC"	units=20ac	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=e282ac
+"\u20AC"	units=20ac	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=e282ac
+"\u20AC"	units=20ac	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=e282ac
+"\u20AC"	units=20ac	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass	utf8-bytes=e282ac
+"keystore-p@ss w0rd!"	units=006b0065007900730074006f00720065002d0070004000730073002000770030007200640021	salt=00010203..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6b657973746f72652d70407373207730726421
+"keystore-p@ss w0rd!"	units=006b0065007900730074006f00720065002d0070004000730073002000770030007200640021	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6b657973746f72652d70407373207730726421
+"keystore-p@ss w0rd!"	units=006b0065007900730074006f00720065002d0070004000730073002000770030007200640021	salt=00010203..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6b657973746f72652d70407373207730726421
+"keystore-p@ss w0rd!"	units=006b0065007900730074006f00720065002d0070004000730073002000770030007200640021	salt=00010203..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6b657973746f72652d70407373207730726421
+"keystore-p@ss w0rd!"	units=006b0065007900730074006f00720065002d0070004000730073002000770030007200640021	salt=a1b2c3d4..	it=10000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6b657973746f72652d70407373207730726421
+"keystore-p@ss w0rd!"	units=006b0065007900730074006f00720065002d0070004000730073002000770030007200640021	salt=a1b2c3d4..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6b657973746f72652d70407373207730726421
+"keystore-p@ss w0rd!"	units=006b0065007900730074006f00720065002d0070004000730073002000770030007200640021	salt=a1b2c3d4..	it=210000	bits=128	bytes=16	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6b657973746f72652d70407373207730726421
+"keystore-p@ss w0rd!"	units=006b0065007900730074006f00720065002d0070004000730073002000770030007200640021	salt=a1b2c3d4..	it=210000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6b657973746f72652d70407373207730726421
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=1	bytes=0	matching: (zero-length key: nothing to compare)	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=7	bytes=0	matching: (zero-length key: nothing to compare)	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=8	bytes=1	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=9	bytes=1	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=15	bytes=1	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=64	bytes=8	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=100	bytes=12	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=512	bytes=64	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=520	bytes=65	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=10000	bits=1024	bytes=128	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=1	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00010203..	it=2	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=5a5a5a5a..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"password"	units=00700061007300730077006f00720064	salt=00..	it=1	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=70617373776f7264
+"a"	units=0061	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=61
+"a\u0000"	units=00610000	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=6100
+"a\u0000\u0000"	units=006100000000	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8	utf8-bytes=610000
+null	units=-	salt=00010203..	it=10000	bits=256	bytes=32	matching: utf8(unpaired->'?'), utf8(unpaired->U+FFFD), cesu8/surrogatepass, low8, utf16be	utf8-bytes=
+-- 130 vectors; reproduced by at least one candidate: 130

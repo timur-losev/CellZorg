@@ -1,0 +1,77 @@
+## writeInt: four bytes, high byte first
+0	00000000
+1	00000001
+-1	ffffffff
+128	00000080
+305419896	12345678
+-2147483648	80000000
+2147483647	7fffffff
+65536	00010000
+## write(byte[]): raw bytes, no prefix
+write({00,01,80,ff}) then write({})	000180ff  size()=4
+## writeUTF: one char of each class
+""	0000  size()=2
+"a"	000161  size()=3
+"abc"	0003616263  size()=5
+"\u0000"	0002c080  size()=4
+"\u0001"	000101  size()=3
+"\u007F"	00017f  size()=3
+"\u0080"	0002c280  size()=4
+"\u00E9"	0002c3a9  size()=4
+"\u07FF"	0002dfbf  size()=4
+"\u0800"	0003e0a080  size()=5
+"\u20AC"	0003e282ac  size()=5
+"\uD7FF"	0003ed9fbf  size()=5
+"\uE000"	0003ee8080  size()=5
+"\uFEFF"	0003efbbbf  size()=5
+"\uFFFD"	0003efbfbd  size()=5
+"\uFFFF"	0003efbfbf  size()=5
+## writeUTF: supplementary characters (surrogate pairs) and lone surrogates
+"\uD83D\uDE00"	0006eda0bdedb880  size()=8
+"\uD800\uDC00"	0006eda080edb080  size()=8
+"\uDBFF\uDFFF"	0006edafbfedbfbf  size()=8
+"\uD800"	0003eda080  size()=5
+"\uDBFF"	0003edafbf  size()=5
+"\uDC00"	0003edb080  size()=5
+"\uDFFF"	0003edbfbf  size()=5
+"a\uD800b"	000561eda08062  size()=7
+"\uDC00\uD800"	0006edb080eda080  size()=8
+"\uDE00\uD83D"	0006edb880eda0bd  size()=8
+## writeUTF: mixed
+"h\u00E9llo"	000668c3a96c6c6f  size()=8
+"\u043F\u0430\u0440\u043E\u043B\u044C"	000cd0bfd0b0d180d0bed0bbd18c  size()=14
+"a\u0000b"	000461c08062  size()=6
+"x\u00E9\u20AC\uD83D\uDE00\u0000y"	000f78c3a9e282aceda0bdedb880c08079  size()=17
+## writeUTF: the 65535-byte limit
+a*65535 (65535 chars)	len=65537 head=ffff616161616161 tail=616161616161  size()=65537
+a*65536 (65536 chars)	EX java.io.UTFDataFormatException: "encoded string (aaaaaaaa...aaaaaaaa) too long: 65536 bytes"  bytes in stream=0 size()=0
+a*70000 (70000 chars)	EX java.io.UTFDataFormatException: "encoded string (aaaaaaaa...aaaaaaaa) too long: 70000 bytes"  bytes in stream=0 size()=0
+u0080*32767 (32767 chars)	len=65536 head=fffec280c280c280 tail=c280c280c280  size()=65536
+u0080*32768 (32768 chars)	EX java.io.UTFDataFormatException: "encoded string (\u0080\u0080\u0080\u0080\u0080\u0080\u0080\u0080...\u0080\u0080\u0080\u0080\u0080\u0080\u0080\u0080) too long: 65536 bytes"  bytes in stream=0 size()=0
+u0000*32767 (32767 chars)	len=65536 head=fffec080c080c080 tail=c080c080c080  size()=65536
+u0000*32768 (32768 chars)	EX java.io.UTFDataFormatException: "encoded string (\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000...\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000) too long: 65536 bytes"  bytes in stream=0 size()=0
+u0800*21845 (21845 chars)	len=65537 head=ffffe0a080e0a080 tail=e0a080e0a080  size()=65537
+u0800*21846 (21846 chars)	EX java.io.UTFDataFormatException: "encoded string (\u0800\u0800\u0800\u0800\u0800\u0800\u0800\u0800...\u0800\u0800\u0800\u0800\u0800\u0800\u0800\u0800) too long: 65538 bytes"  bytes in stream=0 size()=0
+U+1F600*10922 (21844 chars)	len=65534 head=fffceda0bdedb880 tail=eda0bdedb880  size()=65534
+U+1F600*10923 (21846 chars)	EX java.io.UTFDataFormatException: "encoded string (\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00...\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00) too long: 65538 bytes"  bytes in stream=0 size()=0
+a*65533+u00E9 (65534 chars)	len=65537 head=ffff616161616161 tail=61616161c3a9  size()=65537
+a*65534+u00E9 (65535 chars)	EX java.io.UTFDataFormatException: "encoded string (aaaaaaaa...aaaaaaa\u00E9) too long: 65536 bytes"  bytes in stream=0 size()=0
+a*65532+u20AC (65533 chars)	len=65537 head=ffff616161616161 tail=616161e282ac  size()=65537
+a*65533+u20AC (65534 chars)	EX java.io.UTFDataFormatException: "encoded string (aaaaaaaa...aaaaaaa\u20AC) too long: 65536 bytes"  bytes in stream=0 size()=0
+u00E9+a*65534 (65535 chars)	EX java.io.UTFDataFormatException: "encoded string (\u00E9aaaaaaa...aaaaaaaa) too long: 65536 bytes"  bytes in stream=0 size()=0
+## the exception message for a long string, in full
+class=java.io.UTFDataFormatException message length=58
+message="encoded string (aaaaaaaa...aaaaaaaa) too long: 65536 bytes"
+message="encoded string (01234567...\u20AC\u20AC\u20AC\u20AC\u20AC\u20AC\u20AC\u20AC) too long: 90010 bytes"
+message="encoded string (\uD83D\uDE00\u00E9bbbbb...bbbbbbbb) too long: 70008 bytes"
+message="encoded string (\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000...\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000) too long: 80000 bytes"
+message="encoded string (abababab...cccccccc) too long: 70013 bytes"
+message="encoded string (abcdefg\uD83D...cccccccc) too long: 70013 bytes"
+message="encoded string (cccccccc...\uDE00abcdefg) too long: 70013 bytes"
+## stream state after the exception: write more and look at the bytes
+UTFDataFormatException
+writeInt(7); writeUTF(a*65536) fails; writeUTF("z")	0000000700017a  size()=7
+## writeUTF(null)
+EX java.lang.NullPointerException: "Cannot invoke \"String.length()\" because \"str\" is null"
+## a sequence: writeInt(3); writeUTF("k\u00E9y"); write({0..9}); writeInt(-2)
+0000000300046bc3a97900010203040506070809fffffffe  size()=24
