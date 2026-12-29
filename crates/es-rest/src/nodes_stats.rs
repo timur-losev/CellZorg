@@ -33,19 +33,21 @@
 //   PIPELINE_STAT_COMPARATOR), node/AdaptiveSelectionStats.java (toXContent),
 //   node/ResponseCollectorService.java (ComputedNodeStats.innerRank), common/util/set/Sets.java (union),
 //   common/io/stream/StreamInput.java (readMap: a HashMap sized for its entries)
+//   for this node's answer to another: node/NodeService.java (stats), ingest/IngestService.java (stats),
+//   repositories/RepositoriesService.java (getRepositoriesThrottlingStats), index/IndexingPressure.java
+//   (stats), http/AbstractHttpServerTransport.java (stats), cluster/coordination/Coordinator.java (stats)
 //
 // GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: the statistics
 // of this node and of the nodes that joined it (every section they
 // answer, the statistics by shard included). The sections this
-// node reports of its own: indices (at the node, indices or shards
-// level), os, process, thread_pool (the work done under each pool's
-// name, DIVERGENCES D-0069), fs, transport (es_transport::stats),
-// breakers (D-0070), repositories (none
-// can be registered) and allocations. The other metrics are accepted and
-// their sections left out: the node has no JVM, no
-// scripting, no ingest pipelines, no adaptive replica selection and no
-// indexing pressure accounting, and keeps no HTTP
-// connection or cluster coordination statistics (DIVERGENCES D-0034).
+// node reports of its own, and answers to a node that joined it: indices
+// (at the node, indices or shards level), os, process, thread_pool (the
+// work done under each pool's name, DIVERGENCES D-0069), fs, transport
+// (es_transport::stats), http (D-0071), breakers (D-0070), script and
+// script_cache (all zero), discovery (the master's update statistics, D-0139), ingest,
+// indexing_pressure (D-0072), repositories and allocations. The jvm and
+// adaptive_selection metrics are accepted and their sections left out:
+// the node has no JVM and sends no search to rank (DIVERGENCES D-0034).
 //
 // The disk watermarks of the fs section are the node's (its `-E`
 // watermark settings, else DiskThresholdSettings' defaults; the cluster
@@ -71,8 +73,8 @@ use crate::indices_options::split_string_by_comma;
 use crate::os_probe::{calculate_percentage, os_stats, process_stats, used, OsStats, ProcessStats};
 use es_transport::node_stats::{BreakerStats, FsPath, ThreadPoolStats};
 use es_transport::node_stats_answer::{
-    AdaptiveSelectionSection, DiscoverySection, FsSection, IngestCounts, IngestPipeline, IngestSection, JvmSection, NodeStatsAnswer,
-    OsSection, ProcessSection, ScriptContext, ScriptSection, SnapshotStats, TimeSeries,
+    AdaptiveSelectionSection, DiscoverySection, FsSection, IndexingPressureSection, IngestCounts, IngestPipeline, IngestSection,
+    JvmSection, NodeStatsAnswer, OsSection, ProcessSection, PublishStats, ScriptContext, ScriptSection, SnapshotStats, TimeSeries,
 };
 use crate::rest::{unrecognized_names, RestRequest};
 
@@ -353,6 +355,85 @@ fn wire_breakers(breakers: &[es_index::breaker::BreakerStats]) -> Vec<BreakerSta
 
 /// NodeService.stats with the request's flags, then the master's
 /// allocation statistics (TransportNodesStatsAction).
+/// Coordinator.stats: no received-state queue (this node follows no other
+/// master), no serialized or received states counted, the master's update
+/// statistics and the applier's recordings
+fn wire_discovery(node: &Node) -> Option<DiscoverySection> {
+    let (updates, recordings) = node.indices_service().ok()?.discovery_figures();
+    Some(DiscoverySection {
+        queue: Some([0; 3]),
+        publish: Some(PublishStats {
+            full_states_received: 0,
+            incompatible_diffs_received: 0,
+            compatible_diffs_received: 0,
+            serialization: [0; 6],
+        }),
+        cluster_state_update: Some(updates),
+        applier: Some(recordings),
+    })
+}
+
+/// IngestService.stats: the total, then each stored pipeline of the
+/// default project with its top-level processors' metrics, in id order
+/// (IngestStats' reader and renderer sort them)
+fn wire_ingest(node: &Node) -> IngestSection {
+    let counts = |m: &crate::ingest::IngestMetric| [m.count, m.time_millis(), m.current, m.failed];
+    let stored = crate::cluster_info::pipeline_ids(node);
+    let ids: Vec<String> = stored.iter().map(|(id, _)| id.clone()).collect();
+    let (total, metrics) = crate::ingest::ingest_metrics(&ids);
+    IngestSection {
+        total: counts(&total),
+        pipelines: stored
+            .into_iter()
+            .zip(metrics)
+            .map(|((id, processors), m)| IngestPipeline {
+                project: "default".to_string(),
+                id,
+                stats: counts(&m),
+                bytes: [m.bytes_ingested, m.bytes_produced],
+                processors: processors.iter().map(|(name, kind, p)| (name.clone(), kind.to_string(), counts(p))).collect(),
+            })
+            .collect(),
+    }
+}
+
+/// ScriptService.stats: this node compiles no script, all zero
+fn wire_script() -> ScriptSection {
+    ScriptSection { compilations_history: [0; 4], cache_evictions_history: [0; 4], compilation_limit_triggered: 0, contexts: Vec::new() }
+}
+
+/// IndexingPressure.stats: the node never splits a bulk request
+fn wire_indexing_pressure() -> IndexingPressureSection {
+    IndexingPressureSection {
+        stats: es_index::indexing_pressure::service().stats(),
+        low_water_mark_splits: 0,
+        high_water_mark_splits: 0,
+    }
+}
+
+/// RepositoriesService.getRepositoriesThrottlingStats: every registered
+/// repository, nothing snapshotted or throttled through this node's
+/// counters
+fn wire_repositories(node: &Node) -> Result<Vec<(String, SnapshotStats)>, EsException> {
+    Ok(crate::repositories::repository_names(node)?
+        .into_iter()
+        .map(|(name, _)| {
+            let zero = SnapshotStats {
+                shard_snapshots_started: 0,
+                shard_snapshots_completed: 0,
+                shard_snapshots_in_progress: 0,
+                total_read_throttled_nanos: 0,
+                total_write_throttled_nanos: 0,
+                blobs_uploaded: 0,
+                bytes_uploaded: 0,
+                total_upload_time_millis: 0,
+                total_upload_read_time_millis: 0,
+            };
+            (name, zero)
+        })
+        .collect())
+}
+
 fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
     let timestamp = now_millis();
     let indices = if r.indices.any_set() { Some(node.indices_service()?.node_indices_stats(&r.indices)?) } else { None };
@@ -420,21 +501,16 @@ fn wire_node_stats(
         jvm: None,
         thread_pool,
         fs,
-        transport: None,
-        http: None,
+        transport: wants("transport").then(es_transport::stats::stats),
+        http: wants("http").then(|| crate::http_stats::tracker().wire()),
         breakers,
-        // ScriptStats: this node compiles no script, all zero
-        script: wants("script").then(|| answer::ScriptSection {
-            compilations_history: [0; 4],
-            cache_evictions_history: [0; 4],
-            compilation_limit_triggered: 0,
-            contexts: Vec::new(),
-        }),
-        discovery: None,
-        ingest: None,
+        script: wants("script").then(wire_script),
+        discovery: if wants("discovery") { wire_discovery(node) } else { None },
+        ingest: wants("ingest").then(|| wire_ingest(node)),
+        // ResponseCollectorService: this node sends no search to rank
         adaptive_selection: None,
-        indexing_pressure: None,
-        repositories: None,
+        indexing_pressure: wants("indexing_pressure").then(wire_indexing_pressure),
+        repositories: if wants("repositories") { Some(wire_repositories(node)?) } else { None },
         allocations: None,
     };
     let mut out = es_codec::stream::StreamOut::new();
@@ -1062,13 +1138,16 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
         crate::cluster_info::render_script(b);
     }
     if r.metrics.contains("discovery") {
-        // Coordinator.stats: the master's update queue and applier
-        if let Ok(indices) = node.indices_service() {
-            indices.discovery_xcontent(b);
+        if let Some(d) = wire_discovery(node) {
+            render_discovery(b, &d);
         }
     }
     if r.metrics.contains("ingest") {
-        crate::cluster_info::render_ingest(b, &crate::cluster_info::pipeline_ids(node));
+        render_ingest_section(b, &wire_ingest(node));
+    }
+    if r.metrics.contains("script_cache") {
+        // ScriptService.cacheStats: the general cache's statistics
+        render_script_cache(b, &wire_script());
     }
     if r.metrics.contains("indexing_pressure") {
         es_index::indexing_pressure::service().stats().to_xcontent(b);

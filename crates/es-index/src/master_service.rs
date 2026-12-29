@@ -39,7 +39,6 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::gateway::GatewayState;
-use crate::stats::XContentBuilder;
 
 /// ClusterStatePublicationEvent: the timings of one publication, kept by
 /// the gateway while it publishes.
@@ -194,67 +193,31 @@ impl MasterQueue {
         }
     }
 
-    /// DiscoveryStats.toXContent of this node: the received-state queue,
-    /// the publication statistics, the update statistics and the applier's
-    /// recordings.
-    pub fn discovery_xcontent(&self, b: &mut XContentBuilder) {
+    /// The figures of DiscoveryStats this node keeps: ClusterStateUpdateStats'
+    /// nineteen in wire order (the counts, the unchanged times, then the
+    /// successful and the failed updates' seven times each), and the
+    /// applier's recordings as getStats lists them, by cumulative time, the
+    /// longest first (a stable sort: ties keep the map's order), each with
+    /// its count and summed millis.
+    pub fn discovery_figures(&self) -> ([i64; 19], Vec<(String, i64, i64)>) {
         let c = self.counters.lock().unwrap_or_else(|p| p.into_inner());
-        b.start_object(Some("discovery"));
-        b.start_object(Some("cluster_state_queue"));
-        b.field_i64("total", 0);
-        b.field_i64("pending", 0);
-        b.field_i64("committed", 0);
-        b.end_object();
-        b.start_object(Some("serialized_cluster_states"));
-        for name in ["full_states", "diffs"] {
-            b.start_object(Some(name));
-            b.field_i64("count", 0);
-            b.human_readable_bytes("uncompressed_size_in_bytes", "uncompressed_size", 0);
-            b.human_readable_bytes("compressed_size_in_bytes", "compressed_size", 0);
-            b.end_object();
-        }
-        b.end_object();
-        b.start_object(Some("published_cluster_states"));
-        b.field_i64("full_states", 0);
-        b.field_i64("incompatible_diffs", 0);
-        b.field_i64("compatible_diffs", 0);
-        b.end_object();
         let u = &c.updates;
-        b.start_object(Some("cluster_state_update"));
-        b.start_object(Some("unchanged"));
-        b.field_i64("count", u.unchanged_count);
-        ms_field(b, "computation", u.unchanged_computation);
-        ms_field(b, "notification", u.unchanged_notification);
-        b.end_object();
-        for (name, t) in [("success", &u.success), ("failure", &u.failure)] {
-            b.start_object(Some(name));
-            b.field_i64("count", t.count);
-            ms_field(b, "computation", t.computation);
-            ms_field(b, "publication", t.publication);
-            ms_field(b, "context_construction", t.context_construction);
-            ms_field(b, "commit", t.commit);
-            ms_field(b, "completion", t.completion);
-            ms_field(b, "master_apply", t.master_apply);
-            ms_field(b, "notification", t.notification);
-            b.end_object();
-        }
-        b.end_object();
-        // getStats: by cumulative time, the longest first (a stable sort:
-        // ties keep the map's order)
+        let times = |t: &PhaseTimes| {
+            [t.computation, t.publication, t.context_construction, t.commit, t.completion, t.master_apply, t.notification]
+        };
+        let mut figures = [0i64; 19];
+        figures[..5].copy_from_slice(&[
+            u.unchanged_count,
+            u.success.count,
+            u.failure.count,
+            u.unchanged_computation,
+            u.unchanged_notification,
+        ]);
+        figures[5..12].copy_from_slice(&times(&u.success));
+        figures[12..].copy_from_slice(&times(&u.failure));
         let mut recordings: Vec<&(String, Recording)> = c.recordings.iter().collect();
         recordings.sort_by(|a, b| b.1.sum.cmp(&a.1.sum));
-        b.start_object(Some("cluster_applier_stats"));
-        b.start_array("recordings");
-        for (name, r) in recordings {
-            b.start_object(None);
-            b.field_str("name", name);
-            b.field_i64("cumulative_execution_count", r.count);
-            b.human_readable_time_millis("cumulative_execution_time_millis", "cumulative_execution_time", r.sum);
-            b.end_object();
-        }
-        b.end_array();
-        b.end_object();
-        b.end_object();
+        (figures, recordings.into_iter().map(|(name, r)| (name.clone(), r.count, r.sum)).collect())
     }
 }
 
@@ -284,11 +247,6 @@ fn update_recordings(recordings: &mut Vec<(String, Recording)>, recorded: &[(Str
         seen.insert(action, ());
     }
     recordings.retain(|(a, _)| seen.contains_key(a.as_str()));
-}
-
-/// ClusterStateUpdateStats.msField
-fn ms_field(b: &mut XContentBuilder, name: &str, millis: i64) {
-    b.human_readable_time_millis(&format!("{name}_time_millis"), &format!("{name}_time"), millis);
 }
 
 /// The persisted state held by a task (or a reader); dropping it ends the

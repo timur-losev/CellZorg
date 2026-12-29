@@ -1953,8 +1953,8 @@ impl IndicesService {
     /// routing is rebuilt and published, the next cluster state version,
     /// even when no shard moves (none can here).
     /// The discovery statistics of the master's update queue (DiscoveryStats).
-    pub fn discovery_xcontent(&self, b: &mut crate::stats::XContentBuilder) {
-        self.gateway.discovery_xcontent(b);
+    pub fn discovery_figures(&self) -> ([i64; 19], Vec<(String, i64, i64)>) {
+        self.gateway.discovery_figures()
     }
 
     pub fn publish_reroute(&self) -> Result<(), EsException> {

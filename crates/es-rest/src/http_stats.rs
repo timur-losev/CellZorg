@@ -448,6 +448,50 @@ impl HttpStatsTracker {
         all
     }
 
+    /// AbstractHttpServerTransport.stats: HttpStats in its wire form, for
+    /// the nodes stats this node answers to another
+    pub fn wire(&self) -> es_transport::node_stats_answer::HttpSection {
+        use es_transport::node_stats_answer::{HttpClient, HttpRoute, HttpSection};
+        let server_open = self.open.lock().unwrap().len() as i64;
+        let clients = self
+            .client_stats()
+            .into_iter()
+            .map(|c| HttpClient {
+                id: c.id,
+                agent: c.agent,
+                local_address: c.local_address,
+                remote_address: c.remote_address,
+                last_uri: c.last_uri,
+                forwarded_for: c.forwarded_for,
+                opaque_id: c.opaque_id,
+                opened_time_millis: c.opened_time_millis,
+                closed_time_millis: c.closed_time_millis,
+                last_request_time_millis: c.last_request_time_millis,
+                request_count: c.request_count,
+                request_size_bytes: c.request_size_bytes,
+            })
+            .collect();
+        let routes = self
+            .routes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(path, r)| {
+                let route = HttpRoute {
+                    request_count: r.requests.count,
+                    total_request_size: r.requests.total,
+                    request_size_histogram: r.requests.histogram.to_vec(),
+                    response_count: r.responses.count,
+                    total_response_size: r.responses.total,
+                    response_size_histogram: r.responses.histogram.to_vec(),
+                    response_time_histogram: r.response_times.to_vec(),
+                };
+                (path.to_string(), route)
+            })
+            .collect();
+        HttpSection { server_open, total_open: self.accepted.load(Ordering::SeqCst), clients, routes }
+    }
+
     /// HttpStats.toXContentChunked: the `http` object.
     pub fn to_xcontent(&self, b: &mut XContentBuilder) {
         let current_open = self.open.lock().unwrap().len() as i64;
