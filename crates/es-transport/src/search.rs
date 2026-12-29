@@ -11,6 +11,7 @@
 //   search/builder/SubSearchSourceBuilder.java
 //   search/builder/SearchSourceBuilder.java (IndexBoost)
 //   search/builder/SearchSourceBuilder.java (ScriptField), search/searchafter/SearchAfterBuilder.java
+//   search/rescore/{RescorerBuilder,QueryRescorerBuilder,QueryRescoreMode,ScriptRescorerBuilder}.java
 //   search/fetch/subphase/FetchSourceContext.java (readFrom, writeTo)
 //   search/fetch/StoredFieldsContext.java
 //   search/fetch/subphase/highlight/{AbstractHighlighterBuilder,HighlightBuilder,
@@ -921,6 +922,80 @@ pub struct SearchSource {
     /// SearchAfterBuilder's sort values (generic values)
     pub search_after: Option<Vec<Generic>>,
     pub script_fields: Option<Vec<ScriptField>>,
+    pub rescorers: Option<Vec<Rescorer>>,
+}
+
+/// QueryRescoreMode's names, by ordinal
+pub const RESCORE_MODES: [&str; 5] = ["avg", "max", "min", "total", "multiply"];
+
+/// A RescorerBuilder: its window size (none: the default) and kind
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rescorer {
+    pub window_size: Option<i32>,
+    pub kind: RescorerKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RescorerKind {
+    /// QueryRescorerBuilder: the rescore query, the score mode (an ordinal
+    /// of RESCORE_MODES) and the two weights
+    Query { query: Box<Query>, score_mode: usize, rescore_query_weight: f32, query_weight: f32 },
+    /// ScriptRescorerBuilder: its script
+    Script(crate::update::Script),
+}
+
+impl Rescorer {
+    /// a flag, then readNamedWriteableCollectionAsList(RescorerBuilder.class)
+    fn read_list(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Option<Vec<Rescorer>>> {
+        if !input.read_bool()? {
+            return Ok(None);
+        }
+        let n = input.read_vint()?;
+        let mut rescorers = Vec::new();
+        for _ in 0..n.max(0) {
+            let name = input.read_string()?;
+            if name != "query" && name != "script" {
+                return not_supported(format!("the [{name}] rescorer"));
+            }
+            let window_size = input.read_optional_vint()?;
+            let kind = match name.as_str() {
+                "query" => {
+                    let query = Box::new(Query::read(input, version)?);
+                    let score_mode = input.read_enum(RESCORE_MODES.len())?;
+                    let rescore_query_weight = input.read_float()?;
+                    RescorerKind::Query { query, score_mode, rescore_query_weight, query_weight: input.read_float()? }
+                }
+                _ => RescorerKind::Script(crate::update::Script::read(input)?),
+            };
+            rescorers.push(Rescorer { window_size, kind });
+        }
+        Ok(Some(rescorers))
+    }
+
+    fn write_list(rescorers: Option<&[Rescorer]>, out: &mut StreamOut) {
+        let Some(rescorers) = rescorers else {
+            out.write_bool(false);
+            return;
+        };
+        out.write_bool(true);
+        out.write_vint(rescorers.len() as i32);
+        for r in rescorers {
+            out.write_string(match r.kind {
+                RescorerKind::Query { .. } => "query",
+                RescorerKind::Script(_) => "script",
+            });
+            out.write_optional_vint(r.window_size);
+            match &r.kind {
+                RescorerKind::Query { query, score_mode, rescore_query_weight, query_weight } => {
+                    query.write(out);
+                    out.write_enum(*score_mode);
+                    out.write_float(*rescore_query_weight);
+                    out.write_float(*query_weight);
+                }
+                RescorerKind::Script(s) => s.write(out),
+            }
+        }
+    }
 }
 
 /// SearchSourceBuilder.ScriptField: the field's name, its script and
@@ -1095,6 +1170,7 @@ impl Default for SearchSource {
             highlight: None,
             search_after: None,
             script_fields: None,
+            rescorers: None,
         }
     }
 }
@@ -1131,9 +1207,7 @@ impl SearchSource {
             return source_part("sub_searches");
         }
         let query = queries.pop();
-        if input.read_bool()? {
-            return source_part("rescore");
-        }
+        let rescorers = Rescorer::read_list(input, version)?;
         let script_fields = ScriptField::read_list(input)?;
         let size = input.read_vint()?;
         let sorts = if input.read_bool()? {
@@ -1214,6 +1288,7 @@ impl SearchSource {
             highlight,
             search_after,
             script_fields,
+            rescorers,
         })
     }
 
@@ -1267,8 +1342,7 @@ impl SearchSource {
             }
             None => out.write_vint(0),
         }
-        // no rescorers
-        out.write_bool(false);
+        Rescorer::write_list(self.rescorers.as_deref(), out);
         ScriptField::write_list(self.script_fields.as_deref(), out);
         out.write_vint(self.size);
         out.write_bool(!self.sorts.is_empty());
@@ -2146,6 +2220,54 @@ mod tests {
 
     fn v9610006() -> TransportVersion {
         TransportVersion::from_id(9610006)
+    }
+
+    #[test]
+    fn a_source_carries_its_query_and_script_rescorers() {
+        let rescorers = vec![
+            Rescorer {
+                window_size: Some(3),
+                kind: RescorerKind::Query {
+                    query: Box::new(Query {
+                        boost: 2.0,
+                        name: Some("r".into()),
+                        kind: QueryKind::Term { field: "tag".into(), value: Generic::String("a".into()), case_insensitive: false },
+                    }),
+                    score_mode: 4,
+                    rescore_query_weight: 1.5,
+                    query_weight: 0.5,
+                },
+            },
+            Rescorer {
+                window_size: None,
+                kind: RescorerKind::Script(crate::update::Script {
+                    script_type: crate::update::SCRIPT_INLINE,
+                    lang: Some("painless".into()),
+                    id_or_code: "_score * 2".into(),
+                    options: Generic::Map { linked: false, entries: Vec::new() },
+                    params: Generic::Map { linked: false, entries: Vec::new() },
+                }),
+            },
+        ];
+        let source = SearchSource { rescorers: Some(rescorers), ..Default::default() };
+        let mut out = StreamOut::new();
+        source.write(&mut out, v9610006());
+        let bytes = out.into_bytes();
+        let back = SearchSource::read(&mut StreamIn::new(&bytes), v9610006()).unwrap();
+        assert_eq!(back, source);
+        assert_eq!(RESCORE_MODES[4], "multiply");
+
+        // another rescorer is refused by its name
+        let mut out = StreamOut::new();
+        Rescorer::write_list(None, &mut out);
+        let mut list = StreamOut::new();
+        list.write_bool(true);
+        list.write_vint(1);
+        list.write_string("learning_to_rank");
+        let bytes = list.into_bytes();
+        let err = Rescorer::read_list(&mut StreamIn::new(&bytes), v9610006()).unwrap_err();
+        assert!(format!("{err:?}").contains("the [learning_to_rank] rescorer"), "{err:?}");
+        assert_eq!(out.into_bytes(), vec![0]);
     }
 
     // the body of a search request an Elasticsearch 9.6.0 node sent to a

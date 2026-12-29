@@ -363,6 +363,29 @@ fn script_json(s: &es_transport::update::Script) -> Result<Value, EsException> {
     Ok(Value::Object(o))
 }
 
+/// RescorerBuilder.toXContent: the window size when given, then the
+/// rescorer under its name
+fn rescorer_json(r: &search::Rescorer) -> Result<Value, EsException> {
+    let mut m = Map::new();
+    if let Some(w) = r.window_size {
+        m.insert("window_size".into(), Value::from(w));
+    }
+    match &r.kind {
+        search::RescorerKind::Query { query, score_mode, rescore_query_weight, query_weight } => {
+            let mut o = Map::new();
+            o.insert("rescore_query".into(), query_json(query)?);
+            o.insert("query_weight".into(), generic_json(&Generic::Float(*query_weight))?);
+            o.insert("rescore_query_weight".into(), generic_json(&Generic::Float(*rescore_query_weight))?);
+            o.insert("score_mode".into(), Value::String(search::RESCORE_MODES[*score_mode].into()));
+            m.insert("query".into(), Value::Object(o));
+        }
+        search::RescorerKind::Script(s) => {
+            m.insert("script".into(), wrap("script", script_json(s)?));
+        }
+    }
+    Ok(Value::Object(m))
+}
+
 /// SearchSourceBuilder.ScriptField.toXContent, each under its name
 fn script_fields_json(fields: &[search::ScriptField]) -> Result<Value, EsException> {
     let mut m = Map::new();
@@ -585,6 +608,9 @@ fn source_json(s: &SearchSource) -> Result<Value, EsException> {
     }
     if let Some(fields) = &s.script_fields {
         m.insert("script_fields".into(), script_fields_json(fields)?);
+    }
+    if let Some(rescorers) = &s.rescorers {
+        m.insert("rescore".into(), Value::Array(rescorers.iter().map(rescorer_json).collect::<Result<_, _>>()?));
     }
     if let Some(values) = &s.search_after {
         m.insert("search_after".into(), Value::Array(values.iter().map(generic_json).collect::<Result<_, _>>()?));
