@@ -269,18 +269,46 @@ pub fn write_settings(settings: &BTreeMap<String, SettingValue>, out: &mut Strea
 /// value as its toString. A null value is refused: this node's settings
 /// model has none.
 pub fn read_settings(input: &mut StreamIn<'_>, owner: &str) -> Result<BTreeMap<String, SettingValue>> {
+    let mut settings = BTreeMap::new();
+    for (key, value) in read_settings_with_nulls(input)? {
+        match value {
+            Some(value) => {
+                settings.insert(key, value);
+            }
+            None => return err(format!("[{owner}] has the null setting [{key}], which is not supported yet")),
+        }
+    }
+    Ok(settings)
+}
+
+/// Settings.readSettingsFromStream keeping null values (None), as the
+/// settings of an update request carry them: a null resets the setting
+pub fn read_settings_with_nulls(input: &mut StreamIn<'_>) -> Result<BTreeMap<String, Option<SettingValue>>> {
     let n = input.read_count()?;
     let mut settings = BTreeMap::new();
     for _ in 0..n {
         let key = input.read_string()?;
         let value = match input.read_generic()? {
-            Generic::Null => return err(format!("[{owner}] has the null setting [{key}], which is not supported yet")),
-            Generic::List(items) => SettingValue::List(items.iter().map(generic_to_string).collect::<Result<_>>()?),
-            other => SettingValue::Str(generic_to_string(&other)?),
+            Generic::Null => None,
+            Generic::List(items) => Some(SettingValue::List(items.iter().map(generic_to_string).collect::<Result<_>>()?)),
+            other => Some(SettingValue::Str(generic_to_string(&other)?)),
         };
         settings.insert(key, value);
     }
     Ok(settings)
+}
+
+/// Settings.writeTo of settings that may hold null values
+pub fn write_settings_with_nulls(settings: &BTreeMap<String, Option<SettingValue>>, out: &mut StreamOut) {
+    out.write_vint(settings.len() as i32);
+    for (key, value) in settings {
+        out.write_string(key);
+        match value {
+            None => out.write_generic(&Generic::Null),
+            Some(SettingValue::Str(s)) => out.write_generic(&Generic::String(s.clone())),
+            Some(SettingValue::List(l)) => out.write_generic(&Generic::List(l.iter().map(|s| Generic::String(s.clone())).collect())),
+        }
+    }
 }
 
 /// Object.toString of a scalar generic value

@@ -283,14 +283,26 @@ pub fn delete_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let _master_timeout = req.param_as_time("master_timeout")?;
     let options = IndicesOptions::from_request(req, DELETE_INDEX_OPTIONS)?;
     req.finish_prepare()?;
-    // TransportAction.execute: validate, then doExecute
+    let acknowledged = execute_delete_index(node, &expressions, options, ack_timeout)?;
+    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
+}
+
+/// TransportDeleteIndexAction from TransportAction.execute on: the
+/// request validated, doExecute's destructive operations check, then
+/// masterOperation. Whether the deletion was acknowledged.
+pub(crate) fn execute_delete_index(
+    node: &Node,
+    expressions: &[String],
+    options: IndicesOptions,
+    ack_timeout: Option<i64>,
+) -> Result<bool, EsException> {
     if expressions.is_empty() {
         return Err(EsException::validation(&["index / indices is missing".to_string()]));
     }
-    fail_destructive(node.destructive_requires_name(), &expressions)?;
+    fail_destructive(node.destructive_requires_name(), expressions)?;
     // masterOperation: concreteIndices against the cluster state
     let project = Project::from_node(node)?;
-    let names = concrete_index_names(&project, options, false, &expressions)?;
+    let names = concrete_index_names(&project, options, false, expressions)?;
     // TransportDeleteIndexAction.checkBlock: indicesAllowReleaseResources
     project.check_release_resources(&names)?;
     let mut acknowledged = true;
@@ -299,7 +311,7 @@ pub fn delete_index(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         let published = node.indices_service()?.delete_indices(&names)?;
         acknowledged = crate::ack::acknowledged(ack_timeout, published, started.elapsed());
     }
-    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
+    Ok(acknowledged)
 }
 
 fn shards_body(total: u32, successful: u32) -> String {

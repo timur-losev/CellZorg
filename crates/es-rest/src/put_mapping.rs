@@ -83,15 +83,29 @@ pub fn put_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     let write_index_only = req.param_as_bool("write_index_only", false)?;
     req.finish_prepare()?;
     // validate(): requiredContent leaves no empty source
+    let acknowledged = execute_put_mapping(node, &expressions, options, write_index_only, body, ack_timeout)?;
+    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
+}
+
+/// TransportPutMappingAction from checkBlock on, for a JSON source:
+/// whether the update was acknowledged
+pub(crate) fn execute_put_mapping(
+    node: &Node,
+    expressions: &[String],
+    options: IndicesOptions,
+    write_index_only: bool,
+    body: &[u8],
+    ack_timeout: Option<i64>,
+) -> Result<bool, EsException> {
     let indices = node.indices_service()?;
     let project = Project::from_node(node)?;
     // checkBlock: the concrete indices of the expressions, whatever
     // write_index_only
-    project.check_blocks(BlockLevel::MetadataWrite, &concrete_index_names(&project, options, true, &expressions)?)?;
+    project.check_blocks(BlockLevel::MetadataWrite, &concrete_index_names(&project, options, true, expressions)?)?;
     // masterOperation: resolveIndices
     let names: Vec<String> = if write_index_only {
         let mut out: Vec<String> = Vec::new();
-        for e in &expressions {
+        for e in expressions {
             // a null write index (allowed by allow_no_indices) names nothing here
             if let Some(name) = concrete_write_index(&project, options, e, true)? {
                 out.push(name);
@@ -99,7 +113,7 @@ pub fn put_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
         }
         out
     } else {
-        concrete_index_names(&project, options, true, &expressions)?
+        concrete_index_names(&project, options, true, expressions)?
     };
     for name in &names {
         if !matches!(node.resolve(name), Some(Resolved::Managed(_))) {
@@ -112,6 +126,5 @@ pub fn put_mapping(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     let parsed = parse_json(body).map_err(|e| malformed_body(body, e))?;
     let started = std::time::Instant::now();
     let published = indices.put_mapping(&names, &to_value(&parsed))?;
-    let acknowledged = crate::ack::acknowledged(ack_timeout, published, started.elapsed());
-    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
+    Ok(crate::ack::acknowledged(ack_timeout, published, started.elapsed()))
 }

@@ -75,13 +75,27 @@ pub fn put_settings(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
     let body = req.required_content()?;
     let settings = flatten_settings(&settings_from_body(body)?)?;
     req.finish_prepare()?;
+    let acknowledged = execute_put_settings(node, &expressions, options, SettingsUpdate { settings, preserve_existing, reopen }, ack_timeout)?;
+    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
+}
+
+/// TransportUpdateSettingsAction from TransportAction.execute's
+/// validation on: whether the update was acknowledged
+pub(crate) fn execute_put_settings(
+    node: &Node,
+    expressions: &[String],
+    options: IndicesOptions,
+    update: SettingsUpdate,
+    ack_timeout: Option<i64>,
+) -> Result<bool, EsException> {
+    let settings = &update.settings;
     // validate()
     if settings.is_empty() {
         return Err(EsException::validation(&["no settings to update".to_string()]));
     }
     let indices = node.indices_service()?;
     let project = Project::from_node(node)?;
-    let names = concrete_index_names(&project, options, true, &expressions)?;
+    let names = concrete_index_names(&project, options, true, expressions)?;
     // checkBlock: the request's own keys (flattened, not normalized) decide
     // whether METADATA_WRITE blocks apply: never to the metadata block
     // alone, nor to any request naming read_only or read_only_allow_delete
@@ -102,7 +116,6 @@ pub fn put_settings(node: &Node, req: &RestRequest) -> Result<Response, EsExcept
         return Err(EsException::not_supported(format!("updating the settings of system index [{name}] is not supported yet")));
     }
     let started = std::time::Instant::now();
-    let published = indices.update_settings(&names, &SettingsUpdate { settings, preserve_existing, reopen })?;
-    let acknowledged = crate::ack::acknowledged(ack_timeout, published, started.elapsed());
-    Ok(Response::json(200, format!(r#"{{"acknowledged":{acknowledged}}}"#)))
+    let published = indices.update_settings(&names, &update)?;
+    Ok(crate::ack::acknowledged(ack_timeout, published, started.elapsed()))
 }

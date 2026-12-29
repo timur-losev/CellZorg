@@ -9,6 +9,12 @@
 //     (masterOperation)
 //   action/admin/indices/create/CreateIndexRequest.java (mapping: the
 //     mapping wrapped under _doc)
+//   action/admin/indices/delete/TransportDeleteIndexAction.java
+//     (doExecute, masterOperation)
+//   action/admin/indices/mapping/put/TransportPutMappingAction.java
+//     (masterOperation; the origin exempting system indices)
+//   action/admin/indices/settings/put/TransportUpdateSettingsAction.java
+//     (masterOperation; the origin exempting system indices)
 //   libs/core/src/main/java/org/elasticsearch/core/TimeValue.java
 //     (getStringRep; under libs/, not server/)
 //
@@ -20,11 +26,17 @@
 use std::sync::Arc;
 
 use es_codec::index_metadata::SettingValue;
+use es_index::indices::SettingsUpdate;
+use es_index::settings::SettingRaw;
 use es_codec::stream::StreamOut;
 use es_index::errors::EsException;
 use es_index::rollover::TimeValue;
 use es_transport::create_index::CreateIndexRequest;
+use es_transport::delete_index::DeleteIndexRequest;
 use es_transport::exception::{from_es_exception, WireException};
+use es_transport::master_node::write_acknowledged;
+use es_transport::put_mapping::{PutMappingRequest, XCONTENT_TYPES};
+use es_transport::update_settings::UpdateSettingsRequest;
 use es_transport::server::RequestHandler;
 use serde_json::{Map, Value};
 
@@ -45,11 +57,33 @@ fn time_value_string(t: &TimeValue) -> String {
     format!("{}{suffix}", t.duration)
 }
 
+/// TimeValue.millis
+fn millis(t: &TimeValue) -> i64 {
+    (t.duration as i128 * t.nanos_per_unit / 1_000_000) as i64
+}
+
 fn not_supported(what: &str) -> EsException {
     EsException::not_supported(format!("{what} over the transport protocol is not supported yet"))
 }
 
 /// The JSON object of a response body
+/// A request's origin names the node service that sent it, which the
+/// master's system index checks exempt; no service of a joined node is
+/// known here
+fn refuse_origin(origin: &str) -> Result<(), EsException> {
+    if origin.is_empty() {
+        Ok(())
+    } else {
+        Err(not_supported(&format!("a request with the origin [{origin}]")))
+    }
+}
+
+fn acknowledged_response(acknowledged: bool) -> Vec<u8> {
+    let mut out = StreamOut::new();
+    write_acknowledged(&mut out, acknowledged, None);
+    out.into_bytes()
+}
+
 fn response_fields(body: &str) -> Result<Map<String, Value>, EsException> {
     match serde_json::from_str::<Value>(body) {
         Ok(Value::Object(m)) => Ok(m),
@@ -76,6 +110,7 @@ fn create_index(node: &Node, r: &CreateIndexRequest) -> Result<Vec<u8>, EsExcept
     if r.initialize_failure_store {
         return Err(not_supported("a create index request that initializes a failure store"));
     }
+    refuse_origin(&r.origin)?;
     let mut body = Map::new();
     if !r.settings.is_empty() {
         let settings: Map<String, Value> = r
@@ -144,6 +179,79 @@ fn create_index(node: &Node, r: &CreateIndexRequest) -> Result<Vec<u8>, EsExcept
     let mut out = StreamOut::new();
     es_transport::create_index::write_response(&mut out, flag(&fields, "acknowledged"), flag(&fields, "shards_acknowledged"), &index);
     Ok(out.into_bytes())
+}
+
+/// TransportDeleteIndexAction on the elected master: TransportAction's
+/// validation and doExecute run again there (the destructive operations
+/// check with this node's setting), then masterOperation
+pub fn delete_index_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = DeleteIndexRequest::read(body, version).map_err(|e| WireException::illegal_state(e.0))?;
+        delete_index(&node, &request).map_err(|e| from_es_exception(&e))
+    })
+}
+
+fn delete_index(node: &Node, r: &DeleteIndexRequest) -> Result<Vec<u8>, EsException> {
+    let options = crate::cluster_state::indices_options_from_wire(&r.indices_options)?;
+    let acknowledged = crate::admin::execute_delete_index(node, &r.indices, options, Some(millis(&r.ack_timeout)))?;
+    Ok(acknowledged_response(acknowledged))
+}
+
+/// TransportPutMappingAction on the elected master
+pub fn put_mapping_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = PutMappingRequest::read(body, version).map_err(|e| WireException::illegal_state(e.0))?;
+        put_mapping(&node, &request).map_err(|e| from_es_exception(&e))
+    })
+}
+
+fn put_mapping(node: &Node, r: &PutMappingRequest) -> Result<Vec<u8>, EsException> {
+    refuse_origin(r.origin.as_deref().unwrap_or(""))?;
+    if r.concrete_index.is_some() {
+        return Err(not_supported("a put mapping request naming its concrete index"));
+    }
+    // JSON or VND_JSON: the REST layer keeps the client's content type
+    if !matches!(XCONTENT_TYPES[r.xcontent_type], "JSON" | "VND_JSON") {
+        return Err(not_supported(&format!("a [{}] mapping source", XCONTENT_TYPES[r.xcontent_type])));
+    }
+    let options = crate::cluster_state::indices_options_from_wire(&r.indices_options)?;
+    let acknowledged = crate::put_mapping::execute_put_mapping(
+        node,
+        &r.indices,
+        options,
+        r.write_index_only,
+        &r.source,
+        Some(millis(&r.ack_timeout)),
+    )?;
+    Ok(acknowledged_response(acknowledged))
+}
+
+/// TransportUpdateSettingsAction on the elected master
+pub fn update_settings_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = UpdateSettingsRequest::read(body, version).map_err(|e| WireException::illegal_state(e.0))?;
+        update_settings(&node, &request).map_err(|e| from_es_exception(&e))
+    })
+}
+
+fn update_settings(node: &Node, r: &UpdateSettingsRequest) -> Result<Vec<u8>, EsException> {
+    refuse_origin(&r.origin)?;
+    let options = crate::cluster_state::indices_options_from_wire(&r.indices_options)?;
+    let settings = r
+        .settings
+        .iter()
+        .map(|(k, v)| {
+            let value = match v {
+                None => SettingRaw::Null,
+                Some(SettingValue::Str(s)) => SettingRaw::Str(s.clone()),
+                Some(SettingValue::List(l)) => SettingRaw::List(l.clone()),
+            };
+            (k.clone(), value)
+        })
+        .collect();
+    let update = SettingsUpdate { settings, preserve_existing: r.preserve_existing, reopen: r.reopen };
+    let acknowledged = crate::put_settings::execute_put_settings(node, &r.indices, options, update, Some(millis(&r.ack_timeout)))?;
+    Ok(acknowledged_response(acknowledged))
 }
 
 #[cfg(test)]
