@@ -58,6 +58,12 @@
 //     and modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/
 //     histogram/{AutoDateHistogramAggregationBuilder,InternalAutoDateHistogram}.java
 //     (their stream forms, RoundingInfo)
+//     and modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/
+//     timeseries/{TimeSeriesAggregationBuilder,InternalTimeSeries}.java (their
+//     stream forms)
+//     and modules/parent-join/src/main/java/org/elasticsearch/join/aggregations/
+//     {ChildrenAggregationBuilder,ParentAggregationBuilder,InternalChildren,
+//     InternalParent}.java (their stream forms)
 //   bucket/composite/{CompositeAggregationBuilder,CompositeValuesSourceParserHelper,
 //     CompositeValuesSourceBuilder,TermsValuesSourceBuilder,HistogramValuesSourceBuilder,
 //     DateHistogramValuesSourceBuilder,MissingOrder,InternalComposite,CompositeKey}.java
@@ -90,7 +96,7 @@
 //
 // The aggregations of a search source a joined coordinating node sends
 // (the terms, histogram, date_histogram, range, date_range, filter,
-// filters, missing and global bucket aggregations and the min, max, sum, avg, value_count,
+// filters, missing, global, time_series, children and parent bucket aggregations and the min, max, sum, avg, value_count,
 // stats, extended_stats, cardinality, percentiles, percentile_ranks,
 // median_absolute_deviation and top_hits metrics, at any depth), and the aggregation
 // results this node answers with (InternalAggregation's named writeables).
@@ -279,6 +285,12 @@ pub enum BuilderKind {
     /// shard seed
     RandomSampler { probability: f64, seed: i32, shard_seed: Option<i32> },
     ScriptedMetric(Box<ScriptedMetricBuilder>),
+    /// TimeSeriesAggregationBuilder: keyed, and the number of series
+    TimeSeries { keyed: bool, size: i32 },
+    /// ChildrenAggregationBuilder (`children` true) or
+    /// ParentAggregationBuilder: their values source (no field: the join
+    /// field is found from the child type), then the child type
+    Join { children: bool, source: ValuesSource, child_type: String },
     /// filter: its query
     Filter(Box<Query>),
     Filters(Box<FiltersBuilder>),
@@ -768,7 +780,10 @@ fn write_double_array(values: &[f64], out: &mut StreamOut) {
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 37] = [
+const BUILDER_TYPES: [&str; 40] = [
+    "time_series",
+    "children",
+    "parent",
     "scripted_metric",
     "random_sampler",
     "variable_width_histogram",
@@ -821,6 +836,9 @@ impl BuilderKind {
             BuilderKind::VariableWidthHistogram { .. } => "variable_width_histogram",
             BuilderKind::RandomSampler { .. } => "random_sampler",
             BuilderKind::ScriptedMetric(_) => "scripted_metric",
+            BuilderKind::TimeSeries { .. } => "time_series",
+            BuilderKind::Join { children: true, .. } => "children",
+            BuilderKind::Join { children: false, .. } => "parent",
             BuilderKind::Filter(_) => "filter",
             BuilderKind::Filters(_) => "filters",
             BuilderKind::Missing(_) => "missing",
@@ -991,6 +1009,12 @@ impl AggregationBuilder {
                 let params = if input.read_bool()? { Some(input.read_generic()?) } else { None };
                 BuilderKind::ScriptedMetric(Box::new(ScriptedMetricBuilder { init, map, combine, reduce, params }))
             }
+            (None, "time_series") => BuilderKind::TimeSeries { keyed: input.read_bool()?, size: input.read_vint()? },
+            (None, ty @ ("children" | "parent")) => BuilderKind::Join {
+                children: ty == "children",
+                source: ValuesSource::read(input, false, ty)?,
+                child_type: input.read_string()?,
+            },
             (None, "random_sampler") => BuilderKind::RandomSampler {
                 probability: input.read_double()?,
                 seed: input.read_int()?,
@@ -1160,6 +1184,14 @@ impl AggregationBuilder {
                 if let Some(p) = &m.params {
                     out.write_generic(p);
                 }
+            }
+            BuilderKind::TimeSeries { keyed, size } => {
+                out.write_bool(*keyed);
+                out.write_vint(*size);
+            }
+            BuilderKind::Join { source, child_type, .. } => {
+                source.write(out, false);
+                out.write_string(child_type);
             }
             BuilderKind::RandomSampler { probability, seed, shard_seed } => {
                 out.write_double(*probability);
@@ -2098,6 +2130,10 @@ pub enum InternalBody {
     /// InternalRandomSampler: a single bucket, then the seed, the
     /// probability and the shard seed
     RandomSampler { doc_count: i64, aggs: Vec<InternalAggregation>, seed: i32, probability: f64, shard_seed: Option<i32> },
+    /// InternalTimeSeries: keyed, then its buckets (each series' key,
+    /// doc count and sub-aggregations) in key order; `size` is the
+    /// builder's, which its reducer reads from the builder (not written)
+    TimeSeries { keyed: bool, buckets: Vec<TimeSeriesBucket>, size: i32 },
     /// InternalScriptedMetric: the reduce script, then the objects (each
     /// shard's combined result, as generic values)
     ScriptedMetric { reduce: Option<crate::update::Script>, aggregations: Vec<Generic> },
@@ -2466,6 +2502,10 @@ pub enum SingleKind {
     Sampler,
     /// UnmappedSampler: a diversified sampler over an unmapped field
     UnmappedSampler,
+    /// InternalChildren
+    Children,
+    /// InternalParent
+    Parent,
 }
 
 impl SingleKind {
@@ -2478,8 +2518,19 @@ impl SingleKind {
             SingleKind::ReverseNested => "reverse_nested",
             SingleKind::Sampler => "mapped_sampler",
             SingleKind::UnmappedSampler => "unmapped_sampler",
+            SingleKind::Children => "children",
+            SingleKind::Parent => "parent",
         }
     }
+}
+
+/// An InternalTimeSeries bucket: the series' key (its dimensions as a
+/// legacy _tsid), doc count and sub-aggregations
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimeSeriesBucket {
+    pub key: Vec<u8>,
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
 }
 
 /// An InternalFilters bucket: its key (always written), doc count and
@@ -2718,6 +2769,7 @@ impl InternalAggregation {
             InternalBody::AutoDateHistogram(_) => "auto_date_histogram",
             InternalBody::VariableWidthHistogram(_) => "variable_width_histogram",
             InternalBody::RandomSampler { .. } => "mapped_random_sampler",
+            InternalBody::TimeSeries { .. } => "time_series",
             InternalBody::ScriptedMetric { .. } => "scripted_metric",
             InternalBody::Single { kind, .. } => kind.name(),
             InternalBody::Filters { .. } => "filters",
@@ -2835,6 +2887,15 @@ impl InternalAggregation {
                 write_optional_script(reduce.as_ref(), out);
                 out.write_vint(aggregations.len() as i32);
                 aggregations.iter().for_each(|a| out.write_generic(a));
+            }
+            InternalBody::TimeSeries { keyed, buckets, .. } => {
+                out.write_bool(*keyed);
+                out.write_vint(buckets.len() as i32);
+                for b in buckets {
+                    out.write_byte_array(&b.key);
+                    out.write_vlong(b.doc_count);
+                    write_aggregations(&b.aggs, out, version);
+                }
             }
             InternalBody::RandomSampler { doc_count, aggs, seed, probability, shard_seed } => {
                 out.write_vlong(*doc_count);
@@ -3438,10 +3499,10 @@ mod tests {
     fn other_aggregations_and_pipelines_are_refused_by_name() {
         let mut out = StreamOut::new();
         out.write_vint(1);
-        out.write_string("time_series");
+        out.write_string("multi_terms");
         let bytes = out.into_bytes();
         let e = AggregationTree::read(&mut StreamIn::new(&bytes), TransportVersion::current()).unwrap_err();
-        assert_eq!(e.to_string(), "the [time_series] aggregation over the transport protocol is not supported yet");
+        assert_eq!(e.to_string(), "the [multi_terms] aggregation over the transport protocol is not supported yet");
         let mut out = StreamOut::new();
         out.write_vint(0);
         out.write_vint(1);
@@ -3939,6 +4000,62 @@ mod tests {
         };
         let empty = sampler(0, vec![max], 5, 0.1, None);
         assert_eq!(written(&[empty]), include_bytes!("../testdata/aggregations_random_sampler_empty.bin").to_vec());
+    }
+
+    #[test]
+    fn time_series_are_written_as_a_data_node_writes_them() {
+        // a legacy _tsid: the dimensions' count, then each one's name, its
+        // type ('s', a string) and value
+        let tsid = |host: &str, zone: &str| {
+            let mut out = StreamOut::new();
+            out.write_vint(2);
+            for (name, value) in [("host", host), ("zone", zone)] {
+                out.write_string(name);
+                out.write_byte(b's');
+                out.write_string(value);
+            }
+            out.into_bytes()
+        };
+        let series = |keyed, buckets: Vec<(&str, &str, i64)>| InternalAggregation {
+            name: "ts".into(),
+            metadata: Generic::Null,
+            body: InternalBody::TimeSeries {
+                keyed,
+                buckets: buckets
+                    .into_iter()
+                    .map(|(host, zone, doc_count)| TimeSeriesBucket { key: tsid(host, zone), doc_count, aggs: Vec::new() })
+                    .collect(),
+                size: 5,
+            },
+        };
+        // a node's reduction of zz-ts's two shards (captured from
+        // Elasticsearch): "time_series":{"keyed":true,"size":5} over the
+        // docs from 2026-01-03, the first five series in key order
+        let five = vec![("h0", "z0", 1), ("h0", "z1", 1), ("h1", "z0", 2), ("h2", "z0", 1), ("h2", "z1", 2)];
+        assert_eq!(written(&[series(true, five)]), include_bytes!("../testdata/aggregations_time_series.bin").to_vec());
+        // no matching document
+        assert_eq!(written(&[series(true, Vec::new())]), include_bytes!("../testdata/aggregations_time_series_empty.bin").to_vec());
+    }
+
+    #[test]
+    fn children_and_parents_are_written_as_a_data_node_writes_them() {
+        let single = |name: &str, kind, doc_count, aggs| InternalAggregation {
+            name: name.into(),
+            metadata: Generic::Null,
+            body: InternalBody::Single { kind, doc_count, aggs },
+        };
+        // captured from Elasticsearch over zz-j's two shards: "children"
+        // with a min under a query matching nothing
+        let min = InternalAggregation {
+            name: "m".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Min { format: DocValueFormat::Raw, value: f64::INFINITY, non_empty: false },
+        };
+        let children = single("c", SingleKind::Children, 0, vec![min]);
+        assert_eq!(written(&[children]), include_bytes!("../testdata/aggregations_children.bin").to_vec());
+        // and "parent" over the children of its parents
+        let parent = single("p", SingleKind::Parent, 5, vec![single("c", SingleKind::Children, 9, Vec::new())]);
+        assert_eq!(written(&[parent]), include_bytes!("../testdata/aggregations_parent.bin").to_vec());
     }
 
     #[test]

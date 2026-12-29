@@ -49,7 +49,11 @@
 //     (the state its stream form carries),
 //     search/aggregations/bucket/sampler/random/RandomSamplerAggregationBuilder.java
 //     and search/aggregations/metrics/ScriptedMetricAggregationBuilder.java
-//     (internalXContent)
+//     (internalXContent); from the repository root
+//     modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/
+//     timeseries/TimeSeriesAggregationBuilder.java (internalXContent) and
+//     modules/parent-join/src/main/java/org/elasticsearch/join/aggregations/
+//     {ChildrenAggregationBuilder,ParentAggregationBuilder}.java (doXContentBody)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,ScriptRescorerBuilder}.java,
@@ -993,6 +997,22 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
                     o.insert("params".into(), generic_json(p)?);
                 }
                 body.insert("scripted_metric".into(), Value::Object(o));
+            }
+            // TimeSeriesAggregationBuilder.internalXContent
+            BuilderKind::TimeSeries { keyed, size } => {
+                let mut o = Map::new();
+                o.insert("keyed".into(), Value::Bool(*keyed));
+                o.insert("size".into(), Value::from(*size));
+                body.insert("time_series".into(), Value::Object(o));
+            }
+            // ChildrenAggregationBuilder and ParentAggregationBuilder
+            // doXContentBody: the child type (after the values source's
+            // fields, which a request never sets and the parser refuses)
+            BuilderKind::Join { children, source, child_type } => {
+                let ty = if *children { "children" } else { "parent" };
+                let mut o = values_source_json(source, ty)?;
+                o.insert("type".into(), Value::String(child_type.clone()));
+                body.insert(ty.into(), Value::Object(o));
             }
             // RandomSamplerAggregationBuilder.internalXContent
             BuilderKind::RandomSampler { probability, seed, shard_seed } => {

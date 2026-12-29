@@ -89,6 +89,12 @@
 //   ScriptedMetricAggregator.java (buildAggregation, buildEmptyAggregation),
 //   InternalScriptedMetric.java (getLeaderReducer, mustReduceOnSingleInternalAgg),
 //   ScriptedMetricAggregatorFactory.java (deepCopyScript, mergeParams)
+// and modules/aggregations/src/main/java/org/elasticsearch/aggregations/bucket/
+//   timeseries/TimeSeriesAggregator.java (buildAggregations,
+//   buildEmptyAggregation), InternalTimeSeries.java (getLeaderReducer)
+// and modules/parent-join/src/main/java/org/elasticsearch/join/aggregations/
+//   ParentJoinAggregator.java, ChildrenAggregatorFactory.java,
+//   ParentAggregatorFactory.java (createUnmapped)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (DateTimeUnit ids)
 // and server/src/main/java/org/elasticsearch/search/DocValueFormat.java
 //   (formatSortValue), server/src/main/java/org/elasticsearch/search/SearchSortValues.java
@@ -123,6 +129,7 @@ use es_transport::aggregations::{
     InternalComposite, IpPrefixBucket, IpRangeBucket, GeoGridBucket, BucketCountThresholds, InternalSignificant, SignificanceHeuristic,
     SignificantBucket, SignificantKey, SignificantTerms, InternalRare, RareBucket, RareFilter, RareTerms as WireRare, RareTermsBuilder, MatrixResults,
     AutoDateHistogramBuilder, AutoRoundingInfo, InternalAutoDateHistogram, InternalVariableWidthHistogram, VariableWidthBucket,
+    TimeSeriesBucket,
 };
 use es_transport::search::{SearchHits, ShardTarget};
 use es_transport::search_phases::{DocValueFormat, SortFieldValue};
@@ -177,6 +184,7 @@ fn set_targets(aggs: &mut [InternalAggregation], target: &ShardTarget) {
                 set_targets(&mut h.empty_aggs, target);
             }
             InternalBody::Single { aggs, .. } | InternalBody::RandomSampler { aggs, .. } => set_targets(aggs, target),
+            InternalBody::TimeSeries { buckets, .. } => buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target)),
             InternalBody::Filters { buckets, .. } | InternalBody::Adjacency(buckets) => {
                 buckets.iter_mut().for_each(|b| set_targets(&mut b.aggs, target))
             }
@@ -309,6 +317,27 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
         }
         (BuilderKind::Filter(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Filter, *doc_count, aggs, empty)?,
         (BuilderKind::Missing(_), ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Missing, *doc_count, aggs, empty)?,
+        // ParentJoinAggregator.buildAggregations (createUnmapped and
+        // buildEmptyAggregation: no document)
+        (BuilderKind::Join { children, .. }, ShardAgg::Single { doc_count, aggs }) => {
+            single(b, if *children { SingleKind::Children } else { SingleKind::Parent }, *doc_count, aggs, empty)?
+        }
+        // TimeSeriesAggregator.buildAggregations: the series in key order
+        // (buildEmptyAggregation: not keyed, no series)
+        (BuilderKind::TimeSeries { size, .. }, ShardAgg::TimeSeries(t)) => InternalBody::TimeSeries {
+            keyed: t.keyed && !empty,
+            buckets: if empty {
+                Vec::new()
+            } else {
+                t.buckets
+                    .iter()
+                    .map(|(key, doc_count, subs)| {
+                        Ok(TimeSeriesBucket { key: key.clone(), doc_count: *doc_count as i64, aggs: results_of(&b.subs, subs, false)? })
+                    })
+                    .collect::<Result<_, EsException>>()?
+            },
+            size: *size,
+        },
         (BuilderKind::Global, ShardAgg::Single { doc_count, aggs }) => single(b, SingleKind::Global, *doc_count, aggs, empty)?,
         (BuilderKind::WeightedAvg { format: requested, .. }, ShardAgg::WeightedAvg { sum, weight, format }) => {
             InternalBody::WeightedAvg { format: wire_format(*format, requested.as_deref())?, sum: *sum, weight: *weight }
@@ -1498,6 +1527,7 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::VariableWidthHistogram(_)
             | InternalBody::Single { .. }
             | InternalBody::RandomSampler { .. }
+            | InternalBody::TimeSeries { .. }
             // InternalScriptedMetric.mustReduceOnSingleInternalAgg
             | InternalBody::ScriptedMetric { .. }
             | InternalBody::Filters { .. }
@@ -1780,6 +1810,35 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
         // InternalRandomSampler's leader reducer, partially: the doc counts
         // summed, the sub-aggregations reduced (finalizeSampling only at
         // the final reduce); the leader's seed, probability and shard seed
+        // InternalTimeSeries' leader reducer: the series merged in key order
+        // (unsigned bytes), those of one key summed and their
+        // sub-aggregations reduced together (a lone one's reduced alone), up
+        // to the builder's size; keyed is the first result's
+        InternalBody::TimeSeries { keyed, size: limit, .. } => {
+            let (keyed, limit) = (*keyed, *limit);
+            let mut by_key: std::collections::BTreeMap<Vec<u8>, (i64, Vec<Vec<InternalAggregation>>)> = std::collections::BTreeMap::new();
+            for a in aggs {
+                if let InternalBody::TimeSeries { buckets, .. } = a.body {
+                    for bucket in buckets {
+                        let entry = by_key.entry(bucket.key).or_default();
+                        entry.0 += bucket.doc_count;
+                        entry.1.push(bucket.aggs);
+                    }
+                }
+            }
+            let mut buckets = Vec::new();
+            for (key, (doc_count, mut lists)) in by_key {
+                // a lone bucket's sub-aggregations reduced each alone, in
+                // their order (InternalAggregations.reduce of one), several
+                // buckets' together (reduceBucket: by the AggregatorsReducer)
+                let aggs = if lists.len() == 1 { reduce_one(lists.remove(0))? } else { reduce_several(lists, size)? };
+                buckets.push(TimeSeriesBucket { key, doc_count, aggs });
+                if buckets.len() as i64 >= i64::from(limit) {
+                    break;
+                }
+            }
+            InternalBody::TimeSeries { keyed, buckets, size: limit }
+        }
         InternalBody::RandomSampler { seed, probability, shard_seed, .. } => {
             let (seed, probability, shard_seed) = (*seed, *probability, *shard_seed);
             let mut doc_count = 0i64;
@@ -2774,6 +2833,53 @@ mod tests {
         assert_eq!(merged.id_or_code, script.id_or_code);
         // without params of the aggregation's, the script's own
         assert_eq!(with_agg_params(&script, None), script);
+    }
+
+    #[test]
+    fn a_partial_reduction_of_time_series_merges_series_by_key_up_to_the_size() {
+        let metric = |name: &str, value: f64| InternalAggregation {
+            name: name.into(),
+            metadata: Generic::Null,
+            body: InternalBody::Sum { format: DocValueFormat::Raw, value },
+        };
+        let series = |keyed, buckets: Vec<(&[u8], i64)>, size| InternalAggregation {
+            name: "ts".into(),
+            metadata: Generic::Null,
+            body: InternalBody::TimeSeries {
+                keyed,
+                buckets: buckets
+                    .into_iter()
+                    .map(|(key, doc_count)| TimeSeriesBucket {
+                        key: key.to_vec(),
+                        doc_count,
+                        aggs: vec![metric("a", doc_count as f64), metric("l", 1.0)],
+                    })
+                    .collect(),
+                size,
+            },
+        };
+        let shown = |a: &InternalAggregation| {
+            let InternalBody::TimeSeries { keyed, buckets, .. } = &a.body else { panic!() };
+            let buckets: Vec<(Vec<u8>, i64, Vec<String>)> =
+                buckets.iter().map(|b| (b.key.clone(), b.doc_count, b.aggs.iter().map(|a| a.name.clone()).collect())).collect();
+            (*keyed, buckets)
+        };
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // keys in unsigned byte order; a key of both results summed, its
+        // sub-aggregations by the AggregatorsReducer (a table of 2: "l"
+        // before "a"), a lone one's kept in their order; keyed is the first's
+        let first = series(false, vec![(b"b", 1), (b"\xff", 2)], 10);
+        let second = series(true, vec![(b"a", 3), (b"b", 4)], 10);
+        let reduced = reduce_group(vec![first, second], 2).unwrap();
+        assert_eq!(
+            shown(&reduced),
+            (false, vec![(b"a".to_vec(), 3, names(&["a", "l"])), (b"b".to_vec(), 5, names(&["l", "a"])), (b"\xff".to_vec(), 2, names(&["a", "l"]))])
+        );
+        // no more series than the builder's size
+        let first = series(true, vec![(b"a", 1), (b"c", 1)], 2);
+        let second = series(true, vec![(b"b", 1)], 2);
+        let (_, buckets) = shown(&reduce_group(vec![first, second], 2).unwrap());
+        assert_eq!(buckets.iter().map(|b| b.0.clone()).collect::<Vec<_>>(), vec![b"a".to_vec(), b"b".to_vec()]);
     }
 
     #[test]

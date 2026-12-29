@@ -1520,6 +1520,42 @@ mod tests {
     }
 
     #[test]
+    fn a_node_query_request_reads_its_time_series_aggregations() {
+        use crate::aggregations::BuilderKind;
+        // "ts":{"time_series":{"keyed":false},"aggs":{"a":{"avg":{"field":"v"}},
+        // "l":{"max":{"field":"@timestamp"}}}}
+        let golden = include_bytes!("../testdata/node_query_request_aggs_time_series.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let source = r.search.source.unwrap();
+        let mut out = StreamOut::new();
+        source.write(&mut out, es());
+        let bytes = out.into_bytes();
+        assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+        let a = source.aggregations.unwrap().aggs.remove(0);
+        assert_eq!(a.subs.aggs.len(), 2);
+        let BuilderKind::TimeSeries { keyed, size } = a.kind else { panic!("{:?}", a.kind) };
+        assert_eq!((keyed, size), (false, 65536));
+    }
+
+    #[test]
+    fn a_node_query_request_reads_its_parent_and_children_aggregations() {
+        use crate::aggregations::BuilderKind;
+        // "p":{"parent":{"type":"a"},"aggs":{"c":{"children":{"type":"a"}}}}
+        let golden = include_bytes!("../testdata/node_query_request_aggs_parent.bin");
+        let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+        let source = r.search.source.unwrap();
+        let mut out = StreamOut::new();
+        source.write(&mut out, es());
+        let bytes = out.into_bytes();
+        assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+        let mut a = source.aggregations.unwrap().aggs.remove(0);
+        let BuilderKind::Join { children: false, source: s, child_type } = &a.kind else { panic!("{:?}", a.kind) };
+        assert_eq!((s.field.as_deref(), child_type.as_str()), (None, "a"));
+        let c = a.subs.aggs.remove(0);
+        assert!(matches!(&c.kind, BuilderKind::Join { children: true, child_type, .. } if child_type == "a"));
+    }
+
+    #[test]
     fn a_node_query_request_reads_its_scripted_metric_aggregations() {
         use crate::aggregations::BuilderKind;
         // "m":{"scripted_metric":{"params":{"z":1,"a":[1,2]},
