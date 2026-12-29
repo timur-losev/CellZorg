@@ -6,6 +6,10 @@
 // constructors and writeTo of:
 //   action/admin/cluster/node/stats/NodeStats.java
 //   indices/NodeIndicesStats.java, action/admin/indices/stats/CommonStats.java
+//   action/admin/indices/stats/IndexShardStats.java, action/admin/indices/stats/ShardStats.java,
+//   index/shard/ShardId.java, cluster/routing/ShardRouting.java (ShardRouting(StreamInput), writeTo),
+//   index/engine/CommitStats.java, index/seqno/SeqNoStats.java, index/seqno/RetentionLeaseStats.java,
+//   index/seqno/RetentionLeases.java, index/seqno/RetentionLease.java
 //   and the sections of CommonStats (as node_stats.rs lists them;
 //   common/FieldMemoryStats.java, index/search/stats/SearchStats.java,
 //   index/engine/SegmentsStats.java, index/fielddata/FieldDataStats.java,
@@ -42,14 +46,15 @@ use es_index::stats::{
     BulkStats, CommonStats, CompletionStats, DenseVectorStats, DenseVectorStatsAutoCalibrationEntry, DocsStats,
     FieldDataStats, FieldDataStatsGlobalOrdinalFieldStats, FieldDataStatsGlobalOrdinalsStats, FieldMemoryStats, FlushStats,
     GetStats, IndexingStats, IndexingStatsTotals, JavaHashMap, MergeStats, NodeMappingStats, QuantEncoding, QueryCacheStats,
-    RecoveryStats, RefreshStats, RequestCacheStats, SearchStats, SearchStatsTotals, SegmentCalibrationParameters,
+    RecoveryStats, RefreshStats, RequestCacheStats, SearchStats, SeqNoStats, SearchStatsTotals, SegmentCalibrationParameters,
     SegmentsStats, SegmentsStatsFileStats, SharedFieldOrdinalStats, ShardCountStats, SparseVectorStats, StoreStats,
     TranslogStats, WarmerStats,
 };
 
 use crate::discovery::DiscoveryNode;
 use crate::node_stats::{write_common_stats, BreakerStats, FsPath, ThreadPoolStats};
-use crate::routing_table::Index;
+use crate::routing_table::{Index, ShardRouting};
+use es_codec::state_format::{RetentionLease, RetentionLeases};
 use crate::stats::{ActionStats, SizeStats, TransportStats, SIZE_BUCKETS, TIME_BUCKETS};
 use crate::version::TransportVersion;
 
@@ -474,11 +479,50 @@ pub fn read_common_stats(input: &mut StreamIn<'_>, version: TransportVersion) ->
 
 // ---- the node's sections
 
-/// NodeIndicesStats: the node's totals, by index and the indices'
-/// projects. Statistics by shard are not read yet.
+/// ShardStats: a shard copy's routing and statistics
+#[derive(Debug, Clone, PartialEq)]
+pub struct WireShardStats {
+    /// the routing's ShardId
+    pub routing_shard: (Index, i32),
+    pub routing: ShardRouting,
+    pub stats: CommonStats,
+    /// CommitStats, its user data in the order read
+    pub commit: Option<WireCommitStats>,
+    pub state_path: String,
+    /// the data path when it differs from the state path
+    pub data_path: Option<String>,
+    pub custom_data_path: bool,
+    pub seq_no: Option<SeqNoStats>,
+    pub retention_leases: Option<RetentionLeases>,
+    pub search_idle: bool,
+    pub search_idle_time: i64,
+}
+
+/// CommitStats as the wire carries it: the id may be absent
+#[derive(Debug, Clone, PartialEq)]
+pub struct WireCommitStats {
+    pub user_data: Vec<(String, String)>,
+    pub generation: i64,
+    pub id: Option<String>,
+    pub num_docs: i32,
+    pub num_leaves: i32,
+}
+
+/// IndexShardStats: the copies of one shard on the node
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexShardStats {
+    pub index: Index,
+    pub shard: i32,
+    pub copies: Vec<WireShardStats>,
+}
+
+/// NodeIndicesStats: the node's totals, by shard, by index and the
+/// indices' projects.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndicesSection {
     pub stats: CommonStats,
+    /// statsByShard, in the order read
+    pub by_shard: Vec<(Index, Vec<IndexShardStats>)>,
     /// in the order read
     pub by_index: Vec<(Index, CommonStats)>,
     /// each index's project, in the order read
@@ -804,6 +848,96 @@ pub struct NodeStatsAnswer {
     pub allocations: Option<AllocationSection>,
 }
 
+/// IndexShardStats(StreamInput): the ShardId, then its copies
+fn read_index_shard_stats(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<IndexShardStats> {
+    let index = Index::read(input)?;
+    let shard = input.read_vint()?;
+    let copies = read_list(input, |i| {
+        // new ShardRouting(in): its ShardId, then the routing
+        let routing_shard = (Index::read(i)?, i.read_vint()?);
+        let routing = ShardRouting::read(i, version)?;
+        let stats = read_common_stats(i, version)?;
+        let commit = read_optional(i, |i| {
+            let user_data = read_list(i, |i| Ok((i.read_string()?, i.read_string()?)))?;
+            Ok(WireCommitStats {
+                user_data,
+                generation: i.read_long()?,
+                id: i.read_optional_string()?,
+                num_docs: i.read_int()?,
+                num_leaves: i.read_vint()?,
+            })
+        })?;
+        let state_path = i.read_string()?;
+        let data_path = i.read_optional_string()?;
+        let custom_data_path = i.read_bool()?;
+        let seq_no = read_optional(i, |i| {
+            Ok(SeqNoStats { max_seq_no: i.read_zlong()?, local_checkpoint: i.read_zlong()?, global_checkpoint: i.read_zlong()? })
+        })?;
+        let retention_leases = read_optional(i, |i| {
+            let primary_term = i.read_vlong()?;
+            let version = i.read_vlong()?;
+            let leases = read_list(i, |i| {
+                Ok(RetentionLease {
+                    id: i.read_string()?,
+                    retaining_sequence_number: i.read_zlong()?,
+                    timestamp: i.read_vlong()?,
+                    source: i.read_string()?,
+                })
+            })?;
+            Ok(RetentionLeases { primary_term, version, leases })
+        })?;
+        Ok(WireShardStats {
+            routing_shard,
+            routing,
+            stats,
+            commit,
+            state_path,
+            data_path,
+            custom_data_path,
+            seq_no,
+            retention_leases,
+            search_idle: i.read_bool()?,
+            search_idle_time: i.read_vlong()?,
+        })
+    })?;
+    Ok(IndexShardStats { index, shard, copies })
+}
+
+/// ShardStats.writeTo after the routing
+fn write_shard_stats(out: &mut StreamOut, c: &WireShardStats, version: TransportVersion) {
+    write_common_stats(out, &c.stats, version);
+    write_optional(out, c.commit.as_ref(), |out, commit| {
+        write_list(out, &commit.user_data, |out, (k, v)| {
+            out.write_string(k);
+            out.write_string(v);
+        });
+        out.write_long(commit.generation);
+        out.write_optional_string(commit.id.as_deref());
+        out.write_int(commit.num_docs);
+        out.write_vint(commit.num_leaves);
+    });
+    out.write_string(&c.state_path);
+    out.write_optional_string(c.data_path.as_deref());
+    out.write_bool(c.custom_data_path);
+    write_optional(out, c.seq_no.as_ref(), |out, s| {
+        out.write_zlong(s.max_seq_no);
+        out.write_zlong(s.local_checkpoint);
+        out.write_zlong(s.global_checkpoint);
+    });
+    write_optional(out, c.retention_leases.as_ref(), |out, r| {
+        out.write_vlong(r.primary_term);
+        out.write_vlong(r.version);
+        write_list(out, &r.leases, |out, l| {
+            out.write_string(&l.id);
+            out.write_zlong(l.retaining_sequence_number);
+            out.write_vlong(l.timestamp);
+            out.write_string(&l.source);
+        });
+    });
+    out.write_bool(c.search_idle);
+    out.write_vlong(c.search_idle_time);
+}
+
 fn read_time_series(input: &mut StreamIn<'_>) -> Result<TimeSeries> {
     Ok([input.read_vlong()?, input.read_vlong()?, input.read_vlong()?, input.read_vlong()?])
 }
@@ -841,16 +975,18 @@ impl NodeStatsAnswer {
         let timestamp = input.read_vlong()?;
         let indices = read_optional(input, |i| {
             let stats = read_common_stats(i, version)?;
-            if i.read_vint()? != 0 {
-                return err("statistics by shard over the transport protocol are not supported yet".to_string());
-            }
+            let by_shard = read_list(i, |i| {
+                let index = Index::read(i)?;
+                let shards = read_list(i, |i| read_index_shard_stats(i, version))?;
+                Ok((index, shards))
+            })?;
             let by_index = read_list(i, |i| Ok((Index::read(i)?, read_common_stats(i, version)?)))?;
             let projects = if supports(version, "nodes_stats_supports_multi_project") {
                 read_list(i, |i| Ok((Index::read(i)?, i.read_string()?)))?
             } else {
                 Vec::new()
             };
-            Ok(IndicesSection { stats, by_index, projects })
+            Ok(IndicesSection { stats, by_shard, by_index, projects })
         })?;
         let os = read_optional(input, |i| {
             let timestamp = i.read_vlong()?;
@@ -1249,14 +1385,37 @@ impl NodeStatsAnswer {
         })
     }
 
-    /// NodeStats.writeTo
-    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+    /// NodeStats.writeTo; a shard routing this version cannot carry fails
+    pub fn write(&self, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
+        // the shard copies' routings, written ahead (ShardRouting.writeTo
+        // may refuse a version)
+        let mut routings = Vec::new();
+        for (_, shards) in self.indices.iter().flat_map(|i| i.by_shard.iter()) {
+            for copy in shards.iter().flat_map(|s| s.copies.iter()) {
+                // ShardRouting.writeTo: the ShardId, then writeToThin
+                let mut routing = StreamOut::new();
+                copy.routing_shard.0.write(&mut routing);
+                routing.write_vint(copy.routing_shard.1);
+                copy.routing.write(&mut routing, version)?;
+                routings.push(routing.into_bytes());
+            }
+        }
+        let mut routings = routings.into_iter();
         self.node.write_to(out);
         out.write_vlong(self.timestamp);
         write_optional(out, self.indices.as_ref(), |out, i| {
             write_common_stats(out, &i.stats, version);
-            // statsByShard
-            out.write_vint(0);
+            write_list(out, &i.by_shard, |out, (index, shards)| {
+                index.write(out);
+                write_list(out, shards, |out, s| {
+                    s.index.write(out);
+                    out.write_vint(s.shard);
+                    write_list(out, &s.copies, |out, c| {
+                        out.write_bytes(&routings.next().expect("a routing per copy"));
+                        write_shard_stats(out, c, version);
+                    });
+                });
+            });
             write_list(out, &i.by_index, |out, (index, stats)| {
                 out.write_string(&index.name);
                 out.write_string(&index.uuid);
@@ -1529,6 +1688,7 @@ impl NodeStatsAnswer {
             out.write_vlong(a.forecasted_disk_usage);
             out.write_vlong(a.current_disk_usage);
         });
+        Ok(())
     }
 }
 
@@ -1542,6 +1702,32 @@ mod tests {
     // The answer was read, stripped of extension names, host paths and
     // HTTP clients, its pipelines renamed, and written back: writing the
     // answer as read gave its bytes unchanged.
+    #[test]
+    fn a_node_s_statistics_by_shard_read_and_write_back() {
+        let request = crate::node_stats::NodeStatsRequest::read(include_bytes!("../testdata/node_stats_shards_request.bin")).unwrap();
+        assert!(request.include_shards_stats && request.metrics.is_empty());
+        let bytes = include_bytes!("../testdata/node_stats_shards_response.bin");
+        let a = NodeStatsAnswer::read(bytes, TransportVersion::current()).unwrap();
+        let i = a.indices.as_ref().unwrap();
+        let names: Vec<&str> = i.by_shard.iter().map(|(x, _)| x.name.as_str()).collect();
+        assert_eq!(names, ["zz-g", "zz-n", "zz-t"]);
+        // zz-g has three shards, each copy started on the node, its
+        // routing's ShardId its own
+        let (_, g) = &i.by_shard[0];
+        assert_eq!(g.len(), 3);
+        for s in g {
+            let c = &s.copies[0];
+            assert_eq!(c.routing_shard, (s.index.clone(), s.shard));
+            assert_eq!(c.routing.state, crate::routing_table::ShardState::Started);
+            assert!(c.commit.as_ref().is_some_and(|commit| commit.id.is_some()));
+            assert_eq!(c.retention_leases.as_ref().map(|r| r.leases.len()), Some(1));
+            assert_eq!(c.data_path, None);
+        }
+        let mut out = StreamOut::new();
+        a.write(&mut out, TransportVersion::current()).unwrap();
+        assert_eq!(out.into_bytes(), bytes);
+    }
+
     #[test]
     fn a_node_s_statistics_read_and_write_back() {
         let bytes = include_bytes!("../testdata/node_stats_response.bin");
@@ -1574,7 +1760,7 @@ mod tests {
         // the coordinator asks the master for the allocation statistics
         assert!(a.allocations.is_none());
         let mut out = StreamOut::new();
-        a.write(&mut out, TransportVersion::current());
+        a.write(&mut out, TransportVersion::current()).unwrap();
         assert!(out.into_bytes() == bytes.to_vec());
     }
 

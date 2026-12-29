@@ -36,7 +36,7 @@
 //
 // GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: the statistics
 // of this node and of the nodes that joined it (every section they
-// answer; per-shard statistics over the wire refused). The sections this
+// answer, the statistics by shard included). The sections this
 // node reports of its own: indices (at the node, indices or shards
 // level), os, process, thread_pool (the work done under each pool's
 // name, DIVERGENCES D-0069), fs, transport (es_transport::stats),
@@ -391,15 +391,11 @@ fn wire_node_stats(
     use es_transport::node_stats_answer as answer;
     let wants = |m: &str| r.metrics.contains(&m);
     let timestamp = now_millis();
-    let indices = if r.flags.any_set() {
-        if r.include_shards_stats {
-            return Err(EsException::not_supported(
-                "node statistics by index or shard (level=indices or level=shards) over the transport protocol are not supported yet",
-            ));
-        }
-        Some(node.indices_service()?.node_indices_stats(&r.flags)?)
-    } else {
-        None
+    let indices = if r.flags.any_set() { Some(node.indices_service()?.node_indices_stats(&r.flags)?) } else { None };
+    // IndicesService.stats: the statistics by shard only when asked for
+    let by_shard = match &indices {
+        Some(i) if r.include_shards_stats => wire_by_shard(node, &i.by_shard)?,
+        _ => Vec::new(),
     };
     let copies: Vec<(String, String)> =
         indices.iter().flat_map(|i| i.by_shard.iter().map(|s| (s.name.clone(), s.uuid.clone()))).collect();
@@ -414,6 +410,7 @@ fn wire_node_stats(
         timestamp,
         indices: indices.as_ref().map(|i| answer::IndicesSection {
             stats: i.stats.clone(),
+            by_shard,
             by_index: i.by_index.iter().map(|(name, uuid, s)| (index(name, uuid), s.clone())).collect(),
             // every index of the default project
             projects: copies.iter().map(|(name, uuid)| (index(name, uuid), "default".to_string())).collect(),
@@ -441,8 +438,120 @@ fn wire_node_stats(
         allocations: None,
     };
     let mut out = es_codec::stream::StreamOut::new();
-    stats.write(&mut out, version);
+    stats.write(&mut out, version).map_err(|e| EsException::java("illegal_state_exception", e.0))?;
     Ok(out.into_bytes())
+}
+
+/// statsByShard of this node in its wire form: per index, an
+/// IndexShardStats per shard with its copies here, each with its routing
+/// as the published routing table holds it
+fn wire_by_shard(
+    node: &Node,
+    by_shard: &[es_index::node_stats::IndexShards],
+) -> Result<Vec<(es_transport::routing_table::Index, Vec<es_transport::node_stats_answer::IndexShardStats>)>, EsException> {
+    use es_transport::node_stats_answer::{IndexShardStats, WireCommitStats, WireShardStats};
+    let tables = crate::cluster_state::wire_routing_tables(node)?;
+    let mut out = Vec::new();
+    for index_shards in by_shard {
+        let index = es_transport::routing_table::Index { name: index_shards.name.clone(), uuid: index_shards.uuid.clone() };
+        let table = tables.iter().find(|t| t.index.uuid == index_shards.uuid);
+        let mut shards: Vec<IndexShardStats> = Vec::new();
+        for (id, s) in &index_shards.shards {
+            let routing = table
+                .and_then(|t| t.shards.get(*id as usize))
+                .and_then(|copies| {
+                    copies.iter().find(|c| {
+                        c.primary == s.shard_routing.primary && c.current_node_id == s.shard_routing.current_node_id
+                    })
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    EsException::java("illegal_state_exception", format!("no routing for the copy of [{}][{id}] on this node", index_shards.name))
+                })?;
+            let copy = WireShardStats {
+                routing_shard: (index.clone(), *id as i32),
+                routing,
+                stats: s.common_stats.clone(),
+                commit: s.commit_stats.as_ref().map(|c| WireCommitStats {
+                    user_data: c.user_data.clone(),
+                    generation: c.generation,
+                    id: Some(c.id.clone()),
+                    num_docs: c.num_docs,
+                    num_leaves: c.num_leaves,
+                }),
+                state_path: s.state_path.clone(),
+                data_path: (s.data_path != s.state_path).then(|| s.data_path.clone()),
+                custom_data_path: s.is_custom_data_path,
+                seq_no: s.seq_no_stats.clone(),
+                retention_leases: s.retention_lease_stats.as_ref().map(|r| r.retention_leases.clone()),
+                search_idle: s.is_search_idle,
+                search_idle_time: s.search_idle_time,
+            };
+            match shards.last_mut() {
+                Some(last) if last.shard == *id as i32 => last.copies.push(copy),
+                _ => shards.push(IndexShardStats { index: index.clone(), shard: *id as i32, copies: vec![copy] }),
+            }
+        }
+        out.push((index, shards));
+    }
+    Ok(out)
+}
+
+/// A joined node's NodeIndicesStats for rendering: its copies by index,
+/// each with the routing fields ShardStats prints
+fn joined_indices(node_id: &str, i: &es_transport::node_stats_answer::IndicesSection) -> Result<NodeIndicesStats, EsException> {
+    use es_index::stats::{CommitStats, RetentionLeaseStats, ShardStats, ShardStatsRouting};
+    let mut by_shard = Vec::new();
+    for (index, shards) in &i.by_shard {
+        let mut copies = Vec::new();
+        for s in shards {
+            for c in &s.copies {
+                let commit_stats = match &c.commit {
+                    None => None,
+                    Some(commit) => Some(CommitStats {
+                        user_data: commit.user_data.clone(),
+                        generation: commit.generation,
+                        id: commit.id.clone().ok_or_else(|| {
+                            crate::node_fanout::unreadable(
+                                node_id,
+                                "node statistics",
+                                es_codec::stream::StreamError("a commit without an id is not supported yet".to_string()),
+                            )
+                        })?,
+                        num_docs: commit.num_docs,
+                        num_leaves: commit.num_leaves,
+                    }),
+                };
+                copies.push((
+                    s.shard as u32,
+                    ShardStats {
+                        shard_routing: ShardStatsRouting {
+                            state: c.routing.state.name().to_string(),
+                            primary: c.routing.primary,
+                            current_node_id: c.routing.current_node_id.clone(),
+                            relocating_node_id: c.routing.relocating_node_id.clone(),
+                        },
+                        common_stats: c.stats.clone(),
+                        commit_stats,
+                        seq_no_stats: c.seq_no.clone(),
+                        retention_lease_stats: c.retention_leases.clone().map(|r| RetentionLeaseStats { retention_leases: r }),
+                        // requireNonNullElse(dataPath, statePath)
+                        data_path: c.data_path.clone().unwrap_or_else(|| c.state_path.clone()),
+                        state_path: c.state_path.clone(),
+                        is_custom_data_path: c.custom_data_path,
+                        is_search_idle: c.search_idle,
+                        search_idle_time: c.search_idle_time,
+                    },
+                ));
+            }
+        }
+        by_shard.push(es_index::node_stats::IndexShards { name: index.name.clone(), uuid: index.uuid.clone(), shards: copies });
+    }
+    Ok(NodeIndicesStats {
+        stats: i.stats.clone(),
+        by_shard,
+        by_index: i.by_index.iter().map(|(x, s)| (x.name.clone(), x.uuid.clone(), s.clone())).collect(),
+    })
 }
 
 /// GET /_nodes[/{nodeId}]/stats[/{metric}[/{index_metric}]]: this node's
@@ -467,8 +576,10 @@ pub fn nodes_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
         let replies = crate::node_fanout::send_to_nodes(&targets, es_transport::node_stats::NODE_ACTION_NAME, &body, timeout);
         for ((n, connection), reply) in targets.iter().zip(replies) {
             match reply.and_then(|bytes| {
-                NodeStatsAnswer::read(&bytes, connection.version())
-                    .map_err(|e| crate::node_fanout::unreadable(&n.id, "node statistics", e))
+                let answer = NodeStatsAnswer::read(&bytes, connection.version())
+                    .map_err(|e| crate::node_fanout::unreadable(&n.id, "node statistics", e))?;
+                let indices = answer.indices.as_ref().map(|i| joined_indices(&n.id, i)).transpose()?;
+                Ok((answer, indices))
             }) {
                 Ok(answer) => answers.push(answer),
                 Err(e) => failures.push(e),
@@ -481,8 +592,8 @@ pub fn nodes_stats(node: &Node, req: &RestRequest) -> Result<Response, EsExcepti
     if let Some(data) = &data {
         render_node(&mut b, node, &r, data);
     }
-    for answer in &answers {
-        render_joined(&mut b, answer, &r, &node.settings.disk_watermarks);
+    for (answer, indices) in &answers {
+        render_joined(&mut b, answer, indices.as_ref(), &r, &node.settings.disk_watermarks);
     }
     b.end_object();
     let total = usize::from(selected) + targets.len();
@@ -515,7 +626,13 @@ fn wire_request(r: &StatsRequest) -> es_transport::node_stats::NodeStatsRequest 
 /// (withNodeAllocationStats), the allocations those of the master's
 /// routing, where only a data node has an entry (every shard is on this
 /// node: none on it).
-fn render_joined(b: &mut XContentBuilder, a: &NodeStatsAnswer, r: &StatsRequest, watermarks: &DiskWatermarks) {
+fn render_joined(
+    b: &mut XContentBuilder,
+    a: &NodeStatsAnswer,
+    indices: Option<&NodeIndicesStats>,
+    r: &StatsRequest,
+    watermarks: &DiskWatermarks,
+) {
     let n = &a.node;
     b.start_object(Some(&n.id));
     b.field_i64("timestamp", a.timestamp);
@@ -536,13 +653,8 @@ fn render_joined(b: &mut XContentBuilder, a: &NodeStatsAnswer, r: &StatsRequest,
         b.end_object();
     }
     let params = StatsParams { human: b.human_readable(), include_off_heap: true, include_per_field_stats: false, include_auto_calibration: false };
-    if let Some(indices) = &a.indices {
-        let stats = NodeIndicesStats {
-            stats: indices.stats.clone(),
-            by_shard: Vec::new(),
-            by_index: indices.by_index.iter().map(|(i, s)| (i.name.clone(), i.uuid.clone(), s.clone())).collect(),
-        };
-        render_indices(b, &stats, r.level, &params);
+    if let Some(indices) = indices {
+        render_indices(b, indices, r.level, &params);
     }
     if let Some(os) = &a.os {
         render_os(b, os);
@@ -1025,6 +1137,10 @@ fn render_indices(b: &mut XContentBuilder, indices: &NodeIndicesStats, level: Le
             b.end_object();
         }
         Level::Shards => {
+            // each ShardStats renders with its chunk's params, the
+            // request's, without the include_off_heap that
+            // NodesStatsResponse adds to the outer params
+            let params = &StatsParams { include_off_heap: false, ..*params };
             b.start_object(Some("shards"));
             for i in shard_order {
                 let index = &indices.by_shard[i];
@@ -1381,7 +1497,8 @@ mod tests {
         };
         let mut b = XContentBuilder::new(true);
         b.start_object(None);
-        render_joined(&mut b, &a, &r, &DiskWatermarks::default());
+        let indices = a.indices.as_ref().map(|i| joined_indices("es3", i).unwrap());
+        render_joined(&mut b, &a, indices.as_ref(), &r, &DiskWatermarks::default());
         b.end_object();
         let out = b.into_string();
         let doc: serde_json::Value = serde_json::from_str(&out).unwrap();

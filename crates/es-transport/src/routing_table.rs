@@ -62,6 +62,16 @@ pub enum ShardState {
 }
 
 impl ShardState {
+    /// ShardRoutingState's name
+    pub fn name(self) -> &'static str {
+        match self {
+            ShardState::Unassigned => "UNASSIGNED",
+            ShardState::Initializing => "INITIALIZING",
+            ShardState::Started => "STARTED",
+            ShardState::Relocating => "RELOCATING",
+        }
+    }
+
     fn value(self) -> u8 {
         match self {
             ShardState::Unassigned => 1,

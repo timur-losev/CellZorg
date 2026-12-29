@@ -1254,6 +1254,18 @@ fn whole_metadata(
     Ok(())
 }
 
+/// The routing table this node publishes, in its wire form
+pub(crate) fn wire_routing_tables(node: &Node) -> Result<Vec<es_transport::routing_table::IndexRoutingTable>, EsException> {
+    let project = Project::from_node(node)?;
+    Ok(routing_entries(node, &project, None)?
+        .into_iter()
+        .map(|r| {
+            let uuid = project.indices.get(&r.name).map(|m| m.uuid.clone()).unwrap_or_default();
+            r.to_wire(uuid)
+        })
+        .collect())
+}
+
 impl IndexRouting {
     /// The index's routing table as the transport protocol carries it: each
     /// shard's primary, then its replicas.
