@@ -34,6 +34,8 @@
 //     (doXContentBody)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
+//   search/rescore/{RescorerBuilder,QueryRescorerBuilder,ScriptRescorerBuilder}.java,
+//     search/collapse/CollapseBuilder.java, index/query/InnerHitBuilder.java (toXContent)
 //
 // The search a remote cluster's coordinator sends this node
 // (indices:data/read/search): the request read from the wire becomes the
@@ -110,6 +112,10 @@ pub(crate) fn run(node: &Node, request: &SearchRequest) -> Result<search::Search
     if request.source.as_ref().is_some_and(|s| s.aggregations.is_some()) {
         return Err(not_supported("the [aggregations] section of a search source"));
     }
+    // nor a collapse's field and group values
+    if request.source.as_ref().is_some_and(|s| s.collapse.is_some()) {
+        return Err(not_supported("the [collapse] section of a search source"));
+    }
     let response = execute(node, request, Slots::default())?;
     response_of(node, &response.body, request.local_cluster_alias.as_deref(), false)
 }
@@ -124,6 +130,10 @@ pub(crate) struct ShardRun {
     pub aggs: Option<Vec<crate::aggs::ShardAgg>>,
     /// the Lucene doc id of each hit of the response
     pub docs: Vec<i32>,
+    /// a collapsed search's groups (the hits of the response, in order)
+    pub groups: Option<crate::collapse::WireGroups>,
+    /// each rescorer's rescored documents (RescoreDocIds)
+    pub rescored: Vec<(i32, Vec<i32>)>,
 }
 
 pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun, EsException> {
@@ -131,12 +141,16 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun
     let aggs = Arc::new(std::sync::Mutex::new(None));
     let docs = Arc::new(std::sync::Mutex::new(None));
     let explanations = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let groups = Arc::new(std::sync::Mutex::new(None));
+    let rescored = Arc::new(std::sync::Mutex::new(None));
     let slots = Slots {
         sort: Some(sort.clone()),
         can_match: None,
         aggs: Some(aggs.clone()),
         docs: Some(docs.clone()),
         explanations: Some(explanations.clone()),
+        groups: Some(groups.clone()),
+        rescored: Some(rescored.clone()),
     };
     let response = execute(node, request, slots)?;
     let mut response = response_of(node, &response.body, request.local_cluster_alias.as_deref(), true)?;
@@ -153,7 +167,14 @@ pub(crate) fn run_shard(node: &Node, request: &SearchRequest) -> Result<ShardRun
     if docs.len() != response.hits.hits.len() {
         return Err(EsException::internal(format!("{} doc ids for {} hits", docs.len(), response.hits.hits.len())));
     }
-    Ok(ShardRun { response, sorted, aggs, docs })
+    let groups = groups.lock().unwrap().take();
+    if let Some(g) = &groups {
+        if g.keys.len() != response.hits.hits.len() || g.sorted.hits.len() != g.keys.len() {
+            return Err(EsException::internal(format!("{} groups for {} hits", g.keys.len(), response.hits.hits.len())));
+        }
+    }
+    let rescored = rescored.lock().unwrap().take().unwrap_or_default();
+    Ok(ShardRun { response, sorted, aggs, docs, groups, rescored })
 }
 
 /// Whether the search can match on the one shard it names (the can-match
@@ -173,6 +194,8 @@ struct Slots {
     aggs: Option<Arc<std::sync::Mutex<Option<Vec<crate::aggs::ShardAgg>>>>>,
     docs: Option<Arc<std::sync::Mutex<Option<Vec<i32>>>>>,
     explanations: Option<Arc<std::sync::Mutex<Vec<(usize, core_codec_lucene::explain::Explanation)>>>>,
+    groups: Option<Arc<std::sync::Mutex<Option<crate::collapse::WireGroups>>>>,
+    rescored: Option<Arc<std::sync::Mutex<Option<Vec<(i32, Vec<i32>)>>>>>,
 }
 
 /// An explanation in its wire form: its value's Number type kept (an int
@@ -231,6 +254,8 @@ fn execute(node: &Node, request: &SearchRequest, slots: Slots) -> Result<crate::
     params.wire_aggs = slots.aggs;
     params.wire_docs = slots.docs;
     params.wire_explanations = slots.explanations;
+    params.wire_groups = slots.groups;
+    params.wire_rescored = slots.rescored;
     params.dfs = request.search_type == search::DFS_QUERY_THEN_FETCH;
     params.routing = request.routing.clone();
     params.preference = request.preference.clone();
@@ -359,6 +384,73 @@ fn script_json(s: &es_transport::update::Script) -> Result<Value, EsException> {
     }
     if matches!(&s.params, Generic::Map { entries, .. } if !entries.is_empty()) {
         o.insert("params".into(), generic_json(&s.params)?);
+    }
+    Ok(Value::Object(o))
+}
+
+/// CollapseBuilder.toXContent: the field, the group searches at once when
+/// set, the inner hits (one as an object, more as an array)
+fn collapse_json(c: &search::Collapse) -> Result<Value, EsException> {
+    let mut m = Map::new();
+    m.insert("field".into(), Value::String(c.field.clone()));
+    if c.max_concurrent_group_requests > 0 {
+        m.insert("max_concurrent_group_searches".into(), Value::from(c.max_concurrent_group_requests));
+    }
+    match c.inner_hits.as_slice() {
+        [] => {}
+        [one] => {
+            m.insert("inner_hits".into(), inner_hit_json(one)?);
+        }
+        more => {
+            m.insert("inner_hits".into(), Value::Array(more.iter().map(inner_hit_json).collect::<Result<_, _>>()?));
+        }
+    }
+    Ok(Value::Object(m))
+}
+
+/// InnerHitBuilder.toXContent: each option that is not its default
+fn inner_hit_json(h: &search::InnerHit) -> Result<Value, EsException> {
+    let mut o = Map::new();
+    if let Some(name) = &h.name {
+        o.insert("name".into(), Value::String(name.clone()));
+    }
+    if h.ignore_unmapped {
+        o.insert("ignore_unmapped".into(), Value::Bool(true));
+    }
+    if h.from != 0 {
+        o.insert("from".into(), Value::from(h.from));
+    }
+    if h.size != 3 {
+        o.insert("size".into(), Value::from(h.size));
+    }
+    for (key, set) in [("version", h.version), ("seq_no_primary_term", h.seq_no_primary_term), ("explain", h.explain), ("track_scores", h.track_scores)] {
+        if set {
+            o.insert(key.into(), Value::Bool(true));
+        }
+    }
+    if let Some(f) = &h.fetch_source {
+        o.insert("_source".into(), fetch_source_json(f)?);
+    }
+    if let Some(sf) = &h.stored_fields {
+        o.insert("stored_fields".into(), stored_fields_json(sf));
+    }
+    if let Some(fields) = &h.docvalue_fields {
+        o.insert("docvalue_fields".into(), Value::Array(fields.iter().map(field_and_format_json).collect()));
+    }
+    if let Some(fields) = &h.fetch_fields {
+        o.insert("fields".into(), Value::Array(fields.iter().map(field_and_format_json).collect()));
+    }
+    if let Some(fields) = &h.script_fields {
+        o.insert("script_fields".into(), script_fields_json(fields)?);
+    }
+    if let Some(sorts) = &h.sorts {
+        o.insert("sort".into(), Value::Array(sorts.iter().map(sort_json).collect::<Result<_, _>>()?));
+    }
+    if let Some(hl) = &h.highlight {
+        o.insert("highlight".into(), highlight_json(hl)?);
+    }
+    if let Some(c) = &h.collapse {
+        o.insert("collapse".into(), collapse_json(c)?);
     }
     Ok(Value::Object(o))
 }
@@ -608,6 +700,9 @@ fn source_json(s: &SearchSource) -> Result<Value, EsException> {
     }
     if let Some(fields) = &s.script_fields {
         m.insert("script_fields".into(), script_fields_json(fields)?);
+    }
+    if let Some(c) = &s.collapse {
+        m.insert("collapse".into(), collapse_json(c)?);
     }
     if let Some(rescorers) = &s.rescorers {
         m.insert("rescore".into(), Value::Array(rescorers.iter().map(rescorer_json).collect::<Result<_, _>>()?));

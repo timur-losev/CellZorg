@@ -20,6 +20,10 @@
 //   search/SearchService.java (canMatch(CanMatchNodeRequest), canMatch)
 //   common/lucene/Lucene.java (TopDocs.merge of field documents:
 //     mergeTopDocs over TopFieldDocs)
+//   lucene/grouping/TopFieldGroups.java (merge: a collapse's groups),
+//     search/query/QueryPhaseCollectorManager.java (forCollapsing,
+//     numDocs over the rescore windows), search/SearchService.java
+//     (hasSearchContext: the context of a shard without hits freed)
 //   search/fetch/subphase/FetchScorePhase.java, search/fetch/FetchContext.java
 //     (the fetched hits scored when sorted with track_scores)
 //   action/search/QueryPhaseResultConsumer.java (consumePartialMergeResultDataNode,
@@ -148,6 +152,10 @@ struct ShardOutcome {
     sorted: Option<crate::sort::WireSorted>,
     /// the shard's aggregation results
     aggs: Option<Vec<es_transport::aggregations::InternalAggregation>>,
+    /// a collapsed search's groups (its hits, in order)
+    groups: Option<crate::collapse::WireGroups>,
+    /// each rescorer's rescored documents (RescoreDocIds)
+    rescored: Vec<(i32, Vec<i32>)>,
 }
 
 /// SearchRequest.resolveTrackTotalHitsUpTo
@@ -185,6 +193,14 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     // each then given the coordinator's shard index
     let track_scores = source.is_some_and(|s| s.track_scores);
     let sort = outcomes.iter().find_map(|o| o.as_ref().ok().and_then(|o| o.sorted.as_ref())).map(|w| w.sort.clone());
+    // a collapse's: the sort its groups are in (TopFieldGroups)
+    // (a search that wants no hits does not collapse)
+    let group_sort = outcomes
+        .iter()
+        .find_map(|o| o.as_ref().ok().and_then(|o| o.groups.as_ref()))
+        .filter(|_| has_top_docs)
+        .map(|g| g.sorted.sort.clone());
+    let collapse_field = source.and_then(|s| s.collapse.as_ref()).map(|c| c.field.clone());
     let mut stats = TopDocsStats {
         track_total_hits_up_to: track_total_hits_up_to(r),
         max_score: f32::NEG_INFINITY,
@@ -194,6 +210,10 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
         timed_out: false,
         terminated_early: None,
     };
+    let rescore_docs = source
+        .and_then(|s| s.rescorers.as_ref())
+        .and_then(|r| r.iter().map(|x| x.window_size.unwrap_or(crate::rescore::DEFAULT_WINDOW_SIZE)).max())
+        .map(|w| w.max(top_n));
     let mut docs: Vec<(usize, i32)> = Vec::new();
     let mut merged_total = 0i64;
     let mut merged_lower_bound = false;
@@ -204,7 +224,13 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
             stats.total_hits += o.total;
             stats.lower_bound |= o.lower_bound;
         }
-        stats.fetch_hits += o.hits.len() as i64;
+        // a rescored shard's top docs: max(from + size, each window) of its
+        // matches (QueryPhaseCollectorManager widens numDocs to the windows);
+        // a collapsed shard's are its groups
+        stats.fetch_hits += match rescore_docs {
+            Some(n) if !o.hits.is_empty() && o.groups.is_none() => o.total.min(i64::from(n)),
+            _ => o.hits.len() as i64,
+        };
         if !o.max_score.is_nan() {
             stats.max_score = stats.max_score.max(o.max_score);
         }
@@ -212,7 +238,9 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
         if let Some(t) = o.terminated_early {
             stats.terminated_early = Some(stats.terminated_early.unwrap_or(false) || t);
         }
-        if has_top_docs {
+        // mergeTopDocs merges the shards with documents alone (nonEmptyDocs):
+        // a shard whose hits came before search_after adds no total
+        if has_top_docs && !o.hits.is_empty() {
             merged_total += o.total;
             merged_lower_bound |= o.lower_bound;
             docs.extend((0..o.hits.len()).map(|place| (local, place as i32)));
@@ -220,15 +248,25 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     }
     let outcome = |local: usize| outcomes[local].as_ref().expect("a shard with hits");
     let sorted_hit = |(local, place): (usize, i32)| &outcome(local).sorted.as_ref().expect("a sorted shard").hits[place as usize];
+    let groups = |local: usize| outcome(local).groups.as_ref().expect("a collapsed shard");
     // TopDocs.merge: by score (or the sort), ties by shard, then document
+    // (TopFieldGroups.merge: by the groups' sort, ties by shard, then the
+    // place in the shard)
     docs.sort_by(|&a, &b| {
-        match &sort {
-            Some(sort) => sort.compare(&sorted_hit(a).values, &sorted_hit(b).values),
-            None => outcome(b.0).hits[b.1 as usize].score.total_cmp(&outcome(a.0).hits[a.1 as usize].score),
+        match (&group_sort, &sort) {
+            (Some(g), _) => g.compare(&groups(a.0).sorted.hits[a.1 as usize].values, &groups(b.0).sorted.hits[b.1 as usize].values),
+            (None, Some(sort)) => sort.compare(&sorted_hit(a).values, &sorted_hit(b).values),
+            (None, None) => outcome(b.0).hits[b.1 as usize].score.total_cmp(&outcome(a.0).hits[a.1 as usize].score),
         }
         .then(a.0.cmp(&b.0))
         .then(a.1.cmp(&b.1))
     });
+    // TopFieldGroups.merge: a group another shard's doc already stands for
+    // is skipped
+    if group_sort.is_some() {
+        let mut seen = std::collections::HashSet::new();
+        docs.retain(|&(local, place)| seen.insert(&groups(local).keys[place as usize]));
+    }
     docs.truncate(top_n.max(0) as usize);
     let top_docs = if has_top_docs && !docs.is_empty() {
         let score_docs = docs
@@ -236,6 +274,16 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
             .map(|&(local, place)| {
                 let shard_index = r.shards[local].shard_index;
                 let doc = outcome(local).docs[place as usize];
+                if let Some(g) = &group_sort {
+                    // SinglePassGroupingCollector.getTopGroups: a group
+                    // doc's score is its _score sort value, else NaN
+                    let h = &groups(local).sorted.hits[place as usize];
+                    let score = match g.score_index().map(|j| &h.values[j]) {
+                        Some(crate::sort::SortValue::Float(f)) => *f,
+                        _ => f32::NAN,
+                    };
+                    return ScoreDoc { doc, score, shard_index, fields: h.values.iter().map(crate::sort::SortValue::wire).collect() };
+                }
                 match &sort {
                     // a field document goes without a score (the fetch
                     // phase scores the hits of a search with track_scores)
@@ -247,8 +295,14 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                 }
             })
             .collect();
-        let sort_fields = sort.as_ref().map(|s| s.merge_sort_fields()).transpose()?;
-        Some(TopDocs { total_hits: merged_total, lower_bound: merged_lower_bound, sort_fields, score_docs })
+        let sort_fields = group_sort.as_ref().or(sort.as_ref()).map(|s| s.merge_sort_fields()).transpose()?;
+        let collapse = match (&group_sort, &collapse_field) {
+            (Some(_), Some(field)) => {
+                Some((field.clone(), docs.iter().map(|&(local, place)| groups(local).keys[place as usize].wire()).collect()))
+            }
+            _ => None,
+        };
+        Some(TopDocs { total_hits: merged_total, lower_bound: merged_lower_bound, sort_fields, score_docs, collapse })
     } else {
         None
     };
@@ -267,8 +321,11 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
     // shards' contexts released
     let reduced_aggs = crate::aggs::wire::partial_reduce(shard_aggs.into_iter().map(|(_, a)| a).collect());
     let relevant: Vec<bool> = (0..r.shards.len()).map(|local| docs.iter().any(|d| d.0 == local)).collect();
-    // each shard's result: its context (kept when one of its documents
-    // made the top; its id reported either way)
+    // each shard's result: its context, kept when one of its documents
+    // made the top (maybeFreeContext). A shard with hits none of which made
+    // it has its live context freed and its id cleared; a shard without
+    // hits had its context freed by the query phase (hasSearchContext), so
+    // freeing it again fails and its id stays
     let mut results = Vec::with_capacity(outcomes.len());
     let session_id = node.scrolls.session_id().to_string();
     let mut map = contexts().lock().unwrap();
@@ -278,19 +335,26 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
             Err(e) => results.push(Err(from_es_exception(&e))),
             Ok(o) => {
                 let id = node.scrolls.next_context_id();
+                let cleared = !o.hits.is_empty() && !relevant[local];
                 let kept_top_docs = (!has_top_docs).then_some((o.total, o.lower_bound, o.max_score));
-                let shard_sort = match &o.sorted {
-                    Some(w) => Some((w.sort.doc_value_formats()?, w.sort.merge_sort_fields()?)),
-                    None => None,
+                // a collapse's formats: Sort.RELEVANCE's (RAW) when the
+                // request does not sort
+                let shard_sort = match (o.groups.as_ref().filter(|_| has_top_docs), &o.sorted) {
+                    (Some(g), _) => Some((g.sorted.sort.doc_value_formats()?, g.sorted.sort.merge_sort_fields()?)),
+                    (None, Some(w)) => Some((w.sort.doc_value_formats()?, w.sort.merge_sort_fields()?)),
+                    (None, None) => None,
                 };
                 if relevant[local] && reduced_aggs.is_ok() {
                     // FetchContext.fetchScores: a sorted search with
                     // track_scores scores its hits in the fetch phase
-                    let fetch_scores = sort.is_some() && track_scores;
+                    let fetch_scores = match &o.groups {
+                        Some(g) => g.by_request_sort && track_scores,
+                        None => sort.is_some() && track_scores,
+                    };
                     map.insert((session_id.clone(), id), PhaseContext { hits: o.hits, docs: o.docs, fetch_scores, last_access: Instant::now(), keep_alive_ms });
                 }
                 results.push(Ok(ShardQueryResult {
-                    context_id: Some(ContextId { id, session_id: session_id.clone(), searcher_id: None }),
+                    context_id: (!cleared).then(|| ContextId { id, session_id: session_id.clone(), searcher_id: None }),
                     from,
                     size,
                     top_docs: kept_top_docs,
@@ -301,6 +365,7 @@ fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> R
                     // queue, which this node does not measure
                     service_time_ewma: 0,
                     node_queue_size: 0,
+                    rescore_doc_ids: o.rescored,
                 }));
             }
         }
@@ -331,13 +396,18 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
     let mut source = search.source.take().unwrap_or_default();
     source.from = 0;
     source.size = top_n;
+    // a collapse's inner hits are the coordinator's group searches
+    // (ExpandSearchPhase), which reach the shards as searches of their own
+    if let Some(c) = &mut source.collapse {
+        c.inner_hits.clear();
+    }
     // the index boost the coordinator resolved for the shard
     source.index_boosts = if shard.boost == 1.0 { Vec::new() } else { vec![(shard.shard_id.index.clone(), shard.boost)] };
     search.source = Some(source);
     search.indices = vec![shard.shard_id.index.clone()];
     search.routing = None;
     search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
-    let crate::remote_search::ShardRun { response, sorted, aggs, docs } =
+    let crate::remote_search::ShardRun { response, sorted, aggs, docs, groups, rescored } =
         crate::remote_search::run_shard(node, &search).map_err(one_shard_failure)?;
     let aggs = match (r.search.source.as_ref().and_then(|s| s.aggregations.as_ref()), aggs) {
         (Some(tree), Some(aggs)) => {
@@ -369,6 +439,8 @@ fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_p
         docs,
         sorted,
         aggs,
+        groups,
+        rescored,
     })
 }
 

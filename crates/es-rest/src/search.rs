@@ -3261,6 +3261,11 @@ impl Node {
             drop(cancellation);
             let agg_profile = agg_profiler.map(crate::aggs::profile::Session::finish);
             let QueryPhaseResult { total, hits, sorted, groups, max_score, mut aggs, terminated_early, suggest, rescored } = executed_result;
+            // the query phase of a node that joined this one (a search of
+            // one shard) takes the documents each rescorer rescored
+            if let Some(slot) = &outer_params.wire_rescored {
+                *slot.lock().unwrap() = Some(crate::rescore::wire_doc_ids(&translated.rescore, &rescored));
+            }
             let collect_nanos = crate::profile::elapsed_nanos(executed);
             // MatchedQueriesPhase: each named query's weight over the shard
             // (boost 1 around the query it registered)
@@ -3488,6 +3493,15 @@ impl Node {
                 .collect();
             let merged = sort::merge_all(&sorts, shard_hits)?;
             let merged = crate::collapse::dedup_window(merged, |i, h| keys[&(i, h.doc)].clone(), from, size);
+            // the query phase of a node that joined this one (a search of
+            // one shard) takes the shard's groups
+            if let Some(slot) = &outer_params.wire_groups {
+                *slot.lock().unwrap() = Some(crate::collapse::WireGroups {
+                    sorted: sort::WireSorted { sort: sorts[0].clone(), hits: merged.iter().map(|(_, h)| h.clone()).collect() },
+                    keys: merged.iter().map(|(i, h)| keys[&(*i, h.doc)].clone()).collect(),
+                    by_request_sort: tr(shards[0].1).sort.is_some(),
+                });
+            }
             let formats = sorts.last().expect("a shard");
             let by_field = !(sorts[0].fields.len() == 1 && sorts[0].fields[0].ty == sort::SortType::Score);
             let score_index = sorts[0].score_index();

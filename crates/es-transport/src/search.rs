@@ -12,6 +12,7 @@
 //   search/builder/SearchSourceBuilder.java (IndexBoost)
 //   search/builder/SearchSourceBuilder.java (ScriptField), search/searchafter/SearchAfterBuilder.java
 //   search/rescore/{RescorerBuilder,QueryRescorerBuilder,QueryRescoreMode,ScriptRescorerBuilder}.java
+//   search/collapse/CollapseBuilder.java, index/query/InnerHitBuilder.java
 //   search/fetch/subphase/FetchSourceContext.java (readFrom, writeTo)
 //   search/fetch/StoredFieldsContext.java
 //   search/fetch/subphase/highlight/{AbstractHighlighterBuilder,HighlightBuilder,
@@ -923,6 +924,134 @@ pub struct SearchSource {
     pub search_after: Option<Vec<Generic>>,
     pub script_fields: Option<Vec<ScriptField>>,
     pub rescorers: Option<Vec<Rescorer>>,
+    pub collapse: Option<Collapse>,
+}
+
+/// A CollapseBuilder: the field, the most group searches run at once (0:
+/// the default) and the inner hits each group fetches
+#[derive(Debug, Clone, PartialEq)]
+pub struct Collapse {
+    pub field: String,
+    pub max_concurrent_group_requests: i32,
+    pub inner_hits: Vec<InnerHit>,
+}
+
+impl Collapse {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<Collapse> {
+        let field = input.read_string()?;
+        let max_concurrent_group_requests = input.read_vint()?;
+        let n = input.read_vint()?;
+        let inner_hits = (0..n.max(0)).map(|_| InnerHit::read(input, version)).collect::<Result<Vec<_>>>()?;
+        Ok(Collapse { field, max_concurrent_group_requests, inner_hits })
+    }
+
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        out.write_string(&self.field);
+        out.write_vint(self.max_concurrent_group_requests);
+        out.write_vint(self.inner_hits.len() as i32);
+        self.inner_hits.iter().for_each(|h| h.write(out, version));
+    }
+}
+
+/// An InnerHitBuilder (here, a collapse's group search)
+#[derive(Debug, Clone, PartialEq)]
+pub struct InnerHit {
+    pub name: Option<String>,
+    pub ignore_unmapped: bool,
+    pub from: i32,
+    pub size: i32,
+    pub explain: bool,
+    pub version: bool,
+    pub seq_no_primary_term: bool,
+    pub track_scores: bool,
+    pub stored_fields: Option<StoredFields>,
+    pub docvalue_fields: Option<Vec<FieldAndFormat>>,
+    /// a HashSet, written sorted by name; held in its order as read
+    pub script_fields: Option<Vec<ScriptField>>,
+    pub fetch_source: Option<FetchSource>,
+    pub sorts: Option<Vec<SortBuilder>>,
+    pub highlight: Option<Highlight>,
+    pub collapse: Option<Box<Collapse>>,
+    pub fetch_fields: Option<Vec<FieldAndFormat>>,
+}
+
+impl InnerHit {
+    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<InnerHit> {
+        let name = input.read_optional_string()?;
+        let ignore_unmapped = input.read_bool()?;
+        let from = input.read_vint()?;
+        let size = input.read_vint()?;
+        let explain = input.read_bool()?;
+        let hit_version = input.read_bool()?;
+        let seq_no_primary_term = input.read_bool()?;
+        let track_scores = input.read_bool()?;
+        let stored_fields = if input.read_bool()? { Some(StoredFields::read(input)?) } else { None };
+        let docvalue_fields = FieldAndFormat::read_list(input)?;
+        let script_fields = ScriptField::read_list(input)?;
+        let fetch_source = if input.read_bool()? { Some(FetchSource::read(input, version)?) } else { None };
+        let sorts = if input.read_bool()? {
+            let n = input.read_vint()?;
+            Some((0..n.max(0)).map(|_| SortBuilder::read(input)).collect::<Result<Vec<_>>>()?)
+        } else {
+            None
+        };
+        let highlight = if input.read_bool()? { Some(Highlight::read(input, version)?) } else { None };
+        let collapse = if input.read_bool()? { Some(Box::new(Collapse::read(input, version)?)) } else { None };
+        let fetch_fields = FieldAndFormat::read_list(input)?;
+        Ok(InnerHit {
+            name,
+            ignore_unmapped,
+            from,
+            size,
+            explain,
+            version: hit_version,
+            seq_no_primary_term,
+            track_scores,
+            stored_fields,
+            docvalue_fields,
+            script_fields,
+            fetch_source,
+            sorts,
+            highlight,
+            collapse,
+            fetch_fields,
+        })
+    }
+
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+        out.write_optional_string(self.name.as_deref());
+        out.write_bool(self.ignore_unmapped);
+        out.write_vint(self.from);
+        out.write_vint(self.size);
+        out.write_bool(self.explain);
+        out.write_bool(self.version);
+        out.write_bool(self.seq_no_primary_term);
+        out.write_bool(self.track_scores);
+        out.write_bool(self.stored_fields.is_some());
+        if let Some(f) = &self.stored_fields {
+            f.write(out);
+        }
+        FieldAndFormat::write_list(self.docvalue_fields.as_deref(), out);
+        ScriptField::write_list(self.script_fields.as_deref(), out);
+        out.write_bool(self.fetch_source.is_some());
+        if let Some(f) = &self.fetch_source {
+            f.write(out, version);
+        }
+        out.write_bool(self.sorts.is_some());
+        if let Some(sorts) = &self.sorts {
+            out.write_vint(sorts.len() as i32);
+            sorts.iter().for_each(|s| s.write(out));
+        }
+        out.write_bool(self.highlight.is_some());
+        if let Some(h) = &self.highlight {
+            h.write(out);
+        }
+        out.write_bool(self.collapse.is_some());
+        if let Some(c) = &self.collapse {
+            c.write(out, version);
+        }
+        FieldAndFormat::write_list(self.fetch_fields.as_deref(), out);
+    }
 }
 
 /// QueryRescoreMode's names, by ordinal
@@ -1171,6 +1300,7 @@ impl Default for SearchSource {
             search_after: None,
             script_fields: None,
             rescorers: None,
+            collapse: None,
         }
     }
 }
@@ -1240,9 +1370,7 @@ impl SearchSource {
         if input.read_bool()? {
             return source_part("slice");
         }
-        if input.read_bool()? {
-            return source_part("collapse");
-        }
+        let collapse = if input.read_bool()? { Some(Collapse::read(input, version)?) } else { None };
         let track_total_hits_up_to = input.read_optional_int()?;
         let fetch_fields = FieldAndFormat::read_list(input)?;
         if input.read_bool()? {
@@ -1289,6 +1417,7 @@ impl SearchSource {
             search_after,
             script_fields,
             rescorers,
+            collapse,
         })
     }
 
@@ -1375,9 +1504,12 @@ impl SearchSource {
             }
             None => out.write_bool(false),
         }
-        // no slice or collapse
+        // no slice
         out.write_bool(false);
-        out.write_bool(false);
+        out.write_bool(self.collapse.is_some());
+        if let Some(c) = &self.collapse {
+            c.write(out, version);
+        }
         out.write_optional_int(self.track_total_hits_up_to);
         FieldAndFormat::write_list(self.fetch_fields.as_deref(), out);
         // no point in time

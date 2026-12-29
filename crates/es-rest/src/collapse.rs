@@ -265,6 +265,31 @@ pub(crate) enum GroupKey {
     Bytes(Vec<u8>),
 }
 
+impl GroupKey {
+    /// The group value as Lucene.writeSortValue writes it: a Long, a
+    /// BytesRef or null
+    pub(crate) fn wire(&self) -> es_transport::search_phases::SortFieldValue {
+        use es_transport::search_phases::SortFieldValue as W;
+        match self {
+            GroupKey::Missing => W::Null,
+            GroupKey::Long(v) => W::Long(*v),
+            GroupKey::Bytes(b) => W::BytesRef(b.clone()),
+        }
+    }
+}
+
+/// What the query phase of a node that joined this one takes from a
+/// collapsed search of one shard (its TopFieldGroups): the sort the groups
+/// are in (Sort.RELEVANCE when the request does not sort) with each group
+/// doc's sort values, each group's value, and whether the request sorts
+/// (SearchContext.sort() is then set)
+#[derive(Debug)]
+pub(crate) struct WireGroups {
+    pub(crate) sorted: crate::sort::WireSorted,
+    pub(crate) keys: Vec<GroupKey>,
+    pub(crate) by_request_sort: bool,
+}
+
 /// A segment's doc values of the collapse field.
 enum LeafGroups {
     Empty,

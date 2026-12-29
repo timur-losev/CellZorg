@@ -363,6 +363,9 @@ pub struct ShardQueryResult {
     pub terminated_early: Option<bool>,
     pub service_time_ewma: i64,
     pub node_queue_size: i32,
+    /// RescoreDocIds: each rescorer's index with the documents its window
+    /// held, in the order they are written
+    pub rescore_doc_ids: Vec<(i32, Vec<i32>)>,
 }
 
 impl ShardQueryResult {
@@ -423,8 +426,13 @@ impl ShardQueryResult {
         out.write_int(self.node_queue_size);
         // the shard search request, left out (enableShardResultsSkipRequest)
         out.write_bool(false);
-        // RescoreDocIds: an empty map
-        out.write_vint(0);
+        // RescoreDocIds: writeMap of vint keys to collections of vints
+        out.write_vint(self.rescore_doc_ids.len() as i32);
+        for (index, docs) in &self.rescore_doc_ids {
+            out.write_vint(*index);
+            out.write_vint(docs.len() as i32);
+            docs.iter().for_each(|d| out.write_vint(*d));
+        }
         // rank shard result
         out.write_bool(false);
         if batched {
@@ -465,6 +473,9 @@ pub struct TopDocs {
     pub lower_bound: bool,
     pub sort_fields: Option<Vec<MergeSortField>>,
     pub score_docs: Vec<ScoreDoc>,
+    /// a collapse's (TopFieldGroups): its field and each score document's
+    /// group value (the sort fields are then always given)
+    pub collapse: Option<(String, Vec<SortFieldValue>)>,
 }
 
 /// SortField.Type, by its ordinal (the types a merged sort field has)
@@ -683,7 +694,7 @@ pub fn write_node_query_response(
     if version.supports(self::version("batched_response_might_include_reduction_failure")) {
         out.write_bool(false);
     }
-    // Lucene.writeTopDocsIncludingShardIndex: none, or score documents
+    // Lucene.writeTopDocsIncludingShardIndex: none, score, field or group documents
     match top_docs {
         None if version.supports(self::version("search_incremental_top_docs_null")) => out.write_byte(0xff),
         None => {
@@ -692,13 +703,20 @@ pub fn write_node_query_response(
             out.write_vint(0);
         }
         Some(t) => {
-            out.write_byte(if t.sort_fields.is_some() { 1 } else { 0 });
+            out.write_byte(match (&t.collapse, &t.sort_fields) {
+                (Some(_), _) => 2,
+                (None, Some(_)) => 1,
+                (None, None) => 0,
+            });
             write_total_hits(out, t.total_hits, t.lower_bound);
+            if let Some((field, _)) = &t.collapse {
+                out.write_string(field);
+            }
             if let Some(fields) = &t.sort_fields {
                 write_sort_fields(fields, out);
             }
             out.write_vint(t.score_docs.len() as i32);
-            for d in &t.score_docs {
+            for (i, d) in t.score_docs.iter().enumerate() {
                 if t.sort_fields.is_some() {
                     // Lucene.writeFieldDoc: the values, then the document
                     out.write_vint(d.fields.len() as i32);
@@ -706,6 +724,10 @@ pub fn write_node_query_response(
                 }
                 out.write_vint(d.doc);
                 out.write_float(d.score);
+                // a group's value goes after its document (writeSortValue)
+                if let Some((_, values)) = &t.collapse {
+                    values[i].write(out);
+                }
                 out.write_vint(d.shard_index);
             }
         }
@@ -975,6 +997,7 @@ mod tests {
             terminated_early: None,
             service_time_ewma: ewma,
             node_queue_size: 0,
+            rescore_doc_ids: Vec::new(),
         })
     }
 
@@ -1069,6 +1092,7 @@ mod tests {
             total_hits: 2,
             lower_bound: false,
             sort_fields: None,
+            collapse: None,
             score_docs: vec![
                 ScoreDoc { doc: 0, score, shard_index: 1, fields: Vec::new() },
                 ScoreDoc { doc: 1, score, shard_index: 1, fields: Vec::new() },
@@ -1119,7 +1143,7 @@ mod tests {
             })
         };
         let doc = |doc, n, shard_index| ScoreDoc { doc, score: f32::NAN, shard_index, fields: vec![SortFieldValue::Long(n)] };
-        let top_docs = TopDocs { total_hits: 3, lower_bound: false, sort_fields: Some(n_desc()), score_docs: vec![doc(0, 3, 0), doc(1, 2, 1), doc(0, 1, 1)] };
+        let top_docs = TopDocs { total_hits: 3, lower_bound: false, sort_fields: Some(n_desc()), score_docs: vec![doc(0, 3, 0), doc(1, 2, 1), doc(0, 1, 1)], collapse: None };
         let stats = TopDocsStats {
             track_total_hits_up_to: 10_000,
             max_score: f32::NEG_INFINITY,
@@ -1132,6 +1156,94 @@ mod tests {
         let mut out = StreamOut::new();
         write_node_query_response(&[sorted(11, 2_506_586), sorted(12, 2_865_017)], Some(&top_docs), None, &stats, &mut out, es()).unwrap();
         assert_eq!(out.into_bytes(), include_bytes!("../testdata/node_query_response_sorted.bin").to_vec());
+    }
+
+    #[test]
+    fn a_node_query_request_reads_its_collapse_and_writes_it_back() {
+        // the search source, written again, is the request's own bytes
+        let source_of = |golden: &[u8]| {
+            let r = NodeQueryRequest::read_request(golden, es()).unwrap();
+            let source = r.search.source.unwrap();
+            let mut out = StreamOut::new();
+            source.write(&mut out, es());
+            let bytes = out.into_bytes();
+            assert!(golden.windows(bytes.len()).any(|w| w == bytes.as_slice()));
+            source.collapse.unwrap()
+        };
+        // "collapse":{"field":"tag","inner_hits":{"name":"top","size":2,"sort":[{"n":"desc"}]}}
+        let c = source_of(include_bytes!("../testdata/node_query_request_collapse_inner_hits.bin"));
+        assert_eq!((c.field.as_str(), c.max_concurrent_group_requests, c.inner_hits.len()), ("tag", 0, 1));
+        let h = &c.inner_hits[0];
+        assert_eq!((h.name.as_deref(), h.from, h.size, h.sorts.as_ref().map(Vec::len)), (Some("top"), 0, 2, Some(1)));
+        // "max_concurrent_group_searches":2,"inner_hits":[{"name":"a","size":1},
+        // {"name":"b","from":1,"size":2,"_source":false,"docvalue_fields":["n"],"version":true}]
+        let c = source_of(include_bytes!("../testdata/node_query_request_collapse_two_inner_hits.bin"));
+        assert_eq!(c.max_concurrent_group_requests, 2);
+        let names: Vec<_> = c.inner_hits.iter().map(|h| (h.name.as_deref(), h.from, h.size, h.version)).collect();
+        assert_eq!(names, [(Some("a"), 0, 1, false), (Some("b"), 1, 2, true)]);
+        let b = &c.inner_hits[1];
+        assert!(b.fetch_source.is_some() && b.docvalue_fields.as_ref().is_some_and(|f| f[0].field == "n"));
+        // "inner_hits":{"name":"i","collapse":{"field":"n"}}
+        let c = source_of(include_bytes!("../testdata/node_query_request_collapse_inner_collapse.bin"));
+        let inner = c.inner_hits[0].collapse.as_ref().unwrap();
+        assert_eq!((inner.field.as_str(), inner.inner_hits.len()), ("n", 0));
+    }
+
+    #[test]
+    fn a_collapsed_node_query_response_holds_group_documents() {
+        let session = || "J_Hg6-P5S0KJInCYr8ycOg".to_string();
+        let shard = |id: Option<i64>, ewma, sort| {
+            Ok(ShardQueryResult {
+                context_id: id.map(|id| ContextId { id, session_id: session(), searcher_id: None }),
+                from: 0,
+                size: 10,
+                top_docs: None,
+                sort: Some((vec![DocValueFormat::Raw], sort)),
+                timed_out: false,
+                terminated_early: None,
+                service_time_ewma: ewma,
+                node_queue_size: 0,
+                rescore_doc_ids: Vec::new(),
+            })
+        };
+        let stats = |max_score| TopDocsStats {
+            track_total_hits_up_to: 10_000,
+            max_score,
+            total_hits: 5,
+            lower_bound: false,
+            fetch_hits: 4,
+            timed_out: false,
+            terminated_early: None,
+        };
+        let group = |g: &str| SortFieldValue::BytesRef(g.as_bytes().to_vec());
+        // by relevance: the first shard holds none of the top groups, so its
+        // live context is freed and its id left out
+        let score = vec![MergeSortField { field: None, ty: LuceneSortType::Score, missing: SortMissing::Null, reverse: false }];
+        let doc = |doc, bits: u32| ScoreDoc { doc, score: f32::from_bits(bits), shard_index: 1, fields: vec![SortFieldValue::Float(f32::from_bits(bits))] };
+        let top_docs = TopDocs {
+            total_hits: 5,
+            lower_bound: false,
+            sort_fields: Some(score.clone()),
+            score_docs: vec![doc(2, 0x3f95_0379), doc(0, 0x3f78_b615), doc(3, 0x3e4b_3aa2)],
+            collapse: Some(("tag".into(), vec![group("b"), group("a"), group("c")])),
+        };
+        let mut out = StreamOut::new();
+        let results = [shard(None, 0, score.clone()), shard(Some(2), 0, score)];
+        write_node_query_response(&results, Some(&top_docs), None, &stats(f32::from_bits(0x3f95_0379)), &mut out, es()).unwrap();
+        assert_eq!(out.into_bytes(), include_bytes!("../testdata/node_query_response_collapse.bin").to_vec());
+        // sorted on n, descending: a group doc goes without a score
+        let doc = |doc, n, shard_index| ScoreDoc { doc, score: f32::NAN, shard_index, fields: vec![SortFieldValue::Long(n)] };
+        let top_docs = TopDocs {
+            total_hits: 5,
+            lower_bound: false,
+            sort_fields: Some(n_desc()),
+            score_docs: vec![doc(3, 5, 1), doc(2, 4, 1), doc(0, 3, 0)],
+            collapse: Some(("tag".into(), vec![group("c"), group("b"), group("a")])),
+        };
+        let mut out = StreamOut::new();
+        let results = [shard(Some(5), 5_056_548, n_desc()), shard(Some(6), 5_174_098, n_desc())];
+        write_node_query_response(&results, Some(&top_docs), None, &stats(f32::NEG_INFINITY), &mut out, es()).unwrap();
+        assert_eq!(out.into_bytes(), include_bytes!("../testdata/node_query_response_collapse_sorted.bin").to_vec());
     }
 
     #[test]

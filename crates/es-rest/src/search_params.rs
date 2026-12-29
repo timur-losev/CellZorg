@@ -160,6 +160,11 @@ pub struct SearchParams {
     /// the query phase of a node that joined this one, searching one shard:
     /// where the search leaves the Lucene doc ids of its window's hits
     pub(crate) wire_docs: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<i32>>>>>,
+    /// each rescorer's rescored documents (RescoreDocIds), for the query
+    /// phase of a joined node
+    pub(crate) wire_rescored: Option<std::sync::Arc<std::sync::Mutex<Option<Vec<(i32, Vec<i32>)>>>>>,
+    /// a collapsed search's groups, for the query phase of a joined node
+    pub(crate) wire_groups: Option<std::sync::Arc<std::sync::Mutex<Option<crate::collapse::WireGroups>>>>,
     /// the query phase of a node that joined this one, searching one shard:
     /// where the fetch leaves each explained hit's explanation, by its
     /// place in the window

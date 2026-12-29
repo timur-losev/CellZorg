@@ -13,6 +13,8 @@
 //     over match_all), ScriptRescorer (rescore, combine, explain)}.java,
 //   DefaultSearchContext.java (preProcess: the sort and the window),
 //   query/QueryPhaseCollectorManager.java (numDocs over the windows)
+//   internal/SearchContext.java (rescoreDocIds: each rescorer's rescored
+//     documents for the shard result)
 //   builder/SearchSourceBuilder.java (parseXContent: the rescore key)
 //
 // The `rescore` section of a search: each rescorer, in turn, scores the
@@ -519,7 +521,7 @@ fn java_float_compare(a: f32, b: f32) -> std::cmp::Ordering {
 /// RescorePhase.execute over a shard's hits (score-ordered, shard-global
 /// doc ids): each rescorer in turn (QueryRescorer.rescore). Also gives
 /// the documents each rescorer's window held (RescoreContext's rescored
-/// docs, sorted), which the explanations read.
+/// docs, in the window's order), which the explanations read.
 pub(crate) fn rescore(
     reader: &mut IndexReader,
     mut hits: Vec<Hit>,
@@ -538,7 +540,6 @@ pub(crate) fn rescore(
         let window = r.window() as usize;
         let n = window.min(hits.len());
         *window_docs = hits[..n].iter().map(|h| h.doc).collect();
-        window_docs.sort_unstable();
         if let Kind::Script(script) = &r.kind {
             let script = script.as_ref().ok_or_else(|| EsException::internal("a script rescorer that was not built"))?;
             let mut rest = hits.split_off(n);
@@ -584,6 +585,53 @@ pub(crate) fn rescore(
     Ok((hits, rescored))
 }
 
+/// SearchContext.rescoreDocIds as RescoreDocIds.writeTo writes it: each
+/// rescorer whose window held documents, by its index (a HashMap of small
+/// keys, in ascending order), with those documents. A query rescorer's set
+/// (Collectors.toUnmodifiableSet) iterates in an order salted for each JVM
+/// run, given here ascending; a script rescorer's (Collectors.toSet, a
+/// HashSet) in the HashSet's order of the window's documents.
+pub(crate) fn wire_doc_ids(rescorers: &[QueryRescorer], windows: &[Vec<i32>]) -> Vec<(i32, Vec<i32>)> {
+    rescorers
+        .iter()
+        .zip(windows)
+        .enumerate()
+        .filter(|(_, (_, w))| !w.is_empty())
+        .map(|(i, (r, w))| {
+            let docs = match r.kind {
+                Kind::Query => {
+                    let mut docs = w.clone();
+                    docs.sort_unstable();
+                    docs.dedup();
+                    docs
+                }
+                Kind::Script(_) => java_hash_set_order(w),
+            };
+            (i as i32, docs)
+        })
+        .collect()
+}
+
+/// The iteration order of a java.util.HashSet<Integer> the values are
+/// added to in turn: by bucket (Integer.hashCode spread by HashMap.hash,
+/// masked by a table of 16 that doubles past 0.75 of its size), each
+/// bucket in the order its values came (a resize keeps that order).
+fn java_hash_set_order(values: &[i32]) -> Vec<i32> {
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<i32> = values.iter().copied().filter(|v| seen.insert(*v)).collect();
+    let mut table = 16usize;
+    while unique.len() > table * 3 / 4 {
+        table *= 2;
+    }
+    let bucket = |v: i32| {
+        let h = v as u32;
+        ((h ^ (h >> 16)) as usize) & (table - 1)
+    };
+    let mut order: Vec<(usize, usize, i32)> = unique.iter().enumerate().map(|(k, &v)| (bucket(v), k, v)).collect();
+    order.sort_unstable();
+    order.into_iter().map(|(_, _, v)| v).collect()
+}
+
 /// Each rescorer's Rescorer.explain over a hit's explanation, in turn
 /// (ExplainPhase): `doc` is shard-global, `rescored` what `rescore` gave.
 pub(crate) fn explain(
@@ -597,7 +645,7 @@ pub(crate) fn explain(
     let leaf = reader.leaves.partition_point(|l| l.doc_base <= doc) - 1;
     let local = doc - reader.leaves[leaf].doc_base;
     for (r, window) in rescorers.iter().zip(rescored) {
-        let in_window = window.binary_search(&doc).is_ok();
+        let in_window = window.contains(&doc);
         explanation = match &r.kind {
             // QueryRescorer.explain
             Kind::Query => {
@@ -670,6 +718,21 @@ pub(crate) fn explain_failure(e: core_codec_lucene::reader::BoxErr, query: &Quer
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_java_hash_set_of_doc_ids_iterates_by_bucket_then_insertion() {
+        assert_eq!(java_hash_set_order(&[3, 0, 2, 1]), [0, 1, 2, 3]);
+        // 17 and 1 share bucket 1 of 16, in the order they came; 65536
+        // spreads to 65537, bucket 1 too
+        assert_eq!(java_hash_set_order(&[17, 2, 1, 65536]), [17, 1, 65536, 2]);
+        // a 13th value doubles the table to 32: 16 leaves bucket 0
+        let mut values = vec![16];
+        values.extend(0..12);
+        let mut expected: Vec<i32> = (0..12).collect();
+        expected.push(16);
+        assert_eq!(java_hash_set_order(&values), expected);
+        assert_eq!(java_hash_set_order(&[16, 0]), [16, 0]);
+    }
 
     #[test]
     fn score_modes_combine() {
