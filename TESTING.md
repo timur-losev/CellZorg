@@ -567,6 +567,7 @@ too, `index/100_field_name_length_limit.yml`, so 2,600 tests run):
 | 2026-12-29 | efbc989: nodes join this node as their master and follow the states it publishes (peers discovery, joins, publication, leader and follower checks) | 2572 of 2600 (98.9%): no change, the transport layer is outside the YAML suite |
 | 2026-12-29 | 4f3c11d: the master node actions joined nodes forward (cluster health, index creation and deletion, mapping and settings updates), the REST handlers they share factored out | 2572 of 2600 (98.9%): no change, no regressions |
 | 2026-12-29 | 25ef42a: node statistics, shard-level gets, multi gets, bulks and refreshes for joined nodes, compressed transport messages read | 2572 of 2600 (98.9%): no change, no regressions |
+| 2026-12-29 | 31c149b: updates for joined nodes, and the batched query, fetch and free context phases of their searches, plain Java exceptions written with their own codes | 2572 of 2600 (98.9%): no change, no regressions |
 
 The first two runs were depressed by a cz bug: at test 1,375
 (`search/160_exists_query`) a refresh panicked on a text field holding
