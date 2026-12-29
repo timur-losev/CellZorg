@@ -324,7 +324,7 @@ fn exclude_inference_version() -> TransportVersion {
 }
 
 impl FetchSource {
-    fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<FetchSource> {
+    pub(crate) fn read(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<FetchSource> {
         let fetch_source = input.read_bool()?;
         let exclude_vectors = if version.supports(exclude_vectors_version()) { input.read_optional_bool()? } else { None };
         let exclude_inference_fields =
@@ -334,7 +334,7 @@ impl FetchSource {
         Ok(FetchSource { fetch_source, exclude_vectors, exclude_inference_fields, includes, excludes })
     }
 
-    fn write(&self, out: &mut StreamOut, version: TransportVersion) {
+    pub(crate) fn write(&self, out: &mut StreamOut, version: TransportVersion) {
         out.write_bool(self.fetch_source);
         if version.supports(exclude_vectors_version()) {
             out.write_optional_bool(self.exclude_vectors);
@@ -917,7 +917,7 @@ impl SearchSource {
 /// A parent task (TaskId): none, or a node id and task id.
 pub type ParentTask = Option<(String, i64)>;
 
-fn read_parent_task(input: &mut StreamIn<'_>) -> Result<ParentTask> {
+pub(crate) fn read_parent_task(input: &mut StreamIn<'_>) -> Result<ParentTask> {
     let node = input.read_string()?;
     if node.is_empty() {
         return Ok(None);
@@ -925,7 +925,7 @@ fn read_parent_task(input: &mut StreamIn<'_>) -> Result<ParentTask> {
     Ok(Some((node, input.read_long()?)))
 }
 
-fn write_parent_task(task: &ParentTask, out: &mut StreamOut) {
+pub(crate) fn write_parent_task(task: &ParentTask, out: &mut StreamOut) {
     match task {
         Some((node, id)) => {
             out.write_string(node);
@@ -1165,7 +1165,7 @@ pub struct DocumentField {
 }
 
 impl DocumentField {
-    fn read(input: &mut StreamIn<'_>) -> Result<DocumentField> {
+    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<DocumentField> {
         let name = input.read_string()?;
         let values = input.read_generics()?;
         let ignored_values = input.read_generics()?;
@@ -1175,7 +1175,7 @@ impl DocumentField {
         Ok(DocumentField { name, values, ignored_values })
     }
 
-    fn write(&self, out: &mut StreamOut) {
+    pub(crate) fn write(&self, out: &mut StreamOut) {
         out.write_string(&self.name);
         out.write_vint(self.values.len() as i32);
         for v in &self.values {

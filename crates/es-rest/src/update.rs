@@ -826,7 +826,7 @@ impl JMap {
     }
 
     /// the entry positions in iteration order
-    fn iteration_order(&self) -> Vec<usize> {
+    pub(crate) fn iteration_order(&self) -> Vec<usize> {
         if self.hashed {
             let keys: Vec<&str> = self.entries.iter().map(|(k, _)| k.as_str()).collect();
             hash_map_order(&keys)

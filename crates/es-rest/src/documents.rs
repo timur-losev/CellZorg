@@ -2087,6 +2087,47 @@ pub(crate) fn shard_get_with_source(
     checked
 }
 
+/// What a shard's get returns: the document, its source as fetched (None:
+/// not fetched) and the fields of a found document.
+pub(crate) type ShardGot = (Option<es_index::engine::GetResult>, Option<Vec<u8>>, Option<crate::fetch_doc_fields::GetFields>);
+
+/// ShardGetService.get with its fetch (innerGetFetch): the document, the
+/// source as the fetch source context (normalizeFetchSourceContent) asks
+/// for it, and the requested stored fields with the metadata fields.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shard_get_fetch(
+    svc: &IndexService,
+    id: &str,
+    routing: Option<&str>,
+    realtime: bool,
+    refresh: bool,
+    version: i64,
+    version_type: VersionType,
+    stored: Option<&[String]>,
+    fetch_source: Option<&FetchSourceContext>,
+    force_synthetic: bool,
+) -> Result<ShardGot, EsException> {
+    let fetch = crate::fetch_doc_fields::get_fetch_source(fetch_source, stored);
+    let request = crate::synthetic_vectors::source_request(&svc.mapping(), fetch.as_ref(), force_synthetic);
+    let found = shard_get_with_source(svc, id, routing, realtime, refresh, version, version_type, stored.is_some(), &request)?;
+    let fields = match &found {
+        Some(g) => Some(crate::fetch_doc_fields::get_fields(
+            &svc.mapping(),
+            stored,
+            fetch.as_ref().is_none_or(|f| f.fetch),
+            &g.stored,
+            g.routing.as_deref(),
+            &g.ignored,
+        )?),
+        None => None,
+    };
+    let source = match &found {
+        Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), g, fetch.as_ref())?,
+        None => None,
+    };
+    Ok((found, source, fields))
+}
+
 /// GetResult.toXContent; `source` is the source fetched (None: not
 /// fetched); `fields` the fields of the result (without, the metadata is
 /// the document's _routing).

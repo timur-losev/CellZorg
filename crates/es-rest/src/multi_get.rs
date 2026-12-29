@@ -442,39 +442,19 @@ fn get_item(
     svc.check_routing_required(id, routing.as_deref()).map_err(|e| (concrete.clone(), e))?;
     // the shard request: TransportShardMultiGetAction.checkRequestBlock
     read_block(&svc).map_err(|e| (concrete.clone(), e))?;
-    let shard = || {
-        let stored = item.stored_fields.as_deref();
-        let fetch = crate::fetch_doc_fields::get_fetch_source(item.fetch_source.as_ref(), stored);
-        let request = crate::synthetic_vectors::source_request(&svc.mapping(), fetch.as_ref(), force_synthetic);
-        let found = crate::documents::shard_get_with_source(
-            &svc,
-            id,
-            routing.as_deref(),
-            realtime,
-            refresh,
-            item.version,
-            item.version_type,
-            stored.is_some(),
-            &request,
-        )?;
-        let fields = match &found {
-            Some(g) => Some(crate::fetch_doc_fields::get_fields(
-                &svc.mapping(),
-                stored,
-                fetch.as_ref().is_none_or(|f| f.fetch),
-                &g.stored,
-                g.routing.as_deref(),
-                &g.ignored,
-            )?),
-            None => None,
-        };
-        let source = match &found {
-            Some(g) => crate::synthetic_vectors::get_source(&svc.mapping(), g, fetch.as_ref())?,
-            None => None,
-        };
-        Ok((found, source, fields))
-    };
-    let (found, source, fields) = shard().map_err(|e| (concrete.clone(), e))?;
+    let (found, source, fields) = crate::documents::shard_get_fetch(
+        &svc,
+        id,
+        routing.as_deref(),
+        realtime,
+        refresh,
+        item.version,
+        item.version_type,
+        item.stored_fields.as_deref(),
+        item.fetch_source.as_ref(),
+        force_synthetic,
+    )
+    .map_err(|e| (concrete.clone(), e))?;
     Ok((concrete, found, source, fields))
 }
 
