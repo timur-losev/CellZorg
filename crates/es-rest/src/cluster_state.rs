@@ -1080,7 +1080,11 @@ fn whole_metadata(
         for (k, v) in fields {
             let known = ["version", "cluster_uuid", "cluster_uuid_committed", "cluster_coordination", "projects", "settings", "hashes_of_consistent_settings"];
             let empty = matches!(v, SmileValue::Object(o) if o.is_empty());
-            if !known.contains(&k.as_str()) && !(k == "reserved_state" && empty) {
+            if k == es_index::desired_nodes::TYPE {
+                if let Some(d) = svc.latest_desired_nodes()? {
+                    md.cluster_customs.push(es_transport::metadata::ClusterCustom::DesiredNodes(d));
+                }
+            } else if !known.contains(&k.as_str()) && !(k == "reserved_state" && empty) {
                 refused.push(k.clone());
             }
         }
@@ -1156,6 +1160,14 @@ fn whole_metadata(
                     templates.push((name, t));
                 }
                 md.project.customs.push(ProjectCustom::IndexTemplates(templates));
+            }
+            "streams" => {
+                let m = svc.streams_metadata();
+                md.project.customs.push(ProjectCustom::Streams {
+                    logs_enabled: m.logs_enabled,
+                    logs_ecs_enabled: m.logs_ecs_enabled,
+                    logs_otel_enabled: m.logs_otel_enabled,
+                });
             }
             "data_stream" => {
                 let (streams, aliases) = wire_data_streams(v, &svc.data_streams()?)?;

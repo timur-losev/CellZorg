@@ -16,6 +16,10 @@
 //   script/ScriptMetadata.java, script/StoredScriptSource.java
 //   ingest/IngestMetadata.java, ingest/PipelineConfiguration.java
 //   common/io/stream/VersionedNamedWriteable.java (writeVersionedWriteables)
+//   cluster/metadata/StreamsMetadata.java (StreamInput constructor, writeTo)
+//   cluster/metadata/DesiredNodesMetadata.java, DesiredNodes.java,
+//     DesiredNode.java, DesiredNodeWithStatus.java (readFrom, writeTo)
+//   common/unit/ByteSizeValue.java, common/unit/Processors.java
 //
 // The cluster state's metadata as the transport protocol carries it on a
 // multi-project stream: the cluster-wide part, then the default project
@@ -151,6 +155,138 @@ pub enum ProjectCustom {
     IndexTemplates(Vec<(String, es_index::index_templates::ComposableIndexTemplate)>),
     /// DataStreamMetadata ("data_stream"): the data streams and aliases
     DataStreams(Vec<DataStream>, Vec<DataStreamAlias>),
+    /// StreamsMetadata ("streams")
+    Streams { logs_enabled: bool, logs_ecs_enabled: bool, logs_otel_enabled: bool },
+}
+
+/// The cluster customs this node models (Metadata.ClusterCustom)
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClusterCustom {
+    /// DesiredNodesMetadata ("desired_nodes"): the latest desired nodes
+    DesiredNodes(es_index::desired_nodes::DesiredNodes),
+}
+
+impl ClusterCustom {
+    /// getWriteableName
+    pub fn name(&self) -> &'static str {
+        match self {
+            ClusterCustom::DesiredNodes(_) => "desired_nodes",
+        }
+    }
+
+    /// DesiredNodesMetadata.writeTo: DesiredNodes.writeTo
+    fn write(&self, out: &mut StreamOut, version: TransportVersion) -> Result<()> {
+        match self {
+            ClusterCustom::DesiredNodes(d) => {
+                if !version.supports(TransportVersion::from_name("remove_desired_node_version")) {
+                    return err(format!("desired nodes for transport version [{version}] are not supported yet"));
+                }
+                out.write_string(&d.history_id);
+                out.write_long(d.version);
+                out.write_vint(d.nodes.len() as i32);
+                for n in &d.nodes {
+                    // DesiredNode.writeTo
+                    let node = &n.node;
+                    write_nullable_settings(&node.settings, out);
+                    match node.processors {
+                        Some(p) => {
+                            out.write_bool(true);
+                            out.write_double(p);
+                        }
+                        None => out.write_bool(false),
+                    }
+                    match &node.processors_range {
+                        Some(r) => {
+                            out.write_bool(true);
+                            out.write_double(r.min);
+                            match r.max {
+                                Some(max) => {
+                                    out.write_bool(true);
+                                    out.write_double(max);
+                                }
+                                None => out.write_bool(false),
+                            }
+                        }
+                        None => out.write_bool(false),
+                    }
+                    write_byte_size(&node.memory, out, version);
+                    write_byte_size(&node.storage, out, version);
+                    out.write_short(n.status as i16);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// readNamedWriteable(Metadata.ClusterCustom.class, name)
+    fn read(name: &str, input: &mut StreamIn<'_>, version: TransportVersion) -> Result<ClusterCustom> {
+        use es_index::desired_nodes::{DesiredNode, DesiredNodeWithStatus, DesiredNodes, ProcessorsRange, Status};
+        match name {
+            "desired_nodes" => {
+                if !version.supports(TransportVersion::from_name("remove_desired_node_version")) {
+                    return err(format!("desired nodes of transport version [{version}] are not supported yet"));
+                }
+                let history_id = input.read_string()?;
+                let nodes_version = input.read_long()?;
+                let n = input.read_count()?;
+                let mut nodes = Vec::with_capacity(n);
+                let es = |e: es_index::errors::EsException| StreamError(e.reason);
+                for _ in 0..n {
+                    let settings = read_nullable_settings(input)?;
+                    let processors = if input.read_bool()? { Some(input.read_double()?) } else { None };
+                    let range = if input.read_bool()? {
+                        let min = input.read_double()?;
+                        let max = if input.read_bool()? { Some(input.read_double()?) } else { None };
+                        Some(ProcessorsRange::new(min, max).map_err(es)?)
+                    } else {
+                        None
+                    };
+                    let memory = read_byte_size(input, version)?;
+                    let storage = read_byte_size(input, version)?;
+                    let status = match input.read_short()? {
+                        0 => Status::Pending,
+                        1 => Status::Actualized,
+                        other => return err(format!("unknown desired node status [{other}]")),
+                    };
+                    nodes.push(DesiredNodeWithStatus { node: DesiredNode::new(settings, processors, range, memory, storage).map_err(es)?, status });
+                }
+                Ok(ClusterCustom::DesiredNodes(DesiredNodes::create(&history_id, nodes_version, nodes).map_err(es)?))
+            }
+            other => err(format!("the cluster custom [{other}] is not supported yet")),
+        }
+    }
+}
+
+/// ByteSizeValue.writeTo: the size (in bytes from the version that always
+/// uses them), then the unit's ordinal
+fn write_byte_size(v: &es_index::byte_size::ByteSizeValue, out: &mut StreamOut, version: TransportVersion) {
+    if version.supports(TransportVersion::from_name("byte_size_value_always_uses_bytes")) {
+        out.write_zlong(v.bytes);
+    } else {
+        out.write_zlong(v.bytes / v.desired_unit.to_bytes());
+    }
+    out.write_vint(v.desired_unit as i32);
+}
+
+/// ByteSizeValue.readFrom
+fn read_byte_size(input: &mut StreamIn<'_>, version: TransportVersion) -> Result<es_index::byte_size::ByteSizeValue> {
+    use es_index::byte_size::Unit;
+    let size = input.read_zlong()?;
+    let unit = match input.read_vint()? {
+        0 => Unit::Bytes,
+        1 => Unit::Kb,
+        2 => Unit::Mb,
+        3 => Unit::Gb,
+        4 => Unit::Tb,
+        5 => Unit::Pb,
+        other => return err(format!("unknown byte size unit ordinal [{other}]")),
+    };
+    let bytes = if version.supports(TransportVersion::from_name("byte_size_value_always_uses_bytes")) {
+        size
+    } else {
+        size.checked_mul(unit.to_bytes()).ok_or_else(|| StreamError(format!("a byte size of [{size}] [{unit:?}] overflows")))?
+    };
+    Ok(es_index::byte_size::ByteSizeValue { bytes, desired_unit: unit })
 }
 
 impl PartialEq for ProjectCustom {
@@ -163,6 +299,10 @@ impl PartialEq for ProjectCustom {
             (Repositories(a), Repositories(b)) => a == b,
             (ComponentTemplates(a), ComponentTemplates(b)) => a == b,
             (DataStreams(a, x), DataStreams(b, y)) => a == b && x == y,
+            (
+                Streams { logs_enabled: a, logs_ecs_enabled: b, logs_otel_enabled: c },
+                Streams { logs_enabled: x, logs_ecs_enabled: y, logs_otel_enabled: z },
+            ) => (a, b, c) == (x, y, z),
             // ComposableIndexTemplate.equals: the content and the dates
             (IndexTemplates(a), IndexTemplates(b)) => {
                 a.len() == b.len()
@@ -189,6 +329,7 @@ impl ProjectCustom {
             ProjectCustom::ComponentTemplates(_) => "component_template",
             ProjectCustom::IndexTemplates(_) => "index_template",
             ProjectCustom::DataStreams(..) => "data_stream",
+            ProjectCustom::Streams { .. } => "streams",
         }
     }
 
@@ -198,6 +339,13 @@ impl ProjectCustom {
             ProjectCustom::ComponentTemplates(templates) => write_component_templates(templates, out, version)?,
             ProjectCustom::IndexTemplates(templates) => write_index_templates(templates, out, version)?,
             ProjectCustom::DataStreams(streams, aliases) => write_data_streams(streams, aliases, out, version)?,
+            ProjectCustom::Streams { logs_enabled, logs_ecs_enabled, logs_otel_enabled } => {
+                out.write_bool(*logs_enabled);
+                if version.supports(TransportVersion::from_name("stream_split_version")) {
+                    out.write_bool(*logs_ecs_enabled);
+                    out.write_bool(*logs_otel_enabled);
+                }
+            }
             ProjectCustom::IndexGraveyard(tombstones) => {
                 out.write_vint(tombstones.len() as i32);
                 for t in tombstones {
@@ -247,6 +395,12 @@ impl ProjectCustom {
             "data_stream" => {
                 let (streams, aliases) = read_data_streams(input, version)?;
                 ProjectCustom::DataStreams(streams, aliases)
+            }
+            "streams" => {
+                let logs_enabled = input.read_bool()?;
+                let (logs_ecs_enabled, logs_otel_enabled) =
+                    if version.supports(TransportVersion::from_name("stream_split_version")) { (input.read_bool()?, input.read_bool()?) } else { (false, false) };
+                ProjectCustom::Streams { logs_enabled, logs_ecs_enabled, logs_otel_enabled }
             }
             "index-graveyard" => {
                 let n = input.read_count()?;
@@ -334,6 +488,8 @@ pub struct Metadata {
     pub persistent_settings: BTreeMap<String, SettingValue>,
     /// the hashes of consistent settings (a HashMap)
     pub hashes_of_consistent_settings: Vec<(String, String)>,
+    /// the cluster customs (a HashMap: in the order of their names' hashes)
+    pub cluster_customs: Vec<ClusterCustom>,
     pub project: Project,
 }
 
@@ -416,8 +572,12 @@ impl Metadata {
                 .map(|(k, v)| (Generic::String(k.clone()), Generic::String(v.clone())))
                 .collect(),
         });
-        // the cluster customs, the reserved state
-        out.write_vint(0);
+        out.write_vint(self.cluster_customs.len() as i32);
+        for c in &self.cluster_customs {
+            out.write_string(c.name());
+            c.write(out, version)?;
+        }
+        // the reserved state
         out.write_vint(0);
         // the projects: the default one
         out.write_vint(1);
@@ -481,10 +641,10 @@ impl Metadata {
                 .collect::<Result<Vec<_>>>()?,
             _ => return err("the hashes of consistent settings are not a map"),
         };
-        let n = input.read_vint()?;
-        if n != 0 {
+        let mut cluster_customs = Vec::new();
+        for _ in 0..input.read_count()? {
             let name = input.read_string()?;
-            return err(format!("the cluster custom [{name}] is not supported yet"));
+            cluster_customs.push(ClusterCustom::read(&name, input, version)?);
         }
         if input.read_vint()? != 0 {
             return err("reserved cluster state is not supported yet");
@@ -530,6 +690,7 @@ impl Metadata {
             transient_settings,
             persistent_settings,
             hashes_of_consistent_settings,
+            cluster_customs,
             project: project.unwrap_or_default(),
         })
     }
@@ -556,6 +717,7 @@ mod tests {
             transient_settings: BTreeMap::new(),
             persistent_settings: persistent,
             hashes_of_consistent_settings: vec![("k".into(), "h".into())],
+            cluster_customs: vec![ClusterCustom::DesiredNodes(desired_nodes())],
             project: Project {
                 indices: vec![],
                 templates: vec![LegacyTemplate {
@@ -585,6 +747,7 @@ mod tests {
                         source: "1".into(),
                         options: vec![("content_type".into(), "application/json".into())],
                     }]),
+                    ProjectCustom::Streams { logs_enabled: true, logs_ecs_enabled: false, logs_otel_enabled: true },
                     ProjectCustom::ComponentTemplates(vec![("ct".into(), component_template())]),
                     ProjectCustom::IndexTemplates(vec![(
                         "it".into(),
@@ -629,6 +792,33 @@ mod tests {
                 ],
             },
         }
+    }
+
+    fn desired_nodes() -> es_index::desired_nodes::DesiredNodes {
+        use es_index::byte_size::{ByteSizeValue, Unit};
+        use es_index::desired_nodes::{DesiredNode, DesiredNodeWithStatus, DesiredNodes, ProcessorsRange, Status};
+        let node = |name: &str, processors: Option<f64>, range: Option<ProcessorsRange>| {
+            let mut settings = BTreeMap::new();
+            settings.insert("node.name".to_string(), Some(SettingValue::Str(name.into())));
+            settings.insert("node.roles".to_string(), Some(SettingValue::List(vec!["data".into(), "master".into()])));
+            DesiredNode::new(
+                settings,
+                processors,
+                range,
+                ByteSizeValue { bytes: 2 << 30, desired_unit: Unit::Gb },
+                ByteSizeValue { bytes: 1536, desired_unit: Unit::Bytes },
+            )
+            .unwrap()
+        };
+        DesiredNodes::create(
+            "h1",
+            4,
+            vec![
+                DesiredNodeWithStatus { node: node("a", Some(2.5), None), status: Status::Actualized },
+                DesiredNodeWithStatus { node: node("b", None, Some(ProcessorsRange::new(1.0, Some(4.0)).unwrap())), status: Status::Pending },
+            ],
+        )
+        .unwrap()
     }
 
     fn data_stream() -> DataStream {
