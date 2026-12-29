@@ -10,6 +10,7 @@
 //   search/builder/SearchSourceBuilder.java (SearchSourceBuilder(StreamInput), writeTo)
 //   search/builder/SubSearchSourceBuilder.java
 //   search/builder/SearchSourceBuilder.java (IndexBoost)
+//   search/builder/SearchSourceBuilder.java (ScriptField), search/searchafter/SearchAfterBuilder.java
 //   search/fetch/subphase/FetchSourceContext.java (readFrom, writeTo)
 //   search/fetch/StoredFieldsContext.java
 //   search/fetch/subphase/highlight/{AbstractHighlighterBuilder,HighlightBuilder,
@@ -917,6 +918,49 @@ pub struct SearchSource {
     /// the aggregations (crate::aggregations)
     pub aggregations: Option<crate::aggregations::AggregationTree>,
     pub highlight: Option<Highlight>,
+    /// SearchAfterBuilder's sort values (generic values)
+    pub search_after: Option<Vec<Generic>>,
+    pub script_fields: Option<Vec<ScriptField>>,
+}
+
+/// SearchSourceBuilder.ScriptField: the field's name, its script and
+/// whether a failure of the script is ignored
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptField {
+    pub name: String,
+    pub script: crate::update::Script,
+    pub ignore_failure: bool,
+}
+
+impl ScriptField {
+    /// a flag, then readCollectionAsList(ScriptField::new)
+    pub(crate) fn read_list(input: &mut StreamIn<'_>) -> Result<Option<Vec<ScriptField>>> {
+        if !input.read_bool()? {
+            return Ok(None);
+        }
+        let n = input.read_vint()?;
+        let mut fields = Vec::new();
+        for _ in 0..n.max(0) {
+            let name = input.read_string()?;
+            let script = crate::update::Script::read(input)?;
+            fields.push(ScriptField { name, script, ignore_failure: input.read_bool()? });
+        }
+        Ok(Some(fields))
+    }
+
+    pub(crate) fn write_list(fields: Option<&[ScriptField]>, out: &mut StreamOut) {
+        let Some(fields) = fields else {
+            out.write_bool(false);
+            return;
+        };
+        out.write_bool(true);
+        out.write_vint(fields.len() as i32);
+        for f in fields {
+            out.write_string(&f.name);
+            f.script.write(out);
+            out.write_bool(f.ignore_failure);
+        }
+    }
 }
 
 /// SortOrder, by its ordinal
@@ -1046,6 +1090,8 @@ impl Default for SearchSource {
             sorts: Vec::new(),
             aggregations: None,
             highlight: None,
+            search_after: None,
+            script_fields: None,
         }
     }
 }
@@ -1085,9 +1131,7 @@ impl SearchSource {
         if input.read_bool()? {
             return source_part("rescore");
         }
-        if input.read_bool()? {
-            return source_part("script_fields");
-        }
+        let script_fields = ScriptField::read_list(input)?;
         let size = input.read_vint()?;
         let sorts = if input.read_bool()? {
             let n = input.read_vint()?;
@@ -1110,9 +1154,12 @@ impl SearchSource {
         if input.read_bool()? {
             return source_part("profile");
         }
-        if input.read_bool()? {
-            return source_part("search_after");
-        }
+        let search_after = if input.read_bool()? {
+            let n = input.read_vint()?;
+            Some((0..n.max(0)).map(|_| input.read_generic()).collect::<std::result::Result<Vec<_>, _>>()?)
+        } else {
+            None
+        };
         if input.read_bool()? {
             return source_part("slice");
         }
@@ -1162,6 +1209,8 @@ impl SearchSource {
             sorts,
             aggregations,
             highlight,
+            search_after,
+            script_fields,
         })
     }
 
@@ -1215,9 +1264,9 @@ impl SearchSource {
             }
             None => out.write_vint(0),
         }
-        // no rescorers, no script fields
+        // no rescorers
         out.write_bool(false);
-        out.write_bool(false);
+        ScriptField::write_list(self.script_fields.as_deref(), out);
         out.write_vint(self.size);
         out.write_bool(!self.sorts.is_empty());
         if !self.sorts.is_empty() {
@@ -1238,10 +1287,18 @@ impl SearchSource {
         out.write_bool(self.track_scores);
         out.write_optional_bool(self.version);
         out.write_optional_bool(self.seq_no_primary_term);
-        // no ext builders, no profile, search_after, slice or collapse
+        // no ext builders, no profile
         out.write_vint(0);
         out.write_bool(false);
-        out.write_bool(false);
+        match &self.search_after {
+            Some(values) => {
+                out.write_bool(true);
+                out.write_vint(values.len() as i32);
+                values.iter().for_each(|v| out.write_generic(v));
+            }
+            None => out.write_bool(false),
+        }
+        // no slice or collapse
         out.write_bool(false);
         out.write_bool(false);
         out.write_optional_int(self.track_total_hits_up_to);

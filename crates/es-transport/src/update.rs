@@ -51,7 +51,7 @@ pub struct Script {
 }
 
 impl Script {
-    fn read(input: &mut StreamIn<'_>) -> Result<Script> {
+    pub(crate) fn read(input: &mut StreamIn<'_>) -> Result<Script> {
         let script_type = input.read_vint()?;
         if script_type != SCRIPT_INLINE && script_type != SCRIPT_STORED {
             return Err(StreamError(format!("Unexpected value read for ScriptType got [{script_type}] expected one of [0] or [1]")).into());
@@ -65,7 +65,7 @@ impl Script {
         })
     }
 
-    fn write(&self, out: &mut StreamOut) {
+    pub(crate) fn write(&self, out: &mut StreamOut) {
         out.write_vint(self.script_type);
         out.write_optional_string(self.lang.as_deref());
         out.write_string(&self.id_or_code);

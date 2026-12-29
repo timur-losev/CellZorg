@@ -298,6 +298,49 @@ fn wrap(name: &str, inner: Value) -> Value {
     Value::Object(m)
 }
 
+/// Script.toXContent: the stored id, or the source (a JSON source as
+/// itself, by its content_type option), the language, the options and
+/// params unless empty
+fn script_json(s: &es_transport::update::Script) -> Result<Value, EsException> {
+    let mut o = Map::new();
+    let options = match &s.options {
+        Generic::Map { entries, .. } => entries.clone(),
+        _ => Vec::new(),
+    };
+    let json_source = options.iter().any(|(k, v)| {
+        matches!((k, v), (Generic::String(k), Generic::String(v)) if k == "content_type" && v == "application/json")
+    });
+    if s.script_type == es_transport::update::SCRIPT_STORED {
+        o.insert("id".into(), Value::String(s.id_or_code.clone()));
+    } else if json_source {
+        o.insert("source".into(), serde_json::from_str(&s.id_or_code).unwrap_or_else(|_| Value::String(s.id_or_code.clone())));
+    } else {
+        o.insert("source".into(), Value::String(s.id_or_code.clone()));
+    }
+    if let Some(lang) = &s.lang {
+        o.insert("lang".into(), Value::String(lang.clone()));
+    }
+    if !options.is_empty() {
+        o.insert("options".into(), generic_json(&s.options)?);
+    }
+    if matches!(&s.params, Generic::Map { entries, .. } if !entries.is_empty()) {
+        o.insert("params".into(), generic_json(&s.params)?);
+    }
+    Ok(Value::Object(o))
+}
+
+/// SearchSourceBuilder.ScriptField.toXContent, each under its name
+fn script_fields_json(fields: &[search::ScriptField]) -> Result<Value, EsException> {
+    let mut m = Map::new();
+    for f in fields {
+        let mut o = Map::new();
+        o.insert("script".into(), script_json(&f.script)?);
+        o.insert("ignore_failure".into(), Value::Bool(f.ignore_failure));
+        m.insert(f.name.clone(), Value::Object(o));
+    }
+    Ok(Value::Object(m))
+}
+
 /// A query builder's toXContent.
 fn query_json(q: &Query) -> Result<Value, EsException> {
     let mut m = Map::new();
@@ -505,6 +548,12 @@ fn source_json(s: &SearchSource) -> Result<Value, EsException> {
     }
     if !s.sorts.is_empty() {
         m.insert("sort".into(), Value::Array(s.sorts.iter().map(sort_json).collect::<Result<_, _>>()?));
+    }
+    if let Some(fields) = &s.script_fields {
+        m.insert("script_fields".into(), script_fields_json(fields)?);
+    }
+    if let Some(values) = &s.search_after {
+        m.insert("search_after".into(), Value::Array(values.iter().map(generic_json).collect::<Result<_, _>>()?));
     }
     if let Some(aggs) = &s.aggregations {
         m.insert("aggs".into(), aggs_json(aggs)?);
@@ -754,6 +803,9 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
                 }
                 if let Some(h) = &t.highlight {
                     o.insert("highlight".into(), highlight_json(h)?);
+                }
+                if let Some(fields) = &t.script_fields {
+                    o.insert("script_fields".into(), script_fields_json(fields)?);
                 }
                 body.insert("top_hits".into(), Value::Object(o));
             }

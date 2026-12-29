@@ -151,6 +151,7 @@ pub struct TopHitsBuilder {
     pub from: i32,
     pub size: i32,
     pub highlight: Option<Highlight>,
+    pub script_fields: Option<Vec<crate::search::ScriptField>>,
     /// none: the default order, by score
     pub sorts: Option<Vec<SortBuilder>>,
     pub track_scores: bool,
@@ -167,9 +168,8 @@ impl TopHitsBuilder {
         let stored_fields = if input.read_bool()? { Some(StoredFields::read(input)?) } else { None };
         let from = input.read_vint()?;
         let highlight = if input.read_bool()? { Some(Highlight::read(input, version)?) } else { None };
-        if input.read_bool()? {
-            return not_supported("the script fields of a top_hits aggregation");
-        }
+        // a HashSet, in its order as read
+        let script_fields = crate::search::ScriptField::read_list(input)?;
         let size = input.read_vint()?;
         let sorts = if input.read_bool()? {
             let n = input.read_vint()?;
@@ -189,6 +189,7 @@ impl TopHitsBuilder {
             from,
             size,
             highlight,
+            script_fields,
             sorts,
             track_scores,
             version: hit_version,
@@ -213,8 +214,7 @@ impl TopHitsBuilder {
         if let Some(h) = &self.highlight {
             h.write(out);
         }
-        // no script fields
-        out.write_bool(false);
+        crate::search::ScriptField::write_list(self.script_fields.as_deref(), out);
         out.write_vint(self.size);
         out.write_bool(self.sorts.is_some());
         if let Some(sorts) = &self.sorts {
@@ -1857,6 +1857,17 @@ mod tests {
                                 matched_fields: Some(vec!["k".into(), "k.x".into()]),
                             }],
                         }),
+                        script_fields: Some(vec![crate::search::ScriptField {
+                            name: "twice".into(),
+                            script: crate::update::Script {
+                                script_type: crate::update::SCRIPT_INLINE,
+                                lang: Some("painless".into()),
+                                id_or_code: "doc['n'].value * 2".into(),
+                                options: Generic::Map { linked: false, entries: Vec::new() },
+                                params: Generic::Map { linked: false, entries: vec![(Generic::String("f".into()), Generic::Int(2))] },
+                            },
+                            ignore_failure: true,
+                        }]),
                         sorts: Some(vec![SortBuilder::Score { order: crate::search::SortOrder::Asc }]),
                         track_scores: true,
                         version: true,
