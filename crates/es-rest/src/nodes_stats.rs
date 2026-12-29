@@ -295,6 +295,7 @@ struct NodeStatsData {
     indices: Option<NodeIndicesStats>,
     os: Option<OsSection>,
     process: Option<ProcessSection>,
+    jvm: Option<JvmSection>,
     fs: Option<FsSection>,
     allocations: Option<AllocationFigures>,
     /// the registered repositories' names
@@ -440,6 +441,7 @@ fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
     let indices = if r.indices.any_set() { Some(node.indices_service()?.node_indices_stats(&r.indices)?) } else { None };
     let os = r.metrics.contains("os").then(|| wire_os(os_stats()));
     let process = r.metrics.contains("process").then(|| wire_process(process_stats()));
+    let jvm = r.metrics.contains("jvm").then(local_jvm_stats);
     let fs = r.metrics.contains("fs").then(|| fs_stats(node.indices_service().ok().map(|i| i.data_path())));
     let allocations =
         if r.metrics.contains("allocations") { Some(allocation_figures(node.indices_service()?)?) } else { None };
@@ -450,7 +452,7 @@ fn gather(node: &Node, r: &StatsRequest) -> Result<NodeStatsData, EsException> {
     };
     let thread_pool = r.metrics.contains("thread_pool").then(|| wire_pools(&node.thread_pools.stats()));
     let breakers = r.metrics.contains("breaker").then(|| wire_breakers(&es_index::breaker::service().stats()));
-    Ok(NodeStatsData { timestamp, indices, os, process, fs, allocations, repositories, thread_pool, breakers })
+    Ok(NodeStatsData { timestamp, indices, os, process, jvm, fs, allocations, repositories, thread_pool, breakers })
 }
 
 /// TransportNodesStatsAction.nodeOperation (NodeService.stats) for the
@@ -1159,6 +1161,9 @@ fn render_node(b: &mut XContentBuilder, node: &Node, r: &StatsRequest, data: &No
     }
     if let Some(process) = &data.process {
         render_process(b, process);
+    }
+    if let Some(jvm) = &data.jvm {
+        render_jvm(b, jvm);
     }
     if let Some(pools) = &data.thread_pool {
         render_thread_pool(b, pools);

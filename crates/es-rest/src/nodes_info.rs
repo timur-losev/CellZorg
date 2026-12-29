@@ -526,6 +526,34 @@ pub(crate) fn plugin_runtime_xcontent(b: &mut XContentBuilder, p: &es_transport:
 
 /// NodesInfoResponse.toXContent of a node that joined this one, from
 /// its answer
+/// JvmInfo.toXContent
+fn jvm_info_xcontent(b: &mut XContentBuilder, jvm: &es_transport::node_info::JvmInfo) {
+    b.start_object(Some("jvm"));
+    b.field_i64("pid", jvm.pid);
+    b.field_str("version", &jvm.version);
+    b.field_str("vm_name", &jvm.vm_name);
+    b.field_str("vm_version", &jvm.vm_version);
+    b.field_str("vm_vendor", &jvm.vm_vendor);
+    match jvm.using_bundled_jdk {
+        Some(v) => b.field_bool("using_bundled_jdk", v),
+        None => b.field_null("using_bundled_jdk"),
+    };
+    crate::recovery::timestamp_fields(b, "start_time_in_millis", "start_time", jvm.start_time);
+    b.start_object(Some("mem"));
+    let m = &jvm.mem;
+    b.human_readable_bytes("heap_init_in_bytes", "heap_init", m.heap_init);
+    b.human_readable_bytes("heap_max_in_bytes", "heap_max", m.heap_max);
+    b.human_readable_bytes("non_heap_init_in_bytes", "non_heap_init", m.non_heap_init);
+    b.human_readable_bytes("non_heap_max_in_bytes", "non_heap_max", m.non_heap_max);
+    b.human_readable_bytes("direct_max_in_bytes", "direct_max", m.direct_memory_max);
+    b.end_object();
+    string_array(b, "gc_collectors", &jvm.gc_collectors);
+    string_array(b, "memory_pools", &jvm.memory_pools);
+    b.field_str("using_compressed_ordinary_object_pointers", &jvm.use_compressed_oops);
+    string_array(b, "input_arguments", &jvm.input_arguments);
+    b.end_object();
+}
+
 fn joined_node_xcontent(info: &es_transport::node_info::NodeInfo, human: bool, flat: bool) -> String {
     let n = &info.node;
     let mut b = XContentBuilder::new(human);
@@ -585,30 +613,7 @@ fn joined_node_xcontent(info: &es_transport::node_info::NodeInfo, human: bool, f
         b.end_object();
     }
     if let Some(jvm) = &info.jvm {
-        b.start_object(Some("jvm"));
-        b.field_i64("pid", jvm.pid);
-        b.field_str("version", &jvm.version);
-        b.field_str("vm_name", &jvm.vm_name);
-        b.field_str("vm_version", &jvm.vm_version);
-        b.field_str("vm_vendor", &jvm.vm_vendor);
-        match jvm.using_bundled_jdk {
-            Some(v) => b.field_bool("using_bundled_jdk", v),
-            None => b.field_null("using_bundled_jdk"),
-        };
-        crate::recovery::timestamp_fields(&mut b, "start_time_in_millis", "start_time", jvm.start_time);
-        b.start_object(Some("mem"));
-        let m = &jvm.mem;
-        b.human_readable_bytes("heap_init_in_bytes", "heap_init", m.heap_init);
-        b.human_readable_bytes("heap_max_in_bytes", "heap_max", m.heap_max);
-        b.human_readable_bytes("non_heap_init_in_bytes", "non_heap_init", m.non_heap_init);
-        b.human_readable_bytes("non_heap_max_in_bytes", "non_heap_max", m.non_heap_max);
-        b.human_readable_bytes("direct_max_in_bytes", "direct_max", m.direct_memory_max);
-        b.end_object();
-        string_array(&mut b, "gc_collectors", &jvm.gc_collectors);
-        string_array(&mut b, "memory_pools", &jvm.memory_pools);
-        b.field_str("using_compressed_ordinary_object_pointers", &jvm.use_compressed_oops);
-        string_array(&mut b, "input_arguments", &jvm.input_arguments);
-        b.end_object();
+        jvm_info_xcontent(&mut b, jvm);
     }
     if let Some(pools) = &info.thread_pool {
         b.start_object(Some("thread_pool"));
@@ -755,6 +760,14 @@ fn node_xcontent(node: &Node, wants: &dyn Fn(&str) -> bool, human: bool, flat_se
             time_field("refresh_interval_in_millis", "refresh_interval", REFRESH_INTERVAL_MS, human),
             std::process::id()
         ));
+    }
+    if wants("jvm") {
+        let mut b = XContentBuilder::new(human);
+        b.start_object(None);
+        jvm_info_xcontent(&mut b, &local_jvm_info());
+        b.end_object();
+        let object = b.into_string();
+        f.push(object[1..object.len() - 1].to_string());
     }
     if wants("thread_pool") {
         // ThreadPoolInfo: each pool, in the executors' order
