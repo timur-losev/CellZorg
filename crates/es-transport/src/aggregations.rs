@@ -13,6 +13,8 @@
 //   bucket/histogram/{HistogramAggregationBuilder,DateHistogramAggregationBuilder,
 //     DateIntervalWrapper,DateHistogramInterval,DoubleBounds,LongBounds}.java
 //   bucket/filter/{FilterAggregationBuilder,FiltersAggregationBuilder,FiltersAggregator}.java
+//   bucket/range/{AbstractRangeBuilder,RangeAggregationBuilder,DateRangeAggregationBuilder,
+//     RangeAggregator}.java (Range)
 //     (KeyedFilter), bucket/missing/MissingAggregationBuilder.java,
 //     bucket/global/GlobalAggregationBuilder.java
 //   InternalAggregation.java (writeTo, writeSize), InternalAggregations.java
@@ -21,15 +23,16 @@
 //   metrics/{InternalNumericMetricsAggregation,Min,Max,Sum,InternalAvg,InternalValueCount,
 //     InternalStats,InternalExtendedStats}.java
 //   bucket/histogram/{InternalHistogram,InternalDateHistogram}.java,
-//     bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java
+//     bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
+//     bucket/range/{InternalRange,InternalDateRange}.java
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (the stream
 //   forms of TimeUnitRounding, TimeIntervalRounding and OffsetRounding)
 // and server/src/main/java/org/elasticsearch/common/io/stream/DelayableWriteable.java
 //   (the compressed form a node's partially reduced aggregations travel in)
 //
 // The aggregations of a search source a joined coordinating node sends
-// (the terms, histogram, date_histogram, filter, filters, missing and
-// global bucket aggregations and the min, max, sum, avg, value_count,
+// (the terms, histogram, date_histogram, range, date_range, filter,
+// filters, missing and global bucket aggregations and the min, max, sum, avg, value_count,
 // stats and extended_stats metrics, at any depth), and the aggregation
 // results this node answers with (InternalAggregation's named writeables).
 // Any other aggregation, a pipeline aggregation and a script are refused
@@ -111,11 +114,14 @@ pub enum BuilderKind {
     /// missing: its values source
     Missing(ValuesSource),
     Global,
+    /// range and date_range
+    Range(Box<RangeBuilder>),
 }
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 8] = ["terms", "extended_stats", "histogram", "date_histogram", "filter", "filters", "missing", "global"];
+const BUILDER_TYPES: [&str; 10] =
+    ["terms", "extended_stats", "histogram", "date_histogram", "filter", "filters", "missing", "global", "range", "date_range"];
 
 impl BuilderKind {
     /// The builder's NAME (its writeable name)
@@ -130,6 +136,7 @@ impl BuilderKind {
             BuilderKind::Filters(_) => "filters",
             BuilderKind::Missing(_) => "missing",
             BuilderKind::Global => "global",
+            BuilderKind::Range(r) => r.type_name(),
         }
     }
 }
@@ -200,6 +207,8 @@ impl AggregationBuilder {
             (None, "filters") => BuilderKind::Filters(Box::new(FiltersBuilder::read(input)?)),
             // MissingAggregationBuilder.serializeTargetValueType
             (None, "missing") => BuilderKind::Missing(ValuesSource::read(input, true, "missing")?),
+            (None, "range") => BuilderKind::Range(Box::new(RangeBuilder::read(input, false)?)),
+            (None, "date_range") => BuilderKind::Range(Box::new(RangeBuilder::read(input, true)?)),
             _ => BuilderKind::Global,
         };
         Ok(AggregationBuilder { name, subs, metadata, kind })
@@ -223,6 +232,7 @@ impl AggregationBuilder {
             BuilderKind::Filters(f) => f.write(out),
             BuilderKind::Missing(source) => source.write(out, true),
             BuilderKind::Global => {}
+            BuilderKind::Range(r) => r.write(out),
         }
     }
 }
@@ -536,6 +546,72 @@ impl DateHistogramBuilder {
     }
 }
 
+/// A RangeAggregator.Range as it travels: its key, the bounds as texts
+/// (until parsed), as doubles, and as the request gave them
+#[derive(Debug, Clone, PartialEq)]
+pub struct WireRange {
+    pub key: Option<String>,
+    pub from_text: Option<String>,
+    pub to_text: Option<String>,
+    pub from: f64,
+    pub to: f64,
+    pub original_from: Option<f64>,
+    pub original_to: Option<f64>,
+}
+
+/// RangeAggregationBuilder and DateRangeAggregationBuilder
+/// (AbstractRangeBuilder): the values source, the ranges, keyed
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeBuilder {
+    pub date: bool,
+    pub source: ValuesSource,
+    pub ranges: Vec<WireRange>,
+    pub keyed: bool,
+}
+
+impl RangeBuilder {
+    pub fn type_name(&self) -> &'static str {
+        if self.date {
+            "date_range"
+        } else {
+            "range"
+        }
+    }
+
+    fn read(input: &mut StreamIn<'_>, date: bool) -> Result<RangeBuilder> {
+        let source = ValuesSource::read(input, false, if date { "date_range" } else { "range" })?;
+        let n = input.read_vint()?;
+        let mut ranges = Vec::new();
+        for _ in 0..n.max(0) {
+            ranges.push(WireRange {
+                key: input.read_optional_string()?,
+                from_text: input.read_optional_string()?,
+                to_text: input.read_optional_string()?,
+                from: input.read_double()?,
+                to: input.read_double()?,
+                original_from: read_optional_double(input)?,
+                original_to: read_optional_double(input)?,
+            });
+        }
+        Ok(RangeBuilder { date, source, ranges, keyed: input.read_bool()? })
+    }
+
+    fn write(&self, out: &mut StreamOut) {
+        self.source.write(out, false);
+        out.write_vint(self.ranges.len() as i32);
+        for r in &self.ranges {
+            out.write_optional_string(r.key.as_deref());
+            out.write_optional_string(r.from_text.as_deref());
+            out.write_optional_string(r.to_text.as_deref());
+            out.write_double(r.from);
+            out.write_double(r.to);
+            write_optional_double(r.original_from, out);
+            write_optional_double(r.original_to, out);
+        }
+        out.write_bool(self.keyed);
+    }
+}
+
 /// FiltersAggregationBuilder's own state
 #[derive(Debug, Clone, PartialEq)]
 pub struct FiltersBuilder {
@@ -751,6 +827,19 @@ pub enum InternalBody {
     Single { kind: SingleKind, doc_count: i64, aggs: Vec<InternalAggregation> },
     /// InternalFilters
     Filters { keyed: bool, keyed_bucket: bool, buckets: Vec<FiltersBucket> },
+    /// InternalRange and InternalDateRange (`date`)
+    Range { date: bool, format: DocValueFormat, keyed: bool, buckets: Vec<RangeBucket> },
+}
+
+/// An InternalRange bucket: its key (none: generated from the bounds when
+/// printed), bounds, doc count and sub-aggregations
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeBucket {
+    pub key: Option<String>,
+    pub from: f64,
+    pub to: f64,
+    pub doc_count: i64,
+    pub aggs: Vec<InternalAggregation>,
 }
 
 /// The single bucket aggregations, by their writeable names
@@ -956,6 +1045,8 @@ impl InternalAggregation {
             InternalBody::DateHistogram(_) => "date_histogram",
             InternalBody::Single { kind, .. } => kind.name(),
             InternalBody::Filters { .. } => "filters",
+            InternalBody::Range { date: false, .. } => "range",
+            InternalBody::Range { date: true, .. } => "date_range",
         }
     }
 
@@ -1042,6 +1133,21 @@ impl InternalAggregation {
                 out.write_vint(buckets.len() as i32);
                 for b in buckets {
                     out.write_optional_string(b.key.as_deref());
+                    out.write_vlong(b.doc_count);
+                    write_aggregations(&b.aggs, out);
+                }
+            }
+            InternalBody::Range { format, keyed, buckets, .. } => {
+                format.write(out);
+                out.write_bool(*keyed);
+                out.write_vint(buckets.len() as i32);
+                // Bucket.writeTo: each bound, then again as an optional
+                for b in buckets {
+                    out.write_optional_string(b.key.as_deref());
+                    out.write_double(b.from);
+                    write_optional_double(Some(b.from), out);
+                    out.write_double(b.to);
+                    write_optional_double(Some(b.to), out);
                     out.write_vlong(b.doc_count);
                     write_aggregations(&b.aggs, out);
                 }
@@ -1240,6 +1346,23 @@ mod tests {
                 ),
                 leaf("m", BuilderKind::Missing(source("n", None))),
                 leaf("g", BuilderKind::Global),
+                leaf(
+                    "r",
+                    BuilderKind::Range(Box::new(RangeBuilder {
+                        date: true,
+                        source: source("t", Some("-03:00")),
+                        ranges: vec![WireRange {
+                            key: Some("early".into()),
+                            from_text: None,
+                            to_text: Some("2020-01-02".into()),
+                            from: f64::NEG_INFINITY,
+                            to: f64::INFINITY,
+                            original_from: None,
+                            original_to: None,
+                        }],
+                        keyed: true,
+                    })),
+                ),
             ],
         };
         assert_eq!(round_trip(&tree), tree);
@@ -1338,7 +1461,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_and_histograms_are_written_as_a_data_node_writes_them() {
+    fn filters_histograms_and_ranges_are_written_as_a_data_node_writes_them() {
         // a node's reduction of three shards' anonymous filters with the
         // other bucket, and of their `interval: 2` histogram with hard
         // bounds and the default min_doc_count of 0 (captured from
@@ -1372,6 +1495,20 @@ mod tests {
             })),
         };
         assert_eq!(written(&[histogram]), include_bytes!("../testdata/aggregations_histogram.bin").to_vec());
+        let range = InternalAggregation {
+            name: "r".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Range {
+                date: false,
+                format: DocValueFormat::Raw,
+                keyed: false,
+                buckets: [(f64::NEG_INFINITY, 3.0, 11), (3.0, 7.5, 18), (7.5, f64::INFINITY, 14)]
+                    .into_iter()
+                    .map(|(from, to, doc_count)| RangeBucket { key: None, from, to, doc_count, aggs: Vec::new() })
+                    .collect(),
+            },
+        };
+        assert_eq!(written(&[range]), include_bytes!("../testdata/aggregations_range.bin").to_vec());
     }
 
     #[test]

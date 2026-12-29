@@ -32,6 +32,8 @@
 //   bucket/histogram/{InternalHistogram,InternalDateHistogram}.java (their
 //     leader reducers: buckets merged by key, kept whatever their counts in a
 //     partial reduction)
+//   bucket/range/RangeAggregator.java (buildAggregations: each range's key
+//     and original bounds), bucket/range/InternalRange.java (its reducer)
 //   bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
 //     bucket/filter/FiltersAggregator.java (the buckets' keys),
 //     bucket/BucketReducer.java, bucket/FixedMultiBucketAggregatorsReducer.java
@@ -59,7 +61,7 @@ use es_index::errors::EsException;
 use es_data::rounding::DateTimeUnit;
 use es_transport::aggregations::{
     AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBucket, DateHistogramBuilder, DateHistogramEmpty,
-    FiltersBucket, HistogramBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
+    FiltersBucket, HistogramBucket, RangeBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
     TermsBuilder, TermsKind, ValuesSource,
 };
@@ -151,6 +153,30 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
                 })
                 .collect::<Result<Vec<_>, EsException>>()?;
             InternalBody::Filters { keyed: f.keyed, keyed_bucket: f.keyed_bucket, buckets }
+        }
+        (BuilderKind::Range(r), ShardAgg::Range(sr)) => {
+            let format = match sr.format {
+                super::range::RangeFormat::Numeric(f) => hist_format(f, &r.source)?,
+                super::range::RangeFormat::Boolean => DocValueFormat::Bool,
+            };
+            if sr.ranges.len() != sr.buckets.len() {
+                return Err(EsException::internal(format!("{} buckets for the {} ranges of [{}]", sr.buckets.len(), sr.ranges.len(), b.name)));
+            }
+            let buckets = sr
+                .ranges
+                .iter()
+                .zip(&sr.buckets)
+                .map(|(range, (count, subs))| {
+                    Ok(RangeBucket {
+                        key: range.key.clone(),
+                        from: range.original_from,
+                        to: range.original_to,
+                        doc_count: *count as i64,
+                        aggs: results_of(&b.subs, subs, empty)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, EsException>>()?;
+            InternalBody::Range { date: r.date, format, keyed: r.keyed, buckets }
         }
         _ => return Err(EsException::internal(format!("the aggregation [{}] gave a result of another kind", b.name))),
     };
@@ -472,7 +498,8 @@ fn reduce_one(aggs: Vec<InternalAggregation>) -> Result<Vec<InternalAggregation>
             | InternalBody::Histogram(_)
             | InternalBody::DateHistogram(_)
             | InternalBody::Single { .. }
-            | InternalBody::Filters { .. } => reduce_group(vec![a], 1),
+            | InternalBody::Filters { .. }
+            | InternalBody::Range { .. } => reduce_group(vec![a], 1),
             _ => Ok(a),
         })
         .collect()
@@ -631,6 +658,31 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
                 .map(|((key, doc_count), lists)| Ok(FiltersBucket { key, doc_count, aggs: reduce_several(lists, size)? }))
                 .collect::<Result<Vec<_>, EsException>>()?;
             InternalBody::Filters { keyed, keyed_bucket, buckets }
+        }
+        InternalBody::Range { date, format, keyed, buckets } => {
+            // FixedMultiBucketAggregatorsReducer: each position's buckets,
+            // with the leader's keys and bounds
+            let (date, format, keyed) = (*date, format.clone(), *keyed);
+            let protos: Vec<(Option<String>, f64, f64)> = buckets.iter().map(|b| (b.key.clone(), b.from, b.to)).collect();
+            let mut counts = vec![0i64; protos.len()];
+            let mut lists: Vec<Vec<Vec<InternalAggregation>>> = protos.iter().map(|_| Vec::with_capacity(aggs.len())).collect();
+            for a in aggs {
+                let InternalBody::Range { buckets, .. } = a.body else { continue };
+                if buckets.len() != protos.len() {
+                    return Err(EsException::internal(format!("range results of {} and {} buckets", buckets.len(), protos.len())));
+                }
+                for (i, b) in buckets.into_iter().enumerate() {
+                    counts[i] += b.doc_count;
+                    lists[i].push(b.aggs);
+                }
+            }
+            let buckets = protos
+                .into_iter()
+                .zip(counts)
+                .zip(lists)
+                .map(|(((key, from, to), doc_count), lists)| Ok(RangeBucket { key, from, to, doc_count, aggs: reduce_several(lists, size)? }))
+                .collect::<Result<Vec<_>, EsException>>()?;
+            InternalBody::Range { date, format, keyed, buckets }
         }
         InternalBody::Histogram(_) => return reduce_histogram(aggs),
         InternalBody::DateHistogram(_) => return reduce_date_histogram(aggs),

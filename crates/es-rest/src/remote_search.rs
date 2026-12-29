@@ -25,6 +25,8 @@
 //   search/aggregations/bucket/histogram/{HistogramAggregationBuilder,
 //     DateHistogramAggregationBuilder}.java (doXContentBody),
 //     bucket/histogram/{DateIntervalWrapper,DoubleBounds,LongBounds}.java (toXContent)
+//   search/aggregations/bucket/range/{AbstractRangeBuilder,RangeAggregator}.java
+//     (doXContentBody, Range.toXContent)
 //   search/aggregations/bucket/filter/{FilterAggregationBuilder,
 //     FiltersAggregationBuilder}.java, metrics/ExtendedStatsAggregationBuilder.java
 //     (doXContentBody)
@@ -560,6 +562,9 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             BuilderKind::Global => {
                 body.insert("global".into(), Value::Object(Map::new()));
             }
+            BuilderKind::Range(r) => {
+                body.insert(r.type_name().into(), range_json(r)?);
+            }
         }
         if a.metadata != Generic::Null {
             body.insert("meta".into(), generic_json(&a.metadata)?);
@@ -639,6 +644,45 @@ fn date_histogram_json(d: &es_transport::aggregations::DateHistogramBuilder) -> 
     if let Some(b) = &d.hard_bounds {
         o.insert("hard_bounds".into(), bounds(b));
     }
+    Ok(Value::Object(o))
+}
+
+/// AbstractRangeBuilder.doXContentBody, with the time zone a date range's
+/// values source carries; each range as Range.toXContent prints it
+fn range_json(r: &es_transport::aggregations::RangeBuilder) -> Result<Value, EsException> {
+    let zoneless = es_transport::aggregations::ValuesSource { time_zone: None, ..r.source.clone() };
+    let mut o = values_source_json(if r.date { &zoneless } else { &r.source }, r.type_name())?;
+    if let (true, Some(z)) = (r.date, &r.source.time_zone) {
+        o.insert("time_zone".into(), Value::String(z.clone()));
+    }
+    let mut ranges = Vec::with_capacity(r.ranges.len());
+    for range in &r.ranges {
+        let mut m = Map::new();
+        if let Some(k) = &range.key {
+            m.insert("key".into(), Value::String(k.clone()));
+        }
+        match (range.original_from, &range.from_text) {
+            (Some(v), _) if v.is_finite() => {
+                m.insert("from".into(), float_json(v));
+            }
+            (_, Some(t)) => {
+                m.insert("from".into(), Value::String(t.clone()));
+            }
+            _ => {}
+        }
+        match (range.original_to, &range.to_text) {
+            (Some(v), _) if v.is_finite() => {
+                m.insert("to".into(), float_json(v));
+            }
+            (_, Some(t)) => {
+                m.insert("to".into(), Value::String(t.clone()));
+            }
+            _ => {}
+        }
+        ranges.push(Value::Object(m));
+    }
+    o.insert("ranges".into(), Value::Array(ranges));
+    o.insert("keyed".into(), Value::Bool(r.keyed));
     Ok(Value::Object(o))
 }
 
