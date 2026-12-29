@@ -105,7 +105,7 @@ impl TimeValue {
         out.write_byte(self.unit);
     }
 
-    fn read_optional(input: &mut StreamIn<'_>) -> Result<Option<TimeValue>> {
+    pub(crate) fn read_optional(input: &mut StreamIn<'_>) -> Result<Option<TimeValue>> {
         Ok(if input.read_bool()? { Some(TimeValue::read(input)?) } else { None })
     }
 
@@ -258,7 +258,7 @@ fn read_enum_set(input: &mut StreamIn<'_>, values: usize) -> Result<Vec<i32>> {
     Ok(set)
 }
 
-fn read_strings(input: &mut StreamIn<'_>) -> Result<Vec<String>> {
+pub(crate) fn read_strings(input: &mut StreamIn<'_>) -> Result<Vec<String>> {
     Ok(input.read_string_collection()?)
 }
 

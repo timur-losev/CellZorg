@@ -17,7 +17,8 @@
 //
 // The wire form of an exception: a boolean (present), then either one of
 // the JDK exceptions with a fixed code (6 IllegalArgumentException, 14
-// IllegalStateException, ...) followed by its message, cause and stack
+// IllegalStateException, ...) followed by its message, cause (not for the
+// classes that drop it: NumberFormatException and others) and stack
 // trace, or code 0 and the id of a registered Elasticsearch exception
 // followed by its message, cause, stack trace, suppressed exceptions,
 // headers, metadata and the fields of its class.
@@ -37,18 +38,70 @@ use es_codec::stream::{StreamIn, StreamOut};
 /// A JDK exception's code in writeException.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JdkKind {
+    NullPointer,
+    NumberFormat,
     IllegalArgument,
+    AlreadyClosed,
+    Eof,
+    Security,
+    StringIndexOutOfBounds,
+    ArrayIndexOutOfBounds,
+    FileNotFound,
     IllegalState,
+    Interrupted,
     Io,
 }
 
 impl JdkKind {
     fn code(self) -> i32 {
         match self {
+            JdkKind::NullPointer => 4,
+            JdkKind::NumberFormat => 5,
             JdkKind::IllegalArgument => 6,
+            JdkKind::AlreadyClosed => 7,
+            JdkKind::Eof => 8,
+            JdkKind::Security => 9,
+            JdkKind::StringIndexOutOfBounds => 10,
+            JdkKind::ArrayIndexOutOfBounds => 11,
+            JdkKind::FileNotFound => 12,
             JdkKind::IllegalState => 14,
+            JdkKind::Interrupted => 16,
             JdkKind::Io => 17,
         }
+    }
+
+    /// writeException writes the cause of the class (the ones it does not
+    /// are written without)
+    fn writes_cause(self) -> bool {
+        !matches!(
+            self,
+            JdkKind::NullPointer
+                | JdkKind::NumberFormat
+                | JdkKind::Eof
+                | JdkKind::StringIndexOutOfBounds
+                | JdkKind::ArrayIndexOutOfBounds
+                | JdkKind::FileNotFound
+                | JdkKind::Interrupted
+        )
+    }
+
+    /// The kind of a JDK exception by the name it renders under
+    fn of_error_type(error_type: &str) -> Option<JdkKind> {
+        Some(match error_type {
+            "null_pointer_exception" => JdkKind::NullPointer,
+            "number_format_exception" => JdkKind::NumberFormat,
+            "illegal_argument_exception" => JdkKind::IllegalArgument,
+            "already_closed_exception" => JdkKind::AlreadyClosed,
+            "e_o_f_exception" => JdkKind::Eof,
+            "security_exception" => JdkKind::Security,
+            "string_index_out_of_bounds_exception" => JdkKind::StringIndexOutOfBounds,
+            "array_index_out_of_bounds_exception" => JdkKind::ArrayIndexOutOfBounds,
+            "file_not_found_exception" => JdkKind::FileNotFound,
+            "illegal_state_exception" => JdkKind::IllegalState,
+            "interrupted_exception" => JdkKind::Interrupted,
+            "i_o_exception" => JdkKind::Io,
+            _ => return None,
+        })
     }
 }
 
@@ -155,7 +208,9 @@ impl WireException {
             Kind::Jdk(k) => {
                 out.write_vint(k.code());
                 out.write_optional_string(self.message.as_deref());
-                write_optional(self.cause.as_deref(), out);
+                if k.writes_cause() {
+                    write_optional(self.cause.as_deref(), out);
+                }
                 write_stack_traces(out);
             }
             Kind::Es(k) => {
@@ -344,13 +399,7 @@ pub fn from_es_exception(e: &es_index::errors::EsException) -> WireException {
     let message = if e.null_reason { None } else { Some(e.reason.clone()) };
     let cause = e.caused_by.as_deref().map(|c| Box::new(from_es_exception(c)));
     if !e.is_elasticsearch {
-        let jdk = match e.error_type.as_str() {
-            "illegal_argument_exception" => Some(JdkKind::IllegalArgument),
-            "illegal_state_exception" => Some(JdkKind::IllegalState),
-            "i_o_exception" => Some(JdkKind::Io),
-            _ => None,
-        };
-        if let Some(jdk) = jdk {
+        if let Some(jdk) = JdkKind::of_error_type(&e.error_type) {
             return WireException { kind: Kind::Jdk(jdk), message, cause };
         }
     }
@@ -703,5 +752,28 @@ mod tests {
         assert_eq!(r.class, "RemoteTransportException");
         assert_eq!(r.root().class, "IllegalStateException");
         assert_eq!(r.describe(), "RemoteTransportException: [n1][127.0.0.1:9300][x:y]; nested: IllegalStateException: bad");
+    }
+
+    #[test]
+    fn plain_java_exceptions_keep_their_codes() {
+        // a NumberFormatException goes out as code 5 without its cause, an
+        // IllegalArgumentException as code 6 with it
+        let mut nfe = es_index::errors::EsException::new("number_format_exception", "For input string: \"x\"", 400);
+        nfe.is_elasticsearch = false;
+        let mut iae = es_index::errors::EsException::new("illegal_argument_exception", "bad", 400);
+        iae.is_elasticsearch = false;
+        iae.caused_by = Some(Box::new(nfe.clone()));
+        nfe.caused_by = Some(Box::new(iae.clone()));
+        for (e, code, class, has_cause) in [(&nfe, 5, "NumberFormatException", false), (&iae, 6, "IllegalArgumentException", true)] {
+            let mut out = StreamOut::new();
+            from_es_exception(e).write(&mut out);
+            let bytes = out.into_bytes();
+            assert_eq!(&bytes[..2], &[1, code]);
+            let mut input = StreamIn::new(&bytes);
+            let r = read_full_exception(&mut input).unwrap().unwrap();
+            assert_eq!(input.remaining(), 0);
+            assert_eq!(r.class, class);
+            assert_eq!(r.cause.is_some(), has_cause);
+        }
     }
 }

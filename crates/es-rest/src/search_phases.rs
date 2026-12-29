@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Derived from: elastic/elasticsearch v9.6.0 (sources listed below)
+// Origin license: AGPL-3.0-only (elected from triple license)
+// Method: direct-port
+// Sources, under server/src/main/java/org/elasticsearch/:
+//   action/search/SearchQueryThenFetchAsyncAction.java (registerNodeSearchAction,
+//     executeShardTasks, buildShardSearchRequest, QueryPerNodeState:
+//     writeSuccessfulResponse, maybeFreeContext)
+//   action/search/QueryPhaseResultConsumer.java (hasTopDocs, partialReduce,
+//     consumePartialMergeResultDataNode)
+//   action/search/SearchPhaseController.java (mergeTopDocs, getTopDocsSize,
+//     TopDocsStats.add)
+//   action/search/SearchRequest.java (resolveTrackTotalHitsUpTo)
+//   action/search/SearchTransportService.java (the fetch and free context
+//     handlers)
+//   search/SearchService.java (executeFetchPhase: the context freed after
+//     the fetch; freeReaderContext; the reader context's default keep
+//     alive)
+//   search/SearchContextMissingException.java
+//
+// The search phases a node that joined this one runs against this node's
+// shards. The query of a node's shards (search[query][n]) runs each shard
+// as a search of that shard alone - the request's source with the top
+// from + size documents and no offset - and keeps the shard's hits, in
+// their order, as its search context; a document's number in the context
+// is its place in that order, which ties as the shard's doc ids do. The
+// node then reduces the shard results as Elasticsearch's data node does:
+// the top documents of all of them by score (equal scores by shard, then
+// document), with the coordinator's shard indices, and the hit statistics.
+// A shard none of whose documents made the top has its context freed at
+// once, its id still reported (as Elasticsearch's data node reports it).
+// The fetch (search[phase/fetch/id]) answers the context's hits the
+// coordinator picked, in its order, without score or shard, and frees the
+// context; a free context request releases one.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+
+use es_codec::stream::StreamOut;
+use es_index::errors::EsException;
+use es_transport::exception::{from_es_exception, WireException};
+use es_transport::search::{SearchHit, WireError};
+use es_transport::search_phases::{
+    read_free_context_request, write_fetch_result, write_free_context_response, write_node_query_response, ContextId, FetchRequest,
+    NodeQueryRequest, ScoreDoc, ShardQueryResult, TopDocs, TopDocsStats, FREE_CONTEXT_ACTION_NAME,
+};
+use es_transport::server::RequestHandler;
+use es_transport::version::TransportVersion;
+
+use crate::action::Node;
+
+/// SearchService.DEFAULT_SIZE and DEFAULT_FROM
+const DEFAULT_SIZE: i32 = 10;
+const DEFAULT_FROM: i32 = 0;
+/// SearchContext.DEFAULT_TRACK_TOTAL_HITS_UP_TO, TRACK_TOTAL_HITS_ACCURATE,
+/// TRACK_TOTAL_HITS_DISABLED
+const DEFAULT_TRACK_TOTAL_HITS_UP_TO: i32 = 10_000;
+const TRACK_TOTAL_HITS_ACCURATE: i32 = i32::MAX;
+const TRACK_TOTAL_HITS_DISABLED: i32 = -1;
+
+/// A request that could not be read: one that holds what this node does
+/// not handle yet fails as not supported, a malformed one as an illegal
+/// state
+fn unreadable(e: WireError) -> WireException {
+    match e {
+        WireError::NotSupported(_) => from_es_exception(&EsException::not_supported(e.to_string())),
+        WireError::Stream(e) => WireException::illegal_state(e.0),
+    }
+}
+
+fn not_supported(what: &str) -> EsException {
+    EsException::not_supported(format!("{what} over the transport protocol is not supported yet"))
+}
+
+/// A shard's kept search context: its hits in order, and when it was last
+/// used (the reader context's keep alive runs from then)
+struct PhaseContext {
+    hits: Vec<SearchHit>,
+    last_access: Instant,
+    keep_alive_ms: i64,
+}
+
+/// The query-then-fetch contexts of this node's shards, by session and id
+/// (SearchService.activeReaders, the ones a batched query opens)
+fn contexts() -> &'static Mutex<HashMap<(String, i64), PhaseContext>> {
+    static CONTEXTS: OnceLock<Mutex<HashMap<(String, i64), PhaseContext>>> = OnceLock::new();
+    CONTEXTS.get_or_init(Default::default)
+}
+
+/// SearchService's Reaper: the contexts unused for longer than their keep
+/// alive are freed (checked as contexts are opened)
+fn reap(map: &mut HashMap<(String, i64), PhaseContext>) {
+    map.retain(|_, c| (c.last_access.elapsed().as_millis() as i64) < c.keep_alive_ms);
+}
+
+fn free(id: &ContextId) -> bool {
+    contexts().lock().unwrap().remove(&(id.session_id.clone(), id.id)).is_some()
+}
+
+/// SearchContextMissingException
+fn context_missing(id: &ContextId) -> EsException {
+    EsException::new(
+        "search_context_missing_exception",
+        format!("No search context found for id [[{}][{}] searcherId [{}]]", id.session_id, id.id, id.searcher_id.as_deref().unwrap_or("null")),
+        404,
+    )
+}
+
+/// The handler of the batched query phase
+pub fn node_query_handler(node: Arc<Node>) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = NodeQueryRequest::read_request(body, version).map_err(unreadable)?;
+        node_query(&node, &request, version).map_err(|e| from_es_exception(&e))
+    })
+}
+
+/// One shard's outcome: its result, its score documents (place, score)
+/// and the hits its context keeps
+struct ShardOutcome {
+    total: i64,
+    lower_bound: bool,
+    max_score: f32,
+    timed_out: bool,
+    terminated_early: Option<bool>,
+    hits: Vec<SearchHit>,
+}
+
+/// SearchRequest.resolveTrackTotalHitsUpTo
+fn track_total_hits_up_to(r: &NodeQueryRequest) -> i32 {
+    if r.search.scroll.is_some() {
+        return TRACK_TOTAL_HITS_ACCURATE;
+    }
+    match &r.search.source {
+        None => DEFAULT_TRACK_TOTAL_HITS_UP_TO,
+        Some(s) => s.track_total_hits_up_to.unwrap_or(DEFAULT_TRACK_TOTAL_HITS_UP_TO),
+    }
+}
+
+fn node_query(node: &Node, r: &NodeQueryRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+    if r.search.scroll.is_some() {
+        return Err(not_supported("a scroll search"));
+    }
+    let source = r.search.source.as_ref();
+    let (from, size) = match source {
+        Some(s) => (if s.from == -1 { DEFAULT_FROM } else { s.from }, if s.size == -1 { DEFAULT_SIZE } else { s.size }),
+        None => (DEFAULT_FROM, DEFAULT_SIZE),
+    };
+    // getTopDocsSize: what each shard collects and the node keeps
+    let top_n = from + size;
+    // QueryPhaseResultConsumer.hasTopDocs: a search that wants hits
+    let has_top_docs = source.is_none() || size != 0;
+    let indices = node.indices.as_ref().ok_or_else(|| EsException::internal("a managed index without the indices service"))?;
+    let keep_alive_ms = indices.cluster_settings().default_keep_alive_ms();
+    let mut outcomes: Vec<Result<ShardOutcome, EsException>> = Vec::with_capacity(r.shards.len());
+    for shard in &r.shards {
+        outcomes.push(query_shard(node, r, shard, top_n));
+    }
+    // the reduction: the shards' top documents merged (score, then the
+    // data node's index of the shard, then the document), each then given
+    // the coordinator's shard index
+    let mut stats = TopDocsStats {
+        track_total_hits_up_to: track_total_hits_up_to(r),
+        max_score: f32::NEG_INFINITY,
+        total_hits: 0,
+        lower_bound: false,
+        fetch_hits: 0,
+        timed_out: false,
+        terminated_early: None,
+    };
+    let mut docs: Vec<(f32, usize, i32)> = Vec::new();
+    let mut merged_total = 0i64;
+    let mut merged_lower_bound = false;
+    for (local, outcome) in outcomes.iter().enumerate() {
+        let Ok(o) = outcome else { continue };
+        // TopDocsStats.add
+        if stats.track_total_hits_up_to != TRACK_TOTAL_HITS_DISABLED {
+            stats.total_hits += o.total;
+            stats.lower_bound |= o.lower_bound;
+        }
+        stats.fetch_hits += o.hits.len() as i64;
+        if !o.max_score.is_nan() {
+            stats.max_score = stats.max_score.max(o.max_score);
+        }
+        stats.timed_out |= o.timed_out;
+        if let Some(t) = o.terminated_early {
+            stats.terminated_early = Some(stats.terminated_early.unwrap_or(false) || t);
+        }
+        if has_top_docs {
+            merged_total += o.total;
+            merged_lower_bound |= o.lower_bound;
+            docs.extend(o.hits.iter().enumerate().map(|(place, h)| (h.score, local, place as i32)));
+        }
+    }
+    // TopDocs.merge: by score, ties by shard, then document
+    docs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    docs.truncate(top_n.max(0) as usize);
+    let top_docs = (has_top_docs && !docs.is_empty()).then(|| TopDocs {
+        total_hits: merged_total,
+        lower_bound: merged_lower_bound,
+        score_docs: docs.iter().map(|&(score, local, doc)| ScoreDoc { doc, score, shard_index: r.shards[local].shard_index }).collect(),
+    });
+    let relevant: Vec<bool> = (0..r.shards.len()).map(|local| docs.iter().any(|d| d.1 == local)).collect();
+    // each shard's result: its context (kept when one of its documents
+    // made the top; its id reported either way)
+    let mut results = Vec::with_capacity(outcomes.len());
+    let session_id = node.scrolls.session_id().to_string();
+    let mut map = contexts().lock().unwrap();
+    reap(&mut map);
+    for (local, outcome) in outcomes.into_iter().enumerate() {
+        match outcome {
+            Err(e) => results.push(Err(from_es_exception(&e))),
+            Ok(o) => {
+                let id = node.scrolls.next_context_id();
+                let kept_top_docs = (!has_top_docs).then_some((o.total, o.lower_bound, o.max_score));
+                if relevant[local] {
+                    map.insert((session_id.clone(), id), PhaseContext { hits: o.hits, last_access: Instant::now(), keep_alive_ms });
+                }
+                results.push(Ok(ShardQueryResult {
+                    context_id: Some(ContextId { id, session_id: session_id.clone(), searcher_id: None }),
+                    from,
+                    size,
+                    top_docs: kept_top_docs,
+                    timed_out: o.timed_out,
+                    terminated_early: o.terminated_early,
+                    // the search thread pool's task execution EWMA and
+                    // queue, which this node does not measure
+                    service_time_ewma: 0,
+                    node_queue_size: 0,
+                }));
+            }
+        }
+    }
+    drop(map);
+    let mut out = StreamOut::new();
+    write_node_query_response(&results, top_docs.as_ref(), 0, &stats, &mut out, version);
+    Ok(out.into_bytes())
+}
+
+/// A shard's query: the request's search on that shard alone, its top
+/// documents without an offset
+fn query_shard(node: &Node, r: &NodeQueryRequest, shard: &es_transport::search_phases::ShardToQuery, top_n: i32) -> Result<ShardOutcome, EsException> {
+    if shard.context_id.is_some() {
+        return Err(not_supported("a point in time search"));
+    }
+    // the shard's index, by name and uuid (IndicesService.indexServiceSafe)
+    crate::shard_get::index_service_safe(node, &shard.shard_id)?;
+    let uuid = &shard.shard_id.index_uuid;
+    if r.alias_filters.iter().any(|(u, f)| u == uuid && f.filter.is_some()) {
+        return Err(not_supported("the filter of an alias"));
+    }
+    let mut search = r.search.clone();
+    let mut source = search.source.take().unwrap_or_default();
+    source.from = 0;
+    source.size = top_n;
+    // the index boost the coordinator resolved for the shard
+    source.index_boosts = if shard.boost == 1.0 { Vec::new() } else { vec![(shard.shard_id.index.clone(), shard.boost)] };
+    search.source = Some(source);
+    search.indices = vec![shard.shard_id.index.clone()];
+    search.routing = None;
+    search.preference = Some(format!("_shards:{}", shard.shard_id.shard));
+    let response = crate::remote_search::run(node, &search).map_err(|e| {
+        // a search of one shard fails with that shard's failure
+        if e.error_type == "search_phase_execution_exception" && e.root_causes.len() == 1 {
+            e.root_causes[0].clone()
+        } else {
+            e
+        }
+    })?;
+    let (total, lower_bound) = response.hits.total.unwrap_or((0, false));
+    Ok(ShardOutcome {
+        total,
+        lower_bound,
+        max_score: response.hits.max_score,
+        timed_out: response.timed_out,
+        terminated_early: response.terminated_early,
+        hits: response.hits.hits,
+    })
+}
+
+/// The handler of the fetch phase
+pub fn fetch_handler() -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let request = FetchRequest::read_request(body, version).map_err(unreadable)?;
+        fetch(&request, version).map_err(|e| from_es_exception(&e))
+    })
+}
+
+/// SearchService.executeFetchPhase: the context's documents the request
+/// names, in its order; the context is freed after the fetch
+fn fetch(r: &FetchRequest, version: TransportVersion) -> Result<Vec<u8>, EsException> {
+    let context = contexts().lock().unwrap().remove(&(r.context_id.session_id.clone(), r.context_id.id));
+    let Some(context) = context else {
+        return Err(context_missing(&r.context_id));
+    };
+    let mut hits = Vec::with_capacity(r.doc_ids.len());
+    for &doc in &r.doc_ids {
+        let Some(hit) = usize::try_from(doc).ok().and_then(|d| context.hits.get(d)) else {
+            return Err(EsException::java("illegal_argument_exception", format!("docID must be >= 0 and < maxDoc={} (got docID={doc})", context.hits.len())));
+        };
+        let mut hit = hit.clone();
+        // the fetch phase scores nothing; the coordinator sets the score
+        // and the shard of each hit it merges
+        hit.score = f32::NAN;
+        hit.shard = None;
+        hits.push(hit);
+    }
+    let mut out = StreamOut::new();
+    write_fetch_result(&r.context_id, hits, r.chunked, &mut out, version);
+    Ok(out.into_bytes())
+}
+
+/// The handlers of the free context actions (the second with the original
+/// indices)
+pub fn free_context_handler(action: &'static str) -> RequestHandler {
+    Arc::new(move |body: &[u8], version| {
+        let id = read_free_context_request(body, version, action == FREE_CONTEXT_ACTION_NAME).map_err(unreadable)?;
+        let mut out = StreamOut::new();
+        write_free_context_response(free(&id), &mut out);
+        Ok(out.into_bytes())
+    })
+}

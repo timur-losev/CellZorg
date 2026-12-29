@@ -37,6 +37,7 @@ pub mod remote_cluster_stats;
 pub mod replication;
 pub mod routing_table;
 pub mod search;
+pub mod search_phases;
 pub mod server;
 pub mod stats;
 pub mod template_metadata;
