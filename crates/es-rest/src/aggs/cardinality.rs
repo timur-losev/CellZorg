@@ -4,18 +4,21 @@
 // Method: direct-port
 // Sources, under server/src/main/java/org/elasticsearch/search/aggregations/:
 //   metrics/CardinalityAggregationBuilder.java (PARSER, precisionThreshold)
-//   metrics/CardinalityAggregatorFactory.java (ExecutionMode.fromString,
+//   metrics/CardinalityAggregatorFactory.java (ExecutionMode, useGlobalOrds,
 //     precision, createUnmapped)
-//   metrics/CardinalityAggregator.java (pickCollector, the MurmurHash3
-//     value hashes, the vector field check)
-//   metrics/GlobalOrdCardinalityAggregator.java (buildAggregation)
+//   metrics/CardinalityAggregator.java (pickCollector, OrdinalsCollector,
+//     the MurmurHash3 value hashes, the vector field check)
+//   metrics/GlobalOrdCardinalityAggregator.java (doPostCollection,
+//     buildAggregation)
 //   metrics/InternalCardinality.java (getLeaderReducer, doXContentBody)
 //   metrics/AbstractCardinalityAlgorithm.java (linearCounting)
 //   metrics/AbstractLinearCounting.java (encodeHash, cardinality)
 //   metrics/AbstractHyperLogLog.java (the bias tables, collect, cardinality,
 //     estimateBias, decodeRunLen, decodeIndex)
 //   metrics/HyperLogLogPlusPlus.java (precisionFromThreshold, collect,
-//     merge, upgradeToHll, LinearCounting's threshold)
+//     merge, upgradeToHll, LinearCounting and LinearCountingCell)
+//   metrics/AbstractHyperLogLogPlusPlus.java and
+//     metrics/HyperLogLogPlusPlusSparse.java (clone: the slot order kept)
 //   support/ValuesSourceAggregationBuilder.java (declareFields)
 //   (and libs/x-content/src/main/java/org/elasticsearch/xcontent/ObjectParser.java:
 //   the required field set, unknown fields)
@@ -29,18 +32,21 @@
 //
 // Elasticsearch picks among collectors (global ordinals, segment ordinals,
 // direct hashing, by execution_hint and memory heuristics). They hash the
-// same values into the same sketch, and the sketch's final state does not
-// depend on the order values arrive in: it holds registers exactly when
-// more distinct encodings than the threshold were added (an encoding
-// carries the register index and run length its hash gives, so collecting
-// it is collecting the hash), else the set of encodings. So one collector
-// serves every mode here, and the shards' sketches merge the same way.
+// same values into the same sketch, and its estimate does not depend on
+// the order values arrive in: it holds registers exactly when more
+// distinct encodings than the threshold were added (an encoding carries
+// the register index and run length its hash gives, so collecting it is
+// collecting the hash), else the set of encodings. But the set is an open
+// addressing table whose slot order is the order a result writes its
+// encodings to the wire in, and that order follows the order they arrived
+// in: so the values come in the order the collector Elasticsearch picks
+// feeds them (terms sorted over the shard or within each segment, else as
+// the docs hold them).
 //
 // JVM artifacts not carried over: BigArrays and the circuit breaker
-// accounting, the per-bucket open-addressing cells and the scratch buffers
-// (a set and a register vector here).
+// accounting, the bit sets of visited ordinals and the scratch buffers.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
@@ -174,7 +180,7 @@ fn precision_from_threshold(count: i64) -> Result<u32, DslError> {
 }
 
 /// The sketch of one bucket (HyperLogLogPlusPlus at one bucket ordinal):
-/// linear counting's set of encoded hashes, or the HyperLogLog registers.
+/// linear counting's table of encoded hashes, or the HyperLogLog registers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hll {
     p: u32,
@@ -183,20 +189,75 @@ pub struct Hll {
 
 #[derive(Clone, Debug, PartialEq)]
 enum HllState {
-    Linear(HashSet<i32>),
+    Linear(Cell),
     Registers(Vec<u8>),
+}
+
+/// HyperLogLogPlusPlus.LinearCountingCell: an open addressing table of the
+/// encodings, probed linearly from `encoded & mask`. The order its slots
+/// hold the encodings in is the order they are written to the wire in, so
+/// it is kept: a coordinating node reads that order.
+///
+/// A bucket ordinal below 10 starts at the full capacity (a quarter of the
+/// registers' count) and so never grows before it upgrades; a higher one
+/// starts at 32 slots and doubles, rehashing in slot order. The cells
+/// here are all of the first kind (see D-0135).
+#[derive(Clone, Debug, PartialEq)]
+struct Cell {
+    values: Vec<i32>,
+    size: usize,
+}
+
+impl Cell {
+    fn new(capacity: usize) -> Cell {
+        Cell { values: vec![0; capacity], size: 0 }
+    }
+
+    /// LinearCountingCell.add
+    fn add(&mut self, encoded: i32) {
+        debug_assert!(encoded != 0);
+        let mask = self.values.len() - 1;
+        let mut pos = encoded as usize & mask;
+        while self.values[pos] != 0 {
+            if self.values[pos] == encoded {
+                return;
+            }
+            pos = (pos + 1) & mask;
+        }
+        self.values[pos] = encoded;
+        self.size += 1;
+    }
+
+    /// LinearCountingIterator: the encodings in slot order
+    fn encodings(&self) -> impl Iterator<Item = i32> + '_ {
+        self.values.iter().copied().filter(|v| *v != 0)
+    }
+}
+
+/// What a sketch writes (AbstractHyperLogLogPlusPlus.writeTo): its
+/// encodings in slot order, or its registers
+pub enum Sketch<'a> {
+    Linear(Vec<i32>),
+    Registers(&'a [u8]),
 }
 
 impl Hll {
     pub fn new(p: u32) -> Hll {
-        Hll { p, state: HllState::Linear(HashSet::new()) }
+        Hll { p, state: HllState::Linear(Cell::new(Self::capacity(p))) }
     }
 
-    /// LinearCounting.threshold: three quarters of its capacity, a quarter
-    /// of the registers' count
+    pub fn precision(&self) -> u32 {
+        self.p
+    }
+
+    /// LinearCounting.capacity: a quarter of the registers' count
+    fn capacity(p: u32) -> usize {
+        (1usize << p) / 4
+    }
+
+    /// LinearCounting.threshold: three quarters of its capacity
     fn threshold(&self) -> usize {
-        let capacity = (1u32 << self.p) / 4;
-        (capacity as f32 * MAX_LOAD_FACTOR) as usize
+        (Self::capacity(self.p) as f32 * MAX_LOAD_FACTOR) as usize
     }
 
     /// HyperLogLogPlusPlus.collect
@@ -206,59 +267,78 @@ impl Hll {
                 let (index, run_len) = (index(hash, self.p), run_len(hash, self.p));
                 r[index] = r[index].max(run_len);
             }
-            HllState::Linear(set) => {
-                set.insert(encode_hash(hash, self.p));
-                if set.len() > self.threshold() {
+            HllState::Linear(_) => self.add_encoded(encode_hash(hash, self.p)),
+        }
+    }
+
+    /// LinearCounting.addEncoded then the upgrade past the threshold; or,
+    /// upgraded, AbstractHyperLogLog.collectEncoded
+    fn add_encoded(&mut self, encoded: i32) {
+        match &mut self.state {
+            HllState::Linear(cell) => {
+                cell.add(encoded);
+                if cell.size > self.threshold() {
                     self.upgrade();
                 }
             }
+            HllState::Registers(r) => collect_encoded(r, self.p, encoded),
         }
     }
 
     /// upgradeToHll: the encoded hashes collected into fresh registers
     fn upgrade(&mut self) {
-        if let HllState::Linear(set) = &self.state {
+        if let HllState::Linear(cell) = &self.state {
             let mut registers = vec![0u8; 1 << self.p];
-            for e in set {
-                collect_encoded(&mut registers, self.p, *e);
+            for e in cell.encodings() {
+                collect_encoded(&mut registers, self.p, e);
             }
             self.state = HllState::Registers(registers);
         }
     }
 
     /// HyperLogLogPlusPlus.merge: the other sketch's encodings added one by
-    /// one (upgrading past the threshold), or its registers maxed in.
+    /// one in its order (upgrading past the threshold), or its registers
+    /// maxed in.
     pub fn merge(&mut self, other: &Hll) {
         match &other.state {
-            HllState::Linear(values) => {
-                for e in values {
-                    match &mut self.state {
-                        HllState::Linear(set) => {
-                            set.insert(*e);
-                            if set.len() > self.threshold() {
-                                self.upgrade();
-                            }
-                        }
-                        HllState::Registers(r) => collect_encoded(r, self.p, *e),
-                    }
-                }
-            }
-            HllState::Registers(theirs) => {
-                self.upgrade();
-                let HllState::Registers(mine) = &mut self.state else { unreachable!("upgraded") };
-                for (a, b) in mine.iter_mut().zip(theirs) {
-                    *a = (*a).max(*b);
-                }
-            }
+            HllState::Linear(cell) => self.merge_encodings(cell.encodings()),
+            HllState::Registers(theirs) => self.merge_registers(theirs),
+        }
+    }
+
+    /// merge(bucketOrd, HashesIterator): a sketch read off the wire keeps
+    /// its encodings in the order they came in (HyperLogLogPlusPlusSparse)
+    pub fn merge_encodings(&mut self, encodings: impl IntoIterator<Item = i32>) {
+        for e in encodings {
+            self.add_encoded(e);
+        }
+    }
+
+    /// HyperLogLog.mergeRegisters
+    pub fn merge_registers(&mut self, theirs: &[u8]) {
+        self.upgrade();
+        let HllState::Registers(mine) = &mut self.state else { unreachable!("upgraded") };
+        for (a, b) in mine.iter_mut().zip(theirs) {
+            *a = (*a).max(*b);
+        }
+    }
+
+    /// AbstractHyperLogLogPlusPlus.writeTo's state: the clone a result
+    /// holds keeps the cell's slot order (HyperLogLogPlusPlusSparse adds
+    /// the encodings in the order the cell iterates them)
+    pub fn sketch(&self) -> Sketch<'_> {
+        match &self.state {
+            HllState::Linear(cell) => Sketch::Linear(cell.encodings().collect()),
+            HllState::Registers(r) => Sketch::Registers(r),
         }
     }
 
     /// HyperLogLogPlusPlus.cardinality
     pub fn cardinality(&self) -> i64 {
         match &self.state {
-            HllState::Linear(set) => {
+            HllState::Linear(cell) => {
                 let m = 1i64 << P2;
-                linear_counting(m, m - set.len() as i64)
+                linear_counting(m, m - cell.size as i64)
             }
             HllState::Registers(r) => hll_cardinality(r, self.p),
         }
@@ -383,6 +463,54 @@ fn bytes_hash(b: &[u8]) -> i64 {
     murmur3_x64_128(b, 0).0 as i64
 }
 
+/// The order a bytes source's values reach the sketch in, by the
+/// collector Elasticsearch picks: sorted by term over the shard (global
+/// ordinals), sorted by term within each segment (segment ordinals), or
+/// as the docs hold them (direct)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BytesOrder {
+    Global,
+    Segment,
+    Direct,
+}
+
+/// A leaf's ordinals' value count, with the missing value's term when
+/// the leaf lacks it (MissingValues.insertOrd)
+fn value_count(ordinals: &Option<(Vec<Vec<u64>>, Vec<Vec<u8>>)>, missing: Option<&[u8]>) -> usize {
+    let terms = ordinals.as_ref().map_or(0, |(_, t)| t.len());
+    let has_missing = ordinals.as_ref().is_some_and(|(_, t)| missing.is_some_and(|m| t.iter().any(|x| x.as_slice() == m)));
+    terms + usize::from(missing.is_some() && !has_missing)
+}
+
+/// CardinalityAggregatorFactory's supplier: ExecutionMode.useGlobalOrdinals
+/// (useGlobalOrds for the heuristics: the ordinals' assumed four bytes
+/// each, three past one leaf, under the registers' bytes)
+fn bytes_order(c: &CardinalitySpec, total: usize, leaves: usize, p: u32) -> BytesOrder {
+    let global = match c.execution_hint.as_deref().map(str::to_uppercase).as_deref() {
+        Some("GLOBAL_ORDINALS") => true,
+        Some("SEGMENT_ORDINALS") | Some("DIRECT") => false,
+        _ => (total as u64) * if leaves == 1 { 4 } else { 3 } < 1u64 << p,
+    };
+    if global {
+        BytesOrder::Global
+    } else {
+        BytesOrder::Segment
+    }
+}
+
+/// ExecutionMode.useSegmentOrdinals for a segment of `max_ord` ordinals
+/// (none: the EmptyCollector). save_memory_heuristic weighs
+/// OrdinalsCollector.memoryOverhead (a reference and a FixedBitSet's
+/// shallow size, 28 bytes on a 64-bit JVM with compressed references, and
+/// a bit an ordinal) against a quarter of the registers.
+fn segment_ordinals(c: &CardinalitySpec, max_ord: usize, p: u32) -> bool {
+    match c.execution_hint.as_deref().map(str::to_uppercase).as_deref() {
+        Some("DIRECT") => false,
+        Some("SAVE_MEMORY_HEURISTIC") => 28 + (max_ord as u64 + 7) / 8 < (1u64 << p) / 4,
+        _ => true,
+    }
+}
+
 /// CardinalityAggregator (or GlobalOrdCardinalityAggregator) on one shard:
 /// every value of the matching docs hashed into the sketch. An unmapped
 /// field collects nothing (createUnmapped: no sketch), and so does a sketch
@@ -428,6 +556,27 @@ pub fn collect(
             return Err(unsupported(format!("[{NAME}] a [missing] value on a geo_point field is not supported yet")));
         }
     };
+    // a bytes source: each leaf's ordinals, the missing value's bytes, and
+    // the order the values reach the sketch in
+    let (bytes_leaves, missing_bytes, order) = match (r.source, missing) {
+        (Source::Bytes(f), _) => {
+            let mut leaves = Vec::with_capacity(reader.leaves.len());
+            for (i, leaf) in reader.leaves.iter().enumerate() {
+                leaves.push(leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())?);
+            }
+            let missing_bytes = missing.map(|v| super::missing::bytes(v, f)).transpose()?;
+            let order = if super::ordinal_less(types, &spec.field) {
+                BytesOrder::Direct
+            } else {
+                let total = leaves.iter().map(|l| value_count(l, missing_bytes.as_deref())).sum::<usize>();
+                bytes_order(c, total, reader.leaves.len(), p)
+            };
+            (leaves, missing_bytes, order)
+        }
+        _ => (Vec::new(), None, BytesOrder::Direct),
+    };
+    // GlobalOrdCardinalityAggregator: the visited global ordinals, in order
+    let mut global = BTreeSet::new();
     for (i, (leaf, docs)) in reader.leaves.iter().zip(matching).enumerate() {
         match r.source {
             Source::Range(..) => unreachable!("only the histograms resolve a range source"),
@@ -437,12 +586,44 @@ pub fn collect(
                 }
             }
             Source::Bytes(_) => {
-                let Some((ords, terms)) = leaf_ordinals(i, leaf, &spec.field, types, r.text.as_ref())? else {
+                let ordinals = &bytes_leaves[i];
+                if order == BytesOrder::Global {
+                    if let Some(m) = &missing_bytes {
+                        if docs.iter().any(|d| ordinals.as_ref().is_none_or(|(ords, _)| ords[*d as usize].is_empty())) {
+                            global.insert(m.clone());
+                        }
+                    }
+                    if let Some((ords, terms)) = ordinals {
+                        for d in docs {
+                            global.extend(ords[*d as usize].iter().map(|o| terms[*o as usize].clone()));
+                        }
+                    }
+                    continue;
+                }
+                let Some((ords, terms)) = ordinals else {
                     if let (Some(h), false) = (missing_hash, docs.is_empty()) {
                         hll.collect(h);
                     }
                     continue;
                 };
+                // OrdinalsCollector: the segment's visited ordinals, in
+                // order, at the end of the segment
+                if order == BytesOrder::Segment && segment_ordinals(c, value_count(ordinals, missing_bytes.as_deref()), p) {
+                    let mut visited = BTreeSet::new();
+                    for d in docs {
+                        let doc_ords = &ords[*d as usize];
+                        match (doc_ords.is_empty(), &missing_bytes) {
+                            (true, Some(m)) => {
+                                visited.insert(m.as_slice());
+                            }
+                            _ => visited.extend(doc_ords.iter().map(|o| terms[*o as usize].as_slice())),
+                        }
+                    }
+                    for t in visited {
+                        hll.collect(bytes_hash(t));
+                    }
+                    continue;
+                }
                 for d in docs {
                     let doc_ords = &ords[*d as usize];
                     if let (true, Some(h)) = (doc_ords.is_empty(), missing_hash) {
@@ -502,6 +683,9 @@ pub fn collect(
                 }
             }
         }
+    }
+    for t in &global {
+        hll.collect(bytes_hash(t));
     }
     if hll.cardinality() == 0 {
         return Ok(ShardAgg::Cardinality(None));
@@ -1347,6 +1531,28 @@ mod tests {
                 assert_eq!(c, d);
             }
         }
+    }
+
+    #[test]
+    fn slots_keep_the_order_of_arrival() {
+        // precision 4: a cell of 4 slots, upgraded past 3 encodings
+        let linear = |h: &Hll| match h.sketch() {
+            Sketch::Linear(v) => v,
+            Sketch::Registers(_) => panic!("upgraded"),
+        };
+        let mut a = Hll::new(4);
+        a.merge_encodings([5, 9, 2]);
+        assert_eq!(linear(&a), [5, 9, 2]);
+        let mut b = Hll::new(4);
+        b.merge_encodings([9, 5, 2, 9]);
+        assert_eq!(linear(&b), [9, 5, 2]);
+        // 6 probes past 2 to slot 3, so 3 wraps around to slot 0
+        let mut c = Hll::new(4);
+        c.merge_encodings([2, 6, 3]);
+        assert_eq!(linear(&c), [3, 2, 6]);
+        assert_eq!(a.cardinality(), c.cardinality());
+        c.merge_encodings([7]);
+        assert!(matches!(c.sketch(), Sketch::Registers(_)));
     }
 
     #[test]

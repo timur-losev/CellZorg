@@ -2732,6 +2732,18 @@ fn leaf_ordinals(
     }
 }
 
+/// BinaryKeyedFlattenedFieldData, BytesBinaryIndexFieldData and
+/// RootFlattenedFromKeyedFieldData are no ordinals field data: a flattened
+/// field read from binary doc values, or a root without doc values of its
+/// own, builds no global ordinals
+fn ordinal_less(types: &FieldTypes, field: &str) -> bool {
+    let root = types.flattened_key(field).map_or(field, |k| k.root);
+    types
+        .mapped(root)
+        .and_then(|m| m.flattened)
+        .is_some_and(|l| l.binary || (!l.root_doc_values && types.flattened_key(field).is_none()))
+}
+
 /// TermsAggregatorFactory's bytes supplier as each terms aggregation of
 /// the tree is created (once per shard, a parent before its
 /// sub-aggregations): the execution mode is global ordinals (the source
@@ -2762,15 +2774,7 @@ fn load_global_ordinals(
             }
             _ => false,
         };
-        // BinaryKeyedFlattenedFieldData, BytesBinaryIndexFieldData and
-        // RootFlattenedFromKeyedFieldData are no ordinals field data: a
-        // flattened field read from binary doc values, or a root without
-        // doc values of its own, builds no global ordinals
-        let root = types.flattened_key(&spec.field).map_or(spec.field.as_str(), |k| k.root);
-        let ordinal_less = types.mapped(root).and_then(|m| m.flattened).is_some_and(|l| {
-            l.binary || (!l.root_doc_values && types.flattened_key(&spec.field).is_none())
-        });
-        if global_ordinals && !ordinal_less {
+        if global_ordinals && !ordinal_less(types, &spec.field) {
             let field = match types.flattened_key(&spec.field) {
                 Some(k) => format!("{}{}", k.root, crate::flattened_query::KEYED_FIELD_SUFFIX),
                 None => spec.field.clone(),

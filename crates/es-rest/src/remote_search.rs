@@ -28,7 +28,7 @@
 //   search/aggregations/bucket/range/{AbstractRangeBuilder,RangeAggregator}.java
 //     (doXContentBody, Range.toXContent)
 //   search/aggregations/bucket/filter/{FilterAggregationBuilder,
-//     FiltersAggregationBuilder}.java, metrics/ExtendedStatsAggregationBuilder.java
+//     FiltersAggregationBuilder}.java, metrics/{ExtendedStats,Cardinality}AggregationBuilder.java
 //     (doXContentBody)
 //   search/SearchHit.java, action/search/SearchResponse.java,
 //     action/search/ShardSearchFailure.java (what a hit and a response hold)
@@ -564,6 +564,17 @@ fn aggs_json(tree: &es_transport::aggregations::AggregationTree) -> Result<Value
             }
             BuilderKind::Range(r) => {
                 body.insert(r.type_name().into(), range_json(r)?);
+            }
+            // CardinalityAggregationBuilder.doXContentBody
+            BuilderKind::Cardinality { source, precision_threshold, execution_hint } => {
+                let mut o = values_source_json(source, "cardinality")?;
+                if let Some(t) = precision_threshold {
+                    o.insert("precision_threshold".into(), Value::from(*t));
+                }
+                if let Some(h) = execution_hint {
+                    o.insert("execution_hint".into(), Value::String(h.clone()));
+                }
+                body.insert("cardinality".into(), Value::Object(o));
             }
         }
         if a.metadata != Generic::Null {

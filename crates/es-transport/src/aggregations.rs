@@ -9,7 +9,7 @@
 //   bucket/terms/TermsAggregationBuilder.java, bucket/terms/TermsAggregator.java
 //     (BucketCountThresholds), bucket/terms/IncludeExclude.java, Aggregator.java
 //     (SubAggCollectionMode), InternalOrder.java (Streams, isKeyOrder, isCountDesc)
-//   metrics/{Min,Max,Sum,Avg,ValueCount,Stats,ExtendedStats}AggregationBuilder.java
+//   metrics/{Min,Max,Sum,Avg,ValueCount,Stats,ExtendedStats,Cardinality}AggregationBuilder.java
 //   bucket/histogram/{HistogramAggregationBuilder,DateHistogramAggregationBuilder,
 //     DateIntervalWrapper,DateHistogramInterval,DoubleBounds,LongBounds}.java
 //   bucket/filter/{FilterAggregationBuilder,FiltersAggregationBuilder,FiltersAggregator}.java
@@ -25,6 +25,7 @@
 //   bucket/histogram/{InternalHistogram,InternalDateHistogram}.java,
 //     bucket/InternalSingleBucketAggregation.java, bucket/filter/InternalFilters.java,
 //     bucket/range/{InternalRange,InternalDateRange}.java
+//   metrics/InternalCardinality.java, metrics/AbstractHyperLogLogPlusPlus.java (writeTo)
 // and server/src/main/java/org/elasticsearch/common/Rounding.java (the stream
 //   forms of TimeUnitRounding, TimeIntervalRounding and OffsetRounding)
 // and server/src/main/java/org/elasticsearch/common/io/stream/DelayableWriteable.java
@@ -116,12 +117,26 @@ pub enum BuilderKind {
     Global,
     /// range and date_range
     Range(Box<RangeBuilder>),
+    /// cardinality: its values source, precision threshold and execution
+    /// hint
+    Cardinality { source: ValuesSource, precision_threshold: Option<i64>, execution_hint: Option<String> },
 }
 
 /// The aggregations other than the numeric metrics, by their builders'
 /// NAME
-const BUILDER_TYPES: [&str; 10] =
-    ["terms", "extended_stats", "histogram", "date_histogram", "filter", "filters", "missing", "global", "range", "date_range"];
+const BUILDER_TYPES: [&str; 11] = [
+    "terms",
+    "extended_stats",
+    "histogram",
+    "date_histogram",
+    "filter",
+    "filters",
+    "missing",
+    "global",
+    "range",
+    "date_range",
+    "cardinality",
+];
 
 impl BuilderKind {
     /// The builder's NAME (its writeable name)
@@ -137,6 +152,7 @@ impl BuilderKind {
             BuilderKind::Missing(_) => "missing",
             BuilderKind::Global => "global",
             BuilderKind::Range(r) => r.type_name(),
+            BuilderKind::Cardinality { .. } => "cardinality",
         }
     }
 }
@@ -209,6 +225,12 @@ impl AggregationBuilder {
             (None, "missing") => BuilderKind::Missing(ValuesSource::read(input, true, "missing")?),
             (None, "range") => BuilderKind::Range(Box::new(RangeBuilder::read(input, false)?)),
             (None, "date_range") => BuilderKind::Range(Box::new(RangeBuilder::read(input, true)?)),
+            // CardinalityAggregationBuilder.serializeTargetValueType
+            (None, "cardinality") => {
+                let source = ValuesSource::read(input, true, "cardinality")?;
+                let precision_threshold = if input.read_bool()? { Some(input.read_long()?) } else { None };
+                BuilderKind::Cardinality { source, precision_threshold, execution_hint: input.read_optional_string()? }
+            }
             _ => BuilderKind::Global,
         };
         Ok(AggregationBuilder { name, subs, metadata, kind })
@@ -233,6 +255,14 @@ impl AggregationBuilder {
             BuilderKind::Missing(source) => source.write(out, true),
             BuilderKind::Global => {}
             BuilderKind::Range(r) => r.write(out),
+            BuilderKind::Cardinality { source, precision_threshold, execution_hint } => {
+                source.write(out, true);
+                out.write_bool(precision_threshold.is_some());
+                if let Some(t) = precision_threshold {
+                    out.write_long(*t);
+                }
+                out.write_optional_string(execution_hint.as_deref());
+            }
         }
     }
 }
@@ -829,6 +859,26 @@ pub enum InternalBody {
     Filters { keyed: bool, keyed_bucket: bool, buckets: Vec<FiltersBucket> },
     /// InternalRange and InternalDateRange (`date`)
     Range { date: bool, format: DocValueFormat, keyed: bool, buckets: Vec<RangeBucket> },
+    /// InternalCardinality: its format (always RAW) and sketch, none when
+    /// it counted nothing
+    Cardinality { format: DocValueFormat, counts: Option<CardinalityCounts> },
+}
+
+/// AbstractHyperLogLogPlusPlus's stream form: the precision, then linear
+/// counting's encoded hashes or the registers
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardinalityCounts {
+    pub precision: u32,
+    pub sketch: CardinalitySketch,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CardinalitySketch {
+    /// LINEAR_COUNTING (false): the encodings, in the order the sketch
+    /// iterates them
+    Linear(Vec<i32>),
+    /// HYPERLOGLOG (true): one register a bucket, 2^precision of them
+    Registers(Vec<u8>),
 }
 
 /// An InternalRange bucket: its key (none: generated from the bounds when
@@ -1047,6 +1097,7 @@ impl InternalAggregation {
             InternalBody::Filters { .. } => "filters",
             InternalBody::Range { date: false, .. } => "range",
             InternalBody::Range { date: true, .. } => "date_range",
+            InternalBody::Cardinality { .. } => "cardinality",
         }
     }
 
@@ -1150,6 +1201,28 @@ impl InternalAggregation {
                     write_optional_double(Some(b.to), out);
                     out.write_vlong(b.doc_count);
                     write_aggregations(&b.aggs, out);
+                }
+            }
+            InternalBody::Cardinality { format, counts } => {
+                format.write(out);
+                out.write_bool(counts.is_some());
+                if let Some(c) = counts {
+                    out.write_vint(c.precision as i32);
+                    match &c.sketch {
+                        CardinalitySketch::Linear(hashes) => {
+                            out.write_bool(false);
+                            out.write_vlong(hashes.len() as i64);
+                            for h in hashes {
+                                out.write_int(*h);
+                            }
+                        }
+                        CardinalitySketch::Registers(r) => {
+                            out.write_bool(true);
+                            for b in r {
+                                out.write_byte(*b);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1347,6 +1420,14 @@ mod tests {
                 leaf("m", BuilderKind::Missing(source("n", None))),
                 leaf("g", BuilderKind::Global),
                 leaf(
+                    "c",
+                    BuilderKind::Cardinality {
+                        source: source("k", None),
+                        precision_threshold: Some(100),
+                        execution_hint: Some("direct".into()),
+                    },
+                ),
+                leaf(
                     "r",
                     BuilderKind::Range(Box::new(RangeBuilder {
                         date: true,
@@ -1372,10 +1453,10 @@ mod tests {
     fn other_aggregations_and_pipelines_are_refused_by_name() {
         let mut out = StreamOut::new();
         out.write_vint(1);
-        out.write_string("cardinality");
+        out.write_string("percentiles");
         let bytes = out.into_bytes();
         let e = AggregationTree::read(&mut StreamIn::new(&bytes)).unwrap_err();
-        assert_eq!(e.to_string(), "the [cardinality] aggregation over the transport protocol is not supported yet");
+        assert_eq!(e.to_string(), "the [percentiles] aggregation over the transport protocol is not supported yet");
         let mut out = StreamOut::new();
         out.write_vint(0);
         out.write_vint(1);
@@ -1461,7 +1542,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_histograms_and_ranges_are_written_as_a_data_node_writes_them() {
+    fn bucket_and_cardinality_results_are_written_as_a_data_node_writes_them() {
         // a node's reduction of three shards' anonymous filters with the
         // other bucket, and of their `interval: 2` histogram with hard
         // bounds and the default min_doc_count of 0 (captured from
@@ -1509,6 +1590,18 @@ mod tests {
             },
         };
         assert_eq!(written(&[range]), include_bytes!("../testdata/aggregations_range.bin").to_vec());
+        let cardinality = |sketch| InternalAggregation {
+            name: "c".into(),
+            metadata: Generic::Null,
+            body: InternalBody::Cardinality { format: DocValueFormat::Raw, counts: Some(CardinalityCounts { precision: 5, sketch }) },
+        };
+        // the encodings in slot order: the last two share slot 6
+        let linear = cardinality(CardinalitySketch::Linear(vec![37733896, 8804394, 20513406, 16315606]));
+        assert_eq!(written(&[linear]), include_bytes!("../testdata/aggregations_cardinality_linear.bin").to_vec());
+        let registers = cardinality(CardinalitySketch::Registers(vec![
+            60, 0, 0, 0, 0, 3, 0, 2, 0, 1, 0, 1, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1, 1, 0, 0, 2,
+        ]));
+        assert_eq!(written(&[registers]), include_bytes!("../testdata/aggregations_cardinality_registers.bin").to_vec());
     }
 
     #[test]

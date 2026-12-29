@@ -24,6 +24,8 @@
 //     (their reducers), metrics/MinAggregator.java (an empty Min)
 //   AggregationErrors.java (reduceTypeMismatch)
 //   metrics/InternalExtendedStats.java (its reducer)
+//   metrics/{InternalCardinality,CardinalityAggregator}.java (the reducer, the
+//     shard's clone), metrics/AbstractHyperLogLogPlusPlus.java (clone)
 //   bucket/histogram/{AbstractHistogramAggregator,DateHistogramAggregator}.java
 //     (a shard's histogram: its buckets by key and its EmptyBucketInfo),
 //     bucket/histogram/DateHistogramAggregationBuilder.java (innerBuild: the
@@ -60,7 +62,7 @@ use core_codec_lucene::segment_writer::sortable_long_to_double;
 use es_index::errors::EsException;
 use es_data::rounding::DateTimeUnit;
 use es_transport::aggregations::{
-    AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, DateHistogramBucket, DateHistogramBuilder, DateHistogramEmpty,
+    AggregationBuilder, AggregationTree, BucketOrder, BuilderKind, CardinalityCounts, CardinalitySketch, DateHistogramBucket, DateHistogramBuilder, DateHistogramEmpty,
     FiltersBucket, HistogramBucket, RangeBucket, HistogramBuilder, HistogramEmpty, InternalAggregation, InternalBody, InternalDateHistogram,
     InternalHistogram, InternalTerms, IntervalType, LongBounds, MappedTerms, MetricType, Rounding, SingleKind, TermKey, TermsBucket,
     TermsBuilder, TermsKind, ValuesSource,
@@ -178,9 +180,24 @@ fn shard_result(b: &AggregationBuilder, a: &ShardAgg, empty: bool) -> Result<Int
                 .collect::<Result<Vec<_>, EsException>>()?;
             InternalBody::Range { date: r.date, format, keyed: r.keyed, buckets }
         }
+        // CardinalityAggregator.buildAggregation: a clone of the bucket's
+        // sketch, none when it counted nothing (and buildEmptyAggregation)
+        (BuilderKind::Cardinality { .. }, ShardAgg::Cardinality(counts)) => InternalBody::Cardinality {
+            format: DocValueFormat::Raw,
+            counts: counts.as_deref().filter(|_| !empty).map(wire_counts),
+        },
         _ => return Err(EsException::internal(format!("the aggregation [{}] gave a result of another kind", b.name))),
     };
     Ok(InternalAggregation { name: b.name.clone(), metadata: b.metadata.clone(), body })
+}
+
+/// AbstractHyperLogLogPlusPlus.writeTo's state of a sketch
+fn wire_counts(h: &super::cardinality::Hll) -> CardinalityCounts {
+    let sketch = match h.sketch() {
+        super::cardinality::Sketch::Linear(hashes) => CardinalitySketch::Linear(hashes),
+        super::cardinality::Sketch::Registers(r) => CardinalitySketch::Registers(r.to_vec()),
+    };
+    CardinalityCounts { precision: h.precision(), sketch }
 }
 
 /// The DocValueFormat of a values source's format (a Decimal's pattern is
@@ -686,6 +703,25 @@ fn reduce_group(mut aggs: Vec<InternalAggregation>, size: usize) -> Result<Inter
         }
         InternalBody::Histogram(_) => return reduce_histogram(aggs),
         InternalBody::DateHistogram(_) => return reduce_date_histogram(aggs),
+        // InternalCardinality's reducer: the sketches merged, in order, into
+        // one of the first's precision (at bucket 0: a full size cell); its
+        // clone keeps the cell's slot order
+        InternalBody::Cardinality { format, .. } => {
+            let format = format.clone();
+            let mut reduced: Option<super::cardinality::Hll> = None;
+            for a in &aggs {
+                let InternalBody::Cardinality { counts: Some(c), .. } = &a.body else { continue };
+                let h = reduced.get_or_insert_with(|| super::cardinality::Hll::new(c.precision));
+                if h.precision() != c.precision {
+                    return Err(EsException::internal("cardinality sketches of different precisions".to_string()));
+                }
+                match &c.sketch {
+                    CardinalitySketch::Linear(hashes) => h.merge_encodings(hashes.iter().copied()),
+                    CardinalitySketch::Registers(r) => h.merge_registers(r),
+                }
+            }
+            InternalBody::Cardinality { format, counts: reduced.as_ref().map(wire_counts) }
+        }
     };
     Ok(InternalAggregation { name, metadata, body })
 }
